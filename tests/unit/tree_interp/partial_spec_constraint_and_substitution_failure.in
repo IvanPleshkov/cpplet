@@ -1,0 +1,57 @@
+// H2 (#2135 #1763 #1574) — a partial specialisation whose pattern
+// matches is a candidate only when its constraints are satisfied and
+// substituting the deduced bindings into its argument list does not
+// fail ([temp.spec.partial.match]/2-3, [temp.deduct]/8). The prefix
+// picked every matching spec without asking either question.
+template<class T> concept Big = sizeof(T) > 4;
+template<class T> struct Y { int G(T) { return 10; } };
+template<class T> requires Big<T> struct Y<T> { int G(T) { return 11; } };
+
+template<class T> struct Bad {};
+struct HasType { using type = int; };
+template<class...> using void_t = void;
+template<class T, class = void> struct Has { static constexpr int v = 0; };
+template<class T> struct Has<T, void_t<typename T::type>> { static constexpr int v = 1; };
+template<class T, class = void> struct HasBad { static constexpr int v = 0; };
+template<class T> struct HasBad<T, void_t<typename Bad<T>::type>> { static constexpr int v = 1; };
+
+template<bool B, class T = void> struct EI {};
+template<class T> struct EI<true, T> { using type = T; };
+template<class T, class = void> struct HasX { static constexpr int v = 0; };
+template<class T> struct HasX<T, typename EI<(sizeof(T) > 2)>::type> { static constexpr int v = 1; };
+
+// The std/iterator shape: a constrained spec on the bare parameter
+// next to a more specialised pointer one.
+template<class T> struct incr { static constexpr int k = 1; };
+template<class T> requires requires { typename T::difference_type; }
+struct incr<T> { using difference_type = typename T::difference_type; static constexpr int k = 2; };
+template<class T> struct incr<T*> { using difference_type = long; static constexpr int k = 3; };
+struct It { using difference_type = short; };
+
+// r3 — a BOUND argument is the use site's own: `same<decltype(fo(1)),
+// int>` matching `same<A, A>` must not re-judge the bound decltype.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+struct Fo { int operator()(int) const { return 0; } };
+Fo fo;
+
+
+int main() {
+    Y<int> y;
+    if (y.G(1) != 10) return 50;            // Big<int> is false: primary
+    Y<long> yl;
+    if (yl.G(1) != 11) return 51;           // Big<long> holds: the spec
+    if (Has<int>::v != 0) return 52;        // int::type: substitution failure
+    if (Has<HasType>::v != 1) return 53;    // the detection idiom's hit
+    if (HasBad<HasType>::v != 0) return 54; // Bad<HasType>::type does not exist
+    if (HasX<char>::v != 0) return 55;      // EI<false>::type does not exist
+    if (HasX<int>::v != 1) return 56;
+    if (incr<It>::k != 2) return 57;        // constrained spec, satisfied
+    if (incr<int*>::k != 3) return 58;      // the pointer spec
+    if (incr<int>::k != 1) return 59;       // int has no difference_type: primary
+    incr<It>::difference_type d = 7;
+    if (d != 7) return 60;
+    constexpr bool sv = same<decltype(fo(1)), int>::v;
+    if (!sv) return 61;
+    return 42;
+}

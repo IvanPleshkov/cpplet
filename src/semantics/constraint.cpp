@@ -9,6 +9,9 @@
 #include "semantics/intrinsics.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/ast_helpers.h"
+#include "semantics/specialize.h"
+#include "semantics/value_category.h"
 
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
@@ -362,6 +365,23 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
         const std::size_t n = std::min(params.children.size(),
                                         sargs.children.size());
         for (std::size_t i = 0; i < n; ++i) bind_value(i, i);
+        // H2 (#1623) — [temp.arg]/9: a parameter the concept-id leaves
+        // out takes its DEFAULT (`template<class T, class U = long>
+        // concept Small`, `Small<Big>`), substituted with the arguments
+        // bound so far (a default may name an earlier parameter). Left
+        // unbound, the body's `sizeof(U)` stayed dependent and the atom
+        // read undecided-satisfied.
+        for (std::size_t i = n; i < params.children.size(); ++i) {
+            const Node* p = params.children[i].get();
+            const std::string_view pn = param_name(p);
+            const Node* defv = p ? ast_helpers::template_param_default(*p)
+                                 : nullptr;
+            if (pn.empty() || !defv) break;
+            SubstitutionResult sd = substitute(*defv, inner_out);
+            if (!sd.ok || !sd.tree) break;
+            storage.push_back(std::move(sd.tree));
+            inner_out[pn] = storage.back().get();
+        }
         return true;
     }
     const std::size_t head_count = pack_idx;
@@ -1073,11 +1093,34 @@ ConstraintResult eval_requires_expr(const Node& re,
                 PunctuatorId::Percent, PunctuatorId::Amp,
                 PunctuatorId::Pipe,    PunctuatorId::Caret,
             };
+            // H2 (ledger row: `requires { a == a; }` satisfied for a
+            // class with no `operator==`) — the comparisons too. Their
+            // REWRITTEN candidates ([over.match.oper]/3.4) are named:
+            // `x != y` also finds `operator==`, `x < y` (and `>`, `<=`,
+            // `>=`) also `operator<=>`, both in either operand order,
+            // so the probe asks every one of those names and counts a
+            // member of EITHER operand's class.
+            static const PunctuatorId kCompared[] = {
+                PunctuatorId::Equal, PunctuatorId::NotEqual,
+                PunctuatorId::Less,       PunctuatorId::Greater,
+                PunctuatorId::LessEqual,  PunctuatorId::GreaterEqual,
+                PunctuatorId::Spaceship,
+            };
             bool probed = false;
             for (PunctuatorId pid : kProbed) probed = probed || pid == e.punct_id;
+            bool is_cmp = false;
+            for (PunctuatorId pid : kCompared) is_cmp = is_cmp || pid == e.punct_id;
+            probed = probed || is_cmp;
             if (probed) {
-                const std::string key =
+                std::string key =
                     "operator" + std::string(punct_spelling(e.punct_id));
+                std::vector<std::string> keys{key};
+                if (e.punct_id == PunctuatorId::NotEqual) {
+                    keys.push_back("operator==");
+                } else if (is_cmp && e.punct_id != PunctuatorId::Equal
+                           && e.punct_id != PunctuatorId::Spaceship) {
+                    keys.push_back("operator<=>");
+                }
                 // Could this parameter type take an object of class
                 // `cls`? Yes for `cls` itself, for anything we cannot
                 // resolve, for templates, and for a concrete class
@@ -1177,12 +1220,28 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                         return false;
                     };
+                    // using-directives are TRANSITIVE
+                    // ([namespace.udir]/4: `using namespace mid;` where
+                    // `mid` itself says `using namespace a;` makes `a`'s
+                    // members visible); one level read a valid
+                    // `x < y` over `a::operator<` as ill-formed once the
+                    // comparisons were probed.
+                    std::vector<const Scope*> seen;
+                    std::function<bool(const Scope*, int)> nominated =
+                        [&](const Scope* u, int depth) -> bool {
+                        if (!u || depth > 16) return false;
+                        for (const Scope* s : seen) if (s == u) return false;
+                        seen.push_back(u);
+                        if (bucket_may_accept(u->find_direct(key))) return true;
+                        for (const Scope* v : u->using_directives) {
+                            if (nominated(v, depth + 1)) return true;
+                        }
+                        return false;
+                    };
                     for (const Scope* sc = from; sc; sc = sc->parent) {
                         if (bucket_may_accept(sc->find_direct(key))) return true;
                         for (const Scope* u : sc->using_directives) {
-                            if (u && bucket_may_accept(u->find_direct(key))) {
-                                return true;
-                            }
+                            if (nominated(u, 0)) return true;
                         }
                     }
                     return false;
@@ -1208,8 +1267,11 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // an object pointer and an integer, `-` also two
                 // object pointers. Anything else this does not model
                 // (an enum, `nullptr_t`, `void*`, a function pointer)
-                // keeps the walker's permissive default.
-                {
+                // keeps the walker's permissive default. The
+                // comparisons are not modelled here (pointer / enum /
+                // mixed-sign rules) — two builtin operands of one stay
+                // permissive.
+                if (!is_cmp) {
                     enum Cat { kUnknown, kIntegral, kFloating, kObjPtr };
                     auto cat_of = [&](const Node* t) -> Cat {
                         const Node* b = peel_ref_cv(t);
@@ -1329,11 +1391,44 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                         continue;
                     }
+                    // An ENUM operand has built-in candidates (its
+                    // promotion / the comparison of its own type) —
+                    // not modelled, so it never proves anything.
+                    if (cls->ast_node
+                        && cls->ast_node->kind == NodeKind::EnumDecl) {
+                        continue;
+                    }
                     const Scope* cs = cls->introduced_scope;
                     if (bases_may_hide_member(cs)) continue;
-                    if (const auto* hit = cs->find_direct(key);
-                        hit && !hit->empty()) continue;      // member operator
                     if (has_conversion_function(*cs)) continue;
+                    // H2 — a member of the OTHER operand's class is a
+                    // candidate too: the LEFT one's always (`a + b` with
+                    // only `A::operator+(B)` read ill-formed on b's side
+                    // before), either one's for a rewritten comparison.
+                    // A class the walker cannot see through (bases, a
+                    // conversion function) leaves the set unproven.
+                    bool other_unproven = false;
+                    {
+                        const Declaration* oc = op_cls[1 - side];
+                        if (oc && oc != cls && oc->introduced_scope
+                            && oc->introduced_scope->kind == ScopeKind::Class
+                            && (bases_may_hide_member(oc->introduced_scope)
+                                || has_conversion_function(*oc->introduced_scope))) {
+                            other_unproven = true;
+                        }
+                    }
+                    if (other_unproven) continue;
+                    bool none_for_any_key = true;
+                    for (const std::string& k : keys) {
+                    key = k;
+                    if (const auto* hit = cs->find_direct(key);
+                        hit && !hit->empty()) { none_for_any_key = false; break; }
+                    if (side == 1 || is_cmp) {
+                        const Declaration* oc = op_cls[1 - side];
+                        const auto* ohit = (oc && oc->introduced_scope)
+                            ? oc->introduced_scope->find_direct(key) : nullptr;
+                        if (ohit && !ohit->empty()) { none_for_any_key = false; break; }
+                    }
                     // Hidden friends (`friend I operator-(I, I)` defined
                     // in-class) are not in the class scope's buckets;
                     // ADL finds them through EITHER operand's class.
@@ -1345,9 +1440,14 @@ ConstraintResult eval_requires_expr(const Node& re,
                             if (hf && hf->name == key) { hidden = true; break; }
                         }
                     }
-                    if (hidden) continue;
-                    if (free_operator_may_accept(eval_scope, cls)) continue;
-                    if (free_operator_may_accept(cls->owning_scope, cls)) continue;
+                    if (hidden) { none_for_any_key = false; break; }
+                    if (free_operator_may_accept(eval_scope, cls)) { none_for_any_key = false; break; }
+                    // ADL leg. [basic.lookup.argdep]/4 ignores
+                    // using-directives in an associated namespace, but
+                    // free_operator_may_accept follows them: that can only
+                    // read "may accept" where clang says unsatisfied
+                    // (permissive), never reject a valid program.
+                    if (free_operator_may_accept(cls->owning_scope, cls)) { none_for_any_key = false; break; }
                     // r2 — ADL also searches the namespaces associated
                     // with the OTHER operand ([basic.lookup.argdep]/2):
                     // `nb::operator-(na::A, nb::B)` is found for
@@ -1368,7 +1468,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                             other_may = true;
                         }
                     }
-                    if (other_may) continue;
+                    if (other_may) { none_for_any_key = false; break; }
+                    }   // keys
+                    if (!none_for_any_key) continue;
                     if (std::getenv("CPPLET_DBG_SFINAE")) {
                         std::fprintf(stderr, "requires-op: REJECT %s on class %s (side %d) at %u:%u\n",
                                      key.c_str(), std::string(cls->name).c_str(), side,
@@ -1773,6 +1875,147 @@ std::int64_t sizeof_of_empty_class(const Node& t) {
 // computable (a class type, an unpeeled alias, a real expression
 // operand) are left alone — `try_fold_constant` then fails on the
 // enclosing atom and the caller keeps its fail-open default.
+// H2 (#2050) — the initializer of the static constant data member a
+// substituted `C::m` / `Tmpl<args>::m` atom operand names, with the
+// class's template arguments substituted into it; null when it is
+// anything else. [expr.const]/5.9: a static data member declared
+// `constexpr` (or a `const` integral one with an initializer) is
+// usable in a constant expression, so `P2::num % P::num == 0` over
+// `template<long N> struct R { static constexpr long num = N; }` is a
+// DECIDABLE atom — it read UNDECIDED (an unpinned member leaf), and
+// the fail-open answer crowned a ctor template the clause excludes.
+// One-sided: a class that cannot be resolved, a template-id whose
+// specialisation pick is ambiguous / undecided or whose arguments are
+// still dependent, a member that is not a single constant variable,
+// or an initializer still naming a template parameter → null, and the
+// atom stays undecided exactly as before. The pick is the
+// instantiator's own (`select_specialization`), so a partial
+// specialisation's member is the one read.
+NodePtr static_member_constant(const Node& qn, SymbolTable& st,
+                               const Scope* scope) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2
+        || !qn.children[0] || !qn.children[1]
+        || qn.children[1]->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    const Node& qual = *qn.children[0];
+    const std::string_view leaf = qn.children[1]->text;
+    if (tree_has_dependent_name_ref(qual)) return nullptr;
+    const Declaration* cls = resolve_class_decl_for_concept(qual, st, scope);
+    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope) {
+        return nullptr;
+    }
+    const Declaration* body = cls;
+    SubstitutionMap mapping;
+    SpecMatch sm;
+    std::vector<NodePtr> keep;
+    if (cls->is_template) {
+        // Only a written template-id names an instance; a bare name of
+        // a class template (the injected-class-name) is not decided.
+        if (qual.kind != NodeKind::TemplateId || qual.children.size() < 2
+            || !qual.children[1]
+            || qual.children[1]->kind != NodeKind::TemplateArgList
+            || !cls->template_decl_node
+            || cls->template_decl_node->kind != NodeKind::TemplateDecl
+            || cls->template_decl_node->children.empty()
+            || !cls->template_decl_node->children[0]) {
+            return nullptr;
+        }
+        const Node& params = *cls->template_decl_node->children[0];
+        std::vector<const Node*> args;
+        for (const auto& a : qual.children[1]->children) {
+            if (!a || a->kind == NodeKind::PackExpansion) return nullptr;
+            args.push_back(a.get());
+        }
+        if (args.size() > params.children.size()) return nullptr;
+        for (std::size_t k = args.size(); k < params.children.size(); ++k) {
+            const Node* p = params.children[k].get();
+            const Node* defv = p ? ast_helpers::template_param_default(*p)
+                                 : nullptr;
+            if (!defv) return nullptr;
+            // A default may name an earlier parameter.
+            SubstitutionResult sd = substitute(*defv, mapping);
+            if (!sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
+                return nullptr;
+            }
+            args.push_back(sd.tree.get());
+            keep.push_back(std::move(sd.tree));
+            if (const Node* pn = params.children[k].get()) {
+                mapping[ast_helpers::template_param_name(*pn)] = args.back();
+            }
+        }
+        for (std::size_t k = 0; k < params.children.size(); ++k) {
+            const Node* p = params.children[k].get();
+            if (!p || p->is_pack) return nullptr;
+            const std::string_view nm = ast_helpers::template_param_name(*p);
+            if (nm.empty()) return nullptr;
+            mapping[nm] = args[k];
+        }
+        sm = select_specialization(st, *cls, args);
+        if (sm.ambiguous || sm.undecided) return nullptr;
+        if (sm.spec) {
+            body = sm.spec;
+            mapping = sm.spec_mapping;
+            if (!sm.spec_pack_mapping.empty()) return nullptr;
+        }
+    }
+    const Scope* ms = body->introduced_scope;
+    if (!ms) return nullptr;
+    if (ms->kind == ScopeKind::TemplateParams) {
+        const Scope* inner = nullptr;
+        for (const Scope* c : ms->children) {
+            if (c && c->kind == ScopeKind::Class) { inner = c; break; }
+        }
+        ms = inner;
+    }
+    if (!ms || ms->kind != ScopeKind::Class) return nullptr;
+    const auto* hit = ms->find_direct(leaf);
+    if (!hit || hit->size() != 1 || !hit->front()) return nullptr;
+    const Declaration* d = hit->front();
+    if (d->kind != DeclKind::Variable || !d->is_static_member) return nullptr;
+    const Node* var = d->ast_node;
+    if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3
+        || !var->children[2]) {
+        return nullptr;
+    }
+    const Node* type = var->children[0].get();
+    const bool const_object = type && type->kind == NodeKind::QualifiedType
+                              && value_category::is_const_qualified_type(type);
+    if (!d->is_constexpr && !const_object) return nullptr;
+    SubstitutionResult si = substitute(*var->children[2], mapping);
+    if (!si.ok || !si.tree || tree_has_dependent_name_ref(*si.tree)) {
+        return nullptr;
+    }
+    return std::move(si.tree);
+}
+
+// Replace, in place, every operand `C::m` of an already-substituted atom
+// that `static_member_constant` can read by its value expression.
+// Returns true when anything was replaced. Depth-bounded: an
+// initializer naming another such member is inlined in turn.
+bool inline_static_member_constants(Node& n, SymbolTable& st,
+                                    const Scope* scope, int depth) {
+    if (depth > 16) return false;
+    bool changed = false;
+    for (auto& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::QualifiedName && !c->resolved_decl
+            && !(c->children.size() == 2 && c->children[1]
+                 && c->children[1]->resolved_decl)) {
+            if (NodePtr v = static_member_constant(*c, st, scope)) {
+                inline_static_member_constants(*v, st, scope, depth + 1);
+                c = std::move(v);
+                changed = true;
+                continue;
+            }
+        }
+        if (inline_static_member_constants(*c, st, scope, depth + 1)) {
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 void fold_sizeof_in_place(Node& n) {
     for (auto& c : n.children) {
         if (c) fold_sizeof_in_place(*c);
@@ -2197,6 +2440,10 @@ ConstraintResult evaluate_constraint(const Node& expr,
         if (sub.ok && sub.tree) {
             fold_sizeof_in_place(*sub.tree);
             NodePtr folded = semantics::try_fold_constant(*sub.tree);
+            if (!folded
+                && inline_static_member_constants(*sub.tree, st, scope, 0)) {
+                folded = semantics::try_fold_constant(*sub.tree);
+            }
             if (!folded && (sub.tree->kind == NodeKind::BoolLit
                             || sub.tree->kind == NodeKind::IntegerLit)) {
                 folded = deep_copy(*sub.tree);

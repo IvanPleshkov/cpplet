@@ -333,6 +333,13 @@ bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
 // substitute: true when it is provably ill-formed (one-sided).
 bool type_provably_ill_formed(const Node& type, SymbolTable& st,
                               const Scope* scope);
+// #2135 — the same oracle on a PATTERN under bindings (a partial
+// specialisation's argument with its matched mapping): only what the
+// pattern itself writes is judged, never a bound argument.
+bool type_provably_ill_formed_under(const Node& pattern,
+                                    const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping,
+                                    SymbolTable& st, const Scope* scope);
 
 // #2150 — [temp.deduct]/5,8: an UNNAMED defaulted type parameter — or
 // the explicit argument given in its slot — is substituted with

@@ -1,0 +1,15 @@
+// H2 (#2050) — the ctor template's clause reads two static constexpr members; 1 % 1000 != 0 excludes it
+// and no other constructor converts: a hard error (clang: no viable conversion). The prefix ran it (142).
+template<long N> struct R { static constexpr long num = N; };
+template<class Rep, class P>
+struct D {
+    Rep rep_;
+    constexpr explicit D(Rep r) : rep_(r) {}
+    template<class Rep2, class P2> requires (P2::num % P::num == 0)
+    constexpr D(const D<Rep2, P2>& d) : rep_(d.rep_ + 100) {}
+};
+int main() {
+    D<long, R<1>> c(1);
+    D<long, R<1000>> a = c;  // ill-formed: 1 % 1000 != 0 (clang: no viable conversion)
+    return a.rep_ + 41;      // cpplet: 142 = the unsatisfied constexpr ctor ran
+}

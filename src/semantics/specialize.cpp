@@ -2,6 +2,7 @@
 #include "semantics/fold_variable_templates.h"
 
 #include "semantics/ast_helpers.h"
+#include "semantics/constraint.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -2033,6 +2034,99 @@ void suppress_nttp_arg_evaluation(bool on) {
 }
 }  // namespace semantics
 
+namespace {
+
+// H2 (#2135 #1763 #1574) — [temp.spec.partial.match]/2-3: a partial
+// specialisation whose pattern MATCHES the arguments is a candidate only
+// when (a) its associated constraints are satisfied and (b) substituting
+// the deduced bindings into its argument list does not fail
+// ([temp.deduct]/8 — `C<T, void_t<typename T::type>>`, `C<T, typename
+// enable_if<P<T>>::type>`). Both are asked of the ONE predicate each
+// question already has: `evaluate_constraint` for (a), the signature
+// oracle `type_provably_ill_formed` for (b) — the very answers the
+// function-template ranker reads. One-sided: an UNDECIDED constraint
+// keeps the candidate (constraint.h's policy), a binding that still
+// names a template parameter (a pick made while the request is itself
+// dependent) asks nothing, and only a PROVEN substitution failure drops.
+bool mapping_has_dependent_binding(const SpecMatch& m) {
+    for (const auto& kv : m.spec_mapping) {
+        if (kv.second && tree_has_dependent_name_ref(*kv.second)) return true;
+    }
+    for (const auto& kv : m.spec_pack_mapping) {
+        for (const Node* e : kv.second) {
+            if (e && tree_has_dependent_name_ref(*e)) return true;
+        }
+    }
+    return false;
+}
+
+int g_spec_viability_depth = 0;
+
+bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
+                            const SpecMatch& m) {
+    // Explicit specialisations carry no constraint and nothing to
+    // substitute; a self-referential constraint (a trait whose own
+    // partial specialisation is constrained by itself) is ill-formed and
+    // must not recurse without bound.
+    if (spec.template_decl_node == nullptr || g_spec_viability_depth > 8) {
+        return true;
+    }
+    if (mapping_has_dependent_binding(m)) return true;
+    struct DepthGuard {
+        DepthGuard() { ++g_spec_viability_depth; }
+        ~DepthGuard() { --g_spec_viability_depth; }
+    } guard;
+    const Scope* scope = spec.owning_scope;
+    // A class partial specialisation's template-head clause is not
+    // wired into `constraint_expr` by the scope builder (that is the
+    // function-template path); the head is read by its one accessor.
+    const Node* constraint = spec.constraint_expr;
+    if (!constraint
+        && spec.template_decl_node->kind == NodeKind::TemplateDecl) {
+        constraint = template_head_constraint(*spec.template_decl_node);
+    }
+    if (constraint) {
+        ConstraintResult cr = evaluate_constraint(
+            *constraint, m.spec_mapping, m.spec_pack_mapping, st,
+            scope);
+        if (g_dbg_spec) {
+            std::fprintf(stderr, "spec-match: constraint of %s sat=%d undecided=%d\n",
+                         std::string(spec.name).c_str(), (int)cr.satisfied,
+                         (int)cr.undecided);
+        }
+        if (!cr.undecided && !cr.satisfied) return false;
+    }
+    if (spec.specialization_args
+        && spec.specialization_args->kind == NodeKind::TemplateArgList) {
+        for (const auto& a : spec.specialization_args->children) {
+            if (!a || a->kind == NodeKind::PackExpansion) continue;
+            SubstitutionResult sub =
+                substitute(*a, m.spec_mapping, m.spec_pack_mapping);
+            // `ok == false` marks a non-name qualifier; the oracle
+            // decides it (see `used_template_default_prunes`).
+            if (!sub.tree || tree_has_dependent_name_ref(*sub.tree)) {
+                continue;
+            }
+            // #2135 — the PATTERN is probed under the bindings (not the
+            // substituted tree): a bound argument is the use site's own
+            // and is never re-judged; only what the spec wrote can fail.
+            if (type_provably_ill_formed_under(*a, m.spec_mapping,
+                                               m.spec_pack_mapping, st,
+                                               scope)) {
+                if (g_dbg_spec) {
+                    std::fprintf(stderr, "spec-match: argument of %s is a "
+                                 "substitution failure\n",
+                                 std::string(spec.name).c_str());
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 SpecMatch select_specialization(SymbolTable& st,
                                  const Declaration& primary,
                                  const std::vector<const Node*>& requested_args) {
@@ -2052,7 +2146,8 @@ SpecMatch select_specialization(SymbolTable& st,
     for (Declaration* spec : specs) {
         Candidate cand;
         cand.spec = spec;
-        if (try_match_spec(st, primary, *spec, requested_args, cand.match)) {
+        if (try_match_spec(st, primary, *spec, requested_args, cand.match)
+            && matched_spec_is_viable(st, *spec, cand.match)) {
             matches.push_back(std::move(cand));
         }
     }

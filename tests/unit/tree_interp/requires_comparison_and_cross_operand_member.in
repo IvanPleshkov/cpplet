@@ -1,0 +1,56 @@
+// H2 (ledger row) — a requires-expression simple requirement over a
+// COMPARISON (`requires(T a) { a == a; }`) read satisfied for a class
+// with no `operator==` anywhere: the operator probe skipped every
+// comparison. It now asks every name a rewritten candidate can come
+// from (`!=` also `==`, `<` also `<=>`) on either operand's class, the
+// hidden friends, the free operators by lookup and ADL. The same probe
+// read `a + b` with only `A::operator+(B)` as ill-formed (b's class
+// has no member) — the LEFT operand's member is a candidate on either
+// side. No std headers.
+namespace ns { struct F { int x; }; bool operator==(F, F) { return true; } }
+struct HF { int x; friend bool operator==(HF, HF) { return true; } };
+struct D { int x; bool operator==(const D&) const = default; };
+struct Base { bool operator==(const Base&) const { return true; } };
+struct Der : Base {};
+struct Conv { operator int() const { return 1; } };
+struct NoEq { int x; };
+struct OnlyEq { bool operator==(const OnlyEq&) const { return true; } };
+struct Wrap { Wrap(int) {} };
+bool operator<(Wrap, Wrap) { return true; }
+enum E { e1 };
+enum class EC { a };
+template<class T> concept EqC = requires(T a) { a == a; };
+template<class T> concept NeC = requires(T a) { a != a; };
+template<class T> concept LtC = requires(T a) { a < a; };
+template<class T, class U> concept LtTU = requires(T a, U b) { a < b; };
+template<class T> struct Tm { bool operator==(const Tm&) const { return true; } };
+struct B2 { int y; };
+struct A2 { int x; int operator+(B2) const { return 1; } };
+template<class T, class U> concept Addable = requires(T a, U b) { a + b; };
+// r3 — a free operator reached through a TRANSITIVE using-directive.
+namespace kk { struct S { int v; }; }
+namespace aa { bool operator<(kk::S x, kk::S y) { return x.v < y.v; } }
+namespace mid { using namespace aa; }
+using namespace mid;
+template<class T> concept LtC2 = requires(T a) { a < a; };
+
+int main() {
+    if (!EqC<ns::F>) return 50;
+    if (!EqC<HF>) return 51;
+    if (!EqC<D>) return 52;
+    if (!EqC<Der>) return 53;
+    if (!EqC<Conv>) return 54;
+    if (EqC<NoEq>) return 55;            // no operator== anywhere
+    if (!NeC<OnlyEq>) return 56;         // `!=` rewritten from `==`
+    if (LtC<OnlyEq>) return 57;          // no `<`, no `<=>`
+    if (!LtTU<Wrap, int>) return 58;
+    if (!EqC<E>) return 59;
+    if (!EqC<EC>) return 60;
+    if (!EqC<int*>) return 61;
+    if (!EqC<Tm<int>>) return 62;
+    if (NeC<NoEq>) return 63;
+    if (!Addable<A2, B2>) return 64;     // A2::operator+(B2)
+    if (Addable<B2, A2>) return 65;
+    if (!LtC2<kk::S>) return 66;
+    return 42;
+}

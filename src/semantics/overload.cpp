@@ -4749,11 +4749,23 @@ bool qualified_member_provably_missing(const Node& qn,
 
     // Leg 2 — `T::leaf` where `T` is a template parameter: look the
     // member up on what the deduction bound `T` to.
-    if (qual->kind != NodeKind::NameRef) return false;
+    // H2 (#1573) — or a qualifier ALREADY substituted to a non-class
+    // type (`char::nope`: `used_template_default_prunes` and the
+    // partial-spec viability check substitute first and probe with an
+    // empty mapping) — the same `int::leaf` verdict as a bound one.
+    const bool substituted_scalar = (
+        qual->kind == NodeKind::BuiltinType
+        || qual->kind == NodeKind::PointerType
+        || qual->kind == NodeKind::ArrayType
+        || qual->kind == NodeKind::MemberPointerType
+        || qual->kind == NodeKind::QualifiedType
+        || qual->kind == NodeKind::ReferenceType);
+    if (qual->kind != NodeKind::NameRef && !substituted_scalar) return false;
     // A head that is not a template parameter of this candidate is
     // already concrete (the caller substituted first, or the source
     // spelled a concrete class): probe it as itself.
-    auto it = mapping.find(qual->text);
+    auto it = qual->kind == NodeKind::NameRef ? mapping.find(qual->text)
+                                              : mapping.end();
     const Node* bound = (it != mapping.end() && it->second) ? it->second
                                                              : qual;
     while (bound
@@ -4848,7 +4860,30 @@ bool signature_type_prunes(const Node& t,
             // one step, and probe what it names. Everything already
             // substituted: the recursive probe gets an empty mapping.
             SubstitutionResult sub = substitute(t, mapping, pack_mapping);
-            if (!sub.ok || !sub.tree) return false;
+            if (!sub.tree) return false;
+            // H2 (#1763) — a template-id whose ARGUMENT is a provably
+            // ill-formed type names nothing: [temp.alias]/2 + CWG1558,
+            // an alias template's arguments are substituted even when
+            // its body does not use them (`void_t<typename T::type>`
+            // is the detection idiom's whole point), and a class
+            // template-id with an ill-formed argument is ill-formed
+            // outright. Asked BEFORE the unfold, which discards them.
+            // #2135 — the arguments AS WRITTEN, under the caller's mapping:
+            // what a binding brings in is the use site's own (valid)
+            // argument and is never re-judged (`same<decltype(fo(1)),
+            // int>` matched `same<A, A>` and the bound `decltype` was
+            // probed — and refused — as if the pattern had written it).
+            if (t.children.size() >= 2 && t.children[1]
+                && t.children[1]->kind == NodeKind::TemplateArgList) {
+                for (const auto& a : t.children[1]->children) {
+                    if (a && a->kind != NodeKind::PackExpansion
+                        && signature_type_prunes(*a, mapping, pack_mapping,
+                                                 st, scope, param_list)) {
+                        return true;
+                    }
+                }
+            }
+            if (!sub.ok) return false;
             NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope);
             if (!unfolded) return false;
             // The alias body may itself be a wrapped type or another
@@ -4872,6 +4907,13 @@ bool type_provably_ill_formed(const Node& type, SymbolTable& st,
                               const Scope* scope) {
     return signature_type_prunes(type, SubstitutionMap{},
                                  SubstitutionPackMap{}, st, scope);
+}
+
+bool type_provably_ill_formed_under(const Node& pattern,
+                                    const SubstitutionMap& mapping,
+                                    const SubstitutionPackMap& pack_mapping,
+                                    SymbolTable& st, const Scope* scope) {
+    return signature_type_prunes(pattern, mapping, pack_mapping, st, scope);
 }
 
 // #2150 — [temp.deduct]/5: a default template argument that is USED
@@ -4927,7 +4969,12 @@ bool used_template_default_prunes(const Node& template_decl,
             if (!used || used->kind == NodeKind::PackExpansion) continue;
         }
         SubstitutionResult sd = substitute(*used, mapping, pack_mapping);
-        if (!sd.ok || !sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
+        // H2 (#1573) — `ok == false` is substitute()'s own "a qualifier
+        // slot holds a non-name" mark (`char::nope`); it still returns
+        // the tree, and the probe below decides what that shape means
+        // (a scalar qualifier is ill-formed, `const C::x` is not), so a
+        // marked tree is PROBED rather than skipped.
+        if (!sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
             continue;
         }
         if (signature_type_prunes(*sd.tree, SubstitutionMap{},

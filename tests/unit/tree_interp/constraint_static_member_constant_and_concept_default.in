@@ -1,0 +1,47 @@
+// H2 (#2050 #1623) — two constraint operands the evaluator read as
+// UNDECIDED (hence satisfied): a static constexpr data member
+// (`P::num`, of a plain class, of a class-template instance and of a
+// partial specialisation's instance) and a concept parameter left to
+// its default (`Small<long>` with `class U = char`). No std headers.
+template<long N> struct R { static constexpr long num = N; };
+template<long N> struct R2 { static constexpr long num = N; };
+template<> struct R2<7> { static constexpr long num = 100; };
+template<class T, class U> struct pair_num { static constexpr long num = 1; };
+template<class T> struct pair_num<T, T> { static constexpr long num = 2; };
+struct Q { static constexpr long num = 3; };
+
+template<class P> requires (P::num == 5) int f(P) { return 1; }
+int f(...) { return 2; }
+template<class P> requires (P::num % 10 == 0) int g(P) { return 1; }
+int g(...) { return 2; }
+
+template<class Rep, class P>
+struct D {
+    Rep rep_;
+    constexpr explicit D(Rep r) : rep_(r) {}
+    template<class Rep2, class P2> requires (P2::num % P::num == 0)
+    constexpr D(const D<Rep2, P2>& d) : rep_(d.rep_ + 100) {}
+};
+
+template<class T, class U = char>
+concept Small = sizeof(T) <= sizeof(U);
+template<class T, class U = T*>
+concept PtrSized = sizeof(U) == sizeof(void*);
+
+
+int main() {
+    if (f(R<1>{}) != 2) return 50;
+    if (f(Q{}) != 2) return 51;
+    if (f(R<5>{}) != 1) return 52;
+    if (g(R2<7>{}) != 1) return 53;          // the explicit spec's 100
+    if (g(R2<8>{}) != 2) return 54;
+    if (g(pair_num<int, long>{}) != 2) return 55;
+    D<long, R<1000>> c(1);
+    D<long, R<1>> a = c;                     // 1000 % 1 == 0: the template
+    if (a.rep_ != 101) return 56;
+    if (Small<long>) return 57;
+    if (!Small<char>) return 58;
+    if (!Small<long, long>) return 59;
+    if (!PtrSized<char>) return 60;
+    return 42;
+}
