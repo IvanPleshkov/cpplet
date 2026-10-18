@@ -1,0 +1,38 @@
+// #2195: lambda mutability does not change the captured this pointer.
+struct H { int g() { return 1; } int g() const { return 2; } };
+struct C {
+    H n;
+    mutable H m;
+    int mutable_field() const { return [this] { return m.g(); }(); }
+    int auto_pointer() const { auto p = this; return p->n.g(); }
+    int implicit() const { return [this] { return n.g(); }(); }
+    int explicit_() const { return [this] { return this->n.g(); }(); }
+    int mutable_() const { return [this]() mutable { return n.g(); }(); }
+    int nested() const { return [this] { return [this] { return n.g(); }(); }(); }
+    int default_() const { return [&] { return n.g(); }(); }
+    int nonconst() { return [this] { return n.g(); }(); }
+};
+struct MemberTemplate {
+    H n;
+    template<class T> int get(T) const { return [this] { return n.g(); }(); }
+};
+template<class T> struct ClassTemplate {
+    H n;
+    int get() const { return [this] { return n.g(); }(); }
+};
+int main() {
+    C c;
+    if (c.implicit() != 2) return 50;
+    if (c.explicit_() != 2) return 51;
+    if (c.mutable_() != 2) return 52;
+    if (c.nested() != 2) return 53;
+    if (c.default_() != 2) return 54;
+    if (c.nonconst() != 1) return 55;
+    MemberTemplate m;
+    if (m.get(0) != 2) return 56;
+    ClassTemplate<int> t;
+    if (t.get() != 2) return 57;
+    if (c.mutable_field() != 1) return 58;
+    if (c.auto_pointer() != 2) return 59;
+    return 42;
+}

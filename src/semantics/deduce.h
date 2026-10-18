@@ -49,6 +49,10 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// The lexical `this` pointer, including the enclosing member's cv.
+// Also used to type a lambda's captured `this` before body rewriting.
+NodePtr infer_this_type(const Node& source, const Scope* scope);
+
 // #2076 — the DATA MEMBER a member access `a.m` / `p->m` names: its
 // pin when the resolver set one, otherwise the declaration the class
 // lookup of `infer_type`'s MemberAccess arm finds (the ONE lookup the

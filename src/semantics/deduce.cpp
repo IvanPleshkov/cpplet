@@ -3294,6 +3294,47 @@ static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
     return false;
 }
 
+NodePtr infer_this_type(const Node& source, const Scope* scope) {
+    const Node* member = nullptr;
+    for (const Scope* s = scope; s; s = s->parent) {
+        // Original lambda bodies have lexical function scopes too; their
+        // qualifiers belong to operator(), not to the captured object.
+        if (!member && s->kind == ScopeKind::Function && s->ast_node
+            && s->ast_node->kind != NodeKind::LambdaExpr) {
+            member = s->ast_node;
+        }
+        if (s->kind != ScopeKind::Class || !s->owning_decl
+            || s->owning_decl->name.empty()) continue;
+        auto object = std::make_unique<Node>();
+        object->kind = NodeKind::NameRef;
+        object->text = s->owning_decl->name;
+        object->resolved_decl = const_cast<Declaration*>(s->owning_decl);
+        object->start_loc = source.start_loc;
+        object->end_loc = source.end_loc;
+        auto qualify = [&](KeywordId cv) {
+            auto q = std::make_unique<Node>();
+            q->kind = NodeKind::QualifiedType;
+            q->keyword_id = cv;
+            q->start_loc = source.start_loc;
+            q->end_loc = source.end_loc;
+            q->children.push_back(std::move(object));
+            object = std::move(q);
+        };
+        if (member && (member->kind == NodeKind::FuncDef
+                       || member->kind == NodeKind::FuncDecl)) {
+            if (member->keyword_id == KeywordId::Const) qualify(KeywordId::Const);
+            if (member->is_volatile_method) qualify(KeywordId::Volatile);
+        }
+        auto ptr = std::make_unique<Node>();
+        ptr->kind = NodeKind::PointerType;
+        ptr->start_loc = source.start_loc;
+        ptr->end_loc = source.end_loc;
+        ptr->children.push_back(std::move(object));
+        return ptr;
+    }
+    return nullptr;
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -3323,39 +3364,8 @@ NodePtr infer_type(const Node& expr,
         }
     }
     switch (expr.kind) {
-        case NodeKind::ThisExpr: {
-            // `this` in a non-static member function — its type is
-            // `Cls*` (or `const Cls*` when the method is const, but
-            // we don't model cv at the AST-inference layer). Walk
-            // the scope chain to the enclosing Class scope and
-            // build a PointerType wrapping a NameRef of the class.
-            // Required by `MemberAccess(ThisExpr, member)` arg
-            // inference at call sites like
-            // `allocator_traits<…>::construct(this->_alloc, p, x)`
-            // inside a method body — without it, deduction at the
-            // call rejects the candidate because arg 0 has no
-            // inferable type.
-            for (const Scope* s = scope; s; s = s->parent) {
-                if (s->kind == ScopeKind::Class
-                    && s->owning_decl
-                    && !s->owning_decl->name.empty()) {
-                    auto cls_ref = std::make_unique<Node>();
-                    cls_ref->kind = NodeKind::NameRef;
-                    cls_ref->text = s->owning_decl->name;
-                    cls_ref->resolved_decl =
-                        const_cast<Declaration*>(s->owning_decl);
-                    cls_ref->start_loc = expr.start_loc;
-                    cls_ref->end_loc = expr.end_loc;
-                    auto ptr = std::make_unique<Node>();
-                    ptr->kind = NodeKind::PointerType;
-                    ptr->start_loc = expr.start_loc;
-                    ptr->end_loc = expr.end_loc;
-                    ptr->children.push_back(std::move(cls_ref));
-                    return ptr;
-                }
-            }
-            return nullptr;
-        }
+        case NodeKind::ThisExpr:
+            return infer_this_type(expr, scope);
         case NodeKind::IntegerLit: {
             // Honour the literal's lexed suffix so `0u`, `0ul`,
             // `0ull` round-trip as their declared types. Template

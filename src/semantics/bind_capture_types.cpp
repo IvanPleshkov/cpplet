@@ -1574,13 +1574,11 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                 // `[*this]` — store the object by value.
                 field.children[0] = std::move(name);
             } else {
-                // `[this]` — store a pointer.
-                auto ptr = std::make_unique<Node>();
-                ptr->kind = NodeKind::PointerType;
-                ptr->start_loc = field.start_loc;
-                ptr->end_loc = field.end_loc;
-                ptr->children.push_back(std::move(name));
-                field.children[0] = std::move(ptr);
+                // #2195: the captured pointer retains the enclosing
+                // member's cv, independently of lambda mutability.
+                if (NodePtr ptr = infer_this_type(cap, enclosing)) {
+                    field.children[0] = std::move(ptr);
+                }
             }
             continue;
         }

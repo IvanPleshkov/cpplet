@@ -6473,11 +6473,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             if (e.star_this) {
                 ftype = std::move(name);
             } else {
-                ftype = std::make_unique<Node>();
-                ftype->kind = NodeKind::PointerType;
-                ftype->start_loc = le.start_loc;
-                ftype->end_loc = le.end_loc;
-                ftype->children.push_back(std::move(name));
+                // #2195: preserve the instance member's cv exactly as
+                // the primary capture and ordinary `this` inference do.
+                ftype = infer_this_type(le, class_scope->lambda_enclosing);
+                if (!ftype) return false;
             }
             auto vd = std::make_unique<Node>();
             vd->kind = NodeKind::VarDecl;
