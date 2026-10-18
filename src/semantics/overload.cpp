@@ -8341,6 +8341,21 @@ RecvCv pointee_type_cv(const Node* t) {
     return type_node_cv(t->children[0].get());
 }
 
+// #970 — cv selection must read the same alias-template reduction as
+// receiver lookup. Otherwise `Parent = conditional_t<C, const V, V>`
+// makes the class visible but keeps its cv unknown, and a mutable
+// overload can win for C=true. Normalize only the owned inferred copy;
+// declaration types and the expression's inherited cv stay untouched.
+RecvCv declared_receiver_cv(const Node* t, bool pointee, SymbolTable* st) {
+    NodePtr reduced;
+    if (t && st && operand_type_spells_alias_template(*t)) {
+        reduced = deep_copy(*t);
+        reduce_inferred_operand_type(reduced, *st);
+        t = reduced.get();
+    }
+    return pointee ? pointee_type_cv(t) : type_node_cv(t);
+}
+
 // #2043 r3 — is the declared type node `t` a REFERENCE, three-valued:
 // the ONE reader of "reference or not" for a receiver's declared /
 // cast-target / functional-cast type. It follows plain aliases (and
@@ -8582,12 +8597,13 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
     if (e.kind == NodeKind::NameRef) {
         const Declaration* d = e.resolved_decl;
         const Node* t = declared_type_of(d);
-        if (pointee) return pointee_type_cv(t);
+        if (pointee) return declared_receiver_cv(t, true, st);
         // #2076 — a data member whose class name is unpinned
         // (`std::vector<Ctrl> ctrl_;`) is proven a class by lookup.
         const bool plain_class = st && d && d->kind == DeclKind::Variable
             && unpinned_field_type_is_class(*d, *st);
-        const RecvCv own = plain_class ? RecvCv::NonConst : type_node_cv(t);
+        const RecvCv own = plain_class ? RecvCv::NonConst
+                                       : declared_receiver_cv(t, false, st);
         // A non-static data member named bare is `this->m`: its cv is
         // the enclosing member function's (unless `mutable`, a
         // reference, or const-declared itself).
@@ -8607,10 +8623,11 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         const Declaration* f = access_member_decl(e, st, scope);
         const Node* ft = declared_type_of(f);
         if (!ft) return RecvCv::Unknown;
-        if (pointee) return pointee_type_cv(ft);
+        if (pointee) return declared_receiver_cv(ft, true, st);
         // #2076 — an unpinned class name is proven by lookup instead.
         const bool plain_class = st && unpinned_field_type_is_class(*f, *st);
-        const RecvCv own = plain_class ? RecvCv::NonConst : type_node_cv(ft);
+        const RecvCv own = plain_class ? RecvCv::NonConst
+                                       : declared_receiver_cv(ft, false, st);
         if (own == RecvCv::Const) return RecvCv::Const;
         if (own == RecvCv::Unknown) return RecvCv::Unknown;
         // #2076 — a STATIC data member named through an object is not a
@@ -8641,7 +8658,7 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         }
         const Node* rt = value_category::func_return_slot(*fd->ast_node);
         if (!rt) return RecvCv::Unknown;
-        return pointee ? pointee_type_cv(rt) : type_node_cv(rt);
+        return declared_receiver_cv(rt, pointee, st);
     }
     // #2043 r2 — an operator the resolver dispatched to a user-defined
     // `operatorX` (`v[i]`, `*it`) is a call: its object is its declared
@@ -8654,14 +8671,14 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         const Node* rt =
             value_category::func_return_slot(*e.resolved_decl->ast_node);
         if (!rt) return RecvCv::Unknown;
-        return pointee ? pointee_type_cv(rt) : type_node_cv(rt);
+        return declared_receiver_cv(rt, pointee, st);
     }
     // #2043 r2 — a cast's object is its TARGET type's (`static_cast<O&>`,
     // `(const O&)o`, `static_cast<O&&>`).
     if ((e.kind == NodeKind::NamedCast || e.kind == NodeKind::CastExpr)
         && !e.children.empty() && e.children[0]) {
         const Node* t = e.children[0].get();
-        return pointee ? pointee_type_cv(t) : type_node_cv(t);
+        return declared_receiver_cv(t, pointee, st);
     }
     return RecvCv::Unknown;
 }
@@ -8991,6 +9008,15 @@ void resolve_member_call(SymbolTable& st,
     NodePtr recv_type = infer_type(*member_access.children[0], st, scope,
                                    &registry);
     if (!recv_type) return;
+    // #970 — the receiver's alias-template identity is the same for
+    // member selection and member type inference. In particular a
+    // member alias `Parent = conditional_t<..., const View, View>`
+    // must expose View before the lookup path is built, not the alias
+    // template's primary. The shared operand reducer keeps cv intact
+    // and declines dependent / incomplete reductions.
+    if (operand_type_spells_alias_template(*recv_type)) {
+        reduce_inferred_operand_type(recv_type, st);
+    }
 
     // `->` follows a pointer first; strip the outermost PointerType.
     // Then peel cv-qualifiers / references so a `const` (or ref)

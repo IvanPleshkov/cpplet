@@ -1,0 +1,26 @@
+// #970: actually dereference transform_view's nested iterator. The
+// earlier transform tests checked size() without calling operator*.
+#include <ranges>
+#include <vector>
+int main() {
+    std::vector<int> values = {1, 2, 3};
+    auto view = std::ranges::transform_view(values,
+        [](int n) { return n * 10; });
+    int sum = 0;
+    int count = 0;
+    for (int value : view) {
+        sum += value;
+        ++count;
+    }
+    if (sum != 60) return 50;
+    if (count != 3) return 51;
+    auto it = view.begin();
+    if (*it != 10) return 52;
+    ++it;
+    if (*it != 20) return 53;
+    ++it;
+    if (*it != 30) return 54;
+    ++it;
+    if (it != view.end()) return 55;
+    return 42;
+}

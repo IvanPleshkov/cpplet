@@ -411,10 +411,12 @@ void reduce_inferred_alias_ids(NodePtr& slot, SymbolTable& st);
 // by its one producer `infer_operand_type` (deduce.h), which every
 // operator-site classifier, ADL and both rankers read:
 // `reduce_inferred_alias_ids`
-// plus ONE extra leaf hop — a (member) alias NAME whose target is an
-// alias-template id (`using IndexType = conditional_t<…, ptrdiff_t,
-// Bound>;`) is replaced by that id's reduction ([temp.alias]/2: it
-// names the aliased type). Anything not reducible stays byte-identical.
+// plus ONE extra leaf expansion — a (member) alias NAME or chain of
+// pinned bare aliases whose target is an alias-template id (`using
+// IndexType = conditional_t<…, ptrdiff_t, Bound>;`) is replaced by that
+// id's reduction ([temp.alias]/2: it names the aliased type). Wrappers
+// on the alias target are never discarded. Anything not reducible
+// stays byte-identical.
 // `operand_type_spells_alias_template` is the cheap guard: true when
 // the reduction could change anything.
 void reduce_inferred_operand_type(NodePtr& slot, SymbolTable& st);

@@ -5690,8 +5690,19 @@ NodePtr infer_type(const Node& expr,
             // lookup below cannot reach until that member's class is
             // instantiated. Reduced as an operand's type is (the
             // member-alias reduction needs no instance).
-            if (t_unevaluated_operand
-                && unevaluated_type_spells_reducible_alias(*recv)) {
+            // #970 — an evaluated receiver can name the same alias-
+            // template through a member alias (`using Parent =
+            // conditional_t<Const, const View, View>; Parent* parent`).
+            // The name-alias chase below exposes the template-id AFTER
+            // the template-id reducer has run. Normalize this spelling
+            // with the existing operand-type funnel before either peel,
+            // preserving the receiver's pointer / reference / cv shape.
+            // Keep the broader qualified-member guard unevaluated-only
+            // (#2136): a class-template argument's written member alias
+            // can still be part of the instance lookup contract.
+            if (operand_type_spells_alias_template(*recv)
+                || (t_unevaluated_operand
+                    && unevaluated_type_spells_reducible_alias(*recv))) {
                 reduce_inferred_operand_type(recv, st);
             }
             const Node* base = recv.get();

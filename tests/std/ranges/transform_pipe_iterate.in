@@ -1,0 +1,19 @@
+// #970: a piped transform must iterate and retain the callable's state.
+#include <ranges>
+#include <vector>
+int main() {
+    std::vector<int> values = {1, 2, 3};
+    int factor = 10;
+    auto view = values | std::views::transform(
+        [factor](int n) { return n * factor; });
+    factor = 20;
+    int sum = 0;
+    int count = 0;
+    for (int value : view) {
+        sum += value;
+        ++count;
+    }
+    if (sum != 60) return 50;
+    if (count != 3) return 51;
+    return 42;
+}

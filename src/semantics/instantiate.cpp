@@ -4942,12 +4942,15 @@ const Node* operand_alias_template_leaf(const Node& t, const Node** leaf_out) {
     }
     if (leaf_out) *leaf_out = leaf;
     const Node* tid = leaf;
-    if (tid->kind == NodeKind::NameRef && tid->resolved_decl
-        && tid->resolved_decl->ast_node
-        && tid->resolved_decl->ast_node->kind == NodeKind::UsingAliasDecl
-        && tid->resolved_decl->ast_node->children.size() >= 2
-        && tid->resolved_decl->ast_node->children[1]) {
-        tid = tid->resolved_decl->ast_node->children[1].get();
+    // #970 — aliases compose: Parent2 = Parent = conditional_t<...>
+    // denotes the same type as Parent. Follow only bare alias-name
+    // hops here, so no cv / reference wrapper can be discarded when
+    // the leaf is replaced by the reduced template-id below.
+    for (int hop = 0; hop < kArgReductionBackstop
+                      && tid->kind == NodeKind::NameRef; ++hop) {
+        const Node* next = value_category::alias_hop_through_pin(tid);
+        if (!next || next == tid) break;
+        tid = next;
     }
     if (tid->kind != NodeKind::TemplateId
         || !template_id_names_alias_template(*tid)) {

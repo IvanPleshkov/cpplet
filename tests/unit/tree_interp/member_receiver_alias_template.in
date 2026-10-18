@@ -1,0 +1,50 @@
+// #970: member lookup and auto deduction must see through an alias
+// naming an alias-template specialization, preserving its const.
+template<bool B, class T, class F> struct Choose { using type = T; };
+template<class T, class F> struct Choose<false, T, F> { using type = F; };
+template<bool B, class T, class F>
+using choose_t = typename Choose<B, T, F>::type;
+
+struct Object {
+    int value;
+    int get() { return value; }
+    int get() const { return value + 10; }
+};
+template<bool C> struct Reader {
+    using Parent = choose_t<C, const Object, Object>;
+    using ParentAgain = Parent;
+    ParentAgain* parent;
+    auto get() const { return parent->get(); }
+    auto value() const { return parent->value; }
+};
+
+template<class F> struct View {
+    F fun;
+    template<bool C> struct Iterator {
+        using Parent = choose_t<C, const View, View>;
+        Parent* parent;
+        int* current;
+        decltype(auto) operator*() const { return parent->fun(*current); }
+    };
+    using iterator = Iterator<false>;
+    iterator begin(int* p) { return iterator{this, p}; }
+};
+
+int main() {
+    Object object{3};
+    Reader<false> mutable_reader{&object};
+    Reader<true> const_reader{&object};
+    if (mutable_reader.get() != 3) return 50;
+    if (const_reader.get() != 13) return 51;
+    if (mutable_reader.value() != 3) return 52;
+    if (const_reader.value() != 3) return 53;
+
+    int n = 4;
+    auto f = [](int v) { return v * 10; };
+    View<decltype(f)> view{f};
+    auto it = view.begin(&n);
+    if (*it != 40) return 54;
+    n = 6;
+    if (*it != 60) return 55;
+    return 42;
+}
