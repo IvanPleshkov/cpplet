@@ -1,0 +1,28 @@
+// #2174: qualified lookup unions own, sibling and nested inline members.
+namespace Own {
+int f(int*) { return 50; }
+inline namespace V { int f(long) { return 42; } }
+}
+namespace Siblings {
+inline namespace A { int f(int*) { return 50; } }
+inline namespace B { int f(long) { return 42; } }
+}
+namespace Nested {
+int f(int*) { return 50; }
+inline namespace A {
+int f(char*) { return 51; }
+inline namespace B { int f(long) { return 42; } }
+}
+}
+namespace Best {
+int f(long) { return 42; }
+inline namespace V { int f(int) { return 50; } }
+}
+int main() {
+    long value = 0;
+    if (Own::f(value) != 42) return 50;
+    if (Siblings::f(value) != 42) return 51;
+    if (Nested::f(value) != 42) return 52;
+    if (Best::f(value) != 42) return 53;
+    return 42;
+}

@@ -1,0 +1,14 @@
+// #2174: another TU's inline candidate cannot hide our unnamed member.
+namespace Local {
+namespace { int f(int) { return 42; } }
+}
+namespace Direct {
+int f(int) { return 42; }
+}
+namespace Imported { using namespace Direct; }
+int main() {
+    if (Local::f(0) != 42) return 50;
+    if (Direct::f(0L) != 42) return 51;
+    if (Imported::f(0L) != 42) return 52;
+    return 42;
+}

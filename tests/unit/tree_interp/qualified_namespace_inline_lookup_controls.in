@@ -1,0 +1,33 @@
+namespace Outer {
+inline namespace V {
+namespace Detail {
+int f(int*) { return 50; }
+inline namespace Next { int f(long) { return 42; } }
+}
+}
+}
+namespace Alias = Outer::Detail;
+namespace Imported { using namespace Outer::Detail; }
+using Outer::Detail::f;
+namespace Identity {
+inline namespace V { int g(long) { return 42; } }
+using V::g;
+using V::g;
+}
+namespace Hidden {
+int f(int) { return 42; }
+namespace { int f(int) { return 50; } }
+}
+namespace InlineFirst {
+namespace { int f(int) { return 50; } }
+inline namespace V { int f(int) { return 42; } }
+}
+int main() {
+    if (Alias::f(0L) != 42) return 50;
+    if (Imported::f(0L) != 42) return 51;
+    if (f(0L) != 42) return 52;
+    if (Identity::g(0L) != 42) return 53;
+    if (Hidden::f(0) != 42) return 54;
+    if (InlineFirst::f(0) != 42) return 55;
+    return 42;
+}

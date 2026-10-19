@@ -1229,6 +1229,53 @@ void collect_from_bases(const Declaration* cls,
     member_lookup::append_unique(out, s.decls);
 }
 
+// #2174: qualified namespace lookup includes every named inline child,
+// even when the enclosing namespace already declares the name. Keep the
+// union in the caller's frame: alias_target_scope can reenter lookup while
+// the caller is iterating it (#387). Unnamed namespaces are using-directive
+// nominees, not part of this direct set; Scope stores them in the same
+// child list for its older first-hit lookup.
+void append_named_inline_members(const Scope* ns, std::string_view name,
+                                 std::vector<Declaration*>& out,
+                                 std::uint32_t tu) {
+    auto own = ns->by_name.find(name);
+    if (own != ns->by_name.end()) {
+        for (Declaration* d : own->second) {
+            if (!visible_in_tu(d, tu)) continue;
+            if (std::find(out.begin(), out.end(), d) == out.end())
+                out.push_back(d);
+        }
+    }
+    for (const Scope* child : ns->inline_namespace_children) {
+        if (child && !child->is_unnamed_namespace)
+            append_named_inline_members(child, name, out, tu);
+    }
+}
+
+const std::vector<Declaration*>* qualified_direct_members(
+    const Scope* scope, std::string_view name,
+    std::vector<Declaration*>& storage, std::uint32_t tu) {
+    if (!scope_pred::is_namespace_like(scope)
+        || scope->inline_namespace_children.empty())
+        return scope->find_direct(name);
+    // A declaration invisible in this TU cannot hide an unnamed child.
+    append_named_inline_members(scope, name, storage, tu);
+    if (!storage.empty()) return &storage;
+    // Preserve the first-child fallback only when no visible own/named
+    // inline declaration hides it. A foreign-only bucket must not hide a
+    // later child visible in this TU, nor revive an invisible own bucket.
+    for (const Scope* child : scope->inline_namespace_children) {
+        if (!child) continue;
+        if (const auto* hit = child->find_direct(name)) {
+            for (Declaration* d : *hit) {
+                if (visible_in_tu(d, tu)) storage.push_back(d);
+            }
+            if (!storage.empty()) return &storage;
+        }
+    }
+    return nullptr;
+}
+
 // [namespace.qual]: qualified lookup of `N::name` searches N's own
 // declarations first and, on a miss, the namespaces nominated by the
 // using-directives in N — transitively, since a nominated namespace's
@@ -1251,23 +1298,28 @@ void collect_from_bases(const Declaration* cls,
 void collect_from_using_directives(const Scope* ns,
                                    std::string_view name,
                                    std::vector<Declaration*>& out,
-                                   std::unordered_set<const Scope*>& seen) {
+                                   std::unordered_set<const Scope*>& seen,
+                                   std::uint32_t tu) {
     if (!ns) return;
     for (const Scope* ud : ns->using_directives) {
         if (!ud) continue;
         if (!seen.insert(ud).second) continue;
-        const auto* hit = ud->find_direct(name);
-        if (hit && !hit->empty()) {
+        std::vector<Declaration*> direct_storage;
+        const auto* hit = qualified_direct_members(ud, name, direct_storage, tu);
+        bool visible_hit = false;
+        if (hit) {
             for (Declaration* d : *hit) {
+                if (!visible_in_tu(d, tu)) continue;
+                visible_hit = true;
                 bool dup = false;
                 for (Declaration* e : out) {
                     if (e == d) { dup = true; break; }
                 }
                 if (!dup) out.push_back(d);
             }
-            continue;  // ud's own declarations hide its nominees
         }
-        collect_from_using_directives(ud, name, out, seen);
+        if (visible_hit) continue;  // ud's own declarations hide its nominees
+        collect_from_using_directives(ud, name, out, seen, tu);
     }
 }
 
@@ -2006,7 +2058,9 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     if (!current) return result;  // not a namespace/class
 
     for (std::size_t i = 1; i < req.path.size(); ++i) {
-        const auto* hit = current->find_direct(req.path[i]);
+        std::vector<Declaration*> direct_storage;
+        const auto* hit = qualified_direct_members(current, req.path[i],
+                                                   direct_storage, tu);
         // A class TEMPLATE's Declaration introduces the TemplateParams
         // wrapper, not the class body — stepping into `A` for `A::f`
         // (or `A<int>::f`) lands in a scope holding only `T`, and the
@@ -2074,7 +2128,7 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
             && !current->using_directives.empty()) {
             std::unordered_set<const Scope*> seen_ns;
             collect_from_using_directives(current, req.path[i], ud_hits,
-                                          seen_ns);
+                                          seen_ns, tu);
             if (!ud_hits.empty()) hit = &ud_hits;
         }
         if (!hit) return {};
