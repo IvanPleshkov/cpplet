@@ -1335,6 +1335,7 @@ int Compiler::run_pipeline(Stage stop) {
         // specializations against the arg nodes — the symbolic form always
         // fell through to the primary (#494).
         STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
+        STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_));
         STEP("fold_variable_templates", semantics::fold_variable_templates(*root, &st));
         // CB-213: rebind `Declaration::constraint_expr` raw pointers that may
         // now reference freed Nodes after fold rewrites.

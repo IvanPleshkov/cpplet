@@ -1,0 +1,21 @@
+// #2208: a volatile read is not a converted constant expression.
+template<int N> struct K { static constexpr int value = N; };
+template<auto N> struct A { static constexpr int value = N; };
+template<int N> int function() { return N; }
+volatile const int value = 42;
+const volatile int east = 42;
+using Volatile = const volatile int;
+Volatile alias = 42;
+volatile int mutable_value = 42;
+const int chain = value;
+int main() {
+    int a = K<value>::value;
+    int b = K<east>::value;
+    int c = K<alias>::value;
+    int d = K<mutable_value>::value;
+    int e = K<(value + 0)>::value;
+    int f = A<value>::value;
+    int g = K<chain>::value;
+    int h = function<value>();
+    return a + b + c + d + e + f + g + h;
+}

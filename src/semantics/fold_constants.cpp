@@ -2207,6 +2207,62 @@ bool map_un_op(PunctuatorId p, bool postfix, ir::UnOp& out) {
     }
 }
 
+// #2208: prove top-level volatile through pinned aliases only. A pointer
+// stops the walk: volatile on its pointee does not qualify the object.
+bool volatile_object_type(const Node* type) {
+    for (int depth = 0; type && depth < kMaxFoldDepth; ++depth) {
+        if (type->is_dependent) return false;
+        if (type->kind == NodeKind::QualifiedType) {
+            if (type->keyword_id == KeywordId::Volatile) return true;
+            type = type->children.empty() ? nullptr : type->children[0].get();
+            continue;
+        }
+        const Node* next = value_category::alias_hop_through_pin(type);
+        if (!next) return false;
+        type = next;
+    }
+    return false;
+}
+
+const Node* named_builtin_object_type(const Node& name) {
+    const Declaration* d = name.resolved_decl;
+    if (!d && name.kind == NodeKind::QualifiedName && !name.children.empty()
+        && name.children.back()) d = name.children.back()->resolved_decl;
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node
+        || d->ast_node->kind != NodeKind::VarDecl
+        || d->ast_node->children.empty() || !d->ast_node->children[0])
+        return nullptr;
+    const Node* type = d->ast_node->children[0].get();
+    const Node* builtin = nttp_param_builtin(*type);
+    return builtin && builtin->keyword_id != KeywordId::Auto ? type : nullptr;
+}
+
+// Before overload resolution, a missing operator pin does not establish
+// builtin semantics. Prove primitive operands before treating an operator
+// as a read: operator+(const volatile int&, C) need not read its reference.
+bool builtin_value_operand(const Node& expr, int depth = 0) {
+    if (depth >= kMaxFoldDepth || expr.is_dependent || !expr.ud_suffix.empty())
+        return false;
+    if (is_template_arg_literal(expr)) return true;
+    if (expr.kind == NodeKind::NameRef || expr.kind == NodeKind::QualifiedName)
+        return named_builtin_object_type(expr) != nullptr;
+    if (expr.kind == NodeKind::SizeofExpr || expr.kind == NodeKind::SizeofType)
+        return true;
+    if (expr.kind == NodeKind::ParenExpr || expr.kind == NodeKind::BinaryOp
+        || expr.kind == NodeKind::TernaryExpr
+        || (expr.kind == NodeKind::UnaryOp
+            && (expr.punct_id == PunctuatorId::Plus
+                || expr.punct_id == PunctuatorId::Minus
+                || expr.punct_id == PunctuatorId::Tilde
+                || expr.punct_id == PunctuatorId::LogicalNot))) {
+        if (expr.children.empty()) return false;
+        for (const auto& child : expr.children)
+            if (!child || !builtin_value_operand(*child, depth + 1)) return false;
+        return true;
+    }
+    return false;
+}
+
 // The initializer of the constant variable a name refers to, or null
 // when the name is anything else (a mutable variable, a parameter, a
 // type, an unresolved name). Qualified spellings (`S::m`) may pin the
@@ -2225,6 +2281,7 @@ const Node* constant_var_initializer(const Node& name) {
         return nullptr;
     }
     const Node* type = var->children[0].get();
+    if (volatile_object_type(type)) return nullptr;
     const bool const_object = type && type->kind == NodeKind::QualifiedType
                               && value_category::is_const_qualified_type(type);
     if (!d->is_constexpr && !const_object) return nullptr;
@@ -2414,6 +2471,90 @@ const Node* non_constant_call_in(const Node& expr, ir::Module& m, int depth) {
     return nullptr;
 }
 
+// A one-sided proof of an evaluated volatile lvalue-to-rvalue conversion.
+// Only scalar value contexts recurse. In particular, sizeof/decltype,
+// address-taking, reference binding and unknown call signatures do not.
+const Node* volatile_read_in(const Node& expr, int depth = 0) {
+    if (depth >= kMaxFoldDepth || expr.is_dependent) return nullptr;
+    if (expr.resolved_decl && expr.resolved_decl->kind == DeclKind::Function)
+        return nullptr;
+    if (expr.kind == NodeKind::NameRef || expr.kind == NodeKind::QualifiedName) {
+        const Node* type = named_builtin_object_type(expr);
+        if (!type) return nullptr;
+        if (volatile_object_type(type)) return &expr;
+        const Node* init = constant_var_initializer(expr);
+        return init ? volatile_read_in(*init, depth + 1) : nullptr;
+    }
+    if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1)
+        return volatile_read_in(*expr.children[0], depth + 1);
+    if (expr.kind == NodeKind::UnaryOp && expr.children.size() == 1) {
+        if (!builtin_value_operand(expr)) return nullptr;
+        if (expr.punct_id == PunctuatorId::Plus
+            || expr.punct_id == PunctuatorId::Minus
+            || expr.punct_id == PunctuatorId::Tilde
+            || expr.punct_id == PunctuatorId::LogicalNot)
+            return volatile_read_in(*expr.children[0], depth + 1);
+        return nullptr;
+    }
+    if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2) {
+        if (!builtin_value_operand(expr)) return nullptr;
+        if (const Node* bad = volatile_read_in(*expr.children[0], depth + 1))
+            return bad;
+        if (expr.punct_id == PunctuatorId::LogicalAnd
+            || expr.punct_id == PunctuatorId::LogicalOr) {
+            const auto lhs = nttp_value(*expr.children[0]);
+            if (!lhs || (expr.punct_id == PunctuatorId::LogicalAnd && !*lhs)
+                || (expr.punct_id == PunctuatorId::LogicalOr && *lhs))
+                return nullptr;
+        }
+        return volatile_read_in(*expr.children[1], depth + 1);
+    }
+    if (expr.kind == NodeKind::TernaryExpr && expr.children.size() == 3) {
+        if (!builtin_value_operand(expr)) return nullptr;
+        if (const Node* bad = volatile_read_in(*expr.children[0], depth + 1))
+            return bad;
+        const auto condition = nttp_value(*expr.children[0]);
+        return condition ? volatile_read_in(
+            *expr.children[*condition ? 1 : 2], depth + 1) : nullptr;
+    }
+    return nullptr;
+}
+
+void validate_volatile_nttp_args(const Node& tid, Diagnostics& diag) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) return;
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back()) d = head.children.back()->resolved_decl;
+    if (!d || !d->template_decl_node) return;
+    const Node& td = *d->template_decl_node;
+    if (td.kind != NodeKind::TemplateDecl || td.children.empty()
+        || !td.children[0] || td.children[0]->kind != NodeKind::TemplateParamList)
+        return;
+    const Node& params = *td.children[0];
+    const Node& args = *tid.children[1];
+    const std::size_t count = std::min(params.children.size(), args.children.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const Node* param = params.children[i].get();
+        if (!param || param->is_pack) break;
+        if (param->kind != NodeKind::TemplateNonTypeParam
+            || param->children.empty() || !param->children[0] || !args.children[i])
+            continue;
+        // Fixed integral/enum value parameters and plain auto require a
+        // value. decltype(auto) may instead deduce an object reference.
+        const Node* type = nttp_param_builtin(*param->children[0]);
+        if (nttp_identity_of_param(*param) != NttpIdentity::Value
+            && !(type && type->keyword_id == KeywordId::Auto)) continue;
+        if (const Node* bad = volatile_read_in(*args.children[i])) {
+            diag.error(loc_of_node(*bad),
+                "template argument is not a constant expression:"
+                " read of a volatile-qualified object");
+        }
+    }
+}
+
 NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
                                ir::Backend& backend, Diagnostics& /*diag*/) {
     auto ir_expr = lower_for_fold(expr, m);
@@ -2430,6 +2571,17 @@ NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
 }
 
 }  // namespace
+
+void validate_volatile_template_args(const Node& n, Diagnostics& diag) {
+    // Dependent bodies and substitution requirements own their diagnostics;
+    // eagerly copied member ASTs are not evidence that a body is instantiated.
+    if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr)
+        return;
+    validate_volatile_nttp_args(n, diag);
+    for (const auto& child : n.children) {
+        if (child) validate_volatile_template_args(*child, diag);
+    }
+}
 
 bool fold_template_arg_constants_with_backend(Node& n,
                                                 ir::Module& module,

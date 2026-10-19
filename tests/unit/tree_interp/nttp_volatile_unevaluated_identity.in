@@ -1,0 +1,41 @@
+// #2208: volatile object identity and unevaluated operands do not read it.
+template<int N> struct K { static constexpr int value = N; };
+template<const volatile int&> struct R { static constexpr int value = 42; };
+template<const volatile int*> struct P { static constexpr int value = 42; };
+volatile const int value = 9;
+const int plain = 42;
+constexpr int constant = 42;
+using ConstInt = const int;
+ConstInt alias = 42;
+struct Source { inline static volatile const int value = 9; };
+template<class T> struct Unused {
+    int member() { return K<T::value>::value; }
+};
+struct Object {};
+constexpr int operator+(const volatile Object&, int) { return 42; }
+volatile const Object object;
+constexpr int operator+(const volatile int&, Object) { return 42; }
+struct IgnoreRead {
+    constexpr IgnoreRead(const volatile int&) {}
+    constexpr operator int() const { return 42; }
+};
+const IgnoreRead ignored = value;
+constexpr int operator+(const IgnoreRead&) { return 42; }
+int main() {
+    Unused<Source> unused;
+    if (K<sizeof(value)>::value != sizeof(int)) return 50;
+    if (K<false && value>::value != 0) return 51;
+    if (K<true || value>::value != 1) return 52;
+    if (K<(true ? 42 : value)>::value != 42) return 53;
+    if (K<(false ? value : 42)>::value != 42) return 54;
+    if (K<plain>::value != 42) return 55;
+    if (K<constant>::value != 42) return 56;
+    if (K<alias>::value != 42) return 57;
+    if (R<value>::value != 42) return 58;
+    if (P<&value>::value != 42) return 59;
+    if (K<object + 0>::value != 42) return 60;
+    if (K<value + Object{}>::value != 42) return 61;
+    if (K<+ignored>::value != 42) return 62;
+    if (K<ignored>::value != 42) return 63;
+    return 42;
+}

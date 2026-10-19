@@ -1,0 +1,8 @@
+<unknown>:12:15: error: template argument is not a constant expression: read of a volatile-qualified object
+<unknown>:13:15: error: template argument is not a constant expression: read of a volatile-qualified object
+<unknown>:14:15: error: template argument is not a constant expression: read of a volatile-qualified object
+<unknown>:15:15: error: template argument is not a constant expression: read of a volatile-qualified object
+<unknown>:16:16: error: template argument is not a constant expression: read of a volatile-qualified object
+<unknown>:17:15: error: template argument is not a constant expression: read of a volatile-qualified object
+<unknown>:10:19: error: template argument is not a constant expression: read of a volatile-qualified object
+<unknown>:19:22: error: template argument is not a constant expression: read of a volatile-qualified object

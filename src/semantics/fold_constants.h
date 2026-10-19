@@ -186,6 +186,10 @@ std::int64_t sizeof_of_type_ast(const Node& t);
 // concrete-int values to NTTPs.
 void fold_template_arg_constants(Node& root);
 
+// Diagnose proven volatile reads in concrete value template arguments before
+// variable-template folding can replace the enclosing expression.
+void validate_volatile_template_args(const Node& root, Diagnostics& diag);
+
 // B5 (noexcept operator) — replace every `noexcept(expr)` expression
 // with `BoolLit true`. cpplet doesn't model runtime throwing, so the
 // conservative answer "nothing throws" is what every call site sees.
