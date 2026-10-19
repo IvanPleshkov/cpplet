@@ -1,0 +1,11 @@
+// #2191: diagnose a used specialization, defer unused instance members.
+#include <compare>
+template<class T> int compare(T p) { (void)(p <=> nullptr); return 50; }
+template<class T> struct Box {
+    int compare(T p) { (void)(nullptr <=> p); return 50; }
+};
+int main() {
+    int x = 0;
+    Box<int*> box;
+    return compare(&x) + box.compare(&x);
+}

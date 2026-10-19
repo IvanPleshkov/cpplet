@@ -2318,6 +2318,44 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 || rk == TypeKind::Float);
         const bool both_ptr =
             lk == TypeKind::Pointer && rk == TypeKind::Pointer;
+        // #2191 — nullptr_t uses Pointer(Void) as its IR carrier, but
+        // [expr.spaceship] does not permit nullptr operands. Ask the
+        // semantic type before treating two pointer carriers as a builtin
+        // pointer comparison. A literal-only check misses variables,
+        // aliases, reference parameters and calls returning nullptr_t.
+        auto is_nullptr_operand = [&](const Node& operand) {
+            NodePtr inferred = infer_type(operand, st_, current_scope_, &reg_);
+            const Node* t = inferred.get();
+            std::vector<NodePtr> denoted;
+            for (int hop = 0; t && hop < 16; ++hop) {
+                t = peel_type_alias_chain(t, st_, current_scope_, &reg_);
+                if (!t) return false;
+                if ((t->kind == NodeKind::ReferenceType
+                     || t->kind == NodeKind::QualifiedType)
+                    && !t->children.empty()) {
+                    t = t->children[0].get();
+                    continue;
+                }
+                if (t->kind == NodeKind::DecltypeExpr) {
+                    NodePtr next = infer_decltype_type(*t, st_, current_scope_, &reg_);
+                    if (!next) return false;
+                    t = next.get();
+                    denoted.push_back(std::move(next));
+                    continue;
+                }
+                return t->kind == NodeKind::BuiltinType
+                    && t->keyword_id == KeywordId::Nullptr;
+            }
+            return false;
+        };
+        if (both_ptr && (is_nullptr_operand(*n.children[0])
+                         || is_nullptr_operand(*n.children[1]))) {
+            if (deleted_call_reported_.insert(NodeKey{&n}).second) {
+                report_lowering_error(diag_loc(n),
+                    "invalid operands to built-in operator<=>: nullptr_t is not a pointer operand");
+            }
+            return placeholder(n, "spaceship: invalid nullptr_t operand");
+        }
         if (both_arith || both_ptr) {
             // [expr.spaceship]/4: floating after the usual arithmetic
             // conversions iff either operand is floating.

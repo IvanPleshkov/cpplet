@@ -1,0 +1,17 @@
+// #2191: nullptr_t is not a pointer operand of builtin <=>.
+#include <compare>
+using Null = decltype(nullptr);
+Null null_value() { return nullptr; }
+int main() {
+    int x = 0;
+    int* p = &x;
+    const Null n = nullptr;
+    const Null& r = n;
+    (void)(p <=> nullptr);
+    (void)(nullptr <=> p);
+    (void)(nullptr <=> nullptr);
+    (void)(p <=> n);
+    (void)(r <=> p);
+    (void)(null_value() <=> n);
+    return 50;
+}

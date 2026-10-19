@@ -1,0 +1,6 @@
+<unknown>:10:12: error: invalid operands to built-in operator<=>: nullptr_t is not a pointer operand
+<unknown>:11:12: error: invalid operands to built-in operator<=>: nullptr_t is not a pointer operand
+<unknown>:12:12: error: invalid operands to built-in operator<=>: nullptr_t is not a pointer operand
+<unknown>:13:12: error: invalid operands to built-in operator<=>: nullptr_t is not a pointer operand
+<unknown>:14:12: error: invalid operands to built-in operator<=>: nullptr_t is not a pointer operand
+<unknown>:15:12: error: invalid operands to built-in operator<=>: nullptr_t is not a pointer operand

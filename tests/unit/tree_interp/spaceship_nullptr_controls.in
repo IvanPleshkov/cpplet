@@ -1,0 +1,23 @@
+// #2191: pointer carriers, explicit casts and user operators remain valid.
+#include <compare>
+using Null = decltype(nullptr);
+struct C {
+    int operator<=>(Null) const { return 42; }
+};
+template<class T> struct Unused {
+    int bad() { return (T{} <=> nullptr) == 0; }
+};
+int main() {
+    int values[2] = {};
+    int* p = values;
+    const int* cp = p;
+    void* vp = p;
+    const void* cvp = p;
+    if ((p <=> cp) != 0) return 50;
+    if ((vp <=> cvp) != 0) return 51;
+    if ((p <=> p + 1) >= 0) return 52;
+    if ((static_cast<int*>(nullptr) <=> static_cast<int*>(nullptr)) != 0) return 53;
+    if ((2 <=> 3) >= 0 || (3.0 <=> 2.0) <= 0) return 54;
+    Unused<int*> unused;
+    return C{} <=> nullptr;
+}
