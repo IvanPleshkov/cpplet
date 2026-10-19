@@ -1,0 +1,24 @@
+// #2198 — preserve the semantic receiver type and result category.
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+struct O { int h() & { return 1; } int h() const & { return 2; } int h() && { return 3; } int h() const && { return 4; } };
+template<class T> struct V { T d[2];
+  T& operator[](int) { return d[0]; } const T& operator[](int) const { return d[1]; } };
+int main() {
+  std::vector<O> v(2); const std::vector<O> cv(2);
+  if (v.at(0).h() != 1) return 50;
+  if (v.front().h() != 1) return 51;
+  if (v.back().h() != 1) return 52;
+  if (cv[0].h() != 2) return 53;
+  std::map<int, O> m; m[1] = O{};
+  if (m.at(1).h() != 1) return 54;
+  std::optional<O> op(O{});
+  if (op.value().h() != 1) return 55;
+  const O co{};
+  if (std::move(co).h() != 4) return 56;
+  const V<O> cu{};
+  if (cu[0].h() != 2) return 57;              // no std: a const T& from a class-template operator[]
+  return 42;
+}

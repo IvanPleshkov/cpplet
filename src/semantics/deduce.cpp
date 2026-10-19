@@ -5061,6 +5061,58 @@ NodePtr infer_type(const Node& expr,
                 }
                 NodePtr l = infer_type(*expr.children[0], st, scope, registry);
                 NodePtr r = infer_type(*expr.children[1], st, scope, registry);
+                // #2193: these built-in operators preserve an object's type,
+                // including cv. An unbound class assignment / operator->*
+                // is not evidence for the builtin interpretation.
+                if (l && r) {
+                    const Node* left = peel_type_alias_chain(
+                        l.get(), st, scope, registry);
+                    while (left && (left->kind == NodeKind::ReferenceType
+                                    || left->kind == NodeKind::QualifiedType)
+                           && !left->children.empty())
+                        left = peel_type_alias_chain(left->children[0].get(),
+                                                     st, scope, registry);
+                    if (expr.punct_id == PunctuatorId::Assign && left
+                        && (left->kind == NodeKind::BuiltinType
+                            || left->kind == NodeKind::PointerType)) return l;
+                    const bool arrow = expr.punct_id == PunctuatorId::ArrowStar;
+                    if ((arrow || expr.punct_id == PunctuatorId::DotStar)
+                        && (!arrow || (left && left->kind == NodeKind::PointerType))) {
+                        const Node* member = peel_type_alias_chain(
+                            r.get(), st, scope, registry);
+                        while (member && (member->kind == NodeKind::ReferenceType
+                                          || member->kind == NodeKind::QualifiedType)
+                               && !member->children.empty())
+                            member = peel_type_alias_chain(member->children[0].get(),
+                                                           st, scope, registry);
+                        if (member && member->kind == NodeKind::MemberPointerType
+                            && member->children.size() == 2 && member->children[0]
+                            && member->children[0]->kind != NodeKind::FunctionType) {
+                            const Node* object = arrow
+                                ? (left->children.empty() ? nullptr : left->children[0].get())
+                                : l.get();
+                            const Declaration* owner = resolve_class_decl_for_type(
+                                member->children[1].get(), st, scope, registry);
+                            const Declaration* object_class = resolve_class_decl_for_type(
+                                object, st, scope, registry);
+                            // A member pointer's owner is part of the builtin
+                            // operation's validity. Derived-object support also
+                            // needs accessible, unambiguous base proof; do not
+                            // turn a merely structural match into a type answer.
+                            if (!owner || object_class != owner) return nullptr;
+                            NodePtr result = deep_copy(*member->children[0]);
+                            if (value_category::is_const_qualified_type(object)
+                                && !value_category::is_const_qualified_type(result.get())) {
+                                auto cv = std::make_unique<Node>();
+                                cv->kind = NodeKind::QualifiedType;
+                                cv->keyword_id = KeywordId::Const;
+                                cv->children.push_back(std::move(result));
+                                result = std::move(cv);
+                            }
+                            return result;
+                        }
+                    }
+                }
                 promote_unscoped_enum_operand(l, *expr.children[0], expr);
                 promote_unscoped_enum_operand(r, *expr.children[1], expr);
                 if (!l || !r) return nullptr;
@@ -5240,16 +5292,8 @@ NodePtr infer_type(const Node& expr,
             // down asks whether a conversion FUNCTION is callable on the
             // class arm, and a non-const member is not callable on a
             // `const S` operand ([over.match.funcs]/4).
-            const auto top_is_const = [](const Node* v) {
-                while (v && v->kind == NodeKind::ReferenceType
-                       && !v->children.empty()) {
-                    v = v->children[0].get();
-                }
-                return v && v->kind == NodeKind::QualifiedType
-                       && v->keyword_id == KeywordId::Const;
-            };
-            const bool t_const = top_is_const(t.get());
-            const bool e_const = top_is_const(e.get());
+            const bool t_const = value_category::is_const_qualified_type(t.get());
+            const bool e_const = value_category::is_const_qualified_type(e.get());
             // An arithmetic conditional is a PRVALUE ([expr.cond]/7),
             // so the reference / cv wrappers an lvalue arm carries are
             // not part of its type — and `const int` has no rank. Peel
@@ -5313,6 +5357,21 @@ NodePtr infer_type(const Node& expr,
             t = peel_prvalue(std::move(t));
             e = peel_prvalue(std::move(e));
             if (!t || !e) return nullptr;
+            // #2193: the same-type lvalue form retains the union of the
+            // operands' constness. The prvalue arithmetic peel above is not
+            // the type of `(condition ? object : const_object)`.
+            if ((t_const || e_const)
+                && value_category::is_lvalue_expr_shape(*expr.children[1])
+                && value_category::is_lvalue_expr_shape(*expr.children[2])
+                && same_canonical_type(*t, *e)) {
+                auto cv = std::make_unique<Node>();
+                cv->kind = NodeKind::QualifiedType;
+                cv->keyword_id = KeywordId::Const;
+                cv->start_loc = expr.start_loc;
+                cv->end_loc = expr.end_loc;
+                cv->children.push_back(std::move(t));
+                return cv;
+            }
             // [expr.cond]/7 first sentence: operands of the SAME type
             // give the conditional that type — the conversions never
             // run, so no promotion either. `c ? ch1 : ch2` is a `char`,

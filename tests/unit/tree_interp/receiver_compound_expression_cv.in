@@ -1,0 +1,16 @@
+// #2193 — preserve the semantic receiver type and result category.
+struct H { int g() { return 1; } int g() const { return 2; } };
+struct O { H n; };
+struct N { int f() { return 1; } int f() const { return 2; } };
+int main() {
+  H h; O o;
+  const O* hp = &o; H O::*pm = &O::n;
+  if ((hp->*pm).g() != 2) return 50;          // ->* through a pointer to const
+  const H* cp = &h; bool c = true; int x = 0;
+  if ((c ? cp : cp)->g() != 2) return 51;     // conditional of const H*
+  if ((x, cp)->g() != 2) return 52;           // comma
+  const H* q; if ((q = cp)->g() != 2) return 53;  // assignment result
+  N a; const N cb{};
+  if ((c ? a : cb).f() != 2) return 54;       // lvalue conditional: combined cv is const
+  return 42;
+}

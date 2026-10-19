@@ -1,0 +1,45 @@
+// #2193/#2198 — operator results, aliases and inherited member cv.
+struct H {
+    int g() { return 1; }
+    int g() const { return 2; }
+    int h() & { return 1; }
+    int h() const & { return 2; }
+    int h() && { return 3; }
+    int h() const && { return 4; }
+};
+struct O { H n; };
+struct C {
+    mutable H m;
+    static H s;
+    H& r;
+};
+H C::s;
+struct Assign {
+    H h;
+    const H& operator=(int) { return h; }
+};
+struct Comma {};
+const H& operator,(Comma, const H& h) { return h; }
+using CH = const H;
+using CP = const H*;
+int main() {
+    O o; const O co{};
+    H O::* member = &O::n;
+    if ((o.*member).h() != 1) return 50;
+    if ((co.*member).h() != 2) return 51;
+    if ((O{}.*member).h() != 3) return 52;
+    if ((static_cast<const O&&>(co).*member).h() != 4) return 53;
+    H h; CH ch{};
+    if ((true ? h : ch).g() != 2) return 54;
+    const C c{{}, h};
+    if (c.m.g() != 1) return 55;
+    if (c.s.g() != 1) return 56;
+    if (c.r.g() != 1) return 57;
+    Assign a;
+    if ((a = 0).h() != 2) return 58;
+    if ((Comma{}, h).h() != 2) return 59;
+    CP cp = &h; CP const q = cp; CP& r = cp;
+    if (q->g() != 2) return 60;
+    if (r->g() != 2) return 61;
+    return 42;
+}

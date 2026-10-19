@@ -8858,14 +8858,20 @@ RecvCv type_node_cv(const Node* t, int hops) {
 }
 
 RecvCv pointee_type_cv(const Node* t) {
-    while (t && (t->kind == NodeKind::ReferenceType
-                 || t->kind == NodeKind::QualifiedType)
-           && !t->children.empty()) {
-        t = t->children[0].get();
+    for (int hops = 0; t && hops < 16; ++hops) {
+        if ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+            && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        if (const Node* next = value_category::alias_hop_through_pin(t)) {
+            t = next;
+            continue;
+        }
+        break;
     }
-    if (!t || t->kind != NodeKind::PointerType || t->children.empty()) {
+    if (!t || t->kind != NodeKind::PointerType || t->children.empty())
         return RecvCv::Unknown;
-    }
     return type_node_cv(t->children[0].get());
 }
 
@@ -8876,7 +8882,7 @@ RecvCv pointee_type_cv(const Node* t) {
 // declaration types and the expression's inherited cv stay untouched.
 RecvCv declared_receiver_cv(const Node* t, bool pointee, SymbolTable* st) {
     NodePtr reduced;
-    if (t && st && operand_type_spells_alias_template(*t)) {
+    if (t && st && unevaluated_type_spells_reducible_alias(*t)) {
         reduced = deep_copy(*t);
         reduce_inferred_operand_type(reduced, *st);
         t = reduced.get();
@@ -9122,6 +9128,19 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
     if (e.kind == NodeKind::ThisExpr) {
         return pointee ? this_pointee_cv(scope) : RecvCv::Unknown;
     }
+    // Read compound/call result types through the same producer as every
+    // overload operand. This also applies recursively to a field's base;
+    // the field's own inferred type alone does not carry inherited cv.
+    if (st && (e.kind == NodeKind::CallExpr || e.kind == NodeKind::BinaryOp
+               || e.kind == NodeKind::UnaryOp || e.kind == NodeKind::SubscriptExpr
+               || e.kind == NodeKind::TernaryExpr || e.kind == NodeKind::CommaExpr
+               || e.kind == NodeKind::QualifiedName)) {
+        NodePtr type = infer_operand_type(e, *st, scope, st->instance_registry());
+        if (type && !tree_has_dependent_name_ref(*type)) {
+            const RecvCv cv = declared_receiver_cv(type.get(), pointee, st);
+            if (cv != RecvCv::Unknown) return cv;
+        }
+    }
     if (e.kind == NodeKind::NameRef) {
         const Declaration* d = e.resolved_decl;
         const Node* t = declared_type_of(d);
@@ -9221,7 +9240,7 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
 // a built-in subscript and `a->m` are lvalues; `a.m` is the object's
 // category unless `m` is declared a reference. Anything else — an
 // unresolved callee, an alias the reader cannot follow, a dependent
-// return, a ternary — is UNKNOWN, and an unknown category never lets
+// return, or unlike conditional arms — is UNKNOWN, and an unknown category never lets
 // the object parameter refuse a member.
 // #2043 r3 — the value category of an expression whose type is the
 // declared type `t`: an lvalue for an lvalue reference, an xvalue for
@@ -9250,6 +9269,17 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
         }
         return RecvCat::Unknown;
     };
+    // #2198: a substituted call's category belongs to its semantic result
+    // type, not an unreduced alias in the primary declaration's return slot.
+    const bool call_result = e.kind == NodeKind::CallExpr
+        || (e.resolved_decl && e.resolved_decl->kind == DeclKind::Function);
+    if (st && call_result) {
+        NodePtr type = infer_operand_type(e, *st, scope, st->instance_registry());
+        if (type && !tree_has_dependent_name_ref(*type)) {
+            const RecvCat cat = category_of_declared_type(type.get());
+            if (cat != RecvCat::Unknown) return cat;
+        }
+    }
     switch (e.kind) {
         case NodeKind::ParenExpr:
             return e.children.size() == 1 && e.children[0]
@@ -9272,6 +9302,39 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
             if (e.kind == NodeKind::SubscriptExpr) return RecvCat::LValue;
             return e.punct_id == PunctuatorId::Star ? RecvCat::LValue
                                                     : RecvCat::Unknown;
+        }
+        case NodeKind::BinaryOp: {
+            if (e.resolved_decl || !st || e.children.size() != 2)
+                return RecvCat::Unknown;
+            // The type producer proves these builtin forms (including the
+            // member-pointer owner), rather than guessing from punctuation.
+            NodePtr type = infer_operand_type(e, *st, scope, st->instance_registry());
+            if (!type || tree_has_dependent_name_ref(*type)) return RecvCat::Unknown;
+            if (e.punct_id == PunctuatorId::Assign
+                || e.punct_id == PunctuatorId::ArrowStar) return RecvCat::LValue;
+            if (e.punct_id == PunctuatorId::DotStar)
+                return receiver_value_category(*e.children[0], st, scope);
+            return RecvCat::Unknown;
+        }
+        case NodeKind::CommaExpr:
+            return !e.resolved_decl && !e.children.empty() && e.children.back()
+                ? receiver_value_category(*e.children.back(), st, scope)
+                : RecvCat::Unknown;
+        case NodeKind::TernaryExpr: {
+            if (!st || e.children.size() != 3 || !e.children[1] || !e.children[2])
+                return RecvCat::Unknown;
+            const RecvCat a = receiver_value_category(*e.children[1], st, scope);
+            const RecvCat b = receiver_value_category(*e.children[2], st, scope);
+            if (a == RecvCat::Unknown || b == RecvCat::Unknown) return RecvCat::Unknown;
+            NodePtr at = infer_operand_type(*e.children[1], *st, scope, st->instance_registry());
+            NodePtr bt = infer_operand_type(*e.children[2], *st, scope, st->instance_registry());
+            const Node* ac = at ? peel_object_type_alias(&strip_cv_ref(*at),
+                *st, scope, st->instance_registry()) : nullptr;
+            const Node* bc = bt ? peel_object_type_alias(&strip_cv_ref(*bt),
+                *st, scope, st->instance_registry()) : nullptr;
+            if (!ac || !bc || !same_canonical_type(*ac, *bc)) return RecvCat::Unknown;
+            return a == RecvCat::LValue && b == RecvCat::LValue
+                ? RecvCat::LValue : RecvCat::RValue;
         }
         case NodeKind::MemberAccess: {
             if (e.punct_id == PunctuatorId::Arrow) return RecvCat::LValue;
@@ -9347,10 +9410,9 @@ bool member_object_arg(const Node& member_access, const Scope* scope,
     const Node& recv = *member_access.children[0];
     const bool arrow = member_access.punct_id == PunctuatorId::Arrow;
     const RecvCv cv = expr_object_cv(recv, scope, arrow, st);
-    if (cv == RecvCv::Unknown) return false;
     const RecvCat cat = arrow ? RecvCat::LValue
                               : receiver_value_category(recv, st, scope);
-    if (cat == RecvCat::Unknown) return false;
+    if (cv == RecvCv::Unknown || cat == RecvCat::Unknown) return false;
     obj.is_const = cv == RecvCv::Const;
     obj.is_rvalue = cat == RecvCat::RValue;
     return true;
@@ -9533,26 +9595,14 @@ void resolve_member_call(SymbolTable& st,
     // resolves from this scope (lambda bodies nested in namespaces
     // were the observable failure: `msg.append(p, n)` on a local
     // std::string never pinned there).
-    NodePtr recv_type = infer_type(*member_access.children[0], st, scope,
-                                   &registry);
+    NodePtr recv_type = infer_operand_type(*member_access.children[0], st, scope,
+                                           &registry);
     if (!recv_type) return;
-    // #970 — the receiver's alias-template identity is the same for
-    // member selection and member type inference. In particular a
-    // member alias `Parent = conditional_t<..., const View, View>`
-    // must expose View before the lookup path is built, not the alias
-    // template's primary. The shared operand reducer keeps cv intact
-    // and declines dependent / incomplete reductions.
-    if (operand_type_spells_alias_template(*recv_type)) {
-        reduce_inferred_operand_type(recv_type, st);
-    }
-
-    // `->` follows a pointer first; strip the outermost PointerType.
-    // Then peel cv-qualifiers / references so a `const` (or ref)
-    // receiver still resolves to its class. CB-173.
-    const Node* base_p = &strip_cv_ref(
-        (member_access.punct_id == PunctuatorId::Arrow)
-            ? strip_pointer(*recv_type)
-            : *recv_type);
+    // #2194: references/cv wrap the pointer returned by an accessor.
+    // Peel them before following ->, then read the pointee's class.
+    const Node* base_p = &strip_cv_ref(*recv_type);
+    if (member_access.punct_id == PunctuatorId::Arrow)
+        base_p = &strip_cv_ref(strip_pointer(*base_p));
     // Extract the lookup path. For a `vector<int>` receiver the
     // recv_type is a `TemplateId` whose head names the primary
     // template — possibly qualified (`std::vector`). For a `NameRef`
