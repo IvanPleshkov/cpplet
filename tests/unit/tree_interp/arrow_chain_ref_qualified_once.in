@@ -1,0 +1,44 @@
+// #2194: ordinary member selection at every hop, each evaluated once.
+struct H {
+    int n = 42;
+    int g() & { return 1; }
+    int g() const & { return 2; }
+    int g() && { return 3; }
+};
+int trace = 0;
+int sources = 0;
+struct Tail {
+    H* p;
+    H* operator->() & { trace = trace * 10 + 3; return p; }
+    const H* operator->() const & { trace = trace * 10 + 6; return p; }
+    H* operator->() && { trace = trace * 10 + 9; return p; }
+};
+struct Mid {
+    Tail tail;
+    Tail& operator->() & { trace = trace * 10 + 2; return tail; }
+    const Tail& operator->() const & { trace = trace * 10 + 5; return tail; }
+    Tail&& operator->() && { trace = trace * 10 + 8; return static_cast<Tail&&>(tail); }
+};
+struct Top {
+    Mid mid;
+    Mid& operator->() & { trace = trace * 10 + 1; return mid; }
+    const Mid& operator->() const & { trace = trace * 10 + 4; return mid; }
+    Mid&& operator->() && { trace = trace * 10 + 7; return static_cast<Mid&&>(mid); }
+};
+Top& once(Top& x) { ++sources; return x; }
+int main() {
+    H h;
+    Top x{{{&h}}};
+    if (once(x)->g() != 1 || trace != 123 || sources != 1) return 50;
+    trace = 0;
+    const Top& c = x;
+    if (c->g() != 2 || trace != 456) return 51;
+    trace = 0;
+    if (static_cast<Top&&>(x)->g() != 1 || trace != 789) return 52;
+    trace = 0;
+    if (once(x)->n != 42 || trace != 123 || sources != 2) return 53;
+    trace = 0;
+    x->n = 43;
+    if (h.n != 43 || trace != 123) return 54;
+    return 42;
+}

@@ -868,6 +868,10 @@ void stamp_tu_index(Node& root, std::uint32_t index);
 // Every member must stay trivially copy-assignable — that is what makes
 // the implicit copy-assignment above correct. Anything owning (a
 // container, a unique_ptr) belongs in `Node`, not here.
+// A failed implicit operator-> chain is diagnosed when its body is used.
+// The semantic pass must not reject an eagerly materialized unused member.
+enum class ArrowChainError : std::uint8_t { None, Cycle, Limit };
+
 struct NodePayload {
     NodeKind kind = NodeKind::Root;
     SourceLocation start_loc{};
@@ -1105,6 +1109,9 @@ struct NodePayload {
     // member is an object (fold_variable_templates.cpp
     // `constant_static_data_member_decl`).
     bool is_out_of_line_static_def = false;
+    // #2194 — on MemberAccess(->); copied with the payload and consumed
+    // before lowering can enter its legacy recursive arrow loops.
+    ArrowChainError arrow_chain_error = ArrowChainError::None;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

@@ -1,0 +1,6 @@
+// #2194: the same deferred failure is reported when the member is used.
+struct Cycle { Cycle& operator->() { return *this; } };
+template<class T> struct Holder {
+    int bad() { T t; return t->missing(); }
+};
+int main() { Holder<Cycle> h; return h.bad(); }

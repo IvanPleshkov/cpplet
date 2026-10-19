@@ -1,0 +1,35 @@
+// #2194: finite chains do not consume one global resolve round per hop.
+int count=0;struct H{int n=42;int g(){return n;}};H h;
+struct S31{H*operator->(){++count;return &h;}};
+struct S30{S31 next;S31&operator->(){++count;return next;}};
+struct S29{S30 next;S30&operator->(){++count;return next;}};
+struct S28{S29 next;S29&operator->(){++count;return next;}};
+struct S27{S28 next;S28&operator->(){++count;return next;}};
+struct S26{S27 next;S27&operator->(){++count;return next;}};
+struct S25{S26 next;S26&operator->(){++count;return next;}};
+struct S24{S25 next;S25&operator->(){++count;return next;}};
+struct S23{S24 next;S24&operator->(){++count;return next;}};
+struct S22{S23 next;S23&operator->(){++count;return next;}};
+struct S21{S22 next;S22&operator->(){++count;return next;}};
+struct S20{S21 next;S21&operator->(){++count;return next;}};
+struct S19{S20 next;S20&operator->(){++count;return next;}};
+struct S18{S19 next;S19&operator->(){++count;return next;}};
+struct S17{S18 next;S18&operator->(){++count;return next;}};
+struct S16{S17 next;S17&operator->(){++count;return next;}};
+struct S15{S16 next;S16&operator->(){++count;return next;}};
+struct S14{S15 next;S15&operator->(){++count;return next;}};
+struct S13{S14 next;S14&operator->(){++count;return next;}};
+struct S12{S13 next;S13&operator->(){++count;return next;}};
+struct S11{S12 next;S12&operator->(){++count;return next;}};
+struct S10{S11 next;S11&operator->(){++count;return next;}};
+struct S9{S10 next;S10&operator->(){++count;return next;}};
+struct S8{S9 next;S9&operator->(){++count;return next;}};
+struct S7{S8 next;S8&operator->(){++count;return next;}};
+struct S6{S7 next;S7&operator->(){++count;return next;}};
+struct S5{S6 next;S6&operator->(){++count;return next;}};
+struct S4{S5 next;S5&operator->(){++count;return next;}};
+struct S3{S4 next;S4&operator->(){++count;return next;}};
+struct S2{S3 next;S3&operator->(){++count;return next;}};
+struct S1{S2 next;S2&operator->(){++count;return next;}};
+struct S0{S1 next;S1&operator->(){++count;return next;}};
+int main(){S0 p;int n=p->g();return n==42&&count==32?42:50;}

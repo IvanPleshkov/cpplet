@@ -1,0 +1,20 @@
+// #2194: aliases and each operator-> hop retain the final pointee cv.
+struct H { int g() { return 1; } int g() const { return 2; } };
+struct O { H n; };
+template<class T> struct Tr { using cp = const T*; };
+template<class T> struct Vec { using const_iterator = typename Tr<T>::cp; };
+template<class T> struct It { T* p; T& operator*() const { return *p; } };
+struct CH2 { const H* p; const H* operator->() const { return p; } };
+struct CH { CH2 c; const CH2& operator->() const { return c; } };
+int main() {
+  H h; O o;
+  Tr<H>::cp q = &h;
+  if (q->g() != 2) return 50;                 // const H* spelled by a member alias
+  Vec<H>::const_iterator ci = &h;
+  if (ci->g() != 2) return 51;                // ... through a second alias
+  const O* op = &o; It<const O*> po{&op};
+  if ((*po)->n.g() != 2) return 52;           // T& operator* with T = const O*
+  CH ch{{&h}};
+  if (ch->g() != 2) return 53;                // chained operator-> ending in const H*
+  return 42;
+}

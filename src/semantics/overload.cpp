@@ -9601,8 +9601,12 @@ void resolve_member_call(SymbolTable& st,
     // #2194: references/cv wrap the pointer returned by an accessor.
     // Peel them before following ->, then read the pointee's class.
     const Node* base_p = &strip_cv_ref(*recv_type);
-    if (member_access.punct_id == PunctuatorId::Arrow)
+    if (member_access.punct_id == PunctuatorId::Arrow) {
+        // A class receiver still owes its operator-> call(s); its own
+        // same-named member is not the member reached by this arrow.
+        if (base_p->kind != NodeKind::PointerType) return;
         base_p = &strip_cv_ref(strip_pointer(*base_p));
+    }
     // Extract the lookup path. For a `vector<int>` receiver the
     // recv_type is a `TemplateId` whose head names the primary
     // template — possibly qualified (`std::vector`). For a `NameRef`
@@ -13720,6 +13724,85 @@ void select_by_target_sites(SymbolTable& st, InstanceRegistry& registry,
     }
 }
 
+// #2194 — [over.ref]: a class arrow is an ordinary operator-> call
+// followed by another arrow. Keep that call in the owned AST so the SAME
+// member picker, return-type inference and lowering carry cv/category at
+// every hop. Moving the receiver preserves exactly one evaluation. Consume
+// known hops here; a finite chain must not spend one global resolve round
+// per hop. Unknown returns wait for the next inference/instantiation round.
+void resolve_arrow_receiver(SymbolTable& st, InstanceRegistry& registry,
+                            Diagnostics& diagnostics, Node& access, Scope* scope) {
+    if (g_template_body_depth || g_requirement_depth
+        || access.arrow_chain_error != ArrowChainError::None
+        || access.kind != NodeKind::MemberAccess
+        || access.punct_id != PunctuatorId::Arrow
+        || access.children.size() != 2 || !access.children[0]
+        || !access.children[1]) return;
+    std::unordered_set<const Declaration*> selected;
+    std::size_t hops = 0;
+    const Node* previous = access.children[0].get();
+    while (previous && previous->kind == NodeKind::CallExpr
+           && previous->children.size() == 2 && previous->children[0]) {
+        const Node& member = *previous->children[0];
+        if (member.kind != NodeKind::MemberAccess
+            || member.punct_id != PunctuatorId::Dot
+            || member.children.size() != 2 || !member.children[0]
+            || !member.children[1] || member.children[1]->text != "operator->") break;
+        if (previous->resolved_decl) selected.insert(previous->resolved_decl);
+        ++hops;
+        previous = member.children[0].get();
+    }
+    auto fail = [&](ArrowChainError error) {
+        access.arrow_chain_error = error;
+        ++resolve_overloads_change_count;
+    };
+    auto make = [&](NodeKind kind) {
+        auto result = std::make_unique<Node>();
+        result->kind = kind;
+        result->start_loc = access.start_loc;
+        result->end_loc = access.end_loc;
+        result->tu_order = access.tu_order;
+        result->tu_index = access.tu_index;
+        return result;
+    };
+    for (;;) {
+        NodePtr type = infer_operand_type(*access.children[0], st, scope, &registry);
+        if (!type || tree_has_dependent_name_ref(*type)) return;
+        const Node& object = strip_cv_ref(*type);
+        if (object.kind == NodeKind::PointerType
+            || !class_decl_for_type(object, st, scope, &registry)) return;
+        // Growing template-specialization chains need a resource bound even
+        // when every selected declaration is different.
+        if (hops >= 1024) {
+            fail(ArrowChainError::Limit);
+            return;
+        }
+        auto name = make(NodeKind::NameRef);
+        name->text = "operator->";
+        auto member = make(NodeKind::MemberAccess);
+        member->punct_id = PunctuatorId::Dot;
+        member->children.push_back(std::move(access.children[0]));
+        member->children.push_back(std::move(name));
+        auto call = make(NodeKind::CallExpr);
+        call->children.push_back(std::move(member));
+        call->children.push_back(make(NodeKind::ArgList));
+        access.children[0] = std::move(call);
+        access.resolved_decl = nullptr;
+        access.children[1]->resolved_decl = nullptr;
+        Node& hop = *access.children[0];
+        resolve_member_call(st, registry, diagnostics, *hop.children[0], scope,
+                            *hop.children[1]);
+        hop.resolved_decl = hop.children[0]->children[1]->resolved_decl;
+        ++resolve_overloads_change_count;
+        ++hops;
+        if (!hop.resolved_decl) return;
+        if (!selected.insert(hop.resolved_decl).second) {
+            fail(ArrowChainError::Cycle);
+            return;
+        }
+    }
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -13745,6 +13828,7 @@ void walk(SymbolTable& st,
     for (auto& c : node.children) {
         walk(st, registry, diagnostics, *c, here);
     }
+    resolve_arrow_receiver(st, registry, diagnostics, node, here);
     if (tpl_wrapper) --g_template_body_depth;
     if (requirement) --g_requirement_depth;
 
@@ -13791,8 +13875,7 @@ void walk(SymbolTable& st,
             // reads the picked function's return type uniformly via
             // `expr.resolved_decl`. Chained calls (`a.foo().bar()`)
             // depend on this when bar()'s receiver is foo()'s result.
-            if (callee.children.size() == 2
-                && callee.children[1]->resolved_decl) {
+            if (callee.children.size() == 2) {
                 node.resolved_decl = callee.children[1]->resolved_decl;
             }
         } else if ((callee.kind == NodeKind::CallExpr

@@ -1,0 +1,46 @@
+// #2194: alias substitution, const&& at intermediate hops, and raw pointers.
+struct H {
+    int g() & { return 1; }
+    int g() const & { return 2; }
+};
+template<class T> struct Traits { using pointer = const T*; };
+template<class T> struct Leaf {
+    typename Traits<T>::pointer p;
+    typename Traits<T>::pointer operator->() const { return p; }
+};
+template<class T> struct Proxy {
+    Leaf<T> leaf;
+    const Leaf<T>& operator->() const { return leaf; }
+};
+int calls = 0;
+struct End {
+    H* p;
+    H* operator->() const & { calls += 1; return p; }
+    const H* operator->() const && { calls += 10; return p; }
+};
+struct Start {
+    End end;
+    const End& operator->() const & { calls += 2; return end; }
+    const End&& operator->() const && {
+        calls += 20;
+        return static_cast<const End&&>(end);
+    }
+};
+struct PointerStop {
+    PointerStop* operator->() { ++calls; return this; }
+    int g() { return 42; }
+};
+int main() {
+    H h;
+    Proxy<H> p{{&h}};
+    if (p->g() != 2) return 50;
+    const Start s{{&h}};
+    if (static_cast<const Start&&>(s)->g() != 2 || calls != 30) return 51;
+    calls = 0;
+    if (s->g() != 1 || calls != 3) return 52;
+    calls = 0;
+    PointerStop stop;
+    PointerStop* raw = &stop;
+    if (raw->g() != 42 || calls != 0) return 53;
+    return 42;
+}

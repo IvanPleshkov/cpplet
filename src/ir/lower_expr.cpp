@@ -196,6 +196,20 @@ IrNodePtr Lowerer::try_lower_udl(const Node& n) {
 }
 
 IrNodePtr Lowerer::lower_expr(const Node& n) {
+    // #2194 — stop before the legacy arrow loops, and use the normal
+    // reachability-aware diagnostic funnel for eagerly created bodies.
+    const Node* arrow = n.kind == NodeKind::MemberAccess ? &n : nullptr;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty()
+        && n.children[0] && n.children[0]->kind == NodeKind::MemberAccess)
+        arrow = n.children[0].get();
+    if (arrow && arrow->arrow_chain_error != ArrowChainError::None) {
+        const char* message = arrow->arrow_chain_error == ArrowChainError::Cycle
+            ? "cyclic operator-> chain"
+            : "operator-> chain exceeds the limit of 1024 calls";
+        if (deleted_call_reported_.insert(NodeKey{arrow}).second)
+            report_lowering_error(diag_loc(*arrow), message);
+        return placeholder(n, message);
+    }
     if (IrNodePtr udl = try_lower_udl(n)) return udl;
     switch (n.kind) {
         case NodeKind::IntegerLit: {
