@@ -1,0 +1,24 @@
+// #2213: nested braces are valid when they initialize aggregate/list elements.
+#include <initializer_list>
+struct Value { int n; };
+struct Constructed { int n; Constructed(int value) : n(value) {} };
+int scalar(int n) { return n; }
+int aggregate(Value value) { return value.n; }
+int construct(Constructed value) { return value.n; }
+int list(std::initializer_list<int> values) { return *values.begin(); }
+int choose(int) { return 50; }
+int choose(Value value) { return value.n; }
+template<class T> struct Box {
+    int unused(T value) { return scalar({{value}}); }
+    int good() { return 42; }
+};
+int main() {
+    if (scalar({42}) != 42) return 50;
+    if (aggregate({{42}}) != 42) return 51;
+    if (construct({{42}}) != 42) return 52;
+    if (list({{42}}) != 42) return 53;
+    if (choose({{42}}) != 42) return 54;
+    Box<int> box;
+    if (box.good() != 42) return 55;
+    return 42;
+}

@@ -6742,8 +6742,15 @@ ListConversion list_conversion(const Node& list, const Node& target,
             result.rank = kRankExact;
             return result;
         }
-        if (list.children.size() != 1 || !list.children[0]
-            || list.children[0]->kind == NodeKind::InitList) return ListConversion{};
+        if (list.children.size() != 1 || !list.children[0]) return ListConversion{};
+        if (list.children[0]->kind == NodeKind::InitList) {
+            // A unique declaration may already be bound before ranking.
+            // Retain the invalid conversion's diagnostic for that call's
+            // lowering, while keeping it out of viable overload candidates.
+            ListConversion result;
+            result.error = "nested braced initializer cannot initialize a scalar";
+            return result;
+        }
         return element(*list.children[0], *t, target_scope);
     }
     const Node* body = semantics::class_body_of(cls);

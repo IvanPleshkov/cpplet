@@ -1,0 +1,3 @@
+<unknown>:7:11: error: nested braced initializer cannot initialize a scalar
+<unknown>:8:15: error: nested braced initializer cannot initialize a scalar
+<unknown>:9:20: error: nested braced initializer cannot initialize a scalar

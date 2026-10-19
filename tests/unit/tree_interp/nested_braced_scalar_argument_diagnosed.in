@@ -1,0 +1,10 @@
+// #2213: a prebound function must not bypass invalid scalar list conversion.
+int value(int n) { return n; }
+int reference(const int& n) { return n; }
+int pointer(const int* n) { return *n; }
+int main() {
+    int n = 42;
+    value({{42}});
+    reference({{42}});
+    return pointer({{&n}});
+}
