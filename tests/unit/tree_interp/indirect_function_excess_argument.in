@@ -1,0 +1,7 @@
+// A deduced function reference still has a fixed parameter count.
+int answer(int);
+int answer(int value) { return value; }
+int main() {
+    auto& reference = answer;
+    return reference(42, 50);
+}

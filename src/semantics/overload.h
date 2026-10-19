@@ -389,3 +389,9 @@ const char* braced_argument_initialization_error(
     const Node& argument, const Node& target, SymbolTable& st,
     const Scope* scope, const Scope* target_scope,
     const InstanceRegistry* registry);
+
+// Return the unique ordinary free-function entity represented by lookup's
+// redeclarations, respecting point of declaration. Declines genuine overloads,
+// templates, member functions and unknown identity. Does not mutate the AST.
+const Declaration* single_ordinary_function(
+    const std::vector<const Declaration*>& candidates, const Node& use);

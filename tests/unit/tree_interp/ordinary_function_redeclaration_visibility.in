@@ -1,0 +1,13 @@
+// #2215: an earlier declaration exposes its later definition, not later overloads.
+int answer();
+namespace n {
+    int answer(int) { return 50; }
+    int global_address() { auto p = &::answer; return p(); }
+}
+int main() {
+    auto pointer = &answer;
+    if (pointer() != 42 || n::global_address() != 42) return 50;
+    return 42;
+}
+int answer() { return 42; }
+int answer(int) { return 50; }

@@ -2418,6 +2418,9 @@ private:
     // `(x.*pm)(s)`, a deduced `F f; f(s)`, `std::invoke`'s forwarded
     // callable): the written declarator's, or the one `infer_type`
     // synthesises. Null when the callee's type is not reachable here.
+    // Shared owned FunctionType reader; also preserves the C ellipsis for
+    // indirect arity checking (#1483/#2215), which IR param_types omits.
+    const Node* indirect_callee_function_type(const Node& callee_expr);
     const Node* indirect_callee_param_decl(const Node& callee_expr,
                                            std::size_t arg_index);
     // Does conversion function `m` yield EXACTLY `dst` — no standard

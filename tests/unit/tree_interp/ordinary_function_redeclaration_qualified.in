@@ -1,0 +1,20 @@
+// #2215: namespace qualification and aliases keep one entity's function type.
+namespace a {
+    using I = int;
+    int answer(I);
+    I answer(int value) { return value + 2; }
+    int answer(int);
+}
+namespace b {
+    int answer(int) { return 50; }
+}
+int overloaded(int value) { return value + 2; }
+int overloaded(double) { return 50; }
+int main() {
+    auto pointer = &a::answer;
+    auto& reference = a::answer;
+    int (*target)(int) = overloaded;
+    if (pointer(40) != 42 || reference(40) != 42 || target(40) != 42) return 50;
+    if (pointer == &b::answer) return 51;
+    return 42;
+}

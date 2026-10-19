@@ -157,9 +157,12 @@ const Declaration* lookup_name_decl(const Node& name_ref,
     req.path = {name_ref.text};
     req.from_scope = const_cast<Scope*>(scope);
     req.kind = LookupKind::Ordinary;
+    req.tu = name_ref.tu_index;
+    apply_global_qualifier(st, name_ref, req);
     LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
-    if (res.candidates.size() != 1) return nullptr;
+    if (res.candidates.size() != 1)
+        return single_ordinary_function(res.candidates, name_ref);
     return res.candidates.front();
 }
 

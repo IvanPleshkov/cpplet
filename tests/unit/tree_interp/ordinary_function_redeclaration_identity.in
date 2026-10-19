@@ -1,0 +1,15 @@
+// #2215: repeated declarations name one function, also without a target type.
+int answer(int);
+int answer(int value) { return value + 2; }
+int answer(int);
+auto factory() { return answer; }
+template<class F> int invoke(F f) { return f(40); }
+int main() {
+    auto pointer = &answer;
+    auto decay = answer;
+    auto& reference = answer;
+    if (pointer(40) != 42 || decay(40) != 42 || reference(40) != 42) return 50;
+    if (factory()(40) != 42 || invoke(answer) != 42 || invoke(&answer) != 42) return 51;
+    if (pointer != decay) return 52;
+    return 42;
+}

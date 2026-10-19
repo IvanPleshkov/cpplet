@@ -5745,10 +5745,9 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
 // `FunctionType`, a forwarding call's return type (`std::forward<F>(f)`
 // in `std::invoke`). Pointer / reference / cv layers and pinned aliases
 // are peeled to the `FunctionType`; its ParamList holds the ParamDecl.
-// A parameter pack or C varargs at or before `arg_index` answers null
-// (the caller then keeps its IR-type reading).
-const Node* Lowerer::indirect_callee_param_decl(const Node& callee_expr,
-                                                std::size_t arg_index) {
+// This shared reader keeps the AST signature, including C ellipsis and
+// parameter packs that are absent from the IR parameter vector.
+const Node* Lowerer::indirect_callee_function_type(const Node& callee_expr) {
     const Node* e = &callee_expr;
     while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
            && e->children[0]) {
@@ -5812,25 +5811,30 @@ const Node* Lowerer::indirect_callee_param_decl(const Node& callee_expr,
                     || t->children[1]->kind != NodeKind::ParamList) {
                     return nullptr;
                 }
-                const Node& pl = *t->children[1];
-                if (arg_index >= pl.children.size()) return nullptr;
-                for (std::size_t k = 0; k <= arg_index; ++k) {
-                    const Node* pd = pl.children[k].get();
-                    if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack) {
-                        return nullptr;
-                    }
-                }
-                const Node* pd = pl.children[arg_index].get();
-                // The answer may live in `owner` (an inferred type):
-                // keep it as long as the module.
+                // The answer may live in an inferred type; retain its owner
+                // for both conversion binding and arity readers.
                 if (owner) module_->synth_ast_nodes.push_back(std::move(owner));
-                return pd;
+                return t;
             }
             default:
                 return nullptr;
         }
     }
     return nullptr;
+}
+
+const Node* Lowerer::indirect_callee_param_decl(const Node& callee_expr,
+                                               std::size_t arg_index) {
+    const Node* type = indirect_callee_function_type(callee_expr);
+    if (!type) return nullptr;
+    const Node& pl = *type->children[1];
+    if (arg_index >= pl.children.size()) return nullptr;
+    for (std::size_t k = 0; k <= arg_index; ++k) {
+        const Node* pd = pl.children[k].get();
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack)
+            return nullptr;
+    }
+    return pl.children[arg_index].get();
 }
 
 void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
@@ -5864,6 +5868,47 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             // subsequent children are args — eval_call's arg loop
             // starts at child[1]. param-types index runs from 0.
             indirect_offset = 1;
+        }
+    }
+    // #2215: a function pointer/reference carries no default arguments.
+    // Its IR function type omits C ellipsis, so ask the shared AST signature
+    // reader only when the supplied arity differs from the fixed IR slots.
+    // The AST count excludes the implicit member receiver already emitted.
+    if (indirect_param_types && !call_ast.children.empty()
+        && call_ast.children[0]
+        && (args.children.size() + call_out.children.size() - indirect_offset
+                != indirect_param_types->size()
+            || (indirect_param_types->size() == 1
+                && (*indirect_param_types)[0]
+                && (*indirect_param_types)[0]->kind == TypeKind::Void))) {
+        const Node* type = indirect_callee_function_type(*call_ast.children[0]);
+        bool known = type && !tree_has_dependent_name_ref(*type);
+        bool ellipsis = false;
+        std::size_t required = 0;
+        if (known) {
+            const Node& params = *type->children[1];
+            for (const auto& pd : params.children) {
+                if (pd && pd->kind == NodeKind::VariadicEllipsis) {
+                    ellipsis = true;
+                } else if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack
+                           || pd->children.empty() || !pd->children[0]) {
+                    known = false;
+                } else if (!(params.children.size() == 1
+                             && pd->children.size() == 1
+                             && pd->children[0]->kind == NodeKind::BuiltinType
+                             && pd->children[0]->keyword_id == KeywordId::Void)) {
+                    ++required;
+                }
+            }
+        }
+        for (const auto& arg : args.children) {
+            if (!arg || arg->kind == NodeKind::PackExpansion) known = false;
+        }
+        if (known && (args.children.size() < required
+                      || (!ellipsis && args.children.size() > required))) {
+            report_lowering_error(diag_loc(call_ast),
+                "wrong number of arguments in indirect function call");
+            return;
         }
     }
     const std::size_t param_base = call_out.children.size();

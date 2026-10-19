@@ -1,0 +1,23 @@
+// Fixed and variadic function types, member receivers, and deferred bodies.
+int answer(int, ...);
+int answer(int value, ...) { return value; }
+int zero();
+int zero() { return 42; }
+struct C { int answer(int value) { return value; } };
+template<class T> struct Unused {
+    static int bad(T pointer) { return pointer(); }
+};
+int main() {
+    auto pointer = answer;
+    auto& reference = answer;
+    int (*explicit_pointer)(int, ...) = answer;
+    if (pointer(42, 1, 2) != 42 || reference(42) != 42) return 50;
+    if (explicit_pointer(42, 1) != 42) return 51;
+    auto no_args = zero;
+    if (no_args() != 42) return 52;
+    C c;
+    int (C::*member)(int) = &C::answer;
+    if ((c.*member)(42) != 42) return 53;
+    Unused<int(*)(int)> unused;
+    return 42;
+}

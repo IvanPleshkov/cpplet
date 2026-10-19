@@ -13162,6 +13162,39 @@ bool is_function_like(const Declaration* d) {
 
 }  // namespace w73_over_over
 
+// #2215: redeclarations of one ordinary function do not form an
+// overload set. Without a target type (notably auto), collapse them
+// through the same read-only query used by expression type inference.
+bool pin_single_non_template_function(SymbolTable& st, Node& operand,
+                                      const Scope* scope) {
+    using namespace w73_over_over;
+    Node* name = function_name_operand(operand);
+    if (!name || name->resolved_decl || name->kind == NodeKind::TemplateId
+        || name->is_dependent)
+        return false;
+    LookupRequest req;
+    if (name->kind == NodeKind::NameRef) req.path = {name->text};
+    else {
+        for (const auto& child : name->children) {
+            if (!child || child->kind != NodeKind::NameRef) return false;
+            req.path.push_back(child->text);
+        }
+    }
+    req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
+    req.kind = LookupKind::Ordinary;
+    req.tu = name->tu_index;
+    apply_global_qualifier(st, *name, req);
+    LookupResult res = lookup(st, req);
+    if (res.is_ambiguous || res.candidates.size() < 2) return false;
+    const Declaration* function = single_ordinary_function(res.candidates, *name);
+    if (!function || name->resolved_decl == function) return false;
+    name->resolved_decl = function;
+    if (name->kind == NodeKind::QualifiedName && !name->children.empty())
+        name->children.back()->resolved_decl = function;
+    ++resolve_overloads_change_count;
+    return true;
+}
+
 // Select by target and PIN. `operand` is the expression (`&f<int>`,
 // `twice`, `(g)`); `target_type` any spelling of a pointer / reference
 // to function, or a function type. Returns true when it pinned
@@ -13328,6 +13361,7 @@ bool select_function_by_target(SymbolTable& st, InstanceRegistry& registry,
                                const Scope* name_scope) {
     Node* x = w73_over_over::function_name_operand(operand);
     if (!x) return false;
+    const bool unique = pin_single_non_template_function(st, operand, name_scope);
     bool ambiguous = false;
     const Declaration* pick = select_by_target_core(
         st, &registry, &diagnostics, x, target_type, target_scope,
@@ -13352,7 +13386,7 @@ bool select_function_by_target(SymbolTable& st, InstanceRegistry& registry,
                       + "' is ambiguous";
         g_unviable_calls.push_back(std::move(rec));
     }
-    if (!pick) return false;
+    if (!pick) return unique;
     bool changed = x->resolved_decl != pick;
     x->resolved_decl = pick;
     if (x->kind == NodeKind::TemplateId && x->children[0]
@@ -13399,7 +13433,9 @@ bool pin_single_specialization(SymbolTable& st, InstanceRegistry& registry,
                                const Scope* scope, bool allow_empty_pack) {
     using namespace w73_over_over;
     Node* x = function_name_operand(operand);
-    if (!x || x->kind != NodeKind::TemplateId) return false;
+    if (!x) return false;
+    if (x->kind != NodeKind::TemplateId)
+        return pin_single_non_template_function(st, operand, scope);
     const Node* explicit_args = explicit_template_args_of(*x);
     if (!explicit_args || x->children.empty() || !x->children[0]) {
         return false;
@@ -13617,6 +13653,14 @@ void walk(SymbolTable& st,
     }
     if (tpl_wrapper) --g_template_body_depth;
     if (requirement) --g_requirement_depth;
+
+    // Address-taking and target-free expression contexts can identify a
+    // redeclared ordinary function before auto/decltype inference runs.
+    if ((node.kind == NodeKind::UnaryOp && node.punct_id == PunctuatorId::Amp)
+        || node.kind == NodeKind::ReturnStmt || node.kind == NodeKind::DecltypeExpr) {
+        if (node.children.size() == 1 && node.children[0])
+            pin_single_non_template_function(st, *node.children[0], here);
+    }
 
     // UDLs: any literal kind may carry a `ud_suffix`.
     if (!node.ud_suffix.empty()
@@ -15466,4 +15510,68 @@ const char* braced_argument_initialization_error(
 
 bool types_equal_with_identity(const Node& a, const Node& b) {
     return types_equal(a, b) && structural_equality_is_type_identity(a, b);
+}
+
+// #2215: a read-only lookup result query. Inference must not merge default
+// arguments or use the resolver's pass-local redeclaration cache.
+const Declaration* single_ordinary_function(
+    const std::vector<const Declaration*>& candidates, const Node& use) {
+    if (candidates.empty()) return nullptr;
+    const Scope* owner = nullptr;
+    for (const Declaration* d : candidates) {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node
+            || d->is_template || d->template_decl_node || d->is_specialization
+            || d->is_dependent || d->constraint_expr || !d->owning_scope)
+            return nullptr;
+        // Member functions have additional object-parameter identity and
+        // target-selection rules; this query owns ordinary free functions.
+        if (d->owning_scope->kind != ScopeKind::Global
+            && d->owning_scope->kind != ScopeKind::Namespace) return nullptr;
+        if (owner && owner != d->owning_scope) return nullptr;
+        owner = d->owning_scope;
+    }
+    const auto same_signature = [](const Declaration* a, const Declaration* b) {
+        if (a->name != b->name || a->is_noexcept != b->is_noexcept) return false;
+        const Node* x = a->ast_node;
+        const Node* y = b->ast_node;
+        if ((x->kind != NodeKind::FuncDecl && x->kind != NodeKind::FuncDef)
+            || (y->kind != NodeKind::FuncDecl && y->kind != NodeKind::FuncDef)
+            || x->children.size() < 3 || y->children.size() < 3
+            || !x->children[0] || !y->children[0]
+            || !same_canonical_type(*x->children[0], *y->children[0])) return false;
+        const Node* px = x->children[2].get();
+        const Node* py = y->children[2].get();
+        if (!px || !py || px->kind != NodeKind::ParamList
+            || py->kind != NodeKind::ParamList
+            || px->children.size() != py->children.size()) return false;
+        for (std::size_t i = 0; i < px->children.size(); ++i) {
+            const Node* p = px->children[i].get();
+            const Node* q = py->children[i].get();
+            if (p && q && p->kind == NodeKind::VariadicEllipsis
+                && q->kind == NodeKind::VariadicEllipsis) continue;
+            if (!p || !q || p->kind != NodeKind::ParamDecl || p->is_pack || q->is_pack
+                || q->kind != NodeKind::ParamDecl || p->children.empty()
+                || q->children.empty() || !p->children[0] || !q->children[0]
+                || !same_canonical_type(*p->children[0], *q->children[0])) return false;
+        }
+        return true;
+    };
+    auto visible = candidates;
+    drop_declarations_after(visible, use);
+    if (visible.empty()) return nullptr;
+    const Declaration* pick = visible.front();
+    for (const Declaration* d : visible) {
+        if (d != pick && !same_signature(pick, d)) return nullptr;
+    }
+    // A visible declaration makes its definition available even when that
+    // definition comes later. The existing position filter's structural
+    // signature rescue cannot recognize alias/plain type spellings; apply
+    // the same proven identity used above, without exposing later overloads.
+    for (const Declaration* d : candidates) {
+        const Node* n = d->ast_node;
+        if (n->kind == NodeKind::FuncDef && !n->children.empty()
+            && n->children.back() && n->children.back()->kind == NodeKind::Block
+            && same_signature(pick, d)) pick = d;
+    }
+    return pick;
 }
