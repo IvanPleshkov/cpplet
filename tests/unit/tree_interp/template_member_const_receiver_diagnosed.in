@@ -1,0 +1,9 @@
+// #2113: a pinned class-template field inherits its enclosing object's const.
+template<class T> struct Value {
+    int mutate() { return 42; }
+};
+struct Holder { Value<int> value; };
+int main() {
+    const Holder holder;
+    return holder.value.mutate();
+}

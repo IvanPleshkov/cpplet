@@ -1,0 +1,51 @@
+// #2113: a class-template field remains an object, not an unknown
+// reference, when its type head is pinned directly to the class declaration.
+// Both the selected begin() body and auto's pointer type must follow cv.
+template<class T> struct ConcreteStr {
+    char buffer[4] = "abc";
+    using iterator = char*;
+    using const_iterator = const char*;
+    iterator begin() { return buffer; }
+    const_iterator begin() const { return buffer; }
+};
+template<class Char> struct Str {
+    Char buffer[2] = {Char(7), Char(0)};
+    using iterator = Char*;
+    using const_iterator = const Char*;
+    iterator begin() { return buffer; }
+    const_iterator begin() const { return buffer; }
+};
+int pick(char*) { return 1; }
+int pick(const char*) { return 2; }
+int pick(int*) { return 1; }
+int pick(const int*) { return 2; }
+using Text = Str<int>;
+struct Holder {
+    ConcreteStr<char> concrete;
+    Text text;
+    mutable Text scratch;
+    int implicit() const { auto p = text.begin(); return pick(p); }
+};
+int read(const Holder& h) {
+    auto concrete = h.concrete.begin();
+    auto dependent = h.text.begin();
+    if (pick(concrete) != 2) return 50;
+    if (pick(dependent) != 2) return 51;
+    auto writable = h.scratch.begin();
+    if (pick(writable) != 1) return 52;
+    return 42;
+}
+template<class T> struct References { T& text; };
+int main() {
+    Holder h;
+    if (read(h) != 42) return 53;
+    if (h.implicit() != 2) return 54;
+    auto p = h.text.begin();
+    if (pick(p) != 1) return 55;
+    *p = 9;
+    if (h.text.buffer[0] != 9) return 56;
+    const References<Text> refs{h.text};
+    auto q = refs.text.begin();
+    if (pick(q) != 1) return 57;
+    return 42;
+}

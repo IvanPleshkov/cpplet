@@ -8934,34 +8934,6 @@ RecvCv declared_receiver_cv(const Node* t, bool pointee, SymbolTable* st) {
 // spelling, an unstamped reference — is Unknown.
 enum class DeclRef { Unknown, NotRef, LRef, RRef };
 
-bool names_class_template_specialization(const Node* t) {
-    if (!t || t->kind != NodeKind::TemplateId || t->children.empty()) {
-        return false;
-    }
-    const Node* name = t->children[0].get();
-    if (name && name->kind == NodeKind::QualifiedName
-        && !name->children.empty()) {
-        name = name->children.back().get();
-    }
-    if (!name || name->kind != NodeKind::NameRef || !name->resolved_decl
-        || name->resolved_decl->kind != DeclKind::Type
-        || !name->resolved_decl->ast_node) {
-        return false;
-    }
-    const Node& dn = *name->resolved_decl->ast_node;
-    if (dn.kind != NodeKind::TemplateDecl) return false;
-    bool is_class = false;
-    for (const auto& c : dn.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::UsingAliasDecl
-            || c->kind == NodeKind::TypedefDecl) {
-            return false;
-        }
-        if (c->kind == NodeKind::ClassDecl) is_class = true;
-    }
-    return is_class;
-}
-
 DeclRef declared_ref_kind(const Node* t) {
     using value_category::OpCallCategory;
     switch (value_category::return_type_category(t)) {
@@ -8970,20 +8942,10 @@ DeclRef declared_ref_kind(const Node* t) {
         case OpCallCategory::PRValue: return DeclRef::NotRef;
         case OpCallCategory::Builtin: break;
     }
-    // The same walk the reader takes (cv wrappers, pinned alias hops),
-    // to reach a class-template specialization it declined to judge.
-    for (int hops = 0; t && hops < 8; ++hops) {
-        if (t->kind == NodeKind::ReferenceType) return DeclRef::Unknown;
-        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-            t = t->children[0].get();
-            continue;
-        }
-        const Node* next = value_category::alias_hop_through_pin(t);
-        if (!next) break;
-        t = next;
-    }
-    return names_class_template_specialization(t) ? DeclRef::NotRef
-                                                  : DeclRef::Unknown;
+    // #2113: use the shared proof, including class-template heads pinned
+    // directly to a ClassDecl as well as heads pinned to a TemplateDecl.
+    return value_category::type_provably_non_reference(t) ? DeclRef::NotRef
+                                                        : DeclRef::Unknown;
 }
 
 // #2076 — does the written type `t` (looked up from `from`) name a
