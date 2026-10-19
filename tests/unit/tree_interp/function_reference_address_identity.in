@@ -1,0 +1,24 @@
+// #2220: &function_reference denotes the function, not binding storage.
+int answer(int value) { return value; }
+int other(int value) { return value + 1; }
+auto& global_reference = answer;
+auto& get_reference() { return answer; }
+int check_parameter(int (&reference)(int)) {
+    return &reference == &answer ? 42 : 50;
+}
+int calls = 0;
+int main() {
+    auto pointer = &answer;
+    auto& reference = answer;
+    auto&& forwarding_reference = answer;
+    if (&reference != pointer || &forwarding_reference != pointer) return 50;
+    if ((&reference)(42) != 42 || check_parameter(answer) != 42) return 51;
+    if (&global_reference != pointer || &get_reference() != pointer) return 52;
+    auto& second = other;
+    if (&(true ? reference : second) != pointer) return 53;
+    auto once = &(++calls, reference);
+    if (once != pointer || calls != 1 || once(42) != 42) return 54;
+    auto deduced_pointer = &reference;
+    if (deduced_pointer(42) != 42) return 55;
+    return 42;
+}

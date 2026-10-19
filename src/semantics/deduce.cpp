@@ -3835,6 +3835,16 @@ NodePtr infer_type(const Node& expr,
                     // `f(&x)`) failed because the deduced arg type
                     // came back as the BuiltinType of `x` rather than
                     // a PointerType wrapping it.
+                    // #2220: an expression denotes the referent, never a
+                    // reference object. In particular &function_reference
+                    // has a function-pointer type, not pointer-to-reference.
+                    const Node* operand_type = peel_type_alias_chain(
+                        inner_ty.get(), st, scope, registry);
+                    if (operand_type && operand_type->kind == NodeKind::ReferenceType
+                        && operand_type->children.size() == 1
+                        && operand_type->children[0]) {
+                        inner_ty = deep_copy(*operand_type->children[0]);
+                    }
                     auto ptr = std::make_unique<Node>();
                     ptr->kind = NodeKind::PointerType;
                     ptr->start_loc = expr.start_loc;

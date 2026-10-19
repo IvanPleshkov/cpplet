@@ -2892,6 +2892,18 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (op == UnOp::AddrOf && operand && operand->kind == IrKind::FuncAddr) {
         return operand;
     }
+    // #2220: a function reference's slot stores the function pointer value
+    // through the usual reference binding. Its address is that function,
+    // not the address of the slot used to carry the binding.
+    if (op == UnOp::AddrOf && operand && operand->type
+        && operand->type->kind == TypeKind::Reference
+        && operand->type->pointee
+        && operand->type->pointee->kind == TypeKind::Function) {
+        TypePtr function = operand->type->pointee;
+        operand = to_rvalue(std::move(operand));
+        operand->type = module_->types.pointer_to(function);
+        return operand;
+    }
     // `&` applied to a Reference-typed value: a reference value
     // already carries a pointer to its referent (bind_ref's
     // AddrOf shape with `type == Reference`). The address-of
