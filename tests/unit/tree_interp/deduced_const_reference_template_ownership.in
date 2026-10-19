@@ -1,0 +1,21 @@
+// #2182: the late root validator does not diagnose eager instance bodies.
+struct Value { int n; };
+template<class T> struct Box {
+    int unused(const T& value) {
+        auto& ref = value;
+        ref = 1;
+        return 50;
+    }
+};
+template<class T> int discarded() {
+    if constexpr (sizeof(T) == 0) {
+        const T value{};
+        auto& ref = value;
+        ref = 1;
+    }
+    return 42;
+}
+int main() {
+    Box<int> box;
+    return discarded<Value>();
+}

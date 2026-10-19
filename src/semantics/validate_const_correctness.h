@@ -40,3 +40,10 @@ class Diagnostics;
 // genuinely ill-formed program.
 void validate_const_correctness(SymbolTable& st, Diagnostics& diag,
                                 Node& root);
+
+// #2182: repeat only the bare-variable mutation check after auto deduction.
+// Proven scalar/pointer types use the shared cv/alias query; class operators
+// remain overload resolution's responsibility. Like the PRE pass, this walks
+// the root AST, not eagerly materialized instance bodies in the registry.
+void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
+                                      Node& root);

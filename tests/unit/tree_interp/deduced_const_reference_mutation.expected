@@ -1,0 +1,5 @@
+<unknown>:5:5: error: cannot assign to const variable 'a'
+<unknown>:7:5: error: cannot assign to const variable 'b'
+<unknown>:9:7: error: cannot modify const variable 'c'
+<unknown>:13:5: error: cannot assign to const variable 'd'
+<unknown>:17:5: error: cannot assign to const variable 'e'

@@ -17,6 +17,8 @@ Files: `src/semantics/scope_builder.cpp` (2256 lines, builder), `lookup.cpp` (71
 - `LookupRequest`/`LookupResult` (lookup.h:25-43): `path` (>1 = qualified), `from_scope`, `kind` (mostly dead, see above); `candidates` is `vector<const Declaration*>` — mutating callers `const_cast` it (scope_builder.cpp:484/710/899) since `lookup()` never hands back mutable pointers by design.
 - `WalkScratch` (lookup.cpp:60) — the caller-owned pair of `vector<Declaration*>`s `walk_chain` builds its answer in (`uni`: the using-directive/base-class/injected-class-name union; `nodtor`: a direct hit minus invisible dtor entries); see Landmines.
 
+- **Deduced const reference mutation (#2182)**: `validate_deduced_const_mutations` repeats the existing bare-variable mutation query after final auto deduction/folding. It proves scalar/pointer referents with the shared cv/alias reader and leaves class operators to overload resolution. Its ownership remains the root AST; registry instance bodies need the deferred lowering diagnostic path and are not traversed.
+
 ## Invariants & landmines
 
 - **Template default redeclarations (#2188):** `register_template_decl` copies inherited defaults into a redeclaration before replacing `Declaration::template_decl_node`. It records conflicting written defaults first in `SymbolTable::redefined_template_defaults`; `validate_redefinitions` reports them at the PRE diagnostic gate. Copied defaults retain their source TU, so repeated headers in different TUs are not diagnosed as same-TU redeclarations. This check follows the builder's existing declaration identity; it does not establish function-template or alias-template redeclaration families.

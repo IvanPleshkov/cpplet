@@ -1,0 +1,59 @@
+// #2182: const class operators are calls; mutable references remain writable.
+struct Callable {
+    const Callable& operator=(int) const { return *this; }
+    int operator++() const { return 42; }
+};
+struct Box {
+    int value;
+    int& operator*() { return value; }
+    const int& operator*() const { return value; }
+};
+struct Operand {};
+int compound_calls = 0;
+const int& operator+=(const int& value, Operand) {
+    ++compound_calls;
+    return value;
+}
+int global_value = 1;
+auto& global_ref = global_value;
+namespace Nested {
+const int shadow_value = 1;
+auto& global_ref = shadow_value;
+int set_global() { ::global_ref = 42; return ::global_ref; }
+}
+int main() {
+    if (Nested::set_global() != 42) return 55;
+    int value = 1;
+    using Ref = int&;
+    const Ref alias_ref = value;
+    auto& alias_binding = alias_ref;
+    alias_binding = 42;
+    if (value != 42) return 56;
+    const int left = 42;
+    auto& overloaded_left = left;
+    Operand operand;
+    overloaded_left += operand;
+    if (compound_calls != 1 || left != 42) return 57;
+    auto& ref = value;
+    ref = 42;
+    if (value != 42) return 50;
+    const int constant = 1;
+    auto copy = constant;
+    copy = 42;
+    if (copy != 42 || constant != 1) return 51;
+    const int* pointer = &constant;
+    auto& pointer_ref = pointer;
+    pointer_ref = nullptr;
+    if (pointer != nullptr) return 52;
+    Box box{1};
+    auto& element = *box;
+    element = 42;
+    if (box.value != 42) return 53;
+    int values[] = {1, 2};
+    for (auto& item : values) item = 21;
+    if (values[0] + values[1] != 42) return 54;
+    const Callable callable;
+    auto& call_ref = callable;
+    call_ref = 1;
+    return ++call_ref;
+}

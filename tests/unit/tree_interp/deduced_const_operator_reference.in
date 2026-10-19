@@ -1,0 +1,12 @@
+// #2182: selected operator* return qualification reaches the auto& binding.
+struct Box {
+    int value;
+    int& operator*() { return value; }
+    const int& operator*() const { return value; }
+};
+int main() {
+    const Box box{42};
+    auto& ref = *box;
+    ref = 1;
+    return box.value;
+}

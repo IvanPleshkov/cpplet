@@ -1639,6 +1639,16 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("evaluate_if_constexpr#final",
          semantics::evaluate_if_constexpr_with_instances(*root, registry, &st));
 
+    // #2182: auto reference deduction can reveal const qualification only
+    // after PRE. Recheck the root's existing diagnostic ownership after the
+    // final fold; eagerly materialized instance bodies are not root children.
+    STEP("validate_deduced_const_mutations",
+         validate_deduced_const_mutations(st, diagnostics_, *root));
+    if (diagnostics_.has_errors()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
+
     // ---- LOWER: AST → Tree IR → backend compile -----------------------------
     std::unique_ptr<ir::Module> module;
     timed("mark_superseded_pattern_closures", [&] { mark_superseded_pattern_closures(st, *root, registry); });

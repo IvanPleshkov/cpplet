@@ -9,6 +9,7 @@
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -136,6 +137,7 @@ constexpr int kMaxAliasHops = 8;
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
+    bool deduced_mutations_only = false;
 
     // Exactly one declaration for `name` as seen from `s`, or null.
     // Ambiguity and overload sets both mean "not pinned down".
@@ -173,16 +175,48 @@ struct Checker {
                         const char* verb) const {
         const Node* name = target_name(child_at(op, 0), in_const_method);
         if (!name || name->text.empty()) return;
-        const Declaration* d = sole(name->text, s);
+        // FINAL already has declaration identity, including global and TU
+        // qualification. Do not repeat bare-name lookup under a shadow.
+        const Declaration* d = deduced_mutations_only
+            ? name->resolved_decl : sole(name->text, s);
         if (!d || d->kind != DeclKind::Variable) return;
 
-        if (declared_const(declared_type_of(*d))) {
+        const Node* type = declared_type_of(*d);
+        bool is_const = declared_const(type);
+        if (deduced_mutations_only) {
+            // A class RHS can make even `const int& += rhs` an overloaded
+            // nonmember call. Its selected function owns that operation.
+            if (op.resolved_decl
+                && op.resolved_decl->kind == DeclKind::Function) return;
+            // #2182: deduction has supplied the variable's actual type.
+            // Class operators can be const-qualified without modifying their
+            // receiver. Only prove built-in scalar/pointer stores here.
+            is_const = value_category::is_const_qualified_type(type);
+            for (int hops = 0; type && hops != 16; ++hops) {
+                if (type->kind == NodeKind::ReferenceType) {
+                    type = child_at(*type, 0);
+                    // cv on a reference alias is ignored, even when the
+                    // reference is hidden below earlier cv/alias wrappers.
+                    is_const = value_category::is_const_qualified_type(type);
+                } else if (type->kind == NodeKind::QualifiedType) {
+                    type = child_at(*type, 0);
+                } else if (const Node* alias =
+                               value_category::alias_hop_through_pin(type)) {
+                    type = alias;
+                } else {
+                    break;
+                }
+            }
+            if (!type || (type->kind != NodeKind::PointerType
+                          && !concrete_builtin(type))) return;
+        }
+        if (is_const) {
             diag.error(loc_of(*name),
                        "cannot " + std::string(verb) + " const variable '"
                            + std::string(name->text) + "'");
             return;
         }
-        if (in_const_method && is_data_member(*d)) {
+        if (!deduced_mutations_only && in_const_method && is_data_member(*d)) {
             diag.error(loc_of(*name),
                        "cannot " + std::string(verb) + " member '"
                            + std::string(name->text)
@@ -382,15 +416,17 @@ struct Checker {
                 inner_const = n.keyword_id == KeywordId::Const;
                 break;
             case NodeKind::VarDecl:
-                check_binding(n, s);
+                if (!deduced_mutations_only) check_binding(n, s);
                 break;
             default:
                 if (is_assignment(n)) {
                     check_mutation(n, s, in_const_method, "assign to");
-                    check_deref_mutation(n, s, "assign to");
+                    if (!deduced_mutations_only)
+                        check_deref_mutation(n, s, "assign to");
                 } else if (is_inc_dec(n)) {
                     check_mutation(n, s, in_const_method, "modify");
-                    check_deref_mutation(n, s, "modify");
+                    if (!deduced_mutations_only)
+                        check_deref_mutation(n, s, "modify");
                 }
                 break;
         }
@@ -405,5 +441,11 @@ struct Checker {
 void validate_const_correctness(SymbolTable& st, Diagnostics& diag,
                                 Node& root) {
     Checker ck{st, diag};
+    ck.walk(root, &st.root(), false);
+}
+
+void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
+                                      Node& root) {
+    Checker ck{st, diag, true};
     ck.walk(root, &st.root(), false);
 }

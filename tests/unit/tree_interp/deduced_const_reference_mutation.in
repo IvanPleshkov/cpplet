@@ -1,0 +1,19 @@
+// #2182: deduced const referents are checked after auto deduction.
+int main() {
+    const int value = 42;
+    auto& a = value;
+    a = 1;
+    auto&& b = value;
+    b += 1;
+    decltype(auto) c = (value);
+    ++c;
+    using CI = const int;
+    CI other = 42;
+    auto& d = other;
+    d = 1;
+    int mutable_value = 42;
+    int* const pointer = &mutable_value;
+    auto& e = pointer;
+    e = nullptr;
+    return 42;
+}
