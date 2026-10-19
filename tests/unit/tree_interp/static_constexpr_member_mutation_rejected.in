@@ -1,0 +1,6 @@
+// #2201: the newly retained object is still immutable.
+template<class T> struct A {
+    static constexpr T z = 5;
+    int bad() { z = 7; return 42; }
+};
+int main() { A<int> a; return a.bad(); }

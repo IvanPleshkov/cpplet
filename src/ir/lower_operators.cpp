@@ -1578,6 +1578,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         out->children.push_back(
             materialize_if_class_prvalue(lower_expr(*n.children[0]),
                                          *n.children[0]));
+        check_constexpr_mutation(out->children.back().get(), n);
         // #1050 — the class this assignment assigns to, and the RHS's
         // value category, for the funnel's assignment leg at the tail.
         Class* assign_cls = nullptr;
@@ -2004,6 +2005,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // ADDRESS in a hidden pointer temp, then read-modify-write
         // through `*__ca` so the lvalue computation happens a single time.
         auto lhs_lv = lower_expr(*n.children[0]);
+        check_constexpr_mutation(lhs_lv.get(), n);
         auto rhs    = to_rvalue(lower_expr(*n.children[1]));
         if (!lhs_lv || !lhs_lv->type || !rhs) {
             return placeholder(n, "compound-assign: child didn't lower");
@@ -2882,6 +2884,8 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
                                 || op == UnOp::PostInc || op == UnOp::PostDec
                                 || op == UnOp::AddrOf);
     IrNodePtr operand = get_operand();
+    if (needs_lvalue && op != UnOp::AddrOf)
+        check_constexpr_mutation(operand.get(), n);
     // `&f` where `f` is a free function: lower_name_ref already
     // emitted a FuncAddr (function-to-pointer decay). The
     // FuncAddr IS the pointer — no real address-of needed.
@@ -3300,6 +3304,29 @@ static const Node* peel_ast_type_alias(const Node* ty) {
         }
     }
     return ty;
+}
+
+// #2201: giving a constexpr scalar its required object storage must not
+// make that object writable. Keep the diagnostic in the usual deferred
+// funnel so an unused template member body is not instantiated by this check.
+void Lowerer::check_constexpr_mutation(const IrNode* target, const Node& src) {
+    if (!target) return;
+    if (target->kind == IrKind::GlobalRef && target->global_ref
+        && target->global_ref->is_constexpr && target->type) {
+        if (target->type->kind == TypeKind::Reference) {
+            const Node* decl = target->global_ref->ast_back;
+            const Node* type = decl && !decl->children.empty()
+                ? decl->children[0].get() : nullptr;
+            if (!value_category::is_const_qualified_type(type)) return;
+        }
+        report_lowering_error(diag_loc(src), "cannot modify constexpr variable '"
+            + std::string(target->global_ref->name) + "'");
+    } else if (target->kind == IrKind::ExprBlock && !target->children.empty()) {
+        check_constexpr_mutation(target->children.back().get(), src);
+    } else if (target->kind == IrKind::Ternary && target->children.size() == 3) {
+        check_constexpr_mutation(target->children[1].get(), src);
+        check_constexpr_mutation(target->children[2].get(), src);
+    }
 }
 
 // #1887 — `const U*` (at any top-level cv of the pointer itself, and
@@ -4093,6 +4120,7 @@ IrNodePtr Lowerer::static_member_value_in_class(Class* cls,
             out->type = it->second->type;
             return out;
         }
+        if (auto object = constexpr_member_object(*sd, src)) return object;
         if (!sd->is_constexpr || !sd->ast_node) continue;
         const Node* vd = sd->ast_node;
         if (vd->kind != NodeKind::VarDecl

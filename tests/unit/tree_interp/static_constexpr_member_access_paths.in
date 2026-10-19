@@ -1,0 +1,19 @@
+// #2201: inherited/object access preserves identity and receiver effects.
+struct A {
+    static constexpr int z = 5;
+    static constexpr double f = 2.5;
+    static constexpr bool b = true;
+    static constexpr char c = 'x';
+    const int& ref() { return z; }
+};
+struct B : A {};
+int calls = 0;
+B& receiver() { static B b; ++calls; return b; }
+int main() {
+    B b;
+    if (&b.z != &A::z || &b.ref() != &A::z || &B::z != &A::z) return 50;
+    const int* p = &receiver().z;
+    if (calls != 1 || p != &A::z || *p != 5) return 51;
+    if (*(&A::f) != 2.5 || !*(&A::b) || *(&A::c) != 'x') return 52;
+    return 42;
+}

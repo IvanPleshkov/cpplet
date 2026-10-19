@@ -1,0 +1,18 @@
+// #2201: constant values remain lvalues with stable static storage.
+struct A { static constexpr int z = 5; };
+struct Control { static inline int z = 7; };
+namespace N { constexpr int z = 9; }
+const int& member_ref() { return A::z; }
+const int& control_ref() { return Control::z; }
+const int& namespace_ref() { return N::z; }
+const int* address(const int& v) { return &v; }
+const int& choose(bool b) { return b ? A::z : A::z; }
+int main() {
+    if (control_ref() != 7) return 50;
+    if (member_ref() != 5 || &member_ref() != &A::z) return 51;
+    if (namespace_ref() != 9 || &namespace_ref() != &N::z) return 52;
+    if (address(A::z) != &A::z) return 53;
+    const int& cast_ref = static_cast<const int&>(A::z);
+    if (&cast_ref != &A::z || &choose(true) != &A::z) return 54;
+    return 42;
+}

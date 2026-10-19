@@ -3117,15 +3117,9 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 TypePtr type = lower_type(*vd->children[0]);
                 current_scope_ = saved_scope;
                 if (!type) continue;
-                // `static constexpr` members of SCALAR type are folded
-                // to their literal at every use site
-                // (`lower_qualified_name` / `lower_name_ref`); giving
-                // them storage would change which of the two paths
-                // fires. A CLASS- or ARRAY-typed one has no literal to
-                // fold to (#1677: `static constexpr P p = P{40};`
-                // then `R::p.v` read an untyped Placeholder), so it
-                // gets storage like any other static data member —
-                // initialised by its in-class initialiser.
+                // #2201: scalar constexpr objects are collected on use by
+                // constexpr_member_object. Class/array members still need
+                // eager storage and the ordinary aggregate initialization.
                 if (d->is_constexpr && type->kind != TypeKind::Struct
                     && type->kind != TypeKind::Array) {
                     continue;
@@ -3384,9 +3378,21 @@ void Lowerer::lower_global_initializers() {
         ~CmpGlobalReset() { g = nullptr; }
     };
     CmpGlobalReset cmp_global_reset{cmp_current_global_};
-    for (auto& gv : module_->globals) {
-        cmp_current_global_ = gv.get();
-        if (!gv || !gv->ast_back) continue;
+    // #2201: lowering an initializer can discover a constexpr member
+    // object. Its allocation stays stable when the globals vector grows.
+    for (std::size_t i = 0; i < module_->globals.size(); ++i) {
+        GlobalVar* gv = module_->globals[i].get();
+        cmp_current_global_ = gv;
+        if (!gv || !gv->ast_back || gv->init) continue;
+        struct RestoreScope {
+            Scope*& slot;
+            Scope* saved;
+            ~RestoreScope() { slot = saved; }
+        } restore_scope{current_scope_, current_scope_};
+        if (auto it = constexpr_member_scopes_.find(gv);
+            it != constexpr_member_scopes_.end() && it->second) {
+            current_scope_ = it->second;
+        }
         const Node& vd = *gv->ast_back;
         // initializer_list global (`constexpr auto a = {1, 2};`,
         // #495) — must claim the InitList BEFORE the generic

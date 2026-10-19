@@ -1,0 +1,20 @@
+// #2201: discovery during global initialization cannot invalidate storage.
+constexpr int source = 5;
+struct A {
+    static constexpr int z = 5;
+    static constexpr const int& r = source;
+    static constexpr const int* p = &source;
+};
+template<int N> struct Value { static constexpr int z = N; };
+const int* global_p = &A::z;
+const int& global_r = A::z;
+constexpr const int& template_r = Value<42>::z;
+static_assert(Value<42>::z == 42);
+int main() {
+    if (*global_p != 5 || global_p != &global_r || global_p != &A::z) return 50;
+    if (A::r != 5 || &A::r != &source || A::p != &source) return 51;
+    const int* const& pointer_ref = A::p;
+    if (&pointer_ref != &A::p) return 52;
+    if (template_r != 42 || &template_r != &Value<42>::z) return 53;
+    return 42;
+}

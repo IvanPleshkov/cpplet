@@ -2647,6 +2647,10 @@ private:
     // const so downstream comparisons see the right width / signedness.
     IrNodePtr fold_constexpr_init(const Node& init, const Node& loc_src, int depth = 0);
 
+    // #2201: retain the object identity of runtime constexpr member uses.
+    IrNodePtr constexpr_member_object(const Declaration& d, const Node& src);
+    void check_constexpr_mutation(const IrNode* target, const Node& src);
+
     IrNodePtr lower_name_ref(const Node& n);
 
     // [over.over] — pick ONE function out of an overload set using the
@@ -5599,6 +5603,8 @@ private:
     Class*    current_class_ = nullptr;
     Variable* this_var_ = nullptr;
     Scope*    current_scope_ = nullptr;
+    // Type inspection must not odr-use a constexpr member.
+    bool in_sizeof_operand_ = false;
     // #1411 — the namespace scope the `collect_functions` walk is
     // currently INSIDE, which is where the free functions it collects
     // have their names. Unlike `current_scope_` (which the walk leaves
@@ -5742,6 +5748,8 @@ private:
     // associated `GlobalVar` and emit `IrKind::GlobalRef`. The
     // GlobalVar itself lives in `module_->globals`.
     std::unordered_map<const Declaration*, GlobalVar*> global_var_map_;
+    // Declaring scope for lazily discovered constexpr member initializers.
+    std::unordered_map<const GlobalVar*, Scope*> constexpr_member_scopes_;
 
     struct BodyJob {
         Function* fn;

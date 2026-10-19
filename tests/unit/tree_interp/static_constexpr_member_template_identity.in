@@ -1,0 +1,24 @@
+// #2201: folding must not merge objects belonging to distinct instances.
+template<class T> struct Value {
+    using rep = T;
+    static constexpr rep z = 5;
+    static const rep& ref() { return z; }
+};
+template<int N> struct SameValue { static constexpr int z = 5; };
+using I = Value<int>;
+using L = Value<long>;
+using One = SameValue<1>;
+using Two = SameValue<2>;
+template<class T> using Ref = T&;
+Ref<const int> alias_ref() { return I::z; }
+int select(const int& v) { return &v == &I::z ? 42 : 50; }
+int select(int&&) { return 51; }
+int main() {
+    if (I::ref() != 5 || L::ref() != 5) return 50;
+    if (&I::ref() != &I::z || &L::ref() != &L::z) return 51;
+    if ((const void*)&I::z == (const void*)&L::z) return 52;
+    if (&One::z == &Two::z || &One::z != &SameValue<1>::z) return 53;
+    if (select(I::z) != 42) return 54;
+    if (alias_ref() != 5 || &alias_ref() != &I::z) return 55;
+    return 42;
+}

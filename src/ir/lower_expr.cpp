@@ -1991,6 +1991,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         }
         case NodeKind::SizeofType:
         case NodeKind::SizeofExpr: {
+            struct RestoreUnevaluated {
+                bool& slot;
+                bool saved;
+                ~RestoreUnevaluated() { slot = saved; }
+            } restore_unevaluated{in_sizeof_operand_, in_sizeof_operand_};
+            in_sizeof_operand_ = true;
             // `sizeof(T)` / `sizeof expr` — fold to an `IntConst`
             // carrying the static byte-size of the operand's
             // type. Tree-interp wouldn't have a value-of-type
@@ -2898,6 +2904,61 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
     return nullptr;
 }
 
+// #2201: a constant initializer does not make the variable a prvalue.
+// Materialize only members reached by runtime lowering; the AST constant
+// evaluator still folds unevaluated/constant-expression uses without storage.
+IrNodePtr Lowerer::constexpr_member_object(const Declaration& d,
+                                           const Node& src) {
+    if (!d.is_constexpr || !d.is_static_member || !d.ast_node) return nullptr;
+    const Node& vd = *d.ast_node;
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3
+        || !vd.children[0] || !vd.children[2]) return nullptr;
+    GlobalVar* object = nullptr;
+    if (auto it = global_var_map_.find(&d); it != global_var_map_.end()) {
+        object = it->second;
+    } else {
+        Scope* saved_scope = current_scope_;
+        if (d.owning_scope) current_scope_ = d.owning_scope;
+        TypePtr type = lower_type(*vd.children[0]);
+        if (in_sizeof_operand_) {
+            current_scope_ = saved_scope;
+            auto out = placeholder(src, "unevaluated constexpr member");
+            out->type = type;
+            return out; // sizeof discards the expression, keeping only its type.
+        }
+        IrNodePtr init = fold_constexpr_init(*vd.children[2], src);
+        current_scope_ = saved_scope;
+        if (!type || type->kind == TypeKind::Struct
+            || type->kind == TypeKind::Array) return nullptr;
+        // A constexpr reference denotes its referent, not an initializer
+        // copy. Let the ordinary global reference-binding path initialize it.
+        if (type->kind == TypeKind::Reference) init.reset();
+        if (init) init->type = type;
+        auto gv = std::make_unique<GlobalVar>();
+        std::string_view owner;
+        if (d.owning_scope && d.owning_scope->ast_node) {
+            auto it = class_ast_to_ir_.find(NodeKey{d.owning_scope->ast_node});
+            if (it != class_ast_to_ir_.end() && it->second) owner = it->second->name;
+        }
+        if (owner.empty() && d.owning_scope && d.owning_scope->owning_decl)
+            owner = d.owning_scope->owning_decl->name;
+        gv->name = st_.intern(std::string(owner) + "::" + std::string(d.name));
+        gv->type = type;
+        gv->init = std::move(init);
+        gv->start_loc = vd.start_loc;
+        gv->ast_back = &vd;
+        gv->is_constexpr = true;
+        object = gv.get();
+        global_var_map_[&d] = object;
+        if (!object->init) constexpr_member_scopes_[object] = d.owning_scope;
+        module_->globals.push_back(std::move(gv));
+    }
+    auto out = make_node(IrKind::GlobalRef, src);
+    out->global_ref = object;
+    out->type = object->type;
+    return out;
+}
+
 IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     if (!current_scope_) return placeholder(n, "no enclosing scope");
     // Phase-1 binding fast path: when `mark_dependent_names` already
@@ -2946,6 +3007,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                 out->type = it->second->type;
                 return out;
             }
+            if (auto object = constexpr_member_object(*d, n)) return object;
             // Class member found via ordinary lookup (own only).
             if (current_class_ && this_var_
                 && d->ast_node
@@ -3379,19 +3441,23 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     // kind". Walk the qualifier as written (the CB-36 walk below, which
     // lowers the head through `lower_type` — aliases included) and take
     // the member it finds there; keep the pin when the walk finds
-    // nothing. Only for a NON-constexpr member: a constexpr one is
-    // folded from the pinned declaration's initialiser (the existing
-    // path below) and has no storage to find; walking it would reach a
-    // decoy instance keyed on an unevaluated argument (corpus rows
-    // v87_select2 / 3).
+    // nothing. A constexpr member pinned to an already collected class
+    // keeps that identity; walking it again can reach a decoy keyed on
+    // an unevaluated argument (corpus rows v87_select2 / 3).
     // A template with user-written specialisations walks the same way:
     // the walk reaches the partial / explicit specialisation's own
     // instance, whose out-of-line static definitions the merge pass
     // binds to that specialisation's class body (H11 root 1 — the
     // decline that stood here only guarded the wrong storage).
+    // #2201: a constexpr pin on a concrete collected class already
+    // identifies its object. A primary-template pin still needs the
+    // qualifier walk, so aliases cannot share another instance's member.
+    const bool constexpr_owner_collected = d && d->is_constexpr
+        && d->owning_scope && d->owning_scope->ast_node
+        && class_ast_to_ir_.count(NodeKey{d->owning_scope->ast_node});
     const Declaration* pinned_static = nullptr;
     if (d && d->kind == DeclKind::Variable && d->is_static_member
-        && !d->is_constexpr && !global_var_map_.count(d)
+        && !constexpr_owner_collected && !global_var_map_.count(d)
         && d->owning_scope && d->owning_scope->owning_decl
         && n.children.size() >= 2 && n.children.back()
         && n.children.back()->kind == NodeKind::NameRef) {
@@ -3608,6 +3674,15 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
         out->int_value = *v;
         out->type = enumerator_type(*d, *v);
         return out;
+    }
+    if (d->kind == DeclKind::Variable) {
+        if (auto it = global_var_map_.find(d); it != global_var_map_.end()) {
+            auto out = make_node(IrKind::GlobalRef, n);
+            out->global_ref = it->second;
+            out->type = it->second->type;
+            return out;
+        }
+        if (auto object = constexpr_member_object(*d, n)) return object;
     }
     // Constexpr / const variable with a simple literal
     // initializer: fold to that literal directly. Covers the
@@ -3882,6 +3957,15 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         TypePtr t = lower_type(op);
         if (!t) return placeholder(n, "typeid: type didn't lower");
         return finish_static(t);
+    }
+    // #2201: a scalar operand is unevaluated; reading its type must not
+    // create storage for a constexpr member used only by typeid.
+    if (NodePtr inferred = infer_type(op, st_, current_scope_, &reg_)) {
+        TypePtr t = lower_type(*inferred);
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                  || t->kind == TypeKind::Float || t->kind == TypeKind::Pointer))
+            return finish_static(t);
     }
     // Expression operand.
     IrNodePtr e = lower_expr(op);

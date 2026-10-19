@@ -1,0 +1,11 @@
+// #2201: an unused template member does not instantiate its diagnostic.
+template<class T> struct A {
+    static constexpr T z = 5;
+    int bad() { z = 7; return 50; }
+    const int& ref() { return z; }
+};
+int main() {
+    A<int> a;
+    if (a.ref() != 5 || &a.ref() != &A<int>::z) return 50;
+    return 42;
+}

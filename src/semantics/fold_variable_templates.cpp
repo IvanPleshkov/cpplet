@@ -11,6 +11,7 @@
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <cstdint>
 #include <functional>
@@ -1083,7 +1084,7 @@ bool arg_has_pending_fold(const Node& a, const TargetMaps& maps,
 // copies are parked in `pad_storage`: a specialisation's bindings
 // borrow from them.
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth,
-             const std::string& ns_prefix);
+             const std::string& ns_prefix, bool preserve_objects = false);
 constexpr int kMaxInlineDepth = 64;   // #480 — see `rewrite`
 constexpr int kMaxEvalRounds = 32;    // #2171 — see `pick_specialization_for_fold`
 enum class FoldSpecPick { Primary, Spec, Undecided };
@@ -3066,15 +3067,54 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
 // same way; ungated it grew the tree until the stack blew.
 constexpr int kMaxSlotRetries = 64;
 
+// A written reference (including an alias) or decltype(auto) initializer
+// retains the source expression's object identity. Other initializers copy
+// its value, so the existing constant-member fold remains applicable there.
+bool preserves_object_type(const Node* type, int depth = 0) {
+    if (!type || depth > 8) return false;
+    if (type->kind == NodeKind::ReferenceType
+        || type->kind == NodeKind::DecltypeExpr) return true;
+    if (type->kind == NodeKind::QualifiedType && !type->children.empty())
+        return preserves_object_type(type->children[0].get(), depth + 1);
+    if (const Node* next = value_category::alias_hop_through_pin(type))
+        return preserves_object_type(next, depth + 1);
+    return false;
+}
+
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
-              const std::string& ns_prefix = std::string()) {
+              const std::string& ns_prefix = std::string(),
+              bool preserve_objects) {
     std::string child_prefix = ns_prefix;
     if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
         && n.children[0] && n.children[0]->kind == NodeKind::NameRef
         && !n.children[0]->text.empty()) {
         child_prefix += std::string(n.children[0]->text) + "::";
     }
+    // #2201: taking an address or binding a reference needs the object,
+    // not its folded initializer. Calls also retain argument categories
+    // until overload resolution determines each parameter's binding.
+    if (n.kind == NodeKind::ArgList) preserve_objects = true;
+    if (n.kind == NodeKind::TemplateArgList
+        || n.kind == NodeKind::StaticAssertDecl
+        || n.kind == NodeKind::RequiresClause
+        || n.kind == NodeKind::ArrayType) preserve_objects = false;
+    if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp)
+        preserve_objects = true;
+    if (n.kind == NodeKind::BinaryOp && n.punct_id != PunctuatorId::Comma)
+        preserve_objects = false;
+    if ((n.kind == NodeKind::NamedCast || n.kind == NodeKind::CastExpr)
+        && !n.children.empty())
+        preserve_objects = preserves_object_type(n.children[0].get());
     for (std::size_t i = 0; i < n.children.size(); ++i) {
+        bool child_preserve_objects = preserve_objects;
+        // The return type is visited first and can itself be an alias
+        // template. Read its rewritten shape before visiting the body.
+        if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl)
+            child_preserve_objects = !n.children.empty()
+                && preserves_object_type(n.children[0].get());
+        if (n.kind == NodeKind::VarDecl && i == 2)
+            child_preserve_objects = !n.children.empty()
+                && preserves_object_type(n.children[0].get());
         // The body of a `UsingAliasDecl` is the alias's *definition* —
         // `type_aliases` stores it by pointer so use-site folds can
         // peel through the alias name. Don't REPLACE the slot
@@ -3213,7 +3253,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             // 2) `Cls<args>::value` inlining for bool_constant-shaped
             // class templates, plus alias-peeling for `using
             // name = …<…>;`-headed accesses.
-            if (child->kind == NodeKind::QualifiedName) {
+            if (!child_preserve_objects && child->kind == NodeKind::QualifiedName) {
                 if (auto inlined = try_inline_value_alias(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
@@ -3238,7 +3278,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             // traits like `std::ratio<N, D>::num` /
             // `std::numeric_limits<int>::digits` that don't fit the
             // value-alias / type-alias shapes above.
-            if (child->kind == NodeKind::QualifiedName) {
+            if (!child_preserve_objects && child->kind == NodeKind::QualifiedName) {
                 if (auto inlined = try_inline_class_member(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
@@ -3265,7 +3305,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         if (n.children[i]) {
             rewrite(*n.children[i], maps,
                     slot_inlined ? inline_depth + 1 : inline_depth,
-                    child_prefix);
+                    child_prefix, child_preserve_objects);
         }
     }
 }
