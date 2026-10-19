@@ -1,0 +1,10 @@
+// #2219: matching field layout cannot substitute for the member's owner.
+struct H { int get() { return 42; } };
+struct A { H h; };
+struct B { H h; };
+int main() {
+    B object;
+    H A::*p = &A::h;
+    int first = (object.*p).get();
+    return ((&object)->*p).get() + first;
+}

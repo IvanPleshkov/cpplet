@@ -1,0 +1,14 @@
+// #2219: eagerly materialized, unused members do not report deferred errors.
+struct A { int n = 42; int get() { return n; } };
+struct B { int n = 42; };
+template<class T> struct Unused {
+    int bad_data() { T object; int A::*p = &A::n; return object.*p; }
+    int bad_function() { T object; int (A::*p)() = &A::get; return (object.*p)(); }
+};
+template<class T> struct Derived : T {};
+int main() {
+    Unused<B> unused;
+    Derived<A> object;
+    int A::*p = &A::n;
+    return object.*p;
+}

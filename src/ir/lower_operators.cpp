@@ -627,6 +627,44 @@ NodePtr Lowerer::member_pointer_type_of(const Node& expr,
     return owner;
 }
 
+// #2219: layout compatibility does not make an unrelated object a valid
+// receiver for a member pointer. Prove only the unrelated-owner case here;
+// access and ambiguity along an existing base path have separate rules.
+// A missing class/base definition leaves the relationship unknown.
+bool Lowerer::reject_unrelated_member_pointer_owner(const Node& application,
+                                                    const IrNode& receiver,
+                                                    const Class& owner) {
+    TypePtr type = receiver.type;
+    while (type && type->kind == TypeKind::Reference) type = type->pointee;
+    if (application.punct_id == PunctuatorId::ArrowStar) {
+        if (!type || type->kind != TypeKind::Pointer) return false;
+        type = type->pointee;
+    }
+    if (!type || type->kind != TypeKind::Struct || !type->class_def) return false;
+    const Class* object = type->class_def;
+    std::vector<const Class*> work{object};
+    std::vector<const Class*> seen;
+    while (!work.empty()) {
+        const Class* cls = work.back();
+        work.pop_back();
+        if (cls == &owner) return false;
+        if (!cls || !cls->ast_back || cls->ast_back->is_dependent) return false;
+        if (std::find(seen.begin(), seen.end(), cls) != seen.end()) continue;
+        seen.push_back(cls);
+        if (seen.size() > 256) return false;
+        bool complete = false;
+        for (const auto& child : cls->ast_back->children) {
+            if (child && child->kind == NodeKind::ClassBody) complete = true;
+        }
+        if (!complete) return false;
+        for (const Class* base : cls->bases) work.push_back(base);
+    }
+    report_lowering_error(diag_loc(application),
+        "member pointer of '" + std::string(owner.name)
+        + "' cannot be applied to unrelated class '" + std::string(object->name) + "'");
+    return true;
+}
+
 // #611 — `obj .* mp` / `ptr ->* mp` where `mp` points to a DATA
 // member. Returns null when the operands don't have that shape (a
 // member-FUNCTION pointer included: `p .* pf` is only ever the callee
@@ -643,6 +681,8 @@ IrNodePtr Lowerer::lower_member_ptr_access(const Node& n) {
 
     IrNodePtr obj = lower_expr(*n.children[0]);
     if (!obj) return nullptr;
+    if (reject_unrelated_member_pointer_owner(n, *obj, *cls))
+        return placeholder(n, "unrelated member-pointer owner");
     if (n.punct_id == PunctuatorId::ArrowStar) {
         auto deref = make_node(IrKind::UnaryOp, n);
         deref->un_op = UnOp::Deref;

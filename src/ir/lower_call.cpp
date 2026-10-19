@@ -2422,12 +2422,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                            == TypeKind::Function) {
                     fn_ir->type = fn_ir->type->pointee;
                 }
+                IrNodePtr obj = lower_expr(*pm_callee->children[0]);
+                if (obj && reject_unrelated_member_pointer_owner(*pm_callee, *obj, *cls))
+                    return placeholder(n, "unrelated member-pointer owner");
                 IrNodePtr this_ir;
                 if (pm_callee->punct_id == PunctuatorId::ArrowStar) {
-                    this_ir = to_rvalue(lower_expr(*pm_callee->children[0]));
+                    this_ir = to_rvalue(std::move(obj));
                 } else {
-                    IrNodePtr obj = materialize_if_class_prvalue(
-                        lower_expr(*pm_callee->children[0]), *pm_callee);
+                    obj = materialize_if_class_prvalue(std::move(obj), *pm_callee);
                     auto addr = make_node(IrKind::UnaryOp, *pm_callee);
                     addr->un_op = UnOp::AddrOf;
                     addr->type = module_->types.pointer_to(

@@ -1,0 +1,9 @@
+// #2219: the deferred owner diagnostic is emitted for a used instance.
+struct A { int n = 42; };
+struct B { int n = 42; };
+template<class T> int read() {
+    T object;
+    int A::*p = &A::n;
+    return object.*p;
+}
+int main() { return read<B>(); }

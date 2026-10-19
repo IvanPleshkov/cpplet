@@ -1,0 +1,9 @@
+// #2219: both member-function-pointer application forms check their owner.
+struct A { int get() { return 42; } };
+struct B {};
+int main() {
+    B object;
+    int (A::*p)() = &A::get;
+    int first = (object.*p)();
+    return ((&object)->*p)() + first;
+}

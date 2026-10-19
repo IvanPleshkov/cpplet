@@ -1,0 +1,2 @@
+<unknown>:7:18: error: member pointer of 'A' cannot be applied to unrelated class 'B'
+<unknown>:8:13: error: member pointer of 'A' cannot be applied to unrelated class 'B'

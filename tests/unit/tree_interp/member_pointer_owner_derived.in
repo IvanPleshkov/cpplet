@@ -1,0 +1,32 @@
+// #2219: member-pointer owners admit actual objects and derived subobjects.
+struct A { int n = 42; int get() const { return n; } };
+struct Other { int pad = 7; };
+struct Derived : Other, A {};
+struct Virtual : virtual A {};
+struct Private : private A {
+    int read() { int A::*p = &A::n; return this->*p; }
+};
+struct Protected : protected A {
+    int read() { int A::*p = &A::n; return *this.*p; }
+};
+using PM = int A::*;
+int calls = 0;
+Derived object;
+Derived& once() { ++calls; return object; }
+int main() {
+    A a;
+    Derived d;
+    Virtual v;
+    const Derived c;
+    PM p = &A::n;
+    PM& ref = p;
+    if (a.*p != 42 || d.*ref != 42 || (&d)->*p != 42) return 50;
+    if (v.*p != 42 || c.*p != 42) return 51;
+    int (A::*f)() const = &A::get;
+    if ((d.*f)() != 42 || ((&c)->*f)() != 42) return 52;
+    if (once().*p != 42 || calls != 1) return 53;
+    Private priv;
+    Protected prot;
+    if (priv.read() != 42 || prot.read() != 42) return 54;
+    return 42;
+}
