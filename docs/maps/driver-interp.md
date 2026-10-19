@@ -61,3 +61,5 @@ Intrinsics dispatch has no table: `fold_intrinsics` (intrinsics.cpp:2863-2882) w
 - intrinsics.cpp:763-829 `match_std_meta` — bare-NameRef allow-list matcher (landmine above).
 - intrinsics.cpp:2036-2650 `__is_*`/`__has_*` trait ladder (~45 traits, string-matched) — no shared alias-peel/defaulted-ctor helper reused across them.
 - main.cpp:34-114 argv parser — flat if/else-if chain; usage string (116-144) now lists the full flag set (fixed in the #289 refactor).
+
+- **Integral unary results share the binary arithmetic normalization**: `apply_unary_op` in `backends/interp_ops.cpp` routes `-` and `~` through `narrow_int`/`promoted_int_shape` before publishing their value. A U32 result must be zero-extended before a wider consumer reads the 64-bit carrier. Negation computes in an unsigned carrier to avoid host signed overflow; floating negation is unchanged. Runtime and backend constant evaluation use the same helper.

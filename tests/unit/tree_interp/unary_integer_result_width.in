@@ -1,0 +1,36 @@
+// Unary results must be normalized before a wider consumer reads them.
+unsigned long long complement(unsigned x) { return 1ULL + ~x; }
+unsigned long long negate(unsigned x) { return 0ULL + -x; }
+enum Bits : unsigned { zero = 0 };
+struct Overloaded {
+    unsigned long long operator~() const { return 42; }
+    unsigned long long operator-() const { return 43; }
+};
+int main() {
+    unsigned u = 0;
+    if (1ULL + ~u != 4294967296ULL) return 50;
+    if (complement(0) != 4294967296ULL) return 51;
+    u = 1;
+    if (negate(u) != 4294967295ULL) return 52;
+    if ((~u >> 1) != 2147483647u) return 53;
+    if (0ULL + ~zero != 4294967295ULL) return 54;
+    unsigned char byte = 0;
+    unsigned short half = 1;
+    if (~byte != -1) return 55;
+    if (-half != -1) return 56;
+    if (sizeof(~byte) != sizeof(int)) return 57;
+    bool bit = true;
+    if (-bit != -1) return 58;
+    int signed_value = 7;
+    if (~signed_value != -8 || -signed_value != -7) return 59;
+    unsigned long long wide = 1ULL << 63;
+    if (-wide != wide || ~wide != 9223372036854775807ULL) return 60;
+    double floating = 1.5;
+    if (-floating != -1.5) return 61;
+    Overloaded o;
+    if (~o != 42 || -o != 43) return 62;
+    if (+byte != 0 || sizeof(+byte) != sizeof(int)) return 63;
+    if (~~u != u || -(-u) != u) return 64;
+    if (static_cast<unsigned long long>(~u) != 4294967294ULL) return 65;
+    return 42;
+}

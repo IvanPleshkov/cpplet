@@ -1,0 +1,11 @@
+// Calls force the existing typed interpreter constant-evaluation path.
+constexpr unsigned long long complement(unsigned x) { return 1ULL + ~x; }
+constexpr unsigned long long negate(unsigned x) { return 0ULL + -x; }
+static_assert(complement(0) == 4294967296ULL);
+static_assert(negate(1) == 4294967295ULL);
+int main() {
+    unsigned u = 0;
+    if (complement(u) != 4294967296ULL) return 50;
+    if (negate(u + 1) != 4294967295ULL) return 51;
+    return 42;
+}

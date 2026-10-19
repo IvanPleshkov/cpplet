@@ -339,9 +339,19 @@ Value apply_unary_op(UnOp op, const Value& operand,
     switch (op) {
         case UnOp::Neg:
             if (auto* d = std::get_if<double>(&operand.payload)) v.payload = -*d;
-            else v.payload = -to_int(operand);
+            else {
+                // Compute in the unsigned carrier to avoid host overflow,
+                // then normalize to the promoted result type, as binary
+                // arithmetic does. In particular, -1u is UINT_MAX, not a
+                // negative payload that later widens to ULLONG_MAX.
+                const auto raw = std::uint64_t{0}
+                    - static_cast<std::uint64_t>(to_int(operand));
+                v.payload = narrow_int(static_cast<std::int64_t>(raw), result_type);
+            }
             return v;
-        case UnOp::BitNot:     v.payload = ~to_int(operand);  return v;
+        case UnOp::BitNot:
+            v.payload = narrow_int(~to_int(operand), result_type);
+            return v;
         case UnOp::LogicalNot: v.payload = !to_bool(operand); return v;
         default: fail("apply_unary_op: not a value-operand unary op"); return v;
     }
