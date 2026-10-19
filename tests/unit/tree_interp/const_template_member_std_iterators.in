@@ -1,0 +1,24 @@
+#include <vector>
+#include <string>
+using namespace std;
+struct Holder { vector<int> values; };
+struct Aggregate { union { vector<int>* pointer; int* alternate; }; string text[2]; };
+int main() {
+    Holder h; h.values.push_back(6);
+    const Holder& ch = h;
+    if (*ch.values.rbegin() != 6) return 50;
+    vector<int> values; Aggregate a; a.pointer = &values;
+    const Aggregate& ca = a;
+    ca.pointer->push_back(1);
+    if (values.size() != 1) return 51;
+    a.text[0] = "x"; a.text[1] = "yz";
+    if (ca.text[1].size() != 2 || *ca.text[1].rbegin() != 'z') return 52;
+    struct Local {
+        vector<int> values;
+        int get() const { auto it = values.rbegin(); return it == values.rend() ? 0 : *it; }
+        void add(int value) { values.push_back(value); }
+    };
+    Local local; local.add(5); const Local& cl = local;
+    if (cl.get() != 5 || *cl.values.rbegin() != 5) return 53;
+    return 42;
+}
