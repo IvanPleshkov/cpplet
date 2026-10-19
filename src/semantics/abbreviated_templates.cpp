@@ -26,14 +26,15 @@ bool is_auto_param_type(const Node& n) {
 // (or `Concept auto`) node so the wrappers survive the rewrite and
 // only the core gets replaced by the invented parameter name.
 // Returns null when the parameter's type is not auto-based.
-NodePtr* find_auto_slot(NodePtr& slot) {
+template<class Slot>
+Slot* find_auto_slot(Slot& slot) {
     if (!slot) return nullptr;
     if (is_auto_param_type(*slot)) return &slot;
     const bool is_wrapper = slot->kind == NodeKind::PointerType
         || slot->kind == NodeKind::ReferenceType
         || slot->kind == NodeKind::QualifiedType;
     if (is_wrapper && !slot->children.empty()) {
-        return find_auto_slot(slot->children[0]);
+        return find_auto_slot<Slot>(slot->children[0]);
     }
     return nullptr;
 }
@@ -291,4 +292,17 @@ void abbreviate_function_templates(SymbolTable& st, Node& root) {
 bool abbreviate_function_template(SymbolTable& st, NodePtr& decl) {
     SynthNamePool pool{st};
     return abbreviate_slot(decl, pool);
+}
+
+// #1517: the same placeholder test used by the abbreviation rewrite, before
+// that rewrite has synthesized a TemplateDecl (notably for generic lambdas).
+bool has_placeholder_parameters(const Node& params) {
+    if (params.kind != NodeKind::ParamList) return false;
+    for (const auto& entry : params.children) {
+        if (!entry || entry->kind != NodeKind::ParamDecl) continue;
+        const Node& parameter = *entry;
+        if (!parameter.children.empty()
+            && find_auto_slot(parameter.children[0])) return true;
+    }
+    return false;
 }

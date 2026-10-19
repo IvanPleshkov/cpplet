@@ -49,6 +49,7 @@
 #include "semantics/validate_out_of_line_defs.h"
 #include "semantics/validate_pointer_init.h"
 #include "semantics/validate_redefinitions.h"
+#include "semantics/validate_requires.h"
 #include "semantics/validate_subscript_arity.h"
 #include "semantics/validate_undeclared_names.h"
 #include "semantics/validate_void_usage.h"
@@ -1223,6 +1224,7 @@ int Compiler::run_pipeline(Stage stop) {
     // later phase sees an ordinary in-class member (see the header).
     STEP("merge_out_of_line_template_members",
          semantics::merge_out_of_line_template_members(*root));
+    STEP("validate_requires_placement", validate_requires_placement(*root, diagnostics_));
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));

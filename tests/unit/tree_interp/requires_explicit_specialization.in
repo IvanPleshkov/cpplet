@@ -1,0 +1,8 @@
+// #1517: an empty specialization head does not make its members templated.
+template<class T> struct Specialized;
+template<> struct Specialized<int> {
+    int value() requires true { return 42; }
+};
+template<class T> int function(T);
+template<> int function<int>(int) requires true { return 42; }
+int main() { return 42; }

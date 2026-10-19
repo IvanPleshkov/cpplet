@@ -1,0 +1,28 @@
+// #1517: templated entities include members/nested classes of class templates.
+template<class T> struct Box {
+    int value() requires (sizeof(T) > 0) { return 42; }
+    struct Nested {
+        int value() requires (sizeof(T) > 0) { return 42; }
+    };
+};
+struct Ordinary {
+    template<class T> int explicit_template(T) requires (sizeof(T) > 0) {
+        return 42;
+    }
+    int abbreviated(auto value) requires (sizeof(value) > 0) { return 42; }
+};
+template<class T> struct Partial;
+template<class T> struct Partial<T*> {
+    int value() requires (sizeof(T) > 0) { return 42; }
+};
+int main() {
+    Box<int> box;
+    if (box.value() != 42) return 50;
+    Box<int>::Nested nested;
+    if (nested.value() != 42) return 51;
+    Ordinary ordinary;
+    if (ordinary.explicit_template(1) != 42) return 52;
+    if (ordinary.abbreviated(1) != 42) return 53;
+    Partial<int*> partial;
+    return partial.value();
+}

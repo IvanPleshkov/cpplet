@@ -1,0 +1,27 @@
+// #1517: preserve original lexical template ancestry before lambda hoisting.
+template<class T> int local_class() {
+    struct Local {
+        int value() requires (sizeof(T) > 0) { return 42; }
+    };
+    Local local;
+    return local.value();
+}
+int main() {
+    if (local_class<int>() != 42) return 50;
+    auto generic = [](auto argument) {
+        struct Local {
+            int value() requires (sizeof(argument) > 0) { return 42; }
+        };
+        Local local;
+        return local.value();
+    };
+    if (generic(1) != 42) return 51;
+    auto explicit_template = []<class T>(T) {
+        struct Local {
+            int value() requires (sizeof(T) > 0) { return 42; }
+        };
+        Local local;
+        return local.value();
+    };
+    return explicit_template(1);
+}

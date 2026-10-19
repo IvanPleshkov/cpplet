@@ -1,0 +1,2 @@
+<unknown>:4:17: error: non-templated function cannot have a requires-clause
+<unknown>:7:35: error: non-templated function cannot have a requires-clause

@@ -40,3 +40,8 @@ void abbreviate_function_templates(SymbolTable& st, Node& root);
 // the one function's template-parameter scope. True when it changed.
 bool abbreviate_function_template(SymbolTable& st,
                                   std::unique_ptr<Node>& decl);
+
+// Read-only counterpart of the placeholder-parameter rewrite. True for a
+// ParamList with an auto/Concept-auto parameter, including cv/ref/pointer
+// wrappers; return-type auto does not make a function templated.
+bool has_placeholder_parameters(const Node& params);

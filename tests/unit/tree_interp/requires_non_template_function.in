@@ -1,0 +1,8 @@
+// #1517: structural errors are diagnosed even when functions are unused.
+struct Plain {
+    int declared() requires true;
+    int defined() requires false { return 42; }
+};
+int free_function() requires true { return 42; }
+auto auto_return() requires true { return 42; }
+int main() { return 42; }
