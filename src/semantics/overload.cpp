@@ -12162,9 +12162,8 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     // UDL templates aren't materialised on demand here; concrete-only.
     functions = drop_templates(functions);
     if (functions.empty()) return;
-    // Synthetic argument: the underlying literal. The UDL operator's
-    // single parameter is normally the closest builtin type for the
-    // literal kind (unsigned long long, long double, const char*).
+    // Synthetic argument: the cooked argument specified by [lex.ext],
+    // not the unsuffixed literal's ordinary int/double type.
     // A previous resolution pass may already have pinned an operator;
     // infer_type then reports its return type. Rank the raw literal on
     // every pass so an operator returning a different type cannot change
@@ -12172,6 +12171,15 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     NodePtr raw_literal = deep_copy(lit);
     raw_literal->ud_suffix = {};
     raw_literal->resolved_decl = nullptr;
+    // #2216: integer and floating cooked literals pass unsigned long
+    // long and long double respectively. Ranking an ordinary double
+    // against both numeric operators otherwise ties two conversions.
+    if (lit.kind == NodeKind::IntegerLit) {
+        raw_literal->type_modifiers = kTypeModUnsigned | kTypeModLongLong;
+    } else if (lit.kind == NodeKind::FloatLit) {
+        raw_literal->keyword_id = KeywordId::Double;
+        raw_literal->type_modifiers = kTypeModLong;
+    }
     std::vector<const Node*> args = {raw_literal.get()};
     // A STRING literal's operator takes TWO parameters — the
     // `(const charT*, size_t)` form of [lex.ext]/5 — so ranking it

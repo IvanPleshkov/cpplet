@@ -1,0 +1,15 @@
+// #2216: declaration order, lookup and other cooked categories remain independent.
+namespace units {
+int operator""_tag(long double n) { return int(n) + 40; }
+int operator""_tag(unsigned long long n) { return int(n) + 20; }
+int operator""_tag(char c) { return int(c); }
+int operator""_tag(const char*, unsigned long n) { return int(n) + 30; }
+}
+using units::operator""_tag;
+int main() {
+    if (2.0_tag != 42) return 50;
+    if (2_tag != 22) return 51;
+    if ('A'_tag != 65) return 52;
+    if ("abc"_tag != 33) return 53;
+    return 42;
+}
