@@ -1,0 +1,14 @@
+// #2188: repeated written defaults are invalid, regardless of equality.
+template<class T = int> struct Changed;
+template<class T = long> struct Changed {};
+template<class = int> struct Same;
+template<class = int> struct Same {};
+template<int N = 1> struct Value;
+template<int N = 2> struct Value {};
+template<class> struct Leaf {};
+template<template<class> class T = Leaf> struct Template;
+template<template<class> class T = Leaf> struct Template {};
+template<class T = int> struct Across;
+template<class T> struct Across;
+template<class T = int> struct Across {};
+int main() { return 50; }

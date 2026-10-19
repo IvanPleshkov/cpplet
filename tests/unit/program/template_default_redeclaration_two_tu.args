@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_2188_template_defaults.cpp
+-I
+tests/unit/program

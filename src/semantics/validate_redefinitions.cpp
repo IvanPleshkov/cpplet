@@ -824,6 +824,12 @@ struct Checker {
 }  // namespace
 
 void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
+    for (const SourceLocation& source : st.redefined_template_defaults()) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(source.line);
+        loc.column = static_cast<std::uint32_t>(source.column);
+        diag.error(loc, "redefinition of default template argument");
+    }
     Checker ck{st, diag, {}};
     collect_multiply_declared_classes(root, ck.class_head_counts);
     ck.walk(root, &st.root(), /*in_template=*/false);

@@ -2638,8 +2638,18 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             Node& np = *new_params.children[i];
             const Node& op = *old_params.children[i];
             if (np.kind != op.kind) continue;
-            if (ast_helpers::template_param_default(np)) continue;
+            const Node* ndef = ast_helpers::template_param_default(np);
             const Node* odef = ast_helpers::template_param_default(op);
+            if (ndef) {
+                // #2188: the same parameter cannot acquire a second
+                // default, even an identical one. Copied defaults keep
+                // their originating TU: repeated headers in different
+                // TUs do not constitute a redeclaration in one TU.
+                if (odef && ndef->tu_index == odef->tu_index) {
+                    st.note_redefined_template_default(ndef->start_loc);
+                }
+                continue;
+            }
             if (!odef) continue;
             // The default is the LAST child of every shape
             // (ast_helpers.h), so appending it to a default-less

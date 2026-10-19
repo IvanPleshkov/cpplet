@@ -231,6 +231,16 @@ public:
     void mark_dependent_base_spec(const Node* instance_base_spec);
     bool base_spec_was_dependent(const Node* base_spec) const;
 
+    // #2188: scope building merges inherited template defaults into the
+    // newest declaration. Record duplicate written defaults before that
+    // provenance is lost; validate_redefinitions owns the diagnostic.
+    void note_redefined_template_default(SourceLocation location) {
+        redefined_template_defaults_.push_back(location);
+    }
+    const std::vector<SourceLocation>& redefined_template_defaults() const {
+        return redefined_template_defaults_;
+    }
+
     // Bind / look up the primary template Declaration that owns a
     // given TemplateDecl AST node. Used by the instantiator to
     // locate the primary Declaration when given only the AST (e.g.
@@ -353,6 +363,7 @@ private:
     // to recover the primary Declaration from an AST pointer.
     // CB-215: composite NodeKey — see node_to_scope_ above.
     NodeKeyMap<Declaration*> template_ast_to_primary_;
+    std::vector<SourceLocation> redefined_template_defaults_;
 
     // C++26 reflection registry. id 0 is reserved for the "null"
     // reflection (used by sentinels like out-of-range

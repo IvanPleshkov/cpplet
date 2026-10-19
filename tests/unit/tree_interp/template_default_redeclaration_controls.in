@@ -1,0 +1,21 @@
+// #2188: defaults may accumulate on different parameters/redeclarations.
+template<class T, class U = long> struct Pair;
+template<class T = int, class U> struct Pair;
+template<class T, class U> struct Pair { int n = sizeof(T) + sizeof(U); };
+template<int N = 42> struct Value;
+template<int N> struct Value { int n = N; };
+template<class> struct Leaf { int n = 42; };
+template<template<class> class T = Leaf> struct Outer;
+template<template<class> class T> struct Outer { T<int> item; };
+namespace a { template<class T = int> struct Separate { int n = sizeof(T); }; }
+namespace b { template<class T = long> struct Separate { int n = sizeof(T); }; }
+int main() {
+    Pair<> pair;
+    Value<> value;
+    Outer<> outer;
+    a::Separate<> left;
+    b::Separate<> right;
+    return pair.n == sizeof(int) + sizeof(long) && value.n == 42
+        && outer.item.n == 42 && left.n == sizeof(int)
+        && right.n == sizeof(long) ? 42 : 50;
+}

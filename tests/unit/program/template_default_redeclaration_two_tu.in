@@ -1,0 +1,4 @@
+// #2188: the same header's default in separate TUs is not a redefinition.
+#include "aux_2188_template_defaults.h"
+int other_default();
+int main() { return Shared<>::n() == sizeof(int) && other_default() == sizeof(int) ? 42 : 50; }
