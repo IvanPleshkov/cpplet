@@ -1,0 +1,4 @@
+<unknown>:16:24: error: narrowing conversion in a braced argument
+<unknown>:10:20: error: narrowing conversion in a braced argument
+<unknown>:11:24: error: narrowing conversion in a braced argument
+<unknown>:12:19: error: narrowing conversion in a braced argument

@@ -1,0 +1,21 @@
+// #2206: every conversion at a braced argument position uses the same
+// rank scale, including C-style ellipsis in ordinary and template calls.
+struct Value { int n; };
+
+int scalar(int n) { return n; }
+int scalar(...) { return 0; }
+int aggregate(Value v) { return v.n; }
+int aggregate(...) { return 0; }
+
+template<class T> int template_scalar(T, int n) { return n; }
+template<class T> int template_scalar(T, ...) { return 0; }
+template<class T> int template_aggregate(T, Value v) { return v.n; }
+template<class T> int template_aggregate(T, ...) { return 0; }
+
+int main() {
+    if (scalar({7}) != 7) return 50;
+    if (aggregate({8}) != 8) return 51;
+    if (template_scalar(0, {9}) != 9) return 52;
+    if (template_aggregate(0, {10}) != 10) return 53;
+    return 42;
+}

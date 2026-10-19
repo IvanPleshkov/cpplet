@@ -1,0 +1,18 @@
+// #2206: resolve braced arguments before inferring a forward call's result.
+struct Value { int n; };
+Value find(Value);
+Value find_ref(const Value&);
+Value find_move(Value&&);
+int read(Value v) { return v.n; }
+int main() {
+    auto value = find({42});
+    if (read(value) != 42) return 50;
+    auto ref = find_ref({42});
+    if (ref.n != 42) return 51;
+    auto moved = find_move({42});
+    if (moved.n != 42) return 52;
+    return 42;
+}
+Value find(Value v) { return v; }
+Value find_ref(const Value& v) { return v; }
+Value find_move(Value&& v) { return v; }

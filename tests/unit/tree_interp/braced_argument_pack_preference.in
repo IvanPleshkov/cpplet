@@ -1,0 +1,13 @@
+// #2206: explicit pack arguments must receive the same list-conversion
+// ranks as fixed parameters, allowing partial ordering to break ties.
+template<class T> int choose(T) { return 7; }
+template<class... T> int choose(T...) { return 0; }
+
+template<class T> int mixed(int, T) { return 8; }
+template<class... T> int mixed(int, T...) { return 0; }
+
+int main() {
+    if (choose<int>({1}) != 7) return 50;
+    if (mixed<int>(0, {1}) != 8) return 51;
+    return 42;
+}

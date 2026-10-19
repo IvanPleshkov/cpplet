@@ -1,10 +1,55 @@
 #include "semantics/aggregate.h"
 
 #include "semantics/declaration.h"
+#include "semantics/scope.h"
 
 #include <unordered_set>
 
 namespace semantics {
+
+std::vector<const Declaration*> own_data_members(
+    const Declaration* cls, const SymbolTable& /*st*/) {
+    std::vector<const Declaration*> out;
+    if (!cls || cls->kind != DeclKind::Type) return out;
+    if (!cls->ast_node) return out;
+    if (cls->ast_node->kind != NodeKind::ClassDecl) return out;
+    // Locate the ClassBody — usually the last child, but a
+    // `BaseSpec` may sit between the name and the body.
+    const Node* body = nullptr;
+    for (const auto& c : cls->ast_node->children) {
+        if (c && c->kind == NodeKind::ClassBody) {
+            body = c.get();
+            break;
+        }
+    }
+    if (!body || !cls->introduced_scope) return out;
+    for (const auto& m : body->children) {
+        if (!m) continue;
+        const Node* member = m.get();
+        if (member->kind == NodeKind::DeclModifierList
+            && !member->children.empty()) {
+            member = member->children.back().get();
+        }
+        if (!member) continue;
+        if (member->kind != NodeKind::VarDecl
+            && member->kind != NodeKind::BitFieldDecl
+            && member->kind != NodeKind::FieldDecl) continue;
+        // Field name is at `children[1]` (Type / Name / [Init]).
+        if (member->children.size() < 2 || !member->children[1]) continue;
+        const Node& name_n = *member->children[1];
+        if (name_n.kind != NodeKind::NameRef) continue;
+        const auto* hit = cls->introduced_scope->find_direct(name_n.text);
+        if (!hit) continue;
+        for (const Declaration* d : *hit) {
+            if (d && d->kind == DeclKind::Variable
+                && d->ast_node == member) {
+                if (!d->is_static_member) out.push_back(d);
+                break;
+            }
+        }
+    }
+    return out;
+}
 
 const Node* peel_member(const Node* member) {
     if (member && member->kind == NodeKind::DeclModifierList

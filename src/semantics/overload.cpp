@@ -4,6 +4,8 @@
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/adl.h"
+#include "semantics/aggregate.h"
+#include "semantics/validate_narrowing.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -4324,12 +4326,60 @@ int rank_function_set_argument(const Node& arg, const Node& param_type,
                                SymbolTable& st, const Scope* param_scope,
                                const Scope* call_scope);
 
+// A braced argument has no type of its own ([over.ics.list]). Rank it
+// against the destination, keeping post-selection errors separate from
+// conversion viability. Unknown candidates must not disappear from a set.
+struct ListConversion {
+    int rank = kRankIncompat;
+    bool known = true;
+    const char* error = nullptr;
+};
+std::vector<const Declaration*> member_call_candidates(
+    const std::vector<Declaration*>& hit_set, bool is_dtor_call);
+const Node* initializer_list_element(const Node& type, SymbolTable& st,
+                                    const Scope* scope,
+                                    const InstanceRegistry* registry);
+ListConversion copy_class_conversion(const Node& arg, const Node& target,
+    SymbolTable& st, const Scope* scope, const Scope* target_scope,
+    const InstanceRegistry* registry);
+
+std::vector<const Declaration*> class_constructor_candidates(const Declaration& cls) {
+    std::vector<Declaration*> raw;
+    for (const auto& bucket : cls.introduced_scope->by_name) {
+        for (Declaration* d : bucket.second) {
+            if (d && d->ast_node && semantics::is_ctor_node(*d->ast_node))
+                raw.push_back(d);
+        }
+    }
+    // A generated member-template specialisation is not an additional
+    // overload. Use the ordinary member-call set's #1231 normalization,
+    // so earlier constructor calls cannot change this call's candidates.
+    return member_call_candidates(raw, /*is_dtor_call=*/false);
+}
+
+ListConversion list_conversion(const Node& list, const Node& target,
+                               SymbolTable& st, const Scope* scope,
+                               const Scope* target_scope,
+                               const InstanceRegistry* registry);
+
+// Every candidate at one braced-argument position uses this scale:
+// standard conversions precede user-defined conversions, then ellipsis.
+// Within either conversion category, initializer_list wins before rank.
+int list_argument_rank(int rank, bool initializer_list) {
+    if (rank == kRankEllipsis) return 400;
+    return (rank >= kRankUserConversion ? 200 : 0)
+        + (initializer_list ? 0 : 100)
+        + (rank >= kRankUserConversion ? rank - kRankUserConversion : rank);
+}
+
 int rank_args_vec(const Declaration& cand,
                    const std::vector<const Node*>& args,
                    SymbolTable& st,
                    const Scope* scope,
                    std::vector<int>* out_ranks = nullptr,
-                   const std::vector<NodePtr>* pre_arg_types = nullptr) {
+                   const std::vector<NodePtr>* pre_arg_types = nullptr,
+                   const InstanceRegistry* registry = nullptr,
+                   bool* undecided = nullptr) {
     int total = 0;
     // Param types are spelled in the candidate's owning_scope. That's
     // the right scope to resolve them through for the cross-scope
@@ -4344,8 +4394,10 @@ int rank_args_vec(const Declaration& cand,
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (c_ellipsis && fixed_params >= 0
             && i >= static_cast<std::size_t>(fixed_params)) {
-            if (out_ranks) out_ranks->push_back(kRankEllipsis);
-            total += kRankEllipsis;
+            const int rank = args[i]->kind == NodeKind::InitList
+                ? list_argument_rank(kRankEllipsis, false) : kRankEllipsis;
+            if (out_ranks) out_ranks->push_back(rank);
+            total += rank;
             continue;
         }
         // w73 — an overload-set argument at a function-pointer
@@ -4360,6 +4412,19 @@ int rank_args_vec(const Declaration& cand,
                 if (out_ranks) out_ranks->push_back(kRankExact);
                 continue;
             }
+        }
+        if (args[i]->kind == NodeKind::InitList) {
+            const Node* pt = param_type_at(cand, static_cast<int>(i));
+            if (!pt) return kRankIncompat;
+            const ListConversion seq = list_conversion(*args[i], *pt, st,
+                scope, param_scope, registry);
+            if (!seq.known && undecided) *undecided = true;
+            if (!seq.known || seq.rank == kRankIncompat) return kRankIncompat;
+            const bool il = initializer_list_element(*pt, st, param_scope, registry);
+            const int r = list_argument_rank(seq.rank, il);
+            if (out_ranks) out_ranks->push_back(r);
+            total += r;
+            continue;
         }
         NodePtr inferred_local;
         const Node* inferred_view = nullptr;
@@ -4442,6 +4507,7 @@ struct PickResult {
 // passed the arity gate, and the per-argument inferred types the
 // ranker actually read.
 struct PickProbe {
+    bool undecided = false;
     int arity_matches = 0;   // candidates that passed the arity gate
     int viable = 0;          // candidates the ranker did NOT refuse
     // #2043 r2 — the pick returned "no unique best" because two maximal
@@ -5131,7 +5197,9 @@ int rank_template_candidate(const Declaration& cand,
                              SubstitutionMap& out_mapping,
                              SubstitutionPackMap& out_pack_mapping,
                              std::vector<NodePtr>& out_storage,
-                             std::vector<int>* out_ranks = nullptr) {
+                             std::vector<int>* out_ranks = nullptr,
+                             const InstanceRegistry* registry = nullptr,
+                             bool* undecided = nullptr) {
     if (!cand.template_decl_node) return kRankIncompat;
     const Node& template_decl = *cand.template_decl_node;
     if (template_decl.kind != NodeKind::TemplateDecl) return kRankIncompat;
@@ -5563,6 +5631,14 @@ int rank_template_candidate(const Declaration& cand,
             }
         }
 
+        if (args[arg_i]->kind == NodeKind::InitList) {
+            const ListConversion seq = list_conversion(*args[arg_i], *sub.tree,
+                st, scope, param_scope, registry);
+            if (!seq.known && undecided) *undecided = true;
+            if (!seq.known || seq.rank == kRankIncompat) return kRankIncompat;
+            const bool il = initializer_list_element(*sub.tree, st, param_scope, registry);
+            return list_argument_rank(seq.rank, il);
+        }
         NodePtr inferred = infer_operand_type(*args[arg_i], st, scope);
         // [temp.deduct.call]/2 — an array-reference parameter
         // suppresses the string literal's array-to-pointer decay.
@@ -5689,6 +5765,60 @@ int rank_template_candidate(const Declaration& cand,
         if (out_ranks) out_ranks->push_back(r);
         total += r;
     }
+    // #2206 — an explicitly bound pack can accept a braced argument,
+    // which must receive the same list-conversion rank as a fixed
+    // parameter. Keep ordinary pack calls on their existing path.
+    if (pack_idx != SIZE_MAX) {
+        const std::size_t pack_end = args.size() - tail_count;
+        bool has_braced_pack_arg = false;
+        for (std::size_t i = head_count; i < pack_end; ++i) {
+            if (args[i] && args[i]->kind == NodeKind::InitList)
+                has_braced_pack_arg = true;
+        }
+        if (has_braced_pack_arg) {
+            // The shared FunctionType substitution arm expands each
+            // ParamDecl pack into concrete parameter slots. A bare
+            // ParamList substitution does not perform that expansion.
+            Node signature;
+            signature.kind = NodeKind::FunctionType;
+            signature.children.push_back(deep_copy(param_list));
+            SubstitutionResult expanded = substitute(signature, out_mapping,
+                                                      out_pack_mapping);
+            std::vector<const Node*> params;
+            if (expanded.ok && expanded.tree
+                && !expanded.tree->children.empty()
+                && expanded.tree->children[0]) {
+                for (const auto& pd : expanded.tree->children[0]->children) {
+                    if (pd && pd->kind == NodeKind::ParamDecl)
+                        params.push_back(pd.get());
+                }
+            }
+            if (params.size() != args.size()) {
+                if (undecided) *undecided = true;
+                return kRankIncompat;
+            }
+            for (std::size_t i = head_count; i < pack_end; ++i) {
+                int r = kRankExact;
+                if (args[i] && args[i]->kind == NodeKind::InitList) {
+                    if (params[i]->children.empty() || !params[i]->children[0]) {
+                        if (undecided) *undecided = true;
+                        return kRankIncompat;
+                    }
+                    const Node& pt = *params[i]->children[0];
+                    const ListConversion seq = list_conversion(*args[i], pt,
+                        st, scope, param_scope, registry);
+                    if (!seq.known && undecided) *undecided = true;
+                    if (!seq.known || seq.rank == kRankIncompat)
+                        return kRankIncompat;
+                    r = list_argument_rank(seq.rank,
+                        initializer_list_element(pt, st, param_scope, registry));
+                }
+                if (out_ranks) out_ranks->push_back(r);
+                total += r;
+            }
+            out_storage.push_back(std::move(expanded.tree));
+        }
+    }
     if (tail_count > 0) {
         const std::size_t tail_arg_base = args.size() - tail_count;
         for (std::size_t k = 0; k < tail_count; ++k) {
@@ -5703,8 +5833,10 @@ int rank_template_candidate(const Declaration& cand,
     // other viable overload outranks this one.
     if (c_ellipsis && pack_idx == SIZE_MAX && args.size() > head_count) {
         for (std::size_t i = head_count; i < args.size(); ++i) {
-            if (out_ranks) out_ranks->push_back(kRankEllipsis);
-            total += kRankEllipsis;
+            const int rank = args[i]->kind == NodeKind::InitList
+                ? list_argument_rank(kRankEllipsis, false) : kRankEllipsis;
+            if (out_ranks) out_ranks->push_back(rank);
+            total += rank;
         }
     }
     // Pack-position args contribute zero cost (any types accepted
@@ -6003,6 +6135,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         std::vector<NodePtr> storage;
     };
     std::vector<Candidate> survivors;
+    bool undecided = false;
 
     // Find pack position (if any) in a candidate's ParamList — pack
     // can be anywhere, not just trailing. Returns SIZE_MAX when no
@@ -6084,7 +6217,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             int r = rank_template_candidate(*d, args, st, scope,
                                              explicit_template_args,
                                              mapping, pack_mapping, storage,
-                                             &ranks);
+                                             &ranks, registry, &undecided);
             if (r == kRankIncompat) continue;
             if (object) {
                 const int o = object_param_rank(*d, *object);
@@ -6132,7 +6265,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             }
             std::vector<int> ranks;
             int r = rank_args_vec(*d, args, st, scope, &ranks,
-                                   &cached_arg_types);
+                                   &cached_arg_types, registry, &undecided);
             if (r == kRankIncompat) continue;
             if (object) {
                 const int o = object_param_rank(*d, *object);
@@ -6153,8 +6286,11 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     // match) is "no candidate can accept these arguments"; anything
     // else that still returns no winner is a tie-break failure, which
     // is a different diagnosis and not this one's business.
-    if (probe) probe->viable = static_cast<int>(survivors.size());
-    if (survivors.empty()) return none;
+    if (probe) {
+        probe->viable = static_cast<int>(survivors.size());
+        probe->undecided = undecided;
+    }
+    if (undecided || survivors.empty()) return none;
 
     // #994 #1958 — [over.ics.rank]/3.2.3: of two reference
     // bindings of an RVALUE argument, the one binding an rvalue
@@ -6445,6 +6581,309 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         }
     }
     return none;
+}
+
+const Node* list_type_core(const Node* t, SymbolTable& st,
+                           const Scope* scope,
+                           const InstanceRegistry* registry) {
+    for (unsigned depth = 0; t && depth < 32; ++depth) {
+        const Node* reduced = peel_type_alias_chain(t, st, scope, registry);
+        if (reduced != t) { t = reduced; continue; }
+        if ((t->kind == NodeKind::QualifiedType
+             || t->kind == NodeKind::ReferenceType) && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        return t;
+    }
+    return nullptr;
+}
+
+// Narrowing is a property of the denoted types, including aliases in
+// aggregate fields and constructor parameters. Keep each type's lookup scope.
+bool list_element_narrows(const Node& arg, const Node& source,
+                         const Node& target, SymbolTable& st,
+                         const Scope* scope, const Scope* target_scope,
+                         const InstanceRegistry* registry) {
+    if (tree_has_dependent_name_ref(source)
+        || tree_has_dependent_name_ref(target)) return false;
+    const Node* from = list_type_core(&source, st, scope, registry);
+    const Node* to = list_type_core(&target, st, target_scope, registry);
+    return from && to
+        && list_conversion_provably_narrows(arg, *from, *to, st, scope);
+}
+
+const Node* initializer_list_element(const Node& type, SymbolTable& st,
+                                    const Scope* scope,
+                                    const InstanceRegistry* registry) {
+    const Node* t = list_type_core(&type, st, scope, registry);
+    if (!t) return nullptr;
+    const Node* tid = t;
+    if (tid->kind == NodeKind::QualifiedName && !tid->children.empty())
+        tid = tid->children.back().get();
+    if (!tid || tid->kind != NodeKind::TemplateId || tid->children.size() != 2
+        || !tid->children[0] || !tid->children[1]
+        || tid->children[1]->children.size() != 1) return nullptr;
+    const Declaration* primary = resolve_class_decl(*tid->children[0], st, scope);
+    if (!primary) primary = tid->children[0]->resolved_decl;
+    if (!primary || primary->name != "initializer_list") return nullptr;
+    const auto* namespaces = st.root().find_direct("std");
+    if (!namespaces) return nullptr;
+    for (const Declaration* ns : *namespaces) {
+        if (ns && ns->introduced_scope == primary->owning_scope)
+            return tid->children[1]->children[0].get();
+    }
+    return nullptr;
+}
+
+ListConversion list_conversion(const Node& list, const Node& target,
+                               SymbolTable& st, const Scope* scope,
+                               const Scope* target_scope,
+                               const InstanceRegistry* registry) {
+    if (!registry) registry = st.instance_registry();
+    static thread_local unsigned depth = 0;
+    ListConversion unknown;
+    unknown.known = false;
+    if (depth >= 24 || tree_has_dependent_name_ref(target)) return unknown;
+    struct DepthGuard {
+        unsigned& value;
+        explicit DepthGuard(unsigned& v) : value(v) { ++value; }
+        ~DepthGuard() { --value; }
+    } guard(depth);
+    const Node* t = &target;
+    for (unsigned peel = 0; t && peel < 32; ++peel) {
+        const Node* alias = peel_type_alias_chain(t, st, target_scope, registry);
+        if (alias != t) { t = alias; continue; }
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        break;
+    }
+    if (!t) return unknown;
+    if (t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+        // A single expression can bind directly; otherwise list-initialize
+        // a temporary, which cannot bind a non-const lvalue reference.
+        if (list.children.size() == 1 && list.children[0]
+            && list.children[0]->kind != NodeKind::InitList) {
+            NodePtr source = infer_operand_type(*list.children[0], st, scope, registry);
+            if (source) {
+                const int rank = conversion_rank(*source, *t, st, scope,
+                    target_scope, false,
+                    value_category::is_lvalue_expr_shape(*list.children[0]));
+                if (rank != kRankIncompat && rank < kRankUserConversion) {
+                    ListConversion result;
+                    result.rank = rank;
+                    if (list_element_narrows(*list.children[0], *source, *t, st,
+                            scope, target_scope, registry))
+                        result.error = "narrowing conversion in a braced argument";
+                    return result;
+                }
+            }
+        }
+        const Node* referred = t->children[0].get();
+        bool is_const = false, is_volatile = false;
+        const Node* cv = peel_type_alias_chain(referred, st, target_scope, registry);
+        while (cv && cv->kind == NodeKind::QualifiedType && !cv->children.empty()) {
+            is_const |= cv->keyword_id == KeywordId::Const;
+            is_volatile |= cv->keyword_id == KeywordId::Volatile;
+            cv = cv->children[0].get();
+        }
+        if (t->punct_id != PunctuatorId::LogicalAnd && (!is_const || is_volatile))
+            return ListConversion{};
+        return list_conversion(list, *referred, st, scope, target_scope, registry);
+    }
+    const Node* core = list_type_core(t, st, target_scope, registry);
+    if (!core) return unknown;
+    t = core;
+    auto element = [&](const Node& arg, const Node& param,
+                       const Scope* ps) -> ListConversion {
+        if (arg.kind == NodeKind::InitList)
+            return list_conversion(arg, param, st, scope, ps, registry);
+        NodePtr source = infer_operand_type(arg, st, scope, registry);
+        if (!source) return unknown;
+        const Node* a = source.get();
+        const Node* p = &param;
+        by_value_param_views(a, p);
+        ListConversion result;
+        result.rank = conversion_rank(*a, *p, st, scope, ps, true,
+            value_category::is_lvalue_expr_shape(arg));
+        if (class_decl_for_type(*p, st, ps, registry)
+            && (result.rank == kRankIncompat
+                || !class_decl_for_type(*a, st, scope, registry)))
+            return copy_class_conversion(arg, *p, st, scope, ps, registry);
+        if (result.rank != kRankIncompat
+            && list_element_narrows(arg, *a, *p, st, scope, ps, registry))
+            result.error = "narrowing conversion in a braced argument";
+        return result;
+    };
+    if (const Node* elem = initializer_list_element(*t, st, target_scope, registry)) {
+        ListConversion result;
+        result.rank = kRankExact;
+        for (const auto& a : list.children) {
+            if (!a) return unknown;
+            const ListConversion next = element(*a, *elem, target_scope);
+            if (!next.known || next.rank == kRankIncompat) return next;
+            result.rank = std::max(result.rank, next.rank);
+            if (next.error) result.error = next.error;
+        }
+        return result;
+    }
+    if (t->kind == NodeKind::ArrayType) return unknown;
+    const Declaration* cls = class_decl_for_type(*t, st, target_scope, registry);
+    if (!cls) {
+        if (t->kind != NodeKind::BuiltinType && t->kind != NodeKind::PointerType
+            && t->kind != NodeKind::MemberPointerType
+            && !enum_decl_of_type_node(t, false, st, target_scope)) return unknown;
+        if (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Auto)
+            return unknown;
+        if (list.children.empty()) {
+            ListConversion result;
+            result.rank = kRankExact;
+            return result;
+        }
+        if (list.children.size() != 1 || !list.children[0]
+            || list.children[0]->kind == NodeKind::InitList) return ListConversion{};
+        return element(*list.children[0], *t, target_scope);
+    }
+    const Node* body = semantics::class_body_of(cls);
+    if (!body || !cls->introduced_scope) return unknown;
+    if (semantics::is_aggregate_class(cls)) {
+        if (!cls->bases.empty() || body->keyword_id == KeywordId::Union)
+            return unknown;
+        if (list.children.size() == 1 && list.children[0]
+            && list.children[0]->kind != NodeKind::InitList) {
+            NodePtr source = infer_operand_type(*list.children[0], st, scope, registry);
+            if (source && class_decl_for_type(*source, st, scope, registry) == cls)
+                return element(*list.children[0], *t, target_scope);
+        }
+        const auto fields = semantics::own_data_members(cls, st);
+        if (list.children.size() > fields.size()) return ListConversion{};
+        ListConversion result;
+        result.rank = kRankUserConversion;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const Node* member = fields[i]->ast_node;
+            if (!member || member->children.empty() || !member->children[0])
+                return unknown;
+            if (i >= list.children.size() && member->children.size() >= 3)
+                continue; // default member initializer
+            Node empty;
+            empty.kind = NodeKind::InitList;
+            const Node* arg = i < list.children.size() ? list.children[i].get() : &empty;
+            if (!arg) return unknown;
+            const ListConversion next = element(*arg, *member->children[0],
+                                                fields[i]->owning_scope);
+            if (!next.known || next.rank == kRankIncompat) return next;
+            if (next.error) result.error = next.error;
+        }
+        return result;
+    }
+    const std::vector<const Declaration*> ctors = class_constructor_candidates(*cls);
+    std::vector<const Declaration*> list_ctors;
+    bool has_default = false;
+    for (const Declaration* ctor : ctors) {
+        has_default |= param_count_min(*ctor) == 0;
+        const Node* p0 = param_type_at(*ctor, 0);
+        if (p0 && param_count_min(*ctor) <= 1
+            && initializer_list_element(*p0, st, ctor->owning_scope, registry))
+            list_ctors.push_back(ctor);
+    }
+    if (ctors.empty()) return unknown;
+    std::vector<const Node*> args;
+    PickProbe probe;
+    PickResult pick;
+    bool list_phase = !list.children.empty() || !has_default;
+    if (list_phase && !list_ctors.empty()) {
+        args.push_back(&list);
+        pick = pick_best(list_ctors, args, st, scope, nullptr, registry, &probe);
+        if (probe.undecided) return unknown;
+    }
+    if (!pick.concrete && !pick.template_decl && !probe.ambiguous
+        && probe.viable == 0) {
+        list_phase = false;
+        args.clear();
+        for (const auto& a : list.children) args.push_back(a.get());
+        probe = PickProbe{};
+        pick = pick_best(ctors, args, st, scope, nullptr, registry, &probe);
+        if (probe.undecided) return unknown;
+    }
+    ListConversion result;
+    if (probe.ambiguous || ((!pick.concrete && !pick.template_decl)
+                            && probe.viable > 0)) {
+        result.rank = kRankUserConversion;
+        result.error = "ambiguous constructor in a braced argument";
+        return result;
+    }
+    const Declaration* ctor = pick.concrete ? pick.concrete : pick.template_decl;
+    if (!ctor) return result;
+    result.rank = kRankUserConversion;
+    if (ctor->is_explicit) result.error = "explicit constructor in a copy-list-initialized argument";
+    if (ctor->is_deleted) result.error = "deleted constructor in a braced argument";
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* pt = param_type_at(*ctor, static_cast<int>(i));
+        if (!pt || !args[i]) return unknown;
+        NodePtr substituted;
+        if (pick.template_decl) {
+            SubstitutionResult sub = substitute(*pt, pick.template_mapping,
+                                                pick.template_pack_mapping);
+            if (!sub.ok || !sub.tree) return unknown;
+            substituted = std::move(sub.tree);
+            pt = substituted.get();
+        }
+        const ListConversion next = element(*args[i], *pt, ctor->owning_scope);
+        if (!next.known) return unknown;
+        if (next.rank == kRankIncompat) return next;
+        if (next.error) result.error = next.error;
+    }
+    return result;
+}
+
+ListConversion copy_class_conversion(const Node& arg, const Node& target,
+    SymbolTable& st, const Scope* scope, const Scope* target_scope,
+    const InstanceRegistry* registry) {
+    ListConversion result;
+    const Declaration* cls = class_decl_for_type(target, st, target_scope, registry);
+    if (!cls || !cls->introduced_scope) { result.known = false; return result; }
+    std::vector<const Declaration*> ctors;
+    for (const Declaration* d : class_constructor_candidates(*cls))
+        if (!d->is_explicit) ctors.push_back(d);
+    std::vector<const Node*> args{&arg};
+    PickProbe probe;
+    PickResult pick = pick_best(ctors, args, st, scope, nullptr, registry, &probe);
+    if (probe.undecided) { result.known = false; return result; }
+    const Declaration* winner = pick.concrete ? pick.concrete : pick.template_decl;
+    if (!winner) {
+        if (probe.viable > 0) {
+            result.rank = kRankUserConversion;
+            result.error = "ambiguous conversion in a braced argument";
+        }
+        return result;
+    }
+    const Node* param = param_type_at(*winner, 0);
+    NodePtr substituted;
+    if (param && pick.template_decl) {
+        SubstitutionResult sub = substitute(*param, pick.template_mapping,
+                                            pick.template_pack_mapping);
+        if (!sub.ok || !sub.tree) { result.known = false; return result; }
+        substituted = std::move(sub.tree);
+        reduce_inferred_alias_ids(substituted, st);
+        param = substituted.get();
+    }
+    NodePtr source = infer_operand_type(arg, st, scope, registry);
+    if (!param || !source) { result.known = false; return result; }
+    const Node* a = source.get();
+    const Node* p = param;
+    by_value_param_views(a, p);
+    const int copy_rank = conversion_rank(*a, *p, st, scope, winner->owning_scope, false,
+            value_category::is_lvalue_expr_shape(arg));
+    // Only a standard sequence may precede this converting constructor.
+    // The legacy reference ranker can return an invalid-binding penalty
+    // (99 for an incompatible lvalue bound to a class-template T&&),
+    // which is not proof that the constructor accepts the expression.
+    if (copy_rank < kRankExact || copy_rank >= kRankUserConversion) return result;
+    result.rank = kRankUserConversion;
+    if (winner->is_deleted) result.error = "deleted constructor in a braced argument";
+    return result;
 }
 
 // Filter a raw lookup result to function decls, deduplicating by
@@ -7355,7 +7794,7 @@ void note_unviable_call(const Node& callee,
                         const PickProbe& probe,
                         SymbolTable& st,
                         const Scope* scope) {
-    if (!g_record_unviable) return;
+    if (!g_record_unviable || probe.undecided) return;
     // A call in an uninstantiated template body is ranked against
     // arguments that do not exist yet.
     if (g_template_body_depth > 0) return;
@@ -14893,3 +15332,13 @@ bool spell_scope_walk(const Node& n, bool allow_ns_prefix, std::string& out) {
                                allow_ns_prefix);
 }
 }  // namespace keydbg
+
+const char* braced_argument_initialization_error(
+    const Node& argument, const Node& target, SymbolTable& st,
+    const Scope* scope, const Scope* target_scope,
+    const InstanceRegistry* registry) {
+    if (argument.kind != NodeKind::InitList) return nullptr;
+    const ListConversion seq = list_conversion(argument, target, st, scope,
+                                               target_scope, registry);
+    return seq.known ? seq.error : nullptr;
+}

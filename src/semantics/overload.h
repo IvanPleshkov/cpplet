@@ -374,3 +374,11 @@ bool function_template_signature_prunes(const Node& template_decl,
 // shares it with deduce.cpp's unevaluated operator arm.
 enum class PunctuatorId;
 std::string_view op_name_for_punct(PunctuatorId p);
+
+// Post-selection list-initialization errors. The lowerer reports these through
+// its existing deferred-diagnostic funnel, so unused eager template bodies do
+// not reject a valid program. A null result is not a proof of viability.
+const char* braced_argument_initialization_error(
+    const Node& argument, const Node& target, SymbolTable& st,
+    const Scope* scope, const Scope* target_scope,
+    const InstanceRegistry* registry);

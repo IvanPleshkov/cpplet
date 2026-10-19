@@ -1,0 +1,12 @@
+// #2206: own-source shape: a braced vector argument and inferred vector result.
+#include <vector>
+struct Value { int n; };
+std::vector<const Value*> find(const std::vector<const Value*>&);
+int main() {
+    Value value{42};
+    auto found = find({&value});
+    return found[0]->n;
+}
+std::vector<const Value*> find(const std::vector<const Value*>& values) {
+    return values;
+}

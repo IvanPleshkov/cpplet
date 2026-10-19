@@ -1,0 +1,17 @@
+// #2206: a used nested lambda retains its owning instance's list diagnostics.
+struct Value { int n; };
+Value find(Value);
+template<class T> struct Box {
+    int read(T t) {
+        auto outer = [t]() {
+            auto inner = [t]() {
+                auto value = find({t});
+                return value.n;
+            };
+            return inner();
+        };
+        return outer();
+    }
+};
+int main() { Box<double> box; return box.read(42.5); }
+Value find(Value value) { return value; }

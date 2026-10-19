@@ -1,0 +1,11 @@
+// #2206: an ambiguous initializer-list constructor phase is an error;
+// it must not fall through to the otherwise usable scalar constructor.
+#include <initializer_list>
+struct Value {
+    Value(std::initializer_list<long>) {}
+    Value(std::initializer_list<long long>) {}
+    explicit Value(int) {}
+};
+int read(Value);
+int main() { return read({1}); }
+int read(Value) { return 42; }

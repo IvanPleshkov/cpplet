@@ -1,0 +1,9 @@
+// #2206: post-selection narrowing must also reject a used function instance.
+struct Value { int n; };
+Value find(Value);
+template<class T> int read(T t) {
+    auto value = find({t});
+    return value.n;
+}
+int main() { return read(42.5); }
+Value find(Value value) { return value; }

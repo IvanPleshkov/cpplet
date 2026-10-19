@@ -1,8 +1,19 @@
 #pragma once
 
 struct Node;
+struct Scope;
 class SymbolTable;
 class Diagnostics;
+
+// A one-sided [dcl.init.list]/7 proof for a selected conversion.
+// Types are supplied already inferred / alias-reduced by the caller;
+// top-level cv and references are peeled here. False includes unknown:
+// it is not a guarantee that the conversion is non-narrowing.
+bool list_conversion_provably_narrows(const Node& expression,
+                                       const Node& source_type,
+                                       const Node& target_type,
+                                       SymbolTable& st,
+                                       const Scope* scope);
 
 // Narrowing-conversion diagnostics (#260). Walks the AST after
 // build_scopes and rejects a braced initializer whose only element

@@ -23,6 +23,7 @@
 
 #include "parser/ast.h"
 
+class SymbolTable;
 struct Declaration;  // declaration.h — global scope, like Node
 
 namespace semantics {
@@ -57,6 +58,10 @@ bool any_in_hierarchy(const Declaration* d, bool (*pred)(const Node&));
 // `public` for `struct` and `union` ([class.access]/2). `ClassBody`
 // carries the introducing keyword in `keyword_id`.
 KeywordId default_member_access(const Node& class_body);
+
+// Ordered direct non-static fields, shared by reflection and list initialization.
+std::vector<const Declaration*> own_data_members(
+    const Declaration* cls, const SymbolTable& st);
 
 // ---- the predicate ------------------------------------------------
 

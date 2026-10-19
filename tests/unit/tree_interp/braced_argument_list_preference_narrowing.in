@@ -1,0 +1,6 @@
+// #2206: diagnose narrowing after selecting initializer_list<int>;
+// removing that candidate early would incorrectly call the double overload.
+#include <initializer_list>
+int choose(std::initializer_list<int>) { return 42; }
+int choose(double) { return 50; }
+int main() { return choose({42.5}); }

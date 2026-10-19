@@ -1,0 +1,12 @@
+// #2206: copy-list arguments cannot use an explicit constructor in an instance.
+struct Value {
+    int n;
+    explicit Value(int x) : n(x) {}
+};
+Value find(Value);
+template<class T> int read(T t) {
+    auto value = find({t});
+    return value.n;
+}
+int main() { return read(42); }
+Value find(Value value) { return value; }

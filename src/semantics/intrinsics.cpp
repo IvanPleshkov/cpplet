@@ -989,49 +989,7 @@ NodePtr make_float_lit(double value, const Node& src) {
 //
 // Used by `nonstatic_data_members_count` / `nonstatic_data_member_at`
 // metafunctions in the C1-Tier-4 fold path.
-std::vector<const Declaration*> own_data_members(
-    const Declaration* cls, const SymbolTable& /*st*/) {
-    std::vector<const Declaration*> out;
-    if (!cls || cls->kind != DeclKind::Type) return out;
-    if (!cls->ast_node) return out;
-    if (cls->ast_node->kind != NodeKind::ClassDecl) return out;
-    // Locate the ClassBody — usually the last child, but a
-    // `BaseSpec` may sit between the name and the body.
-    const Node* body = nullptr;
-    for (const auto& c : cls->ast_node->children) {
-        if (c && c->kind == NodeKind::ClassBody) {
-            body = c.get();
-            break;
-        }
-    }
-    if (!body || !cls->introduced_scope) return out;
-    for (const auto& m : body->children) {
-        if (!m) continue;
-        const Node* member = m.get();
-        if (member->kind == NodeKind::DeclModifierList
-            && !member->children.empty()) {
-            member = member->children.back().get();
-        }
-        if (!member) continue;
-        if (member->kind != NodeKind::VarDecl
-            && member->kind != NodeKind::BitFieldDecl
-            && member->kind != NodeKind::FieldDecl) continue;
-        // Field name is at `children[1]` (Type / Name / [Init]).
-        if (member->children.size() < 2 || !member->children[1]) continue;
-        const Node& name_n = *member->children[1];
-        if (name_n.kind != NodeKind::NameRef) continue;
-        const auto* hit = cls->introduced_scope->find_direct(name_n.text);
-        if (!hit) continue;
-        for (const Declaration* d : *hit) {
-            if (d && d->kind == DeclKind::Variable
-                && d->ast_node == member) {
-                if (!d->is_static_member) out.push_back(d);
-                break;
-            }
-        }
-    }
-    return out;
-}
+using semantics::own_data_members;
 
 // Walk a class's ClassBody in source order and resolve each
 // member-shaped child to its `Declaration` via the introduced

@@ -1,0 +1,13 @@
+// #2206: initializer_list preference applies within a conversion category;
+// a standard scalar conversion still beats user-defined element conversions.
+#include <initializer_list>
+struct Element { Element(int) {} };
+int list_first(std::initializer_list<long>) { return 7; }
+int list_first(int) { return 0; }
+int standard_first(int) { return 8; }
+int standard_first(std::initializer_list<Element>) { return 0; }
+int main() {
+    if (list_first({1}) != 7) return 50;
+    if (standard_first({1}) != 8) return 51;
+    return 42;
+}

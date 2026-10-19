@@ -1,0 +1,29 @@
+// #2206: in-range constants remain valid through source and target aliases.
+#include <initializer_list>
+using Small = char;
+using Constant = const long;
+struct Value { Small n; };
+struct Constructed {
+    int n;
+    Constructed(Small value) : n(value) {}
+};
+Value field(Value);
+Value reference(const Small&);
+Value list(std::initializer_list<Small>);
+Constructed construct(Constructed);
+int main() {
+    Constant n = 42;
+    auto a = field({n});
+    if (a.n != 42) return 50;
+    auto b = reference({n});
+    if (b.n != 42) return 51;
+    auto c = list({n});
+    if (c.n != 42) return 52;
+    auto d = construct({n});
+    if (d.n != 42) return 53;
+    return 42;
+}
+Value field(Value value) { return value; }
+Value reference(const Small& value) { return Value{value}; }
+Value list(std::initializer_list<Small> values) { return Value{*values.begin()}; }
+Constructed construct(Constructed value) { return value; }

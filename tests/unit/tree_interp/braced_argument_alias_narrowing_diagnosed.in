@@ -1,0 +1,22 @@
+// #2206: aliases must not hide narrowing in newly resolved braced calls.
+#include <initializer_list>
+using I = int;
+using L = long;
+struct Value { I n; };
+Value field(Value);
+Value reference(const I&);
+Value list(std::initializer_list<I>);
+template<class T> int read(T t) {
+    auto a = field({t});
+    auto b = reference({t});
+    auto c = list({t});
+    return a.n + b.n + c.n;
+}
+int read_long(L n) {
+    auto value = field({n});
+    return value.n;
+}
+int main() { return read(42.5) + read_long(42); }
+Value field(Value value) { return value; }
+Value reference(const I& value) { return Value{value}; }
+Value list(std::initializer_list<I> values) { return Value{*values.begin()}; }

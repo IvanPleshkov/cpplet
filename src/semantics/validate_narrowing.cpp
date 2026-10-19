@@ -5,6 +5,8 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -197,7 +199,8 @@ const Node* declared_type_of(const Declaration& d) {
 // a constant expression and the constant carve-out would then apply.
 bool nonconstant_scalar_source(const Node* e, Scope* from,
                                const SymbolTable& st, Scalar& out,
-                               const Node*& type_node) {
+                               const Node*& type_node,
+                               SymbolTable* alias_context = nullptr) {
     e = peel_parens(e);
     if (!e || e->kind != NodeKind::NameRef || e->text.empty()) return false;
     LookupRequest req;
@@ -222,6 +225,18 @@ bool nonconstant_scalar_source(const Node* e, Scope* from,
         return false;
     }
     const Node* t = declared_type_of(*var);
+    // The list-conversion reader supplies already reduced operand types,
+    // but this nonconstant proof must inspect the DECLARATION as well.
+    // Follow aliases in their owning scope without stripping cv/reference
+    // wrappers: `using L = long` is a runtime scalar, while aliases to
+    // `const long` or `long&` must retain the constant-expression exclusions.
+    // The original diagnostic pass leaves alias_context null and keeps its
+    // deliberately bare-builtin-only behavior.
+    if (alias_context) {
+        t = peel_type_alias_chain(t, *alias_context,
+            var->owning_scope ? var->owning_scope : from,
+            alias_context->instance_registry());
+    }
     if (!classify_builtin(t, out)) return false;
     type_node = t;
     return true;
@@ -304,6 +319,96 @@ void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
 }
 
 }  // namespace
+
+bool list_conversion_provably_narrows(const Node& expression,
+                                       const Node& source_type,
+                                       const Node& target_type,
+                                       SymbolTable& st,
+                                       const Scope* scope) {
+    auto core_type = [](const Node* t) {
+        while (t && (t->kind == NodeKind::QualifiedType
+                     || t->kind == NodeKind::ReferenceType)) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        }
+        return t;
+    };
+    const Node* from = core_type(&source_type);
+    const Node* to = core_type(&target_type);
+    Scalar dst;
+    if (!classify_builtin(to, dst)) return false;
+    if (to->keyword_id == KeywordId::Bool && from
+        && (from->kind == NodeKind::PointerType
+            || from->kind == NodeKind::MemberPointerType)) {
+        return true;
+    }
+    Scalar src;
+    if (!classify_builtin(from, src)) return false;
+    if (src.is_float && !dst.is_float) return true;
+    if (!src.is_float && !dst.is_float && integer_range_covers(src, dst)) {
+        return false;
+    }
+    if (src.is_float && dst.is_float && dst.bits >= src.bits) return false;
+
+    // The constant folder preserves integral types and reads constexpr
+    // initializers. A plain name not pinned yet can be looked up on a
+    // local copy; proving a conversion must not change the caller's AST.
+    const Node* expr = peel_parens(&expression);
+    NodePtr pinned;
+    if (expr && expr->kind == NodeKind::NameRef && !expr->resolved_decl) {
+        LookupRequest req;
+        req.path.push_back(expr->text);
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.is_ambiguous && res.candidates.size() == 1) {
+            pinned = deep_copy(*expr);
+            pinned->resolved_decl = res.candidates[0];
+            expr = pinned.get();
+        }
+    }
+    if (!src.is_float && expr) {
+        if (auto value = semantics::nttp_value(*expr)) {
+            // nttp_value stores an unsigned 64-bit constant's bits in
+            // int64_t. A negative payload then denotes a positive value
+            // above INT64_MAX, not a negative source expression.
+            const bool high_unsigned = src.is_unsigned && src.bits == 64
+                                       && *value < 0;
+            if (!dst.is_float) {
+                if (high_unsigned) return !(dst.is_unsigned && dst.bits == 64);
+                return !constant_fits(*value, dst);
+            }
+            // Binary32 / binary64 represent an integer exactly when
+            // its significant bits fit the significand. Avoid a host
+            // float round trip (and any overflowing integer conversion).
+            const int precision = dst.bits == 32 ? 24
+                                  : dst.bits == 64 ? 53 : 0;
+            if (!precision) return false;  // long double model unknown
+            std::uint64_t magnitude = static_cast<std::uint64_t>(*value);
+            if (!src.is_unsigned && *value < 0) magnitude = 0 - magnitude;
+            if (!magnitude) return false;
+            while ((magnitude & 1) == 0) magnitude >>= 1;
+            int significant_bits = 0;
+            while (magnitude) {
+                ++significant_bits;
+                magnitude >>= 1;
+            }
+            return significant_bits > precision;
+        }
+    }
+
+    // Failure to fold is not proof of a nonconstant expression: a
+    // constexpr call may simply exceed this AST folder's capabilities.
+    // Reuse the diagnostic pass's nonconstant-name exclusions, also reading
+    // aliases without erasing const/reference wrappers or declaration flags.
+    Scalar named_src;
+    const Node* named_type = nullptr;
+    if (!nonconstant_scalar_source(expr, const_cast<Scope*>(scope), st,
+                                   named_src, named_type, &st)) {
+        return false;
+    }
+    if (src.is_float) return dst.is_float && dst.bits < src.bits;
+    return dst.is_float || !integer_range_covers(src, dst);
+}
 
 void validate_narrowing(SymbolTable& st, Diagnostics& diag, Node& root) {
     walk(root, &st.root(), st, diag);
