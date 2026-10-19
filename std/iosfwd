@@ -3,7 +3,6 @@
 // https://en.cppreference.com/w/cpp/header/iosfwd
 
 #include "cstddef"
-#include "memory"
 
 namespace std {
 

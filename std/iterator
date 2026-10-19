@@ -7,6 +7,7 @@
 #include "utility"
 #include "concepts"
 #include "compare"
+#include "iosfwd"
 
 namespace std {
 
@@ -718,7 +719,7 @@ private:
 };
 
 // https://en.cppreference.com/w/cpp/iterator/istreambuf_iterator
-template<class CharT, class Traits = char_traits<CharT>>
+template<class CharT, class Traits>
 class istreambuf_iterator {
 public:
     using iterator_category = input_iterator_tag;
@@ -747,7 +748,7 @@ private:
 };
 
 // https://en.cppreference.com/w/cpp/iterator/ostreambuf_iterator
-template<class CharT, class Traits = char_traits<CharT>>
+template<class CharT, class Traits>
 class ostreambuf_iterator {
 public:
     using iterator_category = output_iterator_tag;

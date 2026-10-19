@@ -83,7 +83,7 @@ constexpr ToRep __chrono_convert_count(const duration<Rep, Period>& d) {
                               / static_cast<CR>(den));
 }
 
-template<class Rep, class Period = ratio<1>>
+template<class Rep, class Period>
 class duration {
     Rep rep_;
 public:

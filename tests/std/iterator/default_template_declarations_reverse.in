@@ -1,0 +1,11 @@
+// Including <iterator> before <iosfwd> must expose the same defaults.
+#include <iterator>
+#include <iosfwd>
+#include <string>
+#include <chrono>
+int main() {
+    std::chrono::duration<int> value(42);
+    std::istreambuf_iterator<char> reader;
+    std::ostreambuf_iterator<char> writer(nullptr);
+    return value.count() == 42 && reader == std::default_sentinel && &++writer == &writer ? 42 : 50;
+}
