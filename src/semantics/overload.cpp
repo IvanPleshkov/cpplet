@@ -7229,10 +7229,18 @@ void carry_default_args_forward(const Declaration* from,
         // default test (it is the same one `param_count_min` uses).
         if (src->children.size() < 3 || !src->children[2]) continue;
         if (dst->children.size() >= 3) continue;   // already defaulted
-        // Only the (Type, NameRef) shape can take the init as a third
-        // child. A one-child ParamDecl would have the init land in the
-        // NAME slot, so leave it — the parser does not produce that
-        // shape for any parameter this pairing can reach.
+        // #2211 — an unnamed, undefaulted definition parameter is
+        // just (Type). Match the parser's defaulted-parameter layout
+        // before appending: the initializer must remain at slot 2.
+        // Use an empty NameRef, not a null tombstone that a later
+        // child-container compaction could remove.
+        if (dst->children.size() == 1) {
+            auto name = std::make_unique<Node>();
+            name->kind = NodeKind::NameRef;
+            name->start_loc = dst->start_loc;
+            name->end_loc = dst->end_loc;
+            dst->children.push_back(std::move(name));
+        }
         if (dst->children.size() != 2) continue;
         dst->children.push_back(deep_copy(*src->children[2]));
     }
@@ -14468,10 +14476,10 @@ bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
 // are the UNION of those its declarations in a scope supply
 // (`int f(long, int); int f(long, int = 1);` is callable with one
 // argument). The candidate set is already collapsed to one survivor per
-// function, and the collapse's default carry
-// (`carry_default_args_forward`) cannot move a default onto an UNNAMED
-// undefaulted parameter, so `param_count_min` of the survivor is not
-// the merged answer. Here every declaration that MAY be the same
+// function. Its default carry (`carry_default_args_forward`) handles
+// the declarations it collapses, but does not merge every declaration
+// considered by this conservative completeness proof. Here every
+// declaration that MAY be the same
 // function — same name, same template-ness, same parameter count, in
 // the lookup's raw result or the declaring scope's own bucket — lends
 // its defaulted positions; over-approximating "the same function" only

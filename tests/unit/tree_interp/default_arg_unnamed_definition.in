@@ -1,0 +1,43 @@
+// #2211: transferring a default to an unnamed definition parameter must
+// preserve (Type, Name, Init), so overload resolution can infer class results.
+struct Value { int n; };
+Value unnamed(Value, int = 0);
+Value named_decl(Value, int declared = 0);
+Value named_def(Value, int = 0);
+int scalar(Value, int = 0);
+
+int defaults_evaluated = 0;
+int touch() { ++defaults_evaluated; return 3; }
+Value several(Value, int = touch(), int = 9);
+
+int main() {
+    auto a = unnamed({42});
+    if (a.n != 42) return 50;
+    auto b = unnamed(Value{42});
+    if (b.n != 42) return 51;
+    auto c = named_decl({42});
+    if (c.n != 42) return 52;
+    auto d = named_def({42});
+    if (d.n != 42) return 53;
+    auto e = unnamed({42}, 7);
+    if (e.n != 42) return 54;
+    if (scalar({42}) != 42) return 55;
+
+    // The unnamed middle slot must not shift the named final parameter.
+    // Its default still executes even though the definition ignores it.
+    auto f = several({33});
+    if (f.n != 42 || defaults_evaluated != 1) return 56;
+    auto g = several(Value{33}, 7);
+    if (g.n != 42 || defaults_evaluated != 1) return 57;
+    auto h = several({32}, 7, 10);
+    if (h.n != 42 || defaults_evaluated != 1) return 58;
+    auto i = several({33});
+    if (i.n != 42 || defaults_evaluated != 2) return 59;
+    return 42;
+}
+
+Value unnamed(Value value, int) { return value; }
+Value named_decl(Value value, int) { return value; }
+Value named_def(Value value, int ignored) { return value; }
+int scalar(Value value, int) { return value.n; }
+Value several(Value value, int, int last) { return Value{value.n + last}; }
