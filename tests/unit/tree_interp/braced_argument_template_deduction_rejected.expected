@@ -1,0 +1,5 @@
+<unknown>:12:5: error: no matching function for call to 'plain': template argument cannot be deduced from a braced initializer list
+<unknown>:13:5: error: no matching function for call to 'warmed': template argument cannot be deduced from a braced initializer list
+<unknown>:14:5: error: no matching function for call to 'specialized': template argument cannot be deduced from a braced initializer list
+<unknown>:15:5: error: no matching function for call to 'pack': template argument cannot be deduced from a braced initializer list
+<unknown>:16:5: error: no matching function for call to 'empty': template argument cannot be deduced from a braced initializer list

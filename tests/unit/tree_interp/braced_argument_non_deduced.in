@@ -1,0 +1,36 @@
+// #2210: a braced list does not supply a type for a plain T.
+#include <initializer_list>
+struct Value { int value; };
+template<class T> int choose(T) { return 50; }
+int choose(Value v) { return v.value; }
+template<class T> int warmed(T) { return 51; }
+int warmed(Value v) { return v.value; }
+template<class T> int by_ref(const T&) { return 52; }
+int by_ref(Value v) { return v.value; }
+template<class T> int empty(std::initializer_list<T>) { return 53; }
+int empty(Value) { return 42; }
+namespace other {
+    template<class T> struct initializer_list { T value; };
+}
+template<class T> int impostor(other::initializer_list<T>) { return 54; }
+int impostor(Value v) { return v.value; }
+template<class T> int mixed(std::initializer_list<T>) { return 55; }
+struct Mixed { int i; double d; };
+int mixed(Mixed) { return 42; }
+template<class... T> int pack(T...) { return 56; }
+int pack(Value v) { return v.value; }
+template<class T> int conflict(std::initializer_list<T>, T) { return 57; }
+int conflict(Value, long) { return 42; }
+int main() {
+    if (choose({42}) != 42) return 60;
+    if (warmed(1) != 51) return 61;
+    if (warmed({42}) != 42) return 62;
+    if (by_ref({42}) != 42) return 63;
+    if (empty({}) != 42) return 64;
+    if (impostor({42}) != 42) return 65;
+    if (mixed({1, 2.0}) != 42) return 66;
+    if (pack({42}) != 42) return 67;
+    if (impostor<int>({42}) != 54) return 68;
+    if (conflict({42}, 9L) != 42) return 69;
+    return 42;
+}

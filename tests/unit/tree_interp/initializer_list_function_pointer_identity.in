@@ -1,0 +1,7 @@
+#include <initializer_list>
+namespace A { struct C {}; int f(C) { return 1; } }
+namespace B { struct C {}; int f(C) { return 2; } }
+template<class T> int f(std::initializer_list<T>) { return 50; }
+struct Both { int (*a)(A::C); int (*b)(B::C); };
+int f(Both) { return 42; }
+int main() { return f({&A::f, &B::f}); }

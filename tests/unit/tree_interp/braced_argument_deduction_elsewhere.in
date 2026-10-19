@@ -1,0 +1,20 @@
+// #2210: non-deduced does not mean non-viable when T is supplied elsewhere.
+#include <initializer_list>
+template<class T> int before(T a, T b) { return a + b; }
+template<class T> int after(T a, T b) { return a + b; }
+template<class T> int explicit_type(T a) { return a; }
+template<class T = int> int default_type(T a) { return a; }
+template<class T> int empty_list(std::initializer_list<T> xs, T n) {
+    return xs.size() + n;
+}
+template<class... T> int explicit_pack(T... xs) { return (xs + ...); }
+int main() {
+    if (before({40}, 2) != 42) return 50;
+    if (after(40, {2}) != 42) return 51;
+    if (explicit_type<int>({42}) != 42) return 52;
+    if (default_type({42}) != 42) return 53;
+    if (empty_list({}, 42) != 42) return 54;
+    if (explicit_pack<int>({42}) != 42) return 55;
+    if (explicit_pack<int>({40}, 2) != 42) return 56;
+    return 42;
+}

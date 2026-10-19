@@ -1,0 +1,18 @@
+// #2210: neither cached instances nor explicit specializations supply deduction.
+#include <initializer_list>
+template<class T> int plain(T) { return 42; }
+template<class T> int warmed(T) { return 42; }
+template<class T> int specialized(T) { return 50; }
+template<> int specialized<int>(int) { return 42; }
+template<class... T> int pack(T...) { return 42; }
+template<class T> int empty(std::initializer_list<T>) { return 42; }
+int main() {
+    warmed(1);
+    empty({1});
+    plain({42});
+    warmed({42});
+    specialized({42});
+    pack<int>(1, {41});
+    empty({});
+    return 42;
+}

@@ -2856,6 +2856,19 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
     return peel_alias_by_name(t, st, scope, registry);
 }
 
+bool is_std_initializer_list_template(const Declaration* decl,
+                                      const SymbolTable& st) {
+    if (!decl || decl->kind != DeclKind::Type
+        || decl->name != "initializer_list") return false;
+    const auto* namespaces = st.root().find_direct("std");
+    if (!namespaces) return false;
+    for (const Declaration* ns : *namespaces) {
+        if (ns && ns->kind == DeclKind::Namespace
+            && ns->introduced_scope == decl->owning_scope) return true;
+    }
+    return false;
+}
+
 // #1203 — see deduce.h. The ONE place that answers "what type does
 // this `decltype(expr)` denote", shared by the registry-key reduction
 // (instantiate.cpp) and the IR type lowerer (lower_type.cpp).
@@ -9249,7 +9262,9 @@ bool deduce_template_args(const Node& template_decl,
                            SubstitutionMap& out_mapping,
                            SubstitutionPackMap& out_pack_mapping,
                            std::vector<NodePtr>& owned_storage,
-                           bool ignore_non_deduced_params) {
+                           bool ignore_non_deduced_params,
+                           bool* braced_non_deduced_failure) {
+    if (braced_non_deduced_failure) *braced_non_deduced_failure = false;
     if (template_decl.kind != NodeKind::TemplateDecl) return false;
     if (template_decl.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
@@ -9387,6 +9402,152 @@ bool deduce_template_args(const Node& template_decl,
         return walk(walk, t);
     };
 
+    // [temp.deduct.call]/1: a braced list has no expression type.
+    // Nonempty std::initializer_list<P> parameters deduce P separately
+    // against every element; other list arguments are non-deduced.
+    // Keep the preseeded (explicit) bindings distinct from deductions:
+    // explicit T permits conversions, deduced T must agree element-wise.
+    const bool has_braced_argument = std::any_of(
+        call_args.children.begin(), call_args.children.end(),
+        [](const NodePtr& arg) { return arg && arg->kind == NodeKind::InitList; });
+    const SubstitutionMap explicit_mapping = out_mapping;
+    SubstitutionMap list_mapping;
+    std::unordered_set<std::string_view> non_deduced_list_names;
+    std::unordered_set<std::string_view> other_deduction_names;
+    auto remember_names = [&](auto&& self, const Node& n,
+                              std::unordered_set<std::string_view>& names) -> void {
+        if (!has_braced_argument || !braced_non_deduced_failure) return;
+        if (n.kind == NodeKind::NameRef && type_param_names.count(n.text))
+            names.insert(n.text);
+        for (const auto& child : n.children) if (child) self(self, *child, names);
+    };
+    const Scope* param_scope = st.scope_for(&template_decl);
+    if (!param_scope) param_scope = scope;
+    auto list_element_pattern = [&](const Node& parameter,
+                                    const Node** core) -> const Node* {
+        *core = nullptr;
+        const Node* p = &parameter;
+        for (unsigned depth = 0; p && depth < 32; ++depth) {
+            const Node* alias = peel_type_alias_chain(
+                p, st, param_scope, st.instance_registry());
+            if (alias != p) { p = alias; continue; }
+            if ((p->kind == NodeKind::ReferenceType
+                 || p->kind == NodeKind::QualifiedType)
+                && !p->children.empty()) {
+                p = p->children[0].get();
+                continue;
+            }
+            if (const Declaration* ad = alias_template_head_decl(*p)) {
+                NodePtr expanded = expand_alias_template_pattern(*p, *ad);
+                if (!expanded) return nullptr;
+                p = expanded.get();
+                owned_storage.push_back(std::move(expanded));
+                continue;
+            }
+            *core = p;
+            const Node* tid = p;
+            if (tid->kind == NodeKind::QualifiedName && !tid->children.empty())
+                tid = tid->children.back().get();
+            if (!tid || tid->kind != NodeKind::TemplateId
+                || tid->children.size() != 2 || !tid->children[0]
+                || !tid->children[1] || tid->children[1]->children.size() != 1)
+                return nullptr;
+            const Node& head = *tid->children[0];
+            const Declaration* decl = head.resolved_decl;
+            if (!decl && head.kind == NodeKind::QualifiedName
+                && !head.children.empty() && head.children.back())
+                decl = head.children.back()->resolved_decl;
+            if (!decl) {
+                LookupRequest req;
+                req.from_scope = const_cast<Scope*>(param_scope);
+                req.kind = LookupKind::Ordinary;
+                if (head.kind == NodeKind::NameRef) req.path = {head.text};
+                else if (head.kind == NodeKind::QualifiedName) {
+                    for (const auto& part : head.children) {
+                        if (!part || part->kind != NodeKind::NameRef) return nullptr;
+                        req.path.push_back(part->text);
+                    }
+                } else return nullptr;
+                apply_global_qualifier(st, head, req);
+                LookupResult res = lookup(st, req);
+                if (!res.is_ambiguous && res.candidates.size() == 1)
+                    decl = res.candidates.front();
+            }
+            return is_std_initializer_list_template(decl, st)
+                ? tid->children[1]->children[0].get() : nullptr;
+        }
+        return nullptr;
+    };
+    std::function<bool(const Node&, const Node&)> deduce_list;
+    deduce_list = [&](const Node& parameter, const Node& list) {
+        const Node* core = nullptr;
+        const Node* element = list_element_pattern(parameter, &core);
+        if (!element) {
+            // Only the known bare-T shape is a diagnostic proof. A
+            // failed alias/array/pattern lookup may be a modelling gap.
+            if (core && core->kind == NodeKind::NameRef
+                && type_param_names.count(core->text))
+                non_deduced_list_names.insert(core->text);
+            else
+                remember_names(remember_names, parameter, other_deduction_names);
+            return true;
+        }
+        if (list.children.empty()) {
+            remember_names(remember_names, *element, non_deduced_list_names);
+            return true;
+        }
+        for (const auto& arg : list.children) {
+            if (!arg) return false;
+            if (arg->kind == NodeKind::InitList) {
+                if (!deduce_list(*element, *arg)) return false;
+                continue;
+            }
+            NodePtr inferred = infer_operand_type(*arg, st, scope);
+            if (!inferred || arg_type_is_void(inferred.get())) return false;
+            const bool lvalue = arg_is_lvalue_for_deduction(*arg, *inferred);
+            inferred = adjust_arg_for_param(*arg, std::move(inferred), element,
+                                            st, scope);
+            remember_names(remember_names, *element, other_deduction_names);
+            SubstitutionMap element_mapping = explicit_mapping;
+            const DerivedBaseCtx ctx{derived_base_top_pattern(element), &st, scope};
+            DerivedBaseCtxScope derived_scope(&ctx);
+            if (!deduce_pattern(*element, *inferred, type_param_names,
+                    element_mapping, owned_storage, lvalue, false, false,
+                    &out_pack_mapping)) return false;
+            for (const auto& binding : element_mapping) {
+                if (explicit_mapping.count(binding.first)) continue;
+                auto prior = out_mapping.find(binding.first);
+                if (prior != out_mapping.end()
+                    && !types_equal_with_identity(*prior->second, *binding.second)
+                    && !same_canonical_type(*prior->second, *binding.second))
+                    return false;
+                out_mapping[binding.first] = binding.second;
+                list_mapping[binding.first] = binding.second;
+            }
+        }
+        return true;
+    };
+    // Ordinary deduction historically treats an existing binding like an
+    // explicit argument (permitting conversions). List deductions are not
+    // explicit: later ordinary arguments must independently agree with them.
+    auto without_list_bindings = [&] {
+        SubstitutionMap mapping = out_mapping;
+        for (const auto& binding : list_mapping) mapping.erase(binding.first);
+        return mapping;
+    };
+    auto merge_list_bindings = [&](SubstitutionMap& mapping) {
+        for (const auto& binding : list_mapping) {
+            auto found = mapping.find(binding.first);
+            if (found != mapping.end()
+                && !types_equal_with_identity(*found->second, *binding.second)
+                && !same_canonical_type(*found->second, *binding.second))
+                return false;
+            mapping[binding.first] = binding.second;
+        }
+        out_mapping = std::move(mapping);
+        return true;
+    };
+
     // Head-position deduction: params [0, head_count) vs args
     // [0, head_count). When the caller supplied fewer args than there
     // are head params (trailing-defaults path), only deduce on the
@@ -9400,49 +9561,12 @@ bool deduce_template_args(const Node& template_decl,
         const Node& param_type = *pd.children[0];
         if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
 
-        // [temp.deduct.call]/1 — a braced-init-list argument deduces
-        // against an `initializer_list<P>` parameter ELEMENT-WISE, and
-        // only when every element deduces the SAME type; if any two
-        // disagree, the parameter is a non-deduced context and the call
-        // is ill-formed. `infer_type` synthesizes `initializer_list<E>`
-        // from the FIRST element alone (its own comment says so), so
-        // without this agreement check `f({1, 2.0})` would silently
-        // deduce T = int and narrow the double at the call. Gated on
-        // the parameter actually mentioning a deducible name — a
-        // CONCRETE `initializer_list<double>` parameter takes ordinary
-        // list-initialization, where mixed element types are fine
-        // (tests/unit/tree_interp/initializer_list_element_converting_ctor.in).
-        // One-sided: only a pair of element types that is PROVABLY
-        // different after peeling cv / reference wrappers rejects; an
-        // element whose type can't be inferred at all leaves the old
-        // first-element behaviour untouched. #794.
-        if (mentions_deducible(param_type)
-            && call_args.children[i]->kind == NodeKind::InitList
-            && call_args.children[i]->children.size() > 1) {
-            auto peel_cv_ref = [](const Node* n) {
-                while (n && (n->kind == NodeKind::QualifiedType
-                             || n->kind == NodeKind::ReferenceType)
-                       && !n->children.empty() && n->children[0]) {
-                    n = n->children[0].get();
-                }
-                return n;
-            };
-            const Node& il = *call_args.children[i];
-            NodePtr first_elem_t;
-            for (const auto& elem : il.children) {
-                if (!elem) break;
-                NodePtr et = infer_type(*elem, st, scope);
-                if (!et) break;  // un-inferable: stay out of the way
-                if (!first_elem_t) {
-                    first_elem_t = std::move(et);
-                    continue;
-                }
-                const Node* lhs = peel_cv_ref(first_elem_t.get());
-                const Node* rhs = peel_cv_ref(et.get());
-                if (lhs && rhs && !types_equal(*lhs, *rhs)) return false;
-            }
+        if (call_args.children[i]->kind == NodeKind::InitList) {
+            if (!deduce_list(param_type, *call_args.children[i])) return false;
+            continue;
         }
 
+        remember_names(remember_names, param_type, other_deduction_names);
         // L7 (#2049) — the argument's type for deduction is the ONE
         // operand typing (`infer_operand_type`), the same answer the
         // operator's class-operand check and the post-deduction
@@ -9466,11 +9590,16 @@ bool deduce_template_args(const Node& template_decl,
         const DerivedBaseCtx derived_ctx{
             derived_base_top_pattern(&param_type), &st, scope};
         DerivedBaseCtxScope derived_scope(&derived_ctx);
+        SubstitutionMap independent_mapping;
+        if (!list_mapping.empty()) independent_mapping = without_list_bindings();
+        SubstitutionMap& position_mapping = list_mapping.empty()
+            ? out_mapping : independent_mapping;
         if (!deduce_pattern(param_type, *inferred, type_param_names,
-                             out_mapping, owned_storage, arg_is_lvalue,
+                             position_mapping, owned_storage, arg_is_lvalue,
                              /*strict_partial_spec=*/false,
                              /*under_reference=*/false,
-                             &out_pack_mapping)) {
+                             &out_pack_mapping)
+            || (!list_mapping.empty() && !merge_list_bindings(position_mapping))) {
             return false;
         }
     }
@@ -9486,6 +9615,13 @@ bool deduce_template_args(const Node& template_decl,
             const Node& param_type = *pd.children[0];
             if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
 
+            if (call_args.children[tail_arg_base + k]->kind == NodeKind::InitList) {
+                if (!deduce_list(param_type, *call_args.children[tail_arg_base + k]))
+                    return false;
+                continue;
+            }
+
+            remember_names(remember_names, param_type, other_deduction_names);
             NodePtr inferred =
                 infer_operand_type(*call_args.children[tail_arg_base + k], st, scope);
             if (!inferred) return false;
@@ -9496,12 +9632,17 @@ bool deduce_template_args(const Node& template_decl,
             const DerivedBaseCtx derived_ctx{
                 derived_base_top_pattern(&param_type), &st, scope};
             DerivedBaseCtxScope derived_scope(&derived_ctx);
+            SubstitutionMap independent_mapping;
+            if (!list_mapping.empty()) independent_mapping = without_list_bindings();
+            SubstitutionMap& position_mapping = list_mapping.empty()
+                ? out_mapping : independent_mapping;
             if (!deduce_pattern(param_type, *inferred, type_param_names,
-                                 out_mapping, owned_storage,
+                                 position_mapping, owned_storage,
                                  /*arg_is_lvalue=*/false,
                                  /*strict_partial_spec=*/false,
                                  /*under_reference=*/false,
-                                 &out_pack_mapping)) {
+                                 &out_pack_mapping)
+                || (!list_mapping.empty() && !merge_list_bindings(position_mapping))) {
                 return false;
             }
         }
@@ -9556,10 +9697,22 @@ bool deduce_template_args(const Node& template_decl,
             && written_pack_type.children[0].get() == pack_param_type;
 
         std::vector<const Node*>& pack_list = out_pack_mapping[pack_name];
+        const std::size_t explicit_pack_size = pack_list.size();
         const std::size_t pack_end =
             call_args.children.size() - tail_count;
         for (std::size_t i = head_count; i < pack_end; ++i) {
             const Node& call_arg = *call_args.children[i];
+            if (call_arg.kind == NodeKind::InitList) {
+                const std::size_t slot = i - head_count;
+                if (slot >= explicit_pack_size) {
+                    if (braced_non_deduced_failure
+                        && !other_deduction_names.count(pack_name))
+                        *braced_non_deduced_failure = true;
+                    return false;
+                }
+                pack_list.push_back(pack_list[slot]);
+                continue;
+            }
             NodePtr inferred = infer_operand_type(call_arg, st, scope);
             if (!inferred) return false;
             if (arg_type_is_void(inferred.get())) return false;
@@ -9665,11 +9818,15 @@ bool deduce_template_args(const Node& template_decl,
     }
     // All non-pack type params must be covered. Pack params may be
     // empty (zero-arg pack expansion is legal C++).
+    bool complete = true;
     for (std::string_view nm : type_param_names) {
-        if (pack_template_names.count(nm)) continue;
-        if (!out_mapping.count(nm)) return false;
+        if (pack_template_names.count(nm) || out_mapping.count(nm)) continue;
+        complete = false;
+        if (braced_non_deduced_failure && non_deduced_list_names.count(nm)
+            && !other_deduction_names.count(nm))
+            *braced_non_deduced_failure = true;
     }
-    return true;
+    return complete;
 }
 
 bool alias_decls_equivalent(const Node& a, const Node& b) {

@@ -998,6 +998,9 @@ thread_local bool g_record_unviable = false;
 // an UNINSTANTIATED template body is ranked against arguments that do
 // not exist yet, so the verdict never fires there.
 thread_local int g_template_body_depth = 0;
+// Failed deduction inside a requirement is a requirement failure, not a
+// diagnostic at its enclosing declaration.
+thread_local int g_requirement_depth = 0;
 // c2-r2 — depth of instance-body walks (`resolve_one_instance_tree`, the
 // ONE funnel every materialised instance is resolved through). An
 // instance body is a copy of the pattern and carries the DEFINITION's
@@ -4507,6 +4510,7 @@ struct PickProbe {
     bool undecided = false;
     int arity_matches = 0;   // candidates that passed the arity gate
     int viable = 0;          // candidates the ranker did NOT refuse
+    int braced_non_deduced = 0; // proved missing bindings, not ranker gaps
     // #2043 r2 — the pick returned "no unique best" because two maximal
     // candidates' conversion vectors cross ([over.match.best]/2).
     bool ambiguous = false;
@@ -5196,7 +5200,8 @@ int rank_template_candidate(const Declaration& cand,
                              std::vector<NodePtr>& out_storage,
                              std::vector<int>* out_ranks = nullptr,
                              const InstanceRegistry* registry = nullptr,
-                             bool* undecided = nullptr) {
+                             bool* undecided = nullptr,
+                             bool* braced_non_deduced_failure = nullptr) {
     if (!cand.template_decl_node) return kRankIncompat;
     const Node& template_decl = *cand.template_decl_node;
     if (template_decl.kind != NodeKind::TemplateDecl) return kRankIncompat;
@@ -5345,7 +5350,8 @@ int rank_template_candidate(const Declaration& cand,
     // first incompat, so nothing viability-related is lost. #516.
     if (!deduce_template_args(template_decl, synth_args, st, scope,
                                out_mapping, out_pack_mapping, out_storage,
-                               /*ignore_non_deduced_params=*/true)) {
+                               /*ignore_non_deduced_params=*/true,
+                               braced_non_deduced_failure)) {
         return kRankIncompat;
     }
 
@@ -6159,7 +6165,19 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         return SIZE_MAX;
     };
 
+    const bool has_braced_argument = std::any_of(args.begin(), args.end(),
+        [](const Node* arg) { return arg && arg->kind == NodeKind::InitList; });
     for (const Declaration* d : functions) {
+        // #2210: a cached f<int> must not bypass deduction for f({42}).
+        // Like the member-call set (#1231), let its primary regenerate
+        // the specialization. In particular, a brace's non-deduced
+        // parameter cannot acquire a type from an earlier call site.
+        if (has_braced_argument && !explicit_template_args
+            && d->is_specialization && d->specialization_of
+            && std::find(functions.begin(), functions.end(),
+                         d->specialization_of) != functions.end()) {
+            continue;
+        }
         // With explicit template args present, drop pre-existing
         // specs whose own template args don't match: those specs
         // were materialised for a different call site, and keeping
@@ -6211,11 +6229,17 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             SubstitutionPackMap pack_mapping;
             std::vector<NodePtr> storage;
             std::vector<int> ranks;
+            bool braced_non_deduced_failure = false;
             int r = rank_template_candidate(*d, args, st, scope,
                                              explicit_template_args,
                                              mapping, pack_mapping, storage,
-                                             &ranks, registry, &undecided);
-            if (r == kRankIncompat) continue;
+                                             &ranks, registry, &undecided,
+                                             &braced_non_deduced_failure);
+            if (r == kRankIncompat) {
+                if (probe && braced_non_deduced_failure)
+                    ++probe->braced_non_deduced;
+                continue;
+            }
             if (object) {
                 const int o = object_param_rank(*d, *object);
                 if (o == kRankIncompat) continue;
@@ -6623,14 +6647,8 @@ const Node* initializer_list_element(const Node& type, SymbolTable& st,
         || tid->children[1]->children.size() != 1) return nullptr;
     const Declaration* primary = resolve_class_decl(*tid->children[0], st, scope);
     if (!primary) primary = tid->children[0]->resolved_decl;
-    if (!primary || primary->name != "initializer_list") return nullptr;
-    const auto* namespaces = st.root().find_direct("std");
-    if (!namespaces) return nullptr;
-    for (const Declaration* ns : *namespaces) {
-        if (ns && ns->introduced_scope == primary->owning_scope)
-            return tid->children[1]->children[0].get();
-    }
-    return nullptr;
+    return is_std_initializer_list_template(primary, st)
+        ? tid->children[1]->children[0].get() : nullptr;
 }
 
 ListConversion list_conversion(const Node& list, const Node& target,
@@ -7794,6 +7812,28 @@ bool param_provably_cannot_bind(const Node& param_type, const Node& arg_type,
     return class_binds_only_its_own_type(acls);
 }
 
+// A cached specialization cannot rescue a call whose template parameters
+// provably cannot be deduced from braces. Report only if EVERY arity-matched
+// candidate failed for that reason; unknown candidates keep the call open.
+void note_nondeduced_braced_call(const Node& callee,
+                                const std::vector<const Node*>& args,
+                                const PickProbe& probe) {
+    if (!g_record_unviable || g_template_body_depth || g_requirement_depth
+        || probe.undecided || probe.ambiguous || probe.viable
+        || probe.arity_matches <= 0
+        || probe.braced_non_deduced != probe.arity_matches
+        || tree_has_dependent_name_ref(callee)) return;
+    for (const Node* arg : args) {
+        if (!arg || tree_has_dependent_name_ref(*arg)) return;
+    }
+    UnviableCall rec;
+    rec.loc.line = static_cast<std::uint32_t>(callee.start_loc.line);
+    rec.loc.column = static_cast<std::uint32_t>(callee.start_loc.column);
+    rec.message = "no matching function for call to '" + callee_spelling(callee)
+        + "': template argument cannot be deduced from a braced initializer list";
+    g_unviable_calls.push_back(std::move(rec));
+}
+
 // #1394 — the one place that decides whether a null pick is a VERDICT
 // ("no candidate can ever accept these arguments") or merely this
 // walk's silence. Every test below asks "could the ranker read this?",
@@ -8586,6 +8626,7 @@ void resolve_callee(SymbolTable& st,
         // VARIABLE, and the receiver is not one of `args_v`, so the
         // arity and the argument list the probe recorded describe a
         // different call than the one being judged.
+        note_nondeduced_braced_call(callee, args_v, probe);
         note_unviable_call(callee, args_v, functions, probe, st, scope);
     }
 }
@@ -9990,6 +10031,8 @@ void resolve_member_call(SymbolTable& st,
                                  member_explicit_targs, nullptr,
                                  &member_probe,
                                  object_known ? &object : nullptr);
+    if (!pick.concrete && !pick.template_decl)
+        note_nondeduced_braced_call(method, args_v, member_probe);
     // #2043 — the one verdict the object parameter PROVES on its own:
     // every candidate is a non-static member the receiver cannot bind
     // (a non-const member on a const object, `&` on an rvalue, `&&` on
@@ -13509,10 +13552,13 @@ void walk(SymbolTable& st,
     // eager instantiation vs [temp.inst]/3, #1398).
     const bool tpl_wrapper = (node.kind == NodeKind::TemplateDecl);
     if (tpl_wrapper) ++g_template_body_depth;
+    const bool requirement = node.kind == NodeKind::RequiresExpr;
+    if (requirement) ++g_requirement_depth;
     for (auto& c : node.children) {
         walk(st, registry, diagnostics, *c, here);
     }
     if (tpl_wrapper) --g_template_body_depth;
+    if (requirement) --g_requirement_depth;
 
     // UDLs: any literal kind may carry a `ud_suffix`.
     if (!node.ud_suffix.empty()
@@ -15232,6 +15278,7 @@ bool resolve_overloads(SymbolTable& st,
     g_unviable_calls.clear();
     g_record_unviable = true;
     g_template_body_depth = 0;
+    g_requirement_depth = 0;
     struct RecordingGuard {
         ~RecordingGuard() { g_record_unviable = false; }
     } recording_guard;

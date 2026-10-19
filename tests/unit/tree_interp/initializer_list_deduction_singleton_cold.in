@@ -1,0 +1,41 @@
+// #2210: the first specialization must be deduced from ONE element.
+#include <initializer_list>
+
+template<class T> int first(std::initializer_list<T> xs) {
+    return *xs.begin();
+}
+template<class T> int width(const std::initializer_list<T>&) {
+    return sizeof(T);
+}
+template<class T> using Values = std::initializer_list<T>;
+template<class T> int aliased(const Values<T>& xs) {
+    return *xs.begin();
+}
+struct Reader {
+    template<class T> int get(std::initializer_list<T> xs) {
+        return *xs.begin();
+    }
+};
+template<class T> int count(std::initializer_list<T> xs) {
+    return xs.size();
+}
+template<class T> int pointed(std::initializer_list<const T*> xs) {
+    return **xs.begin();
+}
+int main() {
+    if (first({42}) != 42) return 50;
+    if (width({'x'}) != sizeof(char)) return 51;
+    if (aliased({42}) != 42) return 52;
+    Reader r;
+    if (r.get({42}) != 42) return 53;
+    if (first({42, 9}) != 42) return 54;
+    if (first<int>({42}) != 42) return 55;
+    if (first<long>({42}) != 42) return 56;
+    if (count<int>({}) != 0) return 57;
+    const int a = 42;
+    using Int = int;
+    Int b = 9;
+    if (first({a, b}) != 42) return 58;
+    if (pointed({&b, &a}) != 9) return 59;
+    return 42;
+}

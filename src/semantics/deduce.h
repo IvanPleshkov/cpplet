@@ -179,6 +179,10 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
                                   const Scope* scope,
                                   const InstanceRegistry* registry);
 
+// Identity of the standard class template, independent of its spelling.
+bool is_std_initializer_list_template(const Declaration* decl,
+                                      const SymbolTable& st);
+
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
                              const Scope* scope,
@@ -417,6 +421,11 @@ bool deduce_template_args(const Node& template_decl,
 // relaxing it there lets a candidate whose non-deduced parameter is
 // not even convertible stay in the running (see
 // tests/unit/tree_interp/ctor_template_arithmetic_param_deduction).
+// `braced_non_deduced_failure`, when supplied, is a one-sided proof:
+// a required binding is absent because a bare template parameter (or an
+// empty initializer_list parameter) cannot deduce from a braced list,
+// or an unseeded bare parameter-pack slot was given a braced list.
+// Other failures, including unsupported type patterns, leave it false.
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
                            SymbolTable& st,
@@ -424,7 +433,8 @@ bool deduce_template_args(const Node& template_decl,
                            SubstitutionMap& out_mapping,
                            SubstitutionPackMap& out_pack_mapping,
                            std::vector<NodePtr>& owned_storage,
-                           bool ignore_non_deduced_params = false);
+                           bool ignore_non_deduced_params = false,
+                           bool* braced_non_deduced_failure = nullptr);
 
 // Function-template partial-ordering ([temp.func.order]). True iff
 // `a` is strictly more specialised than `b` — i.e. b's parameter
