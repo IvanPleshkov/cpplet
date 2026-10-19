@@ -1277,7 +1277,7 @@ bool try_match_spec_list(SymbolTable& st,
             // identity (H3 root 1 — `same_canonical_type`, the one
             // predicate for "two spellings, one type": `S<const AI*>`
             // is `S<const int*>` with `using AI = int;`).
-            if (types_equal(pattern, arg)) return true;
+            if (types_equal_with_identity(pattern, arg)) return true;
             if (same_decl(pattern, arg)) return true;
             return same_canonical_type(pattern, arg);
         }
@@ -1729,7 +1729,7 @@ bool try_match_spec_list(SymbolTable& st,
                 };
                 const Node* bound = peel_all(it->second);
                 const Node* given = peel_all(&arg);
-                if (bound && given && types_equal(*bound, *given)) {
+                if (bound && given && types_equal_with_identity(*bound, *given)) {
                     return true;
                 }
             }
@@ -1779,7 +1779,7 @@ bool try_match_spec_list(SymbolTable& st,
                 // happen (explicit specs have no template params, so
                 // PackExpansion's pack ref would dangle). Require
                 // literal type-eq nonetheless.
-                if (!types_equal(elem_pattern, *requested_args[i])) {
+                if (!types_equal_with_identity(elem_pattern, *requested_args[i])) {
                     return false;
                 }
             } else {

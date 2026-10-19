@@ -1,0 +1,40 @@
+// #2209: identical leaf spellings in synthesized signatures are distinct types.
+template<class A, class B> struct Same { static constexpr bool value = false; };
+template<class A> struct Same<A, A> { static constexpr bool value = true; };
+namespace a {
+struct C {};
+enum E { value };
+int take(C) { return 1; }
+C give() { return {}; }
+int pointer(C*) { return 1; }
+int reference(const C&) { return 1; }
+int enumeration(E) { return 1; }
+int callback(int(*)(C)) { return 1; }
+}
+namespace b {
+struct C {};
+enum E { value };
+int take(C) { return 2; }
+C give() { return {}; }
+int pointer(C*) { return 2; }
+int reference(const C&) { return 2; }
+int enumeration(E) { return 2; }
+int callback(int(*)(C)) { return 2; }
+}
+struct A { struct C {}; int method(C) { return 1; } };
+struct B { struct C {}; int method(C) { return 2; } };
+template<class T> struct Pick { static constexpr int value = 2; };
+template<> struct Pick<decltype(&a::take)> { static constexpr int value = 1; };
+int main() {
+    auto x = &a::take; auto y = &b::take;
+    if (Same<decltype(x), decltype(y)>::value) return 50;
+    if (Same<decltype(&a::give), decltype(&b::give)>::value) return 51;
+    if (Same<decltype(&a::pointer), decltype(&b::pointer)>::value) return 52;
+    if (Same<decltype(&a::reference), decltype(&b::reference)>::value) return 53;
+    if (Same<decltype(&a::enumeration), decltype(&b::enumeration)>::value) return 54;
+    if (Same<decltype(&a::callback), decltype(&b::callback)>::value) return 55;
+    if (Same<decltype(&A::method), decltype(&B::method)>::value) return 56;
+    if (Pick<decltype(x)>::value != 1) return 57;
+    if (Pick<decltype(y)>::value != 2) return 58;
+    return 42;
+}

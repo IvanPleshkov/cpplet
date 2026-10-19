@@ -7696,7 +7696,10 @@ bool deduce_pattern(const Node& pattern,
             // (`same_canonical_type`, overload.cpp #1385 — named shapes
             // only, both sides must spell, nothing dependent; it
             // completes the defaults itself).
-            return types_equal(*it->second, arg)
+            // #2209 — equal syntax can carry different nominal types inside
+            // a synthesized function signature. Use the same pin-aware veto
+            // as conversion ranking before accepting structural equality.
+            return types_equal_with_identity(*it->second, arg)
                 || same_canonical_type(*it->second, arg);
         }
         return true;

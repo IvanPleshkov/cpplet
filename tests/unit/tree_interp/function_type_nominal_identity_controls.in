@@ -1,0 +1,24 @@
+// #2209: preserve one type reached through aliases and qualification.
+template<class A, class B> struct Same { static constexpr bool value = false; };
+template<class A> struct Same<A, A> { static constexpr bool value = true; };
+namespace a {
+struct C {};
+int f(C) { return 20; }
+int g(C) { return 22; }
+}
+namespace b { using C = a::C; int f(C) { return 22; } }
+int qualified(a::C) { return 42; }
+using F = int(*)(a::C);
+template<class T> struct Pick { static constexpr int value = 0; };
+template<> struct Pick<F> { static constexpr int value = 42; };
+int main() {
+    auto x = &a::f; auto y = &a::g; auto z = &b::f;
+    if (Same<decltype(x), decltype(y)>::value == false) return 50;
+    if (Same<decltype(x), decltype(z)>::value == false) return 51;
+    if (Same<decltype(x), decltype(&qualified)>::value == false) return 52;
+    if (Same<decltype(x), F>::value == false) return 53;
+    if (Pick<decltype(x)>::value != 42) return 54;
+    a::C c;
+    if (x(c) + z(c) != 42) return 55;
+    return 42;
+}

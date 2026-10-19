@@ -156,6 +156,13 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // only ever confirms.
 bool same_canonical_type(const Node& a, const Node& b);
 
+// Structural equality with #1454's declaration-identity veto: unlike
+// types_equal, this refuses identical trees pinned to provably different
+// types. Unresolved/unspellable shapes retain the structural answer.
+// Shared by conversion ranking and repeated partial-spec bindings (#2209).
+bool types_equal_with_identity(const Node& a, const Node& b);
+
+
 // H3 root 1 — true when `n` names a class / enum, or a class-template-
 // id, DIRECTLY: its pin (the head's, for a template-id) is the class's
 // own declaration, so no alias, member typedef, alias template or

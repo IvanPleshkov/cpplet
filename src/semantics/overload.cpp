@@ -2901,8 +2901,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // #1454 — structural equality is not type identity when the
         // two spellings pin to different classes (same leaf name, two
         // namespaces).
-        if (types_equal(arg_type, param_type)
-            && structural_equality_is_type_identity(arg_type, param_type)) {
+        if (types_equal_with_identity(arg_type, param_type)) {
             return kRankExact;
         }
         if (same_pinned_type(arg_type, param_type)) return kRankExact;
@@ -2974,8 +2973,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     const Node& a = strip_top_cv_all(arg_type);
     const Node& p = strip_top_cv_all(param_type);
     if ((&a != &arg_type || &p != &param_type)
-        && ((types_equal(a, p)
-              && structural_equality_is_type_identity(a, p))   // #1454
+        && ((types_equal_with_identity(a, p))   // #1454
             || same_pinned_type(a, p)
             // #1385 — one type, two spellings (see
             // `same_canonical_type`). The qualification DIRECTION is
@@ -3921,8 +3919,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 };
                 const Node& au = strip_top_cv(a_pointee);
                 const Node& pu = strip_top_cv(p_pointee);
-                if ((types_equal(au, pu)
-                     && structural_equality_is_type_identity(au, pu))
+                if ((types_equal_with_identity(au, pu))
                     || same_pinned_type(au, pu)) {
                     // [over.ics.rank]/3.2.5: of two such adjustments
                     // the one adding a proper subset of the other's
@@ -15360,4 +15357,8 @@ const char* braced_argument_initialization_error(
     const ListConversion seq = list_conversion(argument, target, st, scope,
                                                target_scope, registry);
     return seq.known ? seq.error : nullptr;
+}
+
+bool types_equal_with_identity(const Node& a, const Node& b) {
+    return types_equal(a, b) && structural_equality_is_type_identity(a, b);
 }
