@@ -1,0 +1,33 @@
+// #2217: exact cooked eligibility keeps aliases, lookup and priority.
+using U = long long unsigned int;
+using D = long double;
+using DeclaredU = decltype(1ULL);
+using DeclaredD = decltype(1.0L);
+int operator""_declared(DeclaredU) { return 25; }
+int operator""_declared(DeclaredD) { return 26; }
+int calls = 0;
+int operator""_raw(const char*) { calls += 100; return 0; }
+int operator""_raw(const D) { ++calls; return 7; }
+int operator""_pack(const D) { ++calls; return 7; }
+template<char... Chars> int operator""_pack() { calls += 100; return 0; }
+namespace units {
+int operator""_value(const U) { return 21; }
+int operator""_value(const D) { return 22; }
+int operator""_value(char) { return 23; }
+int operator""_value(const char*, unsigned long) { return 24; }
+}
+using units::operator""_value;
+template<class T> int from_instance() { return 1.0_value; }
+int main() {
+    if (1_value != 21) return 50;
+    if (1.0_value != 22) return 51;
+    if ('a'_value != 23) return 52;
+    if ("a"_value != 24) return 53;
+    if (1.0_raw != 7) return 54;
+    if (1.0_pack != 7) return 55;
+    if (calls != 2) return 56;
+    if (from_instance<int>() != 22) return 57;
+    if (1_declared != 25) return 58;
+    if (1.0_declared != 26) return 59;
+    return 42;
+}

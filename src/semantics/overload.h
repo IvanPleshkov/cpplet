@@ -395,3 +395,9 @@ const char* braced_argument_initialization_error(
 // templates, member functions and unknown identity. Does not mutate the AST.
 const Declaration* single_ordinary_function(
     const std::vector<const Declaration*>& candidates, const Node& use);
+
+// #2217: one-sided numeric UDL protocol failure. Raw/template or unresolved
+// candidates keep the result unknown. Lowering reports a proven failure with
+// its existing per-body ownership so unused eager instances stay silent.
+const char* numeric_literal_operator_error(const Node& literal, SymbolTable& st,
+                                            const Scope* scope);

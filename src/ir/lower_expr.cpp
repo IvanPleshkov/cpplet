@@ -139,6 +139,10 @@ TypePtr Lowerer::reflection_info_type() {
 IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     if (n.ud_suffix.empty()) return nullptr;
     if (udl_expanding_ == &n) return nullptr;
+    if (const char* error = numeric_literal_operator_error(n, st_, current_scope_)) {
+        report_lowering_error(diag_loc(n), error);
+        return placeholder(n, error);
+    }
     if (!n.resolved_decl || !n.resolved_decl->ast_node) return nullptr;
     auto it = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
     if (it == fn_ast_to_ir_.end() || !it->second) return nullptr;

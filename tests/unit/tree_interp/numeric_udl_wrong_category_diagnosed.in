@@ -1,0 +1,14 @@
+// #2217: ordinary numeric conversions cannot cross literal protocols.
+int operator""_integer(unsigned long long) { return 42; }
+int operator""_floating(long double) { return 42; }
+int operator""_character(char) { return 42; }
+int operator""_string(const char*, unsigned long) { return 42; }
+int main() {
+    int a = 3.0_integer;
+    int b = 3_floating;
+    int c = 3.0_character;
+    int d = 3_character;
+    int e = 3.0_string;
+    int f = 3_string;
+    return a + b + c + d + e + f;
+}

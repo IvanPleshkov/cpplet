@@ -12194,6 +12194,87 @@ void resolve_operator(SymbolTable& st,
     try_rewritten();
 }
 
+// [lex.ext]: a numeric literal first seeks its own cooked protocol;
+// ordinary arithmetic conversion cannot make another category eligible.
+// Raw/numeric-template execution is separate (#2214). Preserve those sets
+// as undecided here instead of diagnosing a valid unsupported fallback.
+struct NumericLiteralCandidates {
+    std::vector<const Declaration*> cooked;
+    bool fallback_or_unknown = false;
+};
+
+NumericLiteralCandidates numeric_literal_candidates(
+        const std::vector<const Declaration*>& functions, const Node& lit,
+        SymbolTable& st, const Scope* scope) {
+    NumericLiteralCandidates result;
+    for (const Declaration* d : functions) {
+        if (!d || d->is_template || d->is_dependent || !d->ast_node) {
+            result.fallback_or_unknown = true;
+            continue;
+        }
+        const Node& fn = *d->ast_node;
+        if ((fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl)
+            || fn.children.size() < 3 || !fn.children[2]
+            || fn.children[2]->kind != NodeKind::ParamList) {
+            result.fallback_or_unknown = true;
+            continue;
+        }
+        const Node& params = *fn.children[2];
+        if (params.children.size() != 1) continue; // string protocol
+        const Node* param = params.children[0].get();
+        if (!param || param->kind != NodeKind::ParamDecl || param->is_pack
+            || param->children.empty() || !param->children[0]) {
+            result.fallback_or_unknown = true;
+            continue;
+        }
+        const Node* type = param->children[0].get();
+        NodePtr decltype_type;
+        const Scope* declared_scope = d->owning_scope ? d->owning_scope : scope;
+        for (int hops = 0; type && hops < 16; ++hops) {
+            const Node* next = peel_type_alias_chain(type, st, declared_scope,
+                                                     st.instance_registry());
+            if (next != type) { type = next; continue; }
+            if (type->kind == NodeKind::QualifiedType && !type->children.empty()) {
+                type = type->children[0].get();
+                continue;
+            }
+            if (type->kind == NodeKind::DecltypeExpr
+                && !tree_has_dependent_name_ref(*type)) {
+                NodePtr denoted = infer_decltype_type(*type, st, declared_scope,
+                                                       st.instance_registry());
+                if (denoted) {
+                    decltype_type = std::move(denoted);
+                    type = decltype_type.get();
+                    continue;
+                }
+            }
+            break;
+        }
+        if (!type || type->kind != NodeKind::BuiltinType
+            || tree_has_dependent_name_ref(*type)
+            || type->keyword_id == KeywordId::Auto) {
+            result.fallback_or_unknown = true; // includes raw const char*
+            continue;
+        }
+        const auto mods = builtin_identity_modifiers(type->keyword_id,
+                                                      type->type_modifiers);
+        const bool integer = type->keyword_id == KeywordId::Int
+            && mods == (kTypeModUnsigned | kTypeModLongLong);
+        const bool floating = type->keyword_id == KeywordId::Double
+            && mods == kTypeModLong;
+        if ((lit.kind == NodeKind::IntegerLit && integer)
+            || (lit.kind == NodeKind::FloatLit && floating))
+            result.cooked.push_back(d);
+    }
+    return result;
+}
+
+const char* numeric_literal_category_error(const Node& lit) {
+    return lit.kind == NodeKind::IntegerLit
+        ? "no matching literal operator for integer user-defined literal"
+        : "no matching literal operator for floating user-defined literal";
+}
+
 // `42_kg` / `"hi"_str` / `3.14_pi` resolution: the literal carries a
 // `ud_suffix`; the corresponding `operator""_<suffix>` function is
 // looked up and annotated on the literal node.
@@ -12209,6 +12290,19 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     if (!res.found_any() || res.is_ambiguous) return;
     auto functions = filter_functions(res);
     if (functions.empty()) return;
+    if (lit.kind == NodeKind::IntegerLit || lit.kind == NodeKind::FloatLit) {
+        NumericLiteralCandidates eligible = numeric_literal_candidates(functions, lit, st, scope);
+        lit.resolved_decl = nullptr;
+        if (eligible.cooked.empty() && !eligible.fallback_or_unknown
+            && g_record_unviable && !g_template_body_depth && !g_requirement_depth) {
+            UnviableCall error;
+            error.loc.line = static_cast<std::uint32_t>(lit.start_loc.line);
+            error.loc.column = static_cast<std::uint32_t>(lit.start_loc.column);
+            error.message = numeric_literal_category_error(lit);
+            g_unviable_calls.push_back(std::move(error));
+        }
+        functions = std::move(eligible.cooked);
+    }
     // UDL templates aren't materialised on demand here; concrete-only.
     functions = drop_templates(functions);
     if (functions.empty()) return;
@@ -15497,6 +15591,26 @@ bool spell_scope_walk(const Node& n, bool allow_ns_prefix, std::string& out) {
                                allow_ns_prefix);
 }
 }  // namespace keydbg
+
+const char* numeric_literal_operator_error(const Node& lit, SymbolTable& st,
+                                            const Scope* scope) {
+    if (lit.ud_suffix.empty()
+        || (lit.kind != NodeKind::IntegerLit && lit.kind != NodeKind::FloatLit))
+        return nullptr;
+    std::string name = "operator\"\"";
+    name.append(lit.ud_suffix.data(), lit.ud_suffix.size());
+    LookupRequest req;
+    req.path = {st.intern(name)};
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult found = lookup(st, req);
+    if (!found.found_any() || found.is_ambiguous) return nullptr;
+    auto functions = function_decls_of(found);
+    if (functions.empty()) return nullptr;
+    NumericLiteralCandidates eligible = numeric_literal_candidates(functions, lit, st, scope);
+    return eligible.cooked.empty() && !eligible.fallback_or_unknown
+        ? numeric_literal_category_error(lit) : nullptr;
+}
 
 const char* braced_argument_initialization_error(
     const Node& argument, const Node& target, SymbolTable& st,
