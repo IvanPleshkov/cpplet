@@ -6078,6 +6078,7 @@ bool spec_args_match(const Declaration& spec, const Node& explicit_args) {
 // object bind". Absent (null) for a non-member call.
 struct ObjectArg {
     bool is_const = false;
+    bool is_volatile = false;
     bool is_rvalue = false;
 };
 // [over.match.best]/2: a STATIC member has no implicit object
@@ -8774,11 +8775,13 @@ int object_param_rank(const Declaration& d, const ObjectArg& obj) {
     if (d.is_static_member) return kNoObjectIcs;
     if (d.kind != DeclKind::Function) return kNoObjectIcs;
     if (obj.is_const && !d.is_const_method) return kRankIncompat;
+    const bool method_volatile = d.ast_node && d.ast_node->is_volatile_method;
+    if (obj.is_volatile && !method_volatile) return kRankIncompat;
     int rank = kRankExact;
     switch (member_ref_qual(&d)) {
         case MemberRefQual::Lvalue:
             if (obj.is_rvalue) {
-                if (!d.is_const_method) return kRankIncompat;
+                if (!d.is_const_method || method_volatile) return kRankIncompat;
                 rank += 5;
             }
             break;
@@ -8789,6 +8792,7 @@ int object_param_rank(const Declaration& d, const ObjectArg& obj) {
             break;
     }
     if (d.is_const_method && !obj.is_const) rank += kRankCvAdjust;
+    if (method_volatile && !obj.is_volatile) rank += kRankCvAdjust;
     return rank;
 }
 
@@ -8800,7 +8804,19 @@ int object_param_rank(const Declaration& d, const ObjectArg& obj) {
 // declared class or cv-class type (through references, and a pointer's
 // pointee for `->`), `this` in a member function, `a.b` / `p->b` over a
 // known base and a non-`mutable` field, a call's declared return.
-enum class RecvCv { Unknown, NonConst, Const };
+enum class RecvCv { NonConst = 0, Const = 1, Volatile = 2, ConstVolatile = 3, Unknown = 4 };
+
+bool receiver_cv_has(RecvCv cv, unsigned bit) {
+    return cv != RecvCv::Unknown && (static_cast<unsigned>(cv) & bit) != 0;
+}
+
+RecvCv combine_receiver_cv(RecvCv own, RecvCv inherited, bool is_mutable) {
+    if (own == RecvCv::Unknown || inherited == RecvCv::Unknown)
+        return RecvCv::Unknown;
+    unsigned inherited_bits = static_cast<unsigned>(inherited);
+    if (is_mutable) inherited_bits &= ~1u;
+    return static_cast<RecvCv>(static_cast<unsigned>(own) | inherited_bits);
+}
 
 RecvCv type_node_cv(const Node* t, int hops);
 RecvCv type_node_cv(const Node* t) { return type_node_cv(t, 0); }
@@ -8820,11 +8836,22 @@ RecvCv type_node_cv(const Node* t, int hops) {
         }
     }
     if (t->kind == NodeKind::QualifiedType) {
-        for (const Node* q = t; q && q->kind == NodeKind::QualifiedType;
-             q = q->children.empty() ? nullptr : q->children[0].get()) {
-            if (q->keyword_id == KeywordId::Const) return RecvCv::Const;
+        unsigned cv = 0;
+        const Node* base = t;
+        while (base && base->kind == NodeKind::QualifiedType) {
+            if (base->keyword_id == KeywordId::Const) cv |= 1u;
+            if (base->keyword_id == KeywordId::Volatile) cv |= 2u;
+            base = base->children.empty() ? nullptr : base->children[0].get();
         }
-        return RecvCv::Unknown;
+        // cv applied to a reference alias is ignored, just as for a
+        // written ReferenceType. Reuse the shared reference proof.
+        const auto category = value_category::return_type_category(base);
+        if (category == value_category::OpCallCategory::LValue
+            || category == value_category::OpCallCategory::XValue) cv = 0;
+        const RecvCv inherited = hops < 8 ? type_node_cv(base, hops + 1)
+                                          : RecvCv::Unknown;
+        if (inherited != RecvCv::Unknown) cv |= static_cast<unsigned>(inherited);
+        return cv ? static_cast<RecvCv>(cv) : inherited;
     }
     const Node* name = t;
     if (name->kind == NodeKind::TemplateId && !name->children.empty()) {
@@ -9111,8 +9138,8 @@ RecvCv this_pointee_cv(const Scope* scope) {
             && p->owning_decl->name.substr(0, 8) == "__lambda") {
             return RecvCv::Unknown;
         }
-        return fn->keyword_id == KeywordId::Const ? RecvCv::Const
-                                                  : RecvCv::NonConst;
+        return static_cast<RecvCv>((fn->keyword_id == KeywordId::Const ? 1u : 0u)
+                                   | (fn->is_volatile_method ? 2u : 0u));
     }
     return RecvCv::Unknown;
 }
@@ -9156,9 +9183,11 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         // reference, or const-declared itself).
         if (d && d->kind == DeclKind::Variable && !d->is_static_member
             && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
-            && own == RecvCv::NonConst && t && !d->is_mutable_member) {
+            && own != RecvCv::Unknown && t) {
             switch (plain_class ? DeclRef::NotRef : declared_ref_kind(t)) {
-                case DeclRef::NotRef: return this_pointee_cv(scope);
+                case DeclRef::NotRef:
+                    return combine_receiver_cv(own, this_pointee_cv(scope),
+                                               d->is_mutable_member);
                 case DeclRef::Unknown: return RecvCv::Unknown;
                 default: break;   // a reference member: its referent's cv
             }
@@ -9175,7 +9204,6 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         const bool plain_class = st && unpinned_field_type_is_class(*f, *st);
         const RecvCv own = plain_class ? RecvCv::NonConst
                                        : declared_receiver_cv(ft, false, st);
-        if (own == RecvCv::Const) return RecvCv::Const;
         if (own == RecvCv::Unknown) return RecvCv::Unknown;
         // #2076 — a STATIC data member named through an object is not a
         // subobject of it ([expr.ref]/6.1): its own cv only.
@@ -9185,9 +9213,9 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
                                          : declared_ref_kind(ft);
         if (fref == DeclRef::Unknown) return RecvCv::Unknown;
         if (fref != DeclRef::NotRef) return own;
-        if (f->is_mutable_member) return own;
         const bool arrow = e.punct_id == PunctuatorId::Arrow;
-        return expr_object_cv(*e.children[0], scope, arrow, st);
+        return combine_receiver_cv(own,
+            expr_object_cv(*e.children[0], scope, arrow, st), f->is_mutable_member);
     }
     if (e.kind == NodeKind::CallExpr && !e.children.empty()
         && e.children[0]) {
@@ -9413,7 +9441,8 @@ bool member_object_arg(const Node& member_access, const Scope* scope,
     const RecvCat cat = arrow ? RecvCat::LValue
                               : receiver_value_category(recv, st, scope);
     if (cv == RecvCv::Unknown || cat == RecvCat::Unknown) return false;
-    obj.is_const = cv == RecvCv::Const;
+    obj.is_const = receiver_cv_has(cv, 1u);
+    obj.is_volatile = receiver_cv_has(cv, 2u);
     obj.is_rvalue = cat == RecvCat::RValue;
     return true;
 }
@@ -9562,6 +9591,7 @@ void resolve_member_call(SymbolTable& st,
                           Diagnostics& diagnostics,
                           Node& member_access, Scope* scope,
                           const Node& args) {
+    member_access.volatile_receiver_unviable = false;
     if (member_access.kind != NodeKind::MemberAccess) return;
     if (member_access.children.size() != 2) return;
     Node& method = *member_access.children[1];
@@ -10087,6 +10117,18 @@ void resolve_member_call(SymbolTable& st,
                                  object_known ? &object : nullptr);
     if (!pick.concrete && !pick.template_decl)
         note_nondeduced_braced_call(method, args_v, member_probe);
+    // #2218: preserve a proven refusal in instance trees as well. The
+    // lowerer owns reachability for eagerly instantiated unused bodies.
+    if (object_known && object.is_volatile && !pick.concrete && !pick.template_decl) {
+        bool all_refused = true;
+        for (const Declaration* d : member_fns) {
+            if (!d || object_param_rank(*d, object) != kRankIncompat) {
+                all_refused = false;
+                break;
+            }
+        }
+        member_access.volatile_receiver_unviable = all_refused;
+    }
     // #2043 — the one verdict the object parameter PROVES on its own:
     // every candidate is a non-static member the receiver cannot bind
     // (a non-const member on a const object, `&` on an rvalue, `&&` on
@@ -10110,6 +10152,7 @@ void resolve_member_call(SymbolTable& st,
             rec.message = "no viable member function '"
                 + std::string(method_name_node->text) + "': the object is "
                 + (object.is_const ? "const" : "non-const")
+                + (object.is_volatile ? " volatile" : "")
                 + (object.is_rvalue ? " (an rvalue)" : " (an lvalue)")
                 + " and no candidate's implicit object parameter binds it";
             g_unviable_calls.push_back(std::move(rec));

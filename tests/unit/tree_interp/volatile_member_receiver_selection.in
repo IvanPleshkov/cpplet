@@ -1,0 +1,28 @@
+struct V {
+    int g() { return 1; }
+    int g() const { return 2; }
+    int g() volatile { return 3; }
+    int g() const volatile { return 4; }
+    template<class T> int h(T) { return 50; }
+    template<class T> int h(T x) volatile { return x; }
+};
+struct O { V x; mutable V m; V& r; static V shared; int f() volatile { return x.g(); } };
+V O::shared;
+int main() {
+    V v; const V c; volatile V q; const volatile V cv;
+    if (v.g()!=1 || c.g()!=2 || q.g()!=3 || cv.g()!=4) return 50;
+    const volatile O o{{}, {}, v};
+    if (o.x.g()!=4 || o.m.g()!=3 || o.r.g()!=1 || o.shared.g()!=1) return 51;
+    V O::*p=&O::x;
+    if ((o.*p).g()!=4 || ((&o)->*p).g()!=4) return 52;
+    volatile O z{{}, {}, v};
+    if (z.f()!=3 || q.h(42)!=42) return 53;
+    using R=V&;
+    volatile R r=v;
+    const R cr=v;
+    if (r.g()!=1 || cr.g()!=1) return 54;
+    using C=const V;
+    volatile C alias;
+    if (alias.g()!=4) return 55;
+    return 42;
+}

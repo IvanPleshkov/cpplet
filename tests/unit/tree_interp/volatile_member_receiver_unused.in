@@ -1,0 +1,22 @@
+struct V { int g() { return 50; } };
+template<class T> struct H {
+    int unused() { volatile T v; return v.g(); }
+};
+template<class T> struct Field {
+    int x=static_cast<volatile T*>(nullptr)->g();
+};
+template<class T> struct StaticHolder {
+    inline static volatile T value;
+    inline static int n = value.g();
+};
+template<class T> int invalid_call() { volatile T value; return value.g(); }
+template<class T> struct TransitiveHolder {
+    inline static int n = invalid_call<T>();
+};
+int main() {
+    StaticHolder<V> static_holder;
+    TransitiveHolder<V> transitive_holder;
+    H<V> h;
+    Field<V>* p=nullptr;
+    return 42;
+}

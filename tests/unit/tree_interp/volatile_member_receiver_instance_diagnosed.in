@@ -1,0 +1,3 @@
+struct V { int g() { return 42; } };
+template<class T> int use() { volatile T v; return v.g(); }
+int main() { return use<V>(); }

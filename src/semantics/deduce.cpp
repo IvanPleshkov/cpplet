@@ -5114,11 +5114,13 @@ NodePtr infer_type(const Node& expr,
                             // turn a merely structural match into a type answer.
                             if (!owner || object_class != owner) return nullptr;
                             NodePtr result = deep_copy(*member->children[0]);
-                            if (value_category::is_const_qualified_type(object)
-                                && !value_category::is_const_qualified_type(result.get())) {
+                            for (KeywordId qualifier : {KeywordId::Const, KeywordId::Volatile}) {
+                                if (!value_category::is_cv_qualified_type(object, qualifier, {})
+                                    || value_category::is_cv_qualified_type(result.get(), qualifier, {}))
+                                    continue;
                                 auto cv = std::make_unique<Node>();
                                 cv->kind = NodeKind::QualifiedType;
-                                cv->keyword_id = KeywordId::Const;
+                                cv->keyword_id = qualifier;
                                 cv->children.push_back(std::move(result));
                                 result = std::move(cv);
                             }

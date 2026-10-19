@@ -1,0 +1,2 @@
+struct V { int g() const volatile & { return 42; } };
+int main() { return V{}.g(); }

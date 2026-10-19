@@ -1,0 +1,6 @@
+struct V { int g() { return 42; } };
+template<class T> struct H {
+    inline static volatile T value;
+    inline static int n = value.g();
+};
+int main() { return H<V>::n; }

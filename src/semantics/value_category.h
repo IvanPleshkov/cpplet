@@ -209,7 +209,7 @@ inline const Node* alias_hop_through_pin(const Node* t) {
     return ast_helpers::alias_target_of(*d->ast_node);
 }
 
-// True iff the type node `t` denotes a `const`-qualified type at the
+// True iff the type node `t` carries the requested cv qualifier at the
 // top level. One leading ReferenceType is peeled first — the const in
 // `const S&&` sits on the REFERRED-TO type, which is exactly the
 // qualification [dcl.init.ref] compares against a reference parameter.
@@ -220,8 +220,8 @@ inline const Node* alias_hop_through_pin(const Node* t) {
 // peeled: `typedef const C* PC;` makes the POINTEE const, not the
 // pointer, so `PC` is not a const-qualified type and moving one is
 // fine.
-inline bool is_const_qualified_type(const Node* t,
-                                    const AliasReducer& reduce) {
+inline bool is_cv_qualified_type(const Node* t, KeywordId qualifier,
+                                 const AliasReducer& reduce) {
     // Bounded: a cyclic alias chain is ill-formed but must not hang a
     // predicate this many phases call. Real chains are 1-2 hops.
     for (int hops = 0; ; ++hops) {
@@ -236,9 +236,16 @@ inline bool is_const_qualified_type(const Node* t,
         // (tree_interp/cast_cv_reference_target check 51).
         {
             const Node* q = t;
-            while (q && q->kind == NodeKind::QualifiedType
-                   && !q->children.empty()) {
-                q = q->children[0].get();
+            for (int peel = 0; q && peel < 16; ++peel) {
+                if (q->kind == NodeKind::QualifiedType && !q->children.empty()) {
+                    q = q->children[0].get();
+                    continue;
+                }
+                if (const Node* alias = alias_hop_through_pin(q)) {
+                    q = alias;
+                    continue;
+                }
+                break;
             }
             if (q && q->kind == NodeKind::ReferenceType) t = q;
         }
@@ -246,7 +253,7 @@ inline bool is_const_qualified_type(const Node* t,
             t = t->children.empty() ? nullptr : t->children[0].get();
         }
         while (t && t->kind == NodeKind::QualifiedType) {
-            if (t->keyword_id == KeywordId::Const) return true;
+            if (t->keyword_id == qualifier) return true;
             t = t->children.empty() ? nullptr : t->children[0].get();
         }
         if (hops >= 8) break;
@@ -262,10 +269,14 @@ inline bool is_const_qualified_type(const Node* t,
     // which also makes non-termination impossible.
     if (t && t->kind == NodeKind::TemplateId && reduce) {
         if (NodePtr reduced = reduce(*t)) {
-            return is_const_qualified_type(reduced.get(), AliasReducer{});
+            return is_cv_qualified_type(reduced.get(), qualifier, AliasReducer{});
         }
     }
     return false;
+}
+
+inline bool is_const_qualified_type(const Node* t, const AliasReducer& reduce) {
+    return is_cv_qualified_type(t, KeywordId::Const, reduce);
 }
 
 inline bool is_const_qualified_type(const Node* t) {

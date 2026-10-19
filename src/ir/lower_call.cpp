@@ -2297,6 +2297,13 @@ void Lowerer::find_qualified_receiver(const Node& callee,
 
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
+    if (n.children[0] && n.children[0]->volatile_receiver_unviable
+        && !(cmp_nsdmi_class_ && class_definition_on_use(cmp_nsdmi_class_))) {
+        const char* message = "no viable member function for volatile object";
+        if (deleted_call_reported_.insert(NodeKey{n.children[0].get()}).second)
+            report_lowering_error(diag_loc(*n.children[0]), message);
+        return placeholder(n, message);
+    }
     // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
     // overload of `range_adaptor_closure`'s friend `operator|`
     // produces this shape during substitution. The named-cast

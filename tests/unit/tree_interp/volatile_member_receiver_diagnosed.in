@@ -1,0 +1,12 @@
+struct V { int g() { return 42; } int g() const { return 42; } };
+struct O { V x; };
+int main() {
+    volatile O o;
+    V O::*p=&O::x;
+    (o.*p).g();
+    ((&o)->*p).g();
+    o.x.g();
+    const volatile V v;
+    v.g();
+    return 42;
+}

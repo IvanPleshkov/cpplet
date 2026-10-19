@@ -1125,6 +1125,8 @@ struct NodePayload {
     // Empty capture storage does not imply an empty lambda-capture.
     LambdaPointerConversion lambda_pointer_conversion =
         LambdaPointerConversion::NotClosure;
+    // #2218: proven member-object refusal, lowered under body-use ownership.
+    bool volatile_receiver_unviable = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

@@ -1,0 +1,4 @@
+<unknown>:6:12: error: no viable member function 'g': the object is non-const volatile (an lvalue) and no candidate's implicit object parameter binds it
+<unknown>:7:16: error: no viable member function 'g': the object is non-const volatile (an lvalue) and no candidate's implicit object parameter binds it
+<unknown>:8:9: error: no viable member function 'g': the object is non-const volatile (an lvalue) and no candidate's implicit object parameter binds it
+<unknown>:10:7: error: no viable member function 'g': the object is const volatile (an lvalue) and no candidate's implicit object parameter binds it
