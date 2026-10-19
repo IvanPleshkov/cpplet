@@ -627,15 +627,21 @@ NodePtr Lowerer::member_pointer_type_of(const Node& expr,
     return owner;
 }
 
-// #2219: layout compatibility does not make an unrelated object a valid
-// receiver for a member pointer. Prove only the unrelated-owner case here;
+// #2178/#2219: .* requires an object, and layout compatibility does not
+// make an unrelated object a valid receiver. Prove these invalid cases here;
 // access and ambiguity along an existing base path have separate rules.
 // A missing class/base definition leaves the relationship unknown.
-bool Lowerer::reject_unrelated_member_pointer_owner(const Node& application,
+bool Lowerer::reject_invalid_member_pointer_receiver(const Node& application,
                                                     const IrNode& receiver,
                                                     const Class& owner) {
     TypePtr type = receiver.type;
     while (type && type->kind == TypeKind::Reference) type = type->pointee;
+    if (application.punct_id == PunctuatorId::DotStar
+        && type && type->kind == TypeKind::Pointer) {
+        report_lowering_error(diag_loc(application),
+            "left operand of '.*' must be a class object, not a pointer");
+        return true;
+    }
     if (application.punct_id == PunctuatorId::ArrowStar) {
         if (!type || type->kind != TypeKind::Pointer) return false;
         type = type->pointee;
@@ -681,8 +687,8 @@ IrNodePtr Lowerer::lower_member_ptr_access(const Node& n) {
 
     IrNodePtr obj = lower_expr(*n.children[0]);
     if (!obj) return nullptr;
-    if (reject_unrelated_member_pointer_owner(n, *obj, *cls))
-        return placeholder(n, "unrelated member-pointer owner");
+    if (reject_invalid_member_pointer_receiver(n, *obj, *cls))
+        return placeholder(n, "invalid member-pointer receiver");
     if (n.punct_id == PunctuatorId::ArrowStar) {
         auto deref = make_node(IrKind::UnaryOp, n);
         deref->un_op = UnOp::Deref;

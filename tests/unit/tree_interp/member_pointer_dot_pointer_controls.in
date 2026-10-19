@@ -1,0 +1,25 @@
+// #2178: valid object/arrow applications and unused template bodies stay valid.
+struct S { int n = 42; int get() { return n; } };
+struct X { int x = 7; };
+struct D : X, S {};
+template<class T> struct Unused {
+    int data(T receiver) { int S::*member = &S::n; return receiver.*member; }
+    int function(T receiver) { int (S::*member)() = &S::get; return (receiver.*member)(); }
+};
+int calls = 0;
+D object;
+D* get() { ++calls; return &object; }
+int main() {
+    Unused<S*> unused;
+    int S::*data = &S::n;
+    int (S::*function)() = &S::get;
+    using Pointer = D*;
+    Pointer p = &object;
+    Pointer& receiver = p;
+    if (receiver->*data != 42) return 50;
+    if (((*receiver).*function)() != 42) return 51;
+    if ((get()->*function)() != 42 || calls != 1) return 52;
+    const D constant;
+    if (constant.*data != 42) return 53;
+    return 42;
+}

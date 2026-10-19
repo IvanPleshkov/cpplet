@@ -1,0 +1,10 @@
+// #2178: a pointer cannot be the left operand of .*, even through aliases.
+struct S { int n = 42; };
+using Pointer = S*;
+int main() {
+    S s;
+    Pointer p = &s;
+    Pointer& receiver = p;
+    int S::*member = &S::n;
+    return receiver.*member;
+}

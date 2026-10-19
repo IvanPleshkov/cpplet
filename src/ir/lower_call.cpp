@@ -2423,8 +2423,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     fn_ir->type = fn_ir->type->pointee;
                 }
                 IrNodePtr obj = lower_expr(*pm_callee->children[0]);
-                if (obj && reject_unrelated_member_pointer_owner(*pm_callee, *obj, *cls))
-                    return placeholder(n, "unrelated member-pointer owner");
+                if (obj && reject_invalid_member_pointer_receiver(*pm_callee, *obj, *cls))
+                    return placeholder(n, "invalid member-pointer receiver");
                 IrNodePtr this_ir;
                 if (pm_callee->punct_id == PunctuatorId::ArrowStar) {
                     this_ir = to_rvalue(std::move(obj));

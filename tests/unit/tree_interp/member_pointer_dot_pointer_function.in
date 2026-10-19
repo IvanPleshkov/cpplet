@@ -1,0 +1,8 @@
+// #2178: the member-function call path must also reject a pointer .* receiver.
+struct S { int get() { return 42; } };
+int main() {
+    S s;
+    S* p = &s;
+    int (S::*member)() = &S::get;
+    return (p.*member)();
+}

@@ -1,0 +1,10 @@
+// #2178: report the deferred error when this function instance is used.
+struct S { int get() { return 42; } };
+template<class T> int call(T receiver) {
+    int (S::*member)() = &S::get;
+    return (receiver.*member)();
+}
+int main() {
+    S s;
+    return call(&s);
+}
