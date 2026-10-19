@@ -1912,6 +1912,8 @@ IrNodePtr Lowerer::build_global_il_object(
     arr_gv->type = arr_type;
     arr_gv->start_loc = init_list.start_loc;
     arr_gv->init = std::move(arr_init);
+    arr_gv->definition_on_use = cmp_current_global_
+        && cmp_current_global_->definition_on_use;
     GlobalVar* arr = arr_gv.get();
     pending_globals.push_back(std::move(arr_gv));
 
@@ -2123,6 +2125,7 @@ IrNodePtr Lowerer::build_const_il_iter(const Node& init_list, bool at_end) {
         arr_gv->type = arr_type;
         arr_gv->start_loc = init_list.start_loc;
         arr_gv->init = std::move(arr_init);
+        arr_gv->definition_on_use = static_definition_on_use(d->owning_scope);
         arr = arr_gv.get();
         module_->globals.push_back(std::move(arr_gv));
         il_const_backing_[d] = arr;

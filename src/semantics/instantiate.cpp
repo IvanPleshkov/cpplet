@@ -6190,6 +6190,12 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // pack-expanded by substitution.
     auto class_decl = std::make_unique<Node>();
     class_decl->kind = NodeKind::ClassDecl;
+    class_decl->lambda_pointer_conversion = classify_lambda_pointer_conversion(le);
+    // Pack expansion has produced actual capture entries in this instance.
+    if (!entries.empty() && class_decl->lambda_pointer_conversion
+            == LambdaPointerConversion::DependentCapturePack) {
+        class_decl->lambda_pointer_conversion = LambdaPointerConversion::Unavailable;
+    }
     class_decl->keyword_id = KeywordId::Struct;
     class_decl->start_loc = le.start_loc;
     class_decl->end_loc = le.end_loc;

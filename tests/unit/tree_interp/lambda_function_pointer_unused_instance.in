@@ -1,0 +1,32 @@
+template<class T> struct Holder {
+    int bad() {
+        int k = 1;
+        int (*p)(int) = [k](int x) { return x + k; };
+        return 50;
+    }
+    int good() { return 42; }
+};
+template<class T> int unused() {
+    int (*p)(int) = [=](int x) { return x; };
+    return 50;
+}
+using F = int (*)(int);
+template<class T> struct StaticHolder {
+    inline static F callback = [k = 1](int x) { return x + k; };
+};
+template<class T> struct MemberHolder {
+    F callback = [k = 1](int x) { return x + k; };
+};
+template<class T> F invalid_callback() {
+    return [k = 1](int x) { return x + k; };
+}
+template<class T> struct TransitiveHolder {
+    inline static F callback = invalid_callback<T>();
+};
+int main() {
+    TransitiveHolder<int> transitive_holder;
+    StaticHolder<int> static_holder;
+    MemberHolder<int>* member_holder = nullptr;
+    Holder<int> h;
+    return h.good();
+}

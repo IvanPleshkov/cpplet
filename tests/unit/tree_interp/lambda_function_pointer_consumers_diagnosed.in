@@ -1,0 +1,17 @@
+using F = int (*)(int);
+F global = [k = 1](int x) { return x + k; };
+F make() {
+    int k = 1;
+    return [k](int x) { return x + k; };
+}
+struct Holder { F callback; };
+int main() {
+    int k = 1;
+    F f = nullptr;
+    f = [k](int x) { return x + k; };
+    Holder h{[k](int x) { return x + k; }};
+    const F& reference = [k](int x) { return x + k; };
+    F a = static_cast<F>([k](int x) { return x + k; });
+    F b = (F)[k](int x) { return x + k; };
+    return 42;
+}

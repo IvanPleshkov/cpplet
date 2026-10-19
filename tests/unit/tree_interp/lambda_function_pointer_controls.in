@@ -1,0 +1,33 @@
+using F = int (*)(int);
+int increment(int x) { return x + 1; }
+struct Functor { operator F() const { return &increment; } };
+int invoke(F f) { return f(41); }
+int choose(F) { return 50; }
+template<class T> int choose(T) { return 42; }
+template<class T> int from_template() {
+    F f = [](int x) { return x + 1; };
+    return f(41);
+}
+template<class... T> int empty_pack(T... values) {
+    auto lambda = [values...](int x) { return x + 1; };
+    F f = lambda;
+    return f(41);
+}
+int main() {
+    F f = [](int x) { return x + 1; };
+    if (f(41) != 42) return 50;
+    auto named = [](int x) mutable noexcept { return x + 1; };
+    F mutable_callback = named;
+    if (mutable_callback(41) != 42) return 51;
+    if (invoke([](int x) { return x + 1; }) != 42) return 52;
+    F ordinary_functor = Functor{};
+    if (ordinary_functor(41) != 42) return 53;
+    if (from_template<int>() != 42) return 54;
+    if (empty_pack() != 42) return 55;
+    int k = 40;
+    auto captured = [=](int x) { return k + x; };
+    if (captured(2) != 42) return 56;
+    if (choose(captured) != 42) return 57;
+    if (choose([](auto x) { return x; }) != 42) return 58;
+    return 42;
+}

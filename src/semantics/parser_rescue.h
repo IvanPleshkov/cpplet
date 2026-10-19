@@ -34,6 +34,9 @@ namespace semantics {
 // impossible and the statement is rewritten back into the binary
 // operator that was spelled.
 //
+// Also stamps explicit class-instantiation definitions at namespace scope;
+// the sibling keyword spelling is consumed here, not reinterpreted in IR.
+//
 // Runs AFTER parse but BEFORE `build_scopes`, so the rescued
 // nodes participate in normal scope binding and resolution.
 void parser_rescue(Node& root);

@@ -1,0 +1,8 @@
+using F = int (*)(int);
+template<class T> F bad() {
+    return [k = 1](int x) { return x + k; };
+}
+template<class T> struct H {
+    inline static F callback = bad<T>();
+};
+int main() { return H<int>::callback(41); }

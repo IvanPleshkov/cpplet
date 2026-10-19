@@ -1337,6 +1337,9 @@ struct GlobalVar {
     // scope definition (`Lowerer::collect_globals_inner`): its dynamic
     // initialisation, if any, is ORDERED by definition position.
     bool init_ordered = false;
+    // An implicitly instantiated static member definition is needed only
+    // when reached code names its storage. Source definitions remain roots.
+    bool definition_on_use = false;
     // …and its initialiser is provably NOT a constant expression
     // (`Lowerer::stamp_ordered_dynamic_init`): the variable is
     // zero-initialised first and initialised at its own turn, so an

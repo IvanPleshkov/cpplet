@@ -8,6 +8,37 @@
 #include <utility>
 #include <vector>
 
+LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda) {
+    using Result = LambdaPointerConversion;
+    if (lambda.kind != NodeKind::LambdaExpr || lambda.children.empty()
+        || !lambda.children[0]
+        || lambda.children[0]->kind != NodeKind::CaptureList) return Result::NotClosure;
+    const Node& captures = *lambda.children[0];
+    if (captures.punct_id == PunctuatorId::Assign
+        || captures.punct_id == PunctuatorId::Amp) return Result::Unavailable;
+    for (const auto& child : lambda.children) {
+        if (!child || child->kind != NodeKind::ParamList) continue;
+        for (const auto& param : child->children) {
+            if (param && param->kind == NodeKind::ParamDecl
+                && param->keyword_id == KeywordId::This) return Result::Unavailable;
+        }
+    }
+    bool pack = false;
+    for (const auto& capture : captures.children) {
+        if (!capture) continue;
+        if (capture->punct_id == PunctuatorId::Ellipsis
+            || (!capture->children.empty() && capture->children[0]
+                && capture->children[0]->kind == NodeKind::PackExpansion)) {
+            pack = true;
+            continue;
+        }
+        // Substitution can leave an empty Capture for a zero-element pack.
+        if (capture->children.empty() && capture->keyword_id != KeywordId::This) continue;
+        return Result::Unavailable;
+    }
+    return pack ? Result::DependentCapturePack : Result::Available;
+}
+
 namespace {
 
 NodePtr make_name_ref(std::string_view text, const Node& src) {
@@ -655,6 +686,7 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     // ClassDecl with synthesised name.
     auto cd = std::make_unique<Node>();
     cd->kind = NodeKind::ClassDecl;
+    cd->lambda_pointer_conversion = classify_lambda_pointer_conversion(le);
     cd->keyword_id = KeywordId::Struct;
     cd->start_loc = le.start_loc;
     cd->end_loc = le.end_loc;

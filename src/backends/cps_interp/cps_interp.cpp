@@ -1109,7 +1109,7 @@ public:
         if (!module_) return;
         shared_->ordered_init_active = true;
         for (const auto& g : module_->globals) {
-            if (!g || g->is_thread_local) continue;
+            if (!g || g->is_thread_local || g->definition_on_use) continue;
             shared_->init_turn = g.get();
             if (shared_->deferred_dynamic.erase(g.get())) {
                 run_global_init(g.get(), shared_->globals.at(g.get()).get());

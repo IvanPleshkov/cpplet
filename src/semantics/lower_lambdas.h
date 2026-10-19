@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <cstdint>
 
 struct Node;
 class SymbolTable;
@@ -56,3 +57,8 @@ void lower_lambdas(SymbolTable& st, Node& root);
 std::unique_ptr<Node> wrap_call_operator_template(std::unique_ptr<Node> op,
                                                   const Node* tparams,
                                                   const Node& le);
+
+// [expr.prim.lambda.closure]: no lambda-capture and no explicit object
+// parameter. Asked by both primary and per-instance closure builders.
+enum class LambdaPointerConversion : std::uint8_t;
+LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda);

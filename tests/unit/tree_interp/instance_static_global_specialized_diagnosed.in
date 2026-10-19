@@ -1,0 +1,5 @@
+struct Deleted { static int gone() = delete; };
+template<class T> int bad() { return T::gone(); }
+template<class T> struct Explicit {};
+template<> struct Explicit<int> { inline static int n = bad<Deleted>(); };
+int main() { return 42; }

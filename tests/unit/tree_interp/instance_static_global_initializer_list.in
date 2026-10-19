@@ -1,0 +1,36 @@
+namespace std {
+using size_t = decltype(sizeof(0));
+template<class E>
+class initializer_list {
+public:
+    constexpr initializer_list() noexcept : begin_(nullptr), size_(0) {}
+    constexpr size_t size() const noexcept { return size_; }
+    constexpr const E* begin() const noexcept { return begin_; }
+    constexpr const E* end() const noexcept { return begin_ + size_; }
+private:
+    constexpr initializer_list(const E* b, size_t s) : begin_(b), size_(s) {}
+    const E* begin_;
+    size_t size_;
+};
+}
+
+struct Deleted { static int gone() = delete; };
+template<class T> int bad() { return T::gone(); }
+template<class T> struct Unused {
+    inline static std::initializer_list<int> values = {bad<T>()};
+};
+int count = 0;
+int next() { return ++count; }
+template<class T> struct Used {
+    inline static std::initializer_list<int> values = {next(), next()};
+};
+int main() {
+    Unused<Deleted> unused;
+    Used<int> used;
+    if (Used<int>::values.size() != 2) return 51;
+    if (count != 2) return 52;
+    auto it = Used<int>::values.begin();
+    if (*it != 1 || *(it + 1) != 2) return 53;
+    if (count != 2) return 54;
+    return 42;
+}

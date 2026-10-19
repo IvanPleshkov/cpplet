@@ -685,18 +685,35 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
 IrNodePtr Lowerer::closure_to_fn_ptr_arg(const IrNodePtr& arg,
                                          const TypePtr& param_t,
                                          const Node& src) {
-    if (!arg || !param_t || param_t->kind != TypeKind::Pointer
-        || !param_t->pointee
-        || param_t->pointee->kind != TypeKind::Function) {
-        return nullptr;
+    TypePtr target = param_t;
+    if (target && target->kind == TypeKind::Reference) target = target->pointee;
+    if (!arg || arg->kind == IrKind::Placeholder || !target
+        || target->kind != TypeKind::Pointer || !target->pointee
+        || target->pointee->kind != TypeKind::Function) return nullptr;
+    TypePtr source = arg->type;
+    if (source && source->kind == TypeKind::Reference) source = source->pointee;
+    if (!source || source->kind != TypeKind::Struct || !source->class_def
+        || !source->class_def->ast_back) return nullptr;
+    const auto availability =
+        source->class_def->ast_back->lambda_pointer_conversion;
+    if (availability == LambdaPointerConversion::Unavailable) {
+        const std::string reason = "lambda has no conversion to a function pointer";
+        // These owner-less initializers are instantiated on use too.
+        // Reuse the existing initializer contexts and global-use queue;
+        // an on-use NSDMI has no use proof here and remains conservative.
+        if (cmp_nsdmi_class_ && class_definition_on_use(cmp_nsdmi_class_)) {
+            return nullptr;
+        }
+        report_lowering_error(diag_loc(src), reason);
+        return placeholder(src, reason);
     }
-    if (!arg->type || arg->type->kind != TypeKind::Struct
-        || !arg->type->class_def || !arg->type->class_def->fields.empty()
+    if (param_t->kind != TypeKind::Pointer
+        || !callable_select::closure_has_function_pointer_conversion(source->class_def)
         || (arg->kind != IrKind::VarRef && arg->kind != IrKind::Construct)) {
         return nullptr;
     }
     bool ambig = false;
-    Function* method = find_method(arg->type->class_def,
+    Function* method = find_method(source->class_def,
                                    std::string_view("operator()"), ambig,
                                    /*receiver_is_const=*/false);
     if (!method) return nullptr;

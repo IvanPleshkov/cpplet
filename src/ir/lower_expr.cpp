@@ -839,6 +839,13 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 && inner_struct_t->class_def
                 && is_scalar_kind(target_type)) {
                 Class* cls = inner_struct_t->class_def;
+                if (cls->ast_back && cls->ast_back->lambda_pointer_conversion
+                        == LambdaPointerConversion::Unavailable) {
+                    if (IrNodePtr rejected = closure_to_fn_ptr_arg(inner, target_type, n)) {
+                        return rejected;
+                    }
+                }
+
                 // #2124 r3 — a conversion-function TEMPLATE is a
                 // candidate too ([over.match.conv]/1): its
                 // specialisation for the cast's type-id, deduced from
@@ -2979,6 +2986,7 @@ IrNodePtr Lowerer::constexpr_member_object(const Declaration& d,
         gv->start_loc = vd.start_loc;
         gv->ast_back = &vd;
         gv->is_constexpr = true;
+        gv->definition_on_use = static_definition_on_use(d.owning_scope);
         object = gv.get();
         global_var_map_[&d] = object;
         if (!object->init) constexpr_member_scopes_[object] = d.owning_scope;

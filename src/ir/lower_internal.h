@@ -79,7 +79,7 @@ bool is_eagerly_materialised_instance_member(const Function* f);
 
 // c8 r4 (#1735) — THE reach walker, one for both consumers of the
 // predicate above: `Lowerer::flush_deferred_deleted_diags` (roots:
-// the entry + static-storage initialisers / destructors) and
+// the entry + unconditional globals / static-local destructors) and
 // `drop_unreferenced_instance_bodies` (roots: every body that can
 // still be NAMED). Seed with `root` / `root_tree`, then `run()`.
 //
@@ -91,13 +91,15 @@ bool is_eagerly_materialised_instance_member(const Function* f);
 //   * a tree: every `callee` (Call / VirtualCall / Construct / New /
 //     FuncAddr share the one field) over `children` AND `cleanup`
 //     (a Block's scope-exit destructor calls live only there);
+//   * a GlobalRef reaches its initializer and object type, transitively;
+//     on-use template static definitions are not unconditional roots;
 //   * a class is LIVE only where an object of it is CREATED: a
 //     reached constructor, a `Construct` / `Materialize` / `VarDecl`
 //     node of that type, a `New` of it, a `Throw` operand of it, a
 //     reached function's local (c8 r7: NOT its by-value parameter /
 //     return types — a function reached only through a live vtable
 //     creates neither; the call site's Construct / Materialize does),
-//     a global's type (the flush's `root_type`), and —
+//     a reached global's type, and —
 //     transitively below — a live class's fields / bases / virtual
 //     bases. c8 r6: NEVER from an arbitrary node's type — an lvalue
 //     `*p` / `p->m` of class type names an object another edge
@@ -122,10 +124,13 @@ class ReachWalker {
 public:
     explicit ReachWalker(const Module& m);
     void root(Function* f);
+    void root_globals(const Module& m);
+    void root_global(const GlobalVar* g);
     void root_tree(const IrNode* n);
     void root_type(TypePtr t) { live_type(t); }
     void run();
     bool reached(const Function* f) const { return reached_.count(f) != 0; }
+    bool reached(const GlobalVar* g) const { return globals_.count(g) != 0; }
 private:
     void tree(const IrNode& n);
     void live_type(TypePtr t);
@@ -134,6 +139,8 @@ private:
     std::unordered_set<const Function*> reached_;
     std::unordered_set<const Class*> live_;
     std::vector<Function*> work_;
+    std::unordered_set<const GlobalVar*> globals_;
+    std::vector<const GlobalVar*> global_work_;
 };
 
 // The predicate `to_rvalue` uses to decide an expression is an lvalue
@@ -4780,6 +4787,15 @@ private:
         }
         if (self->kind != TypeKind::Struct || !self->class_def) return expr;
         Class* cls = self->class_def;
+        // #2183 — every conversion consumer shares the same negative proof.
+        // Keep reporting here, where eager instance-body errors are deferred.
+        if (cls->ast_back && cls->ast_back->lambda_pointer_conversion
+                == LambdaPointerConversion::Unavailable) {
+            if (IrNodePtr rejected = closure_to_fn_ptr_arg(expr, dst, src)) {
+                return rejected;
+            }
+        }
+
         const bool allow_explicit = init_ctx == ConvInit::Direct;
         // #1223 r3 / #1488 r2 — the implicit object's constness, read
         // ONCE here for every candidate set below (`viable_on_object`).
@@ -5441,6 +5457,7 @@ private:
     // so it fires exactly when the member that instantiates the lambda
     // is called — whether or not the lambda itself is.
     bool lowering_error_defers() const {
+        if (cmp_current_global_) return cmp_current_global_->definition_on_use;
         return eager_instance_owner(current_fn_) != nullptr;
     }
     // The function whose [temp.inst]/3 instantiation carries `f`'s body:
@@ -5464,6 +5481,14 @@ private:
     bool class_definition_on_use(const Class* cls) const;
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {
+        if (cmp_current_global_) {
+            if (cmp_current_global_->definition_on_use) {
+                cmp_global_diags_[cmp_current_global_].emplace_back(loc, std::move(msg));
+            } else {
+                diag_.error(loc, std::move(msg));
+            }
+            return;
+        }
         if (const Function* owner = eager_instance_owner(current_fn_)) {
             deferred_deleted_diags_[owner].push_back(
                 DeferredDiag{loc, std::move(msg)});
@@ -5473,7 +5498,7 @@ private:
     }
 
     // Emit the deferred diagnostics whose member is reached from what
-    // the program RUNS: `main` plus every static-storage initialiser
+    // the program RUNS: `main` plus unconditional static-storage initialisers
     // and static-local destructor, through the ONE `ReachWalker`
     // (above; `drop_unreferenced_instance_bodies` shares it). c8 r4:
     // the walk OVER-approximates — cleanup destructor calls, a live
@@ -5487,11 +5512,7 @@ private:
         }
         ReachWalker walk(*module_);
         walk.root(module_->entry);
-        for (const auto& g : module_->globals) {
-            if (!g) continue;
-            walk.root_tree(g->init.get());
-            walk.root_type(g->type);  // constructed + destroyed at exit
-        }
+        walk.root_globals(*module_);
         for (const auto& sd : module_->static_local_dtors) {
             walk.root_tree(sd.stmt.get());
         }
@@ -5520,30 +5541,8 @@ private:
         // L6 r3 — a static member / variable-template instance
         // initialiser: reported when reached code names it.
         if (!cmp_global_diags_.empty()) {
-            std::unordered_set<const GlobalVar*> used;
-            std::vector<const IrNode*> stack;
-            for (const auto& f : module_->functions) {
-                if (f && walk.reached(f.get()) && f->body) {
-                    stack.push_back(f->body.get());
-                }
-            }
-            for (const auto& g : module_->globals) {
-                if (g && g->init && !cmp_global_diags_.count(g.get())) {
-                    stack.push_back(g->init.get());
-                }
-            }
-            while (!stack.empty()) {
-                const IrNode* x = stack.back();
-                stack.pop_back();
-                if (!x) continue;
-                if (x->kind == IrKind::GlobalRef && x->global_ref) {
-                    used.insert(x->global_ref);
-                }
-                for (const auto& c : x->children) stack.push_back(c.get());
-                for (const auto& c : x->cleanup) stack.push_back(c.get());
-            }
             for (auto& [g, list] : cmp_global_diags_) {
-                if (!used.count(g)) continue;
+                if (!walk.reached(g)) continue;
                 for (auto& d : list) {
                     std::string key = std::to_string(d.first.line) + ":"
                         + std::to_string(d.first.column) + ":"
@@ -5597,6 +5596,8 @@ private:
         auto it = inst_decl_by_tree_.find(&tree);
         return it == inst_decl_by_tree_.end() ? nullptr : it->second;
     }
+    bool static_definition_on_use(const Scope* scope);
+    std::unordered_set<const Node*> explicitly_instantiated_classes_;
     // #2124 — the TU path the pipeline's `fold_intrinsics` passes fold
     // `__builtin_FILE()` against; the late-instantiation funnel folds
     // the instances it births against the same one.

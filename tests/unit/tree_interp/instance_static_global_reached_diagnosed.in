@@ -1,0 +1,8 @@
+struct Deleted { static int gone() = delete; };
+template<class T> int bad() { return T::gone(); }
+template<class T> struct Chain {
+    inline static int z = bad<T>();
+    inline static int y = z;
+    inline static int x = y;
+};
+int main() { return Chain<Deleted>::x; }

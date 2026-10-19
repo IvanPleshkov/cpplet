@@ -1,0 +1,6 @@
+// No actual captures does not make a capture-default equivalent to [].
+int main() {
+    int (*by_value)(int) = [=](int x) { return x; };
+    int (*by_ref)(int) = [&](int x) { return x; };
+    return 42;
+}

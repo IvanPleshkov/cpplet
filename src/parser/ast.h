@@ -871,6 +871,9 @@ void stamp_tu_index(Node& root, std::uint32_t index);
 // A failed implicit operator-> chain is diagnosed when its body is used.
 // The semantic pass must not reject an eagerly materialized unused member.
 enum class ArrowChainError : std::uint8_t { None, Cycle, Limit };
+enum class LambdaPointerConversion : std::uint8_t {
+    NotClosure, Available, Unavailable, DependentCapturePack
+};
 
 struct NodePayload {
     NodeKind kind = NodeKind::Root;
@@ -1113,9 +1116,15 @@ struct NodePayload {
     // member is an object (fold_variable_templates.cpp
     // `constant_static_data_member_decl`).
     bool is_out_of_line_static_def = false;
+    // parser_rescue: namespace-scope `template class C<args>;`, without extern.
+    bool is_explicit_class_instantiation = false;
     // #2194 — on MemberAccess(->); copied with the payload and consumed
     // before lowering can enter its legacy recursive arrow loops.
     ArrowChainError arrow_chain_error = ArrowChainError::None;
+    // #2183 — original lambda syntax, preserved on its synthesized class.
+    // Empty capture storage does not imply an empty lambda-capture.
+    LambdaPointerConversion lambda_pointer_conversion =
+        LambdaPointerConversion::NotClosure;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

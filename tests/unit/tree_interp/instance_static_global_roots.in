@@ -1,0 +1,24 @@
+int count = 0;
+int next() { return ++count; }
+template<class T> struct Implicit { inline static int n = next(); };
+extern template class Implicit<int>;
+template<class T> struct Explicit { inline static int n = next(); };
+template class Explicit<int>;
+template<class T> struct Specialized {};
+template<> struct Specialized<int> { inline static int n = next(); };
+template<class T> struct Member { static int n; };
+template<> int Member<int>::n = next();
+namespace ns {
+template<class T> struct Explicit { inline static int n = next(); };
+template class Explicit<int>;
+}
+int main() {
+    Implicit<int> unused;
+    if (count != 4) return 50;
+    if (Explicit<int>::n < 1 || Explicit<int>::n > 4) return 51;
+    if (Specialized<int>::n < 1 || Specialized<int>::n > 4) return 52;
+    if (Member<int>::n < 1 || Member<int>::n > 4) return 53;
+    if (ns::Explicit<int>::n < 1 || ns::Explicit<int>::n > 4) return 54;
+    if (count != 4) return 55;
+    return 42;
+}

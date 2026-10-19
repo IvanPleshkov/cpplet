@@ -1,0 +1,9 @@
+// #2183: reject the conversion before either indirect call can execute.
+int reg(int (*f)(int)) { return f(2); }
+int main() {
+    int k = 1;
+    int (*fp)(int) = [k](int x) { return x + k; };
+    if (fp(1) != 2) return 50;
+    if (reg([&k](int x) { return x + k; }) != 3) return 51;
+    return 42;
+}

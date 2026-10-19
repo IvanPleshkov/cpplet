@@ -2791,11 +2791,20 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
     switch (n.kind) {
         case NodeKind::Root:
         case NodeKind::NamespaceBody:
-            for (const auto& c : n.children) {
-                if (c) {
-                    collect_globals_inner(*c, parent_scope, is_thread_local,
-                                          is_inline);
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                const auto& c = n.children[i];
+                if (!c) continue;
+                if (c->is_explicit_class_instantiation
+                    && !c->children.empty() && c->children[0]) {
+                    Scope* saved = current_scope_;
+                    current_scope_ = parent_scope;
+                    TypePtr type = lower_type(*c->children[0]);
+                    current_scope_ = saved;
+                    if (type && type->class_def && type->class_def->ast_back)
+                        explicitly_instantiated_classes_.insert(type->class_def->ast_back);
                 }
+                collect_globals_inner(*c, parent_scope, is_thread_local,
+                                      is_inline);
             }
             return;
         case NodeKind::NamespaceDecl: {
@@ -2813,6 +2822,18 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             }
             return;
         }
+        case NodeKind::TemplateDecl:
+            // An explicit static-member specialization is an ordinary
+            // definition, even when its enclosing class is instantiated.
+            if (n.children.size() >= 2 && n.children[0] && n.children[1]
+                && n.children[0]->kind == NodeKind::TemplateParamList
+                && n.children[0]->children.empty()
+                && (n.children[1]->kind == NodeKind::VarDecl
+                    || n.children[1]->kind == NodeKind::DeclModifierList)) {
+                collect_globals_inner(*n.children[1], parent_scope,
+                                      is_thread_local, is_inline);
+            }
+            return;
         case NodeKind::DeclModifierList: {
             // `inline T name = …;` / `constexpr T name = …;` — the
             // VarDecl sits as the last non-keyword child. Also scan
@@ -3034,6 +3055,33 @@ const Node* Lowerer::find_out_of_line_member_def(
     return nullptr;
 }
 
+bool Lowerer::static_definition_on_use(const Scope* scope) {
+    for (const Scope* owner = scope; owner
+         && owner->kind != ScopeKind::Namespace
+         && owner->kind != ScopeKind::Global; owner = owner->parent) {
+        if (!owner->ast_node) continue;
+        if (explicitly_instantiated_classes_.count(owner->ast_node)) return false;
+        const Declaration* instance = instance_decl_of(*owner->ast_node);
+        if (!instance) continue;
+        if (!instance->specialization_of || !instance->specialization_args)
+            return false;
+        std::vector<const Node*> args;
+        for (const auto& arg : instance->specialization_args->children)
+            args.push_back(arg.get());
+        SpecMatch match = select_specialization(st_, *instance->specialization_of,
+                                               args);
+        if (match.ambiguous || match.undecided) return false;
+        if (match.spec && match.spec->template_decl_node) {
+            const Node& head = *match.spec->template_decl_node;
+            if (!head.children.empty() && head.children[0]
+                && head.children[0]->kind == NodeKind::TemplateParamList
+                && head.children[0]->children.empty()) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 void Lowerer::collect_static_data_members(const Node& root) {
     // Iterating `module_->classes` covers source-level classes and
     // template instances alike — `collect_classes` already walked the
@@ -3044,6 +3092,10 @@ void Lowerer::collect_static_data_members(const Node& root) {
         if (!cls || !cls->ast_back) continue;
         Scope* cls_scope = st_.scope_for(cls->ast_back);
         if (!cls_scope) continue;
+        // Registry identity distinguishes implicit instances (including
+        // partial-specialization instances and nested classes) from source
+        // explicit specializations. Never infer ownership from the name.
+        const bool definition_on_use = static_definition_on_use(cls_scope);
         // `h<int>` → `h`. A non-instance class keeps its own name, and
         // `find_out_of_line_member_def` then simply finds nothing.
         // #1037 — the out-of-line definition spells the class the way
@@ -3130,6 +3182,7 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 gv->type = type;
                 gv->start_loc = vd->start_loc;
                 gv->ast_back = def;
+                gv->definition_on_use = definition_on_use;
                 global_var_map_[d] = gv.get();
                 module_->globals.push_back(std::move(gv));
             }
@@ -3668,6 +3721,10 @@ void Lowerer::lower_global_initializers() {
         {
             TargetTypeScope tts(*this, gv->type);
             init_ir = lower_expr(init_ast);
+        }
+        // #2183 — the same closure conversion gate as local initialization.
+        if (IrNodePtr fp = closure_to_fn_ptr_arg(init_ir, gv->type, init_ast)) {
+            init_ir = std::move(fp);
         }
         // #1834 #1862 — `float g = 0.1;` / `double gd = 3;` / `bool gb
         // = 7;` / an out-of-line static data member (`float S::s =
@@ -7122,6 +7179,16 @@ void detail::ReachWalker::root(Function* f) {
     if (f->is_constructor && f->owning_class) live_class(f->owning_class);
 }
 
+void detail::ReachWalker::root_globals(const Module& m) {
+    for (const auto& g : m.globals) {
+        if (g && !g->definition_on_use) root_global(g.get());
+    }
+}
+
+void detail::ReachWalker::root_global(const GlobalVar* g) {
+    if (g && globals_.insert(g).second) global_work_.push_back(g);
+}
+
 void detail::ReachWalker::root_tree(const IrNode* n) {
     if (n) tree(*n);
 }
@@ -7156,6 +7223,9 @@ void detail::ReachWalker::tree(const IrNode& n) {
     // pointer-only `Holder<MO>` live and emitted its virtuals'
     // deferred diagnostics on a VALID program.
     switch (n.kind) {
+    case IrKind::GlobalRef:
+        root_global(n.global_ref);
+        break;
     case IrKind::Construct:     // a prvalue object / aggregate temporary
         live_type(n.type);
         live_class(n.class_ref);
@@ -7191,7 +7261,14 @@ void detail::ReachWalker::tree(const IrNode& n) {
 }
 
 void detail::ReachWalker::run() {
-    while (!work_.empty()) {
+    while (!work_.empty() || !global_work_.empty()) {
+        if (!global_work_.empty()) {
+            const GlobalVar* g = global_work_.back();
+            global_work_.pop_back();
+            live_type(g->type); // storage creation also makes destruction live
+            root_tree(g->init.get());
+            continue;
+        }
         Function* f = work_.back();
         work_.pop_back();
         // Objects the reached function's own body creates: its locals.
@@ -7289,7 +7366,7 @@ void drop_unreferenced_instance_bodies(Module& m) {
         for (Function* v : c->vtable) walk.root(v);      // dispatched by slot
         for (const auto& ini : c->field_init_ir) walk.root_tree(ini.get());  // NSDMI
     }
-    for (const auto& g : m.globals) walk.root_tree(g ? g->init.get() : nullptr);
+    walk.root_globals(m);
     for (const auto& sa : m.static_asserts) {
         walk.root_tree(sa.cond.get());
         walk.root_tree(sa.message_expr.get());

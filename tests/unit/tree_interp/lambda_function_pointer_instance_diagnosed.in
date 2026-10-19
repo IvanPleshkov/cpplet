@@ -1,0 +1,21 @@
+template<class T> struct Holder {
+    int bad() {
+        int (*p)(int) = [=](int x) { return x; };
+        return 42;
+    }
+};
+template<class... T> int pack(T... values) {
+    auto lambda = [values...](int x) { return x; };
+    int (*p)(int) = lambda;
+    return 42;
+}
+using F = int (*)(int);
+template<class T> struct StaticHolder {
+    inline static F callback = [k = 1](int x) { return x + k; };
+};
+int main() {
+    F used = StaticHolder<int>::callback;
+    pack(1);
+    Holder<int> h;
+    return h.bad();
+}

@@ -443,6 +443,35 @@ void absorb_comma_continuations(ChildList& children, std::size_t i,
                    children.begin() + static_cast<std::ptrdiff_t>(j));
 }
 
+// The parser retains explicit-instantiation keywords as siblings of the
+// class declaration. Preserve that source fact once, before semantic copies.
+// Only namespace declaration lists admit this syntax; `extern template`
+// declares an instantiation without requiring its definitions here.
+void mark_explicit_class_instantiations(Node& node) {
+    if (node.kind == NodeKind::Root || node.kind == NodeKind::NamespaceBody) {
+        for (std::size_t i = 1; i < node.children.size(); ++i) {
+            Node* c = node.children[i].get();
+            const Node* head = node.children[i - 1].get();
+            const Node* before = i >= 2 ? node.children[i - 2].get() : nullptr;
+            if (!c || c->kind != NodeKind::ClassDecl
+                || c->children.size() != 1 || !c->children[0]
+                || (c->children[0]->kind != NodeKind::TemplateId
+                    && c->children[0]->kind != NodeKind::QualifiedName)
+                || !head || head->kind != NodeKind::TokenKw
+                || head->keyword_id != KeywordId::Template
+                || (before && before->kind == NodeKind::TokenKw
+                    && before->keyword_id == KeywordId::Extern)) continue;
+            c->is_explicit_class_instantiation = true;
+        }
+    }
+    if (node.kind == NodeKind::Root || node.kind == NodeKind::NamespaceBody
+        || node.kind == NodeKind::NamespaceDecl) {
+        for (auto& child : node.children) {
+            if (child) mark_explicit_class_instantiations(*child);
+        }
+    }
+}
+
 void walk_decl_stmts(Node& node, ValueScopes& scopes) {
     const bool frame = opens_value_scope(node.kind);
     if (frame) scopes.emplace_back();
@@ -477,6 +506,7 @@ void walk_decl_stmts(Node& node, ValueScopes& scopes) {
 
 void parser_rescue(Node& root) {
     walk(root);
+    mark_explicit_class_instantiations(root);
     ValueScopes scopes;
     walk_decl_stmts(root, scopes);
 }

@@ -1,0 +1,41 @@
+struct Deleted { static int gone() = delete; };
+template<class T> int bad() { return T::gone(); }
+template<class T> struct Chain {
+    inline static int z = bad<T>();
+    inline static int y = z;
+    inline static int x = y;
+};
+template<class T> struct Nested {
+    struct Inner { inline static int x = bad<T>(); };
+};
+template<class T> struct Partial {};
+template<class T> struct Partial<T*> { inline static int x = bad<T>(); };
+template<class T> struct D { ~D() { T::gone(); } };
+template<class T> struct Holder { inline static D<T> object; };
+int unused_count = 0;
+int unused_next() { return ++unused_count; }
+template<class T> struct UnusedCounter { inline static int n = unused_next(); };
+int count = 0;
+int next() { return ++count; }
+template<class T> struct Counter { inline static int n = next(); };
+template<class T> struct Value {
+    inline static int z = 40;
+    inline static int y = z + 1;
+    inline static int x = y + 1;
+};
+template<class T> struct Cycle { static int a, b; };
+template<class T> int Cycle<T>::a = Cycle<T>::b;
+template<class T> int Cycle<T>::b = Cycle<T>::a;
+int main() {
+    Chain<Deleted> chain;
+    Nested<Deleted>::Inner inner;
+    Partial<Deleted*> partial;
+    Holder<Deleted> holder;
+    UnusedCounter<int> counter;
+    if (unused_count != 0) return 50;
+    if (Counter<int>::n != 1 || count != 1) return 51;
+    if (Counter<int>::n != 1 || count != 1) return 52;
+    if (Value<int>::x != 42) return 53;
+    if (Cycle<int>::a != 0) return 54;
+    return 42;
+}

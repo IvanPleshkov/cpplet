@@ -4704,55 +4704,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 TargetTypeScope tts(*this, v_ptr->type);
                 init = lower_expr(*n.children[2]);
             }
-            // Captureless lambda → function pointer conversion
-            // (C++11). When the destination is a `Pointer(Function)`
-            // and the source is a closure-class lvalue whose
-            // operator() body doesn't depend on `this` (no
-            // captures, no `[*this]`), the standard provides an
-            // implicit conversion to a static function pointer.
-            // The IR-side trick is simple: take the closure's
-            // operator() function as a `FuncAddr`. The call site
-            // routes through the function-pointer call path,
-            // which lower_call_expr emits without a `this` arg —
-            // matching what the captureless body expects.
-            if (v_ptr->type
-                && v_ptr->type->kind == TypeKind::Pointer
-                && v_ptr->type->pointee
-                && v_ptr->type->pointee->kind == TypeKind::Function
-                && init && init->type
-                && init->type->kind == TypeKind::Struct
-                && init->type->class_def
-                && (init->kind == IrKind::VarRef
-                     || init->kind == IrKind::Construct)) {
-                Class* cls = init->type->class_def;
-                if (cls->fields.empty()) {
-                    // Captureless — find the operator() method
-                    // and emit its address.
-                    bool ambig = false;
-                    Function* method = find_method(
-                        cls, std::string_view("operator()"),
-                        ambig, /*receiver_is_const=*/false);
-                    if (method) {
-                        auto out_addr = make_node(IrKind::FuncAddr, n);
-                        out_addr->callee = method;
-                        // Build the function-pointer type: same
-                        // return / param shape as the method
-                        // (minus `this`).
-                        std::vector<TypePtr> param_types;
-                        for (std::size_t i = 1;
-                             i < method->params.size(); ++i) {
-                            if (method->params[i]) {
-                                param_types.push_back(
-                                    method->params[i]->type);
-                            }
-                        }
-                        TypePtr fn_t = module_->types.function_of(
-                            method->return_type, param_types);
-                        out_addr->type =
-                            module_->types.pointer_to(fn_t);
-                        init = std::move(out_addr);
-                    }
-                }
+            if (IrNodePtr fp = closure_to_fn_ptr_arg(init, v_ptr->type, init_ast)) {
+                init = std::move(fp);
             }
             // User-defined conversion from the init's class type to
             // the variable's type — class → primitive (CB-54, with

@@ -1407,13 +1407,19 @@ std::string declared_only_ctor_reason(const Class* cls, const Function* ctor) {
 // candidate. Without this, both scored the same generic
 // Struct-arg/Pointer-param penalty and tied, surfacing as a bogus
 // "non-virtual inheritance yields multiple subobjects" diagnostic.
+bool closure_has_function_pointer_conversion(const Class* cls) {
+    if (!cls || !cls->ast_back) return false;
+    const auto state = cls->ast_back->lambda_pointer_conversion;
+    return state == LambdaPointerConversion::Available
+        || (state == LambdaPointerConversion::DependentCapturePack
+            && cls->fields.empty());
+}
+
 bool closure_matches_function_type(const Class* cls, const Type* fnt) {
     if (!cls || !fnt || fnt->kind != TypeKind::Function) return false;
-    // #1873 — only a CAPTURELESS closure has the conversion function
-    // ([expr.prim.lambda.closure]/8); a capture is a field of the
-    // hoisted closure class, and the lowering-side conversion
-    // (`Lowerer::closure_to_fn_ptr_arg`) asks the same `fields.empty()`.
-    if (!cls->fields.empty()) return false;
+    // #2183 — the syntax, not the eventual capture-field count, decides
+    // whether this conversion exists (including [=]/[&] with no captures).
+    if (!closure_has_function_pointer_conversion(cls)) return false;
     for (const Function* m : cls->methods) {
         if (!m || m->name != "operator()") continue;
         if (m->params.size() != fnt->param_types.size() + 1) continue;

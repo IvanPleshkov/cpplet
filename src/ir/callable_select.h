@@ -509,6 +509,11 @@ std::string declared_only_ctor_reason(const Class* cls, const Function* ctor);
 std::string deleted_ctor_reason(const Class* cls, const Function* ctor);
 bool ctor_is_deleted(const Function* f);
 
+// #2183: closure conversion availability, shared by ranking and emission.
+// An unresolved capture pack retains the preexisting empty-layout route;
+// concrete per-instance closures carry their own syntax classification.
+bool closure_has_function_pointer_conversion(const Class* cls);
+
 // #1337 — "this function is deleted", in EITHER spelling: a user
 // `= delete` (on the AST node) or a special member the synthesis
 // DEFINED as deleted because a subobject's corresponding member is

@@ -1,0 +1,5 @@
+// [expr.prim.lambda.closure]: the conversion excludes explicit object parameters.
+int main() {
+    int (*p)(int) = [](this auto self, int x) { return x; };
+    return 42;
+}
