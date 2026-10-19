@@ -18,6 +18,7 @@ public:
         rep->keyword_id = c->keyword_id;
         rep->type_modifiers = c->type_modifiers;
         rep->ud_suffix = c->ud_suffix;
+        rep->text = c->text; // #2214: numeric UDL source spelling
         return {1, std::move(rep)};
     }
 };

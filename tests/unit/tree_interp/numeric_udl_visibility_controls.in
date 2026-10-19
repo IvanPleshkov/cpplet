@@ -1,0 +1,49 @@
+// #2214: visibility uses the import position, and a visible declaration
+// still reaches its later definition (including adjusted raw parameters).
+struct Value { int n; };
+int calls = 0;
+Value operator""_raw(const char[]);
+Value operator""_array(const char*);
+Value operator""_cooked(unsigned long long);
+template<char... C> Value operator""_pack();
+namespace forwarded {
+Value operator""_forward_import(const char[]);
+template<char... C> Value operator""_forward_pack();
+}
+using forwarded::operator""_forward_import;
+using forwarded::operator""_forward_pack;
+namespace source {
+Value operator""_import(const char*) { ++calls; return Value{7}; }
+template<char... C> Value operator""_transitive() { ++calls; return Value{9}; }
+}
+using source::operator""_import;
+namespace bridge { using namespace source; }
+using namespace bridge;
+namespace inner {
+int check() { auto v = 42_raw; return v.n; }
+using source::operator""_import;
+}
+int main() {
+    auto raw = 42_raw;
+    auto array = 42_array;
+    auto cooked = 42_cooked;
+    auto pack = 42_pack;
+    if (raw.n != 7 || array.n != 7 || cooked.n != 7 || pack.n != 7) return 50;
+    auto imported = 42_import;
+    auto transitive = 42_transitive;
+    if (imported.n != 7 || transitive.n != 9 || inner::check() != 7) return 51;
+    auto forward_import = 42_forward_import;
+    auto forward_pack = 42_forward_pack;
+    if (forward_import.n != 7 || forward_pack.n != 7) return 52;
+    return calls == 9 ? 42 : 53;
+}
+using source::operator""_import;
+using namespace bridge;
+Value operator""_raw(const char*) { ++calls; return Value{7}; }
+Value operator""_array(const char[7]) { ++calls; return Value{7}; }
+Value operator""_cooked(unsigned long long) { ++calls; return Value{7}; }
+template<char... C> Value operator""_pack() { ++calls; return Value{7}; }
+namespace forwarded {
+Value operator""_forward_import(const char*) { ++calls; return Value{7}; }
+template<char... C> Value operator""_forward_pack() { ++calls; return Value{7}; }
+}

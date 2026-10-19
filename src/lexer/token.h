@@ -135,11 +135,15 @@ struct IntegerValue {
 
     std::uint64_t magnitude = 0;
     bool is_unsigned = false;        // U / u suffix present
+    bool magnitude_overflow = false; // numeric UDL body exceeds uint64_t
     Width width = Width::Int;        // L / LL / z suffix
     // User-defined-literal suffix per [lex.ext]. Empty when the literal has
     // no UDL suffix. The view points into the same buffer as the token
     // lexeme (preprocessor source storage), which outlives the token.
     std::string_view ud_suffix;
+    // #2214: begin of the source body; ud_suffix.data() is its end.
+    // Both point into the same source buffer. A pointer keeps Token size fixed.
+    const char* ud_spelling_begin = nullptr;
 };
 
 // FloatingValue::Width covers both the classic C suffixes (f, l) and the
@@ -162,6 +166,7 @@ struct FloatingValue {
     double value = 0.0;
     Width width = Width::Double;
     std::string_view ud_suffix;      // empty when no UDL suffix
+    const char* ud_spelling_begin = nullptr; // body ends at ud_suffix.data()
 };
 
 // Decoded content of a string or character literal, together with the

@@ -1831,6 +1831,19 @@ inline NodePtr take_param_list_from(Node& pg_node) {
     auto pl = fresh(NodeKind::ParamList, pg_node, pg_node);
     if (pg_node.children.empty()) return pl;
     auto& only = pg_node.children[0];
+    // [dcl.fct]/4: a sole unnamed unqualified void means no parameters.
+    // This commit point already proved a function head, so `(void)x`
+    // remains a cast and named/cv-qualified void is not erased (#2214).
+    const Node* void_type = only.get();
+    if ((void_type->kind == NodeKind::ParamList || void_type->kind == NodeKind::ArgList)
+        && void_type->children.size() == 1 && void_type->children[0])
+        void_type = void_type->children[0].get();
+    if (void_type->kind == NodeKind::ParamDecl && void_type->children.size() == 1
+        && void_type->children[0] && !void_type->is_pack)
+        void_type = void_type->children[0].get();
+    if (pg_node.children.size() == 1 && void_type->kind == NodeKind::BuiltinType
+        && void_type->keyword_id == KeywordId::Void && !void_type->type_modifiers)
+        return pl;
     if (only->kind == NodeKind::ParamList) return std::move(only);
     // A bare `(...)` the `param-list` rule has not folded yet — the
     // SKELETON composer runs the abstract function-declarator rules

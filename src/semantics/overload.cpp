@@ -12198,13 +12198,169 @@ void resolve_operator(SymbolTable& st,
     try_rewritten();
 }
 
-// [lex.ext]: a numeric literal first seeks its own cooked protocol;
-// ordinary arithmetic conversion cannot make another category eligible.
-// Raw/numeric-template execution is separate (#2214). Preserve those sets
-// as undecided here instead of diagnosing a valid unsupported fallback.
+// The protocol is a signature contract, not a conversion rank. Normalize
+// aliases through the same scoped authorities used for ordinary operands.
+const Node* numeric_literal_parameter_type(const Node* type,
+        const Declaration& d, SymbolTable& st, const Scope* scope,
+        NodePtr& decltype_type) {
+    const Scope* declared_scope = d.owning_scope ? d.owning_scope : scope;
+    for (int hops = 0; type && hops < 16; ++hops) {
+        const Node* next = peel_type_alias_chain(type, st, declared_scope,
+                                                 st.instance_registry());
+        if (next != type) { type = next; continue; }
+        if (type->kind == NodeKind::QualifiedType && !type->children.empty()) {
+            type = type->children[0].get();
+            continue;
+        }
+        if (type->kind == NodeKind::DecltypeExpr
+            && !tree_has_dependent_name_ref(*type)) {
+            NodePtr denoted = infer_decltype_type(*type, st, declared_scope,
+                                                   st.instance_registry());
+            if (denoted) {
+                decltype_type = std::move(denoted);
+                type = decltype_type.get();
+                continue;
+            }
+        }
+        break;
+    }
+    return type;
+}
+
+NumericLiteralProtocol numeric_literal_protocol_impl(const Declaration& d,
+        const Node& lit, SymbolTable& st, const Scope* scope) {
+    if (!d.ast_node) return NumericLiteralProtocol::Unknown;
+    if (d.is_template) {
+        const Node* td = d.template_decl_node;
+        if (!td || td->children.empty() || !td->children[0]
+            || td->children[0]->kind != NodeKind::TemplateParamList
+            || td->children[0]->children.size() != 1)
+            return NumericLiteralProtocol::Unknown;
+        const Node* param = td->children[0]->children[0].get();
+        if (!param || param->kind != NodeKind::TemplateNonTypeParam
+            || !param->is_pack || param->children.empty())
+            return NumericLiteralProtocol::Unknown;
+        NodePtr storage;
+        const Node* type = numeric_literal_parameter_type(
+            param->children[0].get(), d, st, scope, storage);
+        if (!type || type->kind != NodeKind::BuiltinType
+            || type->keyword_id != KeywordId::Char || type->type_modifiers)
+            return NumericLiteralProtocol::Unknown;
+        const Node* fn = template_wrapped_decl(*td);
+        if (!fn || fn->children.size() < 3 || !fn->children[2]
+            || fn->children[2]->kind != NodeKind::ParamList
+            || !fn->children[2]->children.empty()) return NumericLiteralProtocol::Unknown;
+        return NumericLiteralProtocol::CharacterPack;
+    }
+    const Node& fn = *d.ast_node;
+    if (d.is_dependent
+        || (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl)
+        || fn.children.size() < 3 || !fn.children[2]
+        || fn.children[2]->kind != NodeKind::ParamList)
+        return NumericLiteralProtocol::Unknown;
+    const Node& params = *fn.children[2];
+    // Only a selected specialization can be the zero-argument numeric
+    // protocol. Cached instances never enter a later suffix's candidate set.
+    if (params.children.empty() && d.is_specialization)
+        return NumericLiteralProtocol::CharacterPack;
+    if (params.children.size() != 1) return NumericLiteralProtocol::Other;
+    const Node* param = params.children[0].get();
+    if (!param || param->kind != NodeKind::ParamDecl || param->is_pack
+        || param->children.empty()) return NumericLiteralProtocol::Unknown;
+    NodePtr storage;
+    const Node* type = numeric_literal_parameter_type(
+        param->children[0].get(), d, st, scope, storage);
+    if (!type || tree_has_dependent_name_ref(*type)) return NumericLiteralProtocol::Unknown;
+    // [dcl.fct]/5: an array-spelled parameter has pointer type, as in
+    // lower_param_type. Compare the element, preserving its qualification.
+    if ((type->kind == NodeKind::PointerType || type->kind == NodeKind::ArrayType)
+        && !type->children.empty() && type->children[0]) {
+        Node raw_element;
+        raw_element.kind = NodeKind::QualifiedType;
+        raw_element.keyword_id = KeywordId::Const;
+        auto ch = std::make_unique<Node>();
+        ch->kind = NodeKind::BuiltinType;
+        ch->keyword_id = KeywordId::Char;
+        raw_element.children.push_back(std::move(ch));
+        return same_canonical_type(*type->children[0], raw_element)
+            ? NumericLiteralProtocol::Raw : NumericLiteralProtocol::Unknown;
+    }
+    if (type->kind != NodeKind::BuiltinType || type->keyword_id == KeywordId::Auto)
+        return NumericLiteralProtocol::Unknown;
+    const auto mods = builtin_identity_modifiers(type->keyword_id, type->type_modifiers);
+    const bool integer = type->keyword_id == KeywordId::Int
+        && mods == (kTypeModUnsigned | kTypeModLongLong);
+    const bool floating = type->keyword_id == KeywordId::Double && mods == kTypeModLong;
+    return ((lit.kind == NodeKind::IntegerLit && integer)
+            || (lit.kind == NodeKind::FloatLit && floating))
+        ? NumericLiteralProtocol::Cooked : NumericLiteralProtocol::Other;
+}
+
+// Signature comparison is separate: a redeclaration also owes the same
+// actual owner, return type, and exception/deletion contract.
+bool same_literal_function_identity(const Declaration& a, const Declaration& b) {
+    return a.owning_scope && a.owning_scope == b.owning_scope
+        && a.name == b.name && a.is_noexcept == b.is_noexcept && a.is_deleted == b.is_deleted
+        && !a.constraint_expr && !b.constraint_expr
+        && a.ast_node && !a.ast_node->children.empty() && a.ast_node->children[0]
+        && b.ast_node && !b.ast_node->children.empty() && b.ast_node->children[0]
+        && same_canonical_type(*a.ast_node->children[0], *b.ast_node->children[0]);
+}
+
+std::vector<const Declaration*> numeric_literal_functions(const LookupResult& found,
+        const Node& lit, SymbolTable& st, const Scope* scope) {
+    auto functions = function_decls_of(found);
+    // A using-declaration introduces the declarations known at that point,
+    // not later overloads. A later definition of that SAME function still
+    // supplies its body; recover only those declaration-family siblings.
+    const std::size_t introduced = functions.size();
+    for (std::size_t i = 0; i < introduced; ++i) {
+        const Declaration* forward = functions[i];
+        if (function_has_body(forward) || !forward->owning_scope
+            || !forward->ast_node
+            || (lit.tu_order && forward->ast_node->tu_order >= lit.tu_order)) continue;
+        const auto* siblings = forward->owning_scope->find_direct(forward->name);
+        if (!siblings) continue;
+        const auto protocol = numeric_literal_protocol_impl(*forward, lit, st, scope);
+        for (const Declaration* body : *siblings) {
+            if (body->owning_scope != forward->owning_scope
+                || body->kind != DeclKind::Function || !function_has_body(body)
+                || body->is_template != forward->is_template
+                || !same_literal_function_identity(*forward, *body)) continue;
+            bool same = protocol == NumericLiteralProtocol::Raw
+                ? numeric_literal_protocol_impl(*body, lit, st, scope) == protocol
+                : function_param_lists_equal(forward, body);
+            if (same && std::find(functions.begin(), functions.end(), body) == functions.end())
+                functions.push_back(body);
+        }
+    }
+    // Keep a later raw definition reachable through an earlier declaration
+    // even if one spells the parameter as an array and the other as a pointer.
+    // The generic cutoff already preserves families with identical spellings.
+    std::unordered_set<const Node*> raw_definitions;
+    std::vector<const Declaration*> raw;
+    for (const Declaration* d : functions)
+        if (numeric_literal_protocol_impl(*d, lit, st, scope) == NumericLiteralProtocol::Raw)
+            raw.push_back(d);
+    for (const Declaration* d : raw) {
+        if (!function_has_body(d)) continue;
+        for (const Declaration* earlier : raw) {
+            if (earlier->ast_node->tu_order && earlier->ast_node->tu_order < lit.tu_order
+                && same_literal_function_identity(*d, *earlier)) {
+                raw_definitions.insert(d->ast_node);
+                break;
+            }
+        }
+    }
+    drop_declarations_after(functions, lit, NoneVisible::DropLate, &raw_definitions);
+    return functions;
+}
+
 struct NumericLiteralCandidates {
     std::vector<const Declaration*> cooked;
-    bool fallback_or_unknown = false;
+    std::vector<const Declaration*> raw;
+    std::vector<const Declaration*> character_packs;
+    bool unknown = false;
 };
 
 NumericLiteralCandidates numeric_literal_candidates(
@@ -12212,65 +12368,45 @@ NumericLiteralCandidates numeric_literal_candidates(
         SymbolTable& st, const Scope* scope) {
     NumericLiteralCandidates result;
     for (const Declaration* d : functions) {
-        if (!d || d->is_template || d->is_dependent || !d->ast_node) {
-            result.fallback_or_unknown = true;
-            continue;
-        }
-        const Node& fn = *d->ast_node;
-        if ((fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl)
-            || fn.children.size() < 3 || !fn.children[2]
-            || fn.children[2]->kind != NodeKind::ParamList) {
-            result.fallback_or_unknown = true;
-            continue;
-        }
-        const Node& params = *fn.children[2];
-        if (params.children.size() != 1) continue; // string protocol
-        const Node* param = params.children[0].get();
-        if (!param || param->kind != NodeKind::ParamDecl || param->is_pack
-            || param->children.empty() || !param->children[0]) {
-            result.fallback_or_unknown = true;
-            continue;
-        }
-        const Node* type = param->children[0].get();
-        NodePtr decltype_type;
-        const Scope* declared_scope = d->owning_scope ? d->owning_scope : scope;
-        for (int hops = 0; type && hops < 16; ++hops) {
-            const Node* next = peel_type_alias_chain(type, st, declared_scope,
-                                                     st.instance_registry());
-            if (next != type) { type = next; continue; }
-            if (type->kind == NodeKind::QualifiedType && !type->children.empty()) {
-                type = type->children[0].get();
-                continue;
-            }
-            if (type->kind == NodeKind::DecltypeExpr
-                && !tree_has_dependent_name_ref(*type)) {
-                NodePtr denoted = infer_decltype_type(*type, st, declared_scope,
-                                                       st.instance_registry());
-                if (denoted) {
-                    decltype_type = std::move(denoted);
-                    type = decltype_type.get();
-                    continue;
+        if (!d) { result.unknown = true; continue; }
+        switch (numeric_literal_protocol_impl(*d, lit, st, scope)) {
+            case NumericLiteralProtocol::Cooked: result.cooked.push_back(d); break;
+            case NumericLiteralProtocol::Raw: {
+                // Every member has the same adjusted const-char-pointer
+                // signature. Preserve namespace identity while collapsing
+                // a forward declaration and its array/pointer-spelled body.
+                const Declaration** prior = nullptr;
+                for (auto& r : result.raw) {
+                    if (same_literal_function_identity(*d, *r)) {
+                        prior = &r;
+                        break;
+                    }
                 }
+                if (!prior) result.raw.push_back(d);
+                else if (!function_has_body(*prior) && function_has_body(d)) *prior = d;
+                break;
             }
-            break;
+            case NumericLiteralProtocol::CharacterPack:
+                if (d->is_template) result.character_packs.push_back(d);
+                break;
+            case NumericLiteralProtocol::Unknown: result.unknown = true; break;
+            case NumericLiteralProtocol::Other: break;
         }
-        if (!type || type->kind != NodeKind::BuiltinType
-            || tree_has_dependent_name_ref(*type)
-            || type->keyword_id == KeywordId::Auto) {
-            result.fallback_or_unknown = true; // includes raw const char*
-            continue;
-        }
-        const auto mods = builtin_identity_modifiers(type->keyword_id,
-                                                      type->type_modifiers);
-        const bool integer = type->keyword_id == KeywordId::Int
-            && mods == (kTypeModUnsigned | kTypeModLongLong);
-        const bool floating = type->keyword_id == KeywordId::Double
-            && mods == kTypeModLong;
-        if ((lit.kind == NodeKind::IntegerLit && integer)
-            || (lit.kind == NodeKind::FloatLit && floating))
-            result.cooked.push_back(d);
     }
     return result;
+}
+
+// Shared by selection and the read-only lowering diagnostic query.
+const char* numeric_literal_selection_error(const NumericLiteralCandidates& eligible,
+                                             const Node& lit) {
+    if (!eligible.cooked.empty())
+        return lit.literal_magnitude_overflow
+            ? "integer user-defined literal exceeds unsigned long long range" : nullptr;
+    if (eligible.unknown) return nullptr;
+    if (!eligible.raw.empty() && !eligible.character_packs.empty())
+        return "ambiguous raw and template numeric literal operators";
+    if (eligible.raw.size() > 1) return "ambiguous raw numeric literal operators";
+    return nullptr;
 }
 
 const char* numeric_literal_category_error(const Node& lit) {
@@ -12282,7 +12418,8 @@ const char* numeric_literal_category_error(const Node& lit) {
 // `42_kg` / `"hi"_str` / `3.14_pi` resolution: the literal carries a
 // `ud_suffix`; the corresponding `operator""_<suffix>` function is
 // looked up and annotated on the literal node.
-void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
+void resolve_udl(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagnostics,
+                 Node& lit, Scope* scope) {
     if (lit.ud_suffix.empty()) return;
     std::string name = "operator\"\"";
     name.append(lit.ud_suffix.data(), lit.ud_suffix.size());
@@ -12290,24 +12427,65 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     req.path = {st.intern(name)};
     req.from_scope = scope;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    const bool numeric = lit.kind == NodeKind::IntegerLit || lit.kind == NodeKind::FloatLit;
+    if (numeric) {
+        req.using_before_order = lit.tu_order;
+        req.tu = lit.tu_index;
+        lit.resolved_decl = nullptr;
+    }
+    LookupResult res = numeric ? lookup_visible_at(st, req, lit.tu_order) : lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return;
-    auto functions = filter_functions(res);
+    auto functions = numeric ? numeric_literal_functions(res, lit, st, scope)
+                             : function_decls_of(res);
     if (functions.empty()) return;
     if (lit.kind == NodeKind::IntegerLit || lit.kind == NodeKind::FloatLit) {
         NumericLiteralCandidates eligible = numeric_literal_candidates(functions, lit, st, scope);
+        drop_forward_redeclarations(eligible.cooked);
+        drop_forward_redeclarations(eligible.character_packs);
         lit.resolved_decl = nullptr;
-        if (eligible.cooked.empty() && !eligible.fallback_or_unknown
-            && g_record_unviable && !g_template_body_depth && !g_requirement_depth) {
-            UnviableCall error;
-            error.loc.line = static_cast<std::uint32_t>(lit.start_loc.line);
-            error.loc.column = static_cast<std::uint32_t>(lit.start_loc.column);
-            error.message = numeric_literal_category_error(lit);
-            g_unviable_calls.push_back(std::move(error));
+        NumericLiteralProtocol protocol = NumericLiteralProtocol::Cooked;
+        const auto* candidates = &eligible.cooked;
+        const char* error = numeric_literal_selection_error(eligible, lit);
+        if (!error && candidates->empty() && !eligible.unknown) {
+            if (!eligible.raw.empty()) {
+                protocol = NumericLiteralProtocol::Raw;
+                candidates = &eligible.raw;
+            } else if (!eligible.character_packs.empty()) {
+                protocol = NumericLiteralProtocol::CharacterPack;
+                candidates = &eligible.character_packs;
+            }
         }
-        functions = std::move(eligible.cooked);
+        if (!error && !candidates->empty()) {
+            NodePtr built = numeric_literal_arguments(lit, protocol);
+            if (built) {
+                std::vector<const Node*> args;
+                const Node* explicit_args = nullptr;
+                if (protocol == NumericLiteralProtocol::CharacterPack)
+                    explicit_args = built.get();
+                else for (const auto& c : built->children) args.push_back(c.get());
+                PickResult pick = pick_best(*candidates, args, st, scope,
+                                             explicit_args, &registry);
+                // The sole raw candidate has an already-proven adjusted
+                // signature. Ordinary ranking does not yet adjust an array
+                // parameter spelling; that cannot invalidate this protocol.
+                if (protocol == NumericLiteralProtocol::Raw && candidates->size() == 1
+                    && !pick.concrete) pick.concrete = candidates->front();
+                lit.resolved_decl = materialise_pick(pick, st, registry, diagnostics);
+                operand_type_memo_invalidate();
+            }
+        }
+        if (!lit.resolved_decl && !eligible.unknown && !lit.literal_magnitude_overflow
+            && g_record_unviable && !g_template_body_depth && !g_requirement_depth) {
+            UnviableCall record;
+            record.loc.line = static_cast<std::uint32_t>(lit.start_loc.line);
+            record.loc.column = static_cast<std::uint32_t>(lit.start_loc.column);
+            record.message = error ? error : numeric_literal_category_error(lit);
+            g_unviable_calls.push_back(std::move(record));
+        }
+        return;
     }
-    // UDL templates aren't materialised on demand here; concrete-only.
+    // Character/string UDL templates are separate; concrete-only here.
+    drop_forward_redeclarations(functions);
     functions = drop_templates(functions);
     if (functions.empty()) return;
     // Synthetic argument: the cooked argument specified by [lex.ext],
@@ -12319,15 +12497,6 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     NodePtr raw_literal = deep_copy(lit);
     raw_literal->ud_suffix = {};
     raw_literal->resolved_decl = nullptr;
-    // #2216: integer and floating cooked literals pass unsigned long
-    // long and long double respectively. Ranking an ordinary double
-    // against both numeric operators otherwise ties two conversions.
-    if (lit.kind == NodeKind::IntegerLit) {
-        raw_literal->type_modifiers = kTypeModUnsigned | kTypeModLongLong;
-    } else if (lit.kind == NodeKind::FloatLit) {
-        raw_literal->keyword_id = KeywordId::Double;
-        raw_literal->type_modifiers = kTypeModLong;
-    }
     std::vector<const Node*> args = {raw_literal.get()};
     // A STRING literal's operator takes TWO parameters — the
     // `(const charT*, size_t)` form of [lex.ext]/5 — so ranking it
@@ -13847,7 +14016,21 @@ void walk(SymbolTable& st,
             || node.kind == NodeKind::StringLit
             || node.kind == NodeKind::CharLit)) {
         const Declaration* before = node.resolved_decl;
-        resolve_udl(st, node, here);
+        resolve_udl(st, registry, diagnostics, node, here);
+        // #2214: the lexer formerly rejected every overflowing integer.
+        // Only a proven raw/pack protocol may defer that lexical failure;
+        // it cannot disappear in an unused template or a requires expression.
+        if (node.literal_magnitude_overflow && g_record_unviable) {
+            const char* error = numeric_literal_operator_error(node, st, here);
+            if (error || !node.resolved_decl) {
+                UnviableCall record;
+                record.loc.line = static_cast<std::uint32_t>(node.start_loc.line);
+                record.loc.column = static_cast<std::uint32_t>(node.start_loc.column);
+                record.message = error ? error
+                    : "integer user-defined literal requires a raw or template literal operator";
+                g_unviable_calls.push_back(std::move(record));
+            }
+        }
         // #2207: this pin can be the only progress that makes a pending
         // auto initializer inferable. Keep the next auto hop reachable.
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
@@ -15675,24 +15858,90 @@ bool spell_scope_walk(const Node& n, bool allow_ns_prefix, std::string& out) {
 }
 }  // namespace keydbg
 
+NumericLiteralProtocol numeric_literal_protocol(const Declaration& function,
+        const Node& literal, SymbolTable& st, const Scope* scope) {
+    return numeric_literal_protocol_impl(function, literal, st, scope);
+}
+
+NodePtr numeric_literal_arguments(const Node& literal, NumericLiteralProtocol protocol) {
+    if (protocol == NumericLiteralProtocol::Unknown || protocol == NumericLiteralProtocol::Other)
+        return nullptr;
+    if (protocol != NumericLiteralProtocol::Cooked && literal.text.empty()) return nullptr;
+    if (protocol == NumericLiteralProtocol::Cooked && literal.literal_magnitude_overflow)
+        return nullptr;
+    auto args = std::make_unique<Node>();
+    args->kind = protocol == NumericLiteralProtocol::CharacterPack
+        ? NodeKind::TemplateArgList : NodeKind::ArgList;
+    args->start_loc = literal.start_loc;
+    args->end_loc = literal.end_loc;
+    args->tu_index = literal.tu_index;
+    args->tu_order = literal.tu_order;
+    if (protocol == NumericLiteralProtocol::CharacterPack) {
+        for (std::size_t i = 0; i < literal.text.size(); ++i) {
+            auto ch = std::make_unique<Node>();
+            ch->kind = NodeKind::CharLit;
+            ch->keyword_id = KeywordId::Char;
+            ch->text = literal.text.substr(i, 1);
+            ch->start_loc = literal.start_loc;
+            ch->end_loc = literal.end_loc;
+            ch->tu_index = literal.tu_index;
+            ch->tu_order = literal.tu_order;
+            args->children.push_back(std::move(ch));
+        }
+    } else if (protocol == NumericLiteralProtocol::Raw) {
+        auto text = std::make_unique<Node>();
+        text->kind = NodeKind::StringLit;
+        text->keyword_id = KeywordId::Char;
+        text->text = literal.text;
+        text->start_loc = literal.start_loc;
+        text->end_loc = literal.end_loc;
+        text->tu_index = literal.tu_index;
+        text->tu_order = literal.tu_order;
+        args->children.push_back(std::move(text));
+    } else {
+        NodePtr cooked = deep_copy(literal);
+        cooked->ud_suffix = {};
+        cooked->resolved_decl = nullptr;
+        cooked->text = {};
+        if (literal.kind == NodeKind::IntegerLit)
+            cooked->type_modifiers = kTypeModUnsigned | kTypeModLongLong;
+        else {
+            cooked->keyword_id = KeywordId::Double;
+            cooked->type_modifiers = kTypeModLong;
+        }
+        args->children.push_back(std::move(cooked));
+    }
+    return args;
+}
+
 const char* numeric_literal_operator_error(const Node& lit, SymbolTable& st,
                                             const Scope* scope) {
     if (lit.ud_suffix.empty()
         || (lit.kind != NodeKind::IntegerLit && lit.kind != NodeKind::FloatLit))
         return nullptr;
+    if (lit.resolved_decl && (lit.resolved_decl->is_deleted
+        || (lit.resolved_decl->ast_node && lit.resolved_decl->ast_node->is_deleted)))
+        return "call to deleted numeric literal operator";
+    const char* unresolved_range_error = lit.literal_magnitude_overflow && !lit.resolved_decl
+        ? "integer user-defined literal requires a raw or template literal operator" : nullptr;
     std::string name = "operator\"\"";
     name.append(lit.ud_suffix.data(), lit.ud_suffix.size());
     LookupRequest req;
     req.path = {st.intern(name)};
     req.from_scope = const_cast<Scope*>(scope);
     req.kind = LookupKind::Ordinary;
-    LookupResult found = lookup(st, req);
-    if (!found.found_any() || found.is_ambiguous) return nullptr;
-    auto functions = function_decls_of(found);
-    if (functions.empty()) return nullptr;
+    req.using_before_order = lit.tu_order;
+    req.tu = lit.tu_index;
+    LookupResult found = lookup_visible_at(st, req, lit.tu_order);
+    if (!found.found_any() || found.is_ambiguous)
+        return unresolved_range_error ? unresolved_range_error : numeric_literal_category_error(lit);
+    auto functions = numeric_literal_functions(found, lit, st, scope);
+    if (functions.empty())
+        return unresolved_range_error ? unresolved_range_error : numeric_literal_category_error(lit);
     NumericLiteralCandidates eligible = numeric_literal_candidates(functions, lit, st, scope);
-    return eligible.cooked.empty() && !eligible.fallback_or_unknown
-        ? numeric_literal_category_error(lit) : nullptr;
+    if (const char* error = numeric_literal_selection_error(eligible, lit)) return error;
+    return !lit.resolved_decl && !eligible.unknown
+        ? numeric_literal_category_error(lit) : unresolved_range_error;
 }
 
 const char* braced_argument_initialization_error(

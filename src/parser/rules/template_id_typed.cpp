@@ -307,6 +307,7 @@ public:
     std::string_view name() const override { return "template-id-typed"; }
     bool accepts_first_kind(NodeKind k) const override {
         return k == NodeKind::NameRef
+            || k == NodeKind::OperatorName
             || k == NodeKind::QualifiedName
             // C++26 reflection: `template [: r :] <args>` — splicer
             // standing in for the template name. `fold_splicer`
@@ -320,7 +321,11 @@ public:
         const Node* nm = peek(p, i);
         const Node* lt = peek(p, i, 1);
         if (!nm) return {};
-        if (nm->kind != NodeKind::NameRef
+        // #2214: a literal operator specialization has a template-id
+        // head too. Other operator spellings retain their existing path.
+        const bool literal_operator = nm->kind == NodeKind::OperatorName
+            && !nm->ud_suffix.empty();
+        if (!literal_operator && nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName
             && nm->kind != NodeKind::SpliceExpr) return {};
         if (!is_punct(lt, PunctuatorId::Less)) return {};
@@ -676,7 +681,7 @@ public:
             }
         }
 
-        if (!has_unambig_type && !multiple_args && !empty_args
+        if (!literal_operator && !has_unambig_type && !multiple_args && !empty_args
             && !unambig_trailing && !unambig_leading) {
             return {};
         }

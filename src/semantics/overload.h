@@ -396,8 +396,16 @@ const char* braced_argument_initialization_error(
 const Declaration* single_ordinary_function(
     const std::vector<const Declaration*>& candidates, const Node& use);
 
-// #2217: one-sided numeric UDL protocol failure. Raw/template or unresolved
-// candidates keep the result unknown. Lowering reports a proven failure with
+// #2217/#2214: numeric UDL protocol failures share the candidate classifier.
+// Unresolved candidate types keep the result unknown. Lowering reports failures with
 // its existing per-body ownership so unused eager instances stay silent.
 const char* numeric_literal_operator_error(const Node& literal, SymbolTable& st,
                                             const Scope* scope);
+
+// #2214: numeric literal protocols share one source-to-argument builder.
+// Raw arguments retain the exact token body; character packs use CharLit
+// template arguments. Cooked and raw return ArgList; packs TemplateArgList.
+enum class NumericLiteralProtocol { Unknown, Other, Cooked, Raw, CharacterPack };
+NumericLiteralProtocol numeric_literal_protocol(const Declaration& function,
+    const Node& literal, SymbolTable& st, const Scope* scope);
+NodePtr numeric_literal_arguments(const Node& literal, NumericLiteralProtocol protocol);

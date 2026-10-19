@@ -86,7 +86,8 @@ std::optional<IntegerValue> parse_integer_literal(std::string_view lexeme) {
                     + static_cast<std::uint64_t>(digit);
         ++i;
     }
-    if (overflow) return std::nullopt;
+
+    const std::size_t body_end = i;
 
     // Parse optional integer suffix: any case-insensitive combination of one
     // `U`/`u` with either `L`/`l`, `LL`/`ll`, or C++23 `Z`/`z` (size_t /
@@ -143,7 +144,19 @@ std::optional<IntegerValue> parse_integer_literal(std::string_view lexeme) {
         ud_suffix = lexeme.substr(suffix_start, i - suffix_start);
     }
 
+    // A user-defined suffix is one identifier, never a standard suffix
+    // followed by another suffix: `42us` names `us`, not `s` (#2214).
+    if (!ud_suffix.empty()) {
+        ud_suffix = lexeme.substr(body_end);
+        is_unsigned = false;
+        long_count = 0;
+        has_size = false;
+    }
+    // Raw and character-pack numeric UDLs consume spelling, not a numeric
+    // value. Defer their range check until the cooked protocol is selected.
+    if (overflow && ud_suffix.empty()) return std::nullopt;
     IntegerValue value;
+    value.magnitude_overflow = overflow;
     value.magnitude = magnitude;
     value.is_unsigned = is_unsigned;
     if (has_size) {
@@ -156,6 +169,8 @@ std::optional<IntegerValue> parse_integer_literal(std::string_view lexeme) {
         value.width = IntegerValue::Width::Int;
     }
     value.ud_suffix = ud_suffix;
+    if (!ud_suffix.empty())
+        value.ud_spelling_begin = lexeme.data();
     return value;
 }
 
@@ -328,6 +343,12 @@ std::optional<FloatingValue> parse_floating_literal(std::string_view lexeme) {
         ud_suffix = lexeme.substr(suffix_end, k - suffix_end);
     }
 
+    // As for integer literals, the entire identifier is the UDL suffix.
+    if (!ud_suffix.empty()) {
+        ud_suffix = lexeme.substr(body_end);
+        width = FloatingValue::Width::Double;
+    }
+
     // strtod doesn't understand `'` digit separators, so strip them.
     std::string clean;
     clean.reserve(numeric_end);
@@ -346,6 +367,8 @@ std::optional<FloatingValue> parse_floating_literal(std::string_view lexeme) {
     result.value = value;
     result.width = width;
     result.ud_suffix = ud_suffix;
+    if (!ud_suffix.empty())
+        result.ud_spelling_begin = lexeme.data();
     return result;
 }
 

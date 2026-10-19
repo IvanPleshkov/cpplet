@@ -1,0 +1,11 @@
+// #2214: a suffix declared only after its use is not a candidate.
+struct Value { int n; };
+int main() {
+    auto raw = 42_raw;
+    auto pack = 42_pack;
+    auto cooked = 42_cooked;
+    return raw.n + pack.n + cooked.n;
+}
+Value operator""_raw(const char*) { return Value{14}; }
+template<char... C> Value operator""_pack() { return Value{14}; }
+Value operator""_cooked(unsigned long long) { return Value{14}; }

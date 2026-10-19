@@ -1,4 +1,4 @@
 IntegerLiteral 42 (int) ud=X 1:1
-IntegerLiteral 42 (unsigned int) ud=U 1:5
-IntegerLiteral 42 (long long) ud=L 1:10
+IntegerLiteral 42 (int) ud=UU 1:5
+IntegerLiteral 42 (int) ud=LLL 1:10
 EndOfFile 2:1

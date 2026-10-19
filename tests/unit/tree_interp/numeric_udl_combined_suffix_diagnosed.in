@@ -1,0 +1,3 @@
+// #2214: the suffix identifier cannot be split into ULL/f plus _value.
+int operator""_value(const char*) { return 42; }
+int main() { return 42ULL_value + 1.0f_value; }

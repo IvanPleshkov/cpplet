@@ -100,6 +100,25 @@ struct Scope {
     // visits a `UsingDirective` (`using namespace X;`); a
     // using-DECLARATION is a `UsingDecl` and never lands here.
     std::vector<Scope*> using_directives;
+    // Position of each explicit import, independently of the imported
+    // declaration's own position. Repeated imports may come from distinct
+    // TUs. Exactly one target is set; implicit namespace visibility has no
+    // record and remains unrestricted.
+    struct UsingOrigin {
+        Declaration* declaration = nullptr;
+        Scope* nominated = nullptr;
+        std::uint32_t tu = 0;
+        std::uint32_t order = 0;
+    };
+    std::vector<UsingOrigin> using_origins;
+    void note_using_origin(Declaration* declaration, Scope* nominated,
+                           std::uint32_t tu, std::uint32_t order) {
+        for (const auto& origin : using_origins)
+            if (origin.declaration == declaration && origin.nominated == nominated
+                && origin.tu == tu && origin.order == order) return;
+        using_origins.push_back({declaration, nominated, tu, order});
+    }
+
     // #1759 — parallel to `using_directives`: the TUs that WROTE each
     // directive, when this is a namespace / global scope that `--program`
     // shares between TUs. `using namespace a;` in TU 1's file scope
@@ -205,12 +224,16 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             == 216,
+                             == 240,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif
     if (Declaration* t = decl(src.owning_decl)) s.owning_decl = t;
     for (auto& p : s.using_directives) p = scope(p);
+    for (auto& origin : s.using_origins) {
+        if (Declaration* d = decl(origin.declaration)) origin.declaration = d;
+        origin.nominated = scope(origin.nominated);
+    }
     for (auto& p : s.inline_namespace_children) p = scope(p);
     s.anon_namespace_scope = scope(src.anon_namespace_scope);
     s.lambda_enclosing = scope(src.lambda_enclosing);

@@ -2180,7 +2180,9 @@ bool wrapped_template_id_head(const Node& wrapped,
     }
     if (!head || head->kind != NodeKind::TemplateId) return false;
     if (head->children.size() < 2) return false;
-    if (head->children[0]->kind != NodeKind::NameRef) return false;
+    const Node& name = *head->children[0];
+    if (name.kind != NodeKind::NameRef
+        && !(name.kind == NodeKind::OperatorName && !name.ud_suffix.empty())) return false;
     out_name = head->children[0].get();
     out_args = head->children[1].get();
     return true;
@@ -2404,7 +2406,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             // picks the first one whose template-param count matches
             // the spec's arg count — a pragmatic placeholder until
             // proper signature-based disambiguation lands.
-            const std::string_view nm = spec_name->text;
+            const std::string_view nm = name_of(*spec_name, st);
             Declaration* primary = nullptr;
             if (const auto* hit = parent->find_direct(nm)) {
                 const std::size_t spec_arg_count =
@@ -3064,6 +3066,8 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
                         d->introduced_scope);
                 }
                 st.note_tu_directive(current, at, &node);
+                current->note_using_origin(nullptr, d->introduced_scope,
+                                             node.tu_index, node.tu_order);
                 return true;
             }
         }
@@ -3085,6 +3089,7 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
         bool dup = false;
         for (Declaration* e : slot) { if (e == dd) { dup = true; break; } }
         if (!dup) slot.push_back(dd);
+        current->note_using_origin(dd, nullptr, node.tu_index, node.tu_order);
     }
     return true;
 }

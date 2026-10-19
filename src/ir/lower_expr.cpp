@@ -95,15 +95,9 @@ TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
 // `chrono::day{13} == 13d` was false while `day{13} == day{13}` was
 // true (#498).
 //
-// Two forms are expanded: the cooked single-parameter one, and the
-// two-parameter STRING form `operator""_s(const charT*, size_t)`
-// ([lex.ext]/5) — the lowered `StringConst` is already a pointer to
-// the literal's bytes, and the length comes off the AST node
-// (#678). The raw form (`operator""_x(const char*)` applied to a
-// NUMERIC literal) needs the literal's spelling, which the lowered
-// constant no longer carries; `resolve_udl` picks by arity as well,
-// so it normally never gets pinned here, and bailing keeps today's
-// raw-constant behaviour for it.
+// Numeric cooked, raw-spelling and character-pack forms use the same
+// protocol argument builder as semantic resolution (#2214). Character and
+// two-parameter string literals retain their existing cooked expansion.
 // c3 — the class `std::meta::info` names, for the `^^X` prvalue. Looked
 // up once, qualified from the global scope (the type is
 // `std::meta::info` whatever scope the `^^` is written in), and lowered
@@ -150,14 +144,33 @@ IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     const bool string_form = (n.kind == NodeKind::StringLit
                               && target->params.size() == 2
                               && target->params[0] && target->params[1]);
-    if (!string_form
+    const bool numeric_pack = (n.kind == NodeKind::IntegerLit || n.kind == NodeKind::FloatLit)
+        && target->params.empty();
+    if (!string_form && !numeric_pack
         && (target->params.size() != 1 || !target->params[0])) {
         return nullptr;
     }
 
+    NodePtr numeric_args;
+    const Node* argument = &n;
+    if (n.kind == NodeKind::IntegerLit || n.kind == NodeKind::FloatLit) {
+        const NumericLiteralProtocol protocol = numeric_literal_protocol(
+            *n.resolved_decl, n, st_, current_scope_);
+        numeric_args = numeric_literal_arguments(n, protocol);
+        if (!numeric_args) return nullptr;
+        if (protocol == NumericLiteralProtocol::CharacterPack) {
+            auto call = make_node(IrKind::Call, n);
+            call->callee = target;
+            call->type = target->return_type;
+            return call;
+        }
+        if (numeric_args->children.size() != 1) return nullptr;
+        const Node& owned_args = own_synth_node(std::move(numeric_args));
+        argument = owned_args.children[0].get();
+    }
     const Node* prev = udl_expanding_;
     udl_expanding_ = &n;
-    IrNodePtr arg = lower_expr(n);
+    IrNodePtr arg = lower_expr(*argument);
     udl_expanding_ = prev;
     if (!arg || arg->kind == IrKind::Placeholder) return nullptr;
 

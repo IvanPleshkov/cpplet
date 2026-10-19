@@ -1,0 +1,24 @@
+// #2214: real operator results determine auto types and reference identity.
+int calls = 0;
+int value = 40;
+using Text = const char*;
+Text operator""_text(Text spelling) { ++calls; return spelling; }
+int& operator""_reference(const char*) { ++calls; return value; }
+struct Box { int n; };
+namespace literals {
+template<char... Chars> Box operator""_box() {
+    ++calls;
+    return {40 + sizeof...(Chars)};
+}
+}
+using literals::operator""_box;
+int main() {
+    auto text = 00123_text;
+    if (text[0] != '0' || text[1] != '0' || text[2] != '1'
+        || text[3] != '2' || text[4] != '3' || text[5] != 0) return 50;
+    auto& reference = 42_reference;
+    reference += 2;
+    if (value != 42) return 51;
+    auto box = 42_box;
+    return box.n == 42 && calls == 3 ? 42 : 52;
+}

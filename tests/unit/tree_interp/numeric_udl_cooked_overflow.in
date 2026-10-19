@@ -1,0 +1,4 @@
+// #2214: text protocols permit huge bodies; cooked conversion still must fit.
+int operator""_cooked(unsigned long long) { return 42; }
+int operator""_cooked(const char*) { return 42; }
+int main() { return 999999999999999999999999999999999_cooked; }

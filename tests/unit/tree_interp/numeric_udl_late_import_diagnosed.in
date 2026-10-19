@@ -1,0 +1,20 @@
+// #2214: importing an earlier operator after its use does not expose it.
+struct Value { int n; };
+namespace source {
+Value operator""_raw(const char*) { return Value{42}; }
+template<char... C> Value operator""_pack() { return Value{42}; }
+Value operator""_cooked(unsigned long long) { return Value{42}; }
+}
+namespace raw_use {
+int f() { auto v = 42_raw; return v.n; }
+using source::operator""_raw;
+}
+namespace pack_use {
+int f() { auto v = 42_pack; return v.n; }
+using namespace source;
+}
+namespace cooked_use {
+int f() { auto v = 42_cooked; return v.n; }
+using source::operator""_cooked;
+}
+int main() { return raw_use::f() + pack_use::f() + cooked_use::f(); }

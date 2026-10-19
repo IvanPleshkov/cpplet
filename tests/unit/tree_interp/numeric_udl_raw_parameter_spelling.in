@@ -1,0 +1,14 @@
+// #2214: raw protocol identity uses adjusted parameter types and namespaces.
+int calls = 0;
+int operator""_array_forward(const char[]);
+int operator""_array_forward(const char* p) { ++calls; return p[0] == '4' ? 7 : 50; }
+int operator""_pointer_forward(const char*);
+int operator""_pointer_forward(const char p[]) { ++calls; return p[0] == '4' ? 7 : 50; }
+int operator""_bounded(const char p[7]) { ++calls; return p[0] == '4' ? 7 : 50; }
+using Text = const char[7];
+int operator""_alias(Text p) { ++calls; return p[0] == '4' ? 7 : 50; }
+int main() {
+    if (42_array_forward != 7 || 42_pointer_forward != 7) return 51;
+    if (42_bounded != 7 || 42_alias != 7) return 52;
+    return calls == 4 ? 42 : 53;
+}

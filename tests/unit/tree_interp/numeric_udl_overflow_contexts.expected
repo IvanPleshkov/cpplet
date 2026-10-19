@@ -1,0 +1,6 @@
+<unknown>:3:41: error: integer user-defined literal exceeds unsigned long long range
+<unknown>:5:27: error: integer user-defined literal exceeds unsigned long long range
+<unknown>:7:49: error: integer user-defined literal exceeds unsigned long long range
+<unknown>:8:42: error: integer user-defined literal requires a raw or template literal operator
+<unknown>:11:46: error: call to deleted numeric literal operator
+<unknown>:12:52: error: call to deleted numeric literal operator

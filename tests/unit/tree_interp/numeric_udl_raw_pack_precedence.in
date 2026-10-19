@@ -1,0 +1,27 @@
+// #2214: protocol precedence and cached pack instances cannot discard calls.
+int calls = 0;
+int operator""_raw(const char*) { ++calls; return 7; }
+int operator""_raw(long double) { calls += 100; return 0; }
+template<char... Chars> int operator""_pack() { ++calls; return 7; }
+int operator""_pack(long double) { calls += 100; return 0; }
+int operator""_cooked(const char*) { calls += 100; return 0; }
+template<char... Chars> int operator""_cooked() { calls += 100; return 0; }
+int operator""_cooked(unsigned long long n) { ++calls; return n == 42 ? 7 : 50; }
+int operator""_cooked(long double n) { ++calls; return n == 1.25L ? 7 : 50; }
+template<char...> int operator""_unnamed() { ++calls; return 7; }
+template<char... Chars> requires(sizeof...(Chars) == 2)
+int operator""_constrained() { ++calls; return 7; }
+template<class T> int from_instance() { return 42_pack; }
+template<class T> struct Unused {
+    int unused() { return 42_raw; }
+    int used() { return 7; }
+};
+int main() {
+    if (42_raw != 7 || 42_pack != 7) return 50;
+    if (42_cooked != 7 || 1.25_cooked != 7) return 51;
+    if (42_unnamed != 7 || 42_constrained != 7) return 52;
+    if (from_instance<int>() != 7) return 53;
+    Unused<int> unused;
+    if (unused.used() != 7) return 54;
+    return calls == 7 ? 42 : 55;
+}

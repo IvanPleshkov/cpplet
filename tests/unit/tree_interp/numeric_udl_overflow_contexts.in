@@ -1,0 +1,13 @@
+// #2214: deferred numeric range checks must survive unused and unevaluated contexts.
+int operator""_cooked(unsigned long long) { return 42; }
+template<class T> int unused() { return 18446744073709551658_cooked; }
+template<class T> struct Box {
+    int unused() { return 18446744073709551658_cooked; }
+};
+template<class T> concept HasValue = requires { 18446744073709551658_cooked; };
+template<class T> int missing() { return 18446744073709551658_missing; }
+int operator""_deleted_raw(const char*) = delete;
+template<char... Chars> int operator""_deleted_pack() = delete;
+template<class T> int deleted_raw() { return 18446744073709551658_deleted_raw; }
+template<class T> concept DeletedPack = requires { 18446744073709551658_deleted_pack; };
+int main() { return 42; }

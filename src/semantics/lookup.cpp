@@ -84,6 +84,7 @@ struct WalkScratch {
     // #1759 — the asking TU, for the per-directive TU stamp
     // (`Scope::using_directive_tus`); 0 = no TU context, no filter.
     std::uint32_t tu = 0;
+    std::uint32_t using_before_order = 0;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -1355,7 +1356,38 @@ bool capture_filtered(const Scope* s) {
 // same name land in one union — the ambiguity of /6 stays visible.
 // #1759 — a directive another TU wrote in a scope `--program` shares
 // nominates nothing for the asking TU.
-void push_tu_directives(const Scope* t, std::uint32_t tu,
+// Imports carry their own point of declaration: the nominated function
+// may have been declared much earlier in another namespace. An unstamped
+// origin is conservatively visible, matching declaration-order filtering.
+bool using_origin_visible(const Scope* s, const Declaration* declaration,
+                           const Scope* nominated, std::uint32_t tu,
+                           std::uint32_t order) {
+    if (!order || scope_pred::is_class(s)) return true;
+    bool recorded = false;
+    for (const auto& origin : s->using_origins) {
+        if (origin.declaration != declaration || origin.nominated != nominated) continue;
+        recorded = true;
+        if ((!tu || !origin.tu || origin.tu == tu)
+            && (!origin.order || origin.order < order)) return true;
+    }
+    return !recorded;
+}
+
+bool using_declaration_visible(const Scope* s, const Declaration* d,
+                                std::uint32_t tu, std::uint32_t order) {
+    if (!order || !d || d->owning_scope == s) return true;
+    // find_direct may have folded an inline namespace's bucket. Read the
+    // provenance from that actual bucket, just as the ordinary lookup does.
+    if (s->by_name.find(d->name) == s->by_name.end()) {
+        for (const Scope* child : s->inline_namespace_children) {
+            if (child->find_direct(d->name))
+                return using_declaration_visible(child, d, tu, order);
+        }
+    }
+    return using_origin_visible(s, d, nullptr, tu, order);
+}
+
+void push_tu_directives(const Scope* t, std::uint32_t tu, std::uint32_t order,
                         std::vector<const Scope*>& work) {
     const std::size_t n = t->using_directives.size();
     const std::size_t stamped = t->using_directive_tus.size();
@@ -1363,14 +1395,15 @@ void push_tu_directives(const Scope* t, std::uint32_t tu,
         if (tu != 0 && i < stamped && !t->using_directive_tus[i].has(tu)) {
             continue;
         }
-        work.push_back(t->using_directives[i]);
+        if (using_origin_visible(t, nullptr, t->using_directives[i], tu, order))
+            work.push_back(t->using_directives[i]);
     }
 }
 
 void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
     std::vector<const Scope*>& work = scratch.ud_work;
     work.clear();
-    push_tu_directives(t, scratch.tu, work);
+    push_tu_directives(t, scratch.tu, scratch.using_before_order, work);
     while (!work.empty()) {
         const Scope* n = work.back();
         work.pop_back();
@@ -1381,7 +1414,7 @@ void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
         }
         scratch.ud_seen.push_back(n);
         scratch.ud_pending.push_back(n);
-        push_tu_directives(n, scratch.tu, work);
+        push_tu_directives(n, scratch.tu, scratch.using_before_order, work);
     }
 }
 
@@ -1525,13 +1558,20 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 }
             }
             const bool any_foreign = has_foreign_tu_local(*direct, tu);
-            if (any_dtor || any_foreign) {
+            bool late_import = false;
+            if (scratch.using_before_order) {
+                for (Declaration* d : *direct)
+                    if (!using_declaration_visible(s, d, tu, scratch.using_before_order))
+                        late_import = true;
+            }
+            if (any_dtor || any_foreign || late_import) {
                 scratch.nodtor.clear();
                 for (Declaration* d : *direct) {
                     if (!is_invisible_dtor_entry(d)
                         && !(strip_own_ctors
                              && is_inherited_invisible_ctor_entry(d))
-                        && visible_in_tu(d, tu)) {
+                        && visible_in_tu(d, tu)
+                        && using_declaration_visible(s, d, tu, scratch.using_before_order)) {
                         scratch.nodtor.push_back(d);
                     }
                 }
@@ -1553,7 +1593,8 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                             s->find_direct_inline_children(name)) {
                         for (Declaration* d : *inl) {
                             if (!is_invisible_dtor_entry(d)
-                                && visible_in_tu(d, tu)) {
+                                && visible_in_tu(d, tu)
+                                && using_declaration_visible(s, d, tu, scratch.using_before_order)) {
                                 scratch.nodtor.push_back(d);
                             }
                         }
@@ -1631,6 +1672,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             const auto* udh = ud->find_direct(name);
             if (!udh) continue;
             for (Declaration* d : *udh) {
+                if (!using_declaration_visible(ud, d, tu, scratch.using_before_order)) continue;
                 bool dup = false;
                 for (Declaration* e : scratch.uni) {
                     if (e == d) { dup = true; break; }
@@ -1914,6 +1956,7 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     // `alias_target_scope` runs a nested walk_chain (#387).
     bool first_ambiguous = false;
     WalkScratch scratch;
+    scratch.using_before_order = req.using_before_order;
     const auto* first = walk_chain(req.from_scope, req.path[0],
                                     first_ambiguous, scratch, tu);
     if (!first) return result;

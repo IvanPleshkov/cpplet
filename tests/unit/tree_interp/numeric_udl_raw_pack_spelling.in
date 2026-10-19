@@ -1,0 +1,43 @@
+// #2214: raw and character-pack calls retain the original numeric spelling.
+int calls = 0;
+const char* expected;
+int check(const char* spelling) {
+    ++calls;
+    int i = 0;
+    for (; expected[i]; ++i) if (spelling[i] != expected[i]) return 50;
+    return spelling[i] ? 51 : 7;
+}
+int operator""_raw(const char* spelling) { return check(spelling); }
+template<char... Chars> int operator""_pack() {
+    char spelling[] = {Chars..., 0};
+    return check(spelling);
+}
+#define JOIN_UDL_INNER(a, b) a##b
+#define JOIN_UDL(a, b) JOIN_UDL_INNER(a, b)
+int main() {
+    expected = "42";
+    if (42_raw != 7 || 42_pack != 7) return 50;
+    expected = "042";
+    if (042_raw != 7 || 042_pack != 7) return 51;
+    expected = "0xAb'Cd";
+    if (0xAb'Cd_raw != 7 || 0xAb'Cd_pack != 7) return 52;
+    expected = "0b10101";
+    if (0b10101_raw != 7 || 0b10101_pack != 7) return 53;
+    expected = "1.2E+03";
+    if (1.2E+03_raw != 7 || 1.2E+03_pack != 7) return 54;
+    expected = "1.2'3E+4";
+    if (1.2'3E+4_raw != 7 || 1.2'3E+4_pack != 7) return 55;
+    expected = ".5";
+    if (.5_raw != 7 || .5_pack != 7) return 56;
+    expected = "1.";
+    if (1._raw != 7 || 1._pack != 7) return 57;
+    expected = "0x1.aP-3";
+    if (0x1.aP-3_raw != 7 || 0x1.aP-3_pack != 7) return 58;
+    expected = "999999999999999999999999999999999";
+    if (999999999999999999999999999999999_raw != 7 || 999999999999999999999999999999999_pack != 7) return 59;
+    expected = "42";
+    if (42_raw != 7 || 42_pack != 7) return 60;
+    expected = "0xAB";
+    if (JOIN_UDL(0xAB, _raw) != 7 || JOIN_UDL(0xAB, _pack) != 7) return 61;
+    return calls == 24 ? 42 : 62;
+}

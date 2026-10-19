@@ -1,0 +1,14 @@
+// #2214: a sole unnamed void denotes an empty parameter list.
+int calls = 0;
+template<char... Chars> int operator""_value(void) {
+    ++calls;
+    return sizeof...(Chars) + 5;
+}
+int ordinary(void) { ++calls; return 7; }
+int main() {
+    if (42_value != 7) return 50;
+    int (*pointer)(void) = ordinary;
+    if (pointer() != 7) return 51;
+    (void)42_value;
+    return calls == 3 ? 42 : 52;
+}

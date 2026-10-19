@@ -1,0 +1,11 @@
+// #2214: the existing specialization engine selects the literal's exact pack.
+int calls = 0;
+template<char... Chars> int operator""_value() { ++calls; return sizeof...(Chars) + 20; }
+template<> int operator""_value<'4', '2'>() { ++calls; return 7; }
+int main() {
+    if (41_value != 22) return 50;
+    if (42_value != 7) return 51;
+    if (042_value != 23) return 52;
+    if (42_value != 7) return 53;
+    return calls == 4 ? 42 : 54;
+}

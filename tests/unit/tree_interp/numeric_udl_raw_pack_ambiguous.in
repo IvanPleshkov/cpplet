@@ -1,0 +1,4 @@
+// #2214: without a cooked operator raw and character-pack lookup is ambiguous.
+int operator""_both(const char*) { return 7; }
+template<char... Chars> int operator""_both() { return 8; }
+int main() { return 42_both; }

@@ -1,4 +1,4 @@
-IntegerLiteral 42 (ptrdiff_t) ud=l 1:1
-IntegerLiteral 42 (long) ud=z 1:6
-IntegerLiteral 42 (ptrdiff_t) ud=z 1:11
+IntegerLiteral 42 (int) ud=zl 1:1
+IntegerLiteral 42 (int) ud=lz 1:6
+IntegerLiteral 42 (int) ud=zz 1:11
 EndOfFile 2:1

@@ -34,6 +34,9 @@ struct LookupRequest {
     // sides means "no TU distinction" and nothing is filtered, which is
     // exactly what every single-TU run gets.
     std::uint32_t tu = 0;
+    // Opt-in import visibility at a stamped TU position. Ordinary lookup
+    // keeps its historical policy; numeric literal lookup supplies this.
+    std::uint32_t using_before_order = 0;
 };
 
 struct LookupResult {

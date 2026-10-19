@@ -1,0 +1,3 @@
+<unknown>:9:20: error: no matching literal operator for integer user-defined literal
+<unknown>:13:20: error: no matching literal operator for integer user-defined literal
+<unknown>:17:20: error: no matching literal operator for integer user-defined literal

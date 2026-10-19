@@ -900,7 +900,8 @@ struct NodePayload {
     // Per-kind payload. Each kind uses only a subset; others are zero/empty.
     KeywordId keyword_id = KeywordId::Invalid;   // TokenKw, BuiltinType
     PunctuatorId punct_id = PunctuatorId::Invalid; // TokenPunct
-    std::string_view text;                        // TokenId, NameRef
+    std::string_view text;                        // names, decoded strings/chars;
+                                                 // numeric UDL source body (#2214)
     std::int64_t int_value = 0;                   // TokenIntLit, IntegerLit
     double float_value = 0.0;                     // TokenFloatLit, FloatLit
     // C++ user-defined-literal suffix (e.g. `_kg` on `42_kg`). Set
@@ -919,6 +920,9 @@ struct NodePayload {
     // class's SIZE (constraint.cpp `sizeof_of_empty_class`) decline
     // instead of answering 1 for a class whose size it does not know.
     bool has_alignment_spec = false;
+    // #2214: numeric UDL spelling is valid for raw/pack protocols even when
+    // its integer value exceeds uint64_t; the cooked protocol must reject it.
+    bool literal_magnitude_overflow = false;
     // Slice-2 marker: set on a `NameRef` (or other simple leaf) when the
     // resolver determines it refers to a template parameter — i.e. its
     // meaning depends on later substitution. Future substitution pass

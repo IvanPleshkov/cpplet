@@ -275,6 +275,10 @@ NodePtr wrap_token_as_node(const Token& token) {
             const auto& iv = std::get<IntegerValue>(token.payload);
             node->int_value = static_cast<std::int64_t>(iv.magnitude);
             node->ud_suffix = iv.ud_suffix;
+            node->literal_magnitude_overflow = iv.magnitude_overflow;
+            if (iv.ud_spelling_begin)
+                node->text = std::string_view(iv.ud_spelling_begin,
+                    static_cast<std::size_t>(iv.ud_suffix.data() - iv.ud_spelling_begin));
             // Carry the lexer's sign / width over to the AST node
             // so the picker and tree-interp can recover the
             // literal's static type. `0x80000000u` must round-trip
@@ -348,6 +352,9 @@ NodePtr wrap_token_as_node(const Token& token) {
             const auto& fv = std::get<FloatingValue>(token.payload);
             node->float_value = fv.value;
             node->ud_suffix = fv.ud_suffix;
+            if (fv.ud_spelling_begin)
+                node->text = std::string_view(fv.ud_spelling_begin,
+                    static_cast<std::size_t>(fv.ud_suffix.data() - fv.ud_spelling_begin));
             // Carry the lexer-detected width into the leaf so
             // infer_type / overload resolution can distinguish
             // `3.14f` (float) from `3.14` (double) and `3.14L`

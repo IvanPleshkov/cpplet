@@ -1,0 +1,6 @@
+// #2214: identical adjusted signatures in different namespaces are ambiguous.
+namespace first { int operator""_value(const char*) { return 7; } }
+namespace second { int operator""_value(const char[]) { return 8; } }
+using first::operator""_value;
+using second::operator""_value;
+int main() { return 42_value; }

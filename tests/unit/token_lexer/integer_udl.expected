@@ -1,6 +1,6 @@
 IntegerLiteral 42 (int) ud=_km 1:1
 IntegerLiteral 255 (int) ud=_color 1:7
 IntegerLiteral 1 (int) ud=_mi 1:18
-IntegerLiteral 100 (unsigned long long) ud=_id 1:23
-IntegerLiteral 42 (size_t) ud=_size 1:33
+IntegerLiteral 100 (int) ud=ULL_id 1:23
+IntegerLiteral 42 (int) ud=uz_size 1:33
 EndOfFile 2:1
