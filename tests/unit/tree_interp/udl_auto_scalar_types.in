@@ -1,0 +1,27 @@
+// #2207: auto must use the selected literal operator's result type.
+long operator""_integer(unsigned long long n) { return (long)n + 1; }
+int operator""_float(long double n) { return (int)n + 1; }
+long operator""_character(char) { return 42; }
+long operator""_string(const char*, unsigned long n) { return (long)n + 40; }
+int pick(long) { return 1; }
+int pick(int) { return 2; }
+int pick(char) { return 3; }
+int pick(double) { return 4; }
+int pick(const char*) { return 5; }
+int main() {
+    auto integer = 41_integer;
+    auto floating = 41.0_float;
+    auto character = 'A'_character;
+    auto string = "hi"_string;
+    if (pick(integer) != 1 || integer != 42) return 50;
+    if (pick(floating) != 2 || floating != 42) return 51;
+    if (pick(character) != 1 || character != 42) return 52;
+    if (pick(string) != 1 || string != 42) return 53;
+    // Direct calls and explicitly typed initializers retain their behavior.
+    if (pick('A'_character) != 1 || pick(41.0_float) != 2) return 54;
+    long typed_integer = 41_integer;
+    int typed_float = 41.0_float;
+    long typed_string = "hi"_string;
+    if (typed_integer != 42 || typed_float != 42 || typed_string != 42) return 55;
+    return 42;
+}

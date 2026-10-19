@@ -13523,7 +13523,11 @@ void walk(SymbolTable& st,
             || node.kind == NodeKind::FloatLit
             || node.kind == NodeKind::StringLit
             || node.kind == NodeKind::CharLit)) {
+        const Declaration* before = node.resolved_decl;
         resolve_udl(st, node, here);
+        // #2207: this pin can be the only progress that makes a pending
+        // auto initializer inferable. Keep the next auto hop reachable.
+        if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     }
 
     // w73 — an argument template-id that identifies ONE specialisation

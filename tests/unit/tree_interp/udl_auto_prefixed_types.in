@@ -1,0 +1,29 @@
+// #2207/#2203: repeated UDL ranking uses raw prefix types; auto uses results.
+long operator""_cross(char) { return 21; }
+char operator""_cross(char8_t) { return 22; }
+char8_t operator""_cross(char16_t) { return 23; }
+char16_t operator""_cross(char32_t) { return 24; }
+char32_t operator""_cross(wchar_t) { return 25; }
+int pick(long) { return 1; }
+int pick(char) { return 2; }
+int pick(char8_t) { return 3; }
+int pick(char16_t) { return 4; }
+int pick(char32_t) { return 5; }
+int pick(wchar_t) { return 6; }
+int main() {
+    auto a = 'A'_cross;
+    auto b = u8'A'_cross;
+    auto c = u'A'_cross;
+    auto d = U'A'_cross;
+    auto e = L'A'_cross;
+    if (pick(a) != 1 || a != 21) return 50;
+    if (pick(b) != 2 || b != 22) return 51;
+    if (pick(c) != 3 || c != 23) return 52;
+    if (pick(d) != 4 || d != 24) return 53;
+    if (pick(e) != 5 || e != 25) return 54;
+    if (pick(u'A'_cross) != 3 || pick(L'A'_cross) != 5) return 55;
+    // Ordinary prefixed literals must still keep their own types.
+    if (pick(u8'A') != 3 || pick(u'A') != 4) return 56;
+    if (pick(U'A') != 5 || pick(L'A') != 6) return 57;
+    return 42;
+}

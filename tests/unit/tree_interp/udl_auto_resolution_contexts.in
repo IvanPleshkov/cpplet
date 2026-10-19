@@ -1,0 +1,27 @@
+// #2207: deferred UDL result inference reaches function, instance and closure autos.
+struct Value { int value; };
+Value operator""_box(unsigned long long n) { return Value{(int)n}; }
+int shared = 41;
+int& operator""_ref(char) { return shared; }
+auto make_value() { return 42_box; }
+template<class T> int from_instance(T n) {
+    auto value = 40_box;
+    return value.value + n;
+}
+int main() {
+    auto value = make_value();
+    if (value.value != 42) return 50;
+    if (from_instance(2) != 42) return 51;
+    auto closure = [value = 42_box]() { return value.value; };
+    if (closure() != 42) return 52;
+    auto& ref = 'A'_ref;
+    ref = 42;
+    if (shared != 42) return 53;
+    decltype(auto) exact = 'A'_ref;
+    exact = 43;
+    if (shared != 43) return 54;
+    auto copied = 'A'_ref;
+    copied = 44;
+    if (shared != 43 || copied != 44) return 55;
+    return 42;
+}

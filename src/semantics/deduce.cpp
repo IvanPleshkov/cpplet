@@ -3347,12 +3347,16 @@ NodePtr infer_type(const Node& expr,
     // `operator==` for `day{13} == 13d`, and the comparison silently
     // fell back to a builtin `==` between a struct and an int (#498).
     if (!expr.ud_suffix.empty()
-        && expr.resolved_decl
-        && expr.resolved_decl->ast_node
         && (expr.kind == NodeKind::IntegerLit
             || expr.kind == NodeKind::FloatLit
             || expr.kind == NodeKind::CharLit
             || expr.kind == NodeKind::StringLit)) {
+        // #2207: auto inference also runs before resolve_udl. The raw
+        // literal type is not an approximation of the operator's result:
+        // committing it would permanently replace the auto anchor. Wait
+        // for the operator pin; resolve_udl ranks its suffix-free clone.
+        if (!expr.resolved_decl || !expr.resolved_decl->ast_node)
+            return nullptr;
         const Node& fn = *expr.resolved_decl->ast_node;
         if ((fn.kind == NodeKind::FuncDef
              || fn.kind == NodeKind::FuncDecl)
@@ -3362,6 +3366,7 @@ NodePtr infer_type(const Node& expr,
                 return ret;
             }
         }
+        return nullptr;
     }
     switch (expr.kind) {
         case NodeKind::ThisExpr:

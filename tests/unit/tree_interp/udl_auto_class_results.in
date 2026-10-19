@@ -1,0 +1,22 @@
+// #2207: UDL pins alone must advance the auto-resolution fixpoint.
+struct Value { int value; };
+Value operator""_integer_box(unsigned long long n) { return Value{(int)n}; }
+Value operator""_float_box(long double n) { return Value{(int)n}; }
+Value operator""_char_box(char c) { return Value{(int)c}; }
+Value operator""_box(const char*, unsigned long n) { return Value{(int)n}; }
+Value operator""_box(const wchar_t*, unsigned long n) { return Value{(int)n + 10}; }
+Value operator""_box(const char16_t*, unsigned long n) { return Value{(int)n + 20}; }
+int main() {
+    auto integer = 42_integer_box;
+    auto floating = 42.0_float_box;
+    auto character = '*'_char_box;
+    auto string = "hi"_box;
+    auto wide = L"hi"_box;
+    auto utf16 = u"hi"_box;
+    if (integer.value != 42 || floating.value != 42) return 50;
+    if (character.value != 42 || string.value != 2) return 51;
+    if (wide.value != 12 || utf16.value != 22) return 52;
+    Value typed = 42_integer_box;
+    if (typed.value != 42 || (42_integer_box).value != 42) return 53;
+    return 42;
+}
