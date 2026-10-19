@@ -1,0 +1,7 @@
+struct Target { int value = 0; int mutate() { return ++value; } };
+struct Owner {
+    Target target;
+    const Target* operator->() const { return &target; }
+    Target* operator->() { return &target; }
+};
+int main() { const Owner owner{}; return owner->mutate() + 41; }
