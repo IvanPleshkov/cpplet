@@ -26,9 +26,11 @@ namespace ns { class Q { static int q() { return 1; } public: static int r() { r
 struct S { static int s() { return 5; } };
 int review_round1();
 int review_round3();
+int review_round4();
 int main() {
     if (int r = review_round1()) return r;
     if (int r = review_round3()) return r;
+    if (int r = review_round4()) return r;
     if (C::pub() != 3) return 50;
     if (C::ov(1) != 1) return 51;
     if (ff() != 3) return 52;
@@ -83,5 +85,35 @@ int review_round3() {
     if (RZ::z() != 42 || rh<int>() != 42) return 71;
     if (rfriend_of_derived() != 42) return 72;
     if (RB::f() != 1) return 73;
+    return 0;
+}
+// round 4 — each was falsely rejected by round 3.
+class UB { protected: int g() { return 42; } int x = 42; };
+class UC : public UB { public: using UB::g; using UB::x; };   // re-exported
+class VB { static int f() { return 42; } int g() { return 42; } friend class VC; };
+class VC : public VB { public: using VB::f; using VB::g; };
+namespace wns { int wf(); }
+class WC { friend int wns::wf(); friend int wd(int);
+           static int p() { return 42; } int v = 42; };
+namespace wns { int wf() { WC c; return WC::p() + c.v - 42; } }  // qualified friend
+int wd(int x = WC::p());                                        // friend's default arg
+int wd(int x) { return x; }
+template<class T> int wh(T) { return 0; }
+template int wh<int(*)()>(decltype(&WC::p));                    // explicit instantiation
+template<int (*F)()> int wv = 0;
+class XC { static int p() { return 42; } };
+template<> int wv<&XC::p> = 42;                                 // variable-template spec
+template<> int wh(decltype(&XC::p)) { return 42; }              // deduced explicit spec
+class EB { protected: static int s() { return 42; } };
+class ED : public EB { friend int via_ed(ED&); };
+int via_ed(ED&) { EB b; return b.s(); }                         // protected static via object
+int review_round4() {
+    UC u; UC* up = &u;
+    if (u.g() != 42 || u.x != 42 || up->g() != 42) return 80;
+    VC v;
+    if (VC::f() != 42 || v.g() != 42) return 81;
+    if (wns::wf() != 42 || wd() != 42) return 82;
+    ED e;
+    if (via_ed(e) != 42) return 84;
     return 0;
 }

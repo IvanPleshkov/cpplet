@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -32,10 +33,11 @@ using ast_helpers::child_at;   // #1052 D1 — one definition
 // ([class.friend]), the only contexts outside the class this pass walks
 // that may still reach its private members: a friend CLASS's members
 // are class bodies or out-of-line member definitions, which `walk`
-// skips anyway, and a friend member of another class (`friend int
-// Y::m();`) is an out-of-line definition too. Bases do not matter
-// either: every check below reads the class's OWN declarations of the
-// name, which hide an inherited one. False when the class has no body
+// skips anyway. Bases do not matter either: every check below reads the
+// class's OWN declarations of the name, which hide an inherited one —
+// and a using-declaration's entry (whose Declaration is the BASE's,
+// carrying the base's access, not the using-declaration's) makes the
+// check bail. False when the class has no body
 // or a friend declaration has a shape this reader cannot name
 // (`friend Y;` and `friend int f(int), g();` stay unfolded) — then the
 // class is not judged at all.
@@ -88,7 +90,15 @@ bool friend_function_names(const Node& cls,
             }
         }
         if (!name) return false;
-        if (name->kind == NodeKind::QualifiedName) continue;
+        // `friend int ns::f();` / `friend int ::g();` — recorded by its
+        // LEAF name, so a same-named function elsewhere is only ever
+        // left unjudged, never judged wrongly. (A friend member of
+        // another class, `friend int Y::m();`, lands here too: its
+        // out-of-line definition is skipped by `walk` anyway.)
+        if (name->kind == NodeKind::QualifiedName && !name->children.empty()) {
+            name = name->children.back().get();
+            if (!name) return false;
+        }
         if (name->kind != NodeKind::NameRef || name->text.empty()) return false;
         out.push_back(name->text);
     }
@@ -139,15 +149,30 @@ struct Checker {
     // The namespace-scope function whose body is being walked (empty
     // outside one) — matched by NAME against a class's friends.
     mutable std::string_view fn_name_;
+    // > 0 inside a function BODY (a Block / function-try-block). In a
+    // template only a body is judged: a signature (`-> decltype(C::p(t))`)
+    // is a substitution context, where compilers treat an access failure
+    // as SFINAE.
+    mutable int body_depth_ = 0;
+    struct Friends {
+        bool readable = false;
+        std::vector<std::string_view> names;
+    };
+    mutable std::unordered_map<const Declaration*, Friends> friends_;
 
     // #2237 — may the current context be judged against `cls`'s access
     // levels? Needs a class body whose friends are all readable, and the
     // enclosing function must not share a name with one of them.
     bool judgeable_against(const Declaration& cls) const {
         if (!cls.ast_node) return false;
-        std::vector<std::string_view> friends;
-        if (!friend_function_names(*cls.ast_node, friends)) return false;
-        for (std::string_view f : friends) {
+        auto it = friends_.find(&cls);
+        if (it == friends_.end()) {
+            Friends f;
+            f.readable = friend_function_names(*cls.ast_node, f.names);
+            it = friends_.emplace(&cls, std::move(f)).first;
+        }
+        if (!it->second.readable) return false;
+        for (std::string_view f : it->second.names) {
             if (f == fn_name_) return false;
         }
         return true;
@@ -219,6 +244,11 @@ struct Checker {
         Declaration::Access level = Declaration::Access::Unspecified;
         for (const Declaration* d : *found) {
             if (!d) return;
+            // A using-declaration's entry is the BASE's Declaration, with
+            // the base's access — not the using-declaration's own.
+            if (d->is_using_decl || d->owning_scope != cls->introduced_scope) {
+                return;
+            }
             if (d->access != Declaration::Access::Private
                 && d->access != Declaration::Access::Protected) {
                 return;
@@ -260,6 +290,7 @@ struct Checker {
     // leaves no valid specialisation ([temp.res.general]/6).
     void check_qualified_name(const Node& name, Scope* s) const {
         const bool in_template = s && scope_inside_template(s);
+        if (in_template && body_depth_ == 0) return;
         const Node* qn = &name;
         if (qn->kind == NodeKind::TemplateId) qn = child_at(*qn, 0);
         if (!qn || qn->kind != NodeKind::QualifiedName
@@ -310,6 +341,7 @@ struct Checker {
         if (!found || found->empty()) return;
         for (const Declaration* d : *found) {
             if (!d || d->kind != DeclKind::Function) return;
+            if (d->is_using_decl || d->owning_scope != members) return;
             if (d->access != Declaration::Access::Private) return;
         }
         diag.error(loc_of(*member),
@@ -323,6 +355,68 @@ struct Checker {
         return !st.specializations_of(&primary).empty();
     }
 
+    // A function's own children, judged in ITS context (friendship is by
+    // name, see `judgeable_against`); its body raises `body_depth_`.
+    void walk_function(Node& fn, Scope* s) const {
+        const std::string_view saved = fn_name_;
+        fn_name_ = function_name(fn);
+        for (auto& c : fn.children) {
+            if (!c) continue;
+            const bool body = c->kind == NodeKind::Block
+                              || c->kind == NodeKind::TryStmt;
+            if (body) ++body_depth_;
+            walk(*c, s);
+            if (body) --body_depth_;
+        }
+        fn_name_ = saved;
+    }
+
+    // [temp.spec.general]/6 — in an explicit specialisation or explicit
+    // instantiation, access is checked only in a function body, a
+    // default argument and an initialiser: never in the declarator,
+    // parameter types, return type or template arguments.
+    void walk_exempt_declaration(Node& d, Scope* outer) const {
+        Scope* s = st.scope_for(&d);
+        if (!s) s = outer;
+        if (d.kind == NodeKind::DeclModifierList && !d.children.empty()) {
+            if (d.children.back()) walk_exempt_declaration(*d.children.back(), s);
+            return;
+        }
+        if (d.kind == NodeKind::FuncDef || d.kind == NodeKind::FuncDecl) {
+            if (defines_a_member_out_of_line(d)) return;
+            const std::string_view saved = fn_name_;
+            fn_name_ = function_name(d);
+            for (auto& c : d.children) {
+                if (!c) continue;
+                if (c->kind == NodeKind::Block || c->kind == NodeKind::TryStmt) {
+                    ++body_depth_;
+                    walk(*c, s);
+                    --body_depth_;
+                } else if (c->kind == NodeKind::ParamList) {
+                    for (auto& p : c->children) {
+                        // A default argument: the ParamDecl's 3rd slot.
+                        if (p && p->kind == NodeKind::ParamDecl
+                            && p->children.size() >= 3 && p->children[2]) {
+                            walk(*p->children[2], s);
+                        }
+                    }
+                }
+            }
+            fn_name_ = saved;
+            return;
+        }
+        if (d.kind == NodeKind::VarDecl) {
+            if (d.children.size() >= 2 && d.children[1]
+                && d.children[1]->kind == NodeKind::QualifiedName) {
+                return;                 // a static data member's
+            }
+            for (std::size_t i = 2; i < d.children.size(); ++i) {
+                if (d.children[i]) walk(*d.children[i], s);
+            }
+        }
+        // Anything else (a class specialisation, …) is not judged.
+    }
+
     void walk(Node& n, Scope* outer) const {
         Scope* s = st.scope_for(&n);
         if (!s) s = outer;
@@ -332,36 +426,55 @@ struct Checker {
             // ClassDecl. None of them is judged.
             case NodeKind::ClassDecl:
                 return;
+            // A requirement no substitution can satisfy (every candidate
+            // of a non-dependent qualified name is private) leaves the
+            // program ill-formed, no diagnostic required
+            // ([expr.prim.req.general]/5): judged like a body. Answering
+            // `true` silently, as the constraint evaluator would, is worse.
+            case NodeKind::RequiresExpr:
+                ++body_depth_;
+                for (auto& c : n.children) {
+                    if (c) walk(*c, s);
+                }
+                --body_depth_;
+                return;
+            case NodeKind::TemplateDecl: {
+                const Node* params = child_at(n, 0);
+                Node* inner = n.children.empty() ? nullptr
+                                                 : n.children.back().get();
+                if (params && params->kind == NodeKind::TemplateParamList
+                    && params->children.empty()) {
+                    // `template<>` — an explicit specialisation.
+                    if (inner) walk_exempt_declaration(*inner, s);
+                    return;
+                }
+                // The template's parameter list (default template
+                // arguments) is in the declared function's context too.
+                const Node* d = inner;
+                while (d && d->kind == NodeKind::DeclModifierList
+                       && !d->children.empty()) {
+                    d = d->children.back().get();
+                }
+                const std::string_view saved = fn_name_;
+                if (d && (d->kind == NodeKind::FuncDef
+                          || d->kind == NodeKind::FuncDecl)
+                    && !defines_a_member_out_of_line(*d)) {
+                    fn_name_ = function_name(*d);
+                }
+                for (auto& c : n.children) {
+                    if (c) walk(*c, s);
+                }
+                fn_name_ = saved;
+                return;
+            }
             case NodeKind::FuncDef:
+            case NodeKind::FuncDecl:
+                if (defines_a_member_out_of_line(n)) return;
+                walk_function(n, s);
+                return;
             case NodeKind::CtorDef:
             case NodeKind::DtorDef:
                 if (defines_a_member_out_of_line(n)) return;
-                if (n.kind == NodeKind::FuncDef) {
-                    // The body is judged as THIS function's context
-                    // (friendship is by name, see `judgeable_against`).
-                    const std::string_view saved = fn_name_;
-                    fn_name_ = function_name(n);
-                    // An explicit specialisation (its name a template-id)
-                    // is access-checked only in its body and default
-                    // arguments ([temp.spec.general]/6): the return type
-                    // and the template arguments are not.
-                    const bool explicit_spec = std::any_of(
-                        n.children.begin(), n.children.end(),
-                        [](const NodePtr& c) {
-                            return c && c->kind == NodeKind::TemplateId;
-                        });
-                    for (auto& c : n.children) {
-                        if (!c) continue;
-                        if (explicit_spec && c->kind != NodeKind::Block
-                            && c->kind != NodeKind::TryStmt
-                            && c->kind != NodeKind::ParamList) {
-                            continue;
-                        }
-                        walk(*c, s);
-                    }
-                    fn_name_ = saved;
-                    return;
-                }
                 break;
             // #2237 review — `C::~C() {…}` is a member body too.
             case NodeKind::OutOfLineDtorDef:
@@ -394,20 +507,34 @@ struct Checker {
         }
         const bool namespace_level = n.kind == NodeKind::Root
                                      || n.kind == NodeKind::NamespaceBody;
+        bool after_template_kw = false;
         for (auto& c : n.children) {
             if (!c) continue;
-            // #2237 review — a bare expression or block directly at
-            // namespace scope is an UNFINISHED parse, never a construct:
-            // `int* C::p = C::f();` folds to `BinaryOp =` and
-            // `enum class C::E : int { A = C::f() };` leaves its body as
-            // a Block. Their real context (a static data member, a member
-            // enum) is the class's own, so they are not judged. Remove
-            // this skip when #2239 folds those shapes.
-            if (namespace_level
-                && (c->kind == NodeKind::BinaryOp
+            if (namespace_level) {
+                // `template int h<…>(…);` — an explicit instantiation
+                // stays a bare `template` keyword before its declaration.
+                if (c->kind == NodeKind::TokenKw
+                    && c->keyword_id == KeywordId::Template) {
+                    after_template_kw = true;
+                    continue;
+                }
+                if (after_template_kw) {
+                    after_template_kw = false;
+                    walk_exempt_declaration(*c, s);
+                    continue;
+                }
+                // #2237 review — a bare expression or block directly at
+                // namespace scope is an UNFINISHED parse, never a
+                // construct: `int* C::p = C::f();` folds to `BinaryOp =`
+                // and `enum class C::E : int { A = C::f() };` leaves its
+                // body as a Block. Their real context (a static data
+                // member, a member enum) is the class's own, so they are
+                // not judged. Remove this skip when #2239 folds them.
+                if (c->kind == NodeKind::BinaryOp
                     || c->kind == NodeKind::UnaryOp
-                    || c->kind == NodeKind::Block)) {
-                continue;
+                    || c->kind == NodeKind::Block) {
+                    continue;
+                }
             }
             walk(*c, s);
         }
