@@ -1,0 +1,32 @@
+// #2239 — namespace-scope definitions with a qualified declarator behind
+// `*` / `&` / `[]` / `{}`, and the out-of-line definition of an opaque
+// member enum, fold into VarDecl / EnumDecl. Each reads a PRIVATE static
+// member function in its initialiser — legal, the initialiser is in the
+// class's scope ([class.access]/7).
+int g = 40;
+class C {
+    static int* f() { return &g; }
+    static int& h() { return g; }
+    static int* p;
+    static int& r;
+    static int a[2];
+    static int* q;
+public:
+    enum class E : int;
+    enum U : short;
+    static int get() { return *p + r - 40 + a[1] + (q == p ? 1 : 0); }
+};
+int* C::p = C::f();
+int& C::r = C::h();
+int C::a[2] = {0, 1};
+int* C::q{C::f()};
+enum class C::E : int { A = 40, B };
+namespace ns { struct D { enum class F : long; }; }
+enum class ns::D::F : long { X = 1 };
+enum C::U : short { U1 = 2 };
+int main() {
+    if (C::get() != 42) return 50;
+    if ((int)C::E::B != 41) return 51;
+    if ((long)ns::D::F::X + C::U1 != 3) return 52;
+    return 42;
+}

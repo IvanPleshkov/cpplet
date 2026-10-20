@@ -3638,8 +3638,20 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                                      && parts.name->kind == NodeKind::NameRef)
                                         ? parts.name
                                         : nullptr;
+            // #2239 — `enum class C::E : int { … };` defines the member
+            // enum opaque-declared in `C`: it is filed in C's scope under
+            // its leaf name, exactly like an in-class redeclaration.
+            Scope* decl_scope = current;
+            if (parts.name && parts.name->kind == NodeKind::QualifiedName) {
+                Scope* owner = out_of_line_owner_scope(st, *parts.name, current);
+                const Node* leaf = parts.name->children.empty()
+                    ? nullptr : parts.name->children.back().get();
+                if (!owner || !leaf || leaf->kind != NodeKind::NameRef) return;
+                decl_scope = owner;
+                enum_name = leaf;
+            }
             const std::size_t first_enumerator = parts.first_enumerator;
-            Scope* enumerator_scope = current;
+            Scope* enumerator_scope = decl_scope;
             // Both flavours get an `introduced_scope` so that qualified
             // lookup has somewhere to descend for `E::A`; the C++11
             // spelling is legal for unscoped enums too. The difference
@@ -3652,9 +3664,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 const std::string_view nm = name_of(*enum_name, st);
                 if (!nm.empty()) {
                     Declaration* decl = st.make_declaration(nm, DeclKind::Type,
-                                                            current, &node);
+                                                            decl_scope, &node);
                     decl->location = node.start_loc;
-                    enum_scope = st.make_scope(ScopeKind::Class, current, &node);
+                    enum_scope = st.make_scope(ScopeKind::Class, decl_scope, &node);
                     decl->introduced_scope = enum_scope;
                     // #1192 — the enum TYPE's Declaration, handed to
                     // every enumerator below. Deliberately NOT written

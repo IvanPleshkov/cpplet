@@ -497,9 +497,21 @@ public:
                     || (prev->kind == NodeKind::TokenPunct
                         && prev->punct_id != PunctuatorId::Semicolon));
             const Node* pg = peek(p, i, 3);
+            // #2239 — the VARIABLE twin: `int* C::p = …;`, `int* C::p;`,
+            // `int* C::p{…};`, `int* C::a[2] = …;` — an out-of-line static
+            // data member definition. Namespace scope only: there is no
+            // expression statement there for `a * B::c = d` to be.
+            const bool var_declarator =
+                is_decl_scope_kind(p.kind) && pg
+                && (is_punct(pg, PunctuatorId::Assign)
+                    || is_punct(pg, PunctuatorId::Semicolon)
+                    || pg->kind == NodeKind::InitList
+                    || pg->kind == NodeKind::Block
+                    || pg->kind == NodeKind::BracketGroup);
             if (!expr_left
                 && pg && (pg->kind == NodeKind::ParenGroup
-                          || pg->kind == NodeKind::ParenExpr)) {
+                          || pg->kind == NodeKind::ParenExpr
+                          || var_declarator)) {
                 auto rep = fresh(NodeKind::PointerType, *t, *star);
                 rep->children.push_back(std::move(p.children[i]));
                 return {index_alive_offset(p, i, 1) + 1 - i,

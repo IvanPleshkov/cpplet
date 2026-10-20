@@ -216,7 +216,14 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     }
     std::size_t name_idx = SIZE_MAX;
     const Node* maybe_name = peek(p, cur);
-    if (maybe_name && maybe_name->kind == NodeKind::NameRef) {
+    // #2239 — `enum class C::E : int { … };`: the out-of-line definition
+    // of a member enum ([dcl.enum]/4, opaque-declared in `C`). Only a
+    // namespace-scope DEFINITION can carry a qualified name; the scope
+    // builder files it in the qualifier's class.
+    const bool qualified_name =
+        maybe_name && maybe_name->kind == NodeKind::QualifiedName
+        && (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody);
+    if (maybe_name && (maybe_name->kind == NodeKind::NameRef || qualified_name)) {
         name_idx = cur;
         ++cur;
     }
@@ -230,7 +237,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // Forward-declaration form: no body, just `;`.
     if (is_punct(peek(p, cur), PunctuatorId::Semicolon)) {
         if (before_compose) return std::nullopt;
-        if (name_idx == SIZE_MAX) return std::nullopt;
+        if (name_idx == SIZE_MAX || qualified_name) return std::nullopt;
         auto rep = fresh(NodeKind::EnumDecl, *k, *peek(p, cur));
         if (scoped) rep->keyword_id = KeywordId::Class;
         rep->children.push_back(std::move(p.children[name_idx]));
@@ -247,7 +254,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // #584 — enum-specifier with a declarator: fold the specifier only
     // and hand the type name back as `trailing` (see the file header).
     const bool declarator_form =
-        !plain_definition
+        !plain_definition && !qualified_name
         && (before_compose ? starts_declarator_before_compose(term)
                            : starts_declarator(term));
     if (!declarator_form && (before_compose || !plain_definition)) {

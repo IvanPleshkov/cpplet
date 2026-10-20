@@ -508,6 +508,13 @@ struct Checker {
             // #2237 review — `C::~C() {…}` is a member body too.
             case NodeKind::OutOfLineDtorDef:
                 return;
+            // #2239 — `enum class C::E : int { A = C::f() };` defines a
+            // member enum: its enumerator initialisers are in C's scope.
+            case NodeKind::EnumDecl: {
+                const Node* nm = ast_helpers::enum_decl_parts(n).name;
+                if (nm && nm->kind == NodeKind::QualifiedName) return;
+                break;
+            }
             // #2237 review — a static data member DEFINITION
             // (`int C::x = C::f();`): its initialiser is in the class's
             // scope for access ([class.access]/7).
@@ -584,18 +591,6 @@ struct Checker {
                         && c->punct_id == PunctuatorId::Semicolon) {
                         after_template_kw = false;
                     }
-                    continue;
-                }
-                // #2237 review — a bare expression or block directly at
-                // namespace scope is an UNFINISHED parse, never a
-                // construct: `int* C::p = C::f();` folds to `BinaryOp =`
-                // and `enum class C::E : int { A = C::f() };` leaves its
-                // body as a Block. Their real context (a static data
-                // member, a member enum) is the class's own, so they are
-                // not judged. Remove this skip when #2239 folds them.
-                if (c->kind == NodeKind::BinaryOp
-                    || c->kind == NodeKind::UnaryOp
-                    || c->kind == NodeKind::Block) {
                     continue;
                 }
             }
