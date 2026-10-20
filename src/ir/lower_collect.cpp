@@ -7207,7 +7207,17 @@ void detail::ReachWalker::live_class(const Class* c) {
         if (fn && fn->is_destructor) root(fn);
     }
     for (Function* v : c->vtable) root(v);
-    for (const auto& ini : c->field_init_ir) root_tree(ini.get());
+    // #2241 — a class whose constructors own its default member
+    // initializers (`nsdmi_ctor_owned`) evaluates an own slot's
+    // initializer ONLY through an `NsdmiInit` in a reached constructor's
+    // prologue, which `tree` follows — and never for a member every
+    // constructor mem-initialises ([class.base.init]/9). Rooting all of
+    // them here reached a lambda in an NSDMI that no constructor uses.
+    for (std::size_t i = 0; i < c->field_init_ir.size(); ++i) {
+        const bool own = i >= c->field_origin.size() || c->field_origin[i] == c;
+        if (c->nsdmi_ctor_owned && own) continue;
+        root_tree(c->field_init_ir[i].get());
+    }
     for (const Class* b : c->bases) live_class(b);
     for (const Class* vb : c->virtual_subobjects) live_class(vb);
     for (const auto& fld : c->fields) live_type(fld.type);
@@ -7246,6 +7256,14 @@ void detail::ReachWalker::tree(const IrNode& n) {
     case IrKind::Throw:         // the exception object is a copy
         if (!n.children.empty() && n.children[0]) {
             live_type(n.children[0]->type);
+        }
+        break;
+    case IrKind::NsdmiInit:     // #2241 — the member's own initializer
+        if (n.class_ref && n.field_index >= 0
+            && static_cast<std::size_t>(n.field_index)
+                   < n.class_ref->field_init_ir.size()) {
+            root_tree(n.class_ref->field_init_ir[
+                static_cast<std::size_t>(n.field_index)].get());
         }
         break;
     default:

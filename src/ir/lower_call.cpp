@@ -2342,8 +2342,28 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 + std::to_string(given) + " given, at most "
                 + std::to_string(stamped->excess_template_args_accepted - 1)
                 + " accepted)";
-            if (deleted_call_reported_.insert(NodeKey{stamped}).second)
-                report_lowering_error(diag_loc(*stamped), message);
+            // The stamp only ever sits in an INSTANCE body, which is
+            // instantiated on use ([temp.inst]/3): the report is always
+            // deferred under the function containing the call and emitted
+            // only when the ReachWalker reaches THAT function. Not under
+            // its eager owner: a closure's owner by scope is the function
+            // whose NSDMI / default argument wrote the lambda, reached
+            // even when that initializer or argument is never used (#2241).
+            if (deleted_call_reported_.insert(NodeKey{stamped}).second) {
+                const Function* owner = current_fn_;
+                if (owner && !cmp_current_global_) {
+                    deferred_deleted_diags_[owner].push_back(
+                        DeferredDiag{diag_loc(*stamped), message});
+                    // The member that wrote the lambda calls it untyped
+                    // while this report is pending: exempt there too.
+                    if (const Function* eo = eager_instance_owner(owner);
+                        eo && eo != owner) {
+                        deferred_census_links_[eo].push_back(owner);
+                    }
+                } else {
+                    report_lowering_error(diag_loc(*stamped), message);
+                }
+            }
             return placeholder(n, message);
         }
     }
