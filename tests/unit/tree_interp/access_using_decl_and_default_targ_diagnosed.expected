@@ -1,0 +1,3 @@
+<unknown>:7:21: error: 'p' is a private member of 'C'
+<unknown>:8:28: error: 'g' is a private member of 'D'
+<unknown>:8:37: error: 's' is a private member of 'D'

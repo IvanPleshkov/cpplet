@@ -29,6 +29,50 @@ DiagnosticLocation loc_of(const Node& n) {
 
 using ast_helpers::child_at;   // #1052 D1 — one definition
 
+// #2242 — the access a class grants a member it brought in by a
+// using-declaration (`class D : B { using B::g; };` makes `g` private in
+// D, [namespace.udecl]/19). The scope builder files the BASE's own
+// Declaration in D's scope, carrying the base's access, so the level is
+// read off D's body here: the access specifier in force at every
+// `using …::name;` of the name. Unspecified when there is none, or when
+// two using-declarations of the name disagree.
+Declaration::Access using_declaration_access(const Node& cls,
+                                             std::string_view name) {
+    const Node* body = nullptr;
+    for (const auto& c : cls.children) {
+        if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    }
+    if (!body) return Declaration::Access::Unspecified;
+    Declaration::Access current = cls.keyword_id == KeywordId::Class
+                                      ? Declaration::Access::Private
+                                      : Declaration::Access::Public;
+    Declaration::Access found = Declaration::Access::Unspecified;
+    for (const auto& m : body->children) {
+        if (!m) continue;
+        if (m->kind == NodeKind::AccessSpec) {
+            switch (m->keyword_id) {
+                case KeywordId::Public: current = Declaration::Access::Public; break;
+                case KeywordId::Private: current = Declaration::Access::Private; break;
+                case KeywordId::Protected: current = Declaration::Access::Protected; break;
+                default: break;
+            }
+            continue;
+        }
+        if (m->kind != NodeKind::UsingDecl || m->children.empty()) continue;
+        const Node* q = m->children[0].get();
+        if (!q || q->kind != NodeKind::QualifiedName || q->children.empty()) {
+            continue;
+        }
+        const Node* leaf = q->children.back().get();
+        if (!leaf || leaf->text != name) continue;
+        if (found != Declaration::Access::Unspecified && found != current) {
+            return Declaration::Access::Unspecified;
+        }
+        found = current;
+    }
+    return found;
+}
+
 // #2237 — the names of the namespace-scope FUNCTIONS a class befriends
 // ([class.friend]), the only contexts outside the class this pass walks
 // that may still reach its private members: a friend CLASS's members
@@ -213,8 +257,13 @@ bool private_qualified_target(SymbolTable& st, const Node& name,
     if (!found || found->empty()) return false;
     for (const Declaration* d : *found) {
         if (!d || d->kind != DeclKind::Function) return false;
-        if (d->is_using_decl || d->owning_scope != members) return false;
-        if (d->access != Declaration::Access::Private) return false;
+        Declaration::Access access = d->access;
+        if (d->is_using_decl || d->owning_scope != members) {
+            // A using-declaration's entry is the BASE's Declaration; its
+            // access in this class is the using-declaration's (#2242).
+            access = using_declaration_access(*cls->ast_node, member->text);
+        }
+        if (access != Declaration::Access::Private) return false;
     }
     out.cls = cls;
     out.member = member;
@@ -324,23 +373,25 @@ struct Checker {
         for (const Declaration* d : *found) {
             if (!d) return;
             // A using-declaration's entry is the BASE's Declaration, with
-            // the base's access — not the using-declaration's own.
+            // the base's access; its access in this class is the
+            // using-declaration's own (#2242).
+            Declaration::Access access = d->access;
             if (d->is_using_decl || d->owning_scope != cls->introduced_scope) {
-                return;
+                access = using_declaration_access(*cls->ast_node, member->text);
             }
-            if (d->access != Declaration::Access::Private
-                && d->access != Declaration::Access::Protected) {
+            if (access != Declaration::Access::Private
+                && access != Declaration::Access::Protected) {
                 return;
             }
             // A protected STATIC member is reachable from a member or
             // friend of any derived class ([class.access.base]/5;
             // [class.protected] binds only non-static members), and
             // those classes are not enumerated here.
-            if (d->access == Declaration::Access::Protected
+            if (access == Declaration::Access::Protected
                 && d->is_static_member) {
                 return;
             }
-            level = d->access;
+            level = access;
         }
         const char* what = level == Declaration::Access::Private
                                ? "private" : "protected";
@@ -485,13 +536,23 @@ struct Checker {
                     d = d->children.back().get();
                 }
                 const std::string_view saved = fn_name_;
-                if (d && (d->kind == NodeKind::FuncDef
+                const bool function_template =
+                    d && (d->kind == NodeKind::FuncDef
                           || d->kind == NodeKind::FuncDecl)
-                    && !defines_a_member_out_of_line(*d)) {
-                    fn_name_ = function_name(*d);
-                }
+                    && !defines_a_member_out_of_line(*d);
+                if (function_template) fn_name_ = function_name(*d);
                 for (auto& c : n.children) {
-                    if (c) walk(*c, s);
+                    if (!c) continue;
+                    // #2242 — a function template's default template
+                    // arguments are judged like its body: `template<int N =
+                    // C::p()> int g();` from a non-friend is ill-formed. A
+                    // class template's are not (a friend CLASS may own them,
+                    // and friend classes are not enumerated).
+                    const bool defaults = function_template
+                        && c->kind == NodeKind::TemplateParamList;
+                    if (defaults) ++body_depth_;
+                    walk(*c, s);
+                    if (defaults) --body_depth_;
                 }
                 fn_name_ = saved;
                 return;

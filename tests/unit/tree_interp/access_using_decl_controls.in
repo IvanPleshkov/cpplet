@@ -1,0 +1,13 @@
+// #2242 controls — a using-declaration under `public:` re-exports the
+// member whatever its base access, and a friend function template may
+// name a private member in its default template argument.
+class B { protected: int g() { return 40; } static int s() { return 2; } int x = 0; };
+class D : public B { int g(int); public: using B::g; using B::s; using B::x; };
+class C { static constexpr int p() { return 1; } template<int N> friend int k(); };
+template<int N = C::p()> int k() { return N; }
+int main() {
+    D d;
+    if (d.g() + D::s() != 42 || d.x != 0) return 50;
+    if (k<1>() != 1) return 51;   // `k()` itself: the default `C::p()` does not fold yet (pre-existing, same before #2242)
+    return 42;
+}

@@ -1,0 +1,8 @@
+// #2242 — a member brought in by a PRIVATE using-declaration is private
+// in the derived class ([namespace.udecl]/19), and a function template's
+// default template argument is access-checked like its body.
+class B { public: int g() { return 0; } static int s() { return 1; } };
+class D : public B { int g(int); using B::g; using B::s; public: int h(); };
+class C { static constexpr int p() { return 1; } };
+template<int N = C::p()> int k() { return N; }
+int main() { D d; return d.g() + D::s() + k(); }
