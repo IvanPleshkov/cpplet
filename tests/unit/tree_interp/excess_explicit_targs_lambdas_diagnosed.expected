@@ -1,0 +1,2 @@
+<unknown>:6:50: error: no matching function for call to 'f': too many template arguments (2 given, at most 1 accepted)
+<unknown>:8:34: error: no matching function for call to 'f': too many template arguments (2 given, at most 1 accepted)

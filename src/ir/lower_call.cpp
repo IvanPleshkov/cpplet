@@ -2316,11 +2316,32 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // condition is unfolded, and one of them is a DISCARDED statement
         // (`if constexpr (requires { f<T, T>(t); }) return f<T, T>(t);`):
         // silent there, as the L6 r2 class-comparison diagnostic is.
-        if (stamped && stamped->excess_explicit_template_args
+        if (stamped && stamped->excess_template_args_accepted
             && constexpr_if_depth_ == 0
             && !(cmp_nsdmi_class_ && class_definition_on_use(cmp_nsdmi_class_))) {
-            const char* message =
-                "no matching function for call: too many template arguments";
+            // Spelled like the resolve walk's verdict for the same call.
+            std::string name;
+            std::size_t given = 0;
+            if (stamped->kind == NodeKind::TemplateId
+                && stamped->children.size() >= 2 && stamped->children[0]
+                && stamped->children[1]) {
+                given = stamped->children[1]->children.size();
+                const Node& head = *stamped->children[0];
+                if (head.kind == NodeKind::NameRef) {
+                    name = std::string(head.text);
+                } else if (head.kind == NodeKind::QualifiedName) {
+                    for (const auto& c : head.children) {
+                        if (!c || c->text.empty()) continue;
+                        if (!name.empty()) name += "::";
+                        name += std::string(c->text);
+                    }
+                }
+            }
+            const std::string message = "no matching function for call to '"
+                + name + "': too many template arguments ("
+                + std::to_string(given) + " given, at most "
+                + std::to_string(stamped->excess_template_args_accepted - 1)
+                + " accepted)";
             if (deleted_call_reported_.insert(NodeKey{stamped}).second)
                 report_lowering_error(diag_loc(*stamped), message);
             return placeholder(n, message);

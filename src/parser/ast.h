@@ -1130,8 +1130,9 @@ struct NodePayload {
     // #2235: a call through this template-id callee passes more explicit
     // template arguments than any candidate takes; set in INSTANCE bodies
     // (where the resolve walk records no verdict) and lowered as an error
-    // under the same body-use ownership as the flag above.
-    bool excess_explicit_template_args = false;
+    // under the same body-use ownership as the flag above. 0 = not
+    // stamped; otherwise 1 + the longest template-parameter list.
+    std::uint16_t excess_template_args_accepted = 0;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

@@ -1,0 +1,27 @@
+// #2235 review — a lambda's body is judged once, in its closure class's
+// own context: the LambdaExpr left in place by lower_lambdas is not, and a
+// closure hoisted out of a template is a template body (silent until an
+// instance is used). Every call below is valid.
+template<class A> int f(A) { return 1; }
+namespace N { struct X {}; template<class A, class B> int f(X) { return 42; } }
+template<class T> struct S {
+    int bad() { auto l = [] { return f<T, T>(0); }; return l(); }   // never used
+    int good() { return 42; }
+};
+template<class T> int pick(T t) {
+    if constexpr (sizeof(T) > 100) { auto l = [&] { return f<T, T>(t); }; return l(); }
+    else return 42;
+}
+template<class T> struct A {
+    int run(T t) { auto l = [&] { return f<int, int>(t); }; return l(); }   // ADL: N::f
+};
+int main() {
+    S<int> s;
+    if (s.good() != 42) return 50;
+    if (pick(1) != 42) return 51;
+    auto g = [](auto x) { return f<int, int>(x); };                // ADL: N::f
+    if (g(N::X{}) != 42) return 52;
+    A<N::X> a;
+    if (a.run(N::X{}) != 42) return 53;
+    return 42;
+}

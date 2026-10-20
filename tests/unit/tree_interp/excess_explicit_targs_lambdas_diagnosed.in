@@ -1,0 +1,10 @@
+// #2235 review — excess explicit template arguments inside lambdas are
+// still diagnosed when the body is used: a lambda in a template instance
+// and a generic lambda (a plain lambda's closure is judged at namespace
+// scope, like any function — excess_explicit_targs_diagnosed).
+template<class A> int f(A) { return 1; }
+template<class T> int g() { auto l = [] { return f<T, T>(0); }; return l(); }
+int main() {
+    auto b = [](auto x) { return f<int, int>(x); };
+    return g<int>() + b(1);
+}

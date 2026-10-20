@@ -1008,6 +1008,12 @@ thread_local int g_requirement_depth = 0;
 // point-of-instantiation lookup ([temp.dep.candidate]), so
 // `resolve_operator` exempts it from the point-of-declaration rule.
 thread_local int g_instance_body_depth = 0;
+// #2235 review — > 0 while walking a body whose calls are NOT the program's
+// own to judge: a `LambdaExpr`'s body left in place after `lower_lambdas`
+// (its closure class carries the real copy), or a closure class hoisted
+// out of a template, whose body still spells the template's parameters.
+// Read only by the too-many-template-arguments verdict.
+thread_local int g_verdict_mute_depth = 0;
 
 // Pull the lookup-path out of a CallExpr's callee, returning empty if
 // it's a shape we don't (yet) resolve overloads on — MemberAccess,
@@ -7913,7 +7919,7 @@ bool explicit_args_exceed_every_candidate(
         // Nor is a plain function: a template-id names only templates
         // (the same filter `pick_best` applies).
         if (d->kind == DeclKind::Function && !d->is_template) continue;
-        if (!d || d->kind != DeclKind::Function || !d->is_template
+        if (d->kind != DeclKind::Function || !d->is_template
             || !d->template_decl_node
             || d->template_decl_node->kind != NodeKind::TemplateDecl
             || d->template_decl_node->children.empty()) return false;
@@ -7938,7 +7944,7 @@ void note_excess_explicit_args(Node& callee,
                                const std::vector<const Declaration*>& functions,
                                const Node* tpl_args,
                                const PickProbe& probe) {
-    if (g_template_body_depth || g_requirement_depth
+    if (g_template_body_depth || g_requirement_depth || g_verdict_mute_depth
         || probe.undecided || probe.viable) return;
     if (tree_has_dependent_name_ref(callee)) return;
     std::size_t widest = 0;
@@ -7950,7 +7956,8 @@ void note_excess_explicit_args(Node& callee,
     // instantiated member nobody uses, so the verdict is STAMPED and the
     // lowerer reports it only for a body it actually lowers.
     if (!g_record_unviable) {
-        callee.excess_explicit_template_args = true;
+        callee.excess_template_args_accepted =
+            static_cast<std::uint16_t>(std::min<std::size_t>(widest, 0xfffe) + 1);
         return;
     }
     UnviableCall rec;
@@ -8670,7 +8677,7 @@ void resolve_callee(SymbolTable& st,
                      Diagnostics& diagnostics,
                      Node& callee, Scope* scope,
                      const Node& args) {
-    callee.excess_explicit_template_args = false;
+    callee.excess_template_args_accepted = 0;
     CallCandidates cc;
     if (!collect_call_candidates(st, callee, scope, args, &registry, cc)) {
         return;
@@ -9687,7 +9694,7 @@ void resolve_member_call(SymbolTable& st,
     if (member_access.kind != NodeKind::MemberAccess) return;
     if (member_access.children.size() != 2) return;
     Node& method = *member_access.children[1];
-    method.excess_explicit_template_args = false;
+    method.excess_template_args_accepted = 0;
     const bool is_dtor_call = member_access.is_destructor_name;
     // CB-138: the member slot can be a TemplateId
     // (`obj.fn<I>(args)` — explicit template args). Treat it
@@ -14111,6 +14118,19 @@ void resolve_arrow_receiver(SymbolTable& st, InstanceRegistry& registry,
     }
 }
 
+// #2235 review — a closure class written inside a template: its scope
+// chain, or the `lambda_enclosing` edge back to the block the lambda was
+// written in, reaches a template's parameter scope.
+bool closure_inside_template(const Scope* s) {
+    for (; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams) return true;
+        if (s->lambda_enclosing && closure_inside_template(s->lambda_enclosing)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -14133,12 +14153,19 @@ void walk(SymbolTable& st,
     if (tpl_wrapper) ++g_template_body_depth;
     const bool requirement = node.kind == NodeKind::RequiresExpr;
     if (requirement) ++g_requirement_depth;
+    const bool mute = node.kind == NodeKind::LambdaExpr
+        || (node.kind == NodeKind::ClassDecl
+            && node.lambda_pointer_conversion
+                   != LambdaPointerConversion::NotClosure
+            && closure_inside_template(here));
+    if (mute) ++g_verdict_mute_depth;
     for (auto& c : node.children) {
         walk(st, registry, diagnostics, *c, here);
     }
     resolve_arrow_receiver(st, registry, diagnostics, node, here);
     if (tpl_wrapper) --g_template_body_depth;
     if (requirement) --g_requirement_depth;
+    if (mute) --g_verdict_mute_depth;
 
     // Address-taking and target-free expression contexts can identify a
     // redeclared ordinary function before auto/decltype inference runs.
@@ -15901,6 +15928,7 @@ bool resolve_overloads(SymbolTable& st,
     g_unviable_calls.clear();
     g_record_unviable = true;
     g_template_body_depth = 0;
+    g_verdict_mute_depth = 0;
     g_requirement_depth = 0;
     struct RecordingGuard {
         ~RecordingGuard() { g_record_unviable = false; }
