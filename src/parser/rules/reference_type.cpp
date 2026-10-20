@@ -163,7 +163,10 @@ public:
             // expression statement there for `a & B::c = d` to be.
             const bool var_declarator =
                 is_decl_scope_kind(p.kind) && pg
-                && left_is_declaration_boundary(prev)
+                && (left_is_declaration_boundary(prev)
+                    // `alignas(8) int* C::p = …;` — the specifier's paren.
+                    || (prev && prev->kind == NodeKind::ParenGroup && i > 1
+                        && is_kw(peek(p, i, -2), KeywordId::Alignas)))
                 && (is_punct(pg, PunctuatorId::Assign)
                     || is_punct(pg, PunctuatorId::Semicolon)
                     || pg->kind == NodeKind::InitList
