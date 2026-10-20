@@ -27,10 +27,12 @@ struct S { static int s() { return 5; } };
 int review_round1();
 int review_round3();
 int review_round4();
+int review_round5();
 int main() {
     if (int r = review_round1()) return r;
     if (int r = review_round3()) return r;
     if (int r = review_round4()) return r;
+    if (int r = review_round5()) return r;
     if (C::pub() != 3) return 50;
     if (C::ov(1) != 1) return 51;
     if (ff() != 3) return 52;
@@ -117,3 +119,9 @@ int review_round4() {
     if (via_ed(e) != 42) return 84;
     return 0;
 }
+// round 5 — an unfolded explicit specialisation's parameter types are
+// exempt ([temp.spec.general]/6).
+class RC5 { static int p(int) { return 1; } };
+template<class T> int h5(T, int) { return 42; }
+template<> int h5<int(*)(int)>(decltype(&RC5::p) q, int y [[maybe_unused]]) { return 42; }
+int review_round5() { return 0; }

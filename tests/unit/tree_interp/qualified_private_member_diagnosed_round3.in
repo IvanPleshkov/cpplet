@@ -9,6 +9,10 @@ template<class T> int tb(T) { return D::f(); }
 class P { protected: int x = 0; };
 template<class T> struct W { T v; };
 W<decltype(D::f())> ret_tid() { return {0}; }   // a template-id return type is judged
+template<class T> int sp(T, int) { return 0; }
+template<> int sp<int>(int, int = D::f());       // a specialisation's default argument
+template<class T> int sv = 0;
+template<> int sv<int> = D::f();                 // a specialisation's initialiser
 int main() {
     int (*p)() = &D::f;
     int (D::*pm)() = &D::m;

@@ -143,6 +143,85 @@ bool defines_a_member_out_of_line(const Node& fn) {
     return false;
 }
 
+// #2237 — what a QUALIFIED member-function name, `C::f`, `ns::C::f`,
+// `C<int>::f<…>` (optionally under a template-id), provably names when
+// EVERY declaration of the member in the class is a PRIVATE function the
+// class declares itself (not a using-declaration's entry, which carries
+// the base's access). The qualifier must resolve to exactly one class, or
+// to the primary of a class template with no user specialisation, whose
+// members every instance shares. `allow_template_id` = false refuses a
+// template-id qualifier, which may depend on a template parameter. The
+// caller still decides whether the CONTEXT may reach a private member.
+struct PrivateTarget {
+    const Declaration* cls = nullptr;
+    const Node* member = nullptr;
+    const Scope* members = nullptr;
+};
+
+bool private_qualified_target(SymbolTable& st, const Node& name,
+                              const Scope* s, bool allow_template_id,
+                              PrivateTarget& out) {
+    const Node* qn = &name;
+    if (qn->kind == NodeKind::TemplateId) qn = child_at(*qn, 0);
+    if (!qn || qn->kind != NodeKind::QualifiedName
+        || qn->children.size() < 2) return false;
+    const Node* member = qn->children.back().get();
+    if (member && member->kind == NodeKind::TemplateId) {
+        member = child_at(*member, 0);
+    }
+    if (!member || member->kind != NodeKind::NameRef
+        || member->text.empty()) return false;
+    const Declaration* cls = nullptr;
+    bool plain_path = true;
+    for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
+        const Node* c = qn->children[i].get();
+        if (!c || c->kind != NodeKind::NameRef || c->text.empty()) {
+            plain_path = false;
+        }
+    }
+    if (plain_path) {
+        // `C` / `ns::C`: plain names, looked up here.
+        LookupRequest req;
+        for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
+            req.path.push_back(qn->children[i]->text);
+        }
+        req.from_scope = const_cast<Scope*>(s);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (res.is_ambiguous || res.candidates.size() != 1) return false;
+        cls = res.candidates[0];
+        if (!cls || cls->kind != DeclKind::Type || cls->is_template
+            || cls->is_dependent) {
+            return false;
+        }
+    } else {
+        // `C<int>` / `ns::C<int>`: the shared pinned-down resolver,
+        // which names the primary.
+        if (!allow_template_id || qn->children.size() != 2
+            || !qn->children[0]) return false;
+        cls = class_named_by_type(st, *qn->children[0],
+                                  const_cast<Scope*>(s));
+    }
+    if (!cls || !cls->ast_node) return false;
+    // A class template whose explicit or partial specialisation may
+    // declare the member differently is not judged from the primary.
+    if (cls->is_template && !st.specializations_of(cls).empty()) return false;
+    const Scope* members = class_scope_of(*cls);
+    if (!members) return false;
+    if (cls->name == member->text) return false;
+    const auto* found = members->find_direct(member->text);
+    if (!found || found->empty()) return false;
+    for (const Declaration* d : *found) {
+        if (!d || d->kind != DeclKind::Function) return false;
+        if (d->is_using_decl || d->owning_scope != members) return false;
+        if (d->access != Declaration::Access::Private) return false;
+    }
+    out.cls = cls;
+    out.member = member;
+    out.members = members;
+    return true;
+}
+
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
@@ -291,68 +370,12 @@ struct Checker {
     void check_qualified_name(const Node& name, Scope* s) const {
         const bool in_template = s && scope_inside_template(s);
         if (in_template && body_depth_ == 0) return;
-        const Node* qn = &name;
-        if (qn->kind == NodeKind::TemplateId) qn = child_at(*qn, 0);
-        if (!qn || qn->kind != NodeKind::QualifiedName
-            || qn->children.size() < 2) return;
-        const Node* member = qn->children.back().get();
-        if (member && member->kind == NodeKind::TemplateId) {
-            member = child_at(*member, 0);
-        }
-        if (!member || member->kind != NodeKind::NameRef
-            || member->text.empty()) return;
-        const Declaration* cls = nullptr;
-        bool plain_path = true;
-        for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
-            const Node* c = qn->children[i].get();
-            if (!c || c->kind != NodeKind::NameRef || c->text.empty()) {
-                plain_path = false;
-            }
-        }
-        if (plain_path) {
-            // `C` / `ns::C`: plain names, looked up here.
-            LookupRequest req;
-            for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
-                req.path.push_back(qn->children[i]->text);
-            }
-            req.from_scope = s;
-            req.kind = LookupKind::Ordinary;
-            LookupResult res = lookup(st, req);
-            if (res.is_ambiguous || res.candidates.size() != 1) return;
-            cls = res.candidates[0];
-            if (!cls || cls->kind != DeclKind::Type || cls->is_template
-                || cls->is_dependent) {
-                return;
-            }
-        } else {
-            // `C<int>` / `ns::C<int>`: the shared pinned-down resolver,
-            // which names the primary.
-            if (in_template || qn->children.size() != 2
-                || !qn->children[0]) return;
-            cls = class_named_by_type(st, *qn->children[0], s);
-        }
-        if (!cls || !cls->ast_node) return;
-        if (cls->is_template && has_user_specialisation(*cls)) return;
-        const Scope* members = class_scope_of(*cls);
-        if (!members) return;
-        if (!judgeable_against(*cls)) return;
-        if (cls->name == member->text) return;
-        const auto* found = members->find_direct(member->text);
-        if (!found || found->empty()) return;
-        for (const Declaration* d : *found) {
-            if (!d || d->kind != DeclKind::Function) return;
-            if (d->is_using_decl || d->owning_scope != members) return;
-            if (d->access != Declaration::Access::Private) return;
-        }
-        diag.error(loc_of(*member),
-                   "'" + std::string(member->text) + "' is a private member of '"
-                       + std::string(cls->name) + "'");
-    }
-
-    // A class template whose explicit or partial specialisation may
-    // declare the member differently — not judged from the primary.
-    bool has_user_specialisation(const Declaration& primary) const {
-        return !st.specializations_of(&primary).empty();
+        PrivateTarget t;
+        if (!private_qualified_target(st, name, s, !in_template, t)) return;
+        if (!judgeable_against(*t.cls)) return;
+        diag.error(loc_of(*t.member),
+                   "'" + std::string(t.member->text) + "' is a private member of '"
+                       + std::string(t.cls->name) + "'");
     }
 
     // A function's own children, judged in ITS context (friendship is by
@@ -397,7 +420,9 @@ struct Checker {
                         // A default argument: the ParamDecl's 3rd slot.
                         if (p && p->kind == NodeKind::ParamDecl
                             && p->children.size() >= 3 && p->children[2]) {
+                            ++body_depth_;      // judged, even in a template
                             walk(*p->children[2], s);
+                            --body_depth_;
                         }
                     }
                 }
@@ -410,9 +435,11 @@ struct Checker {
                 && d.children[1]->kind == NodeKind::QualifiedName) {
                 return;                 // a static data member's
             }
+            ++body_depth_;              // an initialiser is judged
             for (std::size_t i = 2; i < d.children.size(); ++i) {
                 if (d.children[i]) walk(*d.children[i], s);
             }
+            --body_depth_;
         }
         // Anything else (a class specialisation, …) is not judged.
     }
@@ -429,8 +456,10 @@ struct Checker {
             // A requirement no substitution can satisfy (every candidate
             // of a non-dependent qualified name is private) leaves the
             // program ill-formed, no diagnostic required
-            // ([expr.prim.req.general]/5): judged like a body. Answering
-            // `true` silently, as the constraint evaluator would, is worse.
+            // ([expr.prim.req.general]/5), and outside a template it is
+            // simply ill-formed: judged like a body. Answering it `false`
+            // instead needs the constraint's DEFINITION context, which the
+            // evaluator does not carry (it sees the use site's scope).
             case NodeKind::RequiresExpr:
                 ++body_depth_;
                 for (auto& c : n.children) {
@@ -508,6 +537,7 @@ struct Checker {
         const bool namespace_level = n.kind == NodeKind::Root
                                      || n.kind == NodeKind::NamespaceBody;
         bool after_template_kw = false;
+        bool judge_loose_body = true;
         for (auto& c : n.children) {
             if (!c) continue;
             if (namespace_level) {
@@ -516,11 +546,44 @@ struct Checker {
                 if (c->kind == NodeKind::TokenKw
                     && c->keyword_id == KeywordId::Template) {
                     after_template_kw = true;
+                    judge_loose_body = true;
+                    continue;
+                }
+                // An unfolded template declaration leaves its parameter
+                // list loose: `template<>` (empty — an explicit
+                // specialisation, whose body is still judged) or a
+                // primary's (nothing of it is judged).
+                if (c->kind == NodeKind::TemplateParamList) {
+                    after_template_kw = true;
+                    judge_loose_body = c->children.empty();
                     continue;
                 }
                 if (after_template_kw) {
-                    after_template_kw = false;
-                    walk_exempt_declaration(*c, s);
+                    // A folded declaration is one sibling; an unfolded one
+                    // (`template<> R h<A>(T q, int y [[attr]]) {…}` stays
+                    // loose tokens) runs to its `;` or its body, and only
+                    // the body is judged.
+                    if (c->kind == NodeKind::FuncDef || c->kind == NodeKind::FuncDecl
+                        || c->kind == NodeKind::VarDecl
+                        || c->kind == NodeKind::DeclModifierList
+                        || c->kind == NodeKind::TemplateDecl) {
+                        after_template_kw = false;
+                        walk_exempt_declaration(*c, s);
+                        continue;
+                    }
+                    if (c->kind == NodeKind::Block) {
+                        after_template_kw = false;
+                        if (judge_loose_body) {
+                            ++body_depth_;
+                            walk(*c, s);
+                            --body_depth_;
+                        }
+                        continue;
+                    }
+                    if (c->kind == NodeKind::TokenPunct
+                        && c->punct_id == PunctuatorId::Semicolon) {
+                        after_template_kw = false;
+                    }
                     continue;
                 }
                 // #2237 review — a bare expression or block directly at
@@ -547,3 +610,4 @@ void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root) {
     Checker ck{st, diag};
     ck.walk(root, &st.root());
 }
+

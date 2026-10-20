@@ -22,12 +22,23 @@ class Diagnostics;
 //     for the `->` form, one pointer level. Temporaries, casts, member
 //     chains, `this`, aliases, template-ids, arrays, smart pointers and
 //     everything dependent all fail this and are skipped;
-//   * that class must declare no bases (an inherited member of the same
-//     name may be public) and no `friend` of any shape (a friend can
-//     legally reach the member from outside);
+//   * bases do not matter: only the class's OWN declarations of the name
+//     are read, and an entry a using-declaration brought in (the base's
+//     Declaration, carrying the base's access) makes the check bail;
+//   * friends: a class whose friend declarations cannot all be read is
+//     not judged, and a namespace-scope function whose name matches one
+//     of its friend functions is never judged against it (#2237);
 //   * every declaration of the member name found *directly* in the
 //     class scope must carry `private`/`protected` — a single public
-//     overload makes the access potentially valid, so nothing is said.
+//     overload makes the access potentially valid, so nothing is said
+//     (a protected STATIC member is not judged: a friend of a derived
+//     class may reach it).
+//
+// #2237 adds QUALIFIED names — the callee of `C::f(…)` / `C<int>::f<…>(…)`
+// and the operand of `&C::f` — judged for PRIVATE member functions only,
+// in function bodies (and, outside templates, anywhere but a declarator).
+// Explicit specialisations and instantiations are exempt except for
+// their bodies, default arguments and initialisers ([temp.spec.general]/6).
 //
 // The use site is gated just as hard: the walk never descends into a
 // `ClassDecl`, and skips out-of-line member definitions
@@ -35,3 +46,4 @@ class Diagnostics;
 // nested class, or a friend body is out of reach. Coverage is partial,
 // but a diagnostic implies a genuinely ill-formed program.
 void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root);
+
