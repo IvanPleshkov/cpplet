@@ -2304,6 +2304,28 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             report_lowering_error(diag_loc(*n.children[0]), message);
         return placeholder(n, message);
     }
+    // #2235 — the instance-body twin of the resolve walk's "too many
+    // template arguments" verdict, reported only for a body that is
+    // actually lowered (an unused eagerly-instantiated member is not).
+    if (const Node* c = n.children[0].get()) {
+        const Node* stamped = c;
+        if (c->kind == NodeKind::MemberAccess && c->children.size() == 2) {
+            stamped = c->children[1].get();
+        }
+        // Under an `if constexpr` both arms are lowered while the
+        // condition is unfolded, and one of them is a DISCARDED statement
+        // (`if constexpr (requires { f<T, T>(t); }) return f<T, T>(t);`):
+        // silent there, as the L6 r2 class-comparison diagnostic is.
+        if (stamped && stamped->excess_explicit_template_args
+            && constexpr_if_depth_ == 0
+            && !(cmp_nsdmi_class_ && class_definition_on_use(cmp_nsdmi_class_))) {
+            const char* message =
+                "no matching function for call: too many template arguments";
+            if (deleted_call_reported_.insert(NodeKey{stamped}).second)
+                report_lowering_error(diag_loc(*stamped), message);
+            return placeholder(n, message);
+        }
+    }
     // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
     // overload of `range_adaptor_closure`'s friend `operator|`
     // produces this shape during substitution. The named-cast

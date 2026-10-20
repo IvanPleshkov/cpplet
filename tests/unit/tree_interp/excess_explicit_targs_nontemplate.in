@@ -1,0 +1,27 @@
+// #2235 — a template-id callee names only templates: the plain `f(int)`
+// is no candidate for `f<int, int>(0)` / `f<int>(0)`, and an unused
+// member or a discarded `if constexpr` arm with excess arguments stays
+// silent.
+int f(int) { return 1; }
+template<class T, class U> int f(T) { return 2; }
+template<class T> int f(T) { return 3; }
+template<class T> int one(T) { return 4; }
+template<class T> struct W {
+    int used() { return 5; }
+    int unused() { return one<T, T>(1); }
+};
+template<class T> int pick(T t) {
+    if constexpr (requires { one<T, T>(t); }) return one<T, T>(t);
+    else return 6;
+}
+template<class T> struct P { template<class U> P(U) {} int v = 7; };
+int main() {
+    if (f<int, int>(0) != 2) return 50;
+    if (f<int>(0) != 3) return 51;
+    if (f(0) != 1) return 52;
+    W<int> w;
+    if (w.used() != 5) return 53;
+    if (pick(1) != 6) return 54;
+    if (P<int>(2L).v != 7) return 55;    // class args, not ctor args
+    return 42;
+}

@@ -1,0 +1,8 @@
+// #2235 — excess explicit template arguments inside an INSTANTIATED
+// template body are diagnosed when that body is used (the resolve walk
+// records no verdict there: eagerly instantiated members may be unused).
+template<class T> int f(T x) { return x; }
+template<class T> int g(T t) { return f<T, T>(t); }
+template<class T> struct M { template<class X> int m(X) { return 1; } };
+template<class T> int h(T t) { M<T> o; return o.template m<T, T>(t); }
+int main() { return g(1) + h(2); }

@@ -6109,6 +6109,13 @@ struct ObjectArg {
 constexpr int kNoObjectIcs = -2;
 int object_param_rank(const Declaration& d, const ObjectArg& obj);
 
+// #2235 — a constructor (its own AST, or a ctor template's wrapped one).
+bool is_ctor_decl(const Declaration& d) {
+    const Node* n = d.ast_node;
+    if (n && n->kind == NodeKind::TemplateDecl) n = template_wrapped_decl(*n);
+    return n && (n->kind == NodeKind::CtorDef || n->kind == NodeKind::CtorDecl);
+}
+
 PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
@@ -6223,6 +6230,18 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         // materialised under the same canonical name).
         if (explicit_template_args && d->is_specialization
             && !spec_args_match(*d, *explicit_template_args)) {
+            continue;
+        }
+        // #2235 — a template-id callee names only TEMPLATES: a plain
+        // function of the same name is no candidate for `f<int>(0)`
+        // ([temp.arg.explicit]/4, [over.call.func]). Kept, it beat a
+        // viable template on exact match (`int f(int)` vs
+        // `template<class T, class U> int f(T)` for `f<int, int>(0)`)
+        // and silenced the too-many-arguments verdict.
+        // A CONSTRUCTOR is exempt: `A<int>(7)` is a functional cast whose
+        // arguments belong to the CLASS template, not to the ctor.
+        if (explicit_template_args && !d->is_template
+            && !d->is_specialization && !is_ctor_decl(*d)) {
             continue;
         }
         const int pc = param_count(*d);
@@ -7888,6 +7907,12 @@ bool explicit_args_exceed_every_candidate(
         if (d && d->kind == DeclKind::Function && d->is_specialization) {
             continue;
         }
+        // A constructor in the set means the template-id names a CLASS
+        // template (a functional cast): its arguments are the class's.
+        if (!d || is_ctor_decl(*d)) return false;
+        // Nor is a plain function: a template-id names only templates
+        // (the same filter `pick_best` applies).
+        if (d->kind == DeclKind::Function && !d->is_template) continue;
         if (!d || d->kind != DeclKind::Function || !d->is_template
             || !d->template_decl_node
             || d->template_decl_node->kind != NodeKind::TemplateDecl
@@ -7909,15 +7934,23 @@ bool explicit_args_exceed_every_candidate(
 // #2235 — the verdict: the ranker already drops each such candidate;
 // "all dropped for that reason" becomes a diagnostic. Silent in
 // template bodies, requirements and when the ranker is undecided.
-void note_excess_explicit_args(const Node& callee,
+void note_excess_explicit_args(Node& callee,
                                const std::vector<const Declaration*>& functions,
                                const Node* tpl_args,
                                const PickProbe& probe) {
-    if (!g_record_unviable || g_template_body_depth || g_requirement_depth
+    if (g_template_body_depth || g_requirement_depth
         || probe.undecided || probe.viable) return;
     if (tree_has_dependent_name_ref(callee)) return;
     std::size_t widest = 0;
     if (!explicit_args_exceed_every_candidate(functions, tpl_args, &widest)) {
+        return;
+    }
+    // An instance body (recording disarmed, see
+    // `resolve_one_instance_tree`): the body may be an eagerly
+    // instantiated member nobody uses, so the verdict is STAMPED and the
+    // lowerer reports it only for a body it actually lowers.
+    if (!g_record_unviable) {
+        callee.excess_explicit_template_args = true;
         return;
     }
     UnviableCall rec;
@@ -8637,6 +8670,7 @@ void resolve_callee(SymbolTable& st,
                      Diagnostics& diagnostics,
                      Node& callee, Scope* scope,
                      const Node& args) {
+    callee.excess_explicit_template_args = false;
     CallCandidates cc;
     if (!collect_call_candidates(st, callee, scope, args, &registry, cc)) {
         return;
@@ -9653,6 +9687,7 @@ void resolve_member_call(SymbolTable& st,
     if (member_access.kind != NodeKind::MemberAccess) return;
     if (member_access.children.size() != 2) return;
     Node& method = *member_access.children[1];
+    method.excess_explicit_template_args = false;
     const bool is_dtor_call = member_access.is_destructor_name;
     // CB-138: the member slot can be a TemplateId
     // (`obj.fn<I>(args)` — explicit template args). Treat it
