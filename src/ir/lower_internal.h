@@ -5565,16 +5565,7 @@ private:
         if (deferred_deleted_diags_.empty() || !f) return false;
         if (deferred_deleted_diags_.count(f)) return true;
         const Function* owner = eager_instance_owner(f);
-        if (owner && deferred_deleted_diags_.count(owner)) return true;
-        for (const Function* o : {f, owner}) {
-            auto it = o ? deferred_census_links_.find(o)
-                        : deferred_census_links_.end();
-            if (it == deferred_census_links_.end()) continue;
-            for (const Function* g : it->second) {
-                if (deferred_deleted_diags_.count(g)) return true;
-            }
-        }
-        return false;
+        return owner && deferred_deleted_diags_.count(owner);
     }
 
     // =========================================================================
@@ -5756,12 +5747,6 @@ private:
     };
     std::unordered_map<const Function*, std::vector<DeferredDiag>>
         deferred_deleted_diags_;
-    // #2241 — census-only links: a diagnostic filed under a function `g`
-    // (a closure's `operator()`) whose eager instance owner is `o`. While
-    // `g`'s diagnostic is pending, `o`'s untyped sites (the untyped call
-    // of `g` among them) are as exempt as `g`'s own. Never emits anything.
-    std::unordered_map<const Function*, std::vector<const Function*>>
-        deferred_census_links_;
     // C11 / P2748 — dedupe "return reference to temporary /
     // local" diagnostic per ReturnStmt across lowering passes.
     NodeKeySet returns_to_temp_reported_;
