@@ -7937,16 +7937,70 @@ bool explicit_args_exceed_every_candidate(
     return true;
 }
 
+// #2235 review — may argument-dependent lookup still widen the
+// candidate set? A qualified callee is never looked up by ADL. An
+// unqualified one is complete only when every argument's type is known,
+// non-dependent and has a canonical identity: an unknown or dependent
+// type (`t` of a closure hoisted out of a template, an NSDMI or
+// default-argument lambda, a lambda inside a generic lambda) may bring
+// in an associated namespace's wider overload at instantiation.
+bool adl_set_complete(const Node& callee, const std::vector<NodePtr>& arg_types,
+                      std::size_t n_args) {
+    const Node* head = &callee;
+    if (head->kind == NodeKind::TemplateId && !head->children.empty()
+        && head->children[0]) {
+        head = head->children[0].get();
+    }
+    if (head->kind == NodeKind::QualifiedName) return true;
+    if (arg_types.size() != n_args) return false;
+    // Every name in the type must be pinned to a non-parameter entity: a
+    // hoisted closure's `T` is a bare, unpinned NameRef that the speller
+    // still spells.
+    // A QualifiedName (`std::string`, `N::X`) is judged by its own pin
+    // or its leaf's: the qualifier components are lookup steps that carry
+    // no pin of their own.
+    auto bad_pin = [](const Node* n) {
+        return !n || !n->resolved_decl
+               || n->resolved_decl->kind == DeclKind::TemplateParam;
+    };
+    std::function<bool(const Node&)> pinned = [&](const Node& n) -> bool {
+        if (n.kind == NodeKind::QualifiedName) {
+            const Node* leaf = n.children.empty() ? nullptr
+                                                  : n.children.back().get();
+            if (bad_pin(&n) && bad_pin(leaf)) return false;
+            // A template-id leaf's arguments still count.
+            if (leaf && leaf->kind == NodeKind::TemplateId) return pinned(*leaf);
+            return true;
+        }
+        if (n.kind == NodeKind::NameRef && bad_pin(&n)) return false;
+        for (const auto& c : n.children) {
+            if (c && !pinned(*c)) return false;
+        }
+        return true;
+    };
+    for (const NodePtr& t : arg_types) {
+        if (!t || tree_has_dependent_name_ref(*t) || !pinned(*t)) return false;
+        std::string spelled;
+        if (!canonical::spell(*t, spelled) || spelled.empty()) return false;
+    }
+    return true;
+}
+
 // #2235 — the verdict: the ranker already drops each such candidate;
 // "all dropped for that reason" becomes a diagnostic. Silent in
 // template bodies, requirements and when the ranker is undecided.
 void note_excess_explicit_args(Node& callee,
                                const std::vector<const Declaration*>& functions,
                                const Node* tpl_args,
-                               const PickProbe& probe) {
+                               const PickProbe& probe,
+                               std::size_t n_args,
+                               bool member_call) {
     if (g_template_body_depth || g_requirement_depth || g_verdict_mute_depth
         || probe.undecided || probe.viable) return;
     if (tree_has_dependent_name_ref(callee)) return;
+    if (!member_call && !adl_set_complete(callee, probe.arg_types, n_args)) {
+        return;
+    }
     std::size_t widest = 0;
     if (!explicit_args_exceed_every_candidate(functions, tpl_args, &widest)) {
         return;
@@ -8764,7 +8818,8 @@ void resolve_callee(SymbolTable& st,
         // arity and the argument list the probe recorded describe a
         // different call than the one being judged.
         note_nondeduced_braced_call(callee, args_v, probe);
-        note_excess_explicit_args(callee, functions, tpl_args, probe);
+        note_excess_explicit_args(callee, functions, tpl_args, probe,
+                                  args_v.size(), /*member_call=*/false);
         note_unviable_call(callee, args_v, functions, probe, st, scope);
     }
 }
@@ -10218,7 +10273,8 @@ void resolve_member_call(SymbolTable& st,
     if (!pick.concrete && !pick.template_decl) {
         note_nondeduced_braced_call(method, args_v, member_probe);
         note_excess_explicit_args(method, member_fns,
-                                  member_explicit_targs, member_probe);
+                                  member_explicit_targs, member_probe,
+                                  args_v.size(), /*member_call=*/true);
     }
     // #2218: preserve a proven refusal in instance trees as well. The
     // lowerer owns reachability for eagerly instantiated unused bodies.
@@ -15288,8 +15344,16 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
         return false;
     }
     if (cc.went_callable_object || cc.res.is_ambiguous) return false;
-    return explicit_args_exceed_every_candidate(cc.functions, tpl_args,
-                                                nullptr);
+    if (!explicit_args_exceed_every_candidate(cc.functions, tpl_args,
+                                              nullptr)) {
+        return false;
+    }
+    std::vector<NodePtr> arg_types;
+    for (const Node* a : cc.args_v) {
+        arg_types.push_back(a ? infer_operand_type(*a, st, scope, nullptr)
+                              : nullptr);
+    }
+    return adl_set_complete(callee, arg_types, cc.args_v.size());
 }
 
 // #2150 — the DECIDED half of "this call has no type": the call
