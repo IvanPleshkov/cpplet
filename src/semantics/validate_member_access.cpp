@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -80,8 +81,8 @@ Declaration::Access using_declaration_access(const Node& cls,
 // skips anyway. Bases do not matter either: every check below reads the
 // class's OWN declarations of the name, which hide an inherited one —
 // and a using-declaration's entry (whose Declaration is the BASE's,
-// carrying the base's access, not the using-declaration's) makes the
-// check bail. False when the class has no body
+// carrying the base's access) is judged by the using-declaration's own
+// access (`using_declaration_access`). False when the class has no body
 // or a friend declaration has a shape this reader cannot name
 // (`friend Y;` and `friend int f(int), g();` stay unfolded) — then the
 // class is not judged at all.
@@ -189,9 +190,10 @@ bool defines_a_member_out_of_line(const Node& fn) {
 
 // #2237 — what a QUALIFIED member-function name, `C::f`, `ns::C::f`,
 // `C<int>::f<…>` (optionally under a template-id), provably names when
-// EVERY declaration of the member in the class is a PRIVATE function the
-// class declares itself (not a using-declaration's entry, which carries
-// the base's access). The qualifier must resolve to exactly one class, or
+// EVERY declaration of the member in the class is a PRIVATE function —
+// for an entry a using-declaration brought in (the base's Declaration,
+// owned by the base's scope) the access is the using-declaration's own,
+// `using_declaration_access` (#2242). The qualifier must resolve to exactly one class, or
 // to the primary of a class template with no user specialisation, whose
 // members every instance shares. `allow_template_id` = false refuses a
 // template-id qualifier, which may depend on a template parameter. The
@@ -512,6 +514,10 @@ struct Checker {
             // instead needs the constraint's DEFINITION context, which the
             // evaluator does not carry (it sees the use site's scope).
             case NodeKind::RequiresExpr:
+                // #2240 — in a template, the constraint evaluator answers
+                // such a requirement `false` from its definition context;
+                // outside one an unsatisfiable requirement is ill-formed.
+                if (s && scope_inside_template(s)) return;
                 ++body_depth_;
                 for (auto& c : n.children) {
                     if (c) walk(*c, s);
@@ -667,3 +673,42 @@ void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root) {
     ck.walk(root, &st.root());
 }
 
+bool qualified_member_provably_private(SymbolTable& st, const Node& name,
+                                       const Scope* from) {
+    PrivateTarget t;
+    if (!private_qualified_target(st, name, from, /*allow_template_id=*/true,
+                                  t)) {
+        return false;
+    }
+    // No friend of any shape: the evaluating context is not a function
+    // this reader can name.
+    std::vector<std::string_view> friends;
+    if (!friend_function_names(*t.cls->ast_node, friends)
+        || !friends.empty()) {
+        return false;
+    }
+    for (const auto& c : t.cls->ast_node->children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : c->children) {
+            const Node* d = m.get();
+            if (d && d->kind == NodeKind::TemplateDecl) d = child_at(*d, 1);
+            if (!d || d->kind != NodeKind::DeclModifierList) continue;
+            for (const auto& mod : d->children) {
+                if (mod && mod->kind == NodeKind::TokenKw
+                    && mod->keyword_id == KeywordId::Friend) {
+                    return false;           // a friend class
+                }
+            }
+        }
+    }
+    // The context must lie outside the class: no scope on its chain (nor
+    // on a closure's `lambda_enclosing` edge) is the class's own.
+    std::function<bool(const Scope*)> inside = [&](const Scope* sc) -> bool {
+        for (; sc; sc = sc->parent) {
+            if (sc == t.members || sc == t.cls->introduced_scope) return true;
+            if (sc->lambda_enclosing && inside(sc->lambda_enclosing)) return true;
+        }
+        return false;
+    };
+    return !inside(from);
+}

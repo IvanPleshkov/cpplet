@@ -12,6 +12,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/specialize.h"
 #include "semantics/value_category.h"
+#include "semantics/validate_member_access.h"
 
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
@@ -783,6 +784,11 @@ ConstraintResult eval_requires_expr(const Node& re,
     Scope* inner_scope = synthesise_req_param_scope(re, mapping, pack_mapping,
                                                       st, scope);
     const Scope* eval_scope = inner_scope ? inner_scope : scope;
+    // #2240 — the scope the requires-expression is WRITTEN in (stamped by
+    // build_scopes and carried by every copy), the context its access
+    // checks belong to. Null for a synthetic requirement
+    // (`expression_well_formed`): no access verdict is then given.
+    const Scope* definition_scope = re.requires_definition_scope;
 
     // Recursive helper: peel through `QualifiedType` (cv) and
     // `ReferenceType` so a `T&&` receiver lands on the underlying
@@ -1061,6 +1067,20 @@ ConstraintResult eval_requires_expr(const Node& re,
             && e.children[0]->kind == NodeKind::QualifiedName
             && call_provably_has_no_viable_candidate(
                    st, e, const_cast<Scope*>(eval_scope))) {
+            return false;
+        }
+        // #2240 — a qualified name of a member function that is provably
+        // private, judged from the requirement's DEFINITION context:
+        // access checking is part of substitution, so the requirement is
+        // unsatisfied ([temp.deduct.general]/8, [expr.prim.req]).
+        if (definition_scope
+            && ((e.kind == NodeKind::CallExpr && !e.children.empty())
+                || (e.kind == NodeKind::UnaryOp
+                    && e.punct_id == PunctuatorId::Amp
+                    && e.children.size() == 1))
+            && e.children[0]
+            && qualified_member_provably_private(st, *e.children[0],
+                                                 definition_scope)) {
             return false;
         }
         // #2235 — more explicit template arguments than any candidate
@@ -2167,7 +2187,8 @@ bool fold_atom_verdict(const Node& expr,
 }  // namespace
 
 bool expression_well_formed(const Node& expr, SymbolTable& st,
-                             const Scope* scope, const Node* param_list) {
+                             const Scope* scope, const Node* param_list,
+                             const Scope* access_scope) {
     // Reuse the requires-expression walker instead of growing a second
     // copy of the member-existence rules: wrap `expr` in a synthetic
     // `RequiresExpr([ParenGroup(ParamList)], Block(ExprStmt(expr)))` —
@@ -2179,6 +2200,7 @@ bool expression_well_formed(const Node& expr, SymbolTable& st,
     // named parameters for `infer_type`.
     Node re;
     re.kind = NodeKind::RequiresExpr;
+    re.requires_definition_scope = access_scope;
     if (param_list && param_list->kind == NodeKind::ParamList) {
         NodePtr head = std::make_unique<Node>();
         head->kind = NodeKind::ParenGroup;

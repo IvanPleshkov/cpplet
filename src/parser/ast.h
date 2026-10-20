@@ -19,6 +19,7 @@
 // `Declaration` it resolved to without dragging the semantics headers
 // into the parser. See `Node::resolved_decl`.
 struct Declaration;
+struct Scope;
 
 // Spike-level AST. Single Node struct, kind enum, free-form payload fields.
 // Children are ordered and owned. The tree is rewritten in-place by rules
@@ -1133,6 +1134,10 @@ struct NodePayload {
     // under the same body-use ownership as the flag above. 0 = not
     // stamped; otherwise 1 + the longest template-parameter list.
     std::uint16_t excess_template_args_accepted = 0;
+    // #2240: on a RequiresExpr, the scope it is WRITTEN in (stamped by
+    // build_scopes) — the context its requirements' access checks belong
+    // to. A payload field, so every substituted copy keeps it.
+    const Scope* requires_definition_scope = nullptr;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

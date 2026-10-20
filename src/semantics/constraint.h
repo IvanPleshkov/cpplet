@@ -110,9 +110,13 @@ const Declaration* resolve_class_decl_for_concept(const Node& base,
                                                     SymbolTable& st,
                                                     const Scope* eval_scope);
 
+// `access_scope` (#2240): the DEFINITION context of the probed
+// expression, when the caller knows it — its access checks are then part
+// of the verdict, as substitution's are. Null: access is not judged.
 bool expression_well_formed(const Node& expr, SymbolTable& st,
                              const Scope* scope,
-                             const Node* param_list = nullptr);
+                             const Node* param_list = nullptr,
+                             const Scope* access_scope = nullptr);
 
 // True when `tid` is a TemplateId whose head names a concept
 // reachable from `scope`. Used by the IR lowerer to spot

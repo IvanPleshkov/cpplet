@@ -1,0 +1,31 @@
+// #2240 — access in a requirement or a signature `decltype` is part of
+// substitution: a private member named from OUTSIDE its class makes the
+// requirement false / the candidate non-viable, and the same name inside
+// the class (a member template's requires-clause, a member's trailing
+// return) is accessible. The context is where the requirement is WRITTEN.
+class C {
+    static int p(int) { return 1; }
+public:
+    template<class T> requires requires(T t) { C::p(t); }
+    static int f(T) { return 42; }
+    static int f(...) { return 50; }
+    template<class T> static auto test(T t, int) -> decltype(C::p(t), 0) { return 42; }
+    template<class T> static int test(T, long) { return 51; }
+    template<class T> static constexpr bool can = requires(T t) { C::p(t); };
+    static int inside();
+};
+template<class T> concept CanP = requires(T t) { C::p(t); };
+template<class T> constexpr bool can_outside = requires(T t) { C::p(t); };
+template<class T> auto out(T t, int) -> decltype(C::p(t), 0) { return 52; }
+template<class T> int out(T, long) { return 42; }
+int C::inside() { return CanP<int> ? 53 : 42; }   // concept checked where DEFINED
+int main() {
+    if (C::f(1) != 42) return 60;
+    if (C::test(1, 0) != 42) return 61;
+    if (!C::can<int>) return 62;
+    if (CanP<int>) return 63;
+    if (can_outside<int>) return 64;
+    if (out(1, 0) != 42) return 65;
+    if (C::inside() != 42) return 66;
+    return 42;
+}

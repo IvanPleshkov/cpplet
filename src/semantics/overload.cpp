@@ -5547,10 +5547,13 @@ int rank_template_candidate(const Declaration& cand,
         // list too so the oracle can type them.
         SubstitutionResult subbed_params =
             substitute(param_list, out_mapping, out_pack_mapping);
+        // #2240 — judged from the template's own scope: access in a
+        // trailing `decltype` is part of substitution, a SFINAE failure.
         if (!expression_well_formed(*sub.tree, st, scope,
                                      subbed_params.ok
                                          ? subbed_params.tree.get()
-                                         : nullptr)) {
+                                         : nullptr,
+                                     cand.owning_scope)) {
             return kRankIncompat;
         }
     }
@@ -7968,6 +7971,17 @@ bool adl_set_complete(const Node& callee, const std::vector<NodePtr>& arg_types,
             const Node* leaf = n.children.empty() ? nullptr
                                                   : n.children.back().get();
             if (bad_pin(&n) && bad_pin(leaf)) return false;
+            // #2240 — a template-id QUALIFIER component (`N::Box<T>` in
+            // `N::Box<T>::type`) carries no pin of its own, but its
+            // ARGUMENTS still must be pinned: a hoisted `T` there is as
+            // dependent as anywhere else.
+            for (std::size_t k = 0; k + 1 < n.children.size(); ++k) {
+                const Node* q = n.children[k].get();
+                if (!q || q->kind != NodeKind::TemplateId) continue;
+                for (std::size_t a = 1; a < q->children.size(); ++a) {
+                    if (q->children[a] && !pinned(*q->children[a])) return false;
+                }
+            }
             // A template-id leaf's arguments still count.
             if (leaf && leaf->kind == NodeKind::TemplateId) return pinned(*leaf);
             return true;

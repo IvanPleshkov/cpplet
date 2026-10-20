@@ -4245,6 +4245,19 @@ int type_structured_binding_names(const Node& sbd, SymbolTable& st,
     return type_structured_binding_names_impl(sbd, st, scope, registry);
 }
 
+// #2240 — stamp each RequiresExpr with the nearest enclosing bound scope
+// (`NodePayload::requires_definition_scope`). No scope binding changes.
+static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
+                                            Scope* current) {
+    if (Scope* s = st.scope_for(&n)) current = s;
+    if (n.kind == NodeKind::RequiresExpr && current) {
+        const_cast<Node&>(n).requires_definition_scope = current;
+    }
+    for (const auto& c : n.children) {
+        if (c) bind_requires_expression_scopes(st, *c, current);
+    }
+}
+
 void build_scopes(SymbolTable& st, const Node& root) {
     std::vector<PendingBlockElaborated> pending_elaborated;
     std::vector<PendingBlockElaborated>* const saved_pending =
@@ -4329,6 +4342,11 @@ void build_scopes(SymbolTable& st, const Node& root) {
     // reads the whole registered scope tree, and the using-directives
     // above can add the scope a target name is found through.
     mark_dependent_declarations(st);
+    // #2240 — every requires-expression remembers the scope it is WRITTEN
+    // in (a concept's, a template's, a class's): its definition context,
+    // which an access check during constraint evaluation needs — the
+    // evaluator otherwise sees only the use site.
+    bind_requires_expression_scopes(st, root, &st.root());
 }
 
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent) {

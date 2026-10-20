@@ -1,6 +1,7 @@
 #pragma once
 
 struct Node;
+class Scope;
 class SymbolTable;
 class Diagnostics;
 
@@ -47,3 +48,11 @@ class Diagnostics;
 // but a diagnostic implies a genuinely ill-formed program.
 void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root);
 
+// #2240 — true when `name` (`C::f`, `C<int>::f<…>`, …) provably names a
+// member function every declaration of which is a PRIVATE member of a
+// friendless class, and `from` — the requirement's DEFINITION scope —
+// lies outside that class. The constraint evaluator reads it as an
+// unsatisfied requirement: access checking is part of substitution
+// ([temp.deduct.general]/8). False = accessible or unknown.
+bool qualified_member_provably_private(SymbolTable& st, const Node& name,
+                                       const Scope* from);
