@@ -10,7 +10,17 @@ public:
     static const bool can;
 };
 const bool C::can = requires(int t) { C::p(t); };
+// round 3 — a written multi-component qualifier is resolved from its
+// pinned head (`C2::In::p`, `ns3::D::p`), and a variable of a QUALIFIED
+// TYPE (`C::B v = requires…`) is not an out-of-line member of `C`.
+class C2 { public: class In { static int p(int) { return 1; } }; };
+namespace ns3 { class D { static int p(int) { return 1; } }; }
+template<class T> int nested() { return requires(T t) { C2::In::p(t); } ? 50 : 42; }
+template<class T> int nsq() { return requires(T t) { ns3::D::p(t); } ? 51 : 42; }
+class C3 { static int p(int) { return 1; } public: using B = bool; };
+template<class T> int typed() { C3::B v = requires(T t) { C3::p(t); }; return v ? 52 : 42; }
 int main() {
+    if (nested<int>() != 42 || nsq<int>() != 42 || typed<int>() != 42) return 70;
     struct X { static int p(int) { return 1; } };
     if (f<X>() != 42) return 60;      // the local X, public p
     if (!C::can) return 61;           // in C's scope: accessible

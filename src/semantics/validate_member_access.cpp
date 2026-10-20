@@ -253,22 +253,62 @@ bool private_qualified_target(SymbolTable& st, const Node& name,
         // #2240 review — after substitution the qualifier is the bound
         // ARGUMENT (`T::p` → `X::p`, pinned to the right `X`); spelling
         // it back to text and looking it up again from the definition
-        // scope found a DIFFERENT `X` there. Only the pin is trusted.
-        const Node* q = qn->children[qn->children.size() - 2].get();
-        if (q && q->kind == NodeKind::TemplateId) {
-            if (!allow_template_id) return false;
-            q = child_at(*q, 0);
+        // scope found a DIFFERENT `X` there. So the chain is resolved
+        // left to right from the pins: a pinned component is taken as
+        // pinned, an unpinned one is a member of the component before it
+        // (`C::In::p` pins only `C`), and an unpinned FIRST component is
+        // a name written in the definition context, looked up from there.
+        const Declaration* cur = nullptr;
+        for (std::size_t k = 0; k + 1 < qn->children.size(); ++k) {
+            const Node* c = qn->children[k].get();
+            if (!c) return false;
+            const Node* nm = c;
+            const bool tid = c->kind == NodeKind::TemplateId;
+            if (tid) {
+                if (!allow_template_id) return false;
+                nm = child_at(*c, 0);
+                if (nm && nm->kind == NodeKind::QualifiedName
+                    && !nm->children.empty()) {
+                    nm = nm->children.back().get();
+                }
+            }
+            if (!nm || nm->kind != NodeKind::NameRef || nm->text.empty()) {
+                return false;
+            }
+            const Declaration* d = nm->resolved_decl;
+            if (!d) {
+                if (cur) {
+                    const Scope* in = cur->kind == DeclKind::Type
+                        ? class_scope_of(*cur) : cur->introduced_scope;
+                    if (!in) return false;
+                    const auto* f = in->find_direct(nm->text);
+                    if (!f || f->size() != 1) return false;
+                    d = (*f)[0];
+                } else if (k == 0 && !tid) {
+                    LookupRequest req;
+                    req.path.push_back(nm->text);
+                    req.from_scope = const_cast<Scope*>(s);
+                    req.kind = LookupKind::Ordinary;
+                    LookupResult res = lookup(st, req);
+                    if (res.is_ambiguous || res.candidates.size() != 1) {
+                        return false;
+                    }
+                    d = res.candidates[0];
+                } else {
+                    return false;
+                }
+            }
+            if (!d || d->is_dependent
+                || (d->kind != DeclKind::Type && d->kind != DeclKind::Namespace)) {
+                return false;
+            }
+            // A template named without arguments, or a template-id
+            // component that is not a template: not pinned down.
+            if (d->kind == DeclKind::Type && d->is_template != tid) return false;
+            cur = d;
         }
-        if (q && q->kind == NodeKind::QualifiedName && !q->children.empty()) {
-            q = q->children.back().get();
-        }
-        if (!q || !q->resolved_decl) return false;
-        cls = q->resolved_decl;
-        if (cls->kind != DeclKind::Type || cls->is_dependent) return false;
-        if (cls->is_template && qn->children[qn->children.size() - 2]->kind
-                                    != NodeKind::TemplateId) {
-            return false;
-        }
+        cls = cur;
+        if (!cls || cls->kind != DeclKind::Type) return false;
     } else if (plain_path) {
         // `C` / `ns::C`: plain names, looked up here.
         LookupRequest req;

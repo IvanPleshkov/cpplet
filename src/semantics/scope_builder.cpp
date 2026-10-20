@@ -4256,17 +4256,27 @@ static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
     // declarator's qualifier names that scope.
     else if (n.kind == NodeKind::VarDecl || n.kind == NodeKind::FuncDef
              || n.kind == NodeKind::FuncDecl) {
-        for (const auto& c : n.children) {
-            if (!c || c->kind == NodeKind::Block) continue;
-            const Node* qn = c.get();
-            if (qn->kind == NodeKind::TemplateId && !qn->children.empty()) {
-                qn = qn->children[0].get();
-            }
-            if (qn && qn->kind == NodeKind::QualifiedName) {
-                if (Scope* owner = out_of_line_owner_scope(st, *qn, current)) {
-                    current = owner;
+        // The DECLARATOR-ID only — never the type (`C::B v = …;` is a
+        // variable of a qualified type, not a member of `C`): a VarDecl's
+        // slot 1, a function's name slot right before its ParamList.
+        const Node* qn = nullptr;
+        if (n.kind == NodeKind::VarDecl) {
+            if (n.children.size() >= 2) qn = n.children[1].get();
+        } else {
+            for (std::size_t k = 1; k < n.children.size(); ++k) {
+                if (n.children[k]
+                    && n.children[k]->kind == NodeKind::ParamList) {
+                    qn = n.children[k - 1].get();
+                    break;
                 }
-                break;
+            }
+        }
+        if (qn && qn->kind == NodeKind::TemplateId && !qn->children.empty()) {
+            qn = qn->children[0].get();
+        }
+        if (qn && qn->kind == NodeKind::QualifiedName) {
+            if (Scope* owner = out_of_line_owner_scope(st, *qn, current)) {
+                current = owner;
             }
         }
     }
