@@ -660,6 +660,17 @@ struct Checker {
                     }
                     continue;
                 }
+                // #2237 review / #2239 — a bare expression or block left
+                // directly at namespace scope is an UNFINISHED parse:
+                // `int C::a = C::f(), C::b = C::f();`, `int (*C::p)() =
+                // &C::f;`, an out-of-line function returning a function
+                // pointer. Its real context is usually the class's own,
+                // so it is not judged until those shapes fold.
+                if (c->kind == NodeKind::BinaryOp
+                    || c->kind == NodeKind::UnaryOp
+                    || c->kind == NodeKind::Block) {
+                    continue;
+                }
             }
             walk(*c, s);
         }

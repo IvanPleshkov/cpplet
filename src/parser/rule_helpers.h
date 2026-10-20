@@ -104,6 +104,48 @@ inline bool is_decl_scope_kind(NodeKind k) {
     return k == NodeKind::Root || k == NodeKind::NamespaceBody;
 }
 
+// #2239 — may `prev` (the live sibling before a declaration's type head)
+// END a previous declaration or lead into this one? A namespace-scope
+// declaration starts after nothing, a `;`, a finished declaration, a
+// decl-specifier keyword (`static`, `constexpr`, `inline`, …), a
+// modifier list, an attribute list or a template parameter list. Anything
+// else — a cast's ParenGroup, `sizeof`, an operator — leaves the head in
+// an EXPRESSION (`int y = (int)a * N::b;`).
+inline bool left_is_declaration_boundary(const Node* prev) {
+    if (!prev) return true;
+    switch (prev->kind) {
+        case NodeKind::TokenPunct:
+            return prev->punct_id == PunctuatorId::Semicolon;
+        case NodeKind::TokenKw:
+            switch (prev->keyword_id) {
+                case KeywordId::Static: case KeywordId::Inline:
+                case KeywordId::Constexpr: case KeywordId::Constinit:
+                case KeywordId::Const: case KeywordId::Volatile:
+                case KeywordId::Extern: case KeywordId::ThreadLocal:
+                    return true;
+                default:
+                    return false;
+            }
+        case NodeKind::VarDecl: case NodeKind::FuncDef: case NodeKind::FuncDecl:
+        case NodeKind::ClassDecl: case NodeKind::EnumDecl:
+        case NodeKind::NamespaceDecl: case NodeKind::TemplateDecl:
+        case NodeKind::DeclModifierList: case NodeKind::TemplateParamList:
+        case NodeKind::AttributeList: case NodeKind::UsingDecl:
+        // Not folded yet when this rule runs (fold order): the `}`-closed
+        // body of a previous class / namespace / function, and a
+        // `[[attribute]]` still a nested BracketGroup. Neither can sit
+        // right before a type head inside an expression.
+        case NodeKind::Block: case NodeKind::ClassBody:
+        case NodeKind::NamespaceBody:
+            return true;
+        case NodeKind::BracketGroup:
+            return prev->children.size() == 1 && prev->children[0]
+                   && prev->children[0]->kind == NodeKind::BracketGroup;
+        default:
+            return false;
+    }
+}
+
 // "Horizontal source-order" containers: the children are a literal
 // sequence of source tokens / sub-expressions, separated in the source
 // by punctuators or statement boundaries that the rule machinery has

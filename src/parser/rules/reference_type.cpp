@@ -163,6 +163,7 @@ public:
             // expression statement there for `a & B::c = d` to be.
             const bool var_declarator =
                 is_decl_scope_kind(p.kind) && pg
+                && left_is_declaration_boundary(prev)
                 && (is_punct(pg, PunctuatorId::Assign)
                     || is_punct(pg, PunctuatorId::Semicolon)
                     || pg->kind == NodeKind::InitList

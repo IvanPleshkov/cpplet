@@ -1,0 +1,24 @@
+// #2239 review — `Type * N::b` after a cast, `sizeof` or `*` at namespace
+// scope is a multiplication / bitwise-and inside an initialiser, never an
+// out-of-line declarator; and a declaration after an attribute or a
+// namespace body still folds.
+namespace N { int b = 2; int arr[2] = {0, 3}; bool flag = true; }
+int a = 7;
+int* pa = &a;
+int y1 = (int)a * N::b;
+int y2 = sizeof a * N::b;
+int y3 = (int)a & N::b;
+bool y4 = (bool)a && N::flag;
+int y5 = (int)a * N::arr[1];
+int y6 = *(int*)pa * N::b;
+namespace M { int z = (int)a * N::b; }
+struct C { static int* p; static int* q; };
+[[maybe_unused]] int* C::p = &a;
+namespace n2 { int unused = 0; }
+int* C::q = nullptr;
+int main() {
+    if (y1 != 14 || y2 != (int)sizeof a * 2 || y3 != 2 || !y4) return 50;
+    if (y5 != 21 || y6 != 14 || M::z != 14) return 51;
+    if (*C::p != 7 || C::q) return 52;
+    return 42;
+}
