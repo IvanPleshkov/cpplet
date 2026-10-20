@@ -1,0 +1,18 @@
+// #2235 — explicit template arguments beyond every candidate's
+// template-parameter list are ill-formed ([temp.deduct]/2); clang:
+// "too many template arguments". Each call below must be rejected.
+template<class T> int f(T x) { return x; }
+template<class T, class U = int> int df(T) { return 4; }
+namespace N { template<class T> int g(T) { return 6; } }
+struct S {
+    template<class T> static int h(T) { return 7; }
+    template<class T> int m(T) { return 8; }
+};
+int main() {
+    S s;
+    return f<int, int>(42)
+         + df<int, int, int>(0)
+         + N::g<int, int>(0)
+         + S::h<int, int>(0)
+         + s.m<int, int>(0);
+}

@@ -1,0 +1,25 @@
+// #2235 controls — explicit-arg counts the ranker must still accept
+template<class T> int f1(T x) { return 1; }
+template<class T, class U> int f1(T x) { return 2; }
+template<class... Ts> int pk(int) { return sizeof...(Ts); }
+template<class...> int up(int) { return 3; }
+template<class T, int... Ns> int nt(T) { return sizeof...(Ns); }
+template<class T, class U = int> int df(T) { return 4; }
+template<class T, class> int un(T) { return 5; }
+template<class T, class U> int part(U u) { return u; }
+namespace N { template<class T> int g(T) { return 6; } }
+struct S { template<class T> static int h(T) { return 7; }
+           template<class T> int m(T) { return 8; } };
+int main() {
+  if (f1<int, int>(0) != 2) return 50;
+  if (pk<int, char, long>(0) != 3) return 51;
+  if (up<int, char, long>(0) != 3) return 52;
+  if (nt<int, 1, 2>(0) != 2) return 53;
+  if (df<int, char>(0) != 4) return 54;
+  if (un<int, char>(0) != 5) return 55;
+  if (part<char>(9) != 9) return 56;
+  if (N::g<int>(0) != 6) return 57;
+  if (S::h<int>(0) != 7) return 58;
+  S s; if (s.m<int>(0) != 8) return 59;
+  return 42;
+}

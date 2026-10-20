@@ -1063,6 +1063,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                    st, e, const_cast<Scope*>(eval_scope))) {
             return false;
         }
+        // #2235 — more explicit template arguments than any candidate
+        // takes: a substitution failure, qualified or not.
+        if (e.kind == NodeKind::CallExpr
+            && call_has_excess_explicit_template_args(
+                   st, e, const_cast<Scope*>(eval_scope))) {
+            return false;
+        }
         // Recurse children first; if any sub-expression is
         // ill-formed the whole is ill-formed.
         for (const auto& c : e.children) {

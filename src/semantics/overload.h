@@ -270,6 +270,15 @@ UnevaluatedPick pick_unevaluated_among(
         bool recv_is_const, const Node& args, SymbolTable& st,
         const Scope* scope, std::size_t min_candidates = 2);
 
+// #2235 — a call by name whose explicit template-argument list is
+// longer than EVERY candidate's (pack-free) template-parameter list:
+// ill-formed by count alone ([temp.deduct]/2), so every SFINAE context
+// reads it as a substitution failure through `expression_well_formed`.
+// False = well-formed or unknown.
+bool call_has_excess_explicit_template_args(SymbolTable& st,
+                                            const Node& call,
+                                            Scope* scope);
+
 // #2150 — the DECIDED "no viable candidate" answer for a call (an empty
 // pick conflates it with "unknown"): true only when `call` is a
 // qualified, non-dependent call whose whole candidate set is provably

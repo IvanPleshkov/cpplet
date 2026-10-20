@@ -5279,6 +5279,13 @@ int rank_template_candidate(const Declaration& cand,
                 }
             }
             if (!name_node || name_node->kind != NodeKind::NameRef) {
+                // #2235 — an UNNAMED pack (`template<class...>`) has no
+                // substitution-map key, but it still consumes every
+                // remaining explicit arg ([temp.arg.explicit]/3).
+                if (tp->is_pack) {
+                    filled = explicit_template_args->children.size();
+                    break;
+                }
                 ++filled;
                 continue;
             }
@@ -5320,6 +5327,21 @@ int rank_template_candidate(const Declaration& cand,
             }
             out_mapping[name_node->text] = bound;
             ++filled;
+        }
+        // #2235 — explicit args left over once every parameter is
+        // filled make the candidate non-viable ([temp.deduct]/2: more
+        // explicit arguments than parameters fails deduction). An
+        // explicit PackExpansion (`f<Ts...>`) has no fixed length, so
+        // a list carrying one is never judged here.
+        if (filled < explicit_template_args->children.size()) {
+            bool has_expansion = false;
+            for (const auto& a : explicit_template_args->children) {
+                if (a && a->kind == NodeKind::PackExpansion) {
+                    has_expansion = true;
+                    break;
+                }
+            }
+            if (!has_expansion) return kRankIncompat;
         }
     }
 
@@ -7643,6 +7665,12 @@ std::string spell_for_verdict(const Node& t) {
 // #1394 — the callee's own spelling, for the message only.
 std::string callee_spelling(const Node& callee) {
     if (callee.kind == NodeKind::NameRef) return std::string(callee.text);
+    // #2235 — `N::g<int>` is a TemplateId over a QualifiedName: spell
+    // the head, not the (text-less) children of the template-id.
+    if (callee.kind == NodeKind::TemplateId && !callee.children.empty()
+        && callee.children[0]) {
+        return callee_spelling(*callee.children[0]);
+    }
     std::string out;
     for (const auto& c : callee.children) {
         if (!c) continue;
@@ -7832,6 +7860,73 @@ void note_nondeduced_braced_call(const Node& callee,
     rec.loc.column = static_cast<std::uint32_t>(callee.start_loc.column);
     rec.message = "no matching function for call to '" + callee_spelling(callee)
         + "': template argument cannot be deduced from a braced initializer list";
+    g_unviable_calls.push_back(std::move(rec));
+}
+
+// #2235 — the PROOF that an explicit template-argument list is LONGER
+// than every candidate's template-parameter list, which is ill-formed
+// by count alone ([temp.deduct]/2): `f<int, int>(42)` against
+// `template<class T> int f(T)`. Purely syntactic, so it holds only
+// where the count is fixed: no candidate with a parameter pack (named
+// or unnamed), no explicit PackExpansion argument, every candidate a
+// function template. `widest` (optional) receives the longest list.
+bool explicit_args_exceed_every_candidate(
+        const std::vector<const Declaration*>& functions,
+        const Node* tpl_args, std::size_t* widest) {
+    if (functions.empty()) return false;
+    if (!tpl_args || tpl_args->kind != NodeKind::TemplateArgList) return false;
+    for (const auto& a : tpl_args->children) {
+        if (!a || a->kind == NodeKind::PackExpansion) return false;
+    }
+    const std::size_t given = tpl_args->children.size();
+    std::size_t w = 0;
+    bool any_primary = false;
+    for (const Declaration* d : functions) {
+        // An instance (`pick<int>`, filed once some other call used it)
+        // or an explicit specialisation is not a candidate of its own
+        // ([temp.over]/1): its primary, also in the set, answers.
+        if (d && d->kind == DeclKind::Function && d->is_specialization) {
+            continue;
+        }
+        if (!d || d->kind != DeclKind::Function || !d->is_template
+            || !d->template_decl_node
+            || d->template_decl_node->kind != NodeKind::TemplateDecl
+            || d->template_decl_node->children.empty()) return false;
+        const Node* tps = d->template_decl_node->children[0].get();
+        if (!tps || tps->kind != NodeKind::TemplateParamList) return false;
+        for (const auto& tp : tps->children) {
+            if (!tp || tp->is_pack) return false;
+        }
+        if (tps->children.size() >= given) return false;
+        w = std::max(w, tps->children.size());
+        any_primary = true;
+    }
+    if (!any_primary) return false;
+    if (widest) *widest = w;
+    return true;
+}
+
+// #2235 — the verdict: the ranker already drops each such candidate;
+// "all dropped for that reason" becomes a diagnostic. Silent in
+// template bodies, requirements and when the ranker is undecided.
+void note_excess_explicit_args(const Node& callee,
+                               const std::vector<const Declaration*>& functions,
+                               const Node* tpl_args,
+                               const PickProbe& probe) {
+    if (!g_record_unviable || g_template_body_depth || g_requirement_depth
+        || probe.undecided || probe.viable) return;
+    if (tree_has_dependent_name_ref(callee)) return;
+    std::size_t widest = 0;
+    if (!explicit_args_exceed_every_candidate(functions, tpl_args, &widest)) {
+        return;
+    }
+    UnviableCall rec;
+    rec.loc.line = static_cast<std::uint32_t>(callee.start_loc.line);
+    rec.loc.column = static_cast<std::uint32_t>(callee.start_loc.column);
+    rec.message = "no matching function for call to '" + callee_spelling(callee)
+        + "': too many template arguments ("
+        + std::to_string(tpl_args->children.size())
+        + " given, at most " + std::to_string(widest) + " accepted)";
     g_unviable_calls.push_back(std::move(rec));
 }
 
@@ -8628,6 +8723,7 @@ void resolve_callee(SymbolTable& st,
         // arity and the argument list the probe recorded describe a
         // different call than the one being judged.
         note_nondeduced_braced_call(callee, args_v, probe);
+        note_excess_explicit_args(callee, functions, tpl_args, probe);
         note_unviable_call(callee, args_v, functions, probe, st, scope);
     }
 }
@@ -10077,8 +10173,11 @@ void resolve_member_call(SymbolTable& st,
                                  member_explicit_targs, nullptr,
                                  &member_probe,
                                  object_known ? &object : nullptr);
-    if (!pick.concrete && !pick.template_decl)
+    if (!pick.concrete && !pick.template_decl) {
         note_nondeduced_braced_call(method, args_v, member_probe);
+        note_excess_explicit_args(method, member_fns,
+                                  member_explicit_targs, member_probe);
+    }
     // #2218: preserve a proven refusal in instance trees as well. The
     // lowerer owns reachability for eagerly instantiated unused bodies.
     if (object_known && object.is_volatile && !pick.concrete && !pick.template_decl) {
@@ -15108,6 +15207,28 @@ bool param_list_has_pack(const Declaration& d) {
 }
 
 }  // namespace
+
+bool call_has_excess_explicit_template_args(SymbolTable& st,
+                                            const Node& call,
+                                            Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2
+        || !call.children[0] || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList) {
+        return false;
+    }
+    const Node& callee = *call.children[0];
+    const Node* tpl_args = explicit_template_args_of(callee);
+    if (!tpl_args) return false;
+    if (callee.is_dependent || tree_has_dependent_name_ref(call)) return false;
+    CallCandidates cc;
+    if (!collect_call_candidates(st, callee, scope, *call.children[1],
+                                 nullptr, cc)) {
+        return false;
+    }
+    if (cc.went_callable_object || cc.res.is_ambiguous) return false;
+    return explicit_args_exceed_every_candidate(cc.functions, tpl_args,
+                                                nullptr);
+}
 
 // #2150 — the DECIDED half of "this call has no type": the call
 // `Q::f(args)` names a COMPLETE candidate set and every candidate in it

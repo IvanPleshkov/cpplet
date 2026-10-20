@@ -1,0 +1,17 @@
+// #2235 — a call with more explicit template arguments than any
+// candidate takes is a SUBSTITUTION FAILURE in a trailing-return
+// decltype and an unsatisfied requirement in a requires-expression.
+template<class T> int pick(T) { return 1; }
+template<class T, class U> auto try_(int) -> decltype(pick<T, U>(0), 0) { return 50; }
+template<class T, class U> int try_(long) { return 7; }
+template<class T> auto one(int) -> decltype(pick<T>(0), 0) { return 8; }
+template<class T> int one(long) { return 51; }
+template<class T> concept TooMany = requires { pick<T, T>(0); };
+template<class T> concept Exact = requires { pick<T>(0); };
+int main() {
+    if (try_<int, int>(0) != 7) return 52;
+    if (one<int>(0) != 8) return 53;
+    if (TooMany<int>) return 54;
+    if (!Exact<int>) return 55;
+    return 42;
+}
