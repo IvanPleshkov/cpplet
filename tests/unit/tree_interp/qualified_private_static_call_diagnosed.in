@@ -1,0 +1,14 @@
+// #2237 — a qualified call to a class's own PRIVATE static member
+// function (or member template) from outside the class is ill-formed
+// ([class.access]/4); clang rejects each call below. Protected is not
+// judged here: a friend of a derived class may reach it.
+class C { static int f(int) { return 42; } };
+namespace ns { class Q { static int q() { return 1; } }; }
+template<class A> class T {
+    template<class X, class Y> static int f(X*, Y) { return 4; }
+};
+class M { template<class X> static int g(X) { return 5; } };
+int main() {
+    int x = 0;
+    return C::f(2) + ns::Q::q() + T<int>::f<int, int>(&x, 2) + M::g(1);
+}

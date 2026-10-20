@@ -1269,7 +1269,13 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
                 && registration_target) {
                 for (auto& [_, decls] : class_scope->by_name) {
                     for (Declaration* d : decls) {
-                        if (d->ast_node == registration_target) {
+                        // #2237 — a member TEMPLATE registers its
+                        // Declaration on the wrapped FuncDef/ClassDecl;
+                        // the TemplateDecl is the class-body member.
+                        if (d->ast_node == registration_target
+                            || (d->template_decl_node
+                                && d->template_decl_node
+                                       == registration_target)) {
                             d->access = current_access;
                         }
                     }

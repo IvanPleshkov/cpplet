@@ -1,0 +1,4 @@
+<unknown>:13:15: error: 'f' is a private member of 'C'
+<unknown>:13:29: error: 'q' is a private member of 'Q'
+<unknown>:13:43: error: 'f' is a private member of 'T'
+<unknown>:13:67: error: 'g' is a private member of 'M'
