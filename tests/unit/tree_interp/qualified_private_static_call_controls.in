@@ -25,8 +25,10 @@ public:
 namespace ns { class Q { static int q() { return 1; } public: static int r() { return Q::q(); } }; }
 struct S { static int s() { return 5; } };
 int review_round1();
+int review_round3();
 int main() {
     if (int r = review_round1()) return r;
+    if (int r = review_round3()) return r;
     if (C::pub() != 3) return 50;
     if (C::ov(1) != 1) return 51;
     if (ff() != 3) return 52;
@@ -56,5 +58,30 @@ int review_round1() {
     if (sd_dtor != 42) return 61;
     if (TS<int>::f() != 42 || TS<int*>::f() != 42) return 62;
     if (via_derived_friend() != 42) return 63;
+    return 0;
+}
+// round 3 — classes with bases or friends are judged now; these stay valid.
+class RB { public: static int f() { return 1; } };
+class RD : public RB { static int f() { return 42; } friend int rfr(); friend class RZ;
+                       template<class> friend int rft(); };
+int rfr() { int (*p)() = &RD::f; return p() - RD::f() + 42; }   // friend function
+template<class T> int rft() { return RD::f(); }                 // friend template
+template<> int rft<long>() { return RD::f(); }                  // its specialisation
+class RZ { public: static int z() { return RD::f(); } };       // friend class
+class RS { static int s() { return 7; } public: template<class X> static int g(X) { return 0; } };
+template<> int RS::g<int>(int) { return RS::s(); }          // member specialisation body
+template<class T> int rh() { return 1; }
+template<> int rh<decltype(RS::g(1))>() { return 42; }      // [temp.spec.general]/6
+class RP { protected: static int p() { return 42; } int q = 0; };
+class RQ : RP { friend int rfriend_of_derived(); };
+int rfriend_of_derived() { RP* o = nullptr; (void)o; return RP::p(); }
+int review_round3() {
+    if (rfr() != 42 || rft<int>() != 42 || rft<long>() != 42) return 70;
+    // RS::g<int>'s explicit specialisation is not selected yet (#1250);
+    // only its body's SILENCE is asserted here, not its value.
+    (void)RS::g(1);
+    if (RZ::z() != 42 || rh<int>() != 42) return 71;
+    if (rfriend_of_derived() != 42) return 72;
+    if (RB::f() != 1) return 73;
     return 0;
 }

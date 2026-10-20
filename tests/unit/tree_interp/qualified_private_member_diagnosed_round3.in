@@ -1,0 +1,15 @@
+// #2237 round 3 — judged now: a class with a base, a class with friends
+// (from a non-friend), the address of a private member, a template body
+// with a non-dependent qualifier, and a protected NON-static reached
+// through an object.
+class B { public: static int f() { return 1; } };
+class D : public B { static int f() { return 42; } int m() { return 0; } friend int fr(); };
+int fr() { return D::f(); }
+template<class T> int tb(T) { return D::f(); }
+class P { protected: int x = 0; };
+int main() {
+    int (*p)() = &D::f;
+    int (D::*pm)() = &D::m;
+    P o;
+    return p() + tb(1) + o.x + (pm != nullptr);
+}

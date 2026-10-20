@@ -10,9 +10,12 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 
@@ -25,26 +28,33 @@ DiagnosticLocation loc_of(const Node& n) {
 
 using ast_helpers::child_at;   // #1052 D1 — one definition
 
-// A class whose access levels can be trusted at face value: it must be a
-// definition, introduce no bases (an inherited member of the same name
-// could be public), and declare no `friend` of any shape (a friend may
-// legally reach the member from a context this pass classifies as
-// "outside").
-bool plain_class_definition(const Node& cls) {
+// #2237 — the names of the namespace-scope FUNCTIONS a class befriends
+// ([class.friend]), the only contexts outside the class this pass walks
+// that may still reach its private members: a friend CLASS's members
+// are class bodies or out-of-line member definitions, which `walk`
+// skips anyway, and a friend member of another class (`friend int
+// Y::m();`) is an out-of-line definition too. Bases do not matter
+// either: every check below reads the class's OWN declarations of the
+// name, which hide an inherited one. False when the class has no body
+// or a friend declaration has a shape this reader cannot name
+// (`friend Y;` and `friend int f(int), g();` stay unfolded) — then the
+// class is not judged at all.
+bool friend_function_names(const Node& cls,
+                           std::vector<std::string_view>& out) {
     const Node* body = nullptr;
     for (const auto& c : cls.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList) {
-            return false;
-        }
-        if (c->kind == NodeKind::ClassBody) body = c.get();
+        if (c && c->kind == NodeKind::ClassBody) body = c.get();
     }
     if (!body) return false;
     for (const auto& member : body->children) {
         const Node* m = member.get();
+        if (!m) continue;
+        if (m->kind == NodeKind::TokenKw && m->keyword_id == KeywordId::Friend) {
+            return false;               // an unfolded friend declaration
+        }
         // `template<class> friend …` — the modifier list sits one level
-        // down, under the TemplateDecl (#2237 review).
-        if (m && m->kind == NodeKind::TemplateDecl) {
+        // down, under the TemplateDecl.
+        if (m->kind == NodeKind::TemplateDecl) {
             for (const auto& c : m->children) {
                 if (c && c->kind == NodeKind::DeclModifierList) {
                     m = c.get();
@@ -52,15 +62,55 @@ bool plain_class_definition(const Node& cls) {
                 }
             }
         }
-        if (!m || m->kind != NodeKind::DeclModifierList) continue;
+        if (m->kind != NodeKind::DeclModifierList) continue;
+        bool is_friend = false;
+        const Node* decl = nullptr;
         for (const auto& mod : m->children) {
-            if (mod && mod->kind == NodeKind::TokenKw
-                && mod->keyword_id == KeywordId::Friend) {
-                return false;
+            if (!mod) continue;
+            if (mod->kind == NodeKind::TokenKw) {
+                if (mod->keyword_id == KeywordId::Friend) is_friend = true;
+                continue;
+            }
+            decl = mod.get();
+        }
+        if (!is_friend) continue;
+        if (!decl) return false;
+        if (decl->kind == NodeKind::ClassDecl) continue;
+        if (decl->kind != NodeKind::FuncDecl && decl->kind != NodeKind::FuncDef) {
+            return false;
+        }
+        const Node* name = nullptr;
+        for (std::size_t i = 1; i < decl->children.size(); ++i) {
+            if (decl->children[i]
+                && decl->children[i]->kind == NodeKind::ParamList) {
+                name = decl->children[i - 1].get();
+                break;
             }
         }
+        if (!name) return false;
+        if (name->kind == NodeKind::QualifiedName) continue;
+        if (name->kind != NodeKind::NameRef || name->text.empty()) return false;
+        out.push_back(name->text);
     }
     return true;
+}
+
+// The declared name of a namespace-scope function definition, or empty.
+std::string_view function_name(const Node& fn) {
+    for (std::size_t i = 1; i < fn.children.size(); ++i) {
+        if (fn.children[i] && fn.children[i]->kind == NodeKind::ParamList) {
+            const Node* name = fn.children[i - 1].get();
+            // `template<> int h<int>(int)` — an explicit specialisation
+            // is the same function as far as friendship goes.
+            if (name && name->kind == NodeKind::TemplateId
+                && !name->children.empty()) {
+                name = name->children[0].get();
+            }
+            if (name && name->kind == NodeKind::NameRef) return name->text;
+            return {};
+        }
+    }
+    return {};
 }
 
 // An out-of-line member definition (`void C::f() {…}`, `C::C() {…}`) is
@@ -72,6 +122,13 @@ bool defines_a_member_out_of_line(const Node& fn) {
         if (!c) continue;
         if (c->kind == NodeKind::Block || c->kind == NodeKind::TryStmt) continue;
         if (c->kind == NodeKind::QualifiedName) return true;
+        // An explicit specialisation of a member template:
+        // `template<> int C::g<int>(int) {…}`.
+        if (c->kind == NodeKind::TemplateId && !c->children.empty()
+            && c->children[0]
+            && c->children[0]->kind == NodeKind::QualifiedName) {
+            return true;
+        }
     }
     return false;
 }
@@ -79,6 +136,22 @@ bool defines_a_member_out_of_line(const Node& fn) {
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
+    // The namespace-scope function whose body is being walked (empty
+    // outside one) — matched by NAME against a class's friends.
+    mutable std::string_view fn_name_;
+
+    // #2237 — may the current context be judged against `cls`'s access
+    // levels? Needs a class body whose friends are all readable, and the
+    // enclosing function must not share a name with one of them.
+    bool judgeable_against(const Declaration& cls) const {
+        if (!cls.ast_node) return false;
+        std::vector<std::string_view> friends;
+        if (!friend_function_names(*cls.ast_node, friends)) return false;
+        for (std::string_view f : friends) {
+            if (f == fn_name_) return false;
+        }
+        return true;
+    }
 
     // The class the object of a member access belongs to (see
     // `object_class`), narrowed further to a class whose access levels can
@@ -87,7 +160,7 @@ struct Checker {
                                               bool arrow) const {
         const Declaration* cls = ::object_class(st, obj, s, arrow);
         if (!cls) return nullptr;
-        if (!plain_class_definition(*cls->ast_node)) return nullptr;
+        if (!judgeable_against(*cls)) return nullptr;
         return cls;
     }
 
@@ -150,6 +223,14 @@ struct Checker {
                 && d->access != Declaration::Access::Protected) {
                 return;
             }
+            // A protected STATIC member is reachable from a member or
+            // friend of any derived class ([class.access.base]/5;
+            // [class.protected] binds only non-static members), and
+            // those classes are not enumerated here.
+            if (d->access == Declaration::Access::Protected
+                && d->is_static_member) {
+                return;
+            }
             level = d->access;
         }
         const char* what = level == Declaration::Access::Private
@@ -160,45 +241,48 @@ struct Checker {
                        + std::string(cls->name) + "'");
     }
 
-    // #2237 — a QUALIFIED call `C::f(…)` / `C<int>::f<…>(…)` names
-    // the member directly, no object involved, so `check` above never
-    // sees it. Same one-sided rule: the qualifier must resolve to a
-    // plain class (or the primary of a class template with no user
-    // specialisation, whose members every instance shares), and EVERY
-    // declaration of the name in it must be private/protected. Only the
-    // callee of a call is judged — a declarator (`int C::x = 0;`, an
-    // explicit instantiation) is a QualifiedName too, and access is not
-    // checked there. Contexts that may legally reach a private member
-    // are skipped by `walk` before this runs.
-    void check_qualified_call(const Node& call, Scope* s) const {
-        if (s && scope_inside_template(s)) return;
-        const Node* callee = child_at(call, 0);
-        if (callee && callee->kind == NodeKind::TemplateId) {
-            callee = child_at(*callee, 0);
-        }
-        if (!callee || callee->kind != NodeKind::QualifiedName
-            || callee->children.size() < 2) return;
-        const Node* member = callee->children.back().get();
+    // #2237 — a QUALIFIED name of a member function, `C::f(…)`,
+    // `C<int>::f<…>(…)` or `&C::f`, names the member directly with no
+    // object involved, so `check` above never sees it. Same one-sided
+    // rule: the qualifier must resolve to a class (or the primary of a
+    // class template with no user specialisation, whose members every
+    // instance shares) that `judgeable_against` accepts, and EVERY
+    // declaration of the name in it must be a PRIVATE function.
+    // Protected is not judged: a member or friend of ANY derived class
+    // may reach a protected static ([class.access.base]/5), and the
+    // classes deriving from it are not enumerated here.
+    //
+    // Only a call's callee and an address-of operand are judged, never a
+    // declarator (`int C::x = 0;`, an explicit instantiation). In a
+    // template body the qualifier must be plain names resolving to a
+    // non-template class: a template-id there may depend on a parameter,
+    // and an access failure of every candidate in a non-dependent name
+    // leaves no valid specialisation ([temp.res.general]/6).
+    void check_qualified_name(const Node& name, Scope* s) const {
+        const bool in_template = s && scope_inside_template(s);
+        const Node* qn = &name;
+        if (qn->kind == NodeKind::TemplateId) qn = child_at(*qn, 0);
+        if (!qn || qn->kind != NodeKind::QualifiedName
+            || qn->children.size() < 2) return;
+        const Node* member = qn->children.back().get();
         if (member && member->kind == NodeKind::TemplateId) {
             member = child_at(*member, 0);
         }
         if (!member || member->kind != NodeKind::NameRef
             || member->text.empty()) return;
-        // The qualifier: `C` / `C<int>` through the shared pinned-down
-        // resolver, or a plain-name path `ns::C` looked up here (that
-        // resolver takes a QualifiedName only under a template-id).
         const Declaration* cls = nullptr;
-        if (callee->children.size() == 2) {
-            if (!callee->children[0]) return;
-            cls = class_named_by_type(st, *callee->children[0], s);
-        } else {
+        bool plain_path = true;
+        for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
+            const Node* c = qn->children[i].get();
+            if (!c || c->kind != NodeKind::NameRef || c->text.empty()) {
+                plain_path = false;
+            }
+        }
+        if (plain_path) {
+            // `C` / `ns::C`: plain names, looked up here.
             LookupRequest req;
-            for (std::size_t i = 0; i + 1 < callee->children.size(); ++i) {
-                const Node* c = callee->children[i].get();
-                if (!c || c->kind != NodeKind::NameRef || c->text.empty()) {
-                    return;
-                }
-                req.path.push_back(c->text);
+            for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
+                req.path.push_back(qn->children[i]->text);
             }
             req.from_scope = s;
             req.kind = LookupKind::Ordinary;
@@ -209,18 +293,21 @@ struct Checker {
                 || cls->is_dependent) {
                 return;
             }
+        } else {
+            // `C<int>` / `ns::C<int>`: the shared pinned-down resolver,
+            // which names the primary.
+            if (in_template || qn->children.size() != 2
+                || !qn->children[0]) return;
+            cls = class_named_by_type(st, *qn->children[0], s);
         }
         if (!cls || !cls->ast_node) return;
         if (cls->is_template && has_user_specialisation(*cls)) return;
         const Scope* members = class_scope_of(*cls);
         if (!members) return;
-        if (!plain_class_definition(*cls->ast_node)) return;
+        if (!judgeable_against(*cls)) return;
         if (cls->name == member->text) return;
         const auto* found = members->find_direct(member->text);
         if (!found || found->empty()) return;
-        // PRIVATE only: a protected static is reachable from a member
-        // or friend of ANY derived class ([class.access.base]/5), and
-        // the classes deriving from `cls` are not enumerated here.
         for (const Declaration* d : *found) {
             if (!d || d->kind != DeclKind::Function) return;
             if (d->access != Declaration::Access::Private) return;
@@ -249,6 +336,32 @@ struct Checker {
             case NodeKind::CtorDef:
             case NodeKind::DtorDef:
                 if (defines_a_member_out_of_line(n)) return;
+                if (n.kind == NodeKind::FuncDef) {
+                    // The body is judged as THIS function's context
+                    // (friendship is by name, see `judgeable_against`).
+                    const std::string_view saved = fn_name_;
+                    fn_name_ = function_name(n);
+                    // An explicit specialisation (its name a template-id)
+                    // is access-checked only in its body and default
+                    // arguments ([temp.spec.general]/6): the return type
+                    // and the template arguments are not.
+                    const bool explicit_spec = std::any_of(
+                        n.children.begin(), n.children.end(),
+                        [](const NodePtr& c) {
+                            return c && c->kind == NodeKind::TemplateId;
+                        });
+                    for (auto& c : n.children) {
+                        if (!c) continue;
+                        if (explicit_spec && c->kind != NodeKind::Block
+                            && c->kind != NodeKind::TryStmt
+                            && c->kind != NodeKind::ParamList) {
+                            continue;
+                        }
+                        walk(*c, s);
+                    }
+                    fn_name_ = saved;
+                    return;
+                }
                 break;
             // #2237 review — `C::~C() {…}` is a member body too.
             case NodeKind::OutOfLineDtorDef:
@@ -266,7 +379,15 @@ struct Checker {
                 check(n, s);
                 break;
             case NodeKind::CallExpr:
-                check_qualified_call(n, s);
+                if (!n.children.empty() && n.children[0]) {
+                    check_qualified_name(*n.children[0], s);
+                }
+                break;
+            case NodeKind::UnaryOp:
+                if (n.punct_id == PunctuatorId::Amp && n.children.size() == 1
+                    && n.children[0]) {
+                    check_qualified_name(*n.children[0], s);
+                }
                 break;
             default:
                 break;
@@ -280,7 +401,8 @@ struct Checker {
             // `int* C::p = C::f();` folds to `BinaryOp =` and
             // `enum class C::E : int { A = C::f() };` leaves its body as
             // a Block. Their real context (a static data member, a member
-            // enum) is the class's own, so they are not judged.
+            // enum) is the class's own, so they are not judged. Remove
+            // this skip when #2239 folds those shapes.
             if (namespace_level
                 && (c->kind == NodeKind::BinaryOp
                     || c->kind == NodeKind::UnaryOp

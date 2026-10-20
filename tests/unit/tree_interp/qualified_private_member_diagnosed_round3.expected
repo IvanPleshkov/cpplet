@@ -1,0 +1,4 @@
+<unknown>:8:41: error: 'f' is a private member of 'D'
+<unknown>:11:22: error: 'f' is a private member of 'D'
+<unknown>:12:26: error: 'm' is a private member of 'D'
+<unknown>:14:28: error: 'x' is a protected member of 'P'
