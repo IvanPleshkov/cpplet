@@ -276,6 +276,11 @@ bool private_qualified_target(SymbolTable& st, const Node& name,
                 return false;
             }
             const Declaration* d = nm->resolved_decl;
+            // `::Out::p`: the head's pin can name a NAMESPACE-local `Out`
+            // (the resolver ignores the leading `::` there), so a
+            // global-qualified head is looked up from the global scope.
+            const bool global_head = k == 0 && qn->is_global_qualified;
+            if (global_head) d = nullptr;
             if (!d) {
                 if (cur) {
                     const Scope* in = cur->kind == DeclKind::Type
@@ -287,7 +292,8 @@ bool private_qualified_target(SymbolTable& st, const Node& name,
                 } else if (k == 0 && !tid) {
                     LookupRequest req;
                     req.path.push_back(nm->text);
-                    req.from_scope = const_cast<Scope*>(s);
+                    req.from_scope = global_head ? &st.root()
+                                                 : const_cast<Scope*>(s);
                     req.kind = LookupKind::Ordinary;
                     LookupResult res = lookup(st, req);
                     if (res.is_ambiguous || res.candidates.size() != 1) {
@@ -310,12 +316,14 @@ bool private_qualified_target(SymbolTable& st, const Node& name,
         cls = cur;
         if (!cls || cls->kind != DeclKind::Type) return false;
     } else if (plain_path) {
-        // `C` / `ns::C`: plain names, looked up here.
+        // `C` / `ns::C`: plain names, looked up here — from the global
+        // scope for `::C` ([basic.lookup.qual]).
         LookupRequest req;
         for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
             req.path.push_back(qn->children[i]->text);
         }
-        req.from_scope = const_cast<Scope*>(s);
+        req.from_scope = qn->is_global_qualified ? &st.root()
+                                                 : const_cast<Scope*>(s);
         req.kind = LookupKind::Ordinary;
         LookupResult res = lookup(st, req);
         if (res.is_ambiguous || res.candidates.size() != 1) return false;
@@ -511,9 +519,18 @@ struct Checker {
         if (in_template && body_depth_ == 0) return;
         PrivateTarget t;
         if (!private_qualified_target(st, name, s, !in_template, t)) return;
-        // A friendless class's requirement is the evaluator's (`false`).
-        if (requires_in_template_ > 0 && !class_has_any_friend(*t.cls->ast_node)) {
-            return;
+        // A requirement the constraint evaluator DECIDES is its (`false`):
+        // the same chain resolution it runs (no pins exist yet, so it is
+        // the written-name walk) and the same friend question. Anything it
+        // cannot decide — a nested class inherited from a base, an alias
+        // component — stays judged here.
+        if (requires_in_template_ > 0) {
+            PrivateTarget e;
+            if (private_qualified_target(st, name, s, /*allow_template_id=*/true,
+                                         e, /*use_pins=*/true)
+                && !class_has_any_friend(*e.cls->ast_node)) {
+                return;
+            }
         }
         if (!judgeable_against(*t.cls)) return;
         diag.error(loc_of(*t.member),

@@ -19,7 +19,13 @@ template<class T> int nested() { return requires(T t) { C2::In::p(t); } ? 50 : 4
 template<class T> int nsq() { return requires(T t) { ns3::D::p(t); } ? 51 : 42; }
 class C3 { static int p(int) { return 1; } public: using B = bool; };
 template<class T> int typed() { C3::B v = requires(T t) { C3::p(t); }; return v ? 52 : 42; }
+// round 4 — `::Out::p` names the GLOBAL `Out` even inside a namespace
+// with its own (private) `Out`.
+class Out { public: static int p(int) { return 1; } };
+namespace ns4 { class Out { static int p(int) { return 1; } };
+  template<class T> int f() { return requires(T t) { ::Out::p(t); } ? 42 : 53; } }
 int main() {
+    if (ns4::f<int>() != 42) return 71;
     if (nested<int>() != 42 || nsq<int>() != 42 || typed<int>() != 42) return 70;
     struct X { static int p(int) { return 1; } };
     if (f<X>() != 42) return 60;      // the local X, public p
