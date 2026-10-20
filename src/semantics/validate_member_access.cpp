@@ -150,6 +150,30 @@ bool friend_function_names(const Node& cls,
     return true;
 }
 
+// #2240 review — does the class declare a friend of ANY shape (function,
+// class, template, or an unfolded `friend …` token)? The constraint
+// evaluator gives no verdict for such a class and the validator keeps
+// judging it; the two must ask the SAME question.
+bool class_has_any_friend(const Node& cls) {
+    std::vector<std::string_view> friends;
+    if (!friend_function_names(cls, friends) || !friends.empty()) return true;
+    for (const auto& c : cls.children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : c->children) {
+            const Node* d = m.get();
+            if (d && d->kind == NodeKind::TemplateDecl) d = child_at(*d, 1);
+            if (!d || d->kind != NodeKind::DeclModifierList) continue;
+            for (const auto& mod : d->children) {
+                if (mod && mod->kind == NodeKind::TokenKw
+                    && mod->keyword_id == KeywordId::Friend) {
+                    return true;            // a friend class
+                }
+            }
+        }
+    }
+    return false;
+}
+
 // The declared name of a namespace-scope function definition, or empty.
 std::string_view function_name(const Node& fn) {
     for (std::size_t i = 1; i < fn.children.size(); ++i) {
@@ -206,7 +230,7 @@ struct PrivateTarget {
 
 bool private_qualified_target(SymbolTable& st, const Node& name,
                               const Scope* s, bool allow_template_id,
-                              PrivateTarget& out) {
+                              PrivateTarget& out, bool use_pins = false) {
     const Node* qn = &name;
     if (qn->kind == NodeKind::TemplateId) qn = child_at(*qn, 0);
     if (!qn || qn->kind != NodeKind::QualifiedName
@@ -225,7 +249,27 @@ bool private_qualified_target(SymbolTable& st, const Node& name,
             plain_path = false;
         }
     }
-    if (plain_path) {
+    if (use_pins) {
+        // #2240 review — after substitution the qualifier is the bound
+        // ARGUMENT (`T::p` → `X::p`, pinned to the right `X`); spelling
+        // it back to text and looking it up again from the definition
+        // scope found a DIFFERENT `X` there. Only the pin is trusted.
+        const Node* q = qn->children[qn->children.size() - 2].get();
+        if (q && q->kind == NodeKind::TemplateId) {
+            if (!allow_template_id) return false;
+            q = child_at(*q, 0);
+        }
+        if (q && q->kind == NodeKind::QualifiedName && !q->children.empty()) {
+            q = q->children.back().get();
+        }
+        if (!q || !q->resolved_decl) return false;
+        cls = q->resolved_decl;
+        if (cls->kind != DeclKind::Type || cls->is_dependent) return false;
+        if (cls->is_template && qn->children[qn->children.size() - 2]->kind
+                                    != NodeKind::TemplateId) {
+            return false;
+        }
+    } else if (plain_path) {
         // `C` / `ns::C`: plain names, looked up here.
         LookupRequest req;
         for (std::size_t i = 0; i + 1 < qn->children.size(); ++i) {
@@ -284,6 +328,8 @@ struct Checker {
     // is a substitution context, where compilers treat an access failure
     // as SFINAE.
     mutable int body_depth_ = 0;
+    // > 0 inside a requires-expression in a template (#2240).
+    mutable int requires_in_template_ = 0;
     struct Friends {
         bool readable = false;
         std::vector<std::string_view> names;
@@ -425,6 +471,10 @@ struct Checker {
         if (in_template && body_depth_ == 0) return;
         PrivateTarget t;
         if (!private_qualified_target(st, name, s, !in_template, t)) return;
+        // A friendless class's requirement is the evaluator's (`false`).
+        if (requires_in_template_ > 0 && !class_has_any_friend(*t.cls->ast_node)) {
+            return;
+        }
         if (!judgeable_against(*t.cls)) return;
         diag.error(loc_of(*t.member),
                    "'" + std::string(t.member->text) + "' is a private member of '"
@@ -506,24 +556,22 @@ struct Checker {
             // ClassDecl. None of them is judged.
             case NodeKind::ClassDecl:
                 return;
-            // A requirement no substitution can satisfy (every candidate
-            // of a non-dependent qualified name is private) leaves the
-            // program ill-formed, no diagnostic required
-            // ([expr.prim.req.general]/5), and outside a template it is
-            // simply ill-formed: judged like a body. Answering it `false`
-            // instead needs the constraint's DEFINITION context, which the
-            // evaluator does not carry (it sees the use site's scope).
-            case NodeKind::RequiresExpr:
+            case NodeKind::RequiresExpr: {
                 // #2240 — in a template, the constraint evaluator answers
-                // such a requirement `false` from its definition context;
-                // outside one an unsatisfiable requirement is ill-formed.
-                if (s && scope_inside_template(s)) return;
+                // such a requirement `false` from its definition context —
+                // except for a class with friends, which it leaves to this
+                // pass (`requires_in_template_`). Outside a template an
+                // unsatisfiable requirement is ill-formed.
+                const bool in_tpl = s && scope_inside_template(s);
+                if (in_tpl) ++requires_in_template_;
                 ++body_depth_;
                 for (auto& c : n.children) {
                     if (c) walk(*c, s);
                 }
                 --body_depth_;
+                if (in_tpl) --requires_in_template_;
                 return;
+            }
             case NodeKind::TemplateDecl: {
                 const Node* params = child_at(n, 0);
                 Node* inner = n.children.empty() ? nullptr
@@ -688,30 +736,12 @@ bool qualified_member_provably_private(SymbolTable& st, const Node& name,
                                        const Scope* from) {
     PrivateTarget t;
     if (!private_qualified_target(st, name, from, /*allow_template_id=*/true,
-                                  t)) {
+                                  t, /*use_pins=*/true)) {
         return false;
     }
-    // No friend of any shape: the evaluating context is not a function
-    // this reader can name.
-    std::vector<std::string_view> friends;
-    if (!friend_function_names(*t.cls->ast_node, friends)
-        || !friends.empty()) {
-        return false;
-    }
-    for (const auto& c : t.cls->ast_node->children) {
-        if (!c || c->kind != NodeKind::ClassBody) continue;
-        for (const auto& m : c->children) {
-            const Node* d = m.get();
-            if (d && d->kind == NodeKind::TemplateDecl) d = child_at(*d, 1);
-            if (!d || d->kind != NodeKind::DeclModifierList) continue;
-            for (const auto& mod : d->children) {
-                if (mod && mod->kind == NodeKind::TokenKw
-                    && mod->keyword_id == KeywordId::Friend) {
-                    return false;           // a friend class
-                }
-            }
-        }
-    }
+    // A class with a friend of any shape is left to the validator, whose
+    // context knows the enclosing function (`judgeable_against`).
+    if (class_has_any_friend(*t.cls->ast_node)) return false;
     // The context must lie outside the class: no scope on its chain (nor
     // on a closure's `lambda_enclosing` edge) is the class's own.
     std::function<bool(const Scope*)> inside = [&](const Scope* sc) -> bool {

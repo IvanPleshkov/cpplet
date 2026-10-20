@@ -1,0 +1,11 @@
+// #2240 review — a class with a friend of any shape is not judged by the
+// constraint evaluator (its context cannot be named there), so the
+// access validator keeps rejecting a requirement naming its private
+// member from outside.
+class C {
+    static int p(int) { return 1; }
+    friend struct Other;
+};
+struct Other {};
+template<class T> int g(T) { if constexpr (requires(T t) { C::p(t); }) return 50; else return 42; }
+int main() { return g(1); }

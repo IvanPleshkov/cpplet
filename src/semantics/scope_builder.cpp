@@ -4250,6 +4250,26 @@ int type_structured_binding_names(const Node& sbd, SymbolTable& st,
 static void bind_requires_expression_scopes(SymbolTable& st, const Node& n,
                                             Scope* current) {
     if (Scope* s = st.scope_for(&n)) current = s;
+    // An out-of-line member definition (`const bool C::can = requires…;`,
+    // `R C::f(…) …`) is in its CLASS's scope for access
+    // ([class.access.general]/6) though written at namespace scope: its
+    // declarator's qualifier names that scope.
+    else if (n.kind == NodeKind::VarDecl || n.kind == NodeKind::FuncDef
+             || n.kind == NodeKind::FuncDecl) {
+        for (const auto& c : n.children) {
+            if (!c || c->kind == NodeKind::Block) continue;
+            const Node* qn = c.get();
+            if (qn->kind == NodeKind::TemplateId && !qn->children.empty()) {
+                qn = qn->children[0].get();
+            }
+            if (qn && qn->kind == NodeKind::QualifiedName) {
+                if (Scope* owner = out_of_line_owner_scope(st, *qn, current)) {
+                    current = owner;
+                }
+                break;
+            }
+        }
+    }
     if (n.kind == NodeKind::RequiresExpr && current) {
         const_cast<Node&>(n).requires_definition_scope = current;
     }
