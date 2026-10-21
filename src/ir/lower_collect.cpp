@@ -7175,6 +7175,20 @@ const Function* detail::Lowerer::eager_instance_owner(const Function* f) const {
 }
 
 namespace {
+// [class.copy.ctor]/12, [class.dtor]/7, [dcl.fct.def.default]/5 — an
+// implicitly-declared special member, or one defaulted on its first
+// declaration, is DEFINED only when odr-used: on-use even in a
+// non-template class.
+bool is_defined_on_use(const Function* f) {
+    if (!f) return false;
+    if (f->implicitly_declared) return true;
+    if (f->owning_class && f->ast_back
+        && f->ast_back == f->owning_class->ast_back) {
+        return true;                       // synthesised (implicit dtor)
+    }
+    return f->ast_back && f->ast_back->is_defaulted;
+}
+
 bool is_closure_class(const Class* c) {
     return c && c->ast_back && c->ast_back->kind == NodeKind::ClassDecl
         && c->ast_back->lambda_pointer_conversion
@@ -7192,8 +7206,10 @@ UnitKey detail::Lowerer::unit_of_body(const Function* f) const {
     }
     // A member of a LOCAL class is instantiated with the function it is
     // written in: the class's lexical scope chain reaches that function's
-    // scope before any namespace.
-    if (const Class* c = f->owning_class; c && c->ast_back) {
+    // scope before any namespace. Not an implicit / defaulted special
+    // member, which is defined only when odr-used wherever its class is.
+    if (const Class* c = f->owning_class;
+        c && c->ast_back && !is_defined_on_use(f)) {
         const Scope* s = st_.scope_for(c->ast_back);
         for (s = s ? s->parent : nullptr; s; s = s->parent) {
             if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global
@@ -7222,7 +7238,7 @@ bool detail::Lowerer::unit_on_use(const UnitKey& u) const {
             const Function* f = u.as_function();
             // Phase 2 (docs/design/on-use-units.md §3): the explicit origin
             // OR the c8 owner walk — never defer less than before.
-            return f && (f->on_use || from_instance(f)
+            return f && (f->on_use || from_instance(f) || is_defined_on_use(f)
                          || eager_instance_owner(f) != nullptr);
         }
         case UnitKey::Kind::Nsdmi:
@@ -7248,9 +7264,8 @@ void detail::Lowerer::stamp_on_use_origin() {
     }
     for (const auto& f : module_->functions) {
         if (!f) continue;
-        f->on_use = from_instance(f.get())
-            || (f->owning_class && f->owning_class->on_use
-                && (!f->ast_back || f->ast_back == f->owning_class->ast_back));
+        f->on_use = from_instance(f.get()) || is_defined_on_use(f.get())
+            || (f->owning_class && f->owning_class->on_use && !f->ast_back);
     }
 }
 

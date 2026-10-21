@@ -132,6 +132,16 @@ public:
     void run();
     bool reached(const Function* f) const { return reached_.count(f) != 0; }
     bool reached(const GlobalVar* g) const { return globals_.count(g) != 0; }
+    // docs/design/on-use-units.md — root every OWN default member
+    // initializer of `c` (a class whose NSDMIs are always instantiated).
+    void root_own_nsdmis(const Class* c) {
+        if (!c) return;
+        for (std::size_t i = 0; i < c->field_init_ir.size(); ++i) {
+            if (i >= c->field_origin.size() || c->field_origin[i] == c) {
+                reach_nsdmi(c, i);
+            }
+        }
+    }
     // docs/design/on-use-units.md — was the default member initializer of
     // OWN slot `slot` of `c` evaluated by what the walk reached?
     bool nsdmi_reached(const Class* c, int slot) const {
@@ -5583,6 +5593,20 @@ private:
         stamp_on_use_origin();
         ReachWalker walk(*module_);
         walk.root(module_->entry);
+        // docs/design/on-use-units.md — everything ALWAYS instantiated is
+        // a root ([temp.inst]: an odr-use in any instantiated definition
+        // instantiates what it names, called or not): every body that is
+        // not on-use, and every NSDMI of a class that is not.
+        for (const auto& f : module_->functions) {
+            if (f && f->body && !unit_on_use(unit_of_body(f.get()))) {
+                walk.root(f.get());
+            }
+        }
+        for (const auto& c : module_->classes) {
+            if (c && !unit_on_use(UnitKey::nsdmi(c.get(), 0))) {
+                walk.root_own_nsdmis(c.get());
+            }
+        }
         walk.root_globals(*module_);
         for (const auto& sd : module_->static_local_dtors) {
             walk.root_tree(sd.stmt.get());

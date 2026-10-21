@@ -1,0 +1,10 @@
+// docs/design/on-use-units.md — everything a NON-template definition
+// odr-uses is instantiated, whether or not that definition is ever called
+// ([temp.inst]): a static member's initialiser and a function template
+// instance named only by `k()`, which nothing calls, are checked.
+template<class A> int f(A a) { return 1; }
+template<class T> struct S { static int s; };
+template<class T> int S<T>::s = [] { return f<int, int>(T{}); }();
+template<class T> int h() { return f<T, T>(T{}); }
+int k() { return S<int>::s + h<int>(); }
+int main() { return 42; }
