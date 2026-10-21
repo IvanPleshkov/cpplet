@@ -12342,7 +12342,11 @@ void resolve_operator(SymbolTable& st,
         const bool cmp = pid == PunctuatorId::Equal
             || pid == PunctuatorId::NotEqual || pid == PunctuatorId::Less
             || pid == PunctuatorId::Greater || pid == PunctuatorId::LessEqual
-            || pid == PunctuatorId::GreaterEqual;
+            || pid == PunctuatorId::GreaterEqual
+            // #2117 — [over.built]/19–21: `<=>` has the same built-in
+            // families (promoted arithmetic, and `T <=> T` of an
+            // enumeration T).
+            || pid == PunctuatorId::Spaceship;
         const bool arith = pid == PunctuatorId::Plus
             || pid == PunctuatorId::Minus || pid == PunctuatorId::Star
             || pid == PunctuatorId::Slash || pid == PunctuatorId::Percent

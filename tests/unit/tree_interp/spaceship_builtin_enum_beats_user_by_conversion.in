@@ -1,0 +1,28 @@
+// #2117 — [over.match.oper]/3 + [over.match.best]/2.1 for `<=>`: inside
+// `operator<=>(MP, MP::Kind)`, `a.kind <=> b` over two `Kind`s is the
+// BUILT-IN three-way comparison (exact match on both operands), not the
+// same user operator through MP's converting constructor — that called
+// itself forever. The user operator still wins where it is the better
+// match (`p <=> MP::B`: the built-in is not viable for a class operand).
+#include <compare>
+struct MP {
+    enum Kind { U, A, B };
+    Kind kind;
+    MP(Kind k) : kind(k) {}
+};
+int ucalls = 0;
+std::strong_ordering operator<=>(MP a, MP::Kind b) {
+    ++ucalls;
+    return a.kind <=> b;
+}
+int main() {
+    MP p(MP::A);
+    if (!((p <=> MP::B) < 0)) return 50;
+    if (ucalls != 1) return 51;
+    MP::Kind k = MP::B;
+    if (!((k <=> MP::A) > 0)) return 52;
+    if (ucalls != 1) return 53;
+    int i = 3;
+    if (!((i <=> 3) == 0)) return 54;
+    return 42;
+}
