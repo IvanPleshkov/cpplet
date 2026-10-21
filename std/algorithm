@@ -542,16 +542,15 @@ constexpr OutputIt remove_copy_if(InputIt first, InputIt last, OutputIt d_first,
 }
 // https://en.cppreference.com/w/cpp/algorithm/iter_swap
 template<class ForwardIt1, class ForwardIt2>
-constexpr void iter_swap(ForwardIt1 a, ForwardIt2 b) { auto t = *a; *a = *b; *b = t; }
+constexpr void iter_swap(ForwardIt1 a, ForwardIt2 b) { auto t = std::move(*a); *a = std::move(*b); *b = std::move(t); }
 
 // https://en.cppreference.com/w/cpp/algorithm/swap_ranges
 template<class ForwardIt1, class ForwardIt2>
 constexpr ForwardIt2 swap_ranges(ForwardIt1 first1, ForwardIt1 last1, ForwardIt2 first2) {
     while (first1 != last1) {
-        // Inline swap to avoid the CB-59 `static_cast<T&&>` assign path.
-        auto tmp = *first1;
-        *first1 = *first2;
-        *first2 = tmp;
+        auto tmp = std::move(*first1);
+        *first1 = std::move(*first2);
+        *first2 = std::move(tmp);
         ++first1;
         ++first2;
     }
@@ -637,9 +636,9 @@ template<class BidirIt> constexpr void reverse(BidirIt first, BidirIt last) {
     while (first != last) {
         --last;
         if (first == last) break;
-        auto tmp = *first;
-        *first = *last;
-        *last = tmp;
+        auto tmp = std::move(*first);
+        *first = std::move(*last);
+        *last = std::move(tmp);
         ++first;
     }
 }
@@ -709,7 +708,7 @@ void shuffle(RandomIt first, RandomIt last, URBG&& g) {
     auto n = last - first;
     for (auto i = n - 1; i > 0; --i) {
         auto j = g() % (i + 1);
-        auto tmp = first[i]; first[i] = first[j]; first[j] = tmp;
+        auto tmp = std::move(first[i]); first[i] = std::move(first[j]); first[j] = std::move(tmp);
     }
 }
 // https://en.cppreference.com/w/cpp/algorithm/sample
@@ -756,7 +755,7 @@ constexpr ForwardIt partition(ForwardIt first, ForwardIt last, UnaryPredicate p)
         ++scan;
         while (scan != last && !p(*scan)) ++scan;
         if (scan == last) return first;
-        auto tmp = *first; *first = *scan; *scan = tmp;
+        auto tmp = std::move(*first); *first = std::move(*scan); *scan = std::move(tmp);
         ++first;
     }
 }
@@ -818,7 +817,7 @@ constexpr void sort(RandomIt first, RandomIt last) {
             ++j;
         }
         if (min_it != i) {
-            auto tmp = *i; *i = *min_it; *min_it = tmp;
+            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
         }
     }
 }
@@ -833,7 +832,7 @@ constexpr void sort(RandomIt first, RandomIt last, Compare comp) {
             ++j;
         }
         if (min_it != i) {
-            auto tmp = *i; *i = *min_it; *min_it = tmp;
+            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
         }
     }
 }
@@ -850,7 +849,7 @@ constexpr void stable_sort(RandomIt first, RandomIt last) {
             RandomIt prev = j;
             --prev;
             if (!(*j < *prev)) break;
-            auto tmp = *j; *j = *prev; *prev = tmp;
+            auto tmp = std::move(*j); *j = std::move(*prev); *prev = std::move(tmp);
             j = prev;
         }
         ++i;
@@ -867,7 +866,7 @@ constexpr void stable_sort(RandomIt first, RandomIt last, Compare comp) {
             RandomIt prev = j;
             --prev;
             if (!comp(*j, *prev)) break;
-            auto tmp = *j; *j = *prev; *prev = tmp;
+            auto tmp = std::move(*j); *j = std::move(*prev); *prev = std::move(tmp);
             j = prev;
         }
         ++i;
@@ -889,7 +888,7 @@ constexpr void partial_sort(RandomIt first, RandomIt middle, RandomIt last) {
             ++j;
         }
         if (min_it != i) {
-            auto tmp = *i; *i = *min_it; *min_it = tmp;
+            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
         }
     }
 }
@@ -905,7 +904,7 @@ constexpr void partial_sort(RandomIt first, RandomIt middle, RandomIt last, Comp
             ++j;
         }
         if (min_it != i) {
-            auto tmp = *i; *i = *min_it; *min_it = tmp;
+            auto tmp = std::move(*i); *i = std::move(*min_it); *min_it = std::move(tmp);
         }
     }
 }
@@ -925,7 +924,7 @@ constexpr RandomIt partial_sort_copy(InputIt first, InputIt last, RandomIt d_fir
                 RandomIt prev = k;
                 --prev;
                 if (*k < *prev) {
-                    auto t = *prev; *prev = *k; *k = t;
+                    auto t = std::move(*prev); *prev = std::move(*k); *k = std::move(t);
                     k = prev;
                 } else break;
             }
@@ -947,7 +946,7 @@ constexpr RandomIt partial_sort_copy(InputIt first, InputIt last, RandomIt d_fir
                 RandomIt prev = k;
                 --prev;
                 if (comp(*k, *prev)) {
-                    auto t = *prev; *prev = *k; *k = t;
+                    auto t = std::move(*prev); *prev = std::move(*k); *k = std::move(t);
                     k = prev;
                 } else break;
             }
@@ -1259,7 +1258,7 @@ constexpr void __heap_sift_down(RandomIt first, D hole, D n, Compare comp) {
         D bigger = left;
         if (right < n && comp(*(first + left), *(first + right))) bigger = right;
         if (!comp(*(first + hole), *(first + bigger))) break;
-        auto tmp = *(first + hole); *(first + hole) = *(first + bigger); *(first + bigger) = tmp;
+        auto tmp = std::move(*(first + hole)); *(first + hole) = std::move(*(first + bigger)); *(first + bigger) = std::move(tmp);
         hole = bigger;
     }
 }
@@ -1269,7 +1268,7 @@ constexpr void __heap_sift_up(RandomIt first, D hole, Compare comp) {
     while (hole > 0) {
         D parent = (hole - 1) / 2;
         if (!comp(*(first + parent), *(first + hole))) break;
-        auto tmp = *(first + parent); *(first + parent) = *(first + hole); *(first + hole) = tmp;
+        auto tmp = std::move(*(first + parent)); *(first + parent) = std::move(*(first + hole)); *(first + hole) = std::move(tmp);
         hole = parent;
     }
 }
@@ -1293,7 +1292,7 @@ constexpr void pop_heap(RandomIt first, RandomIt last, Compare comp) {
     using D = typename iterator_traits<RandomIt>::difference_type;
     D n = last - first;
     if (n <= 1) return;
-    auto tmp = *first; *first = *(last - 1); *(last - 1) = tmp;
+    auto tmp = std::move(*first); *first = std::move(*(last - 1)); *(last - 1) = std::move(tmp);
     D zero = 0;
     D nm1 = n - 1;
     __heap_sift_down(first, zero, nm1, comp);
@@ -1548,7 +1547,7 @@ constexpr bool next_permutation(BidirIt first, BidirIt last) {
             BidirIt j = last;
             --j;
             while (!(*i < *j)) --j;
-            auto tmp = *i; *i = *j; *j = tmp;
+            auto tmp = std::move(*i); *i = std::move(*j); *j = std::move(tmp);
             // Reverse [prev, last)
             BidirIt p = prev;
             BidirIt q = last;
@@ -1587,7 +1586,7 @@ constexpr bool next_permutation(BidirIt first, BidirIt last, Compare comp) {
             BidirIt j = last;
             --j;
             while (!comp(*i, *j)) --j;
-            auto tmp = *i; *i = *j; *j = tmp;
+            auto tmp = std::move(*i); *i = std::move(*j); *j = std::move(tmp);
             BidirIt p = prev;
             BidirIt q = last;
             while (p != q) {
@@ -1625,7 +1624,7 @@ constexpr bool prev_permutation(BidirIt first, BidirIt last) {
             BidirIt j = last;
             --j;
             while (!(*j < *i)) --j;
-            auto tmp = *i; *i = *j; *j = tmp;
+            auto tmp = std::move(*i); *i = std::move(*j); *j = std::move(tmp);
             BidirIt p = prev;
             BidirIt q = last;
             while (p != q) {
@@ -1662,7 +1661,7 @@ constexpr bool prev_permutation(BidirIt first, BidirIt last, Compare comp) {
             BidirIt j = last;
             --j;
             while (!comp(*j, *i)) --j;
-            auto tmp = *i; *i = *j; *j = tmp;
+            auto tmp = std::move(*i); *i = std::move(*j); *j = std::move(tmp);
             BidirIt p = prev;
             BidirIt q = last;
             while (p != q) {

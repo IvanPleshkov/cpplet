@@ -54,32 +54,14 @@ namespace detail {
 
 bool is_lvalue_kind(IrKind k);
 
-// "cpplet materialised this body EAGERLY for a template instance."
-// [temp.inst]/2,3: an instantiated class template instantiates its
-// members' DECLARATIONS; a member function's DEFINITION is
-// instantiated only when it is odr-used. cpplet builds every member
-// body, so a body a conforming compiler never instantiates still
-// reaches the lowerer — `vector<T>::push_back(const T&)`'s `T tmp =
-// x;` for a move-only `T`. Two consumers, one predicate: a lowering
-// "this program is ill-formed" verdict raised in such a body is
-// DEFERRED until the member is proven called (#493 / #1337,
-// `Lowerer::lowering_error_defers`), and a body nothing can reach at
-// all is DROPPED from the module (#1398,
-// `drop_unreferenced_instance_bodies`).
-//
-// Instance classes are named by the canonical speller, so a '<' in
-// the owning class's name is the template-instance tell (the same
-// test `lower_collect` / `lower_expr` use). A FUNCTION-template
-// instance — a member template of an instance (`allocator_traits<…>
-// ::construct<T, const T&>`, whose `owning_class` the collector
-// leaves unset) or a free one — is instantiated on use exactly the
-// same way, and its own name ends in `>`; an OPERATOR's name can
-// carry `<` or end in `>` without being an instance, hence the four
-// exclusions.
-bool is_eagerly_materialised_instance_member(const Function* f);
+// docs/design/on-use-units.md — "is this body DEFINED only when
+// odr-used": an implicitly-declared special member, or one defaulted on
+// its first declaration ([class.copy.ctor]/12, [class.dtor]/7,
+// [dcl.fct.def.default]/5), in any class.
+bool is_defined_on_use(const Function* f);
 
 // c8 r4 (#1735) — THE reach walker, one for both consumers of the
-// predicate above: `Lowerer::flush_deferred_deleted_diags` (roots:
+// on-use origin (`Function::on_use`): `Lowerer::flush_deferred_deleted_diags` (roots:
 // the entry + unconditional globals / static-local destructors) and
 // `drop_unreferenced_instance_bodies` (roots: every body that can
 // still be NAMED). Seed with `root` / `root_tree`, then `run()`.
@@ -129,6 +111,15 @@ public:
     void root_global(const GlobalVar* g);
     void root_tree(const IrNode* n);
     void root_type(TypePtr t) { live_type(t); }
+    // docs/design/on-use-units.md — code instantiated WITH `owner`'s body
+    // (a local class's member bodies and default member initializers,
+    // CWG1484) is reached whenever `owner` is.
+    void attach(const Function* owner, Function* member) {
+        attached_fns_[owner].push_back(member);
+    }
+    void attach_nsdmis(const Function* owner, const Class* c) {
+        attached_nsdmis_[owner].push_back(c);
+    }
     void run();
     bool reached(const Function* f) const { return reached_.count(f) != 0; }
     bool reached(const GlobalVar* g) const { return globals_.count(g) != 0; }
@@ -161,6 +152,9 @@ private:
     void live_class(const Class* c);
 
     std::unordered_set<const Function*> reached_;
+    std::unordered_map<const Function*, std::vector<Function*>> attached_fns_;
+    std::unordered_map<const Function*, std::vector<const Class*>>
+        attached_nsdmis_;
     std::unordered_set<const Class*> live_;
     std::vector<Function*> work_;
     std::unordered_set<const GlobalVar*> globals_;
@@ -873,6 +867,9 @@ public:
                 break;
             }
         }
+        // docs/design/on-use-units.md — the explicit origin flags, read
+        // by the flush and by `drop_unreferenced_instance_bodies`.
+        stamp_on_use_origin();
         // Needs `module_->entry` — see `report_lowering_error`.
         flush_deferred_deleted_diags();
         // CPPLET_DBG_UNTYPED=1 — the untyped-operand census
@@ -5193,10 +5190,9 @@ private:
     bool cmp_candidates_built_ = false;
     bool cmp_candidates_unknown_ = false;
     int constexpr_if_depth_ = 0;   // > 0 while lowering an `if constexpr`
-    // L6 r3 — the two owner-less sites ([temp.inst]/3 instantiates both
-    // only on use): an NSDMI being lowered (class + field), and the
-    // global whose initialiser `lower_global_initializers` is lowering.
-    Class* cmp_nsdmi_class_ = nullptr;
+    // The global whose initialiser `lower_global_initializers` is
+    // lowering (an initializer-list backing array inherits its
+    // `definition_on_use`).
     GlobalVar* cmp_current_global_ = nullptr;
     void convert_class_operands_for_builtin(IrNodePtr& lhs, IrNodePtr& rhs,
                                             const Node& src, BinOp op) {
@@ -5444,63 +5440,19 @@ private:
     // c4 — `X<args>::m` where the class template `X` has no definition
     // anywhere in the TU (lower_stmt.cpp, above `lower_var_decl`).
     const std::string* undefined_template_member_head(const Node& type_node);
-    // Instance classes are named by the canonical speller, so a '<' in
-    // the owning class's name is the template-instance tell (same test
-    // as `lower_collect` / `lower_expr` use). #1337 reads it too: a
-    // refusal whose report is DEFERRED must not also replace the IR
-    // with a Placeholder — the member may be one a conforming compiler
-    // never instantiates, and if it IS called the deferred error
-    // rejects the program before anything runs.
-    // #1337 landing follow-up: a FUNCTION-template instance — a member
-    // template of an instance (`allocator_traits<…>::construct<T,
-    // const T&>`, whose `owning_class` the collector leaves unset) or a
-    // free one — is instantiated only when used ([temp.inst]) exactly
-    // like a member of a class-template instance, so its own name's
-    // `<` defers the same way. Without this arm the deleted-copy
-    // refusal inside `construct<unique_ptr<int>, const unique_ptr<int>&>`
-    // (reached only from the never-called `push_back(const T&)`) was a
-    // HARD error that rejected 13 valid unit programs.
-    //
-    // #1398 (B) — the SAME question decides which bodies
-    // `drop_unreferenced_instance_bodies` may take out of the module,
-    // so it lives beside this class as ONE free predicate
-    // (`is_eagerly_materialised_instance_member`, below) instead of
-    // two copies: a body cpplet materialised eagerly is exactly the
-    // body a deferral is about, and one that is never reached is
-    // exactly the body [temp.inst]/3 says was never instantiated.
-    //
-    // c8 r2 (#1735) — a LAMBDA (or a local class) inside such a member
-    // is instantiated with it and only with it ([temp.inst]/3), but its
-    // closure class `__lambda_N` and that class's `operator()` carry
-    // neither tell. `eager_instance_owner` walks the entity out to its
-    // enclosing function through the closure's `lambda_enclosing` edge
-    // (scope_builder / instantiate stamp it) and asks the ONE predicate
-    // of THAT function; the deferred report is filed under the owner,
-    // so it fires exactly when the member that instantiates the lambda
-    // is called — whether or not the lambda itself is.
+    // Does a lowering-time verdict raised NOW defer? Exactly when the
+    // current unit is instance code (docs/design/on-use-units.md): the
+    // report waits for a proof of use, and the IR keeps today's lowering —
+    // no Placeholder (#1337): a conforming compiler may never instantiate
+    // that code, and if it IS used the deferred error rejects the program
+    // before anything runs. A lambda or a local class inside instance
+    // code is that code's unit too (`unit_of_body`), so it defers with it
+    // and is reported exactly when the code that instantiates it is used,
+    // whether or not the lambda itself is called (c8 r2, #1735).
     bool lowering_error_defers() const {
         const UnitKey u = current_unit();
         return !u.is_none() && unit_on_use(u);
     }
-    // The function whose [temp.inst]/3 instantiation carries `f`'s body:
-    // `f` itself when it is an eagerly materialised instance member,
-    // else the nearest enclosing function (through closure / local-class
-    // scopes) that is one; null when there is none.
-    const Function* eager_instance_owner(const Function* f) const;
-    // The same walk from a SCOPE (a closure / local class's own scope,
-    // or the scope containing a function): the eagerly materialised
-    // instance member that owns it, or null. `*unknown` is set when the
-    // walk reached a function not collected yet (the class-field
-    // collector runs before `collect_functions`) — the caller then
-    // cannot tell and stays silent (one-sided).
-    const Function* eager_instance_owner_of_scope(const Scope* s,
-                                                  bool* unknown) const;
-    // c8 r2 — "is this class's definition instantiated only on use":
-    // a class-template instance (the predicate's own `<` tell on the
-    // canonical name) or a class owned — through closure / local-class
-    // scopes — by an eagerly materialised instance member, or one whose
-    // owner cannot be told yet.
-    bool class_definition_on_use(const Class* cls) const;
     // docs/design/on-use-units.md — the EXPLICIT origin of a body or a
     // class: its declaration node lies in an InstanceRegistry tree, i.e.
     // it is instance code, instantiated only on use ([temp.inst]/3). Not
@@ -5526,6 +5478,12 @@ private:
     // (`Closure`); a member of a local class is part of the function it
     // is written in; anything else is its own `Function` unit.
     UnitKey unit_of_body(const Function* f) const;
+    // The unit of the function a LOCAL class `c` is written in (none for a
+    // class that is not local, or a closure); `self` is never the answer.
+    UnitKey local_class_unit(const Class* c, const Function* self) const;
+    // `u` itself, or — for an NSDMI / default argument of a local class —
+    // the unit of the function the class is written in.
+    UnitKey canonical_unit(const UnitKey& u) const;
     // Is `u` instance code, instantiated only on use? Every other unit is
     // always instantiated and its reports are emitted unconditionally.
     bool unit_on_use(const UnitKey& u) const;
@@ -5546,8 +5504,9 @@ private:
         UnitKey saved;
         UnitScope(Lowerer& l, const UnitKey& u, bool edge)
             : lw(l), saved(l.unit_override_) {
-            if (edge) lw.note_use(lw.current_unit(), u);
-            lw.unit_override_ = u;
+            const UnitKey c = lw.canonical_unit(u);
+            if (edge) lw.note_use(lw.current_unit(), c);
+            lw.unit_override_ = c;
         }
         ~UnitScope() { lw.unit_override_ = saved; }
         UnitScope(const UnitScope&) = delete;
@@ -5556,16 +5515,16 @@ private:
     // Stamp `Function::on_use` / `Class::on_use` from the explicit
     // origin (`from_instance`), and a synthesised member from its class.
     void stamp_on_use_origin();
+    // Is `f`'s body instance code? Its declaration lies in a registry tree
+    // (`from_instance`), it is defined only when odr-used
+    // (`is_defined_on_use`), or it is synthesised for an instance class.
+    bool function_on_use(const Function* f) const;
     UnitKey report_unit() const { return current_unit(); }
     // THE filing point of every deferred lowering diagnostic: kept under
     // `u` until `flush_deferred_deleted_diags` proves `u` used; a unit
     // that is not on-use (always instantiated) is reported at once.
-    // `force_on_use` defers a body that is not instance code too (the
-    // class-comparison verdict on a synthesised defaulted comparison or a
-    // hidden friend, which is checked only when used, L6 r2).
     void file_deferred(const UnitKey& u, const DiagnosticLocation& loc,
-                       std::string msg, bool force_on_use = false) {
-        if (force_on_use && !u.is_none()) forced_on_use_.insert(u);
+                       std::string msg) {
         if (u.is_none() || !unit_on_use(u)) {
             diag_.error(loc, std::move(msg));
             return;
@@ -5590,7 +5549,6 @@ private:
     // that runs escape both.
     void flush_deferred_deleted_diags() {
         if (unit_diags_.empty()) return;
-        stamp_on_use_origin();
         ReachWalker walk(*module_);
         walk.root(module_->entry);
         // docs/design/on-use-units.md — everything ALWAYS instantiated is
@@ -5605,6 +5563,38 @@ private:
         for (const auto& c : module_->classes) {
             if (c && !unit_on_use(UnitKey::nsdmi(c.get(), 0))) {
                 walk.root_own_nsdmis(c.get());
+            }
+        }
+        // …and what is instantiated with a body is reached with it: a
+        // local class's members, and a lambda's body — instantiated with
+        // its lambda-expression, invoked or not — with the bodies of the
+        // unit that lowered that expression (a function or a closure).
+        std::unordered_map<UnitKey, std::vector<Function*>, UnitKeyHash> bodies;
+        for (const auto& f : module_->functions) {
+            if (!f || !f->body) continue;
+            const UnitKey u = unit_of_body(f.get());
+            if (u.kind == UnitKey::Kind::Function && u.as_function() != f.get()) {
+                walk.attach(u.as_function(), f.get());
+            }
+            bodies[u].push_back(f.get());
+        }
+        for (const auto& [from, tos] : unit_uses_) {
+            auto host = bodies.find(from);
+            if (host == bodies.end()) continue;
+            for (const UnitKey& to : tos) {
+                if (to.kind != UnitKey::Kind::Closure) continue;
+                auto closure = bodies.find(to);
+                if (closure == bodies.end()) continue;
+                for (const Function* h : host->second) {
+                    for (Function* b : closure->second) walk.attach(h, b);
+                }
+            }
+        }
+        for (const auto& c : module_->classes) {
+            if (!c) continue;
+            const UnitKey u = canonical_unit(UnitKey::nsdmi(c.get(), 0));
+            if (u.kind == UnitKey::Kind::Function) {
+                walk.attach_nsdmis(u.as_function(), c.get());
             }
         }
         walk.root_globals(*module_);
@@ -5689,9 +5679,7 @@ private:
 
     // c8 r3 (#1735) — after the flush: does `f`'s body carry a deferred
     // diagnostic that never reached the sink (its owner is unreached,
-    // so [temp.inst]/3 says the body was never instantiated)? Asked for
-    // `f` itself (`eager_instance_owner`'s "cannot tell" fallback files
-    // under `f`) and for its owner as the census sees it now. Read by
+    // so [temp.inst]/3 says the body was never instantiated)? Read by
     // the untyped census's `deferred-error` bucket (lower_byval.cpp).
     //
     // docs/design/on-use-units.md — `f`'s body belongs to unit U; the body
@@ -5903,12 +5891,10 @@ private:
         unit_diags_;
     std::vector<UnitKey> unit_diag_order_;
     // The explicit context `UnitScope` sets (None: the body of
-    // `current_fn_`), the use edges both ways, and the units a writer
-    // forced on-use.
+    // `current_fn_`) and the use edges both ways.
     UnitKey unit_override_;
     std::unordered_map<UnitKey, std::vector<UnitKey>, UnitKeyHash> unit_uses_;
     std::unordered_map<UnitKey, std::vector<UnitKey>, UnitKeyHash> unit_used_by_;
-    std::unordered_set<UnitKey, UnitKeyHash> forced_on_use_;
     // `from_instance`'s index: every declaration node of every registry
     // tree, and how many registry entries it has seen.
     mutable std::unordered_set<const Node*> instance_decl_nodes_;

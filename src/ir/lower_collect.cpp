@@ -667,16 +667,17 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         // `[ns::]X<args>::m` (any declarator) where the
                         // class template `X` has no definition anywhere:
                         // the class definition itself is ill-formed
-                        // ([temp.inst]/1-2). Judged for a NON-template,
-                        // non-local class only — its definition is ill-
-                        // formed whether or not it is used; a member of a
-                        // class-template instance (`<` in the name) or of
-                        // a local class (`(` in `f()::L`) is instantiated
-                        // only when the class must be complete, which
-                        // this collector (it lowers every instance it
-                        // was handed) cannot tell — silent, one-sided.
+                        // ([temp.inst]/1-2). Judged for a class that is
+                        // not instance code only — its definition is ill-
+                        // formed whether or not it is used; a member of
+                        // instance code (`from_instance`: an instance, a
+                        // class nested in one or local to one's member) is
+                        // instantiated only when the class must be
+                        // complete, which this collector (it lowers every
+                        // instance it was handed) cannot tell — silent,
+                        // one-sided.
                         if (!f.type && m->children[0]
-                            && !class_definition_on_use(cls)) {
+                            && !from_instance(cls)) {
                             if (const std::string* tid =
                                     undefined_template_member_head(*m->children[0])) {
                                 report_lowering_error(
@@ -6069,9 +6070,6 @@ void Lowerer::lower_member_initializers() {
                                  /*edge=*/false);
             current_fn_ = nullptr;
             current_class_ = origin;
-            // L6 r3 — the class-comparison diagnostic's owner for this
-            // site is the NSDMI (see `cmp_nsdmi_class_`).
-            cmp_nsdmi_class_ = cls.get();
             // #680 — an own initializer may name a sibling member
             // (`int b = a * 2;`); bind the synthesized receiver so
             // the NameRef path lowers it as `this->a` instead of
@@ -6316,7 +6314,6 @@ void Lowerer::lower_member_initializers() {
             }
             current_scope_ = saved;
             current_fn_ = saved_fn;
-            cmp_nsdmi_class_ = nullptr;
             current_class_ = saved_cls;
             this_var_ = saved_this;
             if (!ir) continue;
@@ -7048,137 +7045,7 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
     }
 }
 
-
-// =============================================================================
-// [temp.inst]/3 — the eager-instantiation boundary (#1398)
-// =============================================================================
-
-// The ONE predicate (declared in lower_internal.h, where both
-// consumers are documented): "cpplet materialised this body EAGERLY
-// for a template instance". `Lowerer::lowering_error_defers` is the
-// other consumer.
-bool is_eagerly_materialised_instance_member(const Function* f) {
-    if (!f) return false;
-    if (f->owning_class
-        && f->owning_class->name.find('<') != std::string_view::npos) {
-        return true;
-    }
-    const std::string_view nm = f->name;
-    if (nm.empty() || nm.back() != '>') return false;
-    return nm != "operator>" && nm != "operator>>"
-        && nm != "operator->" && nm != "operator<=>";
-}
-
-}  // namespace detail
-
-// c8 r2 (#1735) — the owner walk (declared in lower_internal.h beside
-// `lowering_error_defers`, its consumer). A closure class scope hops to
-// the BLOCK it was written in (`lambda_enclosing`); a function scope
-// asks the one predicate of its IR `Function` and, when that is not an
-// eager instance member itself (a closure's `operator()`, a local
-// class's member), keeps walking outward; a namespace ends the walk.
-//
-// c8 r3 — the LambdaExpr's OWN function scope (an enclosing lambda's;
-// its `operator()` is a synthesized FuncDef, never that node, so no IR
-// Function matches it) is NOT a verdict: the walk keeps going outward,
-// so a nested lambda reaches the function it was written in (an
-// instance member -> defer under it; a plain function -> nothing, the
-// report is a hard error). Round 2 stopped there with `*unknown`, which
-// deferred a NON-template nested lambda's hard error under its own
-// never-invoked `operator()` and swallowed it. `*unknown` is left for a
-// FuncDef scope with no IR Function (not collected yet, or a primary
-// template's member) and for a walk that fell off the end having
-// crossed a TEMPLATE's scope.
-const Function* detail::Lowerer::eager_instance_owner_of_scope(const Scope* s,
-                                                       bool* unknown) const {
-    bool crossed_template = false;
-    bool discarded = false;  // crossed a block the if-constexpr fold erased
-    for (int guard = 0; s && guard < 512; ++guard) {
-        if (s->owning_decl && s->owning_decl->is_template) {
-            crossed_template = true;
-        }
-        if (s->kind == ScopeKind::Class && s->lambda_enclosing) {
-            s = s->lambda_enclosing;
-            continue;
-        }
-        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) {
-            break;
-        }
-        // A BLOCK whose node binding is gone lies in a statement the
-        // `if constexpr` fold DISCARDED (fold_constants.cpp
-        // `rewrite_if_constexpr_child` unbinds the discarded arm's scopes
-        // before freeing it — the Scope outlives its node, so only the
-        // pointer is compared, never dereferenced). [stmt.if]/2: a
-        // discarded statement of an instance is not instantiated, so
-        // nothing in it may be reported under the owner; the caller
-        // defers under the entity itself, which is never reached.
-        //
-        // c8 r4 — ONLY inside a templated entity: outside one the
-        // discarded statement is still fully checked ([stmt.if]/2), so
-        // the observation is RECORDED and decided at the end of the
-        // walk — a walk that crosses a template scope or reaches an
-        // eager instance member defers under the entity itself; a
-        // plain function's walk goes on to the namespace and the
-        // report is a hard error.
-        // #1781: the fold nulls the scope's `ast_node` when it frees the
-        // node (`unbind_node_scope`) — a null test, never `scope_for` on
-        // a pointer that may already be freed (NodeKey reads `serial`).
-        if (s->kind == ScopeKind::Block && !s->ast_node) {
-            discarded = true;
-        }
-        if (s->kind == ScopeKind::Function && s->ast_node) {
-            const Function* f = nullptr;
-            for (const auto& fp : module_->functions) {
-                if (fp && fp->ast_back == s->ast_node) { f = fp.get(); break; }
-            }
-            if (!f && s->ast_node->kind != NodeKind::LambdaExpr) {
-                // A FuncDef whose IR Function does not exist (yet): the
-                // class-field collector runs before `collect_functions`,
-                // or the scope is a primary template's member (a closure
-                // edge naming the primary's body). Cannot tell.
-                if (unknown) *unknown = true;
-                return nullptr;
-            }
-            if (f && detail::is_eagerly_materialised_instance_member(f)) {
-                if (!discarded) return f;
-                if (unknown) *unknown = true;
-                return nullptr;
-            }
-        }
-        s = s->parent;
-    }
-    if (crossed_template && unknown) *unknown = true;
-    return nullptr;
-}
-
-const Function* detail::Lowerer::eager_instance_owner(const Function* f) const {
-    if (!f) return nullptr;
-    if (detail::is_eagerly_materialised_instance_member(f)) return f;
-    if (!f->ast_back) return nullptr;
-    const Scope* s = st_.scope_for(f->ast_back);
-    if (!s) return nullptr;
-    // `s` is `f`'s own scope; the predicate already said no for `f`
-    // itself, so the owner is looked for from the scope CONTAINING it.
-    bool unknown = false;
-    if (const Function* owner = eager_instance_owner_of_scope(s->parent, &unknown)) {
-        return owner;
-    }
-    // The walk could not tell: it met a FuncDef with no IR Function (a
-    // closure edge that still names the primary's body), fell off the
-    // end having crossed a template's scope, or met a block the
-    // `if constexpr` fold discarded — defer under `f` itself, so the
-    // report fires only when `f` is proven reached (one-sided; a closure
-    // of a discarded statement is never reached). A plain nested lambda
-    // in non-template code never takes this arm: its walk crosses the
-    // enclosing LambdaExpr's scope and ends at a namespace.
-    return unknown ? f : nullptr;
-}
-
-namespace {
-// [class.copy.ctor]/12, [class.dtor]/7, [dcl.fct.def.default]/5 — an
-// implicitly-declared special member, or one defaulted on its first
-// declaration, is DEFINED only when odr-used: on-use even in a
-// non-template class.
+// Declared in lower_internal.h.
 bool is_defined_on_use(const Function* f) {
     if (!f) return false;
     if (f->implicitly_declared) return true;
@@ -7194,7 +7061,7 @@ bool is_closure_class(const Class* c) {
         && c->ast_back->lambda_pointer_conversion
                != LambdaPointerConversion::NotClosure;
 }
-}  // namespace
+}  // namespace detail
 
 UnitKey detail::Lowerer::unit_of_body(const Function* f) const {
     if (!f) return UnitKey::none();
@@ -7205,52 +7072,60 @@ UnitKey detail::Lowerer::unit_of_body(const Function* f) const {
         return UnitKey::closure(f->owning_class);
     }
     // A member of a LOCAL class is instantiated with the function it is
-    // written in: the class's lexical scope chain reaches that function's
-    // scope before any namespace. Not an implicit / defaulted special
-    // member, which is defined only when odr-used wherever its class is.
-    if (const Class* c = f->owning_class;
-        c && c->ast_back && !is_defined_on_use(f)) {
-        const Scope* s = st_.scope_for(c->ast_back);
-        for (s = s ? s->parent : nullptr; s; s = s->parent) {
-            if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global
-                || s->kind == ScopeKind::Class) {
-                break;
-            }
-            if (s->kind == ScopeKind::Function && s->ast_node) {
-                for (const auto& fp : module_->functions) {
-                    if (fp && fp.get() != f && fp->ast_back == s->ast_node) {
-                        return unit_of_body(fp.get());
-                    }
-                }
-                break;
-            }
-        }
+    // written in. Not an implicit / defaulted special member, which is
+    // defined only when odr-used wherever its class is.
+    if (!is_defined_on_use(f)) {
+        const UnitKey local = local_class_unit(f->owning_class, f);
+        if (!local.is_none()) return local;
     }
     return UnitKey::function(f);
 }
 
+UnitKey detail::Lowerer::local_class_unit(const Class* c,
+                                          const Function* self) const {
+    // CWG1484: the members of a local class — bodies, default member
+    // initializers, default arguments — are instantiated with the function
+    // the class is written in. Its lexical scope chain reaches that
+    // function's scope before any namespace or class.
+    if (!c || !c->ast_back || is_closure_class(c)) return UnitKey::none();
+    const Scope* s = st_.scope_for(c->ast_back);
+    for (s = s ? s->parent : nullptr; s; s = s->parent) {
+        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global
+            || s->kind == ScopeKind::Class) {
+            break;
+        }
+        if (s->kind == ScopeKind::Function && s->ast_node) {
+            for (const auto& fp : module_->functions) {
+                if (fp && fp.get() != self && fp->ast_back == s->ast_node) {
+                    return unit_of_body(fp.get());
+                }
+            }
+            break;
+        }
+    }
+    return UnitKey::none();
+}
+
+UnitKey detail::Lowerer::canonical_unit(const UnitKey& u) const {
+    const Class* c = nullptr;
+    if (u.kind == UnitKey::Kind::Nsdmi) c = u.as_class();
+    if (u.kind == UnitKey::Kind::DefaultArg && u.as_function()) {
+        c = u.as_function()->owning_class;
+    }
+    const UnitKey local = local_class_unit(c, nullptr);
+    return local.is_none() ? u : local;
+}
+
 bool detail::Lowerer::unit_on_use(const UnitKey& u) const {
     if (u.is_none()) return false;
-    if (forced_on_use_.count(u)) return true;
     switch (u.kind) {
         case UnitKey::Kind::Function:
         case UnitKey::Kind::DefaultArg: {
-            const Function* f = u.as_function();
-            // Phase 2 (docs/design/on-use-units.md §3): the explicit origin
-            // OR the c8 owner walk — never defer less than before.
-            return f && (f->on_use || from_instance(f) || is_defined_on_use(f)
-                         || eager_instance_owner(f) != nullptr);
+            return function_on_use(u.as_function());
         }
         case UnitKey::Kind::Nsdmi:
+        case UnitKey::Kind::Closure:
             return from_instance(u.as_class());
-        case UnitKey::Kind::Closure: {
-            const Class* c = u.as_class();
-            if (from_instance(c)) return true;
-            for (const Function* m : c ? c->methods : std::vector<Function*>{}) {
-                if (m && eager_instance_owner(m)) return true;
-            }
-            return false;
-        }
         case UnitKey::Kind::Global:
             return u.as_global() && u.as_global()->definition_on_use;
         default:
@@ -7258,14 +7133,20 @@ bool detail::Lowerer::unit_on_use(const UnitKey& u) const {
     }
 }
 
+bool detail::Lowerer::function_on_use(const Function* f) const {
+    if (!f) return false;
+    if (from_instance(f) || is_defined_on_use(f)) return true;
+    // A member synthesised with no declaration of its own (a closure's
+    // conversion function, …) is instance code with its class.
+    return !f->ast_back && from_instance(f->owning_class);
+}
+
 void detail::Lowerer::stamp_on_use_origin() {
     for (const auto& c : module_->classes) {
         if (c) c->on_use = from_instance(c.get());
     }
     for (const auto& f : module_->functions) {
-        if (!f) continue;
-        f->on_use = from_instance(f.get()) || is_defined_on_use(f.get())
-            || (f->owning_class && f->owning_class->on_use && !f->ast_back);
+        if (f) f->on_use = function_on_use(f.get());
     }
 }
 
@@ -7303,17 +7184,6 @@ bool detail::Lowerer::from_instance(const Node* decl_ast) const {
         }
     }
     return instance_decl_nodes_.count(decl_ast) != 0;
-}
-
-bool detail::Lowerer::class_definition_on_use(const Class* cls) const {
-    if (!cls) return false;
-    if (cls->name.find('<') != std::string_view::npos) return true;
-    if (!cls->ast_back) return false;
-    const Scope* s = st_.scope_for(cls->ast_back);
-    if (!s) return false;
-    bool unknown = false;
-    if (eager_instance_owner_of_scope(s, &unknown)) return true;
-    return unknown;
 }
 
 // c8 r4 (#1735) — THE reach walker (contract + invariant at its
@@ -7462,6 +7332,12 @@ void detail::ReachWalker::run() {
         // live from `virtual int accept(D<Box>)` alone.
         for (const auto& v : f->locals) if (v) live_type(v->type);
         if (f->body) tree(*f->body);
+        if (auto it = attached_fns_.find(f); it != attached_fns_.end()) {
+            for (Function* m : it->second) root(m);
+        }
+        if (auto it = attached_nsdmis_.find(f); it != attached_nsdmis_.end()) {
+            for (const Class* c : it->second) root_own_nsdmis(c);
+        }
     }
 }
 
@@ -7505,7 +7381,15 @@ void drop_unreferenced_instance_bodies(Module& m) {
     auto is_candidate = [&](const Function* f) -> bool {
         if (!f || !f->body) return false;
         if (f == m.entry) return false;
-        if (!detail::is_eagerly_materialised_instance_member(f)) return false;
+        // Instance code only (`Function::on_use`): an implicit / defaulted
+        // member of a class that is NOT an instance is defined on use as
+        // well, but its synthesised body is kept — the module has always
+        // carried it (and the tree_ir goldens pin its shape).
+        if (!f->on_use) return false;
+        if (detail::is_defined_on_use(f) && f->owning_class
+            && !f->owning_class->on_use) {
+            return false;
+        }
         if (f->is_destructor || f->is_virtual) return false;
         if (f->owning_class && polymorphic.count(f->owning_class)) return false;
         const std::string_view nm = f->name;

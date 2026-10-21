@@ -1,0 +1,27 @@
+// sort / stable_sort / reverse / iter_swap / next_permutation swap by
+// MOVE: a move-only element type works (and an uncalled function doing
+// it is not rejected — docs/design/on-use-units.md roots every
+// non-template body).
+#include <algorithm>
+#include <memory>
+#include <vector>
+struct Node { int name; std::vector<std::unique_ptr<Node>> kids; };
+static void walk(Node& n) {
+    std::sort(n.kids.begin(), n.kids.end(),
+              [](auto& a, auto& b) { return a->name < b->name; });
+}
+int main() {
+    std::vector<std::unique_ptr<int>> v;
+    v.push_back(std::make_unique<int>(3));
+    v.push_back(std::make_unique<int>(1));
+    v.push_back(std::make_unique<int>(2));
+    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return *a < *b; });
+    if (*v[0] != 1 || *v[1] != 2 || *v[2] != 3) return 50;
+    std::reverse(v.begin(), v.end());
+    if (*v[0] != 3 || *v[2] != 1) return 51;
+    std::stable_sort(v.begin(), v.end(), [](auto& a, auto& b) { return *a < *b; });
+    if (*v[0] != 1 || *v[2] != 3) return 52;
+    std::iter_swap(v.begin(), v.begin() + 2);
+    if (*v[0] != 3 || *v[2] != 1) return 53;
+    return 42;
+}

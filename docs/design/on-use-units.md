@@ -1,7 +1,7 @@
 # On-use units — one model for "is this instantiated?"
 
-Status: in progress (#2241). This file is the design record. Each phase below
-gets its commit and its verdict here.
+Status: landed (#2241, phases 1–4). This file is the design record; each phase
+below carries its commit and its verdict.
 
 ## 1. The problem
 
@@ -40,16 +40,24 @@ Before this work, "used?" was answered by five unrelated mechanisms:
 | kind | entity | index |
 |---|---|---|
 | `Function` | the IR `Function` (a body) | — |
-| `Nsdmi` | the IR `Class` that DECLARES the member (field origin) | field slot |
+| `Nsdmi` | the IR `Class` that DECLARES the member (field origin; the class's own slot index) | field slot |
 | `DefaultArg` | the IR `Function` whose parameter it is | parameter index |
 | `Global` | the `GlobalVar` (a static data member instance initialiser) | — |
 | `Closure` | the closure `Class` (its `operator()` body) | — |
 | `None` | code lowered in no unit context | — |
 
-A unit is ON-USE when it belongs to an instance, i.e. it was collected from an
-`InstanceRegistry` tree. Phase 3 replaces the name tells with that origin flag.
-Every other unit is ALWAYS instantiated: its deferred reports are emitted
-unconditionally, which is today's "hard error".
+A unit is ON-USE when it is instance code: its declaration lies in an
+`InstanceRegistry` tree (`Lowerer::from_instance`, stamped as `Function::on_use`
+/ `Class::on_use`), or it is a special member that is implicitly declared or
+defaulted on its first declaration — defined only when odr-used, in ANY class
+([class.copy.ctor]/12, [dcl.fct.def.default]/5; `is_defined_on_use`). Every
+other unit is ALWAYS instantiated: its reports are emitted at once.
+
+**Local classes (CWG1484).** The members of a local class — bodies, NSDMIs,
+default arguments — are instantiated with the function the class is written
+in, so their unit IS that function's (`local_class_unit`, `canonical_unit`).
+Implicit / defaulted special members of a local class stay their own on-use
+units.
 
 **Current unit.** The Lowerer carries `current_unit_`, set by every lowering
 context:
@@ -78,6 +86,18 @@ two sources.
     `nsdmi_ctor_owned`) → `Nsdmi(c,*)`;
   - reached `GlobalRef g` → `Global(g)`.
 
+**Roots.** The walk starts from `main`, the static-storage initialisers and
+static-local destructors, AND every always-instantiated unit: each body that is
+not on-use and each NSDMI of a class that is not ([temp.inst]: an odr-use in
+any instantiated definition instantiates what it names, called or not — an
+instance named only by an uncalled plain function is checked).
+
+**Attached code.** What is instantiated WITH a body is reached whenever that
+body is (`ReachWalker::attach` / `attach_nsdmis`): a local class's member
+bodies and NSDMIs, and a lambda's bodies — attached to the bodies of the unit
+whose lowering instantiated the lambda-expression (a function or an enclosing
+closure), invoked or not.
+
 **Used.** A unit V is used when it is not on-use, OR a dynamic edge reaches it,
 OR some static edge `U → V` has U used. This is a least fixpoint over the
 static edges.
@@ -103,17 +123,47 @@ origin flag), not the name tell.
 
 ## 3. Phases
 
-1. **Refactor.** Add `UnitKey`, `current_unit_` and one per-unit report store.
-   Units are still keyed to today's owners. Gate: unit, std and sweep identical.
-2. **Edges and reach.** Record the static edges, collect the dynamic ones in the
-   ReachWalker, compute "used" by fixpoint, and emit by unit. Fixes #2241 and
-   the silently zero-filled used NSDMI.
-3. **Explicit origin.** Add `Function::on_use` / `Class::on_use`, stamped by the
-   registry walk in `lower()`. Delete the name tells,
+1. **Refactor** (fae2f9e). Add `UnitKey`, `current_unit_` and one per-unit
+   report store. Units are still keyed to today's owners. Verdict: unit, std
+   and sweep identical.
+2. **Edges and reach** (fb4c28a, 2a8c829). Record the static edges, collect the
+   dynamic ones in the ReachWalker, compute "used" by fixpoint, and emit by
+   unit. Fixes #2241. 2a8c829 roots every always-instantiated unit; implicit /
+   defaulted special members stay on-use (a local class's implicit
+   `operator=` had rooted `vector<unique_ptr>`'s copy and rejected
+   specialize.cpp / overload.cpp). Verdict: unit 3120/0 plain and strict,
+   std 995/0 strict, sweep 199/199.
+3. **Explicit origin.** `Function::on_use` / `Class::on_use` stamped
+   unconditionally in `lower()` from ONE predicate (`function_on_use`). Deleted:
+   the name tell `is_eagerly_materialised_instance_member`,
    `eager_instance_owner(_of_scope)`, `class_definition_on_use`, the
-   `cmp_nsdmi_class_` gates and the L6 r4 rule. Move `drop` to the origin flag.
-   Hidden friends become instance code.
-4. **Census.** Key `has_pending_deferred_diag` by unit and static edges.
+   `cmp_nsdmi_class_` gates (lower_call ×2, lower_byval), the L6 r4 "an
+   instance's NSDMI is never diagnosed" rule and the writer's `force_on_use`.
+   `drop` reads `Function::on_use` (keeping the synthesised members of a class
+   that is not instance code, as it always has). Hidden friends of instances
+   are instance code. Also: local-class units (CWG1484) and attached code (the
+   review of phase 2 found the local-class NSDMI regression; a never-invoked
+   lambda's callees were never reached, an older gap). A USED NSDMI with an
+   ill-formed call is now diagnosed instead of zero-filled. `std/algorithm`
+   swaps by move (the CB-59 copy workaround, #61 closed, rejected any
+   uncalled function sorting `unique_ptr`s once 2a8c829 rooted it).
+4. **Census.** `has_pending_deferred_diag` is keyed by unit and static edges
+   (landed with phase 2). The census still walks function bodies only — NSDMI
+   and global-initialiser IR are not census sites — so the ratchet counts do
+   not move (the rule recorded above).
+
+## 3a. Known gaps (filed separately)
+
+- A default argument is lowered only at a call site that OMITS it, so an
+  always-instantiated function's default argument that no call omits is never
+  checked (`int g(int a = h<int>())` with only `g(42)`), nor is one of a
+  local-class member / lambda parameter.
+- No Global → Closure edge for a variable template's initialiser lambda.
+- An explicit instantiation definition (`template struct S<int>;`) does not
+  make its members always instantiated.
+- An aggregate initialisation that supplies every member still evaluates (and
+  diagnoses) an on-use NSDMI.
+- Emission order is unit order, not source order.
 
 ## 4. Invariants (carried over; each has broken before)
 

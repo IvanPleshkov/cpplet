@@ -1,0 +1,11 @@
+// docs/design/on-use-units.md — the same local class, member and lambda in
+// a function template that is never used: nothing is instantiated.
+template<class A> int f(A a) { return 1; }
+template<class T> int h() { return f<T, T>(T{}); }
+template<class T> int g() {
+    struct L { int y = h<T>(); L() : y(1) {} int k() { return h<T>(); } };
+    L l;
+    auto lam = [] { return h<T>(); };
+    return 42;
+}
+int main() { return 42; }

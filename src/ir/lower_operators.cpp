@@ -1322,74 +1322,24 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
     msg.append(cls[1]->name.data(), cls[1]->name.size());
     msg += "'): no viable comparison operator and no conversion to a type "
            "with a built-in one ([over.match.oper]/3)";
-    // An eagerly materialised instance body ([temp.inst]/3): the report
-    // is DEFERRED until the body is reached, and the IR keeps today's
-    // lowering (#1337's rule — no Placeholder in a body a conforming
-    // compiler may never instantiate).
-    //
-    // Round 2: "lowered" is not "instantiated / used". cpplet lowers bodies
-    // a conforming compiler never instantiates or never checks — a hidden
-    // friend of a class-template instance (std/inplace_vector's
-    // `operator==` for an element type without `==`), the synthesised
-    // body of a DEFAULTED comparison that [class.compare.default]/2 makes
-    // deleted, a member nothing calls. So the report is ALWAYS filed
-    // under the function that owns the site and emitted only when the
-    // ReachWalker reaches it from what the program runs
-    // (`flush_deferred_deleted_diags`); the IR keeps today's lowering.
-    // Only a site with no enclosing function (a namespace-scope
-    // initialiser, which always runs) reports at once.
-    //
-    // Round 3: a site with no enclosing function is one of three. An NSDMI
-    // (a non-template, non-nested class's: at once; any other: silent); a
-    // global's initialiser — a static member / variable-template INSTANCE
-    // ('<' in its name, owner: its use) or a real namespace-scope / non-
-    // template static member variable (always initialised: at once).
-    // Anything else is unknown and stays silent (one-sided).
-    // The NSDMI and global-initialiser contexts are asked FIRST: while
-    // `lower_global_initializers` runs, `current_fn_` is whatever function
-    // was lowered last (stale), not an owner.
+    // Filed under the unit the site belongs to (docs/design/on-use-units.md):
+    // a body, an NSDMI, a static member's initialiser, a closure. Instance
+    // code — a member nothing calls, a hidden friend of an instance, the
+    // synthesised body of a defaulted comparison [class.compare.default]/2
+    // may make deleted — is checked only when USED: the report is deferred
+    // and the IR keeps today's lowering (#1337's rule — no Placeholder in
+    // code a conforming compiler may never instantiate). Code that is
+    // always instantiated is diagnosed at once.
     if (deleted_call_reported_.count(NodeKey{&n})) return false;
     deleted_call_reported_.insert(NodeKey{&n});
-    if (cmp_nsdmi_class_) {
-        // A nested class's IR name does not show an enclosing template
-        // instance; any class defined inside a class counts as on-use.
-        bool on_use = class_definition_on_use(cmp_nsdmi_class_);
-        const std::string_view head = leaf_head(cmp_nsdmi_class_->name);
-        for (std::size_t k = 0; k < cmp_nested_class_names_.size(); ++k) {
-            if (cmp_nested_class_names_[k] == head
-                || cmp_nested_class_names_[k] == "<?>") {
-                on_use = true;
-            }
-        }
-        if (!on_use) {
-            diag_.error(diag_loc(n), std::move(msg));   // always checked
-            return true;
-        }
-        // r4 — an NSDMI of a class-template instance or of a nested class
-        // is NEVER diagnosed: when [temp.inst]/3 instantiates it (a ctor
-        // that does not mem-initialise the member, aggregate init that
-        // omits it, …) is its own project; the prefix's silence is kept.
-        return false;
-    }
-    if (cmp_current_global_) {
-        if (cmp_current_global_->name.find('<') != std::string_view::npos) {
-            file_deferred(UnitKey::global(cmp_current_global_), diag_loc(n),
-                          std::move(msg), /*force_on_use=*/true);
-            return false;
-        }
+    const UnitKey u = current_unit();
+    if (u.is_none()) return false;   // no context: unknown, silent (one-sided)
+    if (!unit_on_use(u)) {
         diag_.error(diag_loc(n), std::move(msg));
         return true;
     }
-    // Filed under the current unit, and a BODY is always deferred (a
-    // synthesised defaulted comparison, a hidden friend: checked only
-    // when used, L6 r2).
-    const UnitKey u = current_unit();
-    if (!u.is_none()) {
-        file_deferred(u, diag_loc(n), std::move(msg),
-                      /*force_on_use=*/u.kind == UnitKey::Kind::Function
-                                      || u.kind == UnitKey::Kind::Closure);
-    }
-    return false;   // no context: unknown, silent (one-sided)
+    file_deferred(u, diag_loc(n), std::move(msg));
+    return false;
 }
 
 

@@ -1,0 +1,9 @@
+// docs/design/on-use-units.md — a default member initializer of a class-
+// template instance that a constructor USES is instantiated: an ill-formed
+// call in it, and a class comparison with no candidate, are diagnosed
+// instead of zero-filling the member.
+template<class A> int f(A a) { return 1; }
+struct NoEq {};
+template<class T> struct S { int x = f<int, int>(T{}); S() {} };
+template<class T> struct C { T t; bool b = (t == t); C() {} };
+int main() { S<int> a; C<NoEq> c; return a.x + 42; }

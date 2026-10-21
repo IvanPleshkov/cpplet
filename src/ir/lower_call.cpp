@@ -2297,8 +2297,7 @@ void Lowerer::find_qualified_receiver(const Node& callee,
 
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
-    if (n.children[0] && n.children[0]->volatile_receiver_unviable
-        && !(cmp_nsdmi_class_ && class_definition_on_use(cmp_nsdmi_class_))) {
+    if (n.children[0] && n.children[0]->volatile_receiver_unviable) {
         const char* message = "no viable member function for volatile object";
         if (deleted_call_reported_.insert(NodeKey{n.children[0].get()}).second)
             report_lowering_error(diag_loc(*n.children[0]), message);
@@ -2317,8 +2316,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // (`if constexpr (requires { f<T, T>(t); }) return f<T, T>(t);`):
         // silent there, as the L6 r2 class-comparison diagnostic is.
         if (stamped && stamped->excess_template_args_accepted
-            && constexpr_if_depth_ == 0
-            && !(cmp_nsdmi_class_ && class_definition_on_use(cmp_nsdmi_class_))) {
+            && constexpr_if_depth_ == 0) {
             // Spelled like the resolve walk's verdict for the same call.
             std::string name;
             std::size_t given = 0;

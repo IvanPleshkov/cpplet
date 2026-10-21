@@ -43,9 +43,8 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
 // const T&)` for a move-only `T` — are lowered, Placeholder the uses
 // that are ill-formed for that `T`, and are counted as debt. This
 // pass is that boundary, applied at the one point the whole module is
-// known: an eagerly materialised instance body
-// (`is_eagerly_materialised_instance_member`, lower_internal.h) that
-// no reachable IR can name is moved out of `Module::functions` into
+// known: an instance body (`Function::on_use`, the explicit origin of
+// docs/design/on-use-units.md) that no reachable IR can name is moved out of `Module::functions` into
 // `Module::dropped_functions`, so no backend runs it and no dump
 // prints it.
 //

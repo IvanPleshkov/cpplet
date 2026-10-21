@@ -1,0 +1,16 @@
+// docs/design/on-use-units.md (CWG1484) — a local class's members are
+// instantiated with the function they are written in: its NSDMI (that no
+// constructor uses), a member function nothing calls, and a lambda that is
+// instantiated but never invoked all odr-use what they name once `g<int>`
+// is used.
+template<class A> int f(A a) { return 1; }
+template<class T> int h() { return f<T, T>(T{}); }
+template<class T> int n() { return f<T, T, T>(T{}); }
+template<class T> int m() { return f<T, int>(T{}); }
+template<class T> int g() {
+    struct L { int y = h<T>(); L() : y(1) {} int k() { return n<T>(); } };
+    L l;
+    auto lam = [] { return m<T>(); };
+    return 42;
+}
+int main() { return g<int>(); }

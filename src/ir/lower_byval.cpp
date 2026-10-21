@@ -698,12 +698,6 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(const IrNodePtr& arg,
         source->class_def->ast_back->lambda_pointer_conversion;
     if (availability == LambdaPointerConversion::Unavailable) {
         const std::string reason = "lambda has no conversion to a function pointer";
-        // These owner-less initializers are instantiated on use too.
-        // Reuse the existing initializer contexts and global-use queue;
-        // an on-use NSDMI has no use proof here and remains conservative.
-        if (cmp_nsdmi_class_ && class_definition_on_use(cmp_nsdmi_class_)) {
-            return nullptr;
-        }
         report_lowering_error(diag_loc(src), reason);
         return placeholder(src, reason);
     }
@@ -2630,10 +2624,10 @@ constexpr std::size_t kPosCount = static_cast<std::size_t>(TypePos::Count);
 //
 // `DeferredError` (c8 r3, #1735): the site's body carries a lowering-time
 // diagnostic that is still PENDING after `flush_deferred_deleted_diags` —
-// `report_lowering_error` filed it under the eagerly materialised
-// instance member that owns the body (`eager_instance_owner`: the member
-// itself, or the member whose closure / local class this is), and the
-// flush found that owner unreached. [temp.inst]/3: such a member is
+// `report_lowering_error` filed it under the on-use unit the site belongs
+// to (docs/design/on-use-units.md: the body, or the closure / NSDMI /
+// default argument it reaches by use edges), and the flush found that
+// unit unused. [temp.inst]/3: such a member is
 // never instantiated, so the program is well-formed and its body's
 // untyped operands are the diagnosed ones of a body that does not
 // exist — ONLY A DIAGNOSED BODY IS EXEMPT, so a dead body with NO
