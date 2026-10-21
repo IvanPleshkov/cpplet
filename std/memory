@@ -803,6 +803,8 @@ struct __sp_ctrl {
     __sp_deleter* deleter;
 };
 
+struct __sp_default_init_t {};
+
 template<class T>
 struct __sp_block {
     // Layout must mirror __sp_ctrl's prefix — shared_ptr puns
@@ -813,6 +815,17 @@ struct __sp_block {
     void* object;
     __sp_deleter* deleter;
     T obj;
+    // #2118 — the object is constructed ONCE, in place, from the
+    // forwarded arguments ([util.smartptr.shared.create]/7:
+    // `::new (pv) T(std::forward<Args>(args)...)`); `strong` starts at 0
+    // because `__adopt` bumps it to 1.
+    template<class... A>
+    explicit __sp_block(A&&... a)
+        : strong(0), weak(1), combined(1), object(nullptr), deleter(nullptr),
+          obj(static_cast<A&&>(a)...) {}
+    // The `_for_overwrite` forms: `obj` DEFAULT-initialised.
+    explicit __sp_block(__sp_default_init_t)
+        : strong(0), weak(1), combined(1), object(nullptr), deleter(nullptr) {}
 };
 
 // Separate-allocation teardown: `U` is the static type the pointer
@@ -1022,20 +1035,12 @@ private:
 // `__sp_ctrl*` (the prefix); release-time cast back to
 // `__sp_block<T>*` via `void*` for the combined delete.
 //
-// T is default-constructed as a member of __sp_block, then
-// placement-new'd over with the user's args (so the user's
-// chosen ctor is the one whose dtor matches the eventual delete).
-// One spurious default-ctor invocation per make_shared on cpplet's
-// model; saves one allocation vs the spec-conforming separate path.
+// The block's constructor builds T in place from the user's args — one
+// construction, matched by the one destruction the block delete runs.
 template<class T, class... Args> shared_ptr<T> make_shared(Args&&... args) {
-    __sp_block<T>* block = new __sp_block<T>;
-    block->strong = 0;   // __adopt bumps to 1
-    block->weak = 1;
-    block->combined = 1;
     // No separate object allocation: ~T runs with the block delete.
-    block->object = nullptr;
+    __sp_block<T>* block = new __sp_block<T>(static_cast<Args&&>(args)...);
     block->deleter = new __sp_block_deleter<T>();
-    ::new ((void*)&block->obj) T(static_cast<Args&&>(args)...);
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
     r.__adopt(&block->obj, c);
@@ -1051,13 +1056,8 @@ template<class T> shared_ptr<T> make_shared(size_t n) { throw 0; }
 // distinguish the two (both yield a zero-valued struct), so this
 // is the zero-arg make_shared.
 template<class T> shared_ptr<T> make_shared_for_overwrite() {
-    __sp_block<T>* block = new __sp_block<T>;
-    block->strong = 0;
-    block->weak = 1;
-    block->combined = 1;
-    block->object = nullptr;
+    __sp_block<T>* block = new __sp_block<T>(__sp_default_init_t{});
     block->deleter = new __sp_block_deleter<T>();
-    ::new ((void*)&block->obj) T();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
     r.__adopt(&block->obj, c);
@@ -1072,13 +1072,8 @@ template<class T> shared_ptr<T> make_shared_for_overwrite() {
 // canonical signature for source-compatibility.
 template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A& a, Args&&... args) {
     (void)a;
-    __sp_block<T>* block = new __sp_block<T>;
-    block->strong = 0;
-    block->weak = 1;
-    block->combined = 1;
-    block->object = nullptr;
+    __sp_block<T>* block = new __sp_block<T>(static_cast<Args&&>(args)...);
     block->deleter = new __sp_block_deleter<T>();
-    ::new ((void*)&block->obj) T(static_cast<Args&&>(args)...);
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
     r.__adopt(&block->obj, c);
@@ -1087,13 +1082,8 @@ template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A&
 template<class T, class A> shared_ptr<T> allocate_shared(const A& a, size_t n) { throw 0; }
 template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& a) {
     (void)a;
-    __sp_block<T>* block = new __sp_block<T>;
-    block->strong = 0;
-    block->weak = 1;
-    block->combined = 1;
-    block->object = nullptr;
+    __sp_block<T>* block = new __sp_block<T>(__sp_default_init_t{});
     block->deleter = new __sp_block_deleter<T>();
-    ::new ((void*)&block->obj) T();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
     r.__adopt(&block->obj, c);

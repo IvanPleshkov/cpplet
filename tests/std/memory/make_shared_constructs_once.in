@@ -1,0 +1,37 @@
+// #2118 — make_shared constructs the object ONCE and destroys it once.
+#include <memory>
+#include <string>
+int ctors = 0, dtors = 0;
+struct C {
+    std::string s;
+    C() : s("d") { ++ctors; }
+    C(int n, const char* t) : s(t) { ++ctors; s.append(n, '!'); }
+    C(const C&) = delete;
+    ~C() { ++dtors; }
+};
+struct NoDefault { int v; explicit NoDefault(int x) : v(x) {} };
+int main() {
+    {
+        std::shared_ptr<C> a = std::make_shared<C>(2, "hi");
+        if (a->s != "hi!!") return 50;
+        auto b = a;
+        if (ctors != 1) return 51;
+    }
+    if (dtors != 1) return 52;
+    {
+        auto d = std::make_shared<C>();
+        if (d->s != "d" || ctors != 2) return 53;
+        auto o = std::make_shared_for_overwrite<C>();
+        if (ctors != 3) return 54;
+        auto al = std::allocate_shared<C>(std::allocator<C>{}, 1, "x");
+        if (al->s != "x!" || ctors != 4) return 55;
+    }
+    if (dtors != 4) return 56;
+    auto n = std::make_shared<NoDefault>(7);
+    if (n->v != 7) return 57;
+    auto i = std::make_shared<int>(5);
+    if (*i != 5) return 58;
+    auto z = std::make_shared<int>();
+    if (*z != 0) return 59;
+    return 42;
+}
