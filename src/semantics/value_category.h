@@ -57,6 +57,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/scope.h"
 
 #include <functional>
 
@@ -510,7 +511,28 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
     // Only an `operatorX` pin describes THIS expression's result; any
     // other pin on an operator node is something else's bookkeeping.
     if (d->name.rfind("operator", 0) != 0) return OpCallCategory::Builtin;
-    return return_type_category(func_return_slot(*d->ast_node));
+    const Node* rt = func_return_slot(*d->ast_node);
+    // #2185 — a member operator's return type spelled through a member
+    // ALIAS the resolver has not pinned yet when it asks (an instance's
+    // `using reference = T&&;` in `move_iterator<It>::operator*`): the
+    // name can only mean the alias of the operator's own class, whose
+    // `&&` / `&` decides the category whatever `T` is. Unread, the
+    // operand fell to the shape rule (`*it` is an lvalue) and `c = *it`
+    // picked the copy assignment.
+    if (rt && rt->kind == NodeKind::NameRef && !rt->resolved_decl
+        && d->owning_scope) {
+        auto it = d->owning_scope->by_name.find(rt->text);
+        if (it != d->owning_scope->by_name.end()) {
+            for (const Declaration* a : it->second) {
+                if (!a || a->kind != DeclKind::Type || !a->ast_node) continue;
+                if (const Node* t = ast_helpers::alias_target_of(*a->ast_node)) {
+                    rt = t;
+                    break;
+                }
+            }
+        }
+    }
+    return return_type_category(rt);
 }
 
 // #2043 r2 — the value category of a CALL whose declared return type is

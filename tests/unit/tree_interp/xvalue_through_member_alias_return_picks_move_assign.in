@@ -1,0 +1,26 @@
+// #2185 — `c = *it` where `operator*` returns a member ALIAS of `T&&`
+// (`move_iterator<It>::reference`) is an xvalue: it picks the MOVE
+// assignment, not the deleted copy one (the alias is unpinned when the
+// resolver asks, so the operator's own class scope is consulted).
+struct U {
+    int v = 0;
+    U() = default;
+    U(const U&) = delete;
+    U& operator=(const U&) = delete;
+    U& operator=(U&& o) { v = o.v + 1; return *this; }
+};
+template<class T> struct MI {
+    T* cur;
+    using reference = T&&;
+    reference operator*() const { return static_cast<reference>(*cur); }
+};
+U&& plain(U& u) { return static_cast<U&&>(u); }
+int main() {
+    U a, b; b.v = 40;
+    a = plain(b);
+    if (a.v != 41) return 50;
+    MI<U> it{&b};
+    U c;
+    c = *it;
+    return c.v == 41 ? 42 : 51;
+}

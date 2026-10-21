@@ -1,0 +1,13 @@
+// #2185 — `insert(pos, make_move_iterator(b), make_move_iterator(e))` over
+// unique_ptr move-assigns each element (it used to trap: "operator= has no
+// body", the deleted copy assignment).
+#include <vector>
+#include <memory>
+#include <iterator>
+int main() {
+    std::vector<std::unique_ptr<int>> a, b;
+    b.push_back(std::make_unique<int>(40));
+    b.push_back(std::make_unique<int>(2));
+    a.insert(a.begin(), std::make_move_iterator(b.begin()), std::make_move_iterator(b.end()));
+    return *a[0] + *a[1];
+}
