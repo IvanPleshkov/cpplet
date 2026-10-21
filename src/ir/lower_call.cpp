@@ -5097,7 +5097,45 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // ill-formed [over.match.copy]/1 program it is. Both are now right,
     // and the `blocked_explicit` machinery below is what reports the
     // second.
-    const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
+    // A null pointer constant — or, #2185 review, any expression of type
+    // `std::nullptr_t` ([conv.ptr]/1: a prvalue of that type converts as a
+    // null pointer constant does, and it binds a `nullptr_t` parameter
+    // exactly). The IR cannot say which: `nullptr_t` lowers to the same
+    // `Pointer(Void)` carrier as `void*` (lower_type.cpp, #1314), so the
+    // AST type decides. Without it `A5 a(n)` / `: m(n)` with
+    // `std::nullptr_t n` found no ctor and stored the raw null into a
+    // `unique_ptr` slot ("FieldAccess parent is not a struct value").
+    bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
+    if (!arg_is_null_constant && probe_t->kind == TypeKind::Pointer
+        && probe_t->pointee && probe_t->pointee->kind == TypeKind::Void) {
+        NodePtr t = infer_type(deduce_src, st_, current_scope_, &reg_);
+        NodePtr denoted;
+        const Node* ty = t.get();
+        for (int hops = 0; ty && hops < 8; ++hops) {
+            if ((ty->kind == NodeKind::ReferenceType
+                 || ty->kind == NodeKind::QualifiedType)
+                && !ty->children.empty()) {
+                ty = ty->children[0].get();
+                continue;
+            }
+            // A variable DECLARED `decltype(nullptr)` (std::nullptr_t's
+            // own alias) answers its declared type: resolve it the way
+            // `lower_type`'s DecltypeExpr arm does.
+            if (ty->kind == NodeKind::DecltypeExpr) {
+                denoted = infer_decltype_type(*ty, st_, current_scope_, &reg_);
+                ty = denoted.get();
+                continue;
+            }
+            // …and one spelled through the alias (`std::nullptr_t`).
+            if (const Node* aliased = value_category::alias_hop_through_pin(ty)) {
+                ty = aliased;
+                continue;
+            }
+            break;
+        }
+        arg_is_null_constant = ty && ty->kind == NodeKind::BuiltinType
+            && ty->keyword_id == KeywordId::Nullptr;
+    }
     // w21 r3 — under the probe a class that declares a constructor
     // TEMPLATE is Unknown unless a non-template ctor below proves the
     // sequence: a gate rejecting the non-template pick says nothing

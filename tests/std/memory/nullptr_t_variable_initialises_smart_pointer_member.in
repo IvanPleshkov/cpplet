@@ -1,0 +1,27 @@
+// #2185 review — an expression of type std::nullptr_t (a VARIABLE, not the
+// literal) converts like a null pointer constant ([conv.ptr]/1) and binds a
+// `nullptr_t` constructor: a unique_ptr / shared_ptr member initialised
+// from one — through a mem-initializer, a parenthesised aggregate and
+// `new` — runs that constructor instead of receiving the raw null
+// ("FieldAccess parent is not a struct value" on the first read).
+#include <memory>
+struct A5 { std::unique_ptr<int> p; };
+struct S5 { std::shared_ptr<int> p; };
+struct H { A5 m; H(std::nullptr_t n) : m(n) {} };
+struct P { int v = 7; P(decltype(nullptr)) : v(0) {} };
+struct Q { P p; };
+int main() {
+    std::nullptr_t n = nullptr;
+    H h(n);
+    if (h.m.p) return 50;
+    A5 a(n);
+    if (a.p) return 51;
+    A5* q = new A5(n);
+    if (q->p) return 52;
+    S5 s(n);
+    if (s.p) return 53;
+    Q pq{n};
+    if (pq.p.v != 0) return 54;
+    delete q;
+    return 42;
+}
