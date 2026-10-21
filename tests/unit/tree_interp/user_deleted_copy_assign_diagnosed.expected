@@ -1,0 +1,2 @@
+<unknown>:9:3: error: use of deleted assignment operator of 'M'
+<unknown>:6:62: error: use of deleted assignment operator of 'M'

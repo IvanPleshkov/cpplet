@@ -1,0 +1,13 @@
+// #2185 — a USER `= delete`d copy assignment selected by overload
+// resolution is ill-formed ([dcl.fct.def.delete]/2): diagnosed in a plain
+// function and in a USED class-template instance member, where it used to
+// trap only at run time ("function 'operator=' has no body").
+struct M { int* p; M() : p(nullptr) {} M(const M&) = default; M& operator=(const M&) = delete; };
+template <class T> struct Box { T v; void push(const T& t) { v = t; } };
+int main() {
+  M a, b;
+  a = b;
+  Box<M> bx;
+  bx.push(a);
+  return 42;
+}

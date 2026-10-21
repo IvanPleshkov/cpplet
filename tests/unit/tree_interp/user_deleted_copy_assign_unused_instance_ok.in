@@ -1,0 +1,5 @@
+// #2185 — the same deleted assignment inside an instance member that is
+// never used is not instantiated ([temp.inst]/3): accepted.
+struct M { int* p; M() : p(nullptr) {} M(const M&) = default; M& operator=(const M&) = delete; };
+template <class T> struct Box { T v; void push(const T& t) { v = t; } };
+int main() { Box<M> bx; M c = bx.v; return c.p == nullptr ? 42 : 50; }

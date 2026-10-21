@@ -1392,14 +1392,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // #1337 — the picked operator is DELETED (user `= delete`, or the
     // implicit / `= default`ed one [class.copy.assign]/7 deletes because
     // a subobject's is). Ahead of every emitter: `lower_overloaded_bin_op`
-    // would emit a `Call` to a body-less Function.
-    // Only the IMPLICIT deletion (#1337's rule): a user `= delete`d
-    // `operator=` keeps the lowering it has always had — widening THAT
-    // into a rejection is a separate step with its own std gate (it
-    // rejects `std/vector::_grow_storage`'s move-relocation loop for an
-    // element type that declares no move assignment, which every
-    // `vector<move-only>` reaching `reserve` runs today).
-    if (target && target->implicitly_deleted
+    // would emit a `Call` to a body-less Function. #2185: a USER
+    // `= delete` too ([dcl.fct.def.delete]/2: a program that refers to a
+    // deleted function is ill-formed) — the report defers in instance
+    // code (docs/design/on-use-units.md), so an unused instance member
+    // assigning such a type is not rejected.
+    if (target && callable_select::is_deleted_function(target)
         && target->name == "operator=") {
         if (IrNodePtr ref = refuse_deleted_assign(
                 n, *target, /*always_placeholder=*/false)) {
