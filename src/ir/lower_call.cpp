@@ -6185,5 +6185,58 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     }
 }
 
+void Lowerer::check_unlowered_default_args() {
+    const std::size_t n_fns = module_->functions.size();
+    for (std::size_t fi = 0; fi < n_fns; ++fi) {
+        Function* f = module_->functions[fi].get();
+        if (!f || !f->ast_back) continue;
+        const std::size_t base =
+            !f->params.empty() && f->params[0] && f->params[0]->name == "this"
+                ? 1 : 0;
+        for (std::size_t k = 0; base + k < f->params.size(); ++k) {
+            const UnitKey u = UnitKey::default_arg(f, static_cast<int>(k));
+            if (defargs_lowered_.count(u)) continue;
+            const UnitKey unit = canonical_unit(u);
+            if (unit == u && unit_on_use(u)) continue;   // [temp.inst]/3
+            const Node* init = callable_select::default_arg_for_param(
+                *module_, *f, k);
+            if (!init) continue;
+            const Variable* p = f->params[base + k].get();
+            TypePtr p_type = p ? p->type : nullptr;
+            auto frame = std::make_unique<Function>();
+            frame->name = "__default_argument_check";
+            Function* saved_fn = current_fn_;
+            Class* saved_cls = current_class_;
+            Scope* saved_scope = current_scope_;
+            current_fn_ = frame.get();
+            current_class_ = f->owning_class;
+            if (Scope* s = st_.scope_for(f->ast_back)) current_scope_ = s;
+            {
+                UnitScope defarg_unit(*this, u, /*edge=*/false);
+                IrNodePtr lowered = init->kind == NodeKind::InitList
+                    ? build_brace_list_for_param(*init, p_type) : nullptr;
+                if (!lowered) lowered = lower_expr(*init);
+                if (lowered) {
+                    maybe_convert_arg_via_ctor(lowered, p_type, *init,
+                                               /*bind_reference=*/true,
+                                               /*allow_class_arg=*/true);
+                    auto stmt = make_node(IrKind::ExprStmt, *init);
+                    stmt->children.push_back(
+                        pass_arg(std::move(lowered), p_type, *init));
+                    auto block = make_node(IrKind::Block, *init);
+                    block->children.push_back(std::move(stmt));
+                    frame->body = std::move(block);
+                }
+            }
+            current_fn_ = saved_fn;
+            current_class_ = saved_cls;
+            current_scope_ = saved_scope;
+            if (frame->body) {
+                defarg_checks_.push_back({std::move(frame), unit});
+            }
+        }
+    }
+}
+
 }  // namespace detail
 }  // namespace ir

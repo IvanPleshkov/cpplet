@@ -7119,6 +7119,8 @@ UnitKey detail::Lowerer::canonical_unit(const UnitKey& u) const {
     if (u.kind == UnitKey::Kind::Nsdmi) c = u.as_class();
     if (u.kind == UnitKey::Kind::DefaultArg && u.as_function()) {
         c = u.as_function()->owning_class;
+        // A lambda's default argument is instantiated with its body.
+        if (is_closure_class(c)) return unit_of_body(u.as_function());
     }
     const UnitKey local = local_class_unit(c, nullptr);
     return local.is_none() ? u : local;
@@ -7162,7 +7164,14 @@ bool detail::Lowerer::from_instance(const Node* decl_ast) const {
     if (!decl_ast) return false;
     const auto& entries = reg_.entries();
     if (instance_nodes_upto_ < entries.size()) {
+        // #2243 — an explicit specialisation is an ordinary definition
+        // ([temp.expl.spec]): its tree, or a member it replaced, is not
+        // instance code.
+        const std::vector<const Node*>* skip = nullptr;
         std::function<void(const Node&)> index = [&](const Node& n) {
+            if (skip) {
+                for (const Node* s : *skip) if (s == &n) return;
+            }
             switch (n.kind) {
                 case NodeKind::FuncDef: case NodeKind::FuncDecl:
                 case NodeKind::CtorDef: case NodeKind::CtorDecl:
@@ -7180,8 +7189,10 @@ bool detail::Lowerer::from_instance(const Node* decl_ast) const {
         };
         for (; instance_nodes_upto_ < entries.size(); ++instance_nodes_upto_) {
             const auto& inst = entries[instance_nodes_upto_];
-            if (inst && inst->tree) {
+            if (inst && inst->tree && !inst->explicit_specialization) {
+                skip = &inst->explicit_member_specializations;
                 index(*inst->tree);
+                skip = nullptr;
                 const Node* root = inst->tree.get();
                 instance_root_nodes_.insert(root);
                 if (root->kind == NodeKind::DeclModifierList

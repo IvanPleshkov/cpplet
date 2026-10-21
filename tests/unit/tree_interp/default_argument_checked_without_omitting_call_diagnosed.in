@@ -1,0 +1,23 @@
+// #2243 — a default argument of an always-instantiated function is checked
+// even when every call passes the argument (it is lowered only at a call
+// that omits it): a free function, a member, a constructor, a default on a
+// separate declaration, and — instantiated with the function around them
+// (CWG1484) — a local class's member and a lambda in a USED function
+// template.
+template<class A> int f(A a) { return 1; }
+template<class T> int h1() { return f<T, T>(T{}); }
+template<class T> int h2() { return f<T, T, T>(T{}); }
+template<class T> int h3() { return f<T, int>(T{}); }
+template<class T> int h4() { return f<T, long>(T{}); }
+template<class T> int h5() { return f<T, char>(T{}); }
+template<class T> int h6() { return f<T, short>(T{}); }
+int g1(int a = h1<int>()) { return a; }
+struct N { int g(int a = h2<int>()) { return a; } N(int b = h3<int>()) {} };
+int g2(int a = h4<int>());
+int g2(int a) { return a; }
+template<class T> int g3() {
+    struct L { int m(int a = h5<T>()) { return a; } };
+    auto l = [](int a = h6<T>()) { return a; };
+    return L{}.m(1) + l(1);
+}
+int main() { N n(1); return g1(1) + n.g(1) + g2(1) + g3<int>(); }

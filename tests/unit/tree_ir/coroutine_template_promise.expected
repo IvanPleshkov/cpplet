@@ -1284,6 +1284,45 @@
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))
     (Local __most_derived (Bool)))
+  (Function coroutine_handle<void>::coroutine_handle<void> constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Param  (Pointer (Void)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (NsdmiInit coroutine_handle<void>.ptr_))))
+  (Function coroutine_handle<void>::coroutine_handle<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Param p (Pointer (Void)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess coroutine_handle<void>.ptr_
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef p)))))))
+  (Function coroutine_handle<void>::operator=
+    (Returns (Reference (Struct coroutine_handle<void>)))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Param  (Pointer (Void)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess coroutine_handle<void>.ptr_
+              (UnaryOp Deref
+                (VarRef this)))
+            (NullPtrConst null)))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
   (Function coroutine_handle<void>::address constexpr
     (Returns (Pointer (Void)))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -1294,6 +1333,126 @@
             (FieldAccess coroutine_handle<void>.ptr_
               (UnaryOp Deref
                 (VarRef this))))))))
+  (Function coroutine_handle<void>::from_address constexpr
+    (Returns (Struct coroutine_handle<void>))
+    (Param a (Pointer (Void)))
+    (Local h (Struct coroutine_handle<void>))
+    (Body
+      (Block
+        (VarDecl h)
+        (ExprStmt
+          (Assign
+            (FieldAccess coroutine_handle<void>.ptr_
+              (VarRef h))
+            (LValueToRValue
+              (VarRef a))))
+        (Return
+          (LValueToRValue
+            (VarRef h)))
+        (Cleanup
+          (ExprStmt
+            (Call ~coroutine_handle<void>
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function coroutine_handle<void>::operator bool constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this))))
+            (NullPtrConst null))))))
+  (Function coroutine_handle<void>::done
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (Call __cpplet_coro_done
+            (LValueToRValue
+              (FieldAccess coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function coroutine_handle<void>::operator()
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (LValueToRValue
+              (FieldAccess coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function coroutine_handle<void>::resume
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (LValueToRValue
+              (FieldAccess coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function coroutine_handle<void>::destroy
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_destroy
+            (LValueToRValue
+              (FieldAccess coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function coroutine_handle<noop_coroutine_promise>::operator bool constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst true)))))
+  (Function coroutine_handle<noop_coroutine_promise>::done constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst false)))))
+  (Function coroutine_handle<noop_coroutine_promise>::operator() constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<noop_coroutine_promise>::resume constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<noop_coroutine_promise>::destroy constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function coroutine_handle<noop_coroutine_promise>::promise
+    (Returns (Reference (Struct noop_coroutine_promise)))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function coroutine_handle<noop_coroutine_promise>::address constexpr
+    (Returns (Pointer (Void)))
+    (Param this (Pointer (Struct coroutine_handle<noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
   (Function promise_type::get_return_object
     (Returns (Struct task<int>))
     (Param this (Pointer (Struct promise_type)))

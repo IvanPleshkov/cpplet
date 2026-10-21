@@ -1,0 +1,15 @@
+// #2243 — default arguments that are NOT instantiated stay unchecked: a
+// member of a class-template instance no call uses the default of
+// ([temp.inst]/3), a function template's, and a local class / lambda in a
+// function template that is never used.
+template<class A> int f(A a) { return 1; }
+template<class T> int h() { return f<T, T>(T{}); }
+template<class T> struct S { int g(int a = h<T>()) { return a; } };
+template<class T> int t(int a = h<T>()) { return a; }
+template<class T> int u() {
+    struct L { int m(int a = h<T>()) { return a; } };
+    auto l = [](int a = h<T>()) { return a; };
+    return L{}.m(1) + l(1);
+}
+int plain(int a = 40) { return a; }
+int main() { S<int> s; return s.g(1) + t<int>(1) + plain() == 42 ? 42 : 50; }

@@ -78,9 +78,10 @@ void collect_member_specializations(const Node& root,
 // Replace the member `def` defines inside the already-substituted class
 // tree `class_decl` (an instance's `ClassDecl`) with `def`'s body. The
 // definition is copied, so one specialization can serve repeated
-// materialisations of the same instance. Returns false — leaving
-// `class_decl` untouched — when the class has no unique member matching
-// the definition's name and parameter types.
-bool splice_member_specialization(Node& class_decl, const Node& def);
+// materialisations of the same instance. Returns the spliced node (the
+// instance's copy of `def`), or null — leaving `class_decl` untouched —
+// when the class has no unique member matching the definition's name and
+// parameter types.
+Node* splice_member_specialization(Node& class_decl, const Node& def);
 
 }  // namespace semantics

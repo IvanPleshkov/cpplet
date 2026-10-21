@@ -5423,7 +5423,8 @@ thread_local std::vector<semantics::MemberSpecialization> g_member_specs;
 void apply_member_specializations(SymbolTable& st,
                                   const std::string& canonical,
                                   const std::string& bare,
-                                  Node& class_tree) {
+                                  Node& class_tree,
+                                  std::vector<const Node*>& spliced) {
     if (g_member_specs.empty()) return;
     if (class_tree.kind != NodeKind::ClassDecl) return;
     for (const semantics::MemberSpecialization& ms : g_member_specs) {
@@ -5435,7 +5436,10 @@ void apply_member_specializations(SymbolTable& st,
         // is the same answer the registry would give.
         if (!spell_with_st(*ms.qualifier, key, st)) continue;
         if (key != canonical && key != bare) continue;
-        semantics::splice_member_specialization(class_tree, *ms.def);
+        if (const Node* sp =
+                semantics::splice_member_specialization(class_tree, *ms.def)) {
+            spliced.push_back(sp);
+        }
     }
 }
 
@@ -8737,6 +8741,13 @@ Instance* materialize_one(const Node& template_decl,
     if (synth && synth->children.size() >= 2 && synth->children[1]) {
         inst->synth_args_tree = std::move(synth->children[1]);
     }
+    if (spec_match.spec && spec_match.spec->template_decl_node) {
+        const Node& head = *spec_match.spec->template_decl_node;
+        inst->explicit_specialization = !head.children.empty()
+            && head.children[0]
+            && head.children[0]->kind == NodeKind::TemplateParamList
+            && head.children[0]->children.empty();
+    }
 
     // SFINAE-shape failure. Per [temp.deduct]/8, "deduction failure"
     // makes a candidate non-viable — this is *normal* template overload
@@ -8882,7 +8893,9 @@ Instance* materialize_one(const Node& template_decl,
 
     // #556: an explicit specialization of one member replaces that
     // member's substituted body before anything downstream sees it.
-    apply_member_specializations(st, canonical, bare_canonical, *inst->tree);
+    inst->explicit_member_specializations.clear();
+    apply_member_specializations(st, canonical, bare_canonical, *inst->tree,
+                                 inst->explicit_member_specializations);
 
     register_declaration(st, *inst->tree, outer);
 

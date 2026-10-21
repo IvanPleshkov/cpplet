@@ -56,6 +56,16 @@ struct Instance {
     // `mark_superseded_pattern_closures`; the lowerer skips it like a
     // pattern.
     bool superseded_closure_decoy = false;
+    // #2243 — the tree is the body of an EXPLICIT (full) specialisation
+    // (`template<> struct S<int> { … }`), not a substitution of a
+    // pattern: [temp.expl.spec] — an ordinary definition, instantiated
+    // whether or not it is used. The lowerer's on-use origin
+    // (`Lowerer::from_instance`) leaves it out.
+    bool explicit_specialization = false;
+    // …and the members of an implicit instance that an explicit MEMBER
+    // specialisation replaced (`template<> int S<int>::g() { … }`,
+    // spliced into this tree): the same rule, per member.
+    std::vector<const Node*> explicit_member_specializations;
     // True once `instantiate_all` has scanned this instance's body for
     // nested TemplateId requests. Guards against re-scanning the same
     // tree on every cache hit — instances whose body still contains

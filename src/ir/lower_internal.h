@@ -870,6 +870,7 @@ public:
         // docs/design/on-use-units.md — the explicit origin flags, read
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();
+        check_unlowered_default_args();
         // Needs `module_->entry` — see `report_lowering_error`.
         flush_deferred_deleted_diags();
         // CPPLET_DBG_UNTYPED=1 — the untyped-operand census
@@ -5521,6 +5522,7 @@ private:
         UnitScope(Lowerer& l, const UnitKey& u, bool edge)
             : lw(l), saved(l.unit_override_) {
             const UnitKey c = lw.canonical_unit(u);
+            if (u.kind == UnitKey::Kind::DefaultArg) lw.defargs_lowered_.insert(u);
             if (edge) lw.note_use(lw.current_unit(), c);
             lw.unit_override_ = c;
         }
@@ -5536,6 +5538,18 @@ private:
     // (`is_defined_on_use`), or it is synthesised for an instance class.
     bool function_on_use(const Function* f) const;
     UnitKey report_unit() const { return current_unit(); }
+    // #2243 — a default argument is lowered only at a call site that
+    // OMITS it, so one no call omits was never checked (`int g(int a =
+    // h<int>())` with only `g(42)`). Lower each such default argument
+    // that is instantiated with its function — of an always-instantiated
+    // function, or of a local class's / lambda's member, instantiated
+    // with the code around it (CWG1484) — once, into a scratch frame,
+    // under its canonical unit: an ill-formed one is reported when that
+    // unit is used, and what it names is reached with it (the flush
+    // roots or attaches the frame). A member of a class-template
+    // instance keeps [temp.inst]/3: its default argument is instantiated
+    // only by a call that uses it.
+    void check_unlowered_default_args();
     // THE filing point of every deferred lowering diagnostic: kept under
     // `u` until `flush_deferred_deleted_diags` proves `u` used; a unit
     // that is not on-use (always instantiated) is reported at once.
@@ -5611,6 +5625,22 @@ private:
             const UnitKey u = canonical_unit(UnitKey::nsdmi(c.get(), 0));
             if (u.kind == UnitKey::Kind::Function) {
                 walk.attach_nsdmis(u.as_function(), c.get());
+            }
+        }
+        // #2243 — a checked default argument is reached with its unit: at
+        // once when that is always instantiated, else with the body (or
+        // the lambda's bodies) it is instantiated with.
+        for (const auto& dc : defarg_checks_) {
+            if (!unit_on_use(dc.unit)) {
+                walk.root(dc.frame.get());
+            } else if (dc.unit.kind == UnitKey::Kind::Function) {
+                walk.attach(dc.unit.as_function(), dc.frame.get());
+            } else if (dc.unit.kind == UnitKey::Kind::Closure) {
+                for (const Function* m : dc.unit.as_class()->methods) {
+                    if (m && unit_of_body(m) == dc.unit) {
+                        walk.attach(m, dc.frame.get());
+                    }
+                }
             }
         }
         walk.root_globals(*module_);
@@ -5909,6 +5939,15 @@ private:
     // The explicit context `UnitScope` sets (None: the body of
     // `current_fn_`) and the use edges both ways.
     UnitKey unit_override_;
+    // #2243 — the default arguments some call site lowered, and the IR of
+    // those `check_unlowered_default_args` lowered on its own (kept as
+    // reach roots, never added to the module), with their scratch frames.
+    std::unordered_set<UnitKey, UnitKeyHash> defargs_lowered_;
+    struct DefaultArgCheck {
+        std::unique_ptr<Function> frame;   // body: the lowered argument
+        UnitKey unit;                      // its canonical unit
+    };
+    std::vector<DefaultArgCheck> defarg_checks_;
     std::unordered_map<UnitKey, std::vector<UnitKey>, UnitKeyHash> unit_uses_;
     std::unordered_map<UnitKey, std::vector<UnitKey>, UnitKeyHash> unit_used_by_;
     // `from_instance`'s index: every declaration node of every registry

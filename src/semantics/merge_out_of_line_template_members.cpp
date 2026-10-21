@@ -1266,46 +1266,47 @@ void collect_member_specializations(const Node& root,
     collect_walk(root, out);
 }
 
-bool splice_member_specialization(Node& class_decl, const Node& def) {
-    if (class_decl.kind != NodeKind::ClassDecl) return false;
+Node* splice_member_specialization(Node& class_decl, const Node& def) {
+    if (class_decl.kind != NodeKind::ClassDecl) return nullptr;
     if (def.kind == NodeKind::VarDecl) {
         // The static-data-member specialization: replace the instance's
         // substituted declaration (bare, or already carrying the
         // primary's spliced definition) with a copy of this one.
-        if (def.children.size() < 2 || !def.children[1]) return false;
+        if (def.children.size() < 2 || !def.children[1]) return nullptr;
         const Node& vq = *def.children[1];
         if (vq.kind != NodeKind::QualifiedName || vq.children.size() != 2
             || !vq.children[1] || vq.children[1]->kind != NodeKind::NameRef) {
-            return false;
+            return nullptr;
         }
         Node* vbody = nullptr;
         for (auto& c : class_decl.children) {
             if (c && c->kind == NodeKind::ClassBody) vbody = c.get();
         }
-        if (!vbody) return false;
+        if (!vbody) return nullptr;
         Slot vt;
         if (!find_static_var_target(*vbody, vq.children[1]->text, false, vt)) {
-            return false;
+            return nullptr;
         }
         NodePtr vd = deep_copy(def);
         vd->children[1] = deep_copy(*vq.children[1]);
         vd->is_out_of_line_static_def = true;
+        Node* spliced = vd.get();
         ChildList& vlist = *vt.list;
         auto vpos =
             vlist.erase(vlist.begin() + static_cast<std::ptrdiff_t>(vt.idx));
         vlist.insert(vpos, std::move(vd));
-        return true;
+        return spliced;
     }
-    if (def.kind != NodeKind::FuncDef || def.children.size() < 4) return false;
-    if (!def.children[1]) return false;
+    if (def.kind != NodeKind::FuncDef || def.children.size() < 4) return nullptr;
+    if (!def.children[1]) return nullptr;
     const Node& qn = *def.children[1];
-    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
-    if (!qn.children[1]) return false;
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return nullptr;
+    if (!qn.children[1]) return nullptr;
     Node* body = nullptr;
     for (auto& c : class_decl.children) {
         if (c && c->kind == NodeKind::ClassBody) body = c.get();
     }
-    if (!body) return false;
+    if (!body) return nullptr;
     const Node& bare = *qn.children[1];
 
     // The instance's members are already substituted, so both sides
@@ -1319,7 +1320,7 @@ bool splice_member_specialization(Node& class_decl, const Node& def) {
                             bare, param_count(def),
                             spell_params(def, no_rename, no_rename), target,
                             &def)) {
-        return false;
+        return nullptr;
     }
     // Copy, never move: the same specialization has to survive every
     // re-materialisation of the instance.
@@ -1327,11 +1328,12 @@ bool splice_member_specialization(Node& class_decl, const Node& def) {
     fn->children[1] = deep_copy(bare);
     carry_default_args(*target.node(), *fn);
     // erase + insert, not assign: `ChildList` caches each child's kind.
+    Node* spliced = fn.get();
     ChildList& list = *target.list;
     auto pos =
         list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
     list.insert(pos, std::move(fn));
-    return true;
+    return spliced;
 }
 
 }  // namespace semantics

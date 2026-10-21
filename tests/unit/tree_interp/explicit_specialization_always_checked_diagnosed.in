@@ -1,0 +1,11 @@
+// #2243 — an explicit specialisation is an ordinary definition
+// ([temp.expl.spec]), instantiated whether or not it is used: an
+// ill-formed body in an explicitly specialised class, member function or
+// function template is diagnosed even though nothing calls it.
+template<class A> int f(A a) { return 1; }
+template<class T> struct S { int g() { return 0; } int k() { return 0; } };
+template<> struct S<char> { int g() { return f<int, int>(1); } };
+template<> int S<int>::k() { return f<int, int, int>(1); }
+template<class T> int t(T) { return 0; }
+template<> int t<long>(long) { return f<long, long>(1); }
+int main() { return 42; }

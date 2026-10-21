@@ -1,0 +1,10 @@
+// #2243 — an explicit specialisation still runs, and a member TEMPLATE
+// of one stays instance code (instantiated only when used).
+template<class A> int f(A a) { return 1; }
+template<class T> struct S { int g() { return f<T, T>(T{}); } };
+template<> struct S<int> {
+    int g() { return 40; }
+    template<class U> int h() { return f<U, U>(U{}); }
+};
+template<> int S<char>::g() { return 2; }
+int main() { S<int> a; S<char> b; return a.g() + b.g() == 42 ? 42 : 50; }
