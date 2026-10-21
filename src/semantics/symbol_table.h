@@ -132,8 +132,10 @@ public:
     // address. CB-215.
     void unbind_node_scope(const Node* ast_node);
     // #2244 — the caller is about to free every node in `freed` (a
-    // discarded `if constexpr` arm): unbind each one's scope, and null
-    // the `ast_node` of every Declaration and Scope pointing into it.
+    // discarded `if constexpr` arm): unbind each one's scope (which nulls
+    // a Scope's `ast_node` bound to it), and drop every Node link of every
+    // Declaration pointing into it. One sweep over all declarations per
+    // fold: ~1% of `--dump-tree-ir` on the heaviest src/ TU.
     void forget_freed_nodes(const std::unordered_set<const Node*>& freed);
 
     // Intern a string into a per-table pool. Returns a `string_view`

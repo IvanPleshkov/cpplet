@@ -213,10 +213,24 @@ void SymbolTable::unbind_node_scope(const Node* ast_node) {
 void SymbolTable::forget_freed_nodes(
         const std::unordered_set<const Node*>& freed) {
     for (const Node* n : freed) unbind_node_scope(n);
-    for (const auto& d : decls_) {
-        if (d && d->ast_node && freed.count(d->ast_node)) {
-            d->ast_node = nullptr;
-        }
+    // Every Node link of a Declaration (the list `remap_declaration_links`
+    // keeps, declaration.h): a single link is nulled, a list loses the
+    // entry.
+    auto gone = [&](const Node* p) { return p && freed.count(p) != 0; };
+    auto drop = [&](std::vector<const Node*>& v) {
+        v.erase(std::remove_if(v.begin(), v.end(), gone), v.end());
+    };
+    for (const auto& up : decls_) {
+        Declaration* d = up.get();
+        if (!d) continue;
+        if (gone(d->ast_node)) d->ast_node = nullptr;
+        if (gone(d->enum_decl_node)) d->enum_decl_node = nullptr;
+        if (gone(d->template_decl_node)) d->template_decl_node = nullptr;
+        if (gone(d->specialization_args)) d->specialization_args = nullptr;
+        if (gone(d->constraint_expr)) d->constraint_expr = nullptr;
+        drop(d->annotations);
+        drop(d->contract_clauses);
+        drop(d->deduction_guides);
     }
 }
 
