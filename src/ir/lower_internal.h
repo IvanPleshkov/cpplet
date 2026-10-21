@@ -12,6 +12,7 @@
 #include "ir/callable_select.h"
 #include "ir/ir.h"
 #include "ir/require_typed.h"
+#include "ir/use_units.h"
 #include "parser/ast.h"
 #include "semantics/builtin_operand_conversion.h"
 #include "semantics/canonical_name.h"
@@ -5174,8 +5175,6 @@ private:
     // global whose initialiser `lower_global_initializers` is lowering.
     Class* cmp_nsdmi_class_ = nullptr;
     GlobalVar* cmp_current_global_ = nullptr;
-    std::unordered_map<const GlobalVar*, std::vector<std::pair<DiagnosticLocation, std::string>>>
-        cmp_global_diags_;
     void convert_class_operands_for_builtin(IrNodePtr& lhs, IrNodePtr& rhs,
                                             const Node& src, BinOp op) {
         auto peel = [](const IrNodePtr& e) -> TypePtr {
@@ -5456,10 +5455,7 @@ private:
     // of THAT function; the deferred report is filed under the owner,
     // so it fires exactly when the member that instantiates the lambda
     // is called — whether or not the lambda itself is.
-    bool lowering_error_defers() const {
-        if (cmp_current_global_) return cmp_current_global_->definition_on_use;
-        return eager_instance_owner(current_fn_) != nullptr;
-    }
+    bool lowering_error_defers() const { return !report_unit().is_none(); }
     // The function whose [temp.inst]/3 instantiation carries `f`'s body:
     // `f` itself when it is an eagerly materialised instance member,
     // else the nearest enclosing function (through closure / local-class
@@ -5479,22 +5475,33 @@ private:
     // scopes — by an eagerly materialised instance member, or one whose
     // owner cannot be told yet.
     bool class_definition_on_use(const Class* cls) const;
+    // The unit a lowering-time report of the CURRENT context is filed
+    // under (docs/design/on-use-units.md): the static-member instance
+    // whose initialiser is being lowered, else the eager instance member
+    // that owns `current_fn_`'s body; `None` (report at once) otherwise.
+    UnitKey report_unit() const {
+        if (cmp_current_global_) {
+            return cmp_current_global_->definition_on_use
+                ? UnitKey::global(cmp_current_global_) : UnitKey::none();
+        }
+        return UnitKey::function(eager_instance_owner(current_fn_));
+    }
+    // THE filing point of every deferred lowering diagnostic: kept under
+    // `u` until `flush_deferred_deleted_diags` proves `u` used; a `None`
+    // unit (always instantiated) is reported at once.
+    void file_deferred(const UnitKey& u, const DiagnosticLocation& loc,
+                       std::string msg) {
+        if (u.is_none()) {
+            diag_.error(loc, std::move(msg));
+            return;
+        }
+        auto [it, fresh] = unit_diags_.try_emplace(u);
+        if (fresh) unit_diag_order_.push_back(u);
+        it->second.push_back(DeferredDiag{loc, std::move(msg)});
+    }
     void report_lowering_error(const DiagnosticLocation& loc,
                                std::string msg) {
-        if (cmp_current_global_) {
-            if (cmp_current_global_->definition_on_use) {
-                cmp_global_diags_[cmp_current_global_].emplace_back(loc, std::move(msg));
-            } else {
-                diag_.error(loc, std::move(msg));
-            }
-            return;
-        }
-        if (const Function* owner = eager_instance_owner(current_fn_)) {
-            deferred_deleted_diags_[owner].push_back(
-                DeferredDiag{loc, std::move(msg)});
-            return;
-        }
-        diag_.error(loc, std::move(msg));
+        file_deferred(report_unit(), loc, std::move(msg));
     }
 
     // Emit the deferred diagnostics whose member is reached from what
@@ -5507,9 +5514,7 @@ private:
     // census (`deferred-error`), so an under-reach would let a body
     // that runs escape both.
     void flush_deferred_deleted_diags() {
-        if (deferred_deleted_diags_.empty() && cmp_global_diags_.empty()) {
-            return;
-        }
+        if (unit_diags_.empty()) return;
         ReachWalker walk(*module_);
         walk.root(module_->entry);
         walk.root_globals(*module_);
@@ -5517,15 +5522,43 @@ private:
             walk.root_tree(sd.stmt.get());
         }
         walk.run();
-        // Module order keeps the output deterministic. An identical report
-        // (same line:col, TU and text) is emitted once: the copies of one
-        // synthesised body (a defaulted comparison and its rewrites) each
-        // file the same site (L6 r2).
-        std::unordered_set<std::string> emitted;
+        // A unit is USED when the walk reached its entity.
+        auto used = [&](const UnitKey& u) {
+            switch (u.kind) {
+                case UnitKey::Kind::Function:
+                    return walk.reached(u.as_function());
+                case UnitKey::Kind::Global:
+                    return walk.reached(u.as_global());
+                default:
+                    return false;
+            }
+        };
+        // Module order keeps the output deterministic (functions, then
+        // globals, then anything else in filing order). An identical
+        // report (same line:col, TU and text) is emitted once: the copies
+        // of one synthesised body (a defaulted comparison and its
+        // rewrites) each file the same site (L6 r2).
+        std::vector<UnitKey> order;
+        order.reserve(unit_diags_.size());
         for (const auto& f : module_->functions) {
-            if (!f || !walk.reached(f.get())) continue;
-            auto it = deferred_deleted_diags_.find(f.get());
-            if (it == deferred_deleted_diags_.end()) continue;
+            UnitKey u = UnitKey::function(f.get());
+            if (unit_diags_.count(u)) order.push_back(u);
+        }
+        for (const auto& g : module_->globals) {
+            UnitKey u = UnitKey::global(g.get());
+            if (unit_diags_.count(u)) order.push_back(u);
+        }
+        for (const UnitKey& u : unit_diag_order_) {
+            if (u.kind != UnitKey::Kind::Function
+                && u.kind != UnitKey::Kind::Global) {
+                order.push_back(u);
+            }
+        }
+        std::unordered_set<std::string> emitted;
+        for (const UnitKey& u : order) {
+            if (!used(u)) continue;
+            auto it = unit_diags_.find(u);
+            if (it == unit_diags_.end()) continue;
             for (auto& d : it->second) {
                 std::string key = std::to_string(d.loc.line) + ":"
                     + std::to_string(d.loc.column) + ":"
@@ -5536,22 +5569,7 @@ private:
             }
             // Emitted: what is left in the map afterwards is exactly the
             // PENDING set `has_pending_deferred_diag` reads (c8 r3).
-            deferred_deleted_diags_.erase(it);
-        }
-        // L6 r3 — a static member / variable-template instance
-        // initialiser: reported when reached code names it.
-        if (!cmp_global_diags_.empty()) {
-            for (auto& [g, list] : cmp_global_diags_) {
-                if (!walk.reached(g)) continue;
-                for (auto& d : list) {
-                    std::string key = std::to_string(d.first.line) + ":"
-                        + std::to_string(d.first.column) + ":"
-                        + std::to_string(d.first.tu_index) + ":" + d.second;
-                    if (!emitted.insert(std::move(key)).second) continue;
-                    diag_.error(d.first, std::move(d.second));
-                }
-            }
-            cmp_global_diags_.clear();
+            unit_diags_.erase(it);
         }
     }
 
@@ -5562,10 +5580,10 @@ private:
     // under `f`) and for its owner as the census sees it now. Read by
     // the untyped census's `deferred-error` bucket (lower_byval.cpp).
     bool has_pending_deferred_diag(const Function* f) const {
-        if (deferred_deleted_diags_.empty() || !f) return false;
-        if (deferred_deleted_diags_.count(f)) return true;
+        if (unit_diags_.empty() || !f) return false;
+        if (unit_diags_.count(UnitKey::function(f))) return true;
         const Function* owner = eager_instance_owner(f);
-        return owner && deferred_deleted_diags_.count(owner);
+        return owner && unit_diags_.count(UnitKey::function(owner));
     }
 
     // =========================================================================
@@ -5745,8 +5763,12 @@ private:
         DiagnosticLocation loc;
         std::string msg;
     };
-    std::unordered_map<const Function*, std::vector<DeferredDiag>>
-        deferred_deleted_diags_;
+    // docs/design/on-use-units.md — every deferred report, keyed by the
+    // unit it belongs to (`file_deferred`); the filing order of the keys
+    // keeps a non-function / non-global unit's emission deterministic.
+    std::unordered_map<UnitKey, std::vector<DeferredDiag>, UnitKeyHash>
+        unit_diags_;
+    std::vector<UnitKey> unit_diag_order_;
     // C11 / P2748 — dedupe "return reference to temporary /
     // local" diagnostic per ReturnStmt across lowering passes.
     NodeKeySet returns_to_temp_reported_;

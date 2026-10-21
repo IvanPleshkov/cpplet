@@ -1373,8 +1373,8 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
     }
     if (cmp_current_global_) {
         if (cmp_current_global_->name.find('<') != std::string_view::npos) {
-            cmp_global_diags_[cmp_current_global_].emplace_back(
-                diag_loc(n), std::move(msg));
+            file_deferred(UnitKey::global(cmp_current_global_), diag_loc(n),
+                          std::move(msg));
             return false;
         }
         diag_.error(diag_loc(n), std::move(msg));
@@ -1383,8 +1383,7 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
     const Function* owner = eager_instance_owner(current_fn_);
     if (!owner) owner = current_fn_;
     if (owner) {
-        deferred_deleted_diags_[owner].push_back(
-            DeferredDiag{diag_loc(n), std::move(msg)});
+        file_deferred(UnitKey::function(owner), diag_loc(n), std::move(msg));
     }
     return false;   // no context: unknown, silent (one-sided)
 }
