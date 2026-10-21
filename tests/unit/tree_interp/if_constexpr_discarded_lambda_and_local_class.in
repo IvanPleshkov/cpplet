@@ -1,0 +1,16 @@
+// #2244 — a discarded `if constexpr` arm holding BOTH a lambda and a
+// local class: the fold frees the arm, and a Declaration made in it
+// must not keep a pointer into the freed tree (the compiler crashed).
+// The taken arm holds the same shapes and must still run.
+template<class T> int g() {
+    if constexpr (sizeof(T) == 4) {
+        auto l = [] { return 40; };
+        struct L { int m() { return 2; } };
+        return l() + L{}.m();
+    } else {
+        auto l = [] { return 1; };
+        struct L { int m() { return 1; } };
+        return l() + L{}.m();
+    }
+}
+int main() { return g<int>() == 42 && g<char>() == 2 ? 42 : 50; }

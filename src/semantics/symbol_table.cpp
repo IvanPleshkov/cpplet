@@ -210,6 +210,16 @@ void SymbolTable::unbind_node_scope(const Node* ast_node) {
     node_to_scope_.erase(it);
 }
 
+void SymbolTable::forget_freed_nodes(
+        const std::unordered_set<const Node*>& freed) {
+    for (const Node* n : freed) unbind_node_scope(n);
+    for (const auto& d : decls_) {
+        if (d && d->ast_node && freed.count(d->ast_node)) {
+            d->ast_node = nullptr;
+        }
+    }
+}
+
 Node* SymbolTable::adopt_synth_node(NodePtr node) {
     Node* raw = node.get();
     synth_nodes_.push_back(std::move(node));

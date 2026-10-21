@@ -1992,11 +1992,21 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
     }
 }
 
-void unbind_scopes_rec(Node& n, SymbolTable& st) {
-    st.unbind_node_scope(&n);
-    for (auto& c : n.children) {
-        if (c) unbind_scopes_rec(*c, st);
+void collect_subtree(const Node& n, std::unordered_set<const Node*>& out) {
+    out.insert(&n);
+    for (const auto& c : n.children) {
+        if (c) collect_subtree(*c, out);
     }
+}
+
+void unbind_scopes_rec(Node& n, SymbolTable& st) {
+    // #2244 — a DECLARATION made in the discarded arm (a local class, a
+    // closure) keeps its `ast_node` pointer into the freed tree too:
+    // null it beside the scope binding, so a later walk over
+    // `all_decls()` reads a null, never a freed node.
+    std::unordered_set<const Node*> freed;
+    collect_subtree(n, freed);
+    st.forget_freed_nodes(freed);
 }
 
 // If `slot` is an `if constexpr` whose cond folds to a literal,

@@ -131,6 +131,10 @@ public:
     // stale `scope_for` entries from a freed Node at the same
     // address. CB-215.
     void unbind_node_scope(const Node* ast_node);
+    // #2244 — the caller is about to free every node in `freed` (a
+    // discarded `if constexpr` arm): unbind each one's scope, and null
+    // the `ast_node` of every Declaration and Scope pointing into it.
+    void forget_freed_nodes(const std::unordered_set<const Node*>& freed);
 
     // Intern a string into a per-table pool. Returns a `string_view`
     // backed by storage owned by the table — valid for the
