@@ -1374,16 +1374,20 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
     if (cmp_current_global_) {
         if (cmp_current_global_->name.find('<') != std::string_view::npos) {
             file_deferred(UnitKey::global(cmp_current_global_), diag_loc(n),
-                          std::move(msg));
+                          std::move(msg), /*force_on_use=*/true);
             return false;
         }
         diag_.error(diag_loc(n), std::move(msg));
         return true;
     }
-    const Function* owner = eager_instance_owner(current_fn_);
-    if (!owner) owner = current_fn_;
-    if (owner) {
-        file_deferred(UnitKey::function(owner), diag_loc(n), std::move(msg));
+    // Filed under the current unit, and a BODY is always deferred (a
+    // synthesised defaulted comparison, a hidden friend: checked only
+    // when used, L6 r2).
+    const UnitKey u = current_unit();
+    if (!u.is_none()) {
+        file_deferred(u, diag_loc(n), std::move(msg),
+                      /*force_on_use=*/u.kind == UnitKey::Kind::Function
+                                      || u.kind == UnitKey::Kind::Closure);
     }
     return false;   // no context: unknown, silent (one-sided)
 }

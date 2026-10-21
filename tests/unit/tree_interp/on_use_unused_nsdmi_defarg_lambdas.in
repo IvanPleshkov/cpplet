@@ -1,0 +1,26 @@
+// #2241 — a lambda is instantiated with its lambda-EXPRESSION, and that
+// expression with the unit it is written in (docs/design/on-use-units.md):
+// an NSDMI no constructor uses, a default argument no call uses, or a class
+// template only ever named through a pointer instantiates neither. Each
+// ill-formed call below is therefore never instantiated — valid C++.
+template<class A> int f(A a) { return 1; }
+template<class T> struct S {
+    int x = [] { return f<int, int>(T{}); }();   // every ctor sets x
+    S() : x(42) {}
+};
+template<class T> int g(T, int a = [] { return f<int, int>(T{}); }()) { return a; }
+template<class T> struct P {
+    int y = [] { return f<int, int>(T{}); }();
+    P() {}
+};
+template<class T> struct U { int u = 40; int v = 2; U() : v(2) {} };
+int main() {
+    S<int> s;
+    if (s.x != 42) return 50;
+    if (g(1, 42) != 42) return 51;
+    P<int>* p = nullptr;               // P<int> never created
+    if (p) return 52;
+    U<int> uu;                         // a used NSDMI still runs
+    if (uu.u + uu.v != 42) return 53;
+    return 42;
+}

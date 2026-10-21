@@ -1107,6 +1107,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 return placeholder(n, "lambda: closure IR not built");
             }
             Class* cls = cls_it->second;
+            // docs/design/on-use-units.md — instantiating the lambda-
+            // EXPRESSION instantiates the lambda's body, whether or not
+            // the closure is ever invoked.
+            note_use(current_unit(), UnitKey::closure(cls));
             TypePtr ct = module_->types.struct_of(cls);
             auto out = make_node(IrKind::Construct, n);
             out->class_ref = cls;

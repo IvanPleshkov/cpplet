@@ -4612,6 +4612,10 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
         // #1322 — a braced default argument (`C(int, std::vector<int> k
         // = {2, 3})`) list-initialises the parameter exactly like a
         // written braced argument does (#1290 / #1731).
+        // docs/design/on-use-units.md — this call site USES the default
+        // argument; its code is the default argument's unit.
+        UnitScope defarg_unit(*this, UnitKey::default_arg(&ctor, static_cast<int>(k)),
+                              /*edge=*/true);
         IrNodePtr lowered = init_ast.kind == NodeKind::InitList
             ? build_brace_list_for_param(init_ast, pt) : nullptr;
         if (!lowered) lowered = lower_expr(init_ast);
@@ -4934,6 +4938,10 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
         Function* saved_fn = current_fn_;
         Class* saved_cls = current_class_;
         Variable* saved_this = this_var_;
+        // docs/design/on-use-units.md — the aggregate initialisation USES
+        // the NSDMI it fills in; the re-lowered code is the NSDMI's unit.
+        UnitScope nsdmi_unit(*this, UnitKey::nsdmi(cls, static_cast<int>(fi)),
+                             /*edge=*/true);
         current_scope_ = st_.scope_for(cls->ast_back);
         current_fn_ = nullptr;
         current_class_ = cls;

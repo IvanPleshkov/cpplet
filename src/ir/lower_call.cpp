@@ -6163,6 +6163,10 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // #1322 — a braced default argument (`P p = {2, 3}`)
         // list-initialises the parameter exactly like a written braced
         // argument does (#1290).
+        // docs/design/on-use-units.md — this call site USES the default
+        // argument; its code is the default argument's unit.
+        UnitScope defarg_unit(*this, UnitKey::default_arg(callee, static_cast<int>(k)),
+                              /*edge=*/true);
         IrNodePtr lowered = init_ast.kind == NodeKind::InitList
             ? build_brace_list_for_param(init_ast, p_type) : nullptr;
         if (!lowered) lowered = lower_expr(init_ast);

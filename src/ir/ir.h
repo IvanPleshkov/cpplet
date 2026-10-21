@@ -1090,6 +1090,11 @@ struct Field {
 };
 
 struct Class {
+    // docs/design/on-use-units.md — an instance class (its ClassDecl lies
+    // in an InstanceRegistry tree, a per-instance closure included): its
+    // NSDMIs and its lambdas' bodies are instantiated only on use.
+    // Stamped by `Lowerer::stamp_on_use_origin`.
+    bool on_use = false;
     // The class's TYPE IDENTITY: the registry key
     // `Lowerer::qualify_class_names` spells through the one shared
     // prefix helper `canonical::spell_owner_class_prefix` (#1037 /
@@ -1351,6 +1356,12 @@ struct GlobalVar {
 struct Function {
     std::string_view name;
     TypePtr return_type = nullptr;
+    // docs/design/on-use-units.md — this body is INSTANCE code (its
+    // declaration lies in an InstanceRegistry tree, or it is a synthesised
+    // member of such a class): C++ instantiates it only on use
+    // ([temp.inst]/3). Stamped by `Lowerer::stamp_on_use_origin`; read by
+    // the deferred-diagnostic flush and `drop_unreferenced_instance_bodies`.
+    bool on_use = false;
     // #1283 C2 (b) — the AST node the declared return type was lowered
     // FROM. `return_type` alone can no longer answer "is the return a
     // reference?": since C2 a reference whose pointee did not lower is

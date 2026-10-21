@@ -1,0 +1,15 @@
+// #2241 — the negative half: a lambda whose lambda-expression IS
+// instantiated is checked, invoked or not — in a called function template,
+// in a USED NSDMI, in a USED default argument, through std::function-like
+// storage, and an NSDMI of a NON-template class is always instantiated.
+template<class A> int f(A a) { return 1; }
+template<class T> int m() { auto l = [] { return f<int, int>(T{}); }; (void)l; return 0; }
+template<class T> struct S { int x = ((void)[] { return f<int, int>(T{}); }, 5); S() {} };
+template<class T> int g(T, int a = [] { return f<int, int>(T{}); }()) { return a; }
+template<class T> struct H { static int h() { return f<int, int>(T{}); } };
+struct B { int b = H<int>::h(); B() : b(5) {} };
+int main() {
+    S<int> s;
+    B b;
+    return m<int>() + s.x + g(1) + b.b;
+}

@@ -1211,6 +1211,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (!ft || ft->kind == TypeKind::Struct
             || ft->kind == TypeKind::Array) return false;
         if (!reads_class_member(*init)) return false;
+        // docs/design/on-use-units.md — the ctor USES the NSDMI it
+        // re-evaluates in its prologue; the code is the NSDMI's unit.
+        UnitScope nsdmi_unit(*this, UnitKey::nsdmi(cls, static_cast<int>(fi)),
+                             /*edge=*/true);
         IrNodePtr rhs = to_rvalue(lower_expr(*init));
         if (!rhs || rhs->kind == IrKind::Placeholder) return false;
         auto this_ref = make_node(IrKind::VarRef, *init);

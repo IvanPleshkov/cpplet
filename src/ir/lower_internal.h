@@ -132,7 +132,20 @@ public:
     void run();
     bool reached(const Function* f) const { return reached_.count(f) != 0; }
     bool reached(const GlobalVar* g) const { return globals_.count(g) != 0; }
+    // docs/design/on-use-units.md — was the default member initializer of
+    // OWN slot `slot` of `c` evaluated by what the walk reached?
+    bool nsdmi_reached(const Class* c, int slot) const {
+        return nsdmis_.count({c, slot}) != 0;
+    }
 private:
+    struct NsdmiKeyHash {
+        std::size_t operator()(const std::pair<const Class*, int>& k) const {
+            return std::hash<const void*>{}(k.first) * 31u
+                   + static_cast<std::size_t>(k.second);
+        }
+    };
+    std::unordered_set<std::pair<const Class*, int>, NsdmiKeyHash> nsdmis_;
+    void reach_nsdmi(const Class* c, std::size_t slot);
     void tree(const IrNode& n);
     void live_type(TypePtr t);
     void live_class(const Class* c);
@@ -5455,7 +5468,10 @@ private:
     // of THAT function; the deferred report is filed under the owner,
     // so it fires exactly when the member that instantiates the lambda
     // is called — whether or not the lambda itself is.
-    bool lowering_error_defers() const { return !report_unit().is_none(); }
+    bool lowering_error_defers() const {
+        const UnitKey u = current_unit();
+        return !u.is_none() && unit_on_use(u);
+    }
     // The function whose [temp.inst]/3 instantiation carries `f`'s body:
     // `f` itself when it is an eagerly materialised instance member,
     // else the nearest enclosing function (through closure / local-class
@@ -5475,23 +5491,72 @@ private:
     // scopes — by an eagerly materialised instance member, or one whose
     // owner cannot be told yet.
     bool class_definition_on_use(const Class* cls) const;
-    // The unit a lowering-time report of the CURRENT context is filed
-    // under (docs/design/on-use-units.md): the static-member instance
-    // whose initialiser is being lowered, else the eager instance member
-    // that owns `current_fn_`'s body; `None` (report at once) otherwise.
-    UnitKey report_unit() const {
-        if (cmp_current_global_) {
-            return cmp_current_global_->definition_on_use
-                ? UnitKey::global(cmp_current_global_) : UnitKey::none();
-        }
-        return UnitKey::function(eager_instance_owner(current_fn_));
+    // docs/design/on-use-units.md — the EXPLICIT origin of a body or a
+    // class: its declaration node lies in an InstanceRegistry tree, i.e.
+    // it is instance code, instantiated only on use ([temp.inst]/3). Not
+    // a name tell. The node set is refreshed lazily as the registry grows
+    // (instances can be materialised while lowering).
+    bool from_instance(const Node* decl_ast) const;
+    bool from_instance(const Function* f) const {
+        return f && from_instance(f->ast_back);
     }
+    bool from_instance(const Class* c) const {
+        return c && from_instance(c->ast_back);
+    }
+    // ---- on-use units (docs/design/on-use-units.md, #2241) ----------
+    //
+    // The unit the code being lowered NOW belongs to: an explicit context
+    // (an NSDMI, a default argument at a call site, a static member's
+    // initialiser — `UnitScope`), else the body of `current_fn_`.
+    UnitKey current_unit() const {
+        if (!unit_override_.is_none()) return unit_override_;
+        return unit_of_body(current_fn_);
+    }
+    // A body's unit: a closure's `operator()` is the LAMBDA's body
+    // (`Closure`); a member of a local class is part of the function it
+    // is written in; anything else is its own `Function` unit.
+    UnitKey unit_of_body(const Function* f) const;
+    // Is `u` instance code, instantiated only on use? Every other unit is
+    // always instantiated and its reports are emitted unconditionally.
+    bool unit_on_use(const UnitKey& u) const;
+    // Record "`from` uses `to`": `to` is instantiated because `from` is.
+    void note_use(const UnitKey& from, const UnitKey& to) {
+        if (from.is_none() || to.is_none() || from == to) return;
+        auto& v = unit_uses_[from];
+        for (const UnitKey& x : v) if (x == to) return;
+        v.push_back(to);
+        unit_used_by_[to].push_back(from);
+    }
+    // Enter an explicit unit context. `edge` records that the enclosing
+    // unit uses it (a call site using a default argument, a ctor
+    // re-lowering an NSDMI); off for a top-level pass whose `current_fn_`
+    // is stale (member initializers, global initialisers).
+    struct UnitScope {
+        Lowerer& lw;
+        UnitKey saved;
+        UnitScope(Lowerer& l, const UnitKey& u, bool edge)
+            : lw(l), saved(l.unit_override_) {
+            if (edge) lw.note_use(lw.current_unit(), u);
+            lw.unit_override_ = u;
+        }
+        ~UnitScope() { lw.unit_override_ = saved; }
+        UnitScope(const UnitScope&) = delete;
+        UnitScope& operator=(const UnitScope&) = delete;
+    };
+    // Stamp `Function::on_use` / `Class::on_use` from the explicit
+    // origin (`from_instance`), and a synthesised member from its class.
+    void stamp_on_use_origin();
+    UnitKey report_unit() const { return current_unit(); }
     // THE filing point of every deferred lowering diagnostic: kept under
-    // `u` until `flush_deferred_deleted_diags` proves `u` used; a `None`
-    // unit (always instantiated) is reported at once.
+    // `u` until `flush_deferred_deleted_diags` proves `u` used; a unit
+    // that is not on-use (always instantiated) is reported at once.
+    // `force_on_use` defers a body that is not instance code too (the
+    // class-comparison verdict on a synthesised defaulted comparison or a
+    // hidden friend, which is checked only when used, L6 r2).
     void file_deferred(const UnitKey& u, const DiagnosticLocation& loc,
-                       std::string msg) {
-        if (u.is_none()) {
+                       std::string msg, bool force_on_use = false) {
+        if (force_on_use && !u.is_none()) forced_on_use_.insert(u);
+        if (u.is_none() || !unit_on_use(u)) {
             diag_.error(loc, std::move(msg));
             return;
         }
@@ -5515,6 +5580,7 @@ private:
     // that runs escape both.
     void flush_deferred_deleted_diags() {
         if (unit_diags_.empty()) return;
+        stamp_on_use_origin();
         ReachWalker walk(*module_);
         walk.root(module_->entry);
         walk.root_globals(*module_);
@@ -5522,38 +5588,62 @@ private:
             walk.root_tree(sd.stmt.get());
         }
         walk.run();
-        // A unit is USED when the walk reached its entity.
-        auto used = [&](const UnitKey& u) {
+        // A unit is USED when it is always instantiated, when the walk
+        // reached it (a body, a static member, an NSDMI a reached ctor or a
+        // live class's storage build evaluates), or when a used unit uses
+        // it (a call site's default argument, a lambda-expression's body, a
+        // ctor's re-lowered NSDMI) — a least fixpoint over `unit_uses_`.
+        auto base_used = [&](const UnitKey& u) {
+            if (u.is_none() || !unit_on_use(u)) return true;
             switch (u.kind) {
                 case UnitKey::Kind::Function:
                     return walk.reached(u.as_function());
                 case UnitKey::Kind::Global:
                     return walk.reached(u.as_global());
+                case UnitKey::Kind::Nsdmi:
+                    return walk.nsdmi_reached(u.as_class(), u.index);
                 default:
                     return false;
             }
         };
+        std::unordered_set<UnitKey, UnitKeyHash> used_set;
+        std::vector<UnitKey> work;
+        auto mark = [&](const UnitKey& u) {
+            if (used_set.insert(u).second) work.push_back(u);
+        };
+        for (const auto& [u, _] : unit_uses_) if (base_used(u)) mark(u);
+        for (const auto& [u, _] : unit_diags_) if (base_used(u)) mark(u);
+        while (!work.empty()) {
+            const UnitKey u = work.back();
+            work.pop_back();
+            auto it = unit_uses_.find(u);
+            if (it == unit_uses_.end()) continue;
+            for (const UnitKey& v : it->second) mark(v);
+        }
+        auto used = [&](const UnitKey& u) { return used_set.count(u) != 0; };
         // Module order keeps the output deterministic (functions, then
         // globals, then anything else in filing order). An identical
         // report (same line:col, TU and text) is emitted once: the copies
         // of one synthesised body (a defaulted comparison and its
         // rewrites) each file the same site (L6 r2).
+        // A unit's reports are followed by those of the units it uses
+        // (depth-first along `unit_uses_`), so a lambda's report keeps the
+        // place of the member it is written in.
         std::vector<UnitKey> order;
         order.reserve(unit_diags_.size());
+        std::unordered_set<UnitKey, UnitKeyHash> placed;
+        std::function<void(const UnitKey&)> place = [&](const UnitKey& u) {
+            if (!placed.insert(u).second) return;
+            if (unit_diags_.count(u)) order.push_back(u);
+            auto it = unit_uses_.find(u);
+            if (it == unit_uses_.end()) return;
+            for (const UnitKey& v : it->second) place(v);
+        };
         for (const auto& f : module_->functions) {
-            UnitKey u = UnitKey::function(f.get());
-            if (unit_diags_.count(u)) order.push_back(u);
+            place(unit_of_body(f.get()));
         }
-        for (const auto& g : module_->globals) {
-            UnitKey u = UnitKey::global(g.get());
-            if (unit_diags_.count(u)) order.push_back(u);
-        }
-        for (const UnitKey& u : unit_diag_order_) {
-            if (u.kind != UnitKey::Kind::Function
-                && u.kind != UnitKey::Kind::Global) {
-                order.push_back(u);
-            }
-        }
+        for (const auto& g : module_->globals) place(UnitKey::global(g.get()));
+        for (const UnitKey& u : unit_diag_order_) place(u);
         std::unordered_set<std::string> emitted;
         for (const UnitKey& u : order) {
             if (!used(u)) continue;
@@ -5579,11 +5669,30 @@ private:
     // `f` itself (`eager_instance_owner`'s "cannot tell" fallback files
     // under `f`) and for its owner as the census sees it now. Read by
     // the untyped census's `deferred-error` bucket (lower_byval.cpp).
+    //
+    // docs/design/on-use-units.md — `f`'s body belongs to unit U; the body
+    // carries a pending report when one sits in U or in a unit connected
+    // to U by use edges (a lambda written in an unused member, the member
+    // a pending closure was written in). Only an UNUSED unit can be
+    // pending, so a used body is never exempted through an edge.
     bool has_pending_deferred_diag(const Function* f) const {
         if (unit_diags_.empty() || !f) return false;
-        if (unit_diags_.count(UnitKey::function(f))) return true;
-        const Function* owner = eager_instance_owner(f);
-        return owner && unit_diags_.count(UnitKey::function(owner));
+        const UnitKey start = unit_of_body(f);
+        std::unordered_set<UnitKey, UnitKeyHash> seen{start};
+        std::vector<UnitKey> work{start};
+        while (!work.empty()) {
+            const UnitKey u = work.back();
+            work.pop_back();
+            if (unit_diags_.count(u)) return true;
+            for (const auto* edges : {&unit_uses_, &unit_used_by_}) {
+                auto it = edges->find(u);
+                if (it == edges->end()) continue;
+                for (const UnitKey& v : it->second) {
+                    if (seen.insert(v).second) work.push_back(v);
+                }
+            }
+        }
+        return false;
     }
 
     // =========================================================================
@@ -5769,6 +5878,24 @@ private:
     std::unordered_map<UnitKey, std::vector<DeferredDiag>, UnitKeyHash>
         unit_diags_;
     std::vector<UnitKey> unit_diag_order_;
+    // The explicit context `UnitScope` sets (None: the body of
+    // `current_fn_`), the use edges both ways, and the units a writer
+    // forced on-use.
+    UnitKey unit_override_;
+    std::unordered_map<UnitKey, std::vector<UnitKey>, UnitKeyHash> unit_uses_;
+    std::unordered_map<UnitKey, std::vector<UnitKey>, UnitKeyHash> unit_used_by_;
+    std::unordered_set<UnitKey, UnitKeyHash> forced_on_use_;
+    // `from_instance`'s index: every declaration node of every registry
+    // tree, and how many registry entries it has seen.
+    mutable std::unordered_set<const Node*> instance_decl_nodes_;
+    // The ROOT declaration of each registry tree (a member template's
+    // instance is its own unit, never part of the class body around it).
+    mutable std::unordered_set<const Node*> instance_root_nodes_;
+    bool is_instance_root(const Node* decl_ast) const {
+        from_instance(decl_ast);   // refreshes the index
+        return decl_ast && instance_root_nodes_.count(decl_ast) != 0;
+    }
+    mutable std::size_t instance_nodes_upto_ = 0;
     // C11 / P2748 — dedupe "return reference to temporary /
     // local" diagnostic per ReturnStmt across lowering passes.
     NodeKeySet returns_to_temp_reported_;

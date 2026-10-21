@@ -3437,6 +3437,9 @@ void Lowerer::lower_global_initializers() {
         GlobalVar* gv = module_->globals[i].get();
         cmp_current_global_ = gv;
         if (!gv || !gv->ast_back || gv->init) continue;
+        // docs/design/on-use-units.md — the initialiser is the global's
+        // unit (a static member instance's: on use, through GlobalRef).
+        UnitScope global_unit(*this, UnitKey::global(gv), /*edge=*/false);
         struct RestoreScope {
             Scope*& slot;
             Scope* saved;
@@ -6046,6 +6049,24 @@ void Lowerer::lower_member_initializers() {
             Function* saved_fn = current_fn_;
             Class* saved_cls = current_class_;
             Variable* saved_this = this_var_;
+            // docs/design/on-use-units.md — this code IS the NSDMI unit:
+            // the declaring class's own slot (an inherited slot is the
+            // base's member initializer, lowered again here).
+            Class* unit_cls = origin ? origin : cls.get();
+            int unit_slot = static_cast<int>(i);
+            if (unit_cls != cls.get()) {
+                unit_slot = -1;
+                for (std::size_t j = 0; j < unit_cls->field_init_ast.size(); ++j) {
+                    if (unit_cls->field_init_ast[j] == ast) {
+                        unit_slot = static_cast<int>(j);
+                        break;
+                    }
+                }
+            }
+            UnitScope nsdmi_unit(*this, unit_slot >= 0
+                                            ? UnitKey::nsdmi(unit_cls, unit_slot)
+                                            : UnitKey::nsdmi(cls.get(), static_cast<int>(i)),
+                                 /*edge=*/false);
             current_fn_ = nullptr;
             current_class_ = origin;
             // L6 r3 — the class-comparison diagnostic's owner for this
@@ -7153,6 +7174,122 @@ const Function* detail::Lowerer::eager_instance_owner(const Function* f) const {
     return unknown ? f : nullptr;
 }
 
+namespace {
+bool is_closure_class(const Class* c) {
+    return c && c->ast_back && c->ast_back->kind == NodeKind::ClassDecl
+        && c->ast_back->lambda_pointer_conversion
+               != LambdaPointerConversion::NotClosure;
+}
+}  // namespace
+
+UnitKey detail::Lowerer::unit_of_body(const Function* f) const {
+    if (!f) return UnitKey::none();
+    // The lambda's own `operator()` is its body; a generic lambda's
+    // `operator()<int>` is a member-template instance, instantiated on
+    // its own use (a call), so it is its own unit.
+    if (is_closure_class(f->owning_class) && !is_instance_root(f->ast_back)) {
+        return UnitKey::closure(f->owning_class);
+    }
+    // A member of a LOCAL class is instantiated with the function it is
+    // written in: the class's lexical scope chain reaches that function's
+    // scope before any namespace.
+    if (const Class* c = f->owning_class; c && c->ast_back) {
+        const Scope* s = st_.scope_for(c->ast_back);
+        for (s = s ? s->parent : nullptr; s; s = s->parent) {
+            if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global
+                || s->kind == ScopeKind::Class) {
+                break;
+            }
+            if (s->kind == ScopeKind::Function && s->ast_node) {
+                for (const auto& fp : module_->functions) {
+                    if (fp && fp.get() != f && fp->ast_back == s->ast_node) {
+                        return unit_of_body(fp.get());
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return UnitKey::function(f);
+}
+
+bool detail::Lowerer::unit_on_use(const UnitKey& u) const {
+    if (u.is_none()) return false;
+    if (forced_on_use_.count(u)) return true;
+    switch (u.kind) {
+        case UnitKey::Kind::Function:
+        case UnitKey::Kind::DefaultArg: {
+            const Function* f = u.as_function();
+            // Phase 2 (docs/design/on-use-units.md §3): the explicit origin
+            // OR the c8 owner walk — never defer less than before.
+            return f && (f->on_use || from_instance(f)
+                         || eager_instance_owner(f) != nullptr);
+        }
+        case UnitKey::Kind::Nsdmi:
+            return from_instance(u.as_class());
+        case UnitKey::Kind::Closure: {
+            const Class* c = u.as_class();
+            if (from_instance(c)) return true;
+            for (const Function* m : c ? c->methods : std::vector<Function*>{}) {
+                if (m && eager_instance_owner(m)) return true;
+            }
+            return false;
+        }
+        case UnitKey::Kind::Global:
+            return u.as_global() && u.as_global()->definition_on_use;
+        default:
+            return false;
+    }
+}
+
+void detail::Lowerer::stamp_on_use_origin() {
+    for (const auto& c : module_->classes) {
+        if (c) c->on_use = from_instance(c.get());
+    }
+    for (const auto& f : module_->functions) {
+        if (!f) continue;
+        f->on_use = from_instance(f.get())
+            || (f->owning_class && f->owning_class->on_use
+                && (!f->ast_back || f->ast_back == f->owning_class->ast_back));
+    }
+}
+
+bool detail::Lowerer::from_instance(const Node* decl_ast) const {
+    if (!decl_ast) return false;
+    const auto& entries = reg_.entries();
+    if (instance_nodes_upto_ < entries.size()) {
+        std::function<void(const Node&)> index = [&](const Node& n) {
+            switch (n.kind) {
+                case NodeKind::FuncDef: case NodeKind::FuncDecl:
+                case NodeKind::CtorDef: case NodeKind::CtorDecl:
+                case NodeKind::DtorDef: case NodeKind::DtorDecl:
+                case NodeKind::OutOfLineDtorDef: case NodeKind::ClassDecl:
+                case NodeKind::VarDecl: case NodeKind::LambdaExpr:
+                    instance_decl_nodes_.insert(&n);
+                    break;
+                default:
+                    break;
+            }
+            for (const auto& c : n.children) {
+                if (c) index(*c);
+            }
+        };
+        for (; instance_nodes_upto_ < entries.size(); ++instance_nodes_upto_) {
+            const auto& inst = entries[instance_nodes_upto_];
+            if (inst && inst->tree) {
+                index(*inst->tree);
+                const Node* root = inst->tree.get();
+                instance_root_nodes_.insert(root);
+                if (root->kind == NodeKind::DeclModifierList
+                    && !root->children.empty() && root->children.back()) {
+                    instance_root_nodes_.insert(root->children.back().get());
+                }
+            }
+        }
+    }
+    return instance_decl_nodes_.count(decl_ast) != 0;
+}
+
 bool detail::Lowerer::class_definition_on_use(const Class* cls) const {
     if (!cls) return false;
     if (cls->name.find('<') != std::string_view::npos) return true;
@@ -7207,10 +7344,33 @@ void detail::ReachWalker::live_class(const Class* c) {
         if (fn && fn->is_destructor) root(fn);
     }
     for (Function* v : c->vtable) root(v);
-    for (const auto& ini : c->field_init_ir) root_tree(ini.get());
+    // docs/design/on-use-units.md (#2241) — an INSTANCE class whose
+    // constructors own its default member initializers
+    // (`nsdmi_ctor_owned`) evaluates an own slot only through the
+    // `NsdmiInit` of a reached constructor's prologue ([temp.inst]/3: the
+    // NSDMI is instantiated only when such a ctor uses it; a member every
+    // ctor mem-initialises never is). Every other class — a non-template
+    // one above all, whose NSDMIs are always instantiated — has its
+    // storage build evaluate them all.
+    const bool via_ctor_only = c->on_use && c->nsdmi_ctor_owned;
+    for (std::size_t i = 0; i < c->field_init_ir.size(); ++i) {
+        const bool own = i >= c->field_origin.size() || c->field_origin[i] == c;
+        if (own && via_ctor_only) continue;
+        if (own) {
+            reach_nsdmi(c, i);
+        } else {
+            root_tree(c->field_init_ir[i].get());
+        }
+    }
     for (const Class* b : c->bases) live_class(b);
     for (const Class* vb : c->virtual_subobjects) live_class(vb);
     for (const auto& fld : c->fields) live_type(fld.type);
+}
+
+void detail::ReachWalker::reach_nsdmi(const Class* c, std::size_t slot) {
+    if (!c || slot >= c->field_init_ir.size()) return;
+    if (!nsdmis_.insert({c, static_cast<int>(slot)}).second) return;
+    root_tree(c->field_init_ir[slot].get());
 }
 
 void detail::ReachWalker::tree(const IrNode& n) {
@@ -7247,6 +7407,9 @@ void detail::ReachWalker::tree(const IrNode& n) {
         if (!n.children.empty() && n.children[0]) {
             live_type(n.children[0]->type);
         }
+        break;
+    case IrKind::NsdmiInit:     // a ctor prologue evaluates the member's NSDMI
+        reach_nsdmi(n.class_ref, n.field_index);
         break;
     default:
         break;
