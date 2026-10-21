@@ -1703,6 +1703,32 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     auto stmt = make_node(IrKind::ExprStmt, *c);
                     stmt->children.push_back(std::move(assign));
                     block->children.push_back(std::move(stmt));
+                    continue;
+                }
+            }
+            // C++20 [dcl.init.general]/16.6.2.2 (P0960): a parenthesised
+            // mem-initializer of an AGGREGATE member that no constructor
+            // takes (`: obj(1, 2)` for `struct Agg { int a, b; }`) means
+            // what `: obj{1, 2}` means — the block-scope and `new` routes'
+            // `paren_aggregate`. It was dropped here and the member stayed
+            // zero-filled (#2185 review: `make_shared<Agg>(1, 2)`, whose
+            // block ctor is `: obj(static_cast<A&&>(a)...)`).
+            if (!arg_irs.empty() && field_cls->is_aggregate()) {
+                auto this_ref = make_node(IrKind::VarRef, *c);
+                this_ref->var_ref = this_param;
+                this_ref->type = this_param->type;
+                auto deref = make_node(IrKind::UnaryOp, *c);
+                deref->un_op = UnOp::Deref;
+                deref->type = module_->types.struct_of(cls);
+                deref->children.push_back(std::move(this_ref));
+                auto fa = make_node(IrKind::FieldAccess, *c);
+                fa->class_ref = cls;
+                fa->field_index = field_idx;
+                fa->type = field_type;
+                fa->children.push_back(std::move(deref));
+                if (emit_class_aggregate_assigns(*block, field_cls, *fa,
+                                                 args_n)) {
+                    continue;
                 }
             }
             continue;

@@ -1,0 +1,5 @@
+// #2185 review — make_shared of an AGGREGATE with parenthesised arguments
+// (C++20 P0960) initialises its members.
+#include <memory>
+struct Agg { int a, b; };
+int main() { auto p = std::make_shared<Agg>(1, 2); auto q = std::make_shared<Agg>(3); return p->a * 10 + p->b + q->a * 10 + q->b == 42 ? 42 : 50; }

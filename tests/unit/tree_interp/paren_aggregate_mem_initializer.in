@@ -1,0 +1,17 @@
+// C++20 P0960 ([dcl.init.general]/16.6.2.2): a parenthesised mem-initializer
+// of an aggregate member, `: obj(1, 2)`, aggregate-initialises it (it was
+// dropped and the member stayed zero-filled; `make_shared<Agg>(1, 2)`).
+struct Agg { int a, b; };
+struct Blk { Agg obj; Blk() : obj(1, 2) {} };
+struct One { Agg obj; One() : obj(3) {} };
+int main() {
+    Blk b;
+    if (b.obj.a != 1 || b.obj.b != 2) return 50;
+    One o;
+    if (o.obj.a != 3 || o.obj.b != 0) return 51;
+    Agg x(4, 5);
+    if (x.a != 4) return 52;
+    Agg* p = new Agg(6, 7);
+    if (p->b != 7) return 53;
+    return 42;
+}
