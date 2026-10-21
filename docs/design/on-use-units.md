@@ -152,7 +152,7 @@ origin flag), not the name tell.
    and global-initialiser IR are not census sites — so the ratchet counts do
    not move (the rule recorded above).
 
-## 3a. Known gaps (filed separately)
+## 3a. Known gaps (#2243)
 
 - A default argument is lowered only at a call site that OMITS it, so an
   always-instantiated function's default argument that no call omits is never
