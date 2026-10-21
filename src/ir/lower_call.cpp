@@ -541,6 +541,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             //   Assign replaces the slot payload wholesale with the
             //   arg's struct ValueList (implicit copy semantics).
             if (ok && !ctor && empty_init) {
+                ctor = default_ctor_or_template(cls, n);   // #2118
+            }
+            if (ok && !ctor && empty_init) {
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
                 out->class_ref = cls;
@@ -1416,8 +1419,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     // Zero-arg mode 3 is handled by start_new_ctor's no-arg path.
     if (out->int_value == 0 && out->children.empty()
         && pointee->kind == TypeKind::Struct && pointee->class_def) {
-        if (Function* dctor = pick_constructor(pointee->class_def,
-                                               std::size_t{0})) {
+        if (Function* dctor = default_ctor_or_template(pointee->class_def, n)) {
             if (callable_select::is_deleted_function(dctor)) {   // #1337 landing (see above)
                 report_deleted_ctor_pick(n, *dctor);
                 if (!lowering_error_defers()) {

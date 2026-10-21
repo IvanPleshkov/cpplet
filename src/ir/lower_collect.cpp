@@ -5080,6 +5080,14 @@ void Lowerer::synthesize_implicit_constructors() {
         };
 
         // ---- default ctor ------------------------------------------
+        // [class.default.ctor]/1: implicitly declared only when the class
+        // declares NO constructor — a constructor TEMPLATE counts (#2118:
+        // `template<class... A> B(A&&...)` is what `B b;` / `new B` call,
+        // with an empty pack). It has no `Function` here until something
+        // instantiates it, so the scan above cannot see it.
+        if (!has_any_ctor && callable_select::class_declares_ctor_template(c)) {
+            has_any_ctor = true;
+        }
         if (fill_default) {
             fill_default->body = build_body(
                 fill_default, 0, fill_default->params[0].get(), nullptr,

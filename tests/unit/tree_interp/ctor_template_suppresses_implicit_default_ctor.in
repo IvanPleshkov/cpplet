@@ -1,0 +1,21 @@
+// #2118 — a constructor TEMPLATE is a user-declared constructor: no implicit
+// default constructor ([class.default.ctor]/1), and `B b;` / `new B` /
+// `new B()` / `B e{}` call the template with an empty pack.
+int ctors = 0;
+struct C { int s; C() : s(7) { ++ctors; } };
+template<class T> struct B {
+    int pre;
+    T obj;
+    template<class... A> explicit B(A&&... a) : pre(1), obj(static_cast<A&&>(a)...) {}
+};
+int main() {
+    B<C>* b = new B<C>;
+    if (b->pre != 1) return 50;
+    B<C>* c = new B<C>();
+    if (c->pre != 1) return 51;
+    B<C> d;
+    if (d.pre != 1) return 52;
+    B<C> e{};
+    if (e.pre != 1) return 53;
+    return 42;
+}

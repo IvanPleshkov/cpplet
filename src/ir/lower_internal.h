@@ -2372,6 +2372,22 @@ private:
     // implicit move, [class.copy.elision]/3: `return d;` names `d` but
     // initialises the result from an rvalue). `AsWritten` reads it off
     // the argument's AST shape.
+    // #2118 — the constructor `T()` / default-initialisation of `T`
+    // calls: a materialised zero-argument one, else a constructor
+    // TEMPLATE instantiated with an empty argument list
+    // (`template<class... A> T(A&&...)`). Null when neither exists.
+    Function* default_ctor_or_template(Class* cls, const Node& loc_src) {
+        if (Function* f = pick_constructor(cls, std::size_t{0})) return f;
+        if (!cls || !cls->ast_back
+            || !callable_select::class_declares_ctor_template(cls)) {
+            return nullptr;
+        }
+        Node empty;
+        empty.kind = NodeKind::ArgList;
+        empty.start_loc = loc_src.start_loc;
+        empty.end_loc = loc_src.end_loc;
+        return try_instantiate_ctor_template(cls, empty, loc_src);
+    }
     Function* try_instantiate_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints =
