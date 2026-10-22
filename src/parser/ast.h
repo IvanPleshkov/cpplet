@@ -1128,6 +1128,14 @@ struct NodePayload {
         LambdaPointerConversion::NotClosure;
     // #2218: proven member-object refusal, lowered under body-use ownership.
     bool volatile_receiver_unviable = false;
+    // #1931 — on the callee NameRef of a range-for's `begin(__range_K)` /
+    // `end(__range_K)`, which the resolver rewrote from the member form
+    // because the range's class has no member named `begin` or `end`
+    // ([stmt.ranged]/1.3). The name is looked up by ADL ONLY: ordinary
+    // unqualified lookup is skipped (a member or local `begin` of the
+    // enclosing scope must neither hide nor join the set). Payload, so an
+    // instance copy of a rewritten primary body keeps it.
+    bool is_adl_only = false;
     // #2235: a call through this template-id callee passes more explicit
     // template arguments than any candidate takes; set in INSTANCE bodies
     // (where the resolve walk records no verdict) and lowered as an error

@@ -1,0 +1,163 @@
+// #1931 — [stmt.ranged]/1.3: a class range with NO member named `begin`
+// or `end` is iterated through `begin(range)` / `end(range)` found by
+// argument-dependent lookup ONLY; a class with such a member keeps the
+// member calls. Returns 42 when every check passes; a failing check
+// returns its own number from 50 upward.
+
+namespace ns {
+// A counting iterator whose range has only free begin/end (the issue's
+// shape: the range type IS the iterator, like directory_iterator).
+struct It {
+    int i = 0, n = 0;
+    It() {}
+    It(int k) : n(k) {}
+    int operator*() const { return i; }
+    It& operator++() { ++i; return *this; }
+    friend bool operator!=(It a, It b) { (void)b; return a.i != a.n; }
+};
+inline It begin(It x) { return x; }
+inline It end(It) { return {}; }
+
+// A container with free begin/end, a non-const and a const overload.
+struct Bag {
+    int data[4];
+    int size;
+};
+inline int* begin(Bag& b) { return b.data; }
+inline int* end(Bag& b) { return b.data + b.size; }
+inline const int* begin(const Bag& b) { return b.data + 1; }  // marks const
+inline const int* end(const Bag& b) { return b.data + b.size; }
+
+// Different begin/end types: an end SENTINEL.
+struct Stop { int at; };
+struct Walker {
+    int i;
+    int operator*() const { return i; }
+    Walker& operator++() { ++i; return *this; }
+};
+inline bool operator!=(Walker w, Stop s) { return w.i != s.at; }
+struct Upto { int n; };
+inline Walker begin(Upto) { return Walker{0}; }
+inline Stop end(Upto u) { return Stop{u.n}; }
+
+// A class template whose begin/end are free function templates.
+template <class T>
+struct Box {
+    T items[3];
+};
+template <class T> T* begin(Box<T>& b) { return b.items; }
+template <class T> T* end(Box<T>& b) { return b.items + 3; }
+
+// A class template whose begin/end are hidden friends.
+template <class T>
+struct Pair {
+    T a[2];
+    friend T* begin(Pair& p) { return p.a; }
+    friend T* end(Pair& p) { return p.a + 2; }
+};
+
+// A class WITH member begin/end: the members win over a free begin.
+struct Mem {
+    int v[2];
+    int* begin() { return v; }
+    int* end() { return v + 2; }
+};
+inline int* begin(Mem& m) { return m.v + 2; }   // must NOT be used
+inline int* end(Mem& m) { return m.v + 2; }
+
+// Members INHERITED from a base count too: the free begin(Mem&), which
+// ADL would reach through the base, must not be used.
+struct MemD : Mem {};
+}  // namespace ns
+
+// The enclosing class has its own `begin` / `end`: ordinary unqualified
+// lookup would find them, ADL-only lookup must not.
+struct Outer {
+    int begin() { return 1000; }
+    int end() { return 1000; }
+    int sum(ns::Bag& b) {
+        int s = 0;
+        for (int v : b) s += v;
+        return s;
+    }
+};
+
+template <class R>
+int sum_generic(R& r) {
+    int s = 0;
+    for (auto v : r) s += v;
+    return s;
+}
+
+int main() {
+    // 50: array range.
+    int arr[] = {1, 2, 3};
+    int s = 0;
+    for (int v : arr) s += v;
+    if (s != 6) return 50;
+
+    // 51: member begin/end (unchanged), even with a free begin around.
+    ns::Mem mem{{4, 5}};
+    s = 0;
+    for (int v : mem) s += v;
+    if (s != 9) return 51;
+
+    // 52: free begin/end on a prvalue range (the issue's repro).
+    s = 0;
+    int count = 0;
+    for (int v : ns::It(4)) { s += v; ++count; }
+    if (s != 6 || count != 4) return 52;
+
+    // 53: free begin/end, `auto&` element binding writes through.
+    ns::Bag bag{{1, 2, 3, 4}, 3};
+    for (auto& e : bag) e *= 10;
+    if (bag.data[0] != 10 || bag.data[1] != 20 || bag.data[2] != 30
+        || bag.data[3] != 4) {
+        return 53;
+    }
+
+    // 54: a const range picks the const overloads; `const auto&` binding.
+    const ns::Bag& cbag = bag;
+    s = 0;
+    for (const auto& e : cbag) s += e;
+    if (s != 50) return 54;
+
+    // 55: begin and end of DIFFERENT types (a sentinel).
+    s = 0;
+    ns::Upto upto{5};
+    for (int v : upto) s += v;
+    if (s != 10) return 55;
+
+    // 56: class-template instance, free function-template begin/end.
+    ns::Box<int> box{{7, 8, 9}};
+    s = 0;
+    for (int& v : box) { v += 1; s += v; }
+    if (s != 27 || box.items[2] != 10) return 56;
+
+    // 57: class-template instance, hidden-friend begin/end.
+    ns::Pair<long> pr{{100, 23}};
+    long ls = 0;
+    for (long v : pr) ls += v;
+    if (ls != 123) return 57;
+
+    // 58: the enclosing class's member begin/end do not interfere.
+    Outer o;
+    ns::Bag bag2{{1, 1, 1, 1}, 4};
+    if (o.sum(bag2) != 4) return 58;
+
+    // 59: inside a function template, instantiated with ADL ranges.
+    ns::Bag bag3{{2, 3, 4, 5}, 4};
+    if (sum_generic(bag3) != 14) return 59;
+    if (sum_generic(box) != 27) return 60;
+    if (sum_generic(mem) != 9) return 61;
+
+    // 62: inherited member begin/end win over an ADL-visible free one.
+    ns::MemD memd;
+    memd.v[0] = 6;
+    memd.v[1] = 7;
+    s = 0;
+    for (int v : memd) s += v;
+    if (s != 13) return 62;
+
+    return 42;
+}

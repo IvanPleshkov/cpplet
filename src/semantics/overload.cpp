@@ -8671,9 +8671,19 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     // body or an alias copy carries the DEFINITION's `tu_order`, so the
     // same point serves the template's definition context too.
     LookupResult& res = out.res;
-    res = (path.size() == 1 && !global_qualified)
-        ? lookup_visible_at(st, req, callee.tu_order)
-        : lookup(st, req);
+    // #1931 — a range-for's rewritten `begin(__range)` / `end(__range)`
+    // ([stmt.ranged]/1.3) is looked up in the associated namespaces
+    // ONLY: no ordinary lookup, so an enclosing class's own `begin`
+    // neither hides the ADL set nor joins it.
+    const bool adl_only = callee.kind == NodeKind::NameRef
+        && callee.is_adl_only && path.size() == 1 && !global_qualified;
+    if (adl_only) {
+        res = LookupResult{};
+    } else {
+        res = (path.size() == 1 && !global_qualified)
+            ? lookup_visible_at(st, req, callee.tu_order)
+            : lookup(st, req);
+    }
     // #1601 — [temp.res]/[temp.dep.candidate]: an unqualified callee
     // name already BOUND where it was written keeps that binding's
     // candidate set when it is carried somewhere else. An alias
@@ -8688,7 +8698,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     // stale pin change nothing. ADL at the use site still merges
     // below. A class-scope pin is left alone: an instance's members
     // are separate declarations from the primary's the pin may name.
-    if (path.size() == 1 && !global_qualified) {
+    if (!adl_only && path.size() == 1 && !global_qualified) {
         const Node* nm = &callee;
         if (nm->kind == NodeKind::TemplateId && !nm->children.empty()
             && nm->children[0]) {
@@ -8768,7 +8778,11 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     // component survives the parser's strip, and
     // [basic.lookup.argdep]/1 excludes qualified names from ADL.
     if (path.size() == 1 && !global_qualified && adl_allowed(res)) {
-        auto assoc = associated_entities(args_v, st, scope);
+        // #1931 — the ADL-only range-for call hands the registry through
+        // so the range's class-template INSTANCE contributes its hidden
+        // friends, the same set `rewrite_range_for_to_adl` saw.
+        auto assoc = associated_entities(args_v, st, scope,
+                                         adl_only ? registry : nullptr);
         auto adl = adl_lookup_functions(path[0], assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
@@ -9797,11 +9811,17 @@ std::vector<const Declaration*> member_call_candidates(
 //
 // The picked Declaration is annotated on the method-NameRef child
 // (the lowest-level name) so the dump shows `(NameRef foo -> foo@…)`.
+// `receiver_class_out` (#1931): when non-null, receives the class scope
+// the receiver's member lookup ran in (the instance's for a template-id
+// receiver) — set only once the receiver class is PROVEN, i.e. at the
+// point the member set is about to be read; untouched on every early
+// bail-out above it.
 void resolve_member_call(SymbolTable& st,
                           InstanceRegistry& registry,
                           Diagnostics& diagnostics,
                           Node& member_access, Scope* scope,
-                          const Node& args) {
+                          const Node& args,
+                          const Scope** receiver_class_out = nullptr) {
     member_access.volatile_receiver_unviable = false;
     if (member_access.kind != NodeKind::MemberAccess) return;
     if (member_access.children.size() != 2) return;
@@ -10076,7 +10096,13 @@ void resolve_member_call(SymbolTable& st,
     // candidates whose param types (`int*`) match the call arg
     // shape directly without needing outer-T plumbing through
     // deduce_pattern. CB-106.
+    // #1931 — a template-id receiver whose INSTANCE scope was not found
+    // is read through the primary's scope below; a partial or explicit
+    // specialization may declare other members, so that scope does not
+    // prove which member names the receiver class has.
+    bool receiver_class_proven = true;
     if (base.kind == NodeKind::TemplateId) {
+        receiver_class_proven = false;
         std::string instance_canon;
         // #1049 A5/A7 — CHECK the speller's verdict. A failed spell
         // leaves the partially-appended text behind (`tuple<`,
@@ -10095,6 +10121,7 @@ void resolve_member_call(SymbolTable& st,
         }
         if (const Scope* inst_scope = instance_class_scope(inst)) {
             class_scope = inst_scope;
+            receiver_class_proven = true;
         } else if (!inst && base.children.size() >= 2 && base.children[1]
                    && !tree_has_dependent_name_ref(*base.children[1])) {
             // #772 — the receiver names a CONCRETE instance that the
@@ -10120,6 +10147,9 @@ void resolve_member_call(SymbolTable& st,
     std::string_view lookup_name = is_dtor_call
         ? class_path.back()
         : method_name_node->text;
+    if (receiver_class_out && receiver_class_proven) {
+        *receiver_class_out = class_scope;
+    }
     // w10 (#1791 #1788) — the receiver class's OWN set by the one
     // producer unqualified lookup uses (lookup.h `class_own_member_set`),
     // not the raw bucket: own declarations ahead of using-introduced
@@ -14248,6 +14278,93 @@ bool closure_inside_template(const Scope* s) {
     return false;
 }
 
+// #1931 — [stmt.ranged]/1.3. `desugar_range_for` (which runs before any
+// type is known) always spells the begin/end of a class range as the
+// member calls `__range_K.begin()` / `__range_K.end()`. Once the range's
+// class is proven, the standard picks between the two forms:
+//   * the class has a member NAMED `begin` or `end` (any kind, viable or
+//     not, own or inherited) → the member calls stand;
+//   * otherwise → `begin(__range_K)` / `end(__range_K)`, looked up by
+//     ADL ONLY (associated namespaces and classes; ordinary unqualified
+//     lookup does not take part — `is_adl_only`).
+// Arrays never reach here (`rewrite_array_range_fors` turned them into
+// pointer arithmetic). `name` receives `begin` / `end` for a synthesized
+// range-for call, and the receiver must be the `__range_` variable the
+// desugar declared (a reserved identifier, the recogniser
+// `rewrite_array_range_fors` already uses).
+bool range_for_member_call(const Node& call, std::string_view& name) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2) {
+        return false;
+    }
+    const Node* callee = call.children[0].get();
+    const Node* args = call.children[1].get();
+    if (!callee || !args || callee->kind != NodeKind::MemberAccess
+        || callee->punct_id != PunctuatorId::Dot
+        || callee->children.size() != 2
+        || args->kind != NodeKind::ArgList || !args->children.empty()) {
+        return false;
+    }
+    const Node* recv = callee->children[0].get();
+    const Node* mem = callee->children[1].get();
+    if (!recv || !mem || recv->kind != NodeKind::NameRef
+        || mem->kind != NodeKind::NameRef) {
+        return false;
+    }
+    if (recv->text.substr(0, 8) != "__range_") return false;
+    if (mem->text != "begin" && mem->text != "end") return false;
+    name = mem->text;
+    return true;
+}
+
+// Does the class whose member scope is `class_scope` have a member named
+// `name` ([stmt.ranged]/1.3 "class member access lookup finds at least
+// one declaration")? An undecidable base walk answers yes, which keeps
+// the member form — the pre-#1931 behaviour — rather than guessing.
+bool class_has_member_named(const Scope* class_scope, std::string_view name) {
+    std::vector<Declaration*> found;
+    class_own_member_set(class_scope, name, found);
+    if (!found.empty()) return true;
+    const Declaration* cls = class_scope->owning_decl;
+    if (!cls || cls->bases.empty()) return false;
+    bool ambiguous = false;
+    bool undecided = false;
+    collect_class_base_members(cls, name, found, ambiguous, &undecided);
+    return !found.empty() || ambiguous || undecided;
+}
+
+// Rewrite `__range_K.<name>()` into the ADL-only `<name>(__range_K)` when
+// the receiver class has neither member. Refuses (leaves the member call
+// for the IR's "method not found") when ADL finds no function of that
+// name at all, so a range with no begin anywhere is diagnosed where it
+// always was.
+bool rewrite_range_for_to_adl(SymbolTable& st, InstanceRegistry& registry,
+                              Node& call, const Scope* class_scope,
+                              Scope* scope) {
+    if (!class_scope) return false;
+    if (class_has_member_named(class_scope, "begin")
+        || class_has_member_named(class_scope, "end")) {
+        return false;
+    }
+    Node& access = *call.children[0];
+    const std::string_view name = access.children[1]->text;
+    {
+        std::vector<const Node*> args_v{access.children[0].get()};
+        auto assoc = associated_entities(args_v, st, scope, &registry);
+        if (adl_lookup_functions(name, assoc.namespaces, assoc.classes)
+                .empty()) {
+            return false;
+        }
+    }
+    NodePtr fn = std::move(access.children[1]);
+    fn->resolved_decl = nullptr;
+    fn->is_adl_only = true;
+    NodePtr recv = std::move(access.children[0]);
+    call.children[1]->children.push_back(std::move(recv));
+    call.children[0] = std::move(fn);
+    call.resolved_decl = nullptr;
+    return true;
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -14335,8 +14452,24 @@ void walk(SymbolTable& st,
         Node& callee = *node.children[0];
         const Node& args = *node.children[1];
         const Declaration* before = node.resolved_decl;
+        std::string_view range_fn;
+        const Scope* range_class = nullptr;
+        const bool range_for_call = callee.kind == NodeKind::MemberAccess
+            && range_for_member_call(node, range_fn);
         if (callee.kind == NodeKind::MemberAccess) {
-            resolve_member_call(st, registry, diagnostics, callee, here, args);
+            resolve_member_call(st, registry, diagnostics, callee, here, args,
+                                range_for_call ? &range_class : nullptr);
+        }
+        if (range_for_call && range_class
+            && rewrite_range_for_to_adl(st, registry, node, range_class,
+                                        here)) {
+            // #1931 — `callee` / `args` no longer name the live children.
+            Node& fn = *node.children[0];
+            resolve_callee(st, registry, diagnostics, fn, here,
+                           *node.children[1]);
+            node.resolved_decl = fn.resolved_decl;
+            ++resolve_overloads_change_count;
+        } else if (callee.kind == NodeKind::MemberAccess) {
             // Mirror the resolution onto the CallExpr so `infer_type`
             // reads the picked function's return type uniformly via
             // `expr.resolved_decl`. Chained calls (`a.foo().bar()`)

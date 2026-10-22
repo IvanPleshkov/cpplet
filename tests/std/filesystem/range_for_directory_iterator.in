@@ -1,0 +1,43 @@
+// #1931 — `for (auto& e : fs::directory_iterator(p))`: a directory
+// iterator has no member `begin` / `end`; the range-for finds the
+// non-member `begin(directory_iterator)` / `end(directory_iterator)`
+// of [fs.dir.itr.nonmembers] by ADL ([stmt.ranged]/1.3). Same for the
+// recursive iterator. 42 = passed; failing checks number from 50.
+
+#include <filesystem>
+#include <string>
+
+namespace fs = std::filesystem;
+
+int main() {
+    const fs::path base("test_output/cpplet_fs_range_for_1931");
+    fs::remove_all(base);
+    if (!fs::create_directory(base)) return 50;
+    if (!fs::create_directory(base / fs::path("a"))) return 51;
+    if (!fs::create_directory(base / fs::path("b"))) return 52;
+    if (!fs::create_directory(base / fs::path("a") / fs::path("x"))) {
+        return 53;
+    }
+
+    int a = 0, b = 0, other = 0, total = 0;
+    for (auto& e : fs::directory_iterator(base)) {
+        const std::string name = e.path().filename().string();
+        if (name == "a") ++a;
+        else if (name == "b") ++b;
+        else ++other;
+        ++total;
+        if (total > 10) break;
+    }
+
+    int rtotal = 0, x = 0;
+    for (const auto& e : fs::recursive_directory_iterator(base)) {
+        if (e.path().filename().string() == "x") ++x;
+        ++rtotal;
+        if (rtotal > 10) break;
+    }
+
+    fs::remove_all(base);
+    if (a != 1 || b != 1 || other != 0 || total != 2) return 54;
+    if (x != 1 || rtotal != 3) return 55;
+    return 42;
+}
