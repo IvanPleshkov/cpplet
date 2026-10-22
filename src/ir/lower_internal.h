@@ -2554,6 +2554,21 @@ private:
         const std::vector<const Node*>* arg_asts,
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit);
+    // #1944 — [over.match.best]/2: a constructor TEMPLATE whose
+    // conversion sequences are BETTER than the crowned concrete ctor's
+    // wins; the non-template preference (/2.4) only breaks a TIE. The
+    // concrete pickers never see a template (it owns no `Function` until
+    // instantiated), so `V(const bool&)` beat `template V(const T&)` for
+    // an `int` argument through the boolean conversion. Hands back
+    // `crowned` unchanged unless the instantiated template scores
+    // STRICTLY higher on the same scorer; runs only when `crowned` is
+    // not already an exact match at every position.
+    Function* prefer_better_ctor_template(
+        Class* cls, Function* crowned,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<bool>* arg_is_null,
+        const Node& args_holder, const Node& loc_src,
+        bool allow_explicit);
     // The [over.match.copy]/1 diagnosis both routes emit, deduplicated
     // per site through `deleted_call_reported_`.
     void report_blocked_explicit_init(const Node& site, Class* cls);

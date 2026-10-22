@@ -5189,6 +5189,21 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     Function* ctor = callable_select::pick_constructor_by_types(
         class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
         allow_explicit, &null_args);
+    // #1944 — a better-matching constructor TEMPLATE beats it
+    // ([over.match.best]/2.1 before the /2.4 non-template tiebreak).
+    // Not under the probe: only deduction could tell, and it
+    // instantiates.
+    if (ctor && !probe) {
+        Node ctor_args;
+        ctor_args.kind = NodeKind::ArgList;
+        ctor_args.start_loc = src.start_loc;
+        ctor_args.end_loc = src.end_loc;
+        ctor_args.children.push_back(deep_copy(deduce_src));
+        ctor = prefer_better_ctor_template(class_t->class_def, ctor,
+                                           {pick_probe_t}, &null_args,
+                                           ctor_args, deduce_src,
+                                           allow_explicit);
+    }
     // #1062 — the ctor the UNFILTERED pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // gates below can vet it exactly like a real pick and the program

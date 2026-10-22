@@ -3874,6 +3874,76 @@ Function* Lowerer::prefer_forwarding_ctor_template(
     return tf;
 }
 
+// #1944 — contract in lower_internal.h.
+Function* Lowerer::prefer_better_ctor_template(
+        Class* cls, Function* crowned,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<bool>* arg_is_null,
+        const Node& args_holder, const Node& loc_src,
+        bool allow_explicit) {
+    if (!crowned || !cls || !cls->ast_back || crowned->is_template_instance
+        || !callable_select::class_declares_ctor_template(cls)) {
+        return crowned;
+    }
+    // Narrow on purpose (the [over.match.best]/2.1-vs-2.4 question for
+    // SCALAR arguments, the `V(const bool&)` / `V(5)` shape): a
+    // class-typed argument is the forwarding tiebreak's
+    // (`prefer_forwarding_ctor_template`) and the copy / move
+    // constructor's business, and a CONSTRAINED template is refused
+    // outright for the reason that tiebreak gives — `evaluate_
+    // constraint` is fail-open on the shapes it cannot introspect.
+    for (TypePtr t : arg_types) {
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t || t->kind == TypeKind::Struct || t->kind == TypeKind::Array) {
+            return crowned;
+        }
+    }
+    auto score = [&](const Function& f, std::vector<int>* per) -> int {
+        int sum = 0;
+        for (std::size_t i = 0; i < arg_types.size(); ++i) {
+            const bool null_i = arg_is_null && i < arg_is_null->size()
+                && (*arg_is_null)[i];
+            const int s = callable_select::ctor_param_score(
+                f, i, arg_types[i], /*allow_udc=*/false, null_i);
+            if (s < 0) return -1;
+            if (per) per->push_back(s);
+            sum += s;
+        }
+        return sum;
+    };
+    const int crowned_sum = score(*crowned, nullptr);
+    if (crowned_sum < 0) return crowned;
+    // Only a crowned ctor that CONVERTS some argument can be beaten,
+    // and only then is instantiating the template (a side effect: the
+    // instance joins `cls->methods`) worth it — `Box(int)` for an `int`
+    // is exact and stays alone.
+    bool converts = false;
+    for (std::size_t i = 0; i < arg_types.size() && !converts; ++i) {
+        TypePtr at = arg_types[i];
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        TypePtr pt = i + 1 < crowned->params.size() && crowned->params[i + 1]
+            ? crowned->params[i + 1]->type : TypePtr{};
+        if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+        converts = !pt || pt != at;
+    }
+    if (!converts) return crowned;
+    Function* tf = try_instantiate_ctor_template(
+        cls, args_holder, loc_src,
+        CtorTemplateConstraints::RequireUnconstrained);
+    if (!tf || tf == crowned || (!allow_explicit && tf->is_explicit)) {
+        return crowned;
+    }
+    const int tf_sum = score(*tf, nullptr);
+    // A BETTER conversion sequence, not a scorer nuance: the template
+    // must win by a whole rank band (an exact / promotion binding
+    // against a conversion — `int` → `const int&` 65 vs `int` → `bool`
+    // 30); one point (a reference-binding bonus, 60 vs 61 for
+    // `string_view(const char*)` against an SFINAE-excluded range
+    // template this check cannot see) is no evidence.
+    constexpr int kBetterSequenceMargin = 10;
+    return tf_sum >= crowned_sum + kBetterSequenceMargin ? tf : crowned;
+}
+
 // #1092 — the one constructor selector for initialising a class object
 // from a positional argument list (contract in lower_internal.h).
 // Everything here was `build_class_ctor_call_block`'s inline body until
@@ -4004,6 +4074,11 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             cls, out.ctor, arg_types, /*arg_asts=*/nullptr, args_holder,
             loc_src, allow_explicit);
     }
+    // #1944 — a better-matching constructor TEMPLATE beats the crowned
+    // concrete ctor ([over.match.best]/2.1 before /2.4).
+    out.ctor = prefer_better_ctor_template(cls, out.ctor, arg_types,
+                                           &arg_is_null, args_holder,
+                                           loc_src, allow_explicit);
     // Member-template ctor fallback: when no concrete ctor
     // matches, walk the class's AST for `template<…> Cls(…)`
     // ctors, deduce template args from the arg expressions,

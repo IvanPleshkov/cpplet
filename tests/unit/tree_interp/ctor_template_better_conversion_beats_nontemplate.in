@@ -1,0 +1,30 @@
+// #1944 — [over.match.best]/2: a constructor TEMPLATE whose deduced
+// parameter binds the argument EXACTLY beats a non-template that needs a
+// conversion; the non-template preference (/2.4) only breaks a tie. With
+// `V(const bool&)` beside `template<class T> V(const T&)`, an `int` /
+// `long` / `short` / `double` argument picks the template (it used to run
+// the bool constructor through the boolean conversion), a `bool` the
+// non-template — by-value parameter, direct-, copy-init and return.
+struct V {
+    int k;
+    V(const bool&) : k(1) {}
+    template<class T> V(const T&) : k(2) {}
+};
+int f(V v) { return v.k; }
+V r(long x) { return x; }
+int main() {
+    if (f(true) != 1) return 50;
+    if (f(5) != 2) return 51;
+    if (f(5L) != 2) return 52;
+    short s = 3;
+    if (f(s) != 2) return 53;
+    if (f(1.5) != 2) return 54;
+    V d(5);
+    if (d.k != 2) return 55;
+    V c = 5;
+    if (c.k != 2) return 56;
+    V b = true;
+    if (b.k != 1) return 57;
+    if (r(4).k != 2) return 58;
+    return 42;
+}
