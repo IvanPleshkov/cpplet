@@ -6127,9 +6127,18 @@ bool spec_args_match(const Declaration& spec, const Node& explicit_args) {
     if (spec_args.kind != NodeKind::TemplateArgList) return false;
     if (explicit_args.kind != NodeKind::TemplateArgList) return false;
     if (spec_args.children.size() != explicit_args.children.size()) return false;
+    // #1859 — STRUCTURAL equality is not identity: a local class of a
+    // function template is one class per instance of its enclosing
+    // function, so `cnt<Z*>()` in `f<int>` and in `f<char>` write the
+    // same `Z*` text over two different `Z`s (keys `cnt<f<int>()::Z*>`
+    // and `cnt<f<char>()::Z*>`). Compared by `types_equal` alone, the
+    // first instance's bare-name alias matched the second call too and
+    // swallowed it — `f<char>` called `f<int>`'s counter. The pin-aware
+    // check (#1454) asks the canonical speller only when the pins
+    // differ, so every other spec keeps its historical answer.
     for (std::size_t i = 0; i < spec_args.children.size(); ++i) {
-        if (!types_equal(*spec_args.children[i],
-                         *explicit_args.children[i])) {
+        if (!types_equal_with_identity(*spec_args.children[i],
+                                       *explicit_args.children[i])) {
             return false;
         }
     }

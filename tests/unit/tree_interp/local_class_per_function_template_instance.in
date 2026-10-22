@@ -1,0 +1,54 @@
+// #1859 — a local class (or enum) of a function template is a DISTINCT
+// type per instance of the enclosing function ([temp.spec]/[class.local]):
+// `f<int>()::Z` and `f<char>()::Z` are two types, so a template
+// specialised on them must be two specialisations with two statics.
+template<class T> int cnt() { static int c = 0; return ++c; }
+
+// 1. the issue repro: function template over a pointer to the local class
+template<class T> int f() { struct Z { int q; }; return cnt<Z*>(); }
+
+// 2. a class template over the local class, with a static counter
+template<class T> struct Box { static int n; static int bump() { return ++n; } };
+template<class T> int Box<T>::n = 0;
+template<class T> int g() { struct Z { int q; }; return Box<Z>::bump(); }
+
+// 3. a local enum
+template<class T> int h() { enum E { A, B }; return cnt<E>(); }
+
+// 4. a nested local class
+template<class T> int k() {
+    struct Outer { struct Inner { int v; }; };
+    return cnt<typename Outer::Inner>();
+}
+
+// 5. a local class in a member function template of a class template
+template<class U> struct Host {
+    template<class T> int m() { struct L { int w; }; return cnt<L>(); }
+};
+
+int main() {
+    // 1 + 6. three instances of the issue's shape
+    if (f<int>() != 1) return 50;
+    if (f<char>() != 1) return 51;
+    if (f<long>() != 1) return 52;
+    if (f<int>() != 2) return 53;      // same instance -> same static
+
+    if (g<int>() != 1) return 54;
+    if (g<char>() != 1) return 55;
+    if (g<int>() != 2) return 56;
+
+    if (h<int>() != 1) return 57;
+    if (h<char>() != 1) return 58;
+    if (h<long>() != 1) return 59;
+
+    if (k<int>() != 1) return 60;
+    if (k<char>() != 1) return 61;
+
+    Host<int> hi;
+    Host<char> hc;
+    if (hi.m<int>() != 1) return 62;
+    if (hi.m<char>() != 1) return 63;
+    if (hc.m<int>() != 1) return 64;
+    if (hi.m<int>() != 2) return 65;
+    return 42;
+}
