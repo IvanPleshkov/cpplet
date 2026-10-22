@@ -1818,32 +1818,55 @@ ConstraintResult eval_requires_expr(const Node& re,
 // single definition shared with the canonical-name NTTP folder.
 using semantics::sizeof_of_type_ast;
 
-// #1911 — `sizeof` of an EMPTY class: a class with no base, no
-// virtual member and no non-static data member has size 1
-// ([class]/7 + [expr.sizeof]/2 make it non-zero; every ABI cpplet
-// mirrors — and the interpreter's own `sizeof` — says 1). That is the
-// shape of a capture-less closure (`requires (sizeof(F) > 1000)` with
-// `F` a lambda's type) and of every tag / policy class. Anything the
-// member walk does not recognise — a data member, a base, `virtual`, a
-// declaration kind not listed — answers -1 (unknown), never a guess.
-std::int64_t sizeof_of_empty_class(const Node& t) {
-    if (t.kind != NodeKind::NameRef || !t.resolved_decl) return -1;
+// #1911 / #2247 — `sizeof` of a class the member walk can lay out by
+// the ordinary rules ([class.mem], [expr.sizeof]/2): no base, nothing
+// `virtual`, no `alignas`, non-static data members of built-in, pointer,
+// reference, enum-free array or (recursively) such class type, each at
+// its natural alignment, the whole rounded up to the largest one; an
+// empty class is 1 ([class]/7). That covers a capture-less closure
+// (`requires (sizeof(F) > 1000)`), every tag / policy class and plain
+// data (`concept Small = sizeof(T) == 1;` over `struct Z { int a, b; }`
+// — before #2247 only the EMPTY class folded, so the atom stayed
+// undecided). Anything the walk does not recognise answers -1
+// (unknown), never a guess. The IR's own `sizeof` still ignores padding
+// (#785); this folder answers what the standard layout says.
+struct ClassLayout { std::int64_t size = -1; std::int64_t align = 1; };
+
+ClassLayout layout_of_member_type(const Node& t, int depth);
+
+ClassLayout layout_of_simple_class(const Node& t, int depth) {
+    if (depth > 8 || t.kind != NodeKind::NameRef || !t.resolved_decl) {
+        return {};
+    }
     const Declaration* d = canonical_class_decl(t.resolved_decl);
     if (!d || d->kind != DeclKind::Type || d->is_template
         || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl
         || d->ast_node->has_alignment_spec) {          // r2: alignas(N)
-        return -1;
+        return {};
     }
+    const bool is_union = d->ast_node->keyword_id == KeywordId::Union;
     const Node* body = nullptr;
     for (const auto& c : d->ast_node->children) {
         if (!c) continue;
         if (c->kind == NodeKind::BaseSpec
             || c->kind == NodeKind::BaseSpecList) {
-            return -1;
+            return {};
         }
         if (c->kind == NodeKind::ClassBody) body = c.get();
     }
-    if (!body) return -1;
+    if (!body) return {};
+    std::int64_t size = 0;
+    std::int64_t align = 1;
+    bool any_member = false;
+    auto add_member = [&](const ClassLayout& m) {
+        any_member = true;
+        if (m.align > align) align = m.align;
+        if (is_union) {
+            if (m.size > size) size = m.size;
+            return;
+        }
+        size = (size + m.align - 1) / m.align * m.align + m.size;
+    };
     for (const auto& m : body->children) {
         if (!m) continue;
         switch (m->kind) {
@@ -1854,6 +1877,18 @@ std::int64_t sizeof_of_empty_class(const Node& t) {
             case NodeKind::AccessSpec: case NodeKind::StaticAssertDecl:
             case NodeKind::EnumDecl:
                 continue;
+            case NodeKind::VarDecl: {
+                // A non-static data member: `(VarDecl type name [init])`.
+                if (m->has_alignment_spec || m->children.size() < 2
+                    || !m->children[0]) {
+                    return {};
+                }
+                const ClassLayout ml = layout_of_member_type(*m->children[0],
+                                                             depth + 1);
+                if (ml.size < 0) return {};
+                add_member(ml);
+                continue;
+            }
             case NodeKind::ClassDecl: {
                 // A NAMED nested class is a member type; an ANONYMOUS
                 // union / struct member is a data member (r2: `struct
@@ -1866,14 +1901,14 @@ std::int64_t sizeof_of_empty_class(const Node& t) {
                         named = true;
                     }
                 }
-                if (!named || m->has_alignment_spec) return -1;
+                if (!named || m->has_alignment_spec) return {};
                 continue;
             }
             case NodeKind::DeclModifierList: {
                 bool is_static = false;
                 for (const auto& k : m->children) {
                     if (!k || k->kind != NodeKind::TokenKw) continue;
-                    if (k->keyword_id == KeywordId::Virtual) return -1;
+                    if (k->keyword_id == KeywordId::Virtual) return {};
                     if (k->keyword_id == KeywordId::Static) is_static = true;
                 }
                 if (is_static) continue;
@@ -1885,13 +1920,47 @@ std::int64_t sizeof_of_empty_class(const Node& t) {
                              || last->kind == NodeKind::CtorDef)) {
                     continue;          // inline / constexpr / explicit …
                 }
-                return -1;
+                return {};
             }
             default:
-                return -1;
+                return {};
         }
     }
-    return 1;
+    if (!any_member) return {1, 1};
+    size = (size + align - 1) / align * align;
+    return {size, align};
+}
+
+ClassLayout layout_of_member_type(const Node& t, int depth) {
+    switch (t.kind) {
+        case NodeKind::ReferenceType:   // a reference member is a pointer slot
+        case NodeKind::PointerType:
+            return {8, 8};
+        case NodeKind::QualifiedType:
+            return t.children.empty() || !t.children[0]
+                ? ClassLayout{} : layout_of_member_type(*t.children[0], depth);
+        case NodeKind::ArrayType: {
+            if (t.children.size() < 2 || !t.children[0] || !t.children[1]
+                || t.children[1]->kind != NodeKind::IntegerLit
+                || t.children[1]->int_value <= 0) {
+                return {};
+            }
+            const ClassLayout e = layout_of_member_type(*t.children[0], depth);
+            if (e.size < 0) return {};
+            return {e.size * t.children[1]->int_value, e.align};
+        }
+        case NodeKind::BuiltinType: {
+            const std::int64_t sz = sizeof_of_type_ast(t);
+            if (sz <= 0) return {};
+            return {sz, sz > 16 ? 16 : sz};
+        }
+        default:
+            return layout_of_simple_class(t, depth);
+    }
+}
+
+std::int64_t sizeof_of_simple_class(const Node& t) {
+    return layout_of_simple_class(t, 0).size;
 }
 
 // Rewrite every `sizeof(<builtin-type-shape>)` inside an already
@@ -2052,7 +2121,7 @@ void fold_sizeof_in_place(Node& n) {
     }
     if (n.children.size() != 1 || !n.children[0]) return;
     std::int64_t sz = sizeof_of_type_ast(*n.children[0]);
-    if (sz < 0) sz = sizeof_of_empty_class(*n.children[0]);
+    if (sz < 0) sz = sizeof_of_simple_class(*n.children[0]);
     if (sz < 0) return;
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
@@ -2329,6 +2398,11 @@ bool evaluate_concept_id_to_bool(const Node& tid,
         evaluate_constraint(tid, empty_m, empty_p, st, scope);
     head->resolved_decl = saved;
     if (leaf) leaf->resolved_decl = leaf_saved;
+    // #2247 — an UNDECIDED verdict (an atom no folder could compute:
+    // `sizeof(Z)` of a class the semantic folder cannot size) is no
+    // answer; reporting its fail-open `satisfied` made `if constexpr
+    // (Small<Z>)` keep the TRUE arm for a class of any size.
+    if (cr.undecided) return false;
     out = cr.satisfied;
     return true;
 }

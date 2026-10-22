@@ -1,0 +1,8 @@
+// #2247 — the issue repro: `Small<Z>` with `Z { int a, b; }` is false.
+template<class T> concept Small = sizeof(T) == 1;
+struct Z { int a, b; };
+template<class T> int g() {
+    if constexpr (Small<T>) return 1;
+    else return 3;
+}
+int main() { return g<Z>() == 3 && g<char>() == 1 ? 42 : 50; }

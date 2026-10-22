@@ -921,7 +921,7 @@ struct NodePayload {
     // alignas-spec rule re-emits): the class carries an alignment
     // specifier (`struct alignas(8) E {}`). Semantics does not model
     // alignment; the flag only lets a consumer that reasons about the
-    // class's SIZE (constraint.cpp `sizeof_of_empty_class`) decline
+    // class's SIZE (constraint.cpp `sizeof_of_simple_class`) decline
     // instead of answering 1 for a class whose size it does not know.
     bool has_alignment_spec = false;
     // #2214: numeric UDL spelling is valid for raw/pack protocols even when
