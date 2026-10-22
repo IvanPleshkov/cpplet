@@ -1,0 +1,129 @@
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef m))))
+  (VarDecl
+    (MemberPointerType
+      (BuiltinType int)
+      (NameRef S -> S@6:1))
+    (NameRef pm)
+    (UnaryOp &
+      (QualifiedName -> m@6:12
+        (NameRef S -> S@6:1)
+        (NameRef m))))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef g)
+    (IntegerLit 0))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef q)
+        (UnaryOp &
+          (NameRef g -> g@8:1)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (IntegerLit 1))
+      (VarDecl
+        (NameRef S -> S@6:1)
+        (NameRef s)
+        (InitList
+          (IntegerLit 1)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k1)
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef q -> q@10:3)
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (BinaryOp -
+            (ParenExpr
+              (NameRef c -> c@10:16))
+            (IntegerLit 1))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k2)
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef q -> q@10:3)
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (BinaryOp .*
+            (ParenExpr
+              (NameRef s -> s@10:27))
+            (NameRef pm -> pm@7:1))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k3)
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef q -> q@10:3)
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (PostfixUnaryOp ++
+            (ParenExpr
+              (NameRef c -> c@10:16)))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k4)
+        (BinaryOp >
+          (BinaryOp <
+            (UnaryOp -
+              (NameRef c -> c@10:16))
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (ParenExpr
+            (IntegerLit 0))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k5)
+        (BinaryOp >
+          (BinaryOp <
+            (BinaryOp +
+              (NameRef c -> c@10:16)
+              (NameRef c -> c@10:16))
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (BinaryOp -
+            (BinaryOp *
+              (ParenExpr
+                (NameRef c -> c@10:16))
+              (IntegerLit 2))
+            (IntegerLit 1))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k6)
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef q -> q@10:3)
+            (NameRef g -> g@8:1))
+          (BinaryOp -
+            (ParenExpr
+              (NameRef c -> c@10:16))
+            (IntegerLit 1))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k7)
+        (BinaryOp >
+          (BinaryOp <
+            (BinaryOp *
+              (NameRef c -> c@10:16)
+              (NameRef q -> q@10:3))
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (BinaryOp <<
+            (ParenExpr
+              (NameRef c -> c@10:16))
+            (IntegerLit 1))))
+      (ReturnStmt
+        (IntegerLit 0)))))

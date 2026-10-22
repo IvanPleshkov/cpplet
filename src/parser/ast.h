@@ -963,6 +963,20 @@ struct NodePayload {
     // instantiated body is a COPY of a pattern that may still carry
     // the unresolved ambiguity.
     bool ambig_prefix_left = false;
+    // #2055 — set on the `Ambiguous` `template-id-ambig` builds for
+    // `nm < arg > ( tail )`. Its relational alternative
+    // `(nm < arg) > (tail)` is a closed subtree, but the whole node sits
+    // in the tree where the CALL reading belongs — a postfix-expression,
+    // so an operator binding tighter than `<` / `>` on either side
+    // (`… > (c) - 1`, `x + nm < …`, `-nm < …`, `… > (c)++`) took the
+    // Ambiguous as ONE operand. resolver.cpp's walk re-associates after
+    // a relational collapse: the flag stays on the collapsed `>` node
+    // (and on every node a rotation rebuilds it into), and a tighter
+    // neighbour is moved INTO the chain — into its right operand from
+    // the tail side, onto its leftmost operand from the head side. A
+    // CALL collapse clears it. Payload, because an instantiated body is
+    // a COPY of a pattern that may still carry the unresolved node.
+    bool ambig_rel_chain = false;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
     // as a parameter pack (`typename... Ts` / `Args... args`). The

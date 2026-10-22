@@ -183,6 +183,11 @@ public:
         outer_cmp->children.push_back(std::move(rhs_paren));
 
         auto amb = fresh(NodeKind::Ambiguous, *nm, *tail);
+        // #2055 — this node occupies the slot of the CALL reading (a
+        // postfix-expression): a tighter operator to its left or right
+        // binds to the whole node. The resolver re-associates the
+        // relational reading when it wins (resolver.cpp walk).
+        amb->ambig_rel_chain = true;
         amb->children.push_back(std::move(call));
         amb->children.push_back(std::move(outer_cmp));
         return {index_alive_offset(p, i, 4) + 1 - i, std::move(amb)};

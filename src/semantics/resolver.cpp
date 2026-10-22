@@ -178,6 +178,9 @@ bool try_resolve_template_ambig(Node& amb, Scope* current,
         chosen = std::move(amb.children[1]);   // binary-op chain
     }
     collapse_to(amb, std::move(chosen));
+    // #2055 — only the RELATIONAL reading needs re-association; a call
+    // is a postfix-expression and already sits where it belongs.
+    if (any_template) amb.ambig_rel_chain = false;
     return true;
 }
 
@@ -304,11 +307,144 @@ bool try_functype_template_arg(Node& call, Scope* current,
     return true;
 }
 
+// ---- #2055 — re-associating a relational `template-id-ambig` collapse.
+//
+// `template-id-ambig` folds `nm < arg > ( tail )` into ONE node in the
+// slot of its CALL reading, a postfix-expression. Every operator that
+// binds tighter than `<` / `>` around it therefore took the whole node
+// as its operand: `q < &g > (c) - 1` arrived as `(Amb) - 1`, and
+// `x + y < &g > (0)` as `x + (Amb)`. That is right for the call and
+// wrong for the comparison, which [expr.rel] makes a relational-
+// expression whose operands are shift-expressions: once the relational
+// reading wins, the tighter neighbour belongs INSIDE the chain —
+// `(q < &g) > ((c) - 1)`, `((x + y) < &g) > (0)`. The parser cannot
+// build that alternative itself (the neighbour is outside its match
+// window, and not yet folded when it fires), so it stamps the node
+// `ambig_rel_chain` and the rotation happens here, right after the
+// lookup that picks the reading — the #1494 model.
+
+// Is `n` a relational chain a `template-id-ambig` collapse produced
+// (possibly already re-associated): `>(<(L, arg), R)`?
+bool is_ambig_rel_chain(const Node* n) {
+    return n && n->ambig_rel_chain && n->kind == NodeKind::BinaryOp
+        && n->punct_id == PunctuatorId::Greater
+        && n->children.size() == 2 && n->children[0] && n->children[1]
+        && n->children[0]->kind == NodeKind::BinaryOp
+        && n->children[0]->children.size() == 2
+        && n->children[0]->children[0];
+}
+
+// Binary operators that bind tighter than `<` / `>` ([expr.mptr.oper]
+// through [expr.spaceship]): pm, multiplicative, additive, shift and
+// three-way.
+bool binds_tighter_than_relational(PunctuatorId p) {
+    switch (p) {
+        case PunctuatorId::DotStar: case PunctuatorId::ArrowStar:
+        case PunctuatorId::Star: case PunctuatorId::Slash:
+        case PunctuatorId::Percent:
+        case PunctuatorId::Plus: case PunctuatorId::Minus:
+        case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+        case PunctuatorId::Spaceship:
+            return true;
+        default:
+            return false;
+    }
+}
+
+void settle_rel_chain(Node& n, Scope* here, const SymbolTable& st);
+
+// Bring the operand `c` to its final shape before its parent looks at
+// it: resolve it if it is a stamped Ambiguous, re-associate it if it is
+// itself a tighter operator over one.
+void settle_rel_operand(Node& c, Scope* here, const SymbolTable& st) {
+    if (c.kind == NodeKind::Ambiguous) {
+        if (c.ambig_rel_chain) resolve_one(c, here, st);
+        return;
+    }
+    settle_rel_chain(c, here, st);
+}
+
+// Tail side: `n`'s FIRST child is the chain `>(<(L, a), T)`. `n` binds
+// tighter, so it applies to `T`: `n(chain, rest…)` becomes
+// `>(<(L, a), n(T, rest…))`, rebuilt in place.
+void rotate_rel_tail(Node& n) {
+    NodePtr chain = std::move(n.children[0]);
+    auto inner = std::make_unique<Node>();
+    copy_node_payload(*inner, n, CopyResolvedDecl::Yes);
+    inner->children = std::move(n.children);
+    inner->children[0] = std::move(chain->children[1]);
+    inner->start_loc = inner->children[0]->start_loc;
+    const SourceLocation start = n.start_loc;
+    chain->children[1] = std::move(inner);
+    copy_node_payload(n, *chain, CopyResolvedDecl::Yes);
+    n.children = std::move(chain->children);
+    n.start_loc = start;
+    n.ambig_rel_chain = true;
+}
+
+// Head side: `n`'s LAST child is the chain `>(<(L, a), T)`. `n` binds
+// tighter, so it applies to `L`: `n(…, chain)` becomes
+// `>(<(n(…, L), a), T)`, rebuilt in place.
+void rotate_rel_head(Node& n) {
+    NodePtr chain = std::move(n.children.back());
+    Node& lt = *chain->children[0];
+    auto inner = std::make_unique<Node>();
+    copy_node_payload(*inner, n, CopyResolvedDecl::Yes);
+    inner->children = std::move(n.children);
+    inner->children.back() = std::move(lt.children[0]);
+    inner->end_loc = inner->children.back()->end_loc;
+    const SourceLocation start = n.start_loc;
+    lt.start_loc = start;
+    lt.children[0] = std::move(inner);
+    copy_node_payload(n, *chain, CopyResolvedDecl::Yes);
+    n.children = std::move(chain->children);
+    n.start_loc = start;
+    n.ambig_rel_chain = true;
+}
+
+// Re-associate `n` with a stamped relational chain among its operands,
+// innermost first, so `x + q < &g > (c) * 2 - 1` settles bottom-up into
+// `((x + q) < &g) > (((c) * 2) - 1)`.
+void settle_rel_chain(Node& n, Scope* here, const SymbolTable& st) {
+    for (const auto& c : n.children) {
+        if (!c) return;
+    }
+    if (n.kind == NodeKind::BinaryOp && n.children.size() == 2
+        && binds_tighter_than_relational(n.punct_id)) {
+        settle_rel_operand(*n.children[0], here, st);
+        if (is_ambig_rel_chain(n.children[0].get())) {
+            rotate_rel_tail(n);
+            return;
+        }
+        settle_rel_operand(*n.children[1], here, st);
+        if (is_ambig_rel_chain(n.children[1].get())) rotate_rel_head(n);
+        return;
+    }
+    // A prefix unary operator over the chain applies to its head:
+    // `-p < &g > (0)` is `((-p) < &g) > (0)`.
+    if (n.kind == NodeKind::UnaryOp && n.children.size() == 1) {
+        settle_rel_operand(*n.children[0], here, st);
+        if (is_ambig_rel_chain(n.children[0].get())) rotate_rel_head(n);
+        return;
+    }
+    // A postfix operator / call after `( tail )` applies to the tail:
+    // `q < &g > (c)++` is `(q < &g) > ((c)++)`.
+    if ((n.kind == NodeKind::PostfixUnaryOp && n.children.size() == 1)
+        || (n.kind == NodeKind::CallExpr && !n.children.empty())) {
+        settle_rel_operand(*n.children[0], here, st);
+        if (is_ambig_rel_chain(n.children[0].get())) rotate_rel_tail(n);
+        return;
+    }
+}
+
 void walk(SymbolTable& st, Node& node, Scope* current) {
     // Update the scope cursor when entering a scope-introducing node.
     Scope* here = current;
     Scope* maybe = st.scope_for(&node);
     if (maybe) here = maybe;
+
+    // #2055 — see `settle_rel_chain` above.
+    settle_rel_chain(node, here, st);
 
     // #1494 — the PREFIX-left rotation. `cast-unary-ambig`'s `*` / `&`
     // arm matches `( Name ) * x` and cannot see the prefix operator

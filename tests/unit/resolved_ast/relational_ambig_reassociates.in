@@ -1,0 +1,19 @@
+// #2055 — when the RELATIONAL reading of a template-id-ambig node wins
+// (the head is a variable), the resolver moves a tighter neighbouring
+// operator INTO the chain: tail side into its right operand, head side
+// onto its leftmost operand. Expected: every initialiser below is a
+// `>` at the top.
+struct S { int m; };
+int S::*pm = &S::m;
+int g = 0;
+int main() {
+  int* q = &g; int c = 1; S s{1};
+  int k1 = q < &g > (c) - 1;
+  int k2 = q < &g > (s).*pm;
+  int k3 = q < &g > (c)++;
+  int k4 = -c < &g > (0);
+  int k5 = c + c < &g > (c) * 2 - 1;
+  int k6 = q < g > (c) - 1;
+  int k7 = c * q < &g > (c) << 1;
+  return 0;
+}
