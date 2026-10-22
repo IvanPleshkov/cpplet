@@ -7914,6 +7914,32 @@ bool param_provably_cannot_bind(const Node& param_type, const Node& arg_type,
     return class_binds_only_its_own_type(acls);
 }
 
+// #2133 — a member use on a concrete class whose using-declaration of
+// `name` names a base instance lookup cannot determine
+// (`class_using_set_undecided`): its set still holds a base TEMPLATE's
+// primary entry, which the IR replaces by name — silently picking a
+// derived overload that the using-declaration's member should have
+// beaten. Recorded like an unviable call, so it reports only when the
+// resolve fixpoint has converged and only for TU-root code.
+void note_undecided_using(const Scope* class_scope, std::string_view name,
+                          const Node& at) {
+    if (!g_record_unviable || g_template_body_depth || g_requirement_depth
+        || !class_scope) {
+        return;
+    }
+    if (!class_using_set_undecided(class_scope, name)) return;
+    UnviableCall rec;
+    rec.loc.line = static_cast<std::uint32_t>(at.start_loc.line);
+    rec.loc.column = static_cast<std::uint32_t>(at.start_loc.column);
+    std::string cls = class_scope->owning_decl
+        ? std::string(class_scope->owning_decl->name) : std::string("?");
+    rec.message = "cannot determine which base class instance the "
+                  "using-declaration of '" + std::string(name) + "' in '"
+        + cls + "' names (the class template is a base more than once, "
+                "or the qualifier names no instance)";
+    g_unviable_calls.push_back(std::move(rec));
+}
+
 // A cached specialization cannot rescue a call whose template parameters
 // provably cannot be deduced from braces. Report only if EVERY arity-matched
 // candidate failed for that reason; unknown candidates keep the call open.
@@ -8527,6 +8553,7 @@ static bool collect_call_operators_of_type(
     std::vector<Declaration*> own_ops;
     class_own_member_set(class_scope, std::string_view("operator()"),
                          own_ops);
+    note_undecided_using(class_scope, std::string_view("operator()"), *t);
     // #2133 — [class.member.lookup]/5: a class that declares no
     // `operator()` has its bases' merged set, by the walk member access
     // runs (a declaring base contributes ITS own set, so `G<T> : D<T>`
@@ -10175,6 +10202,9 @@ void resolve_member_call(SymbolTable& st,
     // the instance — and the IR bound the derived `f(double)`.
     std::vector<Declaration*> own_set;
     class_own_member_set(class_scope, lookup_name, own_set);
+    if (!is_dtor_call) {
+        note_undecided_using(class_scope, lookup_name, *method_name_node);
+    }
     // [class.member.lookup]/5 — the class declares nothing of that
     // name: the set is the bases' merged set, by the SAME walk
     // unqualified lookup runs (collect_from_bases, whose declaring
@@ -11117,6 +11147,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                     // `d[1]` bound the derived `operator[](double)`.
                     std::vector<Declaration*> own;
                     class_own_member_set(cs, name, own);
+                    note_undecided_using(cs, name, *args[0]);
                     for (const Declaration* d : own) {
                         if (d->kind != DeclKind::Function) continue;
                         if (d->ast_node

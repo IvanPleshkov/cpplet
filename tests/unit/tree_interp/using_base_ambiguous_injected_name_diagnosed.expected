@@ -1,0 +1,2 @@
+<unknown>:18:9: error: cannot determine which base class instance the using-declaration of 'f' in 'E' names (the class template is a base more than once, or the qualifier names no instance)
+<unknown>:19:7: error: cannot determine which base class instance the using-declaration of 'operator[]' in 'E' names (the class template is a base more than once, or the qualifier names no instance)

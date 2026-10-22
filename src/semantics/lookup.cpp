@@ -810,7 +810,43 @@ static UsingSet using_declared_member_set(const Declaration* cls,
     bool any = false;
     bool undecided = false;
     std::vector<Declaration*> acc;
-    for_each_using_decl_of(cls, member, [&](const Node& q) {
+    for_each_using_decl_of(cls, member, [&](const Node& written) {
+        // A qualifier that WRITES an alias (`using First = B<char>;
+        // using First::f;`, a `typedef`) names what the alias names —
+        // the #1283 gap 4i peel BaseSpecs use, through the resolver's
+        // pin on the written name.
+        const Node* peeled = peel_base_spec_alias(written);
+        const Node& q = peeled ? *peeled : written;
+        if (q.kind == NodeKind::NameRef || q.kind == NodeKind::QualifiedName) {
+            // A class name: an instance the name is pinned to IS the
+            // answer; a class template's own name (the injected-class-
+            // name of a base, `using B::f;`) denotes the base's ONE
+            // instance, and is undecided when the template is a base
+            // more than once. A plain class names itself: its entries
+            // are concrete and need no mapping.
+            const Declaration* d = q.resolved_decl;
+            if (!d && q.kind == NodeKind::QualifiedName && !q.children.empty()
+                && q.children.back()) {
+                d = q.children.back()->resolved_decl;
+            }
+            if (!d || d->kind != DeclKind::Type || !d->introduced_scope) return;
+            Scope* inst = nullptr;
+            if (d->is_specialization && scope_pred::is_class(d->introduced_scope)) {
+                inst = d->introduced_scope;
+            } else if (scope_pred::is_template_params(d->introduced_scope)) {
+                std::vector<Scope*> all;
+                class_template_base_instance_scopes(cls, d, all);
+                if (all.empty()) return;
+                if (all.size() == 1) inst = all.front();
+            } else {
+                return;
+            }
+            any = true;
+            if (!inst || !append_qualified_member_set(inst, member, acc)) {
+                undecided = true;
+            }
+            return;
+        }
         if (q.kind != NodeKind::TemplateId || q.children.empty()
             || !q.children[0]) {
             return;
@@ -1939,6 +1975,27 @@ void class_own_member_set(const Scope* class_scope, std::string_view name,
     if (!direct || direct->empty()) return;
     append_class_own_entries(class_scope, class_scope->owning_decl,
                              *direct, out);
+}
+
+// #2133 — lookup.h.
+bool class_using_set_undecided(const Scope* class_scope,
+                               std::string_view name) {
+    if (!scope_pred::is_class(class_scope)
+        || scope_pred::is_template_params(class_scope->parent)) {
+        return false;
+    }
+    const Declaration* owner = class_scope->owning_decl;
+    const auto* direct = class_scope->find_direct(name);
+    if (!owner || !direct) return false;
+    for (Declaration* d : *direct) {
+        if (!is_using_primary_function_entry(class_scope, owner, d)) continue;
+        std::vector<Declaration*> mapped;
+        std::unordered_set<const Declaration*> mseen;
+        if (!map_using_primary_member_to_instance(owner, d, mapped, mseen)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // #1397 — the crossing rule of the `lambda_enclosing` edge (lookup.h).

@@ -1,0 +1,21 @@
+// #2133 — the refuse path is LOUD. `B` names the injected-class-name of
+// TWO bases (B<char>, B<long>), so the using-declarations cannot say
+// which instance's members they bring in (g++: "reference to 'B' is
+// ambiguous"). cpplet used to keep the base template's primary entry,
+// and the IR's name-only fallback then silently called the derived
+// f(double) / operator[](double) (92 / 93). Now each use is rejected.
+template<class T> struct B {
+  int f(int) const { return int(sizeof(T)); }
+  int operator[](int) const { return int(sizeof(T)); }
+};
+struct E : B<char>, B<long> {
+  using B::f; using B::operator[];
+  int f(double) const { return 92; }
+  int operator[](double) const { return 93; }
+};
+int main() {
+  E e;
+  if (e.f(1) != 1) return 50;
+  if (e[1] != 1) return 51;
+  return 42;
+}

@@ -88,6 +88,17 @@ LookupResult lookup_visible_at(const SymbolTable& st,
 void class_own_member_set(const Scope* class_scope, std::string_view name,
                           std::vector<Declaration*>& out);
 
+// #2133 — true when a CONCRETE class (a plain class or an instance, never
+// a template pattern) has a using-declaration of the member FUNCTION
+// `name` whose base instance this layer cannot determine (a template
+// that is a base more than once with no qualifier telling them apart, a
+// qualifier naming nothing filed). The class's own set then still holds
+// the base template's PRIMARY entry, which no instance can execute and
+// which the IR's name-only fallback would silently replace by a hiding
+// derived overload — callers must make the use LOUD instead.
+bool class_using_set_undecided(const Scope* class_scope,
+                               std::string_view name);
+
 // The inherited half of [class.member.lookup], for a caller that has
 // already resolved the class `Declaration` itself (so the scope-chain
 // walk `lookup()` performs would be redundant) but must still see
