@@ -1,0 +1,55 @@
+// #1523 — `a = v.front()` / `back()` / `at(0)` COPY-assign from the live
+// element: the member calls return the class alias `reference`
+// (`value_type&`), an lvalue ([expr.call]/14). They used to bind the MOVE
+// assignment and leave `v[0]` moved-from. Also a `const_reference` on a
+// const vector, `typename T::reference` in a template, and a user
+// `reference get()`; `v[0]` (the operator) is the control.
+#include <vector>
+static int moves = 0;
+struct C {
+    int v;
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) {}
+    C(C&& o) : v(o.v) { o.v = -1; ++moves; }
+    C& operator=(const C& o) { v = o.v; return *this; }
+    C& operator=(C&& o) { v = o.v; o.v = -1; ++moves; return *this; }
+};
+template<class V> int via_template(V& v) {
+    C t(0);
+    typename V::reference r = v.front();
+    t = r;
+    t = v.front();
+    return v[0].v;
+}
+struct Box {
+    using reference = C&;
+    C c{9};
+    reference get() { return c; }
+};
+int main() {
+    std::vector<C> v;
+    v.push_back(C(7));
+    moves = 0;
+    C a(0);
+    a = v.front();
+    if (a.v != 7) return 50;
+    if (v[0].v != 7) return 51;
+    if (moves != 0) return 52;
+    C b(0);
+    b = v.back();
+    if (v[0].v != 7) return 53;
+    C c(0);
+    c = v.at(0);
+    if (v[0].v != 7) return 54;
+    const std::vector<C>& cv = v;
+    c = cv.front();
+    if (v[0].v != 7) return 55;
+    if (via_template(v) != 7) return 56;
+    Box bx;
+    c = bx.get();
+    if (bx.c.v != 9) return 57;
+    c = v[0];
+    if (v[0].v != 7) return 58;
+    if (moves != 0) return 59;
+    return 42;
+}

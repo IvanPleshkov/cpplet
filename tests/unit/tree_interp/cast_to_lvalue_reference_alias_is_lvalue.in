@@ -1,0 +1,28 @@
+// #1530 — a cast whose target is an ALIAS of an lvalue reference
+// (`using R = C&;`) is an lvalue ([expr.static.cast]/1): `d =
+// static_cast<R>(s)`, `d = (R)s` and `take(static_cast<R>(s))` bind the
+// COPY / `const C&` overloads and leave `s` untouched (they used to MOVE).
+struct C {
+    int v = 0;
+    C() = default;
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) {}
+    C& operator=(const C& o) { v = o.v; return *this; }
+    C& operator=(C&& o) { v = o.v; o.v = -1; return *this; }
+};
+using R = C&;
+using RR = C&&;
+int take(const C&) { return 1; }
+int take(C&&) { return 2; }
+int main() {
+    C s(7), d;
+    d = static_cast<R>(s);
+    if (s.v != 7 || d.v != 7) return 50;
+    d = (R)s;
+    if (s.v != 7) return 51;
+    if (take(static_cast<R>(s)) != 1) return 52;
+    if (take(static_cast<RR>(s)) != 2) return 53;
+    d = static_cast<RR>(s);
+    if (s.v != -1) return 54;
+    return 42;
+}

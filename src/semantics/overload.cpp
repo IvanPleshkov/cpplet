@@ -4378,6 +4378,41 @@ int list_argument_rank(int rank, bool initializer_list) {
         + (rank >= kRankUserConversion ? rank - kRankUserConversion : rank);
 }
 
+// #1523 — is the argument `arg` (whose type `infer_type` answered as
+// `inferred`) an lvalue? The shape rule, plus the one shape it cannot
+// judge: a CALL no pin names yet. A member call on a class-template
+// instance (`v.front()` with `vector<S> v`) is picked by the LOWERER, so
+// here it carries no pin and the shape rule answers "prvalue"; then
+// `a = v.front()` / `back()` / `at(0)` bound the MOVE assignment and
+// emptied the live element. `infer_type` already answered the call's
+// DECLARED return type (`reference`, `using reference = value_type&;`),
+// and `return_type_category` reads it through the alias.
+bool arg_is_lvalue(const Node& arg, const Node* inferred) {
+    if (value_category::is_lvalue_expr_shape(arg)) return true;
+    const Node* x = &arg;
+    while (x->kind == NodeKind::ParenExpr && !x->children.empty()
+           && x->children[0]) {
+        x = x->children[0].get();
+    }
+    if (x->kind != NodeKind::CallExpr || !inferred) return false;
+    // Only a call NOTHING pins: where the shape rule had the callee's
+    // declaration it already read the declared return type, and its
+    // answer (a `decltype((S{}.m))` xvalue, say) is better than the
+    // inferred type's.
+    if (x->resolved_decl) return false;
+    if (!x->children.empty() && x->children[0]) {
+        const Node& callee = *x->children[0];
+        if (callee.resolved_decl) return false;
+        if (callee.kind == NodeKind::MemberAccess
+            && callee.children.size() == 2 && callee.children[1]
+            && callee.children[1]->resolved_decl) {
+            return false;
+        }
+    }
+    return value_category::return_type_category(inferred)
+        == value_category::OpCallCategory::LValue;
+}
+
 int rank_args_vec(const Declaration& cand,
                    const std::vector<const Node*>& args,
                    SymbolTable& st,
@@ -4470,7 +4505,7 @@ int rank_args_vec(const Declaration& cand,
             inferred_local = std::move(undecayed);
             inferred_view = inferred_local.get();
         }
-        const bool lv = value_category::is_lvalue_expr_shape(*args[i]);
+        const bool lv = arg_is_lvalue(*args[i], inferred_view);
         const Node* rank_arg = inferred_view;
         const Node* rank_param = param_type;
         by_value_param_views(rank_arg, rank_param);   // #1818
@@ -5687,7 +5722,7 @@ int rank_template_candidate(const Declaration& cand,
         }
         int r = 0;
         if (inferred) {
-            const bool lv = value_category::is_lvalue_expr_shape(*args[arg_i]);
+            const bool lv = arg_is_lvalue(*args[arg_i], inferred.get());
             const Node* rank_arg = inferred.get();
             const Node* rank_param = sub.tree.get();
             by_value_param_views(rank_arg, rank_param);   // #1818
@@ -9399,7 +9434,7 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
             || fd->is_dependent || !fd->ast_node) {
             return RecvCv::Unknown;
         }
-        const Node* rt = value_category::func_return_slot(*fd->ast_node);
+        const Node* rt = value_category::decl_return_slot(*fd);
         if (!rt) return RecvCv::Unknown;
         return declared_receiver_cv(rt, pointee, st);
     }
@@ -9411,8 +9446,7 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         && e.resolved_decl->name.rfind("operator", 0) == 0
         && !e.resolved_decl->is_template && !e.resolved_decl->is_dependent
         && e.resolved_decl->ast_node) {
-        const Node* rt =
-            value_category::func_return_slot(*e.resolved_decl->ast_node);
+        const Node* rt = value_category::decl_return_slot(*e.resolved_decl);
         if (!rt) return RecvCv::Unknown;
         return declared_receiver_cv(rt, pointee, st);
     }
@@ -9576,7 +9610,7 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
             if (fd->kind != DeclKind::Function || fd->is_dependent) {
                 return RecvCat::Unknown;
             }
-            const Node* rt = value_category::func_return_slot(*fd->ast_node);
+            const Node* rt = value_category::decl_return_slot(*fd);
             if (value_category::decltype_names_lvalue_ref(rt)) {
                 return RecvCat::LValue;
             }
@@ -12072,7 +12106,7 @@ void resolve_operator(SymbolTable& st,
                 const bool is_cls =
                     operand_is_class_typed(*a, st, scope, &registry)
                     && !operand_is_enum_typed(*a, st, scope, &registry);
-                const bool lv = value_category::is_lvalue_expr_shape(*a);
+                const bool lv = arg_is_lvalue(*a, t);
                 int best = kRankIncompat;
                 auto probe = [&](const std::vector<const Node*>& ts) {
                     for (const Node* p : ts) {

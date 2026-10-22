@@ -165,6 +165,33 @@ inline const Node* func_return_slot(const Node& fa) {
     return nullptr;
 }
 
+// The return-type slot of the function `d` declares — and, #2185 /
+// #1523, when that slot is a member ALIAS the resolver has not pinned
+// yet when it asks (an instance's `using reference = value_type&;` in
+// `vector<T>::front()`, `using reference = T&&;` in
+// `move_iterator<It>::operator*`), the alias's target: the name can only
+// mean the alias of the function's own class, and its `&` / `&&` decides
+// the call's category whatever the template argument is. Unread, the
+// call fell to "prvalue" (`a = v.front()` MOVED out of the live element)
+// or to the operator's shape rule (`c = *it` copied). Every reader of a
+// FUNCTION's declared return type asks this, never `func_return_slot`.
+inline const Node* decl_return_slot(const Declaration& d) {
+    const Node* rt = d.ast_node ? func_return_slot(*d.ast_node) : nullptr;
+    if (rt && rt->kind == NodeKind::NameRef && !rt->resolved_decl
+        && d.owning_scope) {
+        auto it = d.owning_scope->by_name.find(rt->text);
+        if (it != d.owning_scope->by_name.end()) {
+            for (const Declaration* a : it->second) {
+                if (!a || a->kind != DeclKind::Type || !a->ast_node) continue;
+                if (const Node* t = ast_helpers::alias_target_of(*a->ast_node)) {
+                    return t;
+                }
+            }
+        }
+    }
+    return rt;
+}
+
 // True iff `t` is an lvalue-reference type node (`T&`, not `T&&`).
 // The parser folds the written punctuator into `punct_id`, so `&&`
 // reads back as `LogicalAnd`; a synthesised ReferenceType carrying no
@@ -440,8 +467,7 @@ inline bool is_const_qualified_expr_shape(
                 d = e.children[0]->resolved_decl;
             }
             if (!d || !d->ast_node) return false;
-            return is_const_qualified_type(func_return_slot(*d->ast_node),
-                                           reduce);
+            return is_const_qualified_type(decl_return_slot(*d), reduce);
         }
         default:
             return false;
@@ -511,28 +537,7 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
     // Only an `operatorX` pin describes THIS expression's result; any
     // other pin on an operator node is something else's bookkeeping.
     if (d->name.rfind("operator", 0) != 0) return OpCallCategory::Builtin;
-    const Node* rt = func_return_slot(*d->ast_node);
-    // #2185 — a member operator's return type spelled through a member
-    // ALIAS the resolver has not pinned yet when it asks (an instance's
-    // `using reference = T&&;` in `move_iterator<It>::operator*`): the
-    // name can only mean the alias of the operator's own class, whose
-    // `&&` / `&` decides the category whatever `T` is. Unread, the
-    // operand fell to the shape rule (`*it` is an lvalue) and `c = *it`
-    // picked the copy assignment.
-    if (rt && rt->kind == NodeKind::NameRef && !rt->resolved_decl
-        && d->owning_scope) {
-        auto it = d->owning_scope->by_name.find(rt->text);
-        if (it != d->owning_scope->by_name.end()) {
-            for (const Declaration* a : it->second) {
-                if (!a || a->kind != DeclKind::Type || !a->ast_node) continue;
-                if (const Node* t = ast_helpers::alias_target_of(*a->ast_node)) {
-                    rt = t;
-                    break;
-                }
-            }
-        }
-    }
-    return return_type_category(rt);
+    return return_type_category(decl_return_slot(*d));
 }
 
 // #2043 r2 — the value category of a CALL whose declared return type is
@@ -713,12 +718,15 @@ inline bool is_lvalue_expr_shape(const Node& e,
                 }
             }
             if (!d || !d->ast_node) return false;
-            const Node* ret = func_return_slot(*d->ast_node);
+            const Node* ret = decl_return_slot(*d);
             // #1613 — a `decltype(e)` return slot (`auto f(C& c) ->
             // decltype((c.m))`) denotes `T&` by the operand's own
             // rules; reading only a written ReferenceType called the
-            // call a prvalue and `k(f(s))` picked `k(int&&)`.
-            return is_lvalue_ref_type(ret) || decltype_names_lvalue_ref(ret);
+            // call a prvalue and `k(f(s))` picked `k(int&&)`. #1523 — and
+            // a return type spelled through an ALIAS (`reference
+            // front()`) is read through it, as the operator arm does.
+            return is_lvalue_ref_type(ret) || decltype_names_lvalue_ref(ret)
+                || return_type_category(ret) == OpCallCategory::LValue;
         }
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
@@ -732,6 +740,13 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // ReferenceType)`, and the cast is read through the
             // reference underneath — the peel bind_callsites.cpp's
             // `rhs_value_category` used to carry privately.
+            //
+            // #1530 — and a target spelled through an ALIAS (`using R =
+            // C&; static_cast<R>(s)`) is read through it: the target type
+            // is judged exactly as a call's return type is
+            // (`return_type_category` follows pinned aliases and cv
+            // wrappers), so the cast is an lvalue and `d =
+            // static_cast<R>(s)` no longer MOVES out of `s`.
             if (e.children.empty()) return false;
             {
                 const Node* t = e.children[0].get();
@@ -739,7 +754,8 @@ inline bool is_lvalue_expr_shape(const Node& e,
                        && !t->children.empty()) {
                     t = t->children[0].get();
                 }
-                return is_lvalue_ref_type(t);
+                return is_lvalue_ref_type(t)
+                    || return_type_category(t) == OpCallCategory::LValue;
             }
         case NodeKind::TernaryExpr:
             // [expr.cond]/4 — a conditional whose two RESULT arms are
@@ -941,7 +957,7 @@ inline bool is_rvalue_expr_shape_proven(const Node& e) {
             if (!d || d->kind != DeclKind::Function || !d->ast_node) {
                 return false;
             }
-            return rvalue_type(func_return_slot(*d->ast_node));
+            return rvalue_type(decl_return_slot(*d));
         }
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:

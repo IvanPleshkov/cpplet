@@ -370,7 +370,21 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
             // callee's RESOLVED DECL; this site is handed `infer_type`
             // of the expression instead, which is available at binding
             // time when the decl pin is not, so it keeps its own read.
+            //
+            // #1523 — the inferred type is the return type AS DECLARED,
+            // so `reference front()` answers the alias name `reference`
+            // (`using reference = value_type&;`), not a ReferenceType;
+            // reading every non-ReferenceType as a prvalue made
+            // `a = v.front()` / `back()` / `at(0)` pick the MOVE
+            // assignment and empty the live element. The shared reader
+            // follows aliases (and a cv wrapper) before it judges.
             if (!inferred_type) return 0;
+            switch (value_category::return_type_category(inferred_type)) {
+                case value_category::OpCallCategory::LValue:  return 1;
+                case value_category::OpCallCategory::XValue:  return 2;
+                case value_category::OpCallCategory::PRValue: return 2;
+                case value_category::OpCallCategory::Builtin: break;
+            }
             if (inferred_type->kind != NodeKind::ReferenceType) return 2;
             return inferred_type->punct_id == PunctuatorId::LogicalAnd
                        ? 2 : 1;
