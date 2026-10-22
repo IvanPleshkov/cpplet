@@ -5,7 +5,8 @@ using namespace rules;
 
 namespace {
 
-// `[NameRef|QualifiedName, <, NameRef|IntegerLit, >, ParenGroup-or-ParenExpr]`
+// `[NameRef|QualifiedName, <, NameRef|literal|&id-expression, >,
+//   ParenGroup-or-ParenExpr]`
 // → `Ambiguous { CallExpr(TemplateId, ArgList), BinaryOpChain }`.
 //
 // This is the genuinely ambiguous case: `f<a>(b)` could be a
@@ -80,10 +81,34 @@ public:
             }
             return a;
         };
+        // #2055 — an ADDRESS-OF an id-expression is the other non-type
+        // argument shape: `np<&g>(0)` (a pointer NTTP), `nt<&M::im>(m)`
+        // (a pointer-to-member NTTP — [temp.arg.nontype]/1 spells it
+        // exactly `&` qualified-id), `f<&ns::g>()`, and the
+        // parenthesised `f<(&x)>()`. Without this arm the run stayed a
+        // raw `Name < UnaryOp > ParenGroup` and `binary-op` folded it as
+        // `np < (&g > ((0) != 2))`. Both readings are kept, as for a
+        // bare NameRef, so the resolver still answers by looking `np`
+        // up: `a < &b > (c)` over a non-template `a` stays relational.
+        // Only `&` over a bare NameRef / QualifiedName qualifies —
+        // `f<&a + 1>` and friends are not id-expression shapes.
+        auto is_address_of_id = [](const Node* a) {
+            if (a && a->kind == NodeKind::ParenExpr
+                && a->children.size() == 1 && a->children[0]) {
+                a = a->children[0].get();
+            }
+            if (!a || a->kind != NodeKind::UnaryOp
+                || a->punct_id != PunctuatorId::Amp
+                || a->children.size() != 1 || !a->children[0]) return false;
+            NodeKind k = a->children[0]->kind;
+            return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+        };
+        const bool addr_arg = is_address_of_id(arg);
         const Node* core = arg->kind == NodeKind::NameRef ? arg
+                         : addr_arg                       ? arg
                                                           : literal_core(arg);
         if (!core) return {};
-        if (core->kind != NodeKind::NameRef
+        if (!addr_arg && core->kind != NodeKind::NameRef
             && core->kind != NodeKind::IntegerLit
             && core->kind != NodeKind::BoolLit
             && core->kind != NodeKind::CharLit

@@ -1,0 +1,15 @@
+// #2055 — an explicit template argument that starts with `&` (an
+// address constant / pointer-to-member constant, [temp.arg.nontype]) must
+// give `template-id-ambig` its two readings, like a bare name or a
+// literal does: the CallExpr(TemplateId) reading and the `<` / `>` chain.
+// Before the fix the run stayed raw and binary-op folded it as
+// `np < (&g > ((0) != 2))` — the template reading was gone for good.
+// The resolver picks between the two by looking the head up.
+int f1() { return np<&g>(0) != 2; }
+int f2() { return nt<&M::im>(m); }
+int f3() { return np<&ns::g>(); }
+int f4() { return np<(&g)>(0); }
+int f5() { return npk<&g, 3>(1); }
+void f6() { S<&g> s; }
+// NOT an id-expression after `&`: left to binary-op as before.
+int f7() { return a < &b[1]; }

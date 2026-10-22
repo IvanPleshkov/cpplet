@@ -1,0 +1,18 @@
+// #2055 — a function-template call whose explicit template argument
+// starts with `&` is a template-id, not a `<` / `>` relational chain:
+// `nt<&M::im>(m) != 2` used to parse as `nt < (&M::im > ((m) != 2))`
+// (cpplet 50, clang 42). The parser half is fixed (template-id-ambig,
+// pinned by tests/unit/parser/template_id_ampersand_arg); what still
+// keeps this program from running is outside the parser's angle
+// disambiguation — see the .skip file.
+// Returns 42 on success; the first failing check returns 50 upward.
+struct M { int im() const { return 2; } };
+template <int (M::*P)() const> int nt(const M& m) { return (m.*P)(); }
+template <int* P> int np(int) { return *P; }
+int g = 2;
+int main() {
+  M m;
+  if (nt<&M::im>(m) != 2) return 50;
+  if (np<&g>(0) != 2) return 51;
+  return 42;
+}

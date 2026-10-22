@@ -2661,6 +2661,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // latter is a PARSER bug, #2055 (the `f<&x>(…)` template-id
     // mis-parse: it reads as `nt < (&M::im > ((m) != 2))`, handing the
     // class operand `m` to a built-in `>`) — so they stay parked.
+    // #2055 is fixed (template-id-ambig keeps the template reading of
+    // an `&`-led argument); `typeid` (#1120) is what still parks them.
     const bool shift_armed = op == BinOp::BitShl || op == BinOp::BitShr;
     for (std::size_t side = 0; side < 2; ++side) {
         if (!kArmBuiltinOpOnClassOperand && !shift_armed) break;   // #1120

@@ -1,0 +1,129 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f1)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp !=
+          (Ambiguous
+            (CallExpr
+              (TemplateId
+                (NameRef np)
+                (TemplateArgList
+                  (UnaryOp &
+                    (NameRef g))))
+              (ArgList
+                (IntegerLit 0)))
+            (BinaryOp >
+              (BinaryOp <
+                (NameRef np)
+                (UnaryOp &
+                  (NameRef g)))
+              (ParenExpr
+                (IntegerLit 0))))
+          (IntegerLit 2)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f2)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (Ambiguous
+          (CallExpr
+            (TemplateId
+              (NameRef nt)
+              (TemplateArgList
+                (UnaryOp &
+                  (QualifiedName
+                    (NameRef M)
+                    (NameRef im)))))
+            (ArgList
+              (NameRef m)))
+          (BinaryOp >
+            (BinaryOp <
+              (NameRef nt)
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef M)
+                  (NameRef im))))
+            (ParenExpr
+              (NameRef m)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f3)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef np)
+            (TemplateArgList
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef ns)
+                  (NameRef g)))))
+          (ArgList)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f4)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (Ambiguous
+          (CallExpr
+            (TemplateId
+              (NameRef np)
+              (TemplateArgList
+                (ParenExpr
+                  (UnaryOp &
+                    (NameRef g)))))
+            (ArgList
+              (IntegerLit 0)))
+          (BinaryOp >
+            (BinaryOp <
+              (NameRef np)
+              (ParenExpr
+                (UnaryOp &
+                  (NameRef g))))
+            (ParenExpr
+              (IntegerLit 0)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f5)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef npk)
+            (TemplateArgList
+              (UnaryOp &
+                (NameRef g))
+              (IntegerLit 3)))
+          (ArgList
+            (IntegerLit 1))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f6)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef S)
+          (TemplateArgList
+            (UnaryOp &
+              (NameRef g))))
+        (NameRef s))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f7)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp <
+          (NameRef a)
+          (UnaryOp &
+            (SubscriptExpr
+              (NameRef b)
+              (IntegerLit 1))))))))

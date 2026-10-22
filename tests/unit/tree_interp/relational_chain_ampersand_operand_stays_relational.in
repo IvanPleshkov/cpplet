@@ -1,0 +1,30 @@
+// #2055 — `name < &x > (e)` is the shape of an explicit template
+// argument that starts with `&` (`np<&g>(0)`), so template-id-ambig now
+// keeps BOTH readings of it. When `name` is a VARIABLE the resolver must
+// still pick the relational chain `(name < &x) > (e)`. Before #2055 a
+// variable initialiser of this shape (`bool r1 = q < &g > (-1);`) was
+// left as raw tokens ("use of undeclared identifier 'r1'").
+// Returns 42 on success; the first failing check returns 50 upward.
+struct P { int v; };
+int g = 2;
+int arr[3] = {1, 2, 3};
+P pg{4};
+int main() {
+  int* q = &g;
+  int* lo = &arr[0];
+  // (q < &g) is false; false > -1 is true.
+  bool r1 = q < &g > (-1);
+  if (!r1) return 50;
+  // (q < &g) is false; false > 0 is false.
+  if (q < &g > (0)) return 51;
+  // `&` over a subscript is not an id-expression: plain relational.
+  int k = lo < &arr[1];
+  if (k != 1) return 52;
+  P* pp = &pg;
+  // (pp < &pg) is false; false > true is false.
+  bool r3 = pp < &pg > (pp == &pg);
+  if (r3) return 53;
+  int a = 1, b = 3, c = 0;
+  if (!((a < b) > (c))) return 54;
+  return 42;
+}
