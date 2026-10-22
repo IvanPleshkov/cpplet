@@ -1,8 +1,9 @@
-// #1931 — [stmt.ranged]/1.3: a class range with NO member named `begin`
-// or `end` is iterated through `begin(range)` / `end(range)` found by
-// argument-dependent lookup ONLY; a class with such a member keeps the
-// member calls. Returns 42 when every check passes; a failing check
-// returns its own number from 50 upward.
+// #1931 — [stmt.ranged]/1.3 (as amended by P0962R1): a class range is
+// iterated through its member calls only when class member lookup finds
+// members named BOTH `begin` and `end`; otherwise through `begin(range)`
+// / `end(range)` found by argument-dependent lookup ONLY. Returns 42
+// when every check passes; a failing check returns its own number from
+// 50 upward.
 
 namespace ns {
 // A counting iterator whose range has only free begin/end (the issue's
@@ -55,6 +56,34 @@ struct Pair {
     friend T* begin(Pair& p) { return p.a; }
     friend T* end(Pair& p) { return p.a + 2; }
 };
+
+// P0962R1 ([stmt.ranged]/1.3 as amended): the member form needs BOTH a
+// member named `begin` AND one named `end`. A lone member `begin()`, or
+// a DATA member named `begin`, still means the free begin/end.
+struct OnlyBegin {
+    int v[2];
+    int* begin() { return v + 2; }   // must NOT be used
+};
+inline int* begin(OnlyBegin& r) { return r.v; }
+inline int* end(OnlyBegin& r) { return r.v + 2; }
+struct DataBegin {
+    int v[2];
+    int begin;
+};
+inline int* begin(DataBegin& r) { return r.v; }
+inline int* end(DataBegin& r) { return r.v + 2; }
+
+// A class not visible by name from the loop: reached only through a
+// deduced type (`auto r = ns::make();`), a member's type, a deref.
+struct R { int v[2]; };
+inline int* begin(R& r) { return r.v; }
+inline int* end(R& r) { return r.v + 2; }
+inline R make() { return R{{1, 2}}; }
+inline R* get(R* p) { return p; }
+struct H { R m; };
+struct Outer2 { R rs[2]; };
+inline R* begin(Outer2& o) { return o.rs; }
+inline R* end(Outer2& o) { return o.rs + 2; }
 
 // A class WITH member begin/end: the members win over a free begin.
 struct Mem {
@@ -158,6 +187,44 @@ int main() {
     s = 0;
     for (int v : memd) s += v;
     if (s != 13) return 62;
+
+    // 63: only a member `begin()` — the free begin/end are used.
+    ns::OnlyBegin ob{{1, 2}};
+    s = 0;
+    for (int v : ob) s += v;
+    if (s != 3) return 63;
+
+    // 64: a data member named `begin` — the free begin/end are used.
+    ns::DataBegin db{{3, 4}, 0};
+    s = 0;
+    for (int v : db) s += v;
+    if (s != 7) return 64;
+
+    // 65: the range's class is not visible by name here.
+    auto made = ns::make();
+    s = 0;
+    for (int v : made) s += v;
+    if (s != 3) return 65;
+
+    // 66: a member's type.
+    ns::H h{{{5, 6}}};
+    s = 0;
+    for (int v : h.m) s += v;
+    if (s != 11) return 66;
+
+    // 67: `auto&` bound to a deref.
+    ns::R ra{{7, 8}};
+    auto rp = ns::get(&ra);
+    auto& rr = *rp;
+    s = 0;
+    for (int v : rr) s += v;
+    if (s != 15) return 67;
+
+    // 68: nested loop over the `auto&` element of an outer ADL loop.
+    ns::Outer2 o2{{{{1, 2}}, {{3, 4}}}};
+    s = 0;
+    for (auto& r : o2) for (int v : r) s += v;
+    if (s != 10) return 68;
 
     return 42;
 }

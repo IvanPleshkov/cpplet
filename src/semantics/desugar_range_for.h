@@ -57,7 +57,7 @@ void desugar_range_for_loops(SymbolTable& st, Node& root);
 //
 // The third half (#1931) lives in the resolver: once a CLASS range's
 // type is proven, overload.cpp `rewrite_range_for_to_adl` keeps the
-// member calls when the class has a member named `begin` or `end`,
+// member calls when the class has members named both `begin` and `end`
 // and otherwise rewrites them to the ADL-only `begin(__range_K)` /
 // `end(__range_K)` ([stmt.ranged]/1.3, `NodePayload::is_adl_only`).
 void rewrite_array_range_fors(SymbolTable& st, Node& root);

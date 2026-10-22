@@ -1130,8 +1130,8 @@ struct NodePayload {
     bool volatile_receiver_unviable = false;
     // #1931 — on the callee NameRef of a range-for's `begin(__range_K)` /
     // `end(__range_K)`, which the resolver rewrote from the member form
-    // because the range's class has no member named `begin` or `end`
-    // ([stmt.ranged]/1.3). The name is looked up by ADL ONLY: ordinary
+    // because the range's class lacks a member named `begin` or one
+    // named `end` ([stmt.ranged]/1.3, P0962R1). The name is looked up by ADL ONLY: ordinary
     // unqualified lookup is skipped (a member or local `begin` of the
     // enclosing scope must neither hide nor join the set). Payload, so an
     // instance copy of a rewritten primary body keeps it.

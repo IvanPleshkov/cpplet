@@ -1,0 +1,39 @@
+// #1931 / #2162 — a range whose class is a MEMBER class of a class
+// template, explicitly specialized for the instance in use. The
+// specialization declares member begin/end, so [stmt.ranged]/1.3 uses
+// them (2 + 40 = 42), never the free begin/end beside it (142). cpplet
+// does not yet apply an explicit specialization of a member class
+// (#2162), so the range-for's member-vs-ADL choice must not trust the
+// primary's member set there: until #2162 lands the loop stays a loud
+// "method not found" rather than silently calling the free begin.
+// Returns 42 on success; 50 means the free begin/end were used.
+namespace ns {
+template <class T>
+struct O {
+    struct In { int v[2]; };
+    In* in;
+    int sum() {
+        int s = 0;
+        for (int x : *in) s += x;
+        return s;
+    }
+};
+template <>
+struct O<int>::In {
+    int v[2];
+    int* begin() { return v + 1; }
+    int* end() { return v + 2; }
+};
+int* begin(O<int>::In& r) { return r.v; }
+int* end(O<int>::In& r) { return r.v + 2; }
+}  // namespace ns
+
+int main() {
+    ns::O<int>::In ai;
+    ai.v[0] = 100;
+    ai.v[1] = 2;
+    ns::O<int> a{&ai};
+    const int s = a.sum();
+    if (s == 102) return 50;
+    return s + 40;
+}

@@ -1,0 +1,1 @@
+#2162 — cpplet ignores an explicit specialization of a member class of a class template (`template<> struct O<int>::In { begin/end }`), so this range-for reaches the primary's member set; #1931's rewrite refuses to treat such a class as proven, which keeps the loop a loud "method not found" instead of a silent call of the free begin. Delete this file when #2162 closes.

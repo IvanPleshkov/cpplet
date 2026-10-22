@@ -14278,15 +14278,19 @@ bool closure_inside_template(const Scope* s) {
     return false;
 }
 
-// #1931 — [stmt.ranged]/1.3. `desugar_range_for` (which runs before any
-// type is known) always spells the begin/end of a class range as the
-// member calls `__range_K.begin()` / `__range_K.end()`. Once the range's
-// class is proven, the standard picks between the two forms:
-//   * the class has a member NAMED `begin` or `end` (any kind, viable or
-//     not, own or inherited) → the member calls stand;
-//   * otherwise → `begin(__range_K)` / `end(__range_K)`, looked up by
-//     ADL ONLY (associated namespaces and classes; ordinary unqualified
-//     lookup does not take part — `is_adl_only`).
+// #1931 — [stmt.ranged]/1.3 (as amended by P0962R1, a DR).
+// `desugar_range_for` (which runs before any type is known) always
+// spells the begin/end of a class range as the member calls
+// `__range_K.begin()` / `__range_K.end()`. Once the range's class is
+// proven, the standard picks between the two forms:
+//   * class member access lookup finds a member NAMED `begin` AND one
+//     named `end` (any kind, viable or not, own or inherited) → the
+//     member calls stand;
+//   * otherwise — neither, or only one of the two (a data member
+//     `int begin;` alone included) → `begin(__range_K)` /
+//     `end(__range_K)`, looked up by ADL ONLY (associated namespaces
+//     and classes; ordinary unqualified lookup does not take part —
+//     `is_adl_only`).
 // Arrays never reach here (`rewrite_array_range_fors` turned them into
 // pointer arithmetic). `name` receives `begin` / `end` for a synthesized
 // range-for call, and the receiver must be the `__range_` variable the
@@ -14316,35 +14320,145 @@ bool range_for_member_call(const Node& call, std::string_view& name) {
     return true;
 }
 
+// The range-for call `rewrite_range_for_to_adl` rewrote during the
+// current visit of its CallExpr; read (and cleared) by the enclosing
+// `auto __it_K` / `auto __end_K` VarDecl, visited right after it.
+thread_local const Node* g_range_for_rewritten_call = nullptr;
+
+// #1931 — the synthesized `auto __it_K = …` / `auto __end_K = …` whose
+// initialiser was just rewritten may already carry a type deduced from
+// the MEMBER form (a resolve_auto round can run between the desugar and
+// the round that proves the class): `int begin;` beside free begin/end
+// stamped `int __it_K`. Re-open the slot to a bare `auto` so the next
+// resolve_auto round deduces it from the ADL call.
+void reopen_range_for_auto_slot(Node& vd) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3) return;
+    if (!g_range_for_rewritten_call
+        || vd.children[2].get() != g_range_for_rewritten_call) {
+        return;
+    }
+    g_range_for_rewritten_call = nullptr;
+    Node* nm = vd.children[1].get();
+    if (!nm || nm->kind != NodeKind::NameRef
+        || (nm->text.substr(0, 5) != "__it_"
+            && nm->text.substr(0, 6) != "__end_")) {
+        return;
+    }
+    Node* ty = vd.children[0].get();
+    if (!ty || (ty->kind == NodeKind::BuiltinType
+                && ty->keyword_id == KeywordId::Auto)) {
+        return;
+    }
+    auto fresh = std::make_unique<Node>();
+    fresh->kind = NodeKind::BuiltinType;
+    fresh->keyword_id = KeywordId::Auto;
+    fresh->start_loc = ty->start_loc;
+    fresh->end_loc = ty->end_loc;
+    fresh->tu_order = ty->tu_order;
+    fresh->tu_index = ty->tu_index;
+    vd.children[0] = std::move(fresh);
+}
+
+enum class MemberNamed { No, Yes, Unknown };
+
 // Does the class whose member scope is `class_scope` have a member named
 // `name` ([stmt.ranged]/1.3 "class member access lookup finds at least
-// one declaration")? An undecidable base walk answers yes, which keeps
-// the member form — the pre-#1931 behaviour — rather than guessing.
-bool class_has_member_named(const Scope* class_scope, std::string_view name) {
+// one declaration")? `Unknown` when the base walk cannot decide (a
+// dependent or unresolved base) or is ambiguous.
+MemberNamed class_member_named(const Scope* class_scope,
+                               std::string_view name) {
     std::vector<Declaration*> found;
     class_own_member_set(class_scope, name, found);
-    if (!found.empty()) return true;
+    if (!found.empty()) return MemberNamed::Yes;
     const Declaration* cls = class_scope->owning_decl;
-    if (!cls || cls->bases.empty()) return false;
+    if (!cls || cls->bases.empty()) return MemberNamed::No;
     bool ambiguous = false;
     bool undecided = false;
     collect_class_base_members(cls, name, found, ambiguous, &undecided);
-    return !found.empty() || ambiguous || undecided;
+    if (ambiguous || undecided) return MemberNamed::Unknown;
+    return found.empty() ? MemberNamed::No : MemberNamed::Yes;
 }
 
-// Rewrite `__range_K.<name>()` into the ADL-only `<name>(__range_K)` when
-// the receiver class has neither member. Refuses (leaves the member call
-// for the IR's "method not found") when ADL finds no function of that
-// name at all, so a range with no begin anywhere is diagnosed where it
-// always was.
+// Is `class_scope` a class nested (at any depth) inside a class template
+// — its primary, an instance, or a specialization? Then its member set
+// is NOT authoritative: an explicit specialization of the member class
+// (`template<> struct O<int>::In { … begin() … };`) can declare other
+// members, and cpplet does not yet apply one to the instance (#2162).
+// Reading the primary's set there turned a loud "method not found" into
+// a silent call of the free `begin`, so such a class is never proven.
+bool nested_in_class_template(const Scope* class_scope) {
+    for (const Scope* q = class_scope ? class_scope->parent : nullptr; q;
+         q = q->parent) {
+        if (q->kind == ScopeKind::TemplateParams) return true;
+        if (q->kind != ScopeKind::Class) continue;
+        const Declaration* d = q->owning_decl;
+        if (d && (d->is_template || d->is_specialization
+                  || d->specialization_of)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The class scope of a range-for receiver proven from the receiver's
+// TYPE PIN rather than by name: `auto r = ns::make();` deduces a bare
+// `R` pinned where `make` was declared, a name that is not visible from
+// the loop (no `using ns::R;`), so `resolve_member_call`'s by-name
+// lookup from the use site bails before it reports a class. A pinned
+// non-template class Declaration IS the identity of the type (the
+// #1367 / #1136 argument), and an alias pin is followed through its
+// target's pin; a template-id (and any unpinned hop) is left to
+// `resolve_member_call`, which reads the INSTANCE scope.
+const Scope* range_class_from_type_pin(SymbolTable& st,
+                                       InstanceRegistry& registry,
+                                       const Node& recv, Scope* scope) {
+    NodePtr t = infer_operand_type(recv, st, scope, &registry);
+    if (!t) return nullptr;
+    const Node* base = &strip_cv_ref(*t);
+    const Declaration* pin = nullptr;
+    // A pinned alias (`using RA = ns::R;` / `typedef ns::R RT;`) is
+    // followed through its own target's pin, bounded; an unpinned hop
+    // gives up.
+    for (int hop = 0; hop < 8; ++hop) {
+        pin = base->resolved_decl;
+        if (base->kind == NodeKind::QualifiedName) {
+            if (!pin && !base->children.empty() && base->children.back()) {
+                pin = base->children.back()->resolved_decl;
+            }
+        } else if (base->kind != NodeKind::NameRef) {
+            return nullptr;
+        }
+        if (!pin || pin->kind != DeclKind::Type || pin->introduced_scope
+            || !pin->ast_node) {
+            break;
+        }
+        const Node* tgt = ast_helpers::alias_target_of(*pin->ast_node);
+        if (!tgt) return nullptr;
+        base = &strip_cv_ref(*tgt);
+    }
+    if (!pin || pin->kind != DeclKind::Type || pin->is_template
+        || !pin->introduced_scope
+        || pin->introduced_scope->kind != ScopeKind::Class) {
+        return nullptr;
+    }
+    return pin->introduced_scope;
+}
+
+// Rewrite `__range_K.<name>()` into the ADL-only `<name>(__range_K)`
+// unless the receiver class has members named both `begin` and `end`.
+// Refuses — leaving the member call, and with it the IR's loud "method
+// not found" or the member it already pinned — when either answer is
+// undecidable, when the class sits inside a class template, and when
+// ADL finds no function of that name at all, so a range with no begin
+// anywhere is diagnosed where it always was.
 bool rewrite_range_for_to_adl(SymbolTable& st, InstanceRegistry& registry,
                               Node& call, const Scope* class_scope,
                               Scope* scope) {
-    if (!class_scope) return false;
-    if (class_has_member_named(class_scope, "begin")
-        || class_has_member_named(class_scope, "end")) {
-        return false;
-    }
+    if (!class_scope || nested_in_class_template(class_scope)) return false;
+    const MemberNamed b = class_member_named(class_scope, "begin");
+    const MemberNamed e = class_member_named(class_scope, "end");
+    if (b == MemberNamed::Unknown || e == MemberNamed::Unknown) return false;
+    if (b == MemberNamed::Yes && e == MemberNamed::Yes) return false;
     Node& access = *call.children[0];
     const std::string_view name = access.children[1]->text;
     {
@@ -14355,6 +14469,7 @@ bool rewrite_range_for_to_adl(SymbolTable& st, InstanceRegistry& registry,
             return false;
         }
     }
+    g_range_for_rewritten_call = &call;
     NodePtr fn = std::move(access.children[1]);
     fn->resolved_decl = nullptr;
     fn->is_adl_only = true;
@@ -14460,6 +14575,10 @@ void walk(SymbolTable& st,
             resolve_member_call(st, registry, diagnostics, callee, here, args,
                                 range_for_call ? &range_class : nullptr);
         }
+        if (range_for_call && !range_class) {
+            range_class = range_class_from_type_pin(
+                st, registry, *callee.children[0], here);
+        }
         if (range_for_call && range_class
             && rewrite_range_for_to_adl(st, registry, node, range_class,
                                         here)) {
@@ -14543,6 +14662,7 @@ void walk(SymbolTable& st,
         resolve_operator(st, registry, diagnostics, node, here, args, "operator[]");
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
     } else if (node.kind == NodeKind::VarDecl) {
+        reopen_range_for_auto_slot(node);
         // CB-170 — seed member-template ctor instances into the
         // registry during semantics so their bodies get scanned by the
         // following `instantiate_all` (materialising nested templates
