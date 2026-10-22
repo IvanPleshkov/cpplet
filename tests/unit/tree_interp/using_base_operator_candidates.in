@@ -65,6 +65,43 @@ template<class T> struct W3 : WM<T>, W<T> {
   using W<T>::operator[];
   int operator[](double) const { return 93; }
 };
+// Two using-declarations of one template naming DIFFERENT instances:
+// each contributes its own instance's members.
+template<class T> struct X {
+  int operator[](T) const { return int(sizeof(T)); }
+  int f(T) const { return int(sizeof(T)); }
+};
+struct XD : X<char>, X<double> {
+  using X<char>::operator[]; using X<double>::operator[];
+  using X<char>::f; using X<double>::f;
+};
+template<class T> struct XT : X<char>, X<T> {
+  using X<char>::operator[]; using X<T>::operator[];
+};
+// A using chain through an intermediate base while the template is also
+// a direct base: `using M<T>::op` denotes M<T>'s set, which M's own
+// using extends with ITS base B<T> — never the unrelated direct B<char>.
+template<class T> struct M : W<T> {
+  using W<T>::operator[]; using W<T>::f;
+  int operator[](double) const { return 77; }
+  int f(double) const { return 77; }
+};
+template<class T> struct C1 : W<char>, M<T> {
+  using M<T>::operator[]; using M<T>::f;
+  int operator[](char) const { return 99; }
+  int f(char) const { return 99; }
+};
+template<class T> struct C2 : W<char>, M<T> {   // no own operator
+  using M<T>::operator[]; using M<T>::f;
+};
+struct C3 : W<char>, M<long> {
+  using M<long>::operator[];
+  int operator[](char) const { return 99; }
+};
+// #2133 one level deeper: the receiver declares nothing, its base's
+// using-declaration brings the class-template base's operator in.
+template<class T> struct G2 : DT<T> {};
+struct G3 : DT<int> {};
 int main() {
   DP p;
   if (p[1] != 1) return 50;
@@ -107,5 +144,36 @@ int main() {
   W3<short> w3;
   if (w3[1] != 2) return 82;
   if (w3[1.5] != 93) return 83;
+  XD xd;
+  if (xd[1.5] != 8) return 84;
+  if (xd['c'] != 1) return 85;
+  if (xd.f(1.5) != 8) return 86;
+  if (xd.f('c') != 1) return 87;
+  XT<double> xt;
+  if (xt[1.5] != 8) return 88;
+  if (xt['c'] != 1) return 89;
+  C1<long> c1;
+  if (c1[1] != 8) return 90;
+  if (c1[1.5] != 77) return 91;
+  if (c1['c'] != 99) return 92;
+  if (c1.f(1) != 8) return 93;
+  C2<long> c2;
+  if (c2[1] != 8) return 94;
+  if (c2[1.5] != 77) return 95;
+  if (c2.f(1) != 8) return 96;
+  C3 c3;
+  if (c3[1] != 8) return 97;
+  if (c3[1.5] != 77) return 98;
+  G2<char> g2;
+  if (g2[1] != 11) return 99;
+  if (g2[1.5] != 41) return 100;
+  if (g2(1) != 12) return 101;
+  G3 g3;
+  if (g3[1] != 11) return 102;
+  if (g3[1.5] != 41) return 103;
+  if (g3(1) != 12) return 104;
+  if (g2 + 1 != 13) return 105;
+  if (g2 + 1.5 != 43) return 106;
+  if (-g2 != 15) return 107;
   return 42;
 }

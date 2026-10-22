@@ -8527,6 +8527,20 @@ static bool collect_call_operators_of_type(
     std::vector<Declaration*> own_ops;
     class_own_member_set(class_scope, std::string_view("operator()"),
                          own_ops);
+    // #2133 — [class.member.lookup]/5: a class that declares no
+    // `operator()` has its bases' merged set, by the walk member access
+    // runs (a declaring base contributes ITS own set, so `G<T> : D<T>`
+    // with D's `using B<T>::operator();` sees B<T>'s). Left empty, the
+    // IR's name-only fallback took D's own operator, which hides the
+    // using-introduced one by name. An ambiguous merge stays unpinned.
+    if (own_ops.empty() && class_scope->owning_decl
+        && !class_scope->owning_decl->bases.empty()) {
+        bool base_ambiguous = false;
+        collect_class_base_members(class_scope->owning_decl,
+                                   std::string_view("operator()"), own_ops,
+                                   base_ambiguous);
+        if (base_ambiguous) return false;
+    }
     if (own_ops.empty()) return false;
     for (Declaration* op : own_ops) {
         if (op->kind == DeclKind::Function) functions.push_back(op);
@@ -11328,10 +11342,11 @@ const Declaration* try_member_operator(SymbolTable& st,
                 // instance winner keeps the primary pin by position, as
                 // before — now also when the primary had ranked a
                 // template.
-                // #2133 — except a winner a USING-DECLARATION brought
-                // in from a base (`using Bs<T>::operator[];`): the
-                // receiver instance declares the name itself, yet the
-                // winner is no member of its class scope. A primary
+                // #2133 — except a winner that is a member of a BASE
+                // instance (`using Bs<T>::operator[];` in the receiver,
+                // or in a base of it: `TD2<T> : TD<T>` declaring
+                // nothing): the winner is no member of the receiver's
+                // class scope. A primary
                 // pin of a BASE member has no clone in the receiver's
                 // class to map to, and the IR's name-only fallback
                 // (lower_subscript_expr / find_method) then finds the
@@ -11348,8 +11363,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                     && inst_pick.concrete->owning_scope->kind
                            == ScopeKind::Class
                     && !scope_pred::is_template_params(
-                           inst_pick.concrete->owning_scope->parent)
-                    && recv_cs->find_direct(name) != nullptr;
+                           inst_pick.concrete->owning_scope->parent);
                 if (via_using) {
                     pick = std::move(inst_pick);
                     tid_inst = retry_root;

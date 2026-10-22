@@ -696,24 +696,20 @@ bool is_template_pattern_body_of(const Scope* body,
     return od && od != primary && od->is_specialization
            && od->specialization_of == primary;
 }
-// #2133 — the instance of the class template `base` that `cls`'s own
-// using-declaration of `member` NAMES (`using B<T>::operator[];` in
-// `DT<long> : B<char>, B<long>` names `B<long>`), when exactly one
-// does. `instantiated_base_scope` answers with the FIRST BaseSpec of
-// the template, a base-order guess that bound the member to the wrong
-// subobject's class whenever the template is a base twice. The
-// pool-free twin of `using_declared_instance_scopes`: a plain
-// operator's or an identifier's spelling needs no SymbolTable; a
-// conversion function / literal operator (composite spelling) is not
-// matched and keeps the BaseSpec answer.
-static Scope* using_named_base_instance_scope(const Declaration* cls,
-                                              const Declaration* base,
-                                              std::string_view member) {
-    if (!cls || !cls->ast_node || !base || member.empty()
+// #2133 — every using-declaration of `cls` (its own ClassBody) whose
+// member component spells `member`, handed to `fn` as its qualifier
+// (the nested-name-specifier's last component: `B<long>` of `using
+// B<long>::operator[];`). An identifier's or a plain operator's
+// spelling needs no SymbolTable (`simple_operator_name_text`); a
+// conversion function / literal operator is never matched, so such a
+// using-declaration takes the BaseSpec route below.
+template <class Fn>
+static void for_each_using_decl_of(const Declaration* cls,
+                                   std::string_view member, Fn&& fn) {
+    if (!cls || !cls->ast_node || member.empty()
         || cls->ast_node->kind != NodeKind::ClassDecl) {
-        return nullptr;
+        return;
     }
-    Scope* found = nullptr;
     for (const auto& c : cls->ast_node->children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
         for (const auto& u : c->children) {
@@ -733,14 +729,148 @@ static Scope* using_named_base_instance_scope(const Declaration* cls,
                 leaf.kind == NodeKind::NameRef ? leaf.text
                                                : simple_operator_name_text(leaf);
             if (spelled.empty() || spelled != member) continue;
-            Scope* s = written_template_id_instance_scope(
-                *qn.children[qn.children.size() - 2], base);
-            if (!s) continue;
-            if (found && found != s) return nullptr;
-            found = s;
+            fn(*qn.children[qn.children.size() - 2]);
         }
     }
-    return found;
+}
+
+// #2133 — the class TEMPLATE named `leaf` among `cls`'s (transitive)
+// bases: the primary a BaseSpec records (CB-211), or the template an
+// instance base was made from. Null when none.
+static const Declaration* base_template_named(const Declaration* cls,
+                                              std::string_view leaf,
+                                              int depth = 0) {
+    if (!cls || leaf.empty() || depth > 16) return nullptr;
+    for (const Declaration* b : cls->bases) {
+        if (!b) continue;
+        const Declaration* p =
+            (b->is_specialization && b->specialization_of)
+                ? b->specialization_of : b;
+        if (p->name == leaf
+            && scope_pred::is_template_params(p->introduced_scope)) {
+            return p;
+        }
+    }
+    for (const Declaration* b : cls->bases) {
+        if (const Declaration* p = base_template_named(b, leaf, depth + 1)) {
+            return p;
+        }
+    }
+    return nullptr;
+}
+
+// The member set qualified lookup finds for `member` in the class
+// scope `inst` ([namespace.udecl]/1): its OWN set by the one producer
+// (each of its own using-declarations mapped in turn), or its bases'
+// merged set when it declares nothing. Constructors and destructors
+// are no members found by name. Appended to `out`, distinct.
+static bool append_qualified_member_set(Scope* inst,
+                                        std::string_view member,
+                                        std::vector<Declaration*>& out) {
+    std::vector<Declaration*> found;
+    const auto* hit = inst->find_direct(member);
+    if (hit && !hit->empty()) {
+        append_class_own_entries(inst, inst->owning_decl, *hit, found);
+    } else if (inst->owning_decl) {
+        std::unordered_set<const Declaration*> bseen;
+        bool bamb = false;
+        collect_from_bases(inst->owning_decl, member, found, bseen, bamb);
+    }
+    if (found.empty()) return false;
+    for (Declaration* e : found) {
+        if (is_invisible_dtor_entry(e)
+            || is_inherited_invisible_ctor_entry(e)) {
+            continue;
+        }
+        if (std::find(out.begin(), out.end(), e) == out.end()) {
+            out.push_back(e);
+        }
+    }
+    return true;
+}
+
+// #2133 — what `cls`'s using-declarations of `member` denote, ONE
+// using-declaration at a time: each contributes the member set of the
+// base instance ITS qualifier names (`using B<char>::operator[]; using
+// B<double>::operator[];` contribute both instances' operators; `using
+// M<T>::operator[];` contributes M<long>'s set, which M<long>'s own
+// `using B<T>::operator[];` extends with B<long>'s — never a B<char>
+// that is merely another base). Answers
+//   Resolved  — at least one qualifier is a template-id and every
+//               template-id qualifier named a filed instance;
+//   Undecided — some template-id qualifier named nothing filed (a
+//               dependent base, an early round);
+//   None      — no template-id qualifier at all (a plain class base,
+//               whose entries denote themselves, or a spelling this
+//               layer cannot read).
+enum class UsingSet { None, Resolved, Undecided };
+static UsingSet using_declared_member_set(const Declaration* cls,
+                                          std::string_view member,
+                                          std::vector<Declaration*>& out) {
+    bool any = false;
+    bool undecided = false;
+    std::vector<Declaration*> acc;
+    for_each_using_decl_of(cls, member, [&](const Node& q) {
+        if (q.kind != NodeKind::TemplateId || q.children.empty()
+            || !q.children[0]) {
+            return;
+        }
+        const Node& head = *q.children[0];
+        std::string_view leaf;
+        if (head.kind == NodeKind::NameRef) {
+            leaf = head.text;
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty() && head.children.back()
+                   && head.children.back()->kind == NodeKind::NameRef) {
+            leaf = head.children.back()->text;
+        }
+        any = true;
+        const Declaration* primary = base_template_named(cls, leaf);
+        Scope* inst = primary ? written_template_id_instance_scope(q, primary)
+                              : nullptr;
+        if (!inst || !append_qualified_member_set(inst, member, acc)) {
+            undecided = true;
+        }
+    });
+    if (!any) return UsingSet::None;
+    if (undecided) return UsingSet::Undecided;
+    for (Declaration* e : acc) out.push_back(e);
+    return UsingSet::Resolved;
+}
+
+// The BaseSpec route: the instance of the template `d` is a member of,
+// found by walking `cls`'s bases. A template that is a base of one
+// class MORE THAN ONCE (`D : B<char>, B<long>`) has no BaseSpec answer:
+// which instance is a lookup question the using-declarations answer
+// (above) or nothing does — taking the first BaseSpec bound the member
+// to the wrong subobject's class silently, so that case stays
+// undecided (the entry is kept as is, and its uses stay loud).
+static bool map_through_base_specs(
+        const Declaration* cls, const Declaration* d,
+        std::vector<Declaration*>& out,
+        std::unordered_set<const Declaration*>& seen) {
+    if (!cls || !d) return false;
+    for (Declaration* base : cls->bases) {
+        if (!base || !seen.insert(base).second) continue;
+        Scope* inst = nullptr;
+        if (scope_pred::is_template_params(base->introduced_scope)) {
+            const bool pattern =
+                is_template_pattern_body_of(d->owning_scope, base);
+            if (pattern) {
+                std::vector<Scope*> all;
+                class_template_base_instance_scopes(cls, base, all);
+                if (all.size() > 1) return false;
+            }
+            inst = instantiated_base_scope(cls, base);
+            if (inst && pattern) {
+                return append_qualified_member_set(inst, d->name, out);
+            }
+        }
+        const Declaration* next =
+            (inst && inst->owning_decl) ? inst->owning_decl : base;
+        if (map_through_base_specs(next, d, out, seen)) return true;
+    }
+    return false;
 }
 
 bool map_using_primary_member_to_instance(
@@ -748,60 +878,14 @@ bool map_using_primary_member_to_instance(
         std::vector<Declaration*>& out,
         std::unordered_set<const Declaration*>& seen) {
     if (!cls || !d) return false;
-    // The base instance's member set for `d` (qualified lookup in it,
-    // [namespace.udecl]/1), appended to `out`.
-    auto emit_from = [&](Scope* inst) -> bool {
-        std::vector<Declaration*> found;
-        const auto* hit = inst->find_direct(d->name);
-        if (hit && !hit->empty()) {
-            append_class_own_entries(inst, inst->owning_decl, *hit, found);
-        } else if (inst->owning_decl) {
-            std::unordered_set<const Declaration*> bseen;
-            bool bamb = false;
-            collect_from_bases(inst->owning_decl, d->name, found, bseen,
-                               bamb);
-        }
-        if (found.empty()) return false;
-        for (Declaration* e : found) {
-            if (is_invisible_dtor_entry(e)
-                || is_inherited_invisible_ctor_entry(e)) {
-                continue;
-            }
-            out.push_back(e);
-        }
-        return true;
-    };
-    // #2133 — `cls`'s own using-declaration decides first: the base
-    // instance its qualifier NAMES is the answer, whatever the base
-    // order (`DJ<long> : M<long>, B<long>` with `M<long> : B<char>` and
-    // `using B<T>::operator+=;` — the walk below met `B<char>` through
-    // `M<long>` first).
-    for (Declaration* base : cls->bases) {
-        if (!base || !scope_pred::is_template_params(base->introduced_scope)
-            || !is_template_pattern_body_of(d->owning_scope, base)) {
-            continue;
-        }
-        if (Scope* named =
-                using_named_base_instance_scope(cls, base, d->name)) {
-            return emit_from(named);
-        }
+    // #2133 — `cls`'s own using-declarations decide first, whatever the
+    // base order; the BaseSpec walk only when they name no template-id.
+    switch (using_declared_member_set(cls, d->name, out)) {
+        case UsingSet::Resolved:  return true;
+        case UsingSet::Undecided: return false;
+        case UsingSet::None:      break;
     }
-    for (Declaration* base : cls->bases) {
-        if (!base || !seen.insert(base).second) continue;
-        Scope* inst = nullptr;
-        if (scope_pred::is_template_params(base->introduced_scope)) {
-            inst = instantiated_base_scope(cls, base);
-            if (inst && is_template_pattern_body_of(d->owning_scope, base)) {
-                return emit_from(inst);
-            }
-        }
-        const Declaration* next =
-            (inst && inst->owning_decl) ? inst->owning_decl : base;
-        if (map_using_primary_member_to_instance(next, d, out, seen)) {
-            return true;
-        }
-    }
-    return false;
+    return map_through_base_specs(cls, d, out, seen);
 }
 
 // c3-r3 — the ONE rule for what an entry found DIRECTLY in a class
