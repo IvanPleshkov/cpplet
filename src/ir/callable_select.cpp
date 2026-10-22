@@ -4,6 +4,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/scope.h"
+#include "semantics/fold_constants.h"
 #include "semantics/specialize.h"
 #include "semantics/value_category.h"
 
@@ -266,6 +267,48 @@ bool class_declares_ctor_template(const Class* cls) {
         }
     }
     return false;
+}
+
+void count_ctor_templates_by_explicitness(const Class* cls,
+                                          std::size_t& explicit_n,
+                                          std::size_t& plain_n) {
+    explicit_n = plain_n = 0;
+    if (!cls || !cls->ast_back) return;
+    const Node* class_body = nullptr;
+    for (const auto& c : cls->ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
+    }
+    if (!class_body) return;
+    auto is_ctor = [](const Node& n) {
+        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+    };
+    auto dml_is_explicit = [](const Node& dml) {
+        for (std::size_t k = 0; k < dml.children.size(); ++k) {
+            const Node* m = dml.children[k].get();
+            if (!m || m->kind != NodeKind::TokenKw) continue;
+            if (m->keyword_id != KeywordId::Explicit) continue;
+            if (k + 1 < dml.children.size() && dml.children[k + 1]
+                && semantics::explicit_condition_is_false(
+                       *dml.children[k + 1])) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    };
+    for (const auto& member : class_body->children) {
+        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        for (const auto& tc : member->children) {
+            if (!tc) continue;
+            if (is_ctor(*tc)) { ++plain_n; continue; }
+            if (tc->kind != NodeKind::DeclModifierList) continue;
+            for (const auto& mc : tc->children) {
+                if (!mc || !is_ctor(*mc)) continue;
+                if (dml_is_explicit(*tc)) ++explicit_n;
+                else ++plain_n;
+            }
+        }
+    }
 }
 
 // #544 — is a one-step user-defined conversion from `at` to class

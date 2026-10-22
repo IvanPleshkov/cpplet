@@ -1,0 +1,16 @@
+// #1944 review — [over.match.copy]/1: an EXPLICIT constructor template is
+// no candidate in copy-initialisation, so the better-conversion rescue
+// must not pick it there: `X x = 5;`, a by-value argument and `return 5;`
+// run `X(double)`; direct-init `X d(5)` takes the template.
+struct X { int k; X(double) : k(1) {} template<class T> explicit X(T) : k(2) {} };
+int take(X x) { return x.k; }
+X ret() { return 5; }
+int main() {
+    X x = 5;
+    if (x.k != 1) return 50;
+    if (take(5) != 1) return 51;
+    if (ret().k != 1) return 52;
+    X d(5);
+    if (d.k != 2) return 53;
+    return 42;
+}

@@ -66,7 +66,11 @@ public:
     // a pointer-vs-int comparison inside the body. Kept here for
     // the day picker fixes the ranking; users should call
     // `assign(first, last)` on a default-constructed vector instead.
+    // [sequence.reqmts]/69: participates only when `InputIt` qualifies
+    // as an input iterator — an integral `InputIt` (`vector<long>(3, 2)`)
+    // is the count/fill constructor's (#1944 review).
     template<class InputIt>
+    requires (!is_integral_v<InputIt>)
     constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         while (first != last) {

@@ -379,7 +379,10 @@ public:
         _data[n] = CharT();
         _size = n;
     }
-    template<class InputIt> constexpr basic_string(InputIt first, InputIt last, const Allocator& a = Allocator())
+    // [string.cons]/12: only for an `InputIt` that qualifies as an input
+    // iterator — `string(3, 65)` is the count/fill constructor's.
+    template<class InputIt> requires (!is_integral_v<InputIt>)
+    constexpr basic_string(InputIt first, InputIt last, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _init_empty();
         for (auto it = first; it != last; ++it) push_back(*it);

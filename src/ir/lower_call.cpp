@@ -4754,44 +4754,10 @@ static bool ctor_signature_is_copy_or_move(const Function& f,
 // makes well-formed. Mirrors `class_declares_ctor_template`'s walk
 // (callable_select.cpp) shape for shape.
 static bool every_ctor_template_is_explicit(const Class* cls) {
-    if (!cls || !cls->ast_back) return false;
-    const Node* class_body = nullptr;
-    for (const auto& c : cls->ast_back->children) {
-        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
-    }
-    if (!class_body) return false;
-    auto is_ctor = [](const Node& n) {
-        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
-    };
-    auto dml_is_explicit = [](const Node& dml) {
-        for (std::size_t k = 0; k < dml.children.size(); ++k) {
-            const Node* m = dml.children[k].get();
-            if (!m || m->kind != NodeKind::TokenKw) continue;
-            if (m->keyword_id != KeywordId::Explicit) continue;
-            if (k + 1 < dml.children.size() && dml.children[k + 1]
-                && semantics::explicit_condition_is_false(
-                       *dml.children[k + 1])) {
-                continue;
-            }
-            return true;
-        }
-        return false;
-    };
-    bool any = false;
-    for (const auto& member : class_body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
-        for (const auto& tc : member->children) {
-            if (!tc) continue;
-            if (is_ctor(*tc)) { any = true; return false; }  // bare: not explicit
-            if (tc->kind != NodeKind::DeclModifierList) continue;
-            for (const auto& mc : tc->children) {
-                if (!mc || !is_ctor(*mc)) continue;
-                any = true;
-                if (!dml_is_explicit(*tc)) return false;
-            }
-        }
-    }
-    return any;
+    std::size_t explicit_n = 0, plain_n = 0;
+    callable_select::count_ctor_templates_by_explicitness(cls, explicit_n,
+                                                          plain_n);
+    return explicit_n > 0 && plain_n == 0;
 }
 
 static bool ctor_decl_is_explicit(const Function* f) {

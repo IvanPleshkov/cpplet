@@ -3927,6 +3927,17 @@ Function* Lowerer::prefer_better_ctor_template(
         converts = !pt || pt != at;
     }
     if (!converts) return crowned;
+    // [over.match.copy]/1 — no explicit constructor in copy-
+    // initialisation. A late instance's `is_explicit` does not carry the
+    // template's specifier, so ask the class body: in copy-init the
+    // rescue stands down if ANY ctor template is explicit (the review of
+    // 4a678f3: `X x = 5;` ran `template<class T> explicit X(T)`).
+    if (!allow_explicit) {
+        std::size_t explicit_n = 0, plain_n = 0;
+        callable_select::count_ctor_templates_by_explicitness(
+            cls, explicit_n, plain_n);
+        if (explicit_n > 0) return crowned;
+    }
     Function* tf = try_instantiate_ctor_template(
         cls, args_holder, loc_src,
         CtorTemplateConstraints::RequireUnconstrained);

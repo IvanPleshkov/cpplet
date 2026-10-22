@@ -1,0 +1,23 @@
+// #1944 review — the iterator-pair constructors of vector / basic_string
+// take part only for an `InputIt` that qualifies as an input iterator
+// ([sequence.reqmts]/69, [string.cons]/12): two integral arguments are the
+// count / fill constructor (`vector<long>(3, 2)`, `string(3, 65)`), and a
+// real iterator pair still ranges.
+#include <vector>
+#include <string>
+int main() {
+    std::vector<long> a(3, 2);
+    if (a.size() != 3 || a[2] != 2) return 50;
+    std::vector<char> b(4, 65);
+    if (b.size() != 4 || b[0] != 'A') return 51;
+    std::vector<double> c(2, 1);
+    if (c.size() != 2 || c[1] != 1.0) return 52;
+    std::string s(3, 65);
+    if (s != "AAA") return 53;
+    int arr[3] = {1, 2, 3};
+    std::vector<int> r(arr, arr + 3);
+    if (r.size() != 3 || r[2] != 3) return 54;
+    std::string t(s.begin(), s.end());
+    if (t != "AAA") return 55;
+    return 42;
+}

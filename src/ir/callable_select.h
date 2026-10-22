@@ -332,6 +332,15 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count);
 // it. Cheap gate in front of `try_instantiate_ctor_template`.
 bool class_declares_ctor_template(const Class* cls);
 
+// The class body's constructor TEMPLATES split by `explicit` (a false
+// `explicit(cond)` counts as plain). A late instance's own declaration
+// node carries no `DeclModifierList` — the wrapper is the PARENT of the
+// template's declaration — so its `Function::is_explicit` cannot say;
+// the class body, where the specifier is written, can.
+void count_ctor_templates_by_explicitness(const Class* cls,
+                                          std::size_t& explicit_n,
+                                          std::size_t& plain_n);
+
 // Site 3 — per-arg compatibility score against a ctor's user param
 // at `param_idx` (skipping the synth `this`). Higher = better;
 // -1 rejects. Scales documented at [P7].
