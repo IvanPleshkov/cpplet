@@ -2398,11 +2398,12 @@ bool evaluate_concept_id_to_bool(const Node& tid,
         evaluate_constraint(tid, empty_m, empty_p, st, scope);
     head->resolved_decl = saved;
     if (leaf) leaf->resolved_decl = leaf_saved;
-    // #2247 — an UNDECIDED verdict (an atom no folder could compute:
-    // `sizeof(Z)` of a class the semantic folder cannot size) is no
-    // answer; reporting its fail-open `satisfied` made `if constexpr
-    // (Small<Z>)` keep the TRUE arm for a class of any size.
-    if (cr.undecided) return false;
+    // An UNDECIDED verdict keeps its historical fail-open `satisfied`:
+    // refusing it (tried in #2247) left every concept-id the evaluator
+    // cannot introspect — `std::predicate<F>` — unfolded, and the IR
+    // cannot lower a concept-id expression (tests/std/concepts/predicate
+    // trapped). #2247's own shape is decided now: `sizeof` of a plain
+    // class folds (`sizeof_of_simple_class`).
     out = cr.satisfied;
     return true;
 }
