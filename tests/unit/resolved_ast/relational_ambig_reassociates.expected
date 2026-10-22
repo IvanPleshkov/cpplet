@@ -125,5 +125,59 @@
             (ParenExpr
               (NameRef c -> c@10:16))
             (IntegerLit 1))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k8)
+        (BinaryOp >
+          (BinaryOp <
+            (BinaryOp >
+              (NameRef c -> c@10:16)
+              (NameRef q -> q@10:3))
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (ParenExpr
+            (NameRef c -> c@10:16))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k9)
+        (BinaryOp >
+          (BinaryOp <
+            (BinaryOp >
+              (BinaryOp <
+                (NameRef c -> c@10:16)
+                (NameRef c -> c@10:16))
+              (BinaryOp -
+                (ParenExpr
+                  (NameRef c -> c@10:16))
+                (NameRef c -> c@10:16)))
+            (NameRef c -> c@10:16))
+          (ParenExpr
+            (NameRef c -> c@10:16))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k10)
+        (BinaryOp >
+          (BinaryOp <
+            (NameRef q -> q@10:3)
+            (UnaryOp &
+              (NameRef g -> g@8:1)))
+          (MemberAccess .
+            (ParenExpr
+              (NameRef s -> s@10:27))
+            (NameRef m))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef k11)
+        (BinaryOp >
+          (BinaryOp <
+            (CastExpr
+              (BuiltinType long int)
+              (UnaryOp -
+                (NameRef c -> c@10:16)))
+            (NameRef c -> c@10:16))
+          (BinaryOp -
+            (ParenExpr
+              (NameRef c -> c@10:16))
+            (IntegerLit 1))))
       (ReturnStmt
         (IntegerLit 0)))))
