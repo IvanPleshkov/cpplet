@@ -15,6 +15,7 @@
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
@@ -11086,13 +11087,27 @@ const Declaration* try_member_operator(SymbolTable& st,
             for (const Declaration* cd : level) {
                 const Scope* cs = class_scope_of(cd);
                 if (cs) {
-                    if (const auto* hit = cs->find_direct(name)) {
-                        for (const Declaration* d : *hit) {
-                            if (d->kind != DeclKind::Function) continue;
-                            if (d->ast_node
-                                && !seen.insert(d->ast_node).second) continue;
-                            out.push_back(d);
-                        }
+                    // #2133 — the class's OWN set by the one producer
+                    // member access and unqualified lookup read
+                    // (lookup.h `class_own_member_set`), never the raw
+                    // bucket: [over.match.oper]/3.1 takes the member
+                    // candidates by qualified lookup of `operator@` in
+                    // the class, so a using-declaration's operators
+                    // join it ([namespace.udecl]/15 — own declarations
+                    // first, so a same-signature derived member hides
+                    // the base's), and a class-template base's
+                    // using-declared operators are the base INSTANCE's.
+                    // Read raw, an instance's bucket held `using
+                    // Bs<T>::operator[]`'s PRIMARY entries, which the
+                    // picker cannot score (dependent `this`), so
+                    // `d[1]` bound the derived `operator[](double)`.
+                    std::vector<Declaration*> own;
+                    class_own_member_set(cs, name, own);
+                    for (const Declaration* d : own) {
+                        if (d->kind != DeclKind::Function) continue;
+                        if (d->ast_node
+                            && !seen.insert(d->ast_node).second) continue;
+                        out.push_back(d);
                     }
                 }
                 for (const Declaration* b : member_walk_bases(cd)) {
@@ -11313,7 +11328,33 @@ const Declaration* try_member_operator(SymbolTable& st,
                 // instance winner keeps the primary pin by position, as
                 // before — now also when the primary had ranked a
                 // template.
-                if (inst_pick.concrete && inst_pick.concrete->ast_node) {
+                // #2133 — except a winner a USING-DECLARATION brought
+                // in from a base (`using Bs<T>::operator[];`): the
+                // receiver instance declares the name itself, yet the
+                // winner is no member of its class scope. A primary
+                // pin of a BASE member has no clone in the receiver's
+                // class to map to, and the IR's name-only fallback
+                // (lower_subscript_expr / find_method) then finds the
+                // receiver's own same-name operator, which hides the
+                // base's by name: `d[1]` called `operator[](double)`.
+                // Pin the base instance's member itself — it is
+                // concrete and lowered, as for a non-template receiver
+                // (`struct E : Bs<int> { using Bs<int>::operator[]; }`).
+                const Scope* recv_cs = class_scope_of(retry_root);
+                const bool via_using =
+                    inst_pick.concrete && recv_cs
+                    && inst_pick.concrete->owning_scope != recv_cs
+                    && inst_pick.concrete->owning_scope
+                    && inst_pick.concrete->owning_scope->kind
+                           == ScopeKind::Class
+                    && !scope_pred::is_template_params(
+                           inst_pick.concrete->owning_scope->parent)
+                    && recv_cs->find_direct(name) != nullptr;
+                if (via_using) {
+                    pick = std::move(inst_pick);
+                    tid_inst = retry_root;
+                } else if (inst_pick.concrete
+                           && inst_pick.concrete->ast_node) {
                     const SourceLocation& il =
                         inst_pick.concrete->ast_node->start_loc;
                     const Declaration* by_pos = nullptr;

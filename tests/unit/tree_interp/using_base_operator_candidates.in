@@ -1,0 +1,111 @@
+// #2133 — using-declared base operators join the derived class's member
+// candidate set ([namespace.udecl]/15, [over.match.oper]/3.1).
+struct P {
+  int operator[](int) const { return 1; }
+  int operator()(int) const { return 2; }
+  int operator+(int) const { return 3; }
+  bool operator==(int) const { return true; }
+  int operator-() const { return 5; }
+  int operator[](long) const { return 6; }   // hidden in H
+};
+template<class T> struct TB {
+  int operator[](int) const { return 11; }
+  int operator()(int) const { return 12; }
+  int operator+(int) const { return 13; }
+  bool operator==(int) const { return true; }
+  int operator-() const { return 15; }
+  int operator[](long) const { return 16; }  // hidden in TH
+};
+struct DP : P {
+  using P::operator[]; using P::operator(); using P::operator+;
+  using P::operator==; using P::operator-;
+  int operator[](double) const { return 31; }
+  int operator()(double) const { return 32; }
+  int operator+(double) const { return 33; }
+  bool operator==(double) const { return false; }
+  int operator-(int) const { return 35; }      // binary: unary stays P's
+};
+template<class T> struct DT : TB<T> {
+  using TB<T>::operator[]; using TB<T>::operator(); using TB<T>::operator+;
+  using TB<T>::operator==; using TB<T>::operator-;
+  int operator[](double) const { return 41; }
+  int operator()(double) const { return 42; }
+  int operator+(double) const { return 43; }
+  bool operator==(double) const { return false; }
+  int operator-(int) const { return 45; }
+};
+struct DE : TB<int> {
+  using TB<int>::operator[]; using TB<int>::operator+;
+  int operator[](double) const { return 51; }
+  int operator+(double) const { return 53; }
+};
+// Same-signature derived member hides the using-introduced one.
+struct H : P {
+  using P::operator[];
+  int operator[](long) const { return 66; }
+};
+template<class T> struct TH : TB<T> {
+  using TB<T>::operator[];
+  int operator[](long) const { return 76; }
+};
+// The template is a base TWICE: the instance the using-declaration's
+// qualifier names is the one whose members join, never the first
+// BaseSpec's (directly, or through an intermediate base).
+template<class T> struct W {
+  int operator[](int) const { return int(sizeof(T)); }
+  int f(int) const { return int(sizeof(T)); }
+};
+template<class T> struct W2 : W<char>, W<T> {
+  using W<T>::operator[]; using W<T>::f;
+  int operator[](double) const { return 91; }
+  int f(double) const { return 92; }
+};
+template<class T> struct WM : W<char> {};
+template<class T> struct W3 : WM<T>, W<T> {
+  using W<T>::operator[];
+  int operator[](double) const { return 93; }
+};
+int main() {
+  DP p;
+  if (p[1] != 1) return 50;
+  if (p[1.5] != 31) return 51;
+  if (p(1) != 2) return 52;
+  if (p(1.5) != 32) return 53;
+  if (p + 1 != 3) return 54;
+  if (p + 1.5 != 33) return 55;
+  if (!(p == 1)) return 56;
+  if (p == 1.5) return 57;
+  if (-p != 5) return 58;
+  if (p - 1 != 35) return 59;
+  DT<char> t;
+  if (t[1] != 11) return 60;
+  if (t[1.5] != 41) return 61;
+  if (t(1) != 12) return 62;
+  if (t(1.5) != 42) return 63;
+  if (t + 1 != 13) return 64;
+  if (t + 1.5 != 43) return 65;
+  if (!(t == 1)) return 66;
+  if (t == 1.5) return 67;
+  if (-t != 15) return 68;
+  if (t - 1 != 45) return 69;
+  DE e;
+  if (e[1] != 11) return 70;
+  if (e[1.5] != 51) return 71;
+  if (e + 1 != 13) return 72;
+  if (e + 1.5 != 53) return 73;
+  H h;
+  if (h[1L] != 66) return 74;
+  if (h[1] != 1) return 75;
+  TH<int> th;
+  if (th[1L] != 76) return 76;
+  if (th[1] != 11) return 77;
+  W2<long> w2;
+  if (w2[1] != 8) return 78;
+  if (w2[1.5] != 91) return 79;
+  if (w2.f(1) != 8) return 80;
+  if (w2.f(1.5) != 92) return 81;
+  W3<short> w3;
+  if (w3[1] != 2) return 82;
+  if (w3[1.5] != 93) return 83;
+  return 42;
+}

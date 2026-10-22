@@ -61,6 +61,21 @@ std::string_view operator_name_text(const Node& n, SymbolTable& st) {
         name.append(n.ud_suffix.data(), n.ud_suffix.size());
         return st.intern(name);
     }
+    return simple_operator_name_text(n);
+}
+
+}  // namespace
+
+// #2133 — the static-storage spelling of a plain operator-function
+// name (`operator+=`, `operator[]`, `operator new`): the part of
+// `operator_name_text` that needs no string pool. Empty for a
+// conversion function or a literal operator, whose spellings are
+// composite, and for any other shape.
+std::string_view simple_operator_name_text(const Node& n) {
+    if (n.kind != NodeKind::OperatorName) return {};
+    if (n.keyword_id == KeywordId::New) return "operator new";
+    if (n.keyword_id == KeywordId::Delete) return "operator delete";
+    if (conv_target_of_operator_name(n) || !n.ud_suffix.empty()) return {};
     switch (n.punct_id) {
         case PunctuatorId::Plus:           return "operator+";
         case PunctuatorId::Minus:          return "operator-";
@@ -104,6 +119,8 @@ std::string_view operator_name_text(const Node& n, SymbolTable& st) {
         default:                           return {};
     }
 }
+
+namespace {
 
 // Pull a NameRef-shaped name out of a declaration's name slot. Returns
 // an empty string_view if the shape isn't what we expect — caller

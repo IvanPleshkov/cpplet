@@ -29,6 +29,12 @@ void register_declaration(SymbolTable& st, const Node& decl, Scope* parent);
 // other shape.
 std::string_view declared_name_of(const Node& n, SymbolTable& st);
 
+// #2133 — `declared_name_of`'s OperatorName arm for the plain
+// operators (`operator+=`, `operator[]`, `operator new`), which needs
+// no string pool: static storage. Empty for a conversion function or
+// a literal operator (composite spellings) and for any non-OperatorName.
+std::string_view simple_operator_name_text(const Node& n);
+
 // CB-213: rebind each `Declaration::constraint_expr` to its
 // CURRENT location inside the `template_decl_node` AST. The
 // constraint is initially set at scope-build time as a raw pointer
