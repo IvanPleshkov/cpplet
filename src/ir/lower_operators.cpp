@@ -4311,7 +4311,9 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                              ? multi->params[k + poff]->type
                              : nullptr;
             maybe_convert_arg_via_ctor(arg, pt, *idx_ast[k],
-                                   /*bind_reference=*/false);
+                                       /*bind_reference=*/true,
+                                       /*allow_class_arg=*/true,
+                                       ConvInit::Copy, idx_ast[k]);
             // D3 (lower_byval.cpp) — the index is a call ARGUMENT like
             // any other: `pass_arg` does the `to_rvalue` this line used
             // to do eagerly, binds a reference parameter, and builds
@@ -4380,7 +4382,9 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             TypePtr spt = (!method->params.empty() && method->params[0])
                               ? method->params[0]->type : TypePtr{};
             maybe_convert_arg_via_ctor(arg, spt, *n.children[1],
-                                   /*bind_reference=*/false);
+                                       /*bind_reference=*/true,
+                                       /*allow_class_arg=*/true,
+                                       ConvInit::Copy, n.children[1].get());
             std::vector<IrNodePtr> one;
             one.push_back(pass_arg(std::move(arg), spt, *n.children[1]));
             return emit_static_subscript(*method, std::move(recv),
@@ -4392,9 +4396,18 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         // `lower_call_args` applies to an ordinary by-value argument.
         // Without it the callee's key parameter holds a raw `const
         // char*` and any member call on it reads a field off a scalar.
+        // #1932 — and with the SAME flags `lower_call_args` and the
+        // member / free operator arms pass: a CLASS index (`m[s]`, `s`
+        // a `Str`, `operator[](P&&)` with `P(const Str&)`) and a
+        // reference parameter both convert too. The narrower pair this
+        // site used to pass predates `pass_arg` and left `&s` in the
+        // `P` slot ("FieldAccess parent is not a struct value"). The
+        // other four subscript legs carry the same four arguments.
         const TypePtr idx_pt = subscript_index_param_type(*method);
         maybe_convert_arg_via_ctor(arg, idx_pt, *n.children[1],
-                                    /*bind_reference=*/false);
+                                   /*bind_reference=*/true,
+                                   /*allow_class_arg=*/true,
+                                   ConvInit::Copy, n.children[1].get());
         // D3 (lower_byval.cpp) — one funnel: this site used to push the
         // index RAW, so a by-value class key (`operator[](Key k)` on
         // every map) was handed an aliasing `Value` copy.
@@ -4495,7 +4508,10 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                 TypePtr spt = (!method->params.empty() && method->params[0])
                                   ? method->params[0]->type : TypePtr{};
                 maybe_convert_arg_via_ctor(idx, spt, *n.children[1],
-                                   /*bind_reference=*/false);
+                                           /*bind_reference=*/true,
+                                           /*allow_class_arg=*/true,
+                                           ConvInit::Copy,
+                                           n.children[1].get());
                 std::vector<IrNodePtr> one;
                 one.push_back(pass_arg(std::move(idx), spt,
                                        *n.children[1]));
@@ -4506,7 +4522,9 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             // #267 — see the resolved-target path above.
             const TypePtr idx_pt2 = subscript_index_param_type(*method);
             maybe_convert_arg_via_ctor(idx, idx_pt2, *n.children[1],
-                                    /*bind_reference=*/false);
+                                       /*bind_reference=*/true,
+                                       /*allow_class_arg=*/true,
+                                       ConvInit::Copy, n.children[1].get());
             // D3 (lower_byval.cpp) — one funnel, as on the pinned
             // path above. `idx` reached here already `to_rvalue`d
             // (the built-in array/pointer form below shares it), so a

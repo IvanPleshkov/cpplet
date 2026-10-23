@@ -3819,12 +3819,14 @@ private:
     // class-typed parameter reached by a non-class argument, so it is
     // safe to call unconditionally at any argument site.
     // `bind_reference` = false makes a Reference parameter opt out
-    // entirely — the subscript sites hand even reference parameters a
-    // plain value today, and turning that into an address here would
-    // change how the callee reads unrelated, working arguments.
-    // `allow_class_arg` opens the #516 class → class direction; the
-    // ordinary argument site sets it, the subscript sites keep the
-    // narrower non-class-only behaviour they were written against.
+    // entirely. `allow_class_arg` opens the #516 class → class
+    // direction. Every ARGUMENT site that then runs `pass_arg` — the
+    // ordinary call, the member / free operator and (#1932) every
+    // `operator[]` leg — passes both as true: before #1932 the
+    // subscript legs kept the narrower pre-D3 pair, so `m[s]` with
+    // `operator[](P)` / `(const P&)` / `(P&&)` and a converting
+    // `P(const Str&)` handed the raw `&s` to the callee ("FieldAccess
+    // parent is not a struct value").
     bool maybe_convert_arg_via_ctor(IrNodePtr& arg, TypePtr param_t,
                                     const Node& src, bool bind_reference,
                                     bool allow_class_arg = false,

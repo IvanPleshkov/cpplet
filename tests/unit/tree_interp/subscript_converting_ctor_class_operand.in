@@ -1,0 +1,92 @@
+// #1932 — a CLASS operand converted through a converting ctor into a
+// member `operator[]`'s parameter ([dcl.init.ref]/5.4, [over.ics.user]).
+// The subscript lowering used to skip the class -> class direction, so
+// `m[s]` handed the raw `&s` to a `P` parameter and the callee trapped
+// "FieldAccess parent is not a struct value". Every parameter form, a
+// class-template receiver and parameter, an rvalue operand, and an
+// explicit ctor that must NOT be used (the non-explicit one wins).
+struct Str {
+    int* p;
+    int len;
+    Str(int l) : p(new int[1]), len(l) { p[0] = l * 10; }
+    Str(const Str& o) : p(new int[1]), len(o.len) { p[0] = o.p[0]; }
+    ~Str() { delete[] p; }
+};
+
+struct P {
+    Str s_;
+    P(const Str& s) : s_(s) {}
+};
+
+// By value, const&, && — the three parameter forms.
+struct MV { int operator[](P k) { return k.s_.len + k.s_.p[0]; } };
+struct MC { int operator[](const P& k) { return k.s_.len + k.s_.p[0]; } };
+struct MR {
+    int n = 0;
+    int& operator[](P&& k) { P c(k); n += c.s_.len; return n; }
+};
+
+// A class-template key and a class-template receiver.
+template <class T> struct TP {
+    T s_;
+    TP(const T& s) : s_(s) {}
+};
+template <class T> struct TM {
+    int operator[](const TP<T>& k) { return k.s_.len; }
+    int at2(TP<T>&& k) { return k.s_.len; }
+};
+template <class T> struct TMV { int operator[](TP<T> k) { return k.s_.len; } };
+
+// Explicit converting ctor: [over.match.copy] excludes it, so the
+// implicit `Q(const Str&, int = 5)` is the one that runs.
+struct Q {
+    int v;
+    explicit Q(const Str& s) : v(s.len + 1000) {}
+    Q(const Str& s, int extra = 5) : v(s.len + extra) {}
+};
+struct MQ { int operator[](const Q& q) { return q.v; } };
+
+// Multidimensional subscript (C++23) with a converted second index.
+struct M2 { int operator[](int i, const P& k) { return i * 100 + k.s_.len; } };
+
+// Static operator[] (C++23).
+struct MS { static int operator[](P&& k) { return k.s_.len * 2; } };
+
+Str make(int l) { return Str(l); }
+
+int main() {
+    Str s(3);
+    MV mv;
+    if (mv[s] != 33) return 50;
+    MC mc;
+    if (mc[s] != 33) return 51;
+    MR mr;
+    mr[s] = 1;
+    if (mr.n != 1) return 52;
+    mr[s];
+    if (mr.n != 4) return 53;
+    // rvalue operands
+    if (mv[make(4)] != 44) return 54;
+    if (mc[Str(2)] != 22) return 55;
+    MR mr2;
+    mr2[make(6)];
+    if (mr2.n != 6) return 56;
+    // class templates
+    TM<Str> tm;
+    if (tm[s] != 3) return 57;
+    if (tm.at2(s) != 3) return 58;
+    TMV<Str> tmv;
+    if (tmv[s] != 3) return 59;
+    if (tmv[make(7)] != 7) return 60;
+    // explicit ctor not used implicitly
+    MQ mq;
+    if (mq[s] != 8) return 61;
+    // multidimensional
+    M2 m2;
+    if (m2[2, s] != 203) return 62;
+    // static
+    if (MS{}[s] != 6) return 63;
+    // the operand is untouched
+    if (s.len != 3 || s.p[0] != 30) return 64;
+    return 42;
+}

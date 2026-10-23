@@ -1,0 +1,23 @@
+// #1932 — the subscript operand's class -> class conversion is a
+// COPY-initialisation of the parameter ([over.match.copy]/1): an
+// `explicit` converting ctor is not a candidate, so with no other one
+// `m[s]` is ill-formed (g++ 13: "no match for 'operator[]' (operand
+// types are 'MQ' and 'Str')"). Before #1932 the subscript lowering
+// never tried the conversion at all and the callee silently read
+// `Q::v` off the raw `Str` (the program "returned" 3).
+struct Str {
+    int len;
+    Str(int l) : len(l) {}
+};
+struct Q {
+    int v;
+    explicit Q(const Str& s) : v(s.len + 1000) {}
+};
+struct MQ {
+    int operator[](const Q& q) { return q.v; }
+};
+int main() {
+    MQ m;
+    Str s(3);
+    return m[s];
+}
