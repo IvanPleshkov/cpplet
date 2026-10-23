@@ -1,0 +1,55 @@
+// #2138 — an UNNAMED type parameter whose default is a `typename`
+// disambiguated qualified name (`template<class U, class = typename
+// en_if<...>::type>`, the SFINAE idiom) never folded: typename-prefix
+// recognised the template-parameter-default context only for a NAMED
+// parameter (`[class, NameRef, =]`), so the keyword stayed a raw TokenKw,
+// template-param-list refused the default slot, and the function was
+// registered as a plain NON-template — never viable. g++ -std=c++23: 42.
+template<bool B, class T = void> struct en_if {};
+template<class T> struct en_if<true, T> { using type = T; };
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> struct is_int { static constexpr bool value = false; };
+template<> struct is_int<int> { static constexpr bool value = true; };
+template<class T> struct X { using type = T; };
+struct E { using type = int; };
+
+// the issue's program: a member operator= template SFINAE'd for U == T
+template<class T> struct V2 {
+    int how = 0;
+    V2& operator=(const T&) { how = 1; return *this; }
+    template<class U, class = typename en_if<!same<T, U>::value>::type>
+    V2& operator=(const U&) { how = 2; return *this; }
+};
+
+// free-function faces, `class =` and `typename =`
+int set(const int&) { return 1; }
+template<class U, class = typename E::type> int set(const U&) { return 2; }
+template<class T, typename = typename X<T>::type> int a(T) { return 3; }
+template<class T, class = void> int b(T) { return 4; }
+template<class T, typename = typename E::type, class = typename X<T>::type>
+int d(T) { return 5; }
+template<class = typename E::type> int e() { return 6; }
+// the two SFINAE arms: exactly one is viable per argument type
+template<class T, class = typename en_if<is_int<T>::value>::type>
+int g(T) { return 7; }
+template<class T, class = typename en_if<!is_int<T>::value>::type, class = void>
+int g(T) { return 8; }
+// a class template's defaulted unnamed parameter
+template<class T, class = typename X<T>::type> struct K { int v = 9; };
+
+int main() {
+    V2<int> v;
+    v = 5;  if (v.how != 1) return 50;
+    v = 5L; if (v.how != 2) return 51;   // exact template match beats long -> int
+    if (set(5L) != 2) return 52;
+    if (set(5) != 1) return 53;
+    if (a(1) != 3) return 54;
+    if (b(1) != 4) return 55;
+    if (d(1) != 5) return 56;
+    if (e() != 6) return 57;
+    if (g(1) != 7) return 58;
+    if (g(1.0) != 8) return 59;
+    K<int> k; if (k.v != 9) return 60;
+    return 42;
+}

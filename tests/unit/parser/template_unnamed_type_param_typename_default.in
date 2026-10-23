@@ -1,0 +1,8 @@
+// #2138 — the `typename` disambiguator in the default of an UNNAMED type
+// parameter is stripped exactly as for a named one (#1496), so the head
+// folds to a TemplateParamList and joins its declaration.
+template<class T> struct X { using type = T; };
+template<class T, class = typename X<T>::type> int f(T);
+template<class T, typename = typename X<T>::type> int g(T);
+template<class T, class V = typename X<T>::type> int h(T);
+template<class = typename X<int>::type, class = void> struct K;

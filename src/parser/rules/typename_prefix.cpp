@@ -642,18 +642,30 @@ public:
         // exact back-context `[class|typename, NameRef, =]` and a walk
         // back (depth-aware) to the head's own `<`, which must follow
         // the `template` keyword.
+        // #2138 — the parameter may be UNNAMED (`[class|typename, =]`):
+        // `template<class T, class = typename en_if<C<T>>::type>`, the
+        // SFINAE idiom itself. The keyword stayed raw there, the head's
+        // default slot was a TokenKw, and the whole template head never
+        // folded — the function was registered as a plain non-template.
         const bool in_template_param_default = [&]() -> bool {
-            if (i < 3) return false;
+            if (i < 2) return false;
             if (!is_punct(peek(p, i, -1), PunctuatorId::Assign)) return false;
             const Node* nm = peek(p, i, -2);
-            const Node* ck = peek(p, i, -3);
-            if (!nm || nm->kind != NodeKind::NameRef) return false;
+            long ck_off = -3;
+            if (is_kw(nm, KeywordId::Class) || is_kw(nm, KeywordId::Typename)) {
+                ck_off = -2;  // unnamed
+            } else if (!nm || nm->kind != NodeKind::NameRef || i < 3) {
+                return false;
+            }
+            const Node* ck = peek(p, i, ck_off);
             if (!is_kw(ck, KeywordId::Class)
                 && !is_kw(ck, KeywordId::Typename)) {
                 return false;
             }
             int depth = 0;
-            for (long k = static_cast<long>(i) - 4; k >= 0; --k) {
+            const std::size_t ck_idx = index_alive_offset(p, i, ck_off);
+            if (ck_idx == static_cast<std::size_t>(-1)) return false;
+            for (long k = static_cast<long>(ck_idx) - 1; k >= 0; --k) {
                 const Node* prev = peek(p, static_cast<std::size_t>(k));
                 if (!prev) continue;
                 if (is_punct(prev, PunctuatorId::Greater)) { ++depth; continue; }
