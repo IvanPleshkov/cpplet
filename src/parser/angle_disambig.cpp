@@ -274,17 +274,17 @@ bool closes_template_head(const Node& p, std::size_t gt_idx) {
     }
     const Enclosing e = find_enclosing_angle(p, gt_idx, kBackFuncCallDeclarator);
     if (!(e.found && head_matches(e.head, kHeadTemplateHead))) return false;
-    // A head NO later fold can turn into a TemplateParamList is left to
-    // the old reading: an UNNAMED type parameter whose default is spelled
-    // with the `typename` disambiguator (`class = typename X::type`) —
-    // typename-prefix's #1496 context strips it only after a NAME. Treating
-    // such a `>` as a head close would fold the declaration WITHOUT its
-    // head (a non-template ctor with an untyped `U&&`, corpus row
-    // 1128rv-enableif); folding the head instead makes SFINAE defaults
-    // compete that the ranker cannot prune yet (`class = typename
-    // Tr<T>::type` with no `type` in the primary; corpus rows w124 def /
-    // w89r2rv-u — the same programs fail with an alias spelling the
-    // prefix already folds). Both wait for that downstream gap.
+    // A head whose default still carries a raw `typename` disambiguator
+    // (`class = typename X::type`) is not closed YET: typename-prefix's
+    // #1496 context strips it — after a name, and since #2138 for an
+    // UNNAMED parameter too — and only then can the head fold. Treating
+    // the `>` as a head close before that would let the declaration fold
+    // ahead of its head (a non-template ctor with an untyped `U&&`,
+    // corpus row 1128rv-enableif); the fixpoint retries once the keyword
+    // is gone. The downstream gap this used to wait for — a default
+    // naming a member only a full / partial specialisation supplies
+    // (`class = typename Tr<T>::type`, corpus rows w124 def / w89r2rv-u)
+    // — is pruned by `qualified_member_provably_missing` since #2138.
     for (std::size_t k = e.lt_idx + 1; k < gt_idx; ++k) {
         const Node* intro = p.children[k].get();
         if (!intro || intro->kind != NodeKind::TokenKw

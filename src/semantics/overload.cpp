@@ -4888,10 +4888,31 @@ bool qualified_member_provably_missing(const Node& qn,
             }
             return true;
         }
-        ConstraintResult cr = evaluate_constraint(*args_list.children[0],
-                                                  mapping, pack_mapping,
-                                                  st, scope);
-        if (cr.satisfied) return false;
+        // #2138 — a trait whose arguments are all TYPES (`Tr<T>::type`
+        // with `type` only in `template<> struct Tr<int>` or a partial
+        // `Tr<T*>`) has no bool selector to decide: the pick below, on
+        // the substituted arguments, is the whole proof. Restricted to a
+        // primary with type parameters only, so `select_specialization`
+        // never has to fold an NTTP expression it might not evaluate
+        // (that is what `decided_false` exists for).
+        bool all_type_params = prim->template_decl_node
+            && !prim->template_decl_node->children.empty()
+            && prim->template_decl_node->children[0];
+        if (all_type_params) {
+            for (const auto& tp : prim->template_decl_node->children[0]->children) {
+                if (!tp || tp->kind != NodeKind::TemplateTypeParam || tp->is_pack) {
+                    all_type_params = false;
+                    break;
+                }
+            }
+        }
+        ConstraintResult cr;
+        cr.satisfied = true;
+        if (!all_type_params) {
+            cr = evaluate_constraint(*args_list.children[0], mapping,
+                                     pack_mapping, st, scope);
+            if (cr.satisfied) return false;
+        }
         // #2150 r2 — a DECIDED `false` leading argument proves the member
         // missing only when no class it can select supplies `leaf`.
         // The primary lacks it (above); a specialisation written on the
@@ -5170,6 +5191,17 @@ bool type_provably_ill_formed_under(const Node& pattern,
 // the signature's one oracle (`signature_type_prunes`), one-sided: a
 // default still naming a parameter, or any shape it cannot prove,
 // keeps the candidate.
+// Does any NameRef in `n`'s subtree spell `name`? Over-approximates a
+// "may deduce" test (a shadowing inner name also counts), which is the
+// safe direction for the caller below.
+static bool subtree_mentions_name(const Node& n, std::string_view name) {
+    if (n.kind == NodeKind::NameRef && n.text == name) return true;
+    for (const auto& c : n.children) {
+        if (c && subtree_mentions_name(*c, name)) return true;
+    }
+    return false;
+}
+
 bool used_template_default_prunes(const Node& template_decl,
                                   const SubstitutionMap& mapping,
                                   const SubstitutionPackMap& pack_mapping,
@@ -5199,16 +5231,29 @@ bool used_template_default_prunes(const Node& template_decl,
         const std::size_t this_index = index++;
         if (!tp || tp->kind != NodeKind::TemplateTypeParam) continue;
         // Unnamed with a default: `[default]` (see the CB-42 loop in
-        // `rank_template_candidate` for the shapes).
-        if (tp->children.size() != 1 || !tp->children[0]
-            || tp->children[0]->kind == NodeKind::NameRef || tp->is_pack) {
-            continue;
+        // `rank_template_candidate` for the shapes). #2138 — or NAMED
+        // with a default, `[name, default]`, when no function parameter
+        // mentions the name: nothing can deduce it, so the default is
+        // used exactly as for the unnamed spelling (`class Q = typename
+        // Tr<T>::type`). A mention anywhere in the parameter list keeps
+        // the old skip — one-sided.
+        if (tp->is_pack || tp->children.empty() || !tp->children[0]) continue;
+        const Node* dflt = nullptr;
+        if (tp->children.size() == 1
+            && tp->children[0]->kind != NodeKind::NameRef) {
+            dflt = tp->children[0].get();
+        } else if (tp->children.size() == 2
+                   && tp->children[0]->kind == NodeKind::NameRef
+                   && tp->children[1] && pl
+                   && !subtree_mentions_name(*pl, tp->children[0]->text)) {
+            dflt = tp->children[1].get();
         }
+        if (!dflt) continue;
         // Given explicitly, the ARGUMENT is what is substituted (and an
         // ill-formed one fails deduction the same way); a call's list
         // may also carry the default padded in by an earlier
         // instantiation (substitute.h: the input AST is mutated).
-        const Node* used = tp->children[0].get();
+        const Node* used = dflt;
         if (this_index < explicit_count) {
             used = explicit_template_args->children[this_index].get();
             if (!used || used->kind == NodeKind::PackExpansion) continue;

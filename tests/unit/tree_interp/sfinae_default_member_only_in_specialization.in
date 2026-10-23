@@ -1,0 +1,57 @@
+// #2138 review — a default template argument `typename Tr<T>::type` whose
+// `type` comes ONLY from a full (`Tr<int>`) or partial (`Tr<T*>`)
+// specialisation, the primary being empty: when the selected class lacks
+// the member, substitution fails and removes the candidate
+// ([temp.deduct]/8). `qualified_member_provably_missing` only decided the
+// bool-selector (`en_if<B>`) shape, so once #2138 let the unnamed head
+// fold, the candidate stayed viable (call unresolved / wrong ctor). The
+// NAMED spelling `class Q = …`, never deducible from a parameter, is the
+// same used default. g++ -std=c++23: 42.
+template<class T> struct Tr {};
+template<> struct Tr<int> { using type = int; };
+template<class T> struct Pt {};
+template<class T> struct Pt<T*> { using type = int; };
+
+// s09 / s09n
+template<class T, class = typename Tr<T>::type> int f(T) { return 1; }
+template<class T> int f(T, ...) { return 2; }
+template<class T, class Q = typename Tr<T>::type> int fn(T) { return 1; }
+template<class T> int fn(T, ...) { return 2; }
+// s16 / named twin — the member comes from a partial specialisation
+template<class T, class = typename Pt<T>::type> int g(T) { return 3; }
+template<class T> int g(T, ...) { return 4; }
+template<class T, class Q = typename Pt<T>::type> int gn(T) { return 3; }
+template<class T> int gn(T, ...) { return 4; }
+
+// positive: the specialisation that supplies `type` is selected, so the
+// template stays viable and wins (no failing call to these names — see
+// the skipped sfinae_default_prunes_after_sibling_instance)
+template<class T, class = typename Tr<T>::type> int p(T) { return 5; }
+int p(...) { return 6; }
+template<class T, class Q = typename Pt<T>::type> int pp(T) { return 7; }
+int pp(...) { return 8; }
+
+// s17 / named twin — a constructor template
+struct S {
+    int v = 0;
+    template<class T, class = typename Tr<T>::type> S(T) : v(1) {}
+    template<class T> S(T, ...) : v(2) {}
+};
+struct SN {
+    int v = 0;
+    template<class T, class Q = typename Tr<T>::type> SN(T) : v(1) {}
+    template<class T> SN(T, ...) : v(2) {}
+};
+
+int main() {
+    if (f(1.0) != 2) return 50;
+    if (fn(1.0) != 2) return 51;
+    if (g(1.0) != 4) return 52;
+    if (gn(1.0) != 4) return 53;
+    S b(1.0);  if (b.v != 2) return 54;
+    SN c(1.0); if (c.v != 2) return 55;
+    int i = 0;
+    if (p(1) != 5) return 56;
+    if (pp(&i) != 7) return 57;
+    return 42;
+}
