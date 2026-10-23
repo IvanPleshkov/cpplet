@@ -1830,20 +1830,57 @@ using semantics::sizeof_of_type_ast;
 // undecided). Anything the walk does not recognise answers -1
 // (unknown), never a guess. The IR's own `sizeof` still ignores padding
 // (#785); this folder answers what the standard layout says.
+//
+// #1909 — a class-template SPECIALIZATION (`W<int>`) lays out the same
+// way, through the same walk, once its instance is already filed: the
+// TemplateId resolves through deduce.cpp's instance-key ladder
+// (`class_decl_for_type`, no registry — so it only FINDS, never
+// materialises, the #854 rule), and the instance's own ClassDecl
+// carries the substituted member types. A member still spelled in a
+// template parameter does not resolve to a class Declaration and
+// answers -1, so a body that is not concretely typed stays unknown.
+// `ctx` is that lookup's symbol table and use-site scope; with no
+// table a TemplateId is unknown, as before.
 struct ClassLayout { std::int64_t size = -1; std::int64_t align = 1; };
 
-ClassLayout layout_of_member_type(const Node& t, int depth);
+struct LayoutCtx {
+    SymbolTable* st = nullptr;
+    const Scope* scope = nullptr;
+};
 
-ClassLayout layout_of_simple_class(const Node& t, int depth) {
-    if (depth > 8 || t.kind != NodeKind::NameRef || !t.resolved_decl) {
-        return {};
+ClassLayout layout_of_member_type(const Node& t, int depth,
+                                  const LayoutCtx& ctx);
+
+// The class Declaration a class-type operand names: a pinned NameRef,
+// or a TemplateId / QualifiedName-ending-in-TemplateId whose instance
+// is already filed. Null for anything else.
+const Declaration* layout_class_decl(const Node& t, const LayoutCtx& ctx) {
+    if (t.kind == NodeKind::NameRef) {
+        return t.resolved_decl ? canonical_class_decl(t.resolved_decl)
+                               : nullptr;
     }
-    const Declaration* d = canonical_class_decl(t.resolved_decl);
+    const bool tid = t.kind == NodeKind::TemplateId
+        || (t.kind == NodeKind::QualifiedName && !t.children.empty()
+            && t.children.back()
+            && t.children.back()->kind == NodeKind::TemplateId);
+    if (!tid || !ctx.st) return nullptr;
+    return class_decl_for_type(t, *ctx.st, ctx.scope,
+                               /*registry=*/nullptr);
+}
+
+ClassLayout layout_of_simple_class(const Node& t, int depth,
+                                   const LayoutCtx& ctx) {
+    if (depth > 8) return {};
+    const Declaration* d = layout_class_decl(t, ctx);
     if (!d || d->kind != DeclKind::Type || d->is_template
         || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl
         || d->ast_node->has_alignment_spec) {          // r2: alignas(N)
         return {};
     }
+    // Members' own TemplateId types are looked up from the class's
+    // scope (an instance's members are spelled where it is filed).
+    LayoutCtx mctx = ctx;
+    if (d->introduced_scope) mctx.scope = d->introduced_scope;
     const bool is_union = d->ast_node->keyword_id == KeywordId::Union;
     const Node* body = nullptr;
     for (const auto& c : d->ast_node->children) {
@@ -1877,14 +1914,21 @@ ClassLayout layout_of_simple_class(const Node& t, int depth) {
             case NodeKind::AccessSpec: case NodeKind::StaticAssertDecl:
             case NodeKind::EnumDecl:
                 continue;
+            case NodeKind::TemplateDecl:
+                // #1909 — a member TEMPLATE occupies no storage: a
+                // member function template (`template<class U> W&
+                // operator=(U&&)`), a member class template, or a
+                // variable template, which at class scope must be
+                // `static` ([temp.pre]/2, [class.mem]).
+                continue;
             case NodeKind::VarDecl: {
                 // A non-static data member: `(VarDecl type name [init])`.
                 if (m->has_alignment_spec || m->children.size() < 2
                     || !m->children[0]) {
                     return {};
                 }
-                const ClassLayout ml = layout_of_member_type(*m->children[0],
-                                                             depth + 1);
+                const ClassLayout ml = layout_of_member_type(
+                    *m->children[0], depth + 1, mctx);
                 if (ml.size < 0) return {};
                 add_member(ml);
                 continue;
@@ -1931,21 +1975,24 @@ ClassLayout layout_of_simple_class(const Node& t, int depth) {
     return {size, align};
 }
 
-ClassLayout layout_of_member_type(const Node& t, int depth) {
+ClassLayout layout_of_member_type(const Node& t, int depth,
+                                  const LayoutCtx& ctx) {
     switch (t.kind) {
         case NodeKind::ReferenceType:   // a reference member is a pointer slot
         case NodeKind::PointerType:
             return {8, 8};
         case NodeKind::QualifiedType:
             return t.children.empty() || !t.children[0]
-                ? ClassLayout{} : layout_of_member_type(*t.children[0], depth);
+                ? ClassLayout{}
+                : layout_of_member_type(*t.children[0], depth, ctx);
         case NodeKind::ArrayType: {
             if (t.children.size() < 2 || !t.children[0] || !t.children[1]
                 || t.children[1]->kind != NodeKind::IntegerLit
                 || t.children[1]->int_value <= 0) {
                 return {};
             }
-            const ClassLayout e = layout_of_member_type(*t.children[0], depth);
+            const ClassLayout e =
+                layout_of_member_type(*t.children[0], depth, ctx);
             if (e.size < 0) return {};
             return {e.size * t.children[1]->int_value, e.align};
         }
@@ -1955,12 +2002,29 @@ ClassLayout layout_of_member_type(const Node& t, int depth) {
             return {sz, sz > 16 ? 16 : sz};
         }
         default:
-            return layout_of_simple_class(t, depth);
+            return layout_of_simple_class(t, depth, ctx);
     }
 }
 
-std::int64_t sizeof_of_simple_class(const Node& t) {
-    return layout_of_simple_class(t, 0).size;
+// `sizeof` of a type operand the builtin folder declined: [expr.sizeof]/2
+// — a reference operand (`T&`, `T&&`, after reference collapsing) is
+// sized as the REFERENCED type, and cv-qualifiers do not change a size,
+// so both wrappers are peeled first (#1909: `sizeof(W&)` with `U = W&`
+// deduced from an lvalue was unknown and the requires-clause failed
+// open). What is left — a class, an array of classes, a class template
+// specialization — is the member walk's own question; a reference is a
+// pointer slot only as a MEMBER, which the peel keeps out of it.
+std::int64_t sizeof_of_simple_class(const Node& t, const LayoutCtx& ctx) {
+    const Node* p = &t;
+    for (int hop = 0; p && hop < 8; ++hop) {
+        if (p->kind != NodeKind::ReferenceType
+            && p->kind != NodeKind::QualifiedType) {
+            break;
+        }
+        p = p->children.empty() ? nullptr : p->children[0].get();
+    }
+    if (!p) return -1;
+    return layout_of_member_type(*p, 0, ctx).size;
 }
 
 // Rewrite every `sizeof(<builtin-type-shape>)` inside an already
@@ -2112,16 +2176,16 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
     return changed;
 }
 
-void fold_sizeof_in_place(Node& n) {
+void fold_sizeof_in_place(Node& n, const LayoutCtx& ctx) {
     for (auto& c : n.children) {
-        if (c) fold_sizeof_in_place(*c);
+        if (c) fold_sizeof_in_place(*c, ctx);
     }
     if (n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType) {
         return;
     }
     if (n.children.size() != 1 || !n.children[0]) return;
     std::int64_t sz = sizeof_of_type_ast(*n.children[0]);
-    if (sz < 0) sz = sizeof_of_simple_class(*n.children[0]);
+    if (sz < 0) sz = sizeof_of_simple_class(*n.children[0], ctx);
     if (sz < 0) return;
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
@@ -2542,7 +2606,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         || expr.kind == NodeKind::NameRef) {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
         if (sub.ok && sub.tree) {
-            fold_sizeof_in_place(*sub.tree);
+            fold_sizeof_in_place(*sub.tree, LayoutCtx{&st, scope});
             NodePtr folded = semantics::try_fold_constant(*sub.tree);
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {

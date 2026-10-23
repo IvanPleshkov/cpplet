@@ -1,0 +1,64 @@
+// #1909 — `sizeof(U)` in a requires-clause / concept is decided for a
+// REFERENCE operand and for a class-template SPECIALIZATION, so the
+// constraint no longer fails open as "satisfied". [expr.sizeof]/2:
+// `sizeof(T&)` / `sizeof(T&&)` is `sizeof(T)`, cv does not change a size.
+// Before, `U = W&` (a forwarding reference bound to an lvalue) or
+// `U = W<int>` left the atom unknown, and a `requires (sizeof(U) > 100)`
+// member `operator=` template beat the implicit copy assignment.
+// Success is 42; each failing check returns its own code from 50 up.
+template<class T> struct W { T v; template<class U> requires (sizeof(U) > 100) W& operator=(U&&) { v = 50; return *this; } };
+struct P { int v; template<class U> requires (sizeof(U) > 100) P& operator=(U&&) { v = 50; return *this; } };
+struct Q { int v; };
+template<class A, class B> struct Pair { A a; B b; };
+
+template<class U> requires (sizeof(U) > 100) int f(U&&) { return 1; }
+int f(...) { return 0; }
+template<class U> requires (sizeof(U) == 4) int g(U&&) { return 1; }
+int g(...) { return 0; }
+
+template<class T, long N> concept SizeIs = sizeof(T) == N;
+template<class T, long N> int t() { if constexpr (SizeIs<T, N>) return 1; else return 0; }
+template<class T, long N> requires SizeIs<T, N> int r(int) { return 1; }
+template<class T, long N> int r(long) { return 0; }
+
+int main() {
+    // The issue's shape: the constrained template is not viable, the
+    // implicit copy assignment copies 42.
+    W<int> a{1}, b{42};
+    a = b;
+    if (a.v != 42) return 50;
+    P pa{1}, pb{42};
+    pa = pb;
+    if (pa.v != 42) return 51;
+    // Free functions: U = Q& and U = W<int>& (lvalues), U = W<int> (prvalue).
+    Q q{7};
+    if (f(q) != 0) return 52;
+    if (f(b) != 0) return 53;
+    if (f(W<int>{3}) != 0) return 54;
+    if (g(q) != 1) return 55;
+    if (g(b) != 1) return 56;
+    // if constexpr through a concept.
+    if (!t<Q&, 4>()) return 57;
+    if (t<Q&, 8>()) return 58;
+    if (!t<const Q&, 4>()) return 59;
+    if (!t<Q&&, 4>()) return 60;
+    if (!t<W<int>, 4>()) return 61;
+    if (t<W<int>, 8>()) return 62;
+    if (!t<W<int>&, 4>()) return 63;
+    if (!t<const W<int>&, 4>()) return 64;
+    // Pointers, arrays of instances, nested instances.
+    Pair<W<int>, char> pr{};
+    W<long> wl{};
+    if (!t<W<int>*, 8>()) return 65;
+    if (!t<W<int>[3], 12>()) return 66;
+    if (!t<Pair<W<int>, char>, 8>()) return 67;
+    if (!t<Pair<W<int>, char>&, 8>()) return 68;
+    if (!t<W<long>, 8>()) return 69;
+    // requires-clause through the concept.
+    if (r<Q&, 4>(0) != 1) return 70;
+    if (r<Q&, 8>(0) != 0) return 71;
+    if (r<W<int>&, 4>(0) != 1) return 72;
+    if (r<W<int>, 100>(0) != 0) return 73;
+    (void)pr; (void)wl;
+    return 42;
+}
