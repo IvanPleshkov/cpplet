@@ -836,11 +836,42 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             && own.compare(0, nm.size(), nm) == 0
             && own[nm.size()] == '<';
     };
+    // #1864 — the class named through a MEMBER ALIAS of itself (`using
+    // Self = D; D(int a) : Self(a, 77) {}`, a `typedef D Self;`, a
+    // template's `using Self = D<T>;` / `using Self = D;`) is the same
+    // delegation ([class.base.init]/6 asks what the mem-initializer-id
+    // DENOTES, and [dcl.typedef]/2 makes the alias denote `D`). The
+    // text match above never sees it, so the initializer fell through
+    // to the base/field phases, matched neither and was DROPPED in
+    // silence. Identify by declaration, the way `meminit_target_name`
+    // peels an alias to a BASE: an alias Declaration, lowered as a type
+    // (`lower_type` chases the alias chain), must land on `cls` itself
+    // — an alias to a base or to an unrelated class lands elsewhere and
+    // is left to those phases. [class.base.init]/2 looks a member up
+    // first, so an own field of that name keeps the field meaning.
+    auto alias_names_own_class = [&](const Node& name_n) {
+        if (name_n.kind != NodeKind::NameRef || name_n.text.empty()) {
+            return false;
+        }
+        if (names_own_field(name_n.text)) return false;
+        const Declaration* d = resolve_class_decl(name_n);
+        if (!d || !d->ast_node
+            || (d->ast_node->kind != NodeKind::UsingAliasDecl
+                && d->ast_node->kind != NodeKind::TypedefDecl)) {
+            return false;
+        }
+        TypePtr t = lower_type(name_n);
+        return t && t->kind == TypeKind::Struct && t->class_def == cls;
+    };
     const Node* delegating_mi = nullptr;
     for (const auto& c : mem_init_list.children) {
         if (!c || c->kind != NodeKind::MemInit) continue;
         if (c->children.size() < 2 || !c->children[0]) continue;
         const Node& name_n = *c->children[0];
+        if (alias_names_own_class(name_n)) {
+            delegating_mi = c.get();
+            break;
+        }
         // #1727 — in a class-template instance the injected-class-name
         // arrives as the instance's TemplateId (`Box<int>`): the
         // primary's `Box` is pinned to the class since a constructor

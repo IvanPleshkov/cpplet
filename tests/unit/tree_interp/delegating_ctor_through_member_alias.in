@@ -1,0 +1,84 @@
+// #1864 — a delegating constructor whose mem-initializer-id names the
+// class through a MEMBER ALIAS of itself ([class.base.init]/6 asks what
+// the id denotes; [dcl.typedef]/2 makes the alias denote the class).
+// The classifier compared the spelled TEXT against the class name only,
+// so `: Self(a, 77)` matched neither the class, a base nor a field and
+// was dropped in silence (`tag` left uninitialised). An alias to a BASE
+// stays a base initializer, and a field initializer after it is kept.
+struct D {
+    using Self = D;
+    int v, tag;
+    D(int a, int t) : v(a), tag(t) {}
+    D(int a) : Self(a, 77) {}
+};
+
+struct E {
+    typedef E Me;
+    int v, tag;
+    E(int a, int t) : v(a), tag(t) {}
+    E() : Me(5, 6) {}
+};
+
+template <class T> struct TA {
+    using Self = TA<T>;
+    T v; int tag;
+    TA(T a, int t) : v(a), tag(t) {}
+    TA(T a) : Self(a, 11) {}
+};
+
+template <class T> struct TI {
+    using Self = TI;   // the injected-class-name
+    T v; int tag;
+    TI(T a, int t) : v(a), tag(t) {}
+    TI(T a) : Self(a, 12) {}
+};
+
+// An alias to a base: base initialisation, NOT delegation — `own` is
+// still initialised by this ctor's own mem-initializer.
+struct B {
+    int tag;
+    B(int t) : tag(t) {}
+};
+struct DB : B {
+    using Base = B;
+    int own;
+    DB() : Base(77), own(5) {}
+};
+
+template <class T> struct TB {
+    T tag;
+    TB(T t) : tag(t) {}
+};
+template <class T> struct TD : TB<T> {
+    using Base = TB<T>;
+    int own;
+    TD() : Base(31), own(9) {}
+};
+
+// A delegating ctor through the alias, delegating to a ctor that
+// initialises a base through a base alias.
+struct DD : B {
+    using Base = B;
+    using Self = DD;
+    int own;
+    DD(int t, int o) : Base(t), own(o) {}
+    DD() : Self(3, 4) {}
+};
+
+int main() {
+    D d(1);
+    if (d.v != 1 || d.tag != 77) return 50;
+    E e;
+    if (e.v != 5 || e.tag != 6) return 51;
+    TA<int> ta(2);
+    if (ta.v != 2 || ta.tag != 11) return 52;
+    TI<long> ti(3);
+    if (ti.v != 3 || ti.tag != 12) return 53;
+    DB db;
+    if (db.tag != 77 || db.own != 5) return 54;
+    TD<int> td;
+    if (td.tag != 31 || td.own != 9) return 55;
+    DD dd;
+    if (dd.tag != 3 || dd.own != 4) return 56;
+    return 42;
+}
