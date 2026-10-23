@@ -914,6 +914,91 @@ inline NodePtr take_requires_clause(Node& parent,
     return rc;
 }
 
+// #2010 — the BACKWARD twin of `scan_requires_clause`: is the live
+// sibling at `term_idx` the LAST term of a `requires term ((&& | ||)
+// term)*` chain? A requires-clause sits between a template head and
+// the declaration it constrains (`template<class U> requires C<U>
+// S(U)`), and its last term is very often a concept-id — a TemplateId,
+// which is also TYPE-kind. Read naively, that term looks like a
+// return type (func-decl / func-def would fold `C<U> S(U u);` as a
+// function NAMED `S` returning `C<U>`) or like an ongoing
+// decl-specifier (`at_member_decl_start` refused the ctor name `S`
+// after it). Neither is possible: a constraint-logical-or-expression
+// is built of primary expressions only ([temp.pre]/9), so nothing
+// after its last term belongs to it. Pure peek; walks alive siblings.
+// Returns the PHYSICAL index of that chain's `requires` keyword, or npos.
+inline std::size_t requires_clause_start(const Node& parent,
+                                          std::size_t term_idx) {
+    constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    if (term_idx == npos) return npos;
+    std::size_t cur = term_idx;
+    while (true) {
+        const Node* t = parent.children[cur].get();
+        if (!t || !is_expr_kind(t->kind)) return npos;
+        const std::size_t before = index_alive_offset(parent, cur, -1);
+        if (before == npos) return npos;
+        const Node* b = parent.children[before].get();
+        if (is_kw(b, KeywordId::Requires)) return before;
+        if (!is_punct(b, PunctuatorId::LogicalAnd)
+            && !is_punct(b, PunctuatorId::LogicalOr)) {
+            return npos;
+        }
+        cur = index_alive_offset(parent, before, -1);
+        if (cur == npos) return npos;
+    }
+}
+
+inline bool ends_requires_clause(const Node& parent, std::size_t term_idx) {
+    return requires_clause_start(parent, term_idx)
+        != static_cast<std::size_t>(-1);
+}
+
+// #2010 — is the declaration starting at `i` the declaration of a
+// template head still in raw sibling form — `TemplateParamList
+// [requires-clause] [decl-specifier keywords] <decl at i>`? Walks left
+// over the leading requires-clause and the `explicit` / `constexpr` /
+// … keywords (decl-modifier wraps them only AFTER the declarator
+// rules fire), plus `explicit(bool)`'s parenthesised operand.
+// ctor-decl / ctor-def gate their trailing requires-clause on it:
+// the clause is parked as the ctor's LAST child only for
+// `template-decl` to hoist into the TemplateDecl's own RequiresClause
+// slot, because every CtorDef consumer reads the body as
+// `children.back()`. A NON-template ctor has no head to hoist into.
+inline bool under_template_head(const Node& parent, std::size_t i) {
+    constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    std::size_t cur = index_alive_offset(parent, i, -1);
+    while (cur != npos) {
+        const Node* n = parent.children[cur].get();
+        if (!n) return false;
+        if (n->kind == NodeKind::TemplateParamList) return true;
+        if (n->kind == NodeKind::TokenKw) {
+            switch (n->keyword_id) {
+                case KeywordId::Explicit:
+                case KeywordId::Constexpr:
+                case KeywordId::Consteval:
+                case KeywordId::Inline:
+                case KeywordId::Static:
+                case KeywordId::Friend:
+                case KeywordId::Virtual:
+                    break;
+                default:
+                    return false;
+            }
+        } else if ((n->kind == NodeKind::ParenGroup
+                    || n->kind == NodeKind::ParenExpr)
+                   && cur > 0
+                   && is_kw(peek_prev_alive(parent, cur), KeywordId::Explicit)) {
+            // `explicit(cond)` — the keyword is the next step left.
+        } else {
+            const std::size_t kw = requires_clause_start(parent, cur);
+            if (kw == npos) return false;
+            cur = kw;
+        }
+        cur = index_alive_offset(parent, cur, -1);
+    }
+    return false;
+}
+
 // [dcl.fct]/7 — the cv-qualifier-seq that may follow a non-static
 // member function's parameter list: `const` and/or `volatile`, in
 // either order, at most one of each. Returns the index of the first
@@ -1964,7 +2049,15 @@ inline bool at_member_decl_start(const Node& p, std::size_t i) {
     // returns null and the caller wrongly thinks i is at the start.
     const Node* prev = peek_prev_alive(p, i);
     if (!prev) return true;
-    if (is_type_kind(prev->kind)) return false;
+    if (is_type_kind(prev->kind)) {
+        // #2010 — a type-kind left sibling that is the last term of a
+        // template head's requires-clause (`template<class U> requires
+        // C<U> S(U)`) ends the clause, not an ongoing decl-specifier:
+        // the name after it starts the member.
+        const std::size_t prev_idx = index_alive_offset(p, i, -1);
+        return prev_idx != static_cast<std::size_t>(-1)
+            && ends_requires_clause(p, prev_idx);
+    }
     // Modifier keywords (`constexpr Foo() {}`, `explicit Foo()`, etc.)
     // sit immediately before the ctor name. They aren't part of an
     // ongoing decl, so don't block the member-start check; the

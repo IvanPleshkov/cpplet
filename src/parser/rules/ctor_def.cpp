@@ -116,9 +116,15 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         // Out-of-line ctor has no return type; a leading type-shaped
         // sibling means this is an out-of-line MEMBER FUNCTION, not a
         // constructor. Defer so `func-def` claims the right shape.
+        // A type-kind sibling that ENDS a template head's
+        // requires-clause (`template<class U> requires C<U> S::S(U)`)
+        // is not a return type (#2010).
         if (i > 0) {
             const Node* before = peek(p, i, -1);
-            if (before && is_type_kind(before->kind)) return std::nullopt;
+            if (before && is_type_kind(before->kind)
+                && !ends_requires_clause(p, index_alive_offset(p, i, -1))) {
+                return std::nullopt;
+            }
         }
     }
     if (!folded && !is_func_param_paren(pg)) return std::nullopt;
@@ -128,6 +134,22 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     bool spec_noexcept = false;
     body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
+    // #2010 — a trailing requires-clause (`template<class U> S(U u)
+    // requires C<U> : v(u) {}`), the same `expr ((&&||) expr)*` chain
+    // func-def scans (#569). Only under a template head: the clause is
+    // parked as the CtorDef's last child for `template-decl` to hoist
+    // (see `under_template_head`).
+    std::size_t req_kw_idx = static_cast<std::size_t>(-1);
+    std::size_t req_last_idx = static_cast<std::size_t>(-1);
+    if (is_kw(p.children[body_idx].get(), KeywordId::Requires)
+        && under_template_head(p, i)) {
+        const std::size_t last = scan_requires_clause(p, body_idx);
+        if (last == static_cast<std::size_t>(-1)) return std::nullopt;
+        req_kw_idx = body_idx;
+        req_last_idx = last;
+        body_idx = index_alive_offset(p, last, 1);
+        if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
+    }
     std::size_t mil_idx = static_cast<std::size_t>(-1);
     const Node* maybe_mil = p.children[body_idx].get();
     if (maybe_mil && maybe_mil->kind == NodeKind::MemInitList) {
@@ -191,10 +213,15 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     if (is_defaulted) {
         rep->children.push_back(fresh(NodeKind::Block, end_node, end_node));
-        return Match{std::move(rep), defaulted_semi + 1 - i};
+    } else {
+        rep->children.push_back(std::move(p.children[body_idx]));
     }
-    rep->children.push_back(std::move(p.children[body_idx]));
-    return Match{std::move(rep), body_idx + 1 - i};
+    if (req_kw_idx != static_cast<std::size_t>(-1)) {
+        rep->children.push_back(
+            take_requires_clause(p, req_kw_idx, req_last_idx));
+    }
+    const std::size_t last_idx = is_defaulted ? defaulted_semi : body_idx;
+    return Match{std::move(rep), last_idx + 1 - i};
 }
 
 }  // namespace ctor_def_logic

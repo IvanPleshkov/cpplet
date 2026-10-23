@@ -1,0 +1,68 @@
+// #2010 / #1855 H4 — a constructor TEMPLATE constrained by an
+// UNPARENTHESISED requires-clause, leading (`template<class U> requires
+// C<U> S(U)`) or trailing (`template<class U> S(U) requires C<U> : …`).
+// Before the fix the leading form's concept-id read as a return type /
+// an ongoing decl-specifier and the trailing form had no clause
+// absorption, so neither folded to a CtorDef: the class had no
+// converting constructor at all. g++ -std=c++23: 42.
+template<class T> concept Big = sizeof(T) >= 8;
+template<class T> concept Small = sizeof(T) < 8;
+template<class T> concept Any = sizeof(T) >= 1;
+template<class T> concept Int = sizeof(T) == 4;
+
+struct Lead {
+    int k;
+    template<class U> requires Big<U> Lead(U) : k(1) {}
+    template<class U> requires Small<U> Lead(U) : k(2) {}
+    // conjunction / disjunction, and a body with no mem-init-list
+    template<class U> requires Any<U> && Int<U> Lead(U, int) { k = 3; }
+    template<class U> requires Big<U> || Int<U> Lead(U, long) { k = 4; }
+    // `explicit` between the clause and the ctor name
+    template<class U> requires Any<U> explicit Lead(U*, int, int) : k(5) {}
+};
+
+struct Trail {
+    int k;
+    template<class U> Trail(U) requires Big<U> : k(11) {}
+    template<class U> Trail(U) requires Small<U> : k(12) {}
+    template<class U> Trail(U, int) requires Any<U> && Int<U> { k = 13; }
+    template<class U> explicit Trail(U*, int) noexcept requires Any<U> : k(14) {}
+};
+
+// both clauses: the associated constraints are their conjunction
+struct Both {
+    int k;
+    template<class U> requires Any<U> Both(U) requires Int<U> : k(21) {}
+    template<class U> requires Any<U> Both(U) requires (!Int<U>) : k(22) {}
+};
+
+// H4 of #1855: the constrained `S(T*)` must stay a candidate
+struct H4 {
+    int k;
+    template<class T> requires Int<T> H4(T*) : k(31) {}
+    template<class T> H4(const T&) : k(32) {}
+};
+
+// in a class template, copy-init through the converting ctor
+template<class T> struct Box {
+    int v;
+    template<class U> requires Any<U> Box(U u) : v(int(u) + 1) {}
+};
+
+int main() {
+    int i = 0;
+    Lead a(1L);       if (a.k != 1) return 50;
+    Lead b(1);        if (b.k != 2) return 51;
+    Lead c(1, 0);     if (c.k != 3) return 52;
+    Lead d(1.0, 0L);  if (d.k != 4) return 53;
+    Lead e(&i, 0, 0); if (e.k != 5) return 54;
+    Trail f(1.0);     if (f.k != 11) return 55;
+    Trail g('c');     if (g.k != 12) return 56;
+    Trail h(1, 0);    if (h.k != 13) return 57;
+    Trail j(&i, 0);   if (j.k != 14) return 58;
+    Both m(1);        if (m.k != 21) return 59;
+    Both n(1.0);      if (n.k != 22) return 60;
+    H4 p(&i);         if (p.k != 31) return 61;
+    Box<int> q = 3;   if (q.v != 4) return 62;
+    return 42;
+}

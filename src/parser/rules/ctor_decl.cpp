@@ -33,6 +33,20 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     bool spec_noexcept = false;
     after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    // #2010 — trailing requires-clause on a ctor-template declaration;
+    // parked as the last child for `template-decl` to hoist (see
+    // `under_template_head`, and ctor-def's twin).
+    std::size_t req_kw_idx = static_cast<std::size_t>(-1);
+    std::size_t req_last_idx = static_cast<std::size_t>(-1);
+    if (is_kw(p.children[after_pg].get(), KeywordId::Requires)
+        && under_template_head(p, i)) {
+        const std::size_t last = scan_requires_clause(p, after_pg);
+        if (last == static_cast<std::size_t>(-1)) return std::nullopt;
+        req_kw_idx = after_pg;
+        req_last_idx = last;
+        after_pg = index_alive_offset(p, last, 1);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    }
     bool is_deleted = false;
     bool is_defaulted = false;
     std::string_view deleted_reason;
@@ -83,6 +97,10 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     } else {
         rep->children.push_back(
             take_param_list_from(*p.children[index_alive_offset(p, i, 1)]));
+    }
+    if (req_kw_idx != static_cast<std::size_t>(-1)) {
+        rep->children.push_back(
+            take_requires_clause(p, req_kw_idx, req_last_idx));
     }
     return Match{std::move(rep), after_pg + 1 - i};
 }

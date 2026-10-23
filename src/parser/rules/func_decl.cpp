@@ -37,6 +37,10 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                && n->kind != NodeKind::OperatorName
                && n->kind != NodeKind::TemplateId)) return std::nullopt;
     if (!is_func_param_paren(pg)) return std::nullopt;
+    // #2010 — the "return type" is the last term of a template head's
+    // requires-clause (`template<class U> requires C<U> S(U u);`): what
+    // follows is a CONSTRUCTOR, which ctor-decl / ctor-def claim.
+    if (i > 0 && ends_requires_clause(p, i)) return std::nullopt;
 
     auto advance = [&](std::size_t cur) -> std::size_t {
         return index_alive_offset(p, cur, 1);

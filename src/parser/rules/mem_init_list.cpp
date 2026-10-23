@@ -36,6 +36,22 @@ public:
             back = 2;
             one_back = peek(p, i, -back);
         }
+        // #2010 — skip a trailing requires-clause between the ctor
+        // head and the `:` (`template<class U> S(U u) requires C<U>
+        // : v(u) {}`); it follows any exception specifier
+        // ([dcl.decl]/4), so it is peeled first. ctor-def absorbs it.
+        {
+            const std::size_t term = index_alive_offset(p, i, -back);
+            const std::size_t kw = requires_clause_start(p, term);
+            if (kw != static_cast<std::size_t>(-1)) {
+                int span = 0;
+                for (std::size_t k = kw; k < term; ++k) {
+                    if (p.children.kind_at(k) < kNodeKindSlots) ++span;
+                }
+                back += span + 1;
+                one_back = peek(p, i, -back);
+            }
+        }
         // Skip over a noexcept exception specifier sitting between
         // the ctor parens and the `:`. The form is one of:
         //   * `noexcept`                       — bare keyword

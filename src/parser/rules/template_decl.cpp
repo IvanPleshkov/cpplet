@@ -533,15 +533,17 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     std::size_t dec_idx = index_alive_offset(p, i, 1);
     if (dec_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     std::size_t req_kw_idx = SIZE_MAX;
-    std::size_t req_expr_idx = SIZE_MAX;
+    std::size_t req_last_idx = SIZE_MAX;
     if (is_kw(peek(p, dec_idx), KeywordId::Requires)) {
-        std::size_t e_idx = index_alive_offset(p, dec_idx, 1);
-        if (e_idx == static_cast<std::size_t>(-1)) return std::nullopt;
-        const Node* e = peek(p, e_idx);
-        if (!e || !is_expr_kind(e->kind)) return std::nullopt;
+        // #2010 — the same `expr ((&& | ||) expr)*` chain the
+        // declarator rules scan for a trailing clause (#569): a
+        // conjunction before a constructor (`requires A<U> && B<U>
+        // S(U)`) can reach here unfolded.
+        const std::size_t last = scan_requires_clause(p, dec_idx);
+        if (last == static_cast<std::size_t>(-1)) return std::nullopt;
         req_kw_idx = dec_idx;
-        req_expr_idx = e_idx;
-        dec_idx = index_alive_offset(p, e_idx, 1);
+        req_last_idx = last;
+        dec_idx = index_alive_offset(p, last, 1);
         if (dec_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     }
 
@@ -569,13 +571,41 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     auto rep = fresh(NodeKind::TemplateDecl, *pl, *dec);
     rep->children.push_back(std::move(p.children[i]));
-    if (req_expr_idx != SIZE_MAX) {
-        const Node& kw_n = *peek(p, req_kw_idx);
-        const Node& expr_n = *peek(p, req_expr_idx);
-        auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
-        rc->children.push_back(std::move(p.children[req_expr_idx]));
-        rep->children.push_back(std::move(rc));
+    NodePtr rc;
+    if (req_kw_idx != SIZE_MAX) {
+        rc = take_requires_clause(p, req_kw_idx, req_last_idx);
     }
+    // #2010 — hoist a constructor's TRAILING requires-clause, which
+    // ctor-decl / ctor-def park as the ctor's last child (every CtorDef
+    // consumer reads the body as `children.back()`), into the
+    // TemplateDecl's own clause slot. Both clauses are the template's
+    // associated constraints, leading first ([temp.constr.decl]/3.3).
+    Node* ctor = p.children[dec_idx].get();
+    if (ctor->kind == NodeKind::DeclModifierList && !ctor->children.empty()) {
+        ctor = ctor->children.back().get();
+    }
+    if (ctor && (ctor->kind == NodeKind::CtorDef
+                 || ctor->kind == NodeKind::CtorDecl)
+        && ctor->children.size() > 2 && ctor->children.back()
+        && ctor->children.back()->kind == NodeKind::RequiresClause
+        && !ctor->children.back()->children.empty()) {
+        NodePtr trail = std::move(ctor->children.back());
+        ctor->children.pop_back();
+        if (!rc) {
+            rc = std::move(trail);
+        } else {
+            auto both = std::make_unique<Node>();
+            both->kind = NodeKind::BinaryOp;
+            both->punct_id = PunctuatorId::LogicalAnd;
+            both->start_loc = rc->children[0]->start_loc;
+            both->end_loc = trail->children[0]->end_loc;
+            both->children.push_back(std::move(rc->children[0]));
+            both->children.push_back(std::move(trail->children[0]));
+            rc->children[0] = std::move(both);
+            rc->end_loc = trail->end_loc;
+        }
+    }
+    if (rc) rep->children.push_back(std::move(rc));
     rep->children.push_back(std::move(p.children[dec_idx]));
     return Match{std::move(rep), dec_idx - i + 1};
 }

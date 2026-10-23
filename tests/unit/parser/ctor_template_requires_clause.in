@@ -1,0 +1,19 @@
+// #2010 — an unparenthesised requires-clause on a constructor template.
+// Leading: the clause's concept-id must neither be read as a return type
+// (`C<U> S(U u);` as a FuncDecl named S) nor block the ctor name.
+// Trailing: absorbed by ctor-decl / ctor-def and hoisted into the
+// TemplateDecl's RequiresClause slot (conjoined after a leading one).
+template<class T> concept C = true;
+template<class T> concept D = true;
+struct S {
+    template<class U> requires C<U> S(U u);
+    template<class U> requires C<U> && D<U> S(U* u) : v(0) {}
+    template<class U> S(U u, int) requires C<U> || D<U> : v(1) {}
+    template<class U> requires C<U> explicit S(U u, long) requires D<U> {}
+    template<class U> S(U u, char) requires C<U>;
+    template<class U> requires C<U> int f(U);
+    template<class U> int g(U) requires C<U> && D<U> { return 0; }
+    int v;
+};
+template<class U> requires C<U> S::S(U u) : v(2) {}
+template<class U> S::S(U u, char) requires C<U> : v(3) {}
