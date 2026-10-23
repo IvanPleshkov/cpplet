@@ -232,7 +232,8 @@ public:
                     // declarator territory and we MUST be able to
                     // fire inside template-arg `<T**>` brackets where
                     // the immediate left is `<` (op_precedence > 0).
-                    if (is_expr_kind(prev->kind)) return {};
+                    // A requires-clause's last term is not one (#2010).
+                    if (left_is_expr_operand(p, i, prev)) return {};
                     // ...but a `*` to the LEFT is never declarator
                     // context: a multi-star declarator consumes its
                     // stars left-to-right from the type at the head,
