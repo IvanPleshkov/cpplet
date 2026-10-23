@@ -16,6 +16,24 @@ int f(...) { return 0; }
 template<class U> requires (sizeof(U) == 4) int g(U&&) { return 1; }
 int g(...) { return 0; }
 
+// A placeholder non-type parameter: `AV<1>` and `AV<1L>` are different
+// specializations ([temp.type]/1.3), which the instance key does not yet
+// keep apart. The fold must not answer one's size for the other (it
+// refuses, so these atoms stay undecided and fail open — which here is
+// the arm g++ picks too).
+template<auto V> struct AV { char c; };
+template<> struct AV<1> { char c[4]; };
+template<> struct AV<1L> { char c[8]; };
+template<class T> requires (sizeof(T) == 8) int h8(int) { return 1; }
+template<class T> int h8(long) { return 0; }
+template<auto V> struct AP { char c; };
+template<> struct AP<1> { char c[2]; };
+template<> struct AP<1L> { char c[3]; };
+template<class T> requires (sizeof(T) == 2) int h2(int) { return 1; }
+template<class T> int h2(long) { return 0; }
+template<class T> requires (sizeof(T) == 3) int h3(int) { return 1; }
+template<class T> int h3(long) { return 0; }
+
 template<class T, long N> concept SizeIs = sizeof(T) == N;
 template<class T, long N> int t() { if constexpr (SizeIs<T, N>) return 1; else return 0; }
 template<class T, long N> requires SizeIs<T, N> int r(int) { return 1; }
@@ -59,6 +77,13 @@ int main() {
     if (r<Q&, 8>(0) != 0) return 71;
     if (r<W<int>&, 4>(0) != 1) return 72;
     if (r<W<int>, 100>(0) != 0) return 73;
+    // Placeholder-NTTP specializations (review of the first #1909 fix).
+    AV<1> av1{}; AV<1L> av1l{};
+    if (h8<AV<1L>>(0) != 1) return 74;
+    AP<1> ap1{}; AP<1L> ap1l{};
+    if (h2<AP<1>>(0) != 1) return 75;
+    if (h3<AP<1L>>(0) != 1) return 76;
+    (void)av1; (void)av1l; (void)ap1; (void)ap1l;
     (void)pr; (void)wl;
     return 42;
 }

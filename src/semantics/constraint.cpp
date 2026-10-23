@@ -1851,6 +1851,38 @@ struct LayoutCtx {
 ClassLayout layout_of_member_type(const Node& t, int depth,
                                   const LayoutCtx& ctx);
 
+// #1909 review — true when `n`, or any TemplateId nested in it, is a
+// specialization of a class template with a PLACEHOLDER non-type
+// parameter (`auto`, `decltype(auto)`, `C auto`), or one whose primary
+// cannot be found. Such an argument's identity is its value AND its
+// type ([temp.type]/1.3: `AV<1>` is not `AV<1L>`), and the instance
+// key does not yet keep the two apart — the lookup answers the other
+// specialization's instance, and a confident wrong size would drop a
+// viable overload. Refusing leaves the atom undecided, as before.
+bool names_placeholder_nttp_template(const Node& n, int depth = 0) {
+    if (depth > 32) return true;
+    if (n.kind == NodeKind::TemplateId) {
+        const Node* head = n.children.empty() ? nullptr : n.children[0].get();
+        const Declaration* prim = head ? class_template_primary(*head)
+                                       : nullptr;
+        const Node* td = prim ? prim->template_decl_node : nullptr;
+        if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+            || !td->children[0]) {
+            return true;
+        }
+        for (const auto& param : td->children[0]->children) {
+            if (param && semantics::nttp_identity_of_param(*param)
+                             == semantics::NttpIdentity::TypedValue) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && names_placeholder_nttp_template(*c, depth + 1)) return true;
+    }
+    return false;
+}
+
 // The class Declaration a class-type operand names: a pinned NameRef,
 // or a TemplateId / QualifiedName-ending-in-TemplateId whose instance
 // is already filed. Null for anything else.
@@ -1863,7 +1895,9 @@ const Declaration* layout_class_decl(const Node& t, const LayoutCtx& ctx) {
         || (t.kind == NodeKind::QualifiedName && !t.children.empty()
             && t.children.back()
             && t.children.back()->kind == NodeKind::TemplateId);
-    if (!tid || !ctx.st) return nullptr;
+    if (!tid || !ctx.st || names_placeholder_nttp_template(t)) {
+        return nullptr;
+    }
     return class_decl_for_type(t, *ctx.st, ctx.scope,
                                /*registry=*/nullptr);
 }
