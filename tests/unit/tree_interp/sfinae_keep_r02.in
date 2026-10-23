@@ -1,0 +1,9 @@
+// #2138 review (probe r02) — MUST KEEP: a parameter type `typename Tr<T>::type*`, `type` from the full specialisation's BASE.
+// The prune proof for a `Tr<T>::leaf` default must be POSITIVE; a base or a
+// specialisation pattern the matcher is not known to handle means keep.
+// 95f3f161's first version pruned it. g++ -std=c++23: 42.
+struct B { using type = int; };
+template<class T> struct Tr {};
+template<> struct Tr<int> : B {};
+template<class T> int f(T, typename Tr<T>::type* = nullptr) { return 1; }
+int main() { if (f(1) != 1) return 50; return 42; }

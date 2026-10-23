@@ -1,0 +1,8 @@
+// #2138 review (probe r03) — MUST KEEP: `std::tuple_size<pair>::value_type` — cpplet's tuple_size specialisation derives from integral_constant.
+// The prune proof for a `Tr<T>::leaf` default must be POSITIVE; a base or a
+// specialisation pattern the matcher is not known to handle means keep.
+// 95f3f161's first version pruned it. g++ -std=c++23: 42.
+#include <utility>
+#include <tuple>
+template<class T> typename std::tuple_size<T>::value_type f(T) { return 2; }
+int main() { std::pair<int,int> p{1,2}; if (f(p) != 2) return 50; return 42; }

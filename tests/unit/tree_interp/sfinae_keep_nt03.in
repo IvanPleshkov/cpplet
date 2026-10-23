@@ -1,0 +1,9 @@
+// #2138 review (probe nt03) — MUST KEEP: a used default, `type` from a partial specialisation on an ARRAY pattern `T[N]`.
+// The prune proof for a `Tr<T>::leaf` default must be POSITIVE; a base or a
+// specialisation pattern the matcher is not known to handle means keep.
+// 95f3f161's first version pruned it. g++ -std=c++23: 42.
+template<class T> struct Tr {};
+template<class T, int N> struct Tr<T[N]> { using type = int; };
+template<class T, class Q = typename Tr<T>::type> int f(T*) { return 1; }
+int f(...) { return 2; }
+int main() { int a[2][3]; int r = f(a); if (r != 1) return 50; return 42; }

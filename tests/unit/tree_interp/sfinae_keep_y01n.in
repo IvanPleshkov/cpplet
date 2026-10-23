@@ -1,0 +1,11 @@
+// #2138 review (probe y01n) — MUST KEEP: the same, beside an `f(...)` fallback.
+// The prune proof for a `Tr<T>::leaf` default must be POSITIVE; a base or a
+// specialisation pattern the matcher is not known to handle means keep.
+// 95f3f161's first version pruned it. g++ -std=c++23: 42.
+#include <type_traits>
+#include <tuple>
+#include <utility>
+template<class T, class Q = typename std::tuple_size<T>::type> int f(T) { return 1; }
+int f(...) { return 2; }
+
+int main() { std::pair<int,int> x{}; if (f(x) != 1) return 50; return 42; }

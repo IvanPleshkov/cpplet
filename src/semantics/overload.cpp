@@ -4747,6 +4747,63 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
     return std::move(sub.tree);
 }
 
+// #2138 — armed (depth counter) only while `used_template_default_prunes`
+// probes a USED default template argument; see leg 1 below.
+static thread_local int g_type_trait_default_probe = 0;
+
+// Does `d` (a class template primary or specialisation) derive from
+// anything? Read from both the semantic `bases` list and the class's own
+// AST, because the former is not filled for every specialisation. A
+// declaration whose AST is not a ClassDecl answers yes (unknown = may).
+static bool class_has_any_base(const Declaration* d) {
+    if (!d) return true;
+    if (!d->bases.empty()) return true;
+    const Node* n = d->ast_node;
+    if (n && n->kind == NodeKind::TemplateDecl) n = template_wrapped_decl(*n);
+    if (!n || n->kind != NodeKind::ClassDecl) return true;
+    for (const auto& c : n->children) {
+        if (c && (c->kind == NodeKind::BaseSpec
+                  || c->kind == NodeKind::BaseSpecList)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A specialisation-pattern argument `select_specialization` is known to
+// match: names, builtins, template-ids of such, and pointer / reference /
+// cv wrappers of such. Function, array and member-pointer types and packs
+// are not (the review's `Tr<R(*)(A...)>`, `Tr<T[N]>` fell to the primary).
+static bool simple_spec_pattern(const Node& n, int depth) {
+    if (depth > 8) return false;
+    switch (n.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::BuiltinType:
+            return !n.is_pack;
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateArgList:
+        case NodeKind::TemplateId:
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+            for (const auto& c : n.children) {
+                if (!c || !simple_spec_pattern(*c, depth + 1)) return false;
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool verdict_keep_trait(bool dbg, const Node* leaf) {
+    if (dbg) {
+        std::fprintf(stderr, "sfinae-probe   type-trait leg: a base or an "
+                     "unhandled pattern may supply ::%s: keep\n",
+                     std::string(leaf->text).c_str());
+    }
+    return false;
+}
+
 // #742: [temp.deduct]/8 — a substitution failure in the candidate's
 // SIGNATURE (return type, parameter types, template-parameter types)
 // REMOVES the candidate from the overload set, silently. The failure
@@ -4891,18 +4948,44 @@ bool qualified_member_provably_missing(const Node& qn,
         // #2138 — a trait whose arguments are all TYPES (`Tr<T>::type`
         // with `type` only in `template<> struct Tr<int>` or a partial
         // `Tr<T*>`) has no bool selector to decide: the pick below, on
-        // the substituted arguments, is the whole proof. Restricted to a
-        // primary with type parameters only, so `select_specialization`
-        // never has to fold an NTTP expression it might not evaluate
-        // (that is what `decided_false` exists for).
-        bool all_type_params = prim->template_decl_node
+        // the substituted arguments, is the whole proof. A PRUNE must be a
+        // positive proof, so this leg is deliberately narrow:
+        //   * only for a USED default template argument
+        //     (`used_template_default_prunes` arms it) — return and
+        //     parameter types keep the old selector-only proof;
+        //   * the primary has (non-pack) type parameters only, so the
+        //     pick never folds an NTTP expression;
+        //   * no class it can select has a base (`bases_may_hide_member`
+        //     does not see a specialisation's bases — `template<> struct
+        //     Tr<int> : B {}` supplies B's `type`);
+        //   * every specialisation pattern is one the matcher is known
+        //     to handle (`simple_spec_pattern`): no function / array /
+        //     member-pointer type, no pack.
+        // Anything else KEEPS the candidate.
+        bool all_type_params = g_type_trait_default_probe > 0
+            && prim->template_decl_node
             && !prim->template_decl_node->children.empty()
-            && prim->template_decl_node->children[0];
+            && prim->template_decl_node->children[0]
+            && !class_has_any_base(prim);
         if (all_type_params) {
             for (const auto& tp : prim->template_decl_node->children[0]->children) {
                 if (!tp || tp->kind != NodeKind::TemplateTypeParam || tp->is_pack) {
                     all_type_params = false;
                     break;
+                }
+            }
+        }
+        if (all_type_params) {
+            for (const Declaration* spec : st.specializations_of(prim)) {
+                const Node* sa = spec ? spec->specialization_args : nullptr;
+                if (!sa || sa->kind != NodeKind::TemplateArgList
+                    || class_has_any_base(spec)) {
+                    return verdict_keep_trait(dbg, leaf);
+                }
+                for (const auto& a : sa->children) {
+                    if (!a || !simple_spec_pattern(*a, 0)) {
+                        return verdict_keep_trait(dbg, leaf);
+                    }
                 }
             }
         }
@@ -5267,10 +5350,11 @@ bool used_template_default_prunes(const Node& template_decl,
         if (!sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
             continue;
         }
-        if (signature_type_prunes(*sd.tree, SubstitutionMap{},
-                                  SubstitutionPackMap{}, st, scope, pl)) {
-            return true;
-        }
+        ++g_type_trait_default_probe;
+        const bool prunes = signature_type_prunes(
+            *sd.tree, SubstitutionMap{}, SubstitutionPackMap{}, st, scope, pl);
+        --g_type_trait_default_probe;
+        if (prunes) return true;
     }
     return false;
 }
