@@ -153,7 +153,7 @@ public:
             const Node* prev = (i > 0) ? peek(p, i, -1) : nullptr;
             const bool expr_left =
                 prev
-                && (is_expr_kind(prev->kind)
+                && (left_is_expr_operand(p, i, prev)
                     || (prev->kind == NodeKind::TokenPunct
                         && prev->punct_id != PunctuatorId::Semicolon));
             const Node* pg = peek(p, i, 3);
@@ -307,7 +307,7 @@ public:
             if (prev) {
                 // ThisExpr-as-prev means we're inside the explicit
                 // object parameter shape `(this T& self)` — allow.
-                if (is_expr_kind(prev->kind)
+                if (left_is_expr_operand(p, i, prev)
                     && prev->kind != NodeKind::ThisExpr) return {};
                 // CB-74 follow-on / structured_binding_tuple_like —
                 // `template<int I>` parses left-to-right; at the

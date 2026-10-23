@@ -953,6 +953,18 @@ inline bool ends_requires_clause(const Node& parent, std::size_t term_idx) {
         != static_cast<std::size_t>(-1);
 }
 
+// The type-suffix composers (pointer-type / reference-type) refuse to
+// fold `T *` / `T &` when an EXPRESSION sits just left of `T` — then the
+// `*` / `&` is a binary operator. The last term of a requires-clause is
+// expression-kind but ends the clause: `template<class U> requires C<U>
+// S& set(U)` declares `set` returning `S&` (#2010 review — without this
+// the `&` stayed raw and ctor-def took `set(U u) {…}` as a CONSTRUCTOR).
+inline bool left_is_expr_operand(const Node& parent, std::size_t i,
+                                 const Node* prev) {
+    return prev && is_expr_kind(prev->kind)
+        && !ends_requires_clause(parent, index_alive_offset(parent, i, -1));
+}
+
 // #2010 — is the declaration starting at `i` the declaration of a
 // template head still in raw sibling form — `TemplateParamList
 // [requires-clause] [decl-specifier keywords] <decl at i>`? Walks left

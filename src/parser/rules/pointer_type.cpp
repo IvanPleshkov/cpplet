@@ -493,7 +493,7 @@ public:
             const Node* prev = (i > 0) ? peek(p, i, -1) : nullptr;
             const bool expr_left =
                 prev
-                && (is_expr_kind(prev->kind)
+                && (left_is_expr_operand(p, i, prev)
                     || (prev->kind == NodeKind::TokenPunct
                         && prev->punct_id != PunctuatorId::Semicolon));
             const Node* pg = peek(p, i, 3);
@@ -709,7 +709,7 @@ public:
         if (i > 0) {
             const Node* prev = peek(p, i, -1);
             if (prev) {
-                if (is_expr_kind(prev->kind)) return {};
+                if (left_is_expr_operand(p, i, prev)) return {};
                 if (prev->kind == NodeKind::TokenPunct
                     && op_precedence(prev->punct_id) > 0
                     // #2164 — not the `>` closing a template-head.
