@@ -6769,7 +6769,18 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     if (user_written.empty() && !specializations.empty()
         && !templates.empty()) {
         auto outranked = [&](std::size_t si) {
+            // Only an IMPLICIT instance left behind by an earlier call
+            // stands aside. When the instance's primary has a
+            // user-written explicit specialization, the instance may BE
+            // that specialization's body (`template<> int f<int>(int*)`
+            // materialised through the primary), and the primary it is
+            // filed under is the FIRST arity-matching template, not the
+            // one its signature specializes (scope_builder.cpp
+            // "pragmatic placeholder") — so judging it by that primary
+            // would drop the user's body. Such an instance keeps the
+            // old tier.
             const Declaration* prim = survivors[si].decl->specialization_of;
+            if (prim && !st.specializations_of(prim).empty()) return false;
             const Node* prim_td = prim ? prim->template_decl_node : nullptr;
             if (!prim_td) return false;
             for (std::size_t t : templates) {

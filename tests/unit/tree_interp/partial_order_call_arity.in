@@ -32,6 +32,20 @@ template<class T, class... R> int e(T*, R...) { return 2; }
 template<class T, class... R> int u(T*, R...) { return 2; }
 template<class T> int u(T*) { return 1; }
 
+// A user-written explicit specialization must survive the
+// specialization tier's "outranked instance" drop (review of B2):
+// cpplet files `template<> f<int>(int*)` under the FIRST arity-matching
+// primary, so judging it by that primary would drop the user's body.
+template<class T> int x7(T&&, int = 0) { return 10; }
+template<class T> int x7(T*) { return 11; }
+template<> int x7<int>(int*) { return 13; }
+template<class T> int x9(T) { return 10; }
+template<class T> int x9(T*) { return 11; }
+template<> int x9<int>(int*) { return 13; }
+template<class T> int x10(T&&) { return 10; }
+template<class T> int x10(T*) { return 11; }
+template<> int x10<int>(int*) { return 13; }
+
 // H3 — the constructor form.
 struct S {
     int k;
@@ -86,5 +100,10 @@ int main() {
     if (m.f(p) != 2) return 72;
     if (m.f(i) != 1) return 73;
     if (m.f(p) != 2) return 74;
+
+    int* np = 0;
+    if (x7(np) != 13) return 75;
+    if (x9(np) != 13) return 76;
+    if (x10(np) != 13) return 77;
     return 42;
 }
