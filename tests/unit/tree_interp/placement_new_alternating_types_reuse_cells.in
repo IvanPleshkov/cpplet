@@ -1,0 +1,37 @@
+// #2097 / #2264 — storage reused by objects of DIFFERENT types
+// (the `std::variant` / `any` pattern). A placement of another shape
+// cannot fill the old cells, and freeing them would turn a stale guest
+// pointer into a host use-after-free, so they are parked — once per
+// storage cell and shape, and handed back when an object of that shape
+// is placed there again. So a pointer into the first `B` names the
+// member of every later `B` built at the same address ([basic.life]/8),
+// and a long alternating loop keeps one spare per shape instead of one
+// per placement.
+#include <new>
+struct A { int a; int b; };
+struct B { int x; A y; int z; };
+int main() {
+    alignas(B) char buf[sizeof(B)];
+    B* b0 = ::new (buf) B{1, A{2, 3}, 4};
+    int* pyb = &b0->y.b;
+    int* pz = &b0->z;
+    long sum = 0;
+    for (int i = 0; i < 2000; ++i) {
+        if (i & 1) {
+            A* a = ::new (buf) A{i, i + 1};
+            sum += a->b;
+            a->~A();
+        } else {
+            B* b = ::new (buf) B{i, A{1, i}, i + 2};
+            sum += b->y.b;
+            if (*pyb != i) return 50;         // 50: nested member of a later B
+            if (*pz != i + 2) return 51;      // 51: member of a later B
+            b->~B();
+        }
+    }
+    if (sum != 2000000L) return 52;           // 52: every object was read
+    B* last = ::new (buf) B{7, A{8, 9}, 10};
+    if (*pyb != 9 || *pz != 10) return 53;    // 53: after the loop
+    if (last->y.a != 8) return 54;            // 54: the object itself
+    return 42;
+}

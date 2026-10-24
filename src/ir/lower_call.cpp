@@ -526,6 +526,45 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // so every fallback below still sees the original.
                 }
             }
+            // #2097 — guaranteed elision ([dcl.init]/17.6.1): a
+            // same-class prvalue initializer `::new (p) T(T(args))` IS
+            // the object at `p` — its constructor runs with `this` = the
+            // storage and no copy / move constructor runs at all (a
+            // deleted one included). So it is `::new (p) T(args)`: the
+            // mode-4 construction below, with the prvalue's own
+            // constructor and arguments, in the storage's own cells
+            // (`KNewPlace`). Building it in a temp and copying it in left
+            // a pointer its constructor published (`gp = &k`) naming the
+            // dead temp, and ran a user move constructor the standard
+            // forbids. The temp is never built, so its registration goes
+            // (every frame, as the funnel's elision does). A brace list
+            // keeps its own [dcl.init.list] routes.
+            if (ok && arg_irs.size() == 1 && args_holder
+                && args_holder->kind != NodeKind::InitList) {
+                IrNode* pv = arg_irs[0].get();
+                while (pv && pv->kind == IrKind::LValueToRValue
+                       && pv->children.size() == 1 && pv->children[0])
+                    pv = pv->children[0].get();
+                if (pv && pv->kind == IrKind::Construct && pv->callee
+                    && pv->class_ref == cls && pv->var_ref
+                    && pv->var_ref->is_temp && !pv->var_ref->is_static
+                    && !pv->var_ref->is_thread_local) {
+                    for (auto& frame : block_locals_) {
+                        frame.erase(std::remove(frame.begin(), frame.end(),
+                                                pv->var_ref),
+                                    frame.end());
+                    }
+                    auto out = make_node(IrKind::New, n);
+                    out->type = ptr_t;
+                    out->class_ref = cls;
+                    out->callee = pv->callee;
+                    out->int_value = 4;  // placement-class marker
+                    out->children.push_back(std::move(place_ir));
+                    for (auto& a : pv->children)
+                        out->children.push_back(std::move(a));
+                    return out;
+                }
+            }
             // CB-136 / CB-137 implicit-default + implicit-copy
             // fallback: `struct X { int v; };` has no user-declared
             // ctors, so `pick_constructor` returns null for both

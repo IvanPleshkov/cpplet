@@ -876,8 +876,10 @@ struct IrNodePayload {
     // before it exempts the node, and (#2070) by the interpreter's
     // `is_assignment_store` (cps_interp.cpp): 1 / 2 / 4 / 5 mark an
     // ASSIGNMENT to a live object, stored cell by cell in place so
-    // pointers into the object stay valid; 0 / 3 a CONSTRUCTING store,
-    // which adopts its source object's cells (w61).
+    // pointers into the object stay valid; 0 a CONSTRUCTING store,
+    // which adopts its source object's cells (w61); 3 the placement-new
+    // store, which constructs INTO the storage's existing cells
+    // (`construct_in_place`, #2097: [basic.life]/8).
     std::uint8_t trivial_bitwise = 0;
     // #1047 — on an array `New` carrying a braced initializer
     // (`new T[3]{x}`): how many LEADING elements the brace list

@@ -1,0 +1,49 @@
+// #2097 — guaranteed elision ([dcl.init]/17.6.1): the prvalue
+// initializer of a placement new IS the object at the placement address,
+// so the pointer its constructor publishes (`gp = &w`) names the placed
+// object's member, and — [basic.life]/8 — so does a pointer taken into
+// the object that lived there before (`old`). Both hold only when the
+// prvalue is constructed in the storage's own cells: a store that copied
+// a separately built prvalue in left `gp` dangling (a host
+// use-after-free), and one that adopted it left `old` reading the old
+// cells. Covers a constructor temp, a callee's elided return slot, a
+// forwarded return, a trivially-copyable class, a nested call of the
+// same function, and a class with a user move constructor (which must
+// not run: `T(T(args))` is `T(args)`).
+#include <new>
+int* gp = nullptr;
+struct T { int v; int w; T(int x) : v(x), w(x + 1) { gp = &w; } ~T() {} };
+struct P { int a; int b; P(int x) : a(x), b(x * 2) { gp = &b; } };
+int moves = 0;
+struct M { int k; M(int q) : k(q) { gp = &k; } M(M&& o) : k(o.k) { ++moves; } };
+T make(int x) { return T(x); }
+T make2(int x) { return make(x); }
+int main() {
+    T t(0);
+    int* old = &t.w;
+    t.~T();
+    ::new (&t) T(T(5));
+    if (gp != &t.w) return 50;                // 50: ctor temp, published ptr
+    if (*gp != 6 || *old != 6) return 51;     // 51: ... reads the new object
+    *gp = 11;
+    if (t.w != 11 || *old != 11) return 52;   // 52: ... and writes it
+    t.~T();
+    ::new (&t) T(make(7));
+    if (gp != &t.w) return 53;                // 53: elided return slot
+    if (*gp != 8 || *old != 8) return 54;     // 54: ... reads the new object
+    t.~T();
+    ::new (&t) T(make2(13));
+    if (gp != &t.w || *old != 14) return 55;  // 55: forwarded return
+    P p(1);
+    int* pb = &p.b;
+    ::new (&p) P(P(3));
+    if (gp != &p.b || *pb != 6) return 56;    // 56: trivially-copyable class
+    t.~T();
+    ::new (&t) T(make(make(1).w));
+    if (gp != &t.w || *old != 3) return 57;   // 57: nested call, same callee
+    M m(1);
+    ::new (&m) M(M(5));
+    if (moves != 0) return 58;                // 58: no move ctor runs
+    if (gp != &m.k || m.k != 5) return 59;    // 59: ... the object is at &m
+    return 42;
+}

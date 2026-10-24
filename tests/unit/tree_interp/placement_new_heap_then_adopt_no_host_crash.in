@@ -1,0 +1,31 @@
+// #2264 — this program crashed the cpplet HOST process (SIGSEGV in
+// `apply_bin_op`, or returned 50 / 51 by allocator luck): each
+// placement new below freed the cells a guest pointer still named
+// (#2097's whole-Value adoption), and the read through `pb` / `pv` was a
+// host use-after-free. A placement new now constructs into the
+// storage's existing cells ([basic.life]/8).
+#include <new>
+struct V { int v; V(int x) : v(x) {} };
+struct U { int a; V b; };
+struct S { int a; int b; };
+int main() {
+    // byte-heap block
+    char* mem = new char[sizeof(S)];
+    S* s = new (mem) S{1, 2};
+    int* pb = &s->b;
+    s->~S();
+    new (mem) S{5, 6};
+    if (*pb != 6) return 50;                  // 50: new char[] block
+    delete[] mem;
+    // adoption case ::new (p) U{1, V(2)}
+    U u{0, V(0)};
+    int* pv = &u.b.v;
+    ::new (&u) U{1, V(2)};
+    if (*pv != 2 || u.a != 1) return 51;      // 51: ctor-built member
+    // reference to old object
+    S t{1, 1}; S& r = t; S src{3, 4};
+    ::new (&t) S(src);
+    if (r.b != 4) return 52;                  // 52: reference to old
+    src.b = 9; if (t.b != 4) return 53;       // 53: no aliasing source
+    return 42;
+}

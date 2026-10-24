@@ -1,0 +1,55 @@
+// #2097 — [basic.life]/8: an object placement-new'd over a live (or
+// destroyed) object of the same type transparently replaces it, so a
+// pointer taken into the OLD object's subobjects names the NEW one's.
+// cpplet used to ADOPT the source's cells (a whole-Value move), freeing
+// the old cells under the pointer: a host use-after-free that read the
+// old value (50 / 52 / 53) or garbage. Covers each placement route: the
+// aggregate store with a ctor-built class member (`U{1, V(2)}`), the
+// implicit copy, the aggregate brace form, the user-ctor (mode 4) route
+// with a nested class member, and a char stack buffer.
+#include <new>
+struct V { int v; V(int x) : v(x) {} };
+struct U { int a; V b; };
+struct Tri { int x; int y; int z; };
+struct DO { int a; int b; ~DO() {} };
+struct C { int a; int b; C(int x, int y) : a(x), b(y) {} };
+struct W { int k; C c; W(int v) : k(v), c(v, v + 1) {} };
+struct S { int a; int b; };
+int main() {
+    U u{0, V(0)};
+    int* pv = &u.b.v;
+    ::new (&u) U{1, V(2)};
+    if (u.a != 1) return 50;                  // 50: aggregate member a
+    if (u.b.v != 2) return 51;                // 51: ctor-built member
+    if (*pv != 2) return 52;                  // 52: old pointer, adoption
+
+    Tri t1{1, 2, 3}, t2{4, 5, 6};
+    int* p = &t1.y;
+    ::new (&t1) Tri(t2);
+    if (*p != 5) return 53;                   // 53: implicit copy route
+    ::new (&t1) Tri{7, 8, 9};
+    if (*p != 8) return 54;                   // 54: aggregate brace route
+    t2.y = 99;
+    if (t1.y != 8) return 55;                 // 55: no aliasing the source
+
+    DO d1{1, 2}, d2{3, 4};
+    int* pd = &d1.b;
+    d1.~DO();
+    ::new (&d1) DO(d2);
+    if (*pd != 4) return 56;                  // 56: dtor-only class copy
+
+    W w(10);
+    int* pcb = &w.c.b;
+    ::new (&w) W(20);
+    if (*pcb != 21) return 57;                // 57: user ctor (mode 4)
+    if (w.c.a != 20) return 58;               // 58: nested member built
+
+    alignas(S) char buf[sizeof(S)];
+    S* s = new (buf) S{1, 2};
+    int* pb = &s->b;
+    s->~S();
+    S* s2 = new (buf) S{5, 6};
+    if (s2 != s) return 59;                   // 59: same address
+    if (*pb != 6) return 60;                  // 60: char stack buffer
+    return 42;
+}

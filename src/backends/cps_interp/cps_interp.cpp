@@ -346,7 +346,8 @@ void assign_in_place(Value& dst, Value&& src) {
 // every class-object `a = b` the operator lowering
 // (lower_operators.cpp) and the synthesized member-wise `operator=`
 // (lower_collect.cpp) emit, and stays 0 / 3 on the constructing ones —
-// an aggregate element, a mem-init, an array element, placement new —
+// an aggregate element, a mem-init, an array element (placement new's
+// stamp 3 constructs in place instead — `is_placement_store`, #2097) —
 // whose source object (a relocating read, w61; a by-value return,
 // #1941) BECOMES the element and must keep its own cells, so a pointer
 // the class holds into its own storage (`std::variant`'s `__active_`)
@@ -354,6 +355,137 @@ void assign_in_place(Value& dst, Value&& src) {
 bool is_assignment_store(const IrNode& assign) {
     return assign.trivial_bitwise == 1 || assign.trivial_bitwise == 2
         || assign.trivial_bitwise == 4 || assign.trivial_bitwise == 5;
+}
+// #2097 / #2264 — is this `Assign` the store a class placement new
+// `::new (p) T(x)` / `::new (p) T{…}` builds its object with? ir.h
+// `trivial_bitwise` 3 is stamped on exactly those (lower_call.cpp).
+bool is_placement_store(const IrNode& assign) {
+    return assign.trivial_bitwise == 3;
+}
+// #2097 / #2264 — where a placement new's store parks cells it must not
+// free. `by_cell`: the list a placement of ANOTHER shape displaced from
+// a storage cell, filed under that cell, at most one per length — a
+// later placement of that length into the same cell takes it back
+// (`place_cells`), so storage reused by alternating types
+// (`std::variant`-style buffers) holds one spare per shape instead of
+// one per placement. `escaped`: the cells of a SOURCE object a guest
+// pointer may still name (an elided prvalue the in-place construction
+// of `KPlaceInit` could not reach — see `placement_source_escapes`).
+// Neither is ever freed: a stale guest pointer into them stays a guest
+// bug, never a host one (the #451 rule for freed heap blocks).
+struct PlacementPark {
+    std::unordered_map<const Value*, std::vector<ValueListBox>> by_cell;
+    std::vector<ValueListBox> escaped;
+};
+// #2097 / #2264 — construct an object INTO storage that may already hold
+// cells: the store of a placement new whose source is a SEPARATE object
+// (`::new (&t1) Tri(t2)`, an aggregate prvalue `U{1, V(2)}`); an elided
+// prvalue is built in the storage itself instead (`KPlaceInit`).
+// [basic.life]/8: an object built over a live (or destroyed) one of the
+// same type transparently replaces it, so every pointer / reference into
+// the old object's subobjects names the new object's. A whole-`Value`
+// move (the adopting constructing store, w61) instead frees the old
+// `ValueList` under every such `Value*` — a HOST use-after-free. So,
+// like `assign_in_place`, cells of the same shape are filled where they
+// are, recursively. Unlike an assignment, the source here BECOMES the
+// object, so a pointer the source holds into its own cells (a member's
+// `self = &v`, variant's `__active_`) must follow them: `moved` records
+// each source cell -> destination cell, and `relocate_into_place`
+// re-aims those pointers afterwards. A cell of ANOTHER shape takes the
+// source whole; its old cells go to `park` (never freed), and a parked
+// list of the source's length is taken back first when there is one.
+using PlacedCells = std::vector<std::pair<const Value*, Value*>>;
+void place_cells(Value& dst, Value&& src, PlacedCells& moved,
+                 PlacementPark& park) {
+    auto* dl = get_list_if(&dst.payload);
+    if (!dl) {               // no cells under the storage yet
+        dst = std::move(src);
+        return;
+    }
+    auto* sl = get_list_if(&src.payload);
+    if (!sl || sl->size() != dl->size()) {
+        auto& spare = park.by_cell[&dst];
+        ValueListBox back{ValueList{}};
+        bool have_back = false;
+        if (sl) {
+            for (auto it = spare.begin(); it != spare.end(); ++it) {
+                if (it->get().size() == sl->size()) {
+                    back = std::move(*it);
+                    spare.erase(it);
+                    have_back = true;
+                    break;
+                }
+            }
+        }
+        if (!dl->empty())
+            spare.push_back(std::move(std::get<ValueListBox>(dst.payload)));
+        if (!have_back) {
+            dst = std::move(src);
+            return;
+        }
+        // The cells this storage held the last time an object of this
+        // shape lived here: build the new one in them.
+        dst.payload = std::move(back);
+        dl = get_list_if(&dst.payload);
+    }
+    for (std::size_t i = 0; i < dl->size(); ++i) {
+        moved.emplace_back(&(*sl)[i], &(*dl)[i]);
+        place_cells((*dl)[i], std::move((*sl)[i]), moved, park);
+    }
+    ValueList keep = std::move(*dl);   // see assign_in_place
+    dst = std::move(src);
+    *get_list_if(&dst.payload) = std::move(keep);
+}
+Value* placed_cell_for(const PlacedCells& moved, const Value* p) {
+    auto it = std::lower_bound(
+        moved.begin(), moved.end(), p,
+        [](const std::pair<const Value*, Value*>& e, const Value* k) {
+            return std::less<const Value*>()(e.first, k);
+        });
+    return (it != moved.end() && it->first == p) ? it->second : nullptr;
+}
+void relocate_into_place(Value& v, const PlacedCells& moved) {
+    if (auto* t = std::get_if<Value*>(&v.payload)) {
+        if (Value* to = placed_cell_for(moved, *t)) *t = to;
+        if (v.ptr_meta_id() != 0) {
+            Value* base = v.prov_base();
+            Value* root = v.obj_root();
+            Value* nb = placed_cell_for(moved, base);
+            Value* nr = placed_cell_for(moved, root);
+            if (nb || nr)
+                v.set_ptr_meta(nb ? nb : base, v.prov_count(),
+                               nr ? nr : root, v.obj_off());
+        }
+        return;
+    }
+    if (auto* l = get_list_if(&v.payload))
+        for (Value& c : *l) relocate_into_place(c, moved);
+}
+// `escapes` — the source may still be named from outside (an elided
+// prvalue `KPlaceInit` could not build in the storage itself, see
+// `placement_source_escapes`): copying its cells in and freeing them
+// would turn every such pointer into a host use-after-free, so the
+// object is ADOPTED whole (w61) and the storage's old cells are parked.
+// A pointer into the old object then reads a stale value — a wrong
+// answer, never a host fault.
+void construct_in_place(Value& dst, Value&& src, PlacementPark& park,
+                        bool escapes = false) {
+    if (escapes && holds_list(src.payload)) {
+        if (auto* dl = get_list_if(&dst.payload); dl && !dl->empty())
+            park.escaped.push_back(
+                std::move(std::get<ValueListBox>(dst.payload)));
+        dst = std::move(src);
+        return;
+    }
+    PlacedCells moved;
+    place_cells(dst, std::move(src), moved, park);
+    if (moved.empty()) return;
+    std::sort(moved.begin(), moved.end(),
+              [](const std::pair<const Value*, Value*>& a,
+                 const std::pair<const Value*, Value*>& b) {
+                  return std::less<const Value*>()(a.first, b.first);
+              });
+    relocate_into_place(dst, moved);
 }
 // Rank a candidate override against the statically-resolved
 // call target: 3 = same signature, 2 = same arity, 1 = name
@@ -548,7 +680,8 @@ struct Ctrl {
         // expression continuations
         KConvert, KDynCast, KTypeId, KLToR, KBinRhs, KBinComb, KAndRhs,
         KOrRhs, KUnaryVal,
-        KIncDec, KAddrOf, KDeref, KAssignLhs, KAssignStore, KTernary,
+        KIncDec, KAddrOf, KDeref, KAssignLhs, KAssignStore, KPlaceInit,
+        KTernary,
         KTernaryPlace, KCallArg,
         KFieldBase, KMemPtrIdx, KMemPtrBase,
         KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
@@ -570,7 +703,7 @@ struct Ctrl {
     BinOp binop{};
     UnOp unop{};
     std::size_t idx = 0;            // call/ctor arg index
-    std::size_t base_idx = 0;       // New: first ctor-arg child index
+    std::size_t base_idx = 0;       // New: first ctor-arg child index; KAssignLhs / KAssignStore of a placement: its lend serial (#2097)
     std::vector<Value> args;        // call arg accumulator
     const Function* callee = nullptr;
     bool flag = false;              // KConvert: __builtin_bit_cast marker
@@ -631,6 +764,10 @@ struct Shared {
     // interiors are not released yet either).
     std::unordered_map<Value*, std::size_t> heap_index;
     std::map<std::size_t, std::vector<std::size_t>> heap_free;
+    // #2264 — the cells a placement new displaced or must not free
+    // (`PlacementPark`): kept, never freed, so a stale guest pointer
+    // into them stays a guest-level bug (the #451 rule above).
+    PlacementPark placement_park;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
     // #1696 — array-typed literals (a reference to array bound to a
@@ -1182,6 +1319,33 @@ public:
 private:
     std::vector<Env> envs_;
     std::vector<Ctrl> ctrl_;
+    // #2097 / #2264 — the storage a pending placement new lends to the
+    // callee temp its by-value call initializer is constructed as
+    // (`KPlaceInit`, armed by `arm_call_lend`, consumed by
+    // `construct_slot`, which builds the object in `dst` itself).
+    struct PlaceLend {
+        Value* dst = nullptr;              // the placement's storage cell
+        const Variable* var = nullptr;     // the callee temp the prvalue is
+                                           // built as (null until known)
+        const IrNode* call = nullptr;      // the by-value Call whose activation
+                                           // the lend waits for (null once known)
+        std::size_t call_depth = 0;        // envs_.size() that Call runs from
+        std::size_t depth = 0;             // envs_.size() of `var`'s frame
+        std::size_t mark = 0;              // ctrl_.size() while the store pends:
+                                           // its `KAssignLhs` is ctrl_[mark-1]
+        std::size_t serial = 0;            // == that Ctrl's `base_idx`
+        bool taken = false;                // the object was built in `dst`
+    };
+    std::vector<PlaceLend> lends_;
+    std::size_t lend_serial_ = 0;
+    // What a function's every `return` hands back without a copy: the one
+    // temp its `return T(…);` builds in, or the one by-value call its
+    // `return f(…);` forwards (`elided_return`).
+    struct ElidedReturn {
+        const Variable* var = nullptr;
+        const IrNode* fwd = nullptr;
+    };
+    std::unordered_map<const Function*, ElidedReturn> elided_return_;
     // #2116 — the next `envs_` / `ctrl_` sizes that print a
     // CPPLET_HEAP_STATS trajectory line (`enter_function`).
     std::size_t stat_envs_next_ = 4096;
@@ -2909,16 +3073,191 @@ private:
     // is `VarDecl s (Construct ctor var_ref = s (&a))` now, and a fresh
     // local cell under a static's name would be constructed and thrown
     // away while the static slot got a bitwise copy of it.
-    Value* construct_slot(const IrNode& n) {
+    // #2097 / #2264 — guaranteed elision ([dcl.init]/17.6.1) makes a
+    // placement new's prvalue initializer the object AT `p`: its
+    // constructor runs with `this` = the storage, so a pointer it publishes
+    // (`gp = &w`) names the placed object, and — [basic.life]/8 — so does
+    // every pointer into the object that lived there before. Both hold
+    // only if the prvalue is built in the storage's OWN cells. The lowering
+    // does that for `::new (p) T(T(args))` (it IS `::new (p) T(args)`, the
+    // mode-4 `KNewPlace` route, lower_call.cpp). A by-value CALL
+    // `::new (p) T(make(7))` builds its object in the callee's frame, as
+    // the temp its `return T(x);` constructs (#1941's `Return::var_ref`),
+    // so the placement LENDS that temp its storage (`KPlaceInit`):
+    // `construct_slot` reshapes the storage in place and hands IT to the
+    // constructor as `this` — the temp's frame slot is never created, so
+    // the return relocation has nothing to move — and the store, seeing
+    // the lend taken, leaves the storage as the constructor left it
+    // (`KAssignStore`).
+    static const IrNode* peel_ltor(const IrNode* c) {
+        while (c && c->kind == IrKind::LValueToRValue
+               && c->children.size() == 1 && c->children[0])
+            c = c->children[0].get();
+        return c;
+    }
+    static bool ctor_builds_into(const IrNode* c, const Variable* v,
+                                 const Class* cls = nullptr) {
+        if (c && c->kind == IrKind::ExprStmt && c->children.size() == 1)
+            c = c->children[0].get();
+        return c && c->kind == IrKind::Construct && c->callee
+            && c->var_ref == v && (!cls || struct_class(c->type) == cls);
+    }
+    // A prvalue whose constructor ran in a temp (bare, or in the owning
+    // `ExprBlock` the funnel wraps it in) — that constructor saw `this`.
+    static bool ctor_built_temp(const IrNode& rhs) {
+        const IrNode* c = peel_ltor(&rhs);
+        if (!c) return false;
+        if (c->kind == IrKind::Construct && c->callee) return true;
+        if (c->kind == IrKind::ExprBlock && !c->children.empty()) {
+            const IrNode* tail = peel_ltor(c->children.back().get());
+            if (tail && tail->kind == IrKind::VarRef && tail->var_ref) {
+                for (std::size_t k = 0; k + 1 < c->children.size(); ++k)
+                    if (ctor_builds_into(c->children[k].get(), tail->var_ref))
+                        return true;
+            }
+        }
+        return false;
+    }
+    static const Class* struct_class(const TypePtr& t) {
+        return (t && t->kind == TypeKind::Struct) ? t->class_def : nullptr;
+    }
+    // A by-value call, returning an object of class `cls`, whose callee's
+    // body the interpreter runs.
+    static const IrNode* by_value_call(const IrNode* c, const Class* cls) {
+        c = peel_ltor(c);
+        return (cls && c && c->kind == IrKind::Call && c->callee
+                && c->callee->body && !c->callee->is_virtual
+                && struct_class(c->type) == cls) ? c : nullptr;
+    }
+    // What every `return` of `fn` hands back without a copy: the temp
+    // `return T(x);` builds (`Return::var_ref`, #1941) and/or the call
+    // `return g(x);` forwards — whose own `elided_return` decides next
+    // (`if (n == 0) return T(0); return f(n - 1);`). A named (NRVO) local
+    // is not one: its slot is bound by a `VarDecl`, not a `Construct`, and
+    // a loop can construct it more than once. Two different temps, two
+    // different calls, or any return of another shape answer nothing.
+    ElidedReturn elided_return(const Function& fn) {
+        auto it = elided_return_.find(&fn);
+        if (it != elided_return_.end()) return it->second;
+        ElidedReturn er;
+        const Class* cls = struct_class(fn.return_type);
+        bool ok = fn.body != nullptr && cls != nullptr;
+        std::vector<const IrNode*> todo;
+        if (fn.body) todo.push_back(fn.body.get());
+        while (ok && !todo.empty()) {
+            const IrNode* n = todo.back();
+            todo.pop_back();
+            if (n->kind == IrKind::Return) {
+                const Variable* v = n->var_ref;
+                const IrNode* op = n->children.empty() ? nullptr
+                                 : n->children[0].get();
+                const IrNode* fwd = nullptr;
+                if (op && v && v->is_temp && !v->is_static
+                    && !v->is_thread_local
+                    && ctor_builds_into(peel_ltor(op), v, cls)) {
+                    ok = !er.var || er.var == v;
+                    er.var = v;
+                } else if (op && !v && (fwd = by_value_call(op, cls))) {
+                    ok = !er.fwd || er.fwd == fwd;
+                    er.fwd = fwd;
+                } else {
+                    ok = false;
+                }
+            }
+            for (const auto& ch : n->children)
+                if (ch) todo.push_back(ch.get());
+        }
+        if (!ok) er = ElidedReturn{};
+        elided_return_[&fn] = er;
+        return er;
+    }
+    // Does the placement's initializer — an object of class `cls` — name
+    // a temp to lend the storage to? Fills `l`.
+    bool placement_lend_target(const IrNode& rhs, const Class* cls,
+                               PlaceLend& l) {
+        if (const IrNode* c = by_value_call(&rhs, cls)) {
+            const ElidedReturn er = elided_return(*c->callee);
+            if (er.var || er.fwd) {
+                l.call = c;
+                l.call_depth = envs_.size();
+                return true;
+            }
+        }
+        return false;
+    }
+    // Could a pointer from OUTSIDE name the source object's cells? Only
+    // an elided prvalue's — its constructor saw `this`. A named source
+    // (`Tri(t2)`) reaches the store as a copy and an aggregate prvalue
+    // is assembled from values, so neither can be named.
+    static bool placement_source_escapes(const IrNode& rhs) {
+        const IrNode* c = peel_ltor(&rhs);
+        if (!c) return false;
+        if (c->kind == IrKind::Ternary && c->children.size() >= 3)
+            return (c->children[1] && placement_source_escapes(*c->children[1]))
+                || (c->children[2] && placement_source_escapes(*c->children[2]));
+        if ((c->kind == IrKind::Call || c->kind == IrKind::VirtualCall)
+            && c->type && c->type->kind == TypeKind::Struct)
+            return true;
+        return ctor_built_temp(rhs);
+    }
+    // Is the lend's placement store still pending? Its `KAssignLhs` sits
+    // at ctrl_[mark-1] for as long as the initializer runs; an exception
+    // that unwound past it leaves the entry dead, even after the stack
+    // grows back over that index (the serial tells the Ctrls apart).
+    bool lend_live(const PlaceLend& l) const {
+        return l.mark >= 1 && l.mark <= ctrl_.size()
+            && ctrl_[l.mark - 1].tag == Ctrl::KAssignLhs
+            && ctrl_[l.mark - 1].base_idx == l.serial;
+    }
+    // The lent call's activation begins (its frame is the next one): the
+    // lend moves on to the temp its callee returns, or to the call that
+    // callee forwards.
+    void arm_call_lend(const IrNode& call) {
+        for (auto it = lends_.rbegin(); it != lends_.rend(); ++it) {
+            if (it->call != &call || it->call_depth != envs_.size()
+                || it->taken || !lend_live(*it))
+                continue;
+            // The callee frame builds the object as `er.var`, or forwards
+            // the lend on through `er.fwd` (either, per return).
+            const ElidedReturn er = elided_return(*call.callee);
+            it->call = er.fwd;
+            it->call_depth = envs_.size() + 1;
+            it->var = er.var;
+            it->depth = envs_.size() + 1;
+            return;
+        }
+    }
+    PlaceLend* take_lend(const Variable* var) {
+        for (auto it = lends_.rbegin(); it != lends_.rend(); ++it) {
+            if (it->var == var && !it->taken && it->depth == envs_.size()
+                && lend_live(*it))
+                return &*it;
+        }
+        return nullptr;
+    }
+    // `*lent` — the object is built in a placement's storage, not in the
+    // frame (`KConstructFinish` reads it back from there).
+    Value* construct_slot(const IrNode& n, bool* lent = nullptr) {
         if (n.var_ref->is_thread_local) {
             return thread_local_slot(n.var_ref, n.callee->body != nullptr);
         }
         if (n.var_ref->is_static) {
             return static_slot(n.var_ref, n.callee->body != nullptr);
         }
-        envs_.back().vars[n.var_ref] =
-            default_value(n.type, n.callee->body != nullptr);  // #704
-        return &envs_.back().vars[n.var_ref];
+        Value fresh = default_value(n.type, n.callee->body != nullptr);  // #704
+        if (PlaceLend* l = lends_.empty() ? nullptr : take_lend(n.var_ref)) {
+            // #2097 — the temp IS the placed object: reshape the storage
+            // in place (a pointer into the object that lived there keeps
+            // naming its cell) and construct there, `this` = the storage.
+            construct_in_place(*l->dst, std::move(fresh),
+                               shared_->placement_park);
+            l->taken = true;
+            if (lent) *lent = true;
+            return l->dst;
+        }
+        Value& slot = envs_.back().vars[n.var_ref];
+        slot = std::move(fresh);
+        return &slot;
     }
     // #1050 B5 — does this initializer build the object IN the declared
     // variable itself? A `Construct` / `Materialize` whose `var_ref` is
@@ -2992,12 +3331,14 @@ private:
         // #1184 — ONE predicate with the lowerer's stamping side
         // (`note_ctor_built_temps`), so a guarded slot is always armed.
         if (construct_calls_ctor(n)) {
-            Value* slot = construct_slot(n);
+            bool lent = false;
+            Value* slot = construct_slot(n, &lent);
             std::vector<Value> args; args.reserve(1 + childVals.size());
             Value this_v; this_v.type = n.type; this_v.payload = slot;
             args.push_back(std::move(this_v));
             for (auto& v : childVals) args.push_back(v);
             Ctrl fin = mk(Ctrl::KConstructFinish); fin.node = &n;
+            if (lent) fin.place.slot = slot;   // #2097 — a placement's storage
             push(std::move(fin));
             enter_function(*n.callee, args);
             return;
@@ -4003,8 +4344,11 @@ private:
                     // #2175 — the temp lives where `construct_slot`
                     // built it: a static / thread_local one (a
                     // function-static reference's temporary) in its
-                    // stable cell, never in the call frame's env.
-                    if (c.node->var_ref->is_thread_local
+                    // stable cell, never in the call frame's env; a
+                    // placement's lent temp (#2097) in the storage.
+                    if (c.place.slot) {
+                        reg_ = *c.place.slot;
+                    } else if (c.node->var_ref->is_thread_local
                         || c.node->var_ref->is_static) {
                         reg_ = *var_slot(c.node->var_ref);
                     } else {
@@ -4114,8 +4458,13 @@ private:
                     auto* tgt = std::get_if<Value*>(&reg_.payload);
                     if (!tgt || !*tgt) boom("placement-new: null place pointer");
                     Value* slot = *tgt;
-                    *slot = default_value(nn.type->pointee,
-                                          nn.callee && nn.callee->body);  // #704
+                    // #2097 — re-initialise the storage IN PLACE: a
+                    // pointer into an object that lived here names the
+                    // new one ([basic.life]/8), so its cells must stay.
+                    construct_in_place(*slot,
+                                       default_value(nn.type->pointee,
+                                           nn.callee && nn.callee->body),  // #704
+                                       shared_->placement_park);
                     start_new_ctor(nn, slot, slot, 1);
                     break;
                 }
@@ -4221,8 +4570,51 @@ private:
                     store.held = std::move(reg_);  // w61 — see KLToR
                     store.type = c.type;
                     store.flag = c.flag;           // #2070 in place
+                    if (c.idx == 1) {
+                        // #2097 — a placement store: the destination
+                        // was evaluated first (`KPlaceInit`).
+                        store.idx = 1;
+                        store.aux = c.aux;
+                        store.base_idx = c.base_idx;
+                        reg_place_ = c.place;
+                        push(std::move(store));
+                        break;
+                    }
                     push(std::move(store));
                     push(evp(c.node));   // c.node is the lhs
+                    break;
+                }
+                case Ctrl::KPlaceInit: {
+                    // #2097 / #2264 — the placement's storage is in
+                    // `reg_place_`; lend it to the slot an elided prvalue
+                    // initializer is built in (`placement_lend_target`),
+                    // then evaluate the initializer and store.
+                    CPPLET_REJECT_ONE_PAST(reg_place_, "placement new");
+                    const IrNode* rhs = c.node->children[1].get();
+                    Ctrl lhs = mk(Ctrl::KAssignLhs);
+                    lhs.node = c.node->children[0].get();
+                    lhs.type = c.type;
+                    lhs.idx = 1;               // placement, place known
+                    lhs.place = reg_place_;
+                    lhs.aux = rhs;             // the initializer
+                    push(std::move(lhs));
+                    // A lend whose store was unwound past is dead.
+                    while (!lends_.empty() && !lend_live(lends_.back()))
+                        lends_.pop_back();
+                    Value* dst = reg_place_.slot;
+                    PlaceLend l;
+                    if (dst && !reg_place_.view && rhs) {
+                        auto* dl = get_list_if(&dst->payload);
+                        if (dl && !dl->empty()
+                            && placement_lend_target(*rhs, struct_class(c.type), l)) {
+                            l.dst = dst;
+                            l.mark = ctrl_.size();
+                            l.serial = ++lend_serial_;
+                            lends_.push_back(l);
+                            ctrl_.back().base_idx = l.serial;
+                        }
+                    }
+                    push(ev(rhs));
                     break;
                 }
                 case Ctrl::KAssignStore: {
@@ -4236,6 +4628,34 @@ private:
                         && (!dst->type || dst->type->kind != TypeKind::Reference)) {
                         if (auto* t = std::get_if<Value*>(&v.payload); t && *t)
                             v = **t;
+                    }
+                    // #2097 / #2264 — a placement store. When the
+                    // initializer was built in the storage itself
+                    // (`KPlaceInit`'s lend was taken), `v` is only its
+                    // image: the object is already where it belongs.
+                    // Otherwise the object is placed INTO the storage
+                    // (`construct_in_place`), except an elided prvalue
+                    // the lend could not reach: outside pointers may
+                    // name its cells, so it is adopted and nothing it
+                    // owns is freed (`escapes`).
+                    bool place_escapes = false;
+                    if (c.idx == 1) {
+                        PlaceLend l;
+                        // This store's lend, and every entry above it
+                        // (nested placements, finished or unwound).
+                        for (std::size_t k = lends_.size(); c.base_idx && k-- > 0; ) {
+                            if (lends_[k].serial == c.base_idx) {
+                                l = lends_[k];
+                                lends_.resize(k);
+                                break;
+                            }
+                        }
+                        if (l.taken && l.dst == dst) {
+                            reg_ = *dst;   // w61 — see KLToR
+                            break;
+                        }
+                        place_escapes = c.aux
+                            && placement_source_escapes(*c.aux);
                     }
                     // #642 — a class assignment is exactly as wide as the
                     // STATIC type of its left operand. `re = rd` on two
@@ -4255,6 +4675,9 @@ private:
                             // #2070 — in place: the B subobject's cells
                             // stay where pointers into them point.
                             if (c.flag) assign_in_place(*dsub, std::move(*ssub));
+                            else if (c.idx == 1)   // #2097
+                                construct_in_place(*dsub, std::move(*ssub),
+                                    shared_->placement_park, place_escapes);
                             else *dsub = std::move(*ssub);
                             dst->set_indeterminate(false);
                             reg_ = *dsub;
@@ -4297,8 +4720,13 @@ private:
                         v = convert(v, c.place.view);
                     // #2070 — an assignment (`c.flag`) writes the
                     // object's EXISTING cells (`assign_in_place`); a
-                    // constructing store adopts its source whole (w61).
+                    // constructing store adopts its source whole (w61)
+                    // — except a placement new's (`c.idx == 1`, #2097),
+                    // which builds the object INTO the storage's cells.
                     if (c.flag) assign_in_place(*dst, std::move(v));
+                    else if (c.idx == 1)
+                        construct_in_place(*dst, std::move(v),
+                                           shared_->placement_park, place_escapes);
                     else *dst = std::move(v);
                     reg_ = *dst;  // w61 — see KLToR
                     break;
@@ -5101,6 +5529,7 @@ private:
     void start_call(const IrNode& n, const Function* callee,
                     std::vector<Value> seed) {
         if (arg_count(n) == 0) {
+            if (!lends_.empty()) arm_call_lend(n);   // #2097
             enter_function(*callee, seed, !n.ctor_subobject_call);
             return;
         }
@@ -5143,6 +5572,7 @@ private:
             enter_function(*actual, c.args,
                            !(c.node && c.node->ctor_subobject_call));
         } else {
+            if (!lends_.empty() && c.node) arm_call_lend(*c.node);   // #2097
             enter_function(*c.callee, c.args,
                            !(c.node && c.node->ctor_subobject_call));
         }
@@ -5690,6 +6120,19 @@ private:
                     while (dt && dt->kind == TypeKind::Reference)
                         dt = dt->pointee;
                     lhs.type = dt;
+                }
+                // #2097 — a placement new's store: [expr.new]/19 sequences
+                // the placement (the allocation) before the initializer,
+                // and the storage must be known before the initializer
+                // runs so an elided prvalue can be built IN it
+                // (`KPlaceInit`).
+                if (is_placement_store(n)) {
+                    Ctrl k = mk(Ctrl::KPlaceInit);
+                    k.node = &n;
+                    k.type = lhs.type;
+                    push(std::move(k));
+                    push(evp(n.children[0].get()));
+                    return;
                 }
                 // #2070 — an assignment stores in place; a constructing
                 // store adopts its source object (`is_assignment_store`).

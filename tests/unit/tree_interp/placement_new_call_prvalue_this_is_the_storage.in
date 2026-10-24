@@ -1,0 +1,72 @@
+// #2097 / #2264 — `::new (p) T(make(x))`: guaranteed elision makes the
+// prvalue `make` returns the object AT `p`, so the constructor that
+// `return T(x);` runs — and a base constructor under it (#2101) — has
+// `this` == `p`, and a pointer into the object that lived there before
+// names the new one ([basic.life]/8). The callee builds the object in the
+// storage itself, through a forwarding / recursive return, while it runs
+// another such placement of its own, and when its constructor throws.
+#include <new>
+struct B;
+B* gb = nullptr;
+struct B {
+    int b;
+    B(int x) : b(x) { gb = this; }
+    virtual int f() { return 1; }
+    virtual ~B() {}
+};
+struct D : B {
+    int d;
+    D(int x) : B(x), d(x + 1) {}
+    int f() override { return 2; }
+};
+D make(int x) { return D(x); }
+struct T {
+    int w;
+    T* self;
+    T(int x) : w(x), self(this) { if (x < 0) throw 1; }
+    ~T() {}
+};
+T make_t(int x) { return T(x); }
+T rec(int n) { if (n == 0) return T(100); return rec(n - 1); }
+T other(5);
+T make_nested(int x) {
+    int* po = &other.w;
+    other.~T();
+    ::new (&other) T(make_t(x * 10));
+    if (*po != x * 10) throw 7;
+    return T(x);
+}
+int main() {
+    D d(1);
+    int* pd = &d.d;
+    B* old = &d;
+    d.~D();
+    ::new (&d) D(make(9));
+    if (gb != static_cast<B*>(&d)) return 50;            // 50: base ctor's `this`
+    if (gb->f() != 2 || *pd != 10 || old->b != 9) return 51;  // 51: ... is the object
+    T t(1);
+    int* p = &t.w;
+    t.~T();
+    ::new (&t) T(make_t(2));
+    if (t.self != &t || *p != 2) return 52;              // 52: ctor's `this`, old ptr
+    t.~T();
+    ::new (&t) T(rec(5));
+    if (t.self != &t || *p != 100) return 53;            // 53: recursive forward
+    t.~T();
+    ::new (&t) T(make_nested(3));
+    if (t.self != &t || *p != 3) return 54;              // 54: nested placement
+    if (other.self != &other || other.w != 30) return 55;  // 55: ... the inner one
+    int caught = 0;
+    for (int i = 0; i < 20; ++i) {
+        try {
+            t.~T();
+            ::new (&t) T(make_t(i % 3 == 0 ? -1 : i));
+        } catch (int) {
+            ++caught;
+            ::new (&t) T(i);
+        }
+        if (t.w != i || *p != i || t.self != &t) return 56;  // 56: after a throw
+    }
+    if (caught != 7) return 57;                          // 57: every throw caught
+    return 42;
+}

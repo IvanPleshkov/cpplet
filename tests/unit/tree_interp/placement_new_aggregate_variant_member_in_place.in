@@ -1,0 +1,22 @@
+// #2097 — a placement new of an aggregate builds the object INTO the
+// storage's cells, and a pointer the SOURCE holds into its own cells
+// (std::variant's `__active_`) must follow them to the storage: the
+// in-place store re-aims it. Without that the variant still named the
+// discarded source's cells (`bad_variant_access` / a stale read); with
+// the old whole-Value adoption, `*pa` read freed host memory instead.
+#include <new>
+#include <variant>
+struct Agg { int a; std::variant<int, long> v; };
+std::variant<int, long> mk(long x) { return std::variant<int, long>(x); }
+int main() {
+    Agg g{0, mk(1)};
+    int* pa = &g.a;
+    ::new (&g) Agg{5, mk(7)};
+    if (*pa != 5) return 50;                      // 50: old pointer
+    if (std::get<long>(g.v) != 7) return 51;      // 51: placed variant
+    g.v = 9L;
+    if (std::get<long>(g.v) != 9) return 52;      // 52: same alternative
+    g.v = 3;
+    if (std::get<int>(g.v) != 3) return 53;       // 53: alternative switch
+    return 42;
+}
