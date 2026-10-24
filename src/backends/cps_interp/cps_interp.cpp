@@ -502,8 +502,8 @@ struct Env {
     // progress; a Block clears its own cleanup's slots on entry so a
     // loop starts each iteration from "nothing constructed".
     std::set<std::pair<const Variable*, int>> constructed;
-    // A CONSTRUCTOR or DESTRUCTOR of a class with virtual bases: the
-    // `this` argument it runs on (after the whole-object rewrite in
+    // A CONSTRUCTOR or DESTRUCTOR (of any class since #2101; of a class
+    // with virtual bases before it): the `this` argument it runs on (after the whole-object rewrite in
     // `enter_function`) and the class it constructs/destroys. Null for
     // every other activation. Read by the next base-subobject ctor/dtor
     // call (its caller's `this`) and by virtual dispatch
@@ -2611,7 +2611,15 @@ private:
     // object's whole lifetime — reached the dead copy
     // (`struct S : std::ostringstream {}` lost every insertion).
     //
-    // So a ctor/dtor of a vbase-bearing class entered on a base
+    // #2101 — the same holds for an ordinary base: everywhere else a
+    // pointer to a base subobject (`B* pb = d`, the `this` of
+    // `d->bmethod()`) is the whole object with the static class on the
+    // access, so a base ctor/dtor that ran on the narrowed cell made
+    // a SECOND representation of one subobject — the `this` it stored
+    // compared unequal to `d`, kept B's dynamic type for good, and a
+    // base dtor could not find the `this` its ctor had registered.
+    //
+    // So a ctor/dtor entered on a base
     // subobject of its CALLER's object runs on the caller's `this`
     // instead, exactly when the caller's class reaches that subobject
     // by a UNIQUE base path that lands on that very cell: the static
@@ -2633,6 +2641,17 @@ private:
             || n->type->class_def != cls || !t->type
             || t->type->kind != TypeKind::Struct)
             return;
+        // Cheap reject first: a ctor/dtor of a MEMBER or a local of a
+        // ctor/dtor (by far the common call) is not on a base of the
+        // caller's class, and the field walk below allocates.
+        const auto reaches_base = [cls](const auto& self,
+                                        const Class* c) -> bool {
+            if (!c) return false;
+            for (const Class* b : c->bases)
+                if (b == cls || self(self, b)) return true;
+            return false;
+        };
+        if (!reaches_base(reaches_base, t->type->class_def)) return;
         std::vector<std::size_t> path;
         if (!find_subobject_path(t->type->class_def,
                                  const_cast<Class*>(cls), path)
@@ -2719,8 +2738,14 @@ private:
             md.payload = most_derived;
             e.vars[fn.most_derived_local] = std::move(md);
         }
+        // #2101 — EVERY class's ctor/dtor, not only a vbase-bearing
+        // one's: a base-subobject ctor that ran on the narrowed cell
+        // handed out a second representation of "pointer to the B
+        // subobject" (`B() : self_b(this)` != `d` converted to `B*`,
+        // and a virtual call through it ran `B::vf` for the object's
+        // whole life). The frame must record its `this` for the same
+        // reason: it is the CALLER the next base ctor/dtor rewrites by.
         if ((fn.is_constructor || fn.is_destructor) && fn.owning_class
-            && !fn.owning_class->virtual_subobjects.empty()
             && !fn.params.empty() && fn.params[0]) {
             Value& tv = e.vars[fn.params[0].get()];
             whole_object_this(fn.owning_class, tv);

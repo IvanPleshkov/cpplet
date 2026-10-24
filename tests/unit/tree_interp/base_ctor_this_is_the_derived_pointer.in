@@ -1,0 +1,67 @@
+// #2101 — the `this` a BASE constructor sees is the same pointer the
+// derived object converts to. A base-subobject ctor/dtor used to run on
+// the narrowed base CELL while every other base pointer (`B* pb = d`,
+// `d->bmethod()`'s `this`) is the whole object with the static class
+// on the access — two representations of one subobject, so a `this`
+// stored by `B()` compared unequal to `d` and, worse, kept the base's
+// dynamic type for the object's whole life (a virtual call through it
+// ran `B::vf`), and a base dtor could not find the `this` its ctor
+// had registered.
+struct Reg {
+    const void* seen[8];
+    int n = 0;
+    void add(const void* p) { seen[n] = p; n = n + 1; }
+    bool drop(const void* p) {
+        for (int i = 0; i < n; ++i)
+            if (seen[i] == p) { n = n - 1; seen[i] = seen[n]; return true; }
+        return false;
+    }
+};
+Reg reg;
+int dropped_ok = 0;
+struct B {
+    B* self_b;
+    B() : self_b(this) { reg.add(this); }
+    virtual ~B() { if (reg.drop(this)) ++dropped_ok; }
+    virtual int vf() { return 1; }
+    B* me() { return this; }
+};
+struct D : B { int x = 1; int vf() override { return 2; } };
+struct E : D { int y = 3; };
+struct B1 { int a = 7; B1* s1; B1() : s1(this) {} };
+struct B2 { int b = 8; B2* s2; B2() : s2(this) {} };
+struct M : B1, B2 { int m = 9; };
+struct V0 { V0* sv; V0() : sv(this) {} virtual ~V0() {} };
+struct V1 : virtual V0 { int v1 = 1; };
+struct V2 : virtual V0 { int v2 = 2; };
+struct VD : V1, V2 { int vd = 3; };
+
+int main() {
+    D* d = new D;
+    if (d->self_b != d) return 50;                    // the issue's shape
+    B* pb = d;
+    if (d->self_b != pb) return 51;
+    if (d->me() != d->self_b) return 52;
+    if (static_cast<D*>(d->self_b) != d) return 53;
+    if (static_cast<D*>(d->self_b)->x != 1) return 54;
+    if (d->self_b->vf() != 2) return 55;              // dynamic type is D
+    {
+        D local;
+        if (local.self_b != &local) return 56;        // stack object
+        E e;                                          // two levels down
+        if (e.self_b != &e) return 57;
+        if (e.self_b->vf() != 2) return 58;
+    }
+    M mm;                                             // second base
+    B2* p2 = &mm;
+    if (mm.s2 != p2) return 59;
+    if (mm.s1 != static_cast<B1*>(&mm)) return 60;
+    if (mm.s2->b != 8 || mm.s1->a != 7) return 61;
+    if (static_cast<M*>(mm.s2) != &mm) return 62;
+    VD vd;                                            // virtual base
+    if (vd.sv != static_cast<V0*>(&vd)) return 63;
+    if (dropped_ok != 2) return 64;                   // local + e
+    delete d;                                         // base dtor's `this`
+    if (dropped_ok != 3) return 65;
+    return 42;
+}
