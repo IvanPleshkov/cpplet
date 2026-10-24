@@ -4247,13 +4247,15 @@ private:
                     // with the stored value's, so a slot that was already
                     // assigned a wider value would otherwise claim the wider
                     // width forever.
-                    // The guard is on the PAYLOAD, not on `v.type`: an
-                    // arithmetic expression over a reference operand
-                    // (`r = r + 1;` with `signed char& r`) is typed
-                    // `Reference(Int)` by the lowerer while carrying a plain
-                    // integer payload, and that shape must narrow too (it
-                    // also stops the bogus Reference type from being written
-                    // into the referent's slot). Pointers, references proper,
+                    // The guard is on the PAYLOAD, not on `v.type`: a value
+                    // whose type is a stale `Reference(Int)` over a plain
+                    // integer payload must narrow too (it also stops the
+                    // bogus Reference type from being written into the
+                    // referent's slot). Before #2103 the lowerer typed every
+                    // arithmetic expression over a reference operand that
+                    // way (`r = r + 1;` with `signed char& r`); the BinaryOp
+                    // and unary arms now type it as the referent, so the
+                    // payload guard is defence in depth. Pointers, references proper,
                     // structs and arrays never hold these payloads.
                     // #1834 — `narrow_arith` is that one owner, the
                     // `float` destination's single-precision rounding

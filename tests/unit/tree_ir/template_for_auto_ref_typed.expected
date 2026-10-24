@@ -8,9 +8,11 @@
     (Local p (Struct n::P))
     (Local __tfor_range_1 (Reference (Struct n::P)))
     (Local x (Reference (Int 32 signed)))
-    (Local __ca_0 (Pointer (Reference (Int 32 signed))))
+    (Local __ca_0 (Pointer (Int 32 signed)))
+    (Local __cr_1 (Int 32 signed))
     (Local x (Reference (Int 32 signed)))
-    (Local __ca_1 (Pointer (Reference (Int 32 signed))))
+    (Local __ca_2 (Pointer (Int 32 signed)))
+    (Local __cr_3 (Int 32 signed))
     (Body
       (Block
         (Block
@@ -37,6 +39,11 @@
             (ExprStmt
               (ExprBlock
                 (VarDecl __ca_0)
+                (VarDecl __cr_1)
+                (ExprStmt
+                  (Assign
+                    (VarRef __cr_1)
+                    (IntConst 1)))
                 (ExprStmt
                   (Assign
                     (VarRef __ca_0)
@@ -49,7 +56,7 @@
                     (LValueToRValue
                       (UnaryOp Deref
                         (VarRef __ca_0)))
-                    (IntConst 1))))))
+                    (VarRef __cr_1))))))
           (Block
             (VarDecl x
               (Call get<1>
@@ -57,20 +64,25 @@
                   (VarRef __tfor_range_1))))
             (ExprStmt
               (ExprBlock
-                (VarDecl __ca_1)
+                (VarDecl __ca_2)
+                (VarDecl __cr_3)
                 (ExprStmt
                   (Assign
-                    (VarRef __ca_1)
+                    (VarRef __cr_3)
+                    (IntConst 1)))
+                (ExprStmt
+                  (Assign
+                    (VarRef __ca_2)
                     (UnaryOp AddrOf
                       (VarRef x))))
                 (Assign
                   (UnaryOp Deref
-                    (VarRef __ca_1))
+                    (VarRef __ca_2))
                   (BinaryOp Add
                     (LValueToRValue
                       (UnaryOp Deref
-                        (VarRef __ca_1)))
-                    (IntConst 1)))))))
+                        (VarRef __ca_2)))
+                    (VarRef __cr_3)))))))
         (Return
           (BinaryOp Add
             (LValueToRValue

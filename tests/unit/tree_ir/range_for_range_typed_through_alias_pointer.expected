@@ -42,6 +42,7 @@
     (Local __end_1 (Pointer (Int 32 signed)))
     (Local x (Reference (Int 32 signed)))
     (Local __ca_0 (Pointer (Int 32 signed)))
+    (Local __cr_1 (Int 32 signed))
     (Body
       (Block
         (VarDecl n
@@ -79,6 +80,12 @@
               (ExprStmt
                 (ExprBlock
                   (VarDecl __ca_0)
+                  (VarDecl __cr_1)
+                  (ExprStmt
+                    (Assign
+                      (VarRef __cr_1)
+                      (LValueToRValue
+                        (VarRef x))))
                   (ExprStmt
                     (Assign
                       (VarRef __ca_0)
@@ -91,8 +98,7 @@
                       (LValueToRValue
                         (UnaryOp Deref
                           (VarRef __ca_0)))
-                      (LValueToRValue
-                        (VarRef x)))))))))
+                      (VarRef __cr_1))))))))
         (Return
           (LValueToRValue
             (VarRef n))))))

@@ -2070,8 +2070,18 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                               "on a class operand: ")
                                       + std::string(co.cls->name));
         }
-        const TypePtr elem_t = lhs_lv->type;
-        const TypePtr rhs_t = rhs->type;
+        // #2103 — E1's type as an EXPRESSION ([expr.type]/1): an lvalue
+        // reached through a reference (`v[0]` with `int*& operator[]`,
+        // a named `int*& r`) is an lvalue of the referent type. Read
+        // raw, `p += n` built a `Pointer (Reference (Pointer int))`
+        // scratch and typed its `Add` as the reference, so the pointer
+        // never stepped in `int` units and the stored value was wrong.
+        TypePtr elem_t = lhs_lv->type;
+        if (elem_t && elem_t->kind == TypeKind::Reference && elem_t->pointee)
+            elem_t = elem_t->pointee;
+        TypePtr rhs_t = rhs->type;
+        if (rhs_t && rhs_t->kind == TypeKind::Reference && rhs_t->pointee)
+            rhs_t = rhs_t->pointee;
 
         // Arithmetic operands take the conforming path below: the RHS
         // is sequenced BEFORE the LHS ([expr.ass]/1) and the operation
@@ -2681,8 +2691,26 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                   + std::string(co.cls->name) + " "
                                   + spell_ast_expr(arg_ast));
     }
-    const TypePtr lt = out->children[0] ? out->children[0]->type : nullptr;
-    const TypePtr rt = out->children[1] ? out->children[1]->type : nullptr;
+    // #2103 — the OPERANDS' types, i.e. [expr.type]/1's: an expression
+    // never has reference type, so `T&` is `T`. `to_rvalue` keeps the
+    // operand's own type on its LValueToRValue wrap, and a call
+    // returning a reference (`v[0]` with `int*& operator[]`) is
+    // `(Reference (Pointer int))` there. Read raw, that missed the
+    // `l_ptr` arm below and `usual_arith_type` handed the reference
+    // back, so `v[0] + 4` was typed `int*&`: the interpreter stamps a
+    // BinaryOp's value with the node's type, and a reference-typed
+    // value bound to the `int*` variable was DEREFERENCED as the
+    // address of an `int*` object — a host read one past `loc`'s cells
+    // (a wrong pointer, a trap or a SIGSEGV). An arithmetic operand
+    // read through a reference had the same hole: `r() + 1LL` was
+    // typed `int&`, not `long long`.
+    const auto operand_type = [](const IrNodePtr& e) -> TypePtr {
+        TypePtr t = e ? e->type : nullptr;
+        if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+        return t;
+    };
+    const TypePtr lt = operand_type(out->children[0]);
+    const TypePtr rt = operand_type(out->children[1]);
     const bool l_ptr = lt && lt->kind == TypeKind::Pointer;
     const bool r_ptr = rt && rt->kind == TypeKind::Pointer;
     switch (op) {
@@ -3005,15 +3033,28 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     // of a `char`, `~e` of an `enum : unsigned char` enumerator, `-b`
     // of a `bool` are `int` (sizeof 4, no 8-bit wrap). The operand kept
     // its own narrow type here, so `sizeof(-c)` read 1 (n1).
-    if ((op == UnOp::Neg || op == UnOp::BitNot) && operand && operand->type
-        && (operand->type->kind == TypeKind::Bool
-            || (operand->type->kind == TypeKind::Int
-                && operand->type->int_.bits < 32))) {
+    //
+    // #2103 — the operand's type as an EXPRESSION ([expr.type]/1): a
+    // reference-returning call or a named reference is `T`, not `T&`.
+    // Read raw, `-c` over a `char&` missed the promotion and every
+    // PRVALUE result below was typed as the reference — `v[0]++` over
+    // `int*& operator[]` yielded an `int*&`-typed old value, which the
+    // variable it initialised then dereferenced as an object address.
+    // The pre-increment / pre-decrement result is the operand lvalue
+    // itself, so it keeps the operand's type unchanged.
+    TypePtr operand_t = operand ? operand->type : nullptr;
+    if (operand_t && operand_t->kind == TypeKind::Reference
+        && operand_t->pointee)
+        operand_t = operand_t->pointee;
+    if ((op == UnOp::Neg || op == UnOp::BitNot) && operand_t
+        && (operand_t->kind == TypeKind::Bool
+            || (operand_t->kind == TypeKind::Int
+                && operand_t->int_.bits < 32))) {
         auto cv = make_node(IrKind::Convert, n);
-        cv->type = usual_arith_type(module_->types, operand->type,
-                                    operand->type);
+        cv->type = usual_arith_type(module_->types, operand_t, operand_t);
         cv->children.push_back(std::move(operand));
         operand = std::move(cv);
+        operand_t = operand->type;
     }
     if (operand) {
         // AddrOf: result is `pointer-to-operand`. Deref: result
@@ -3028,6 +3069,10 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
             out->type = module_->types.pointer_to(operand->type);
         } else if (deref_ty) {
             out->type = deref_ty;
+        } else if (op == UnOp::Neg || op == UnOp::BitNot
+                   || op == UnOp::LogicalNot
+                   || op == UnOp::PostInc || op == UnOp::PostDec) {
+            out->type = operand_t;          // a prvalue (#2103)
         } else {
             out->type = operand->type;
         }
