@@ -1,0 +1,72 @@
+// #785 round 3 — POD-for-layout and dsize rows, matched against Apple
+// clang 16 (-std=c++20); each check returns its own code.
+//  * A constructor TEMPLATE is a user-declared ctor: alone it leaves no
+//    default ctor, so the class is not trivial and lends its tail padding
+//    (X3, X8); beside `S() = default` the class stays trivial (X5, X7,
+//    X9). An operator= template is never a copy assignment (X6).
+//  * A NON-empty [[no_unique_address]] member occupies only its dsize: a
+//    non-POD member lends its tail padding to the next member (N5, N7,
+//    N9, N12, N13, N14), a POD one does not (N6); sizeof still covers
+//    the member's full size.
+#define OFF(o, m) (int)((char*)&(o).m - (char*)&(o))
+struct S3 { double d; char c; template <class... T> S3(T...) {} };
+struct X3 : S3 { char e; };
+struct S5 { S5() = default; template <class... T> S5(T...) {} double d; char c; };
+struct X5 : S5 { char e; };
+struct S6 { template <class T> S6& operator=(const T&) { return *this; } double d; char c; };
+struct X6 : S6 { char e; };
+struct S7 { S7() = default; template <class T> S7(T) {} double d; char c; };
+struct X7 : S7 { char e; };
+struct S8 { template <class T> S8(T) {} double d; char c; };
+struct X8 : S8 { X8() : S8(0) {} char e; };
+struct S9 { template <class T> S9(const T&, int = 0) {} S9() = default; double d; char c; };
+struct X9 : S9 { char e; };
+struct PN { PN() {} int a; char b; };
+struct P { int a; char b; };
+struct N5 { [[no_unique_address]] PN p; char c; };
+struct N6 { [[no_unique_address]] P p; char c; };
+struct N7 { [[no_unique_address]] PN p; [[no_unique_address]] PN q; };
+struct N9 { char c0; [[no_unique_address]] PN p; char c; };
+struct N10 { [[no_unique_address]] PN p; };
+struct N11 : N10 { char c; };
+struct N12 { [[no_unique_address]] PN p; short s; char c; };
+struct N13 { [[no_unique_address]] N10 n; char c; };
+struct PD { PD() {} double d; char b; };
+struct N14 { [[no_unique_address]] PD p; int i; };
+int main() {
+    X3 x3; if (OFF(x3,e) != 9) return 50;  // 50: OFF(x3,e) == 9
+    X3 x3b; if ((int)sizeof(X3) != 16) return 51;  // 51: sizeof(X3) == 16
+    X5 x5; if (OFF(x5,e) != 16) return 52;  // 52: OFF(x5,e) == 16
+    X5 x5b; if ((int)sizeof(X5) != 24) return 53;  // 53: sizeof(X5) == 24
+    X6 x6; if (OFF(x6,e) != 16) return 54;  // 54: OFF(x6,e) == 16
+    X6 x6b; if ((int)sizeof(X6) != 24) return 55;  // 55: sizeof(X6) == 24
+    X7 x7; if (OFF(x7,e) != 16) return 56;  // 56: OFF(x7,e) == 16
+    X7 x7b; if ((int)sizeof(X7) != 24) return 57;  // 57: sizeof(X7) == 24
+    X8 x8; if (OFF(x8,e) != 9) return 58;  // 58: OFF(x8,e) == 9
+    X8 x8b; if ((int)sizeof(X8) != 16) return 59;  // 59: sizeof(X8) == 16
+    X9 x9; if (OFF(x9,e) != 16) return 60;  // 60: OFF(x9,e) == 16
+    X9 x9b; if ((int)sizeof(X9) != 24) return 61;  // 61: sizeof(X9) == 24
+    N5 n5; if (OFF(n5,c) != 5) return 62;  // 62: OFF(n5,c) == 5
+    N5 n5b; if ((int)sizeof(N5) != 8) return 63;  // 63: sizeof(N5) == 8
+    N6 n6; if (OFF(n6,c) != 8) return 64;  // 64: OFF(n6,c) == 8
+    N6 n6b; if ((int)sizeof(N6) != 12) return 65;  // 65: sizeof(N6) == 12
+    N7 n7; if (OFF(n7,q) != 8) return 66;  // 66: OFF(n7,q) == 8
+    N7 n7b; if ((int)sizeof(N7) != 16) return 67;  // 67: sizeof(N7) == 16
+    N9 n9; if (OFF(n9,p) != 4) return 68;  // 68: OFF(n9,p) == 4
+    N9 n9b; if (OFF(n9b,c) != 9) return 69;  // 69: OFF(n9b,c) == 9
+    N9 n9c; if ((int)sizeof(N9) != 12) return 70;  // 70: sizeof(N9) == 12
+    N10 n10; if ((int)sizeof(N10) != 8) return 71;  // 71: sizeof(N10) == 8
+    N11 n11; if (OFF(n11,c) != 5) return 72;  // 72: OFF(n11,c) == 5
+    N11 n11b; if ((int)sizeof(N11) != 8) return 73;  // 73: sizeof(N11) == 8
+    N12 n12; if (OFF(n12,s) != 6) return 74;  // 74: OFF(n12,s) == 6
+    N12 n12b; if (OFF(n12b,c) != 8) return 75;  // 75: OFF(n12b,c) == 8
+    N12 n12c; if ((int)sizeof(N12) != 12) return 76;  // 76: sizeof(N12) == 12
+    N13 n13; if (OFF(n13,c) != 5) return 77;  // 77: OFF(n13,c) == 5
+    N13 n13b; if ((int)sizeof(N13) != 8) return 78;  // 78: sizeof(N13) == 8
+    N14 n14; if (OFF(n14,i) != 12) return 79;  // 79: OFF(n14,i) == 12
+    N14 n14b; if ((int)sizeof(N14) != 16) return 80;  // 80: sizeof(N14) == 16
+    // The reused padding is real storage: writing `c` leaves `p` intact.
+    N5 w; w.p.a = 7; w.p.b = 'b'; w.c = 'c';
+    if (w.p.a != 7 || w.p.b != 'b' || w.c != 'c') return 81;  // 81
+    return 42;
+}

@@ -1,0 +1,50 @@
+// #785 round 2 — a data member with a leading `mutable` or `alignas`
+// specifier is a `(DeclModifierList … VarDecl)` in the ClassBody. Every
+// consumer that asks "which are the non-static data members" must read
+// it through ONE predicate (ast_helpers::nonstatic_data_member), never
+// by testing the bare child for VarDecl — that silently dropped the
+// member from designated init, defaulted ==/<=>, structured bindings
+// and aggregate CTAD. A static member must stay out of all of them.
+// Also: `alignas` applies to every declarator of one declaration.
+#include <compare>
+struct DI { char k; alignas(8) double d; mutable int m; static int s; int z; };
+int DI::s = 0;
+struct Cmp {
+    int a;
+    alignas(8) int b;
+    mutable int c;
+    static int s;
+    auto operator<=>(const Cmp&) const = default;
+};
+int Cmp::s = 0;
+struct Eq { mutable int a; alignas(4) int b; bool operator==(const Eq&) const = default; };
+struct Fl { mutable double d; auto operator<=>(const Fl&) const = default; };
+struct SB { alignas(8) char a; mutable int b; static int s; short c; };
+int SB::s = 0;
+template <class T> struct Agg { mutable T x; alignas(8) T y; };
+struct AE { alignas(8) char a, b; };
+struct AM { alignas(4) char a, b, c; char d; };
+int main() {
+    DI di{.k = 'a', .d = 2.0, .m = 3, .z = 4};          // valid: all named
+    if (di.k != 'a' || di.d != 2.0 || di.m != 3 || di.z != 4) return 50;
+    if (!(Cmp{1, 2, 3} < Cmp{1, 3, 0})) return 51;      // b compared
+    if (!(Cmp{1, 2, 3} < Cmp{1, 2, 4})) return 52;      // mutable c compared
+    if (Eq{1, 2} == Eq{1, 3}) return 53;
+    if (Eq{1, 2} == Eq{2, 2}) return 54;
+    auto po = Fl{1.0} <=> Fl{2.0};                      // partial_ordering
+    if (!(po < 0)) return 55;
+    std::partial_ordering pq = Fl{1.0} <=> Fl{1.0};
+    if (pq != 0) return 56;
+    SB sb{'x', 7, 9};
+    auto [p, q, r] = sb;                                // 3 bindings, not 1
+    if (p != 'x' || q != 7 || r != 9) return 57;
+    Agg ag{1, 2};                                       // aggregate CTAD
+    if (ag.x != 1 || ag.y != 2) return 58;
+    if (sizeof(AE) != 16 || alignof(AE) != 8) return 59;
+    AE ae;
+    if ((char*)&ae.b - (char*)&ae.a != 8) return 60;
+    if (sizeof(AM) != 12) return 61;
+    AM am;
+    if ((char*)&am.c - (char*)&am != 8 || (char*)&am.d - (char*)&am != 9) return 62;
+    return 42;
+}

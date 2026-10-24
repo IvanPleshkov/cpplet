@@ -4,6 +4,9 @@
     (NameRef aligned_var))
   (ClassDecl class
     (NameRef Padded)
+    (TokenKw alignas
+      (ParenExpr
+        (IntegerLit 8)))
     (ClassBody class
       (VarDecl
         (BuiltinType int)

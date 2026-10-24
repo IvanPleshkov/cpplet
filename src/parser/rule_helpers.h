@@ -1414,6 +1414,22 @@ inline std::vector<NodePtr> clone_leading_decl_modifiers(const Node& p,
     long lookback = 1;
     while (i >= static_cast<std::size_t>(lookback)) {
         const Node* prev = peek(p, i, -lookback);
+        // #785 — `alignas(8) char a, b;`: the alignment-specifier
+        // appertains to EVERY declarator of the declaration
+        // ([dcl.align]/1 via [dcl.attr.grammar]/5), so the
+        // `alignas (arg)` pair is replayed like a modifier keyword.
+        if (prev && (prev->kind == NodeKind::ParenExpr
+                     || prev->kind == NodeKind::ParenGroup)
+            && i >= static_cast<std::size_t>(lookback + 1)) {
+            const Node* kw = peek(p, i, -(lookback + 1));
+            if (kw && kw->kind == NodeKind::TokenKw
+                && kw->keyword_id == KeywordId::Alignas) {
+                mods.push_back(deep_copy(*prev));
+                mods.push_back(deep_copy(*kw));
+                lookback += 2;
+                continue;
+            }
+        }
         if (!prev || prev->kind != NodeKind::TokenKw) break;
         bool is_mod = false;
         switch (prev->keyword_id) {

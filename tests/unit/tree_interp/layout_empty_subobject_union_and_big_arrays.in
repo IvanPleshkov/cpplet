@@ -1,0 +1,38 @@
+// #785 round 4 — [intro.object]/9 distinct addresses for empty
+// subobjects reached through a UNION member, and the empty-subobject
+// map staying bounded on arrays of millions of empty-holding elements
+// (round 3 compared every pair: 38 s for two 512x512 arrays).
+// Every expected value is clang's (Itanium C++ ABI 2.4).
+#define OFF(o, m) (long)((char*)&(o).m - (char*)&(o))
+struct E {};
+struct F {};
+struct M { E e; char c; };
+struct U1 : E { union { E e; int i; }; int x; };     // anonymous union
+union UN { E e; int i; };
+struct U2 : E { UN u; };                               // named union
+struct U3 { [[no_unique_address]] E e; union { E f; int i; }; };
+struct U4 : E { union { F f; int i; }; };              // no same-type clash
+struct U5 : E { union { M m; long l; }; };             // E nested in a member
+struct U7 : E { union { E arr[2]; int i; }; };         // E in an array
+struct Voxel { E t; char v; };
+struct World { Voxel a[1024][1024]; Voxel b[1024][1024]; int n; };
+struct Z : E { Voxel g[256][256][256]; [[no_unique_address]] E t2; };
+struct Y : E { [[no_unique_address]] World w; [[no_unique_address]] E t; char c; };
+struct X { [[no_unique_address]] E t; Voxel g[100][100][100][100]; };
+int main() {
+    U1 u1; U2 u2; U3 u3; U4 u4; U5 u5; U7 u7;
+    if (sizeof(U1) != 12 || OFF(u1, i) != 4 || OFF(u1, x) != 8) return 50;
+    if (sizeof(U2) != 8 || OFF(u2, u) != 4) return 51;
+    if (sizeof(U3) != 8 || OFF(u3, i) != 4) return 52;
+    if (sizeof(U4) != 4 || OFF(u4, i) != 0) return 53;
+    if (sizeof(U5) != 16 || OFF(u5, l) != 8) return 54;
+    if (sizeof(U7) != 8 || OFF(u7, i) != 4) return 55;
+    if (sizeof(World) != 4194308) return 56;
+    // 57: g clashes with the base E at 0 and moves to 1; t2 clashes
+    // at 0 too and lands past dsize
+    if (sizeof(Z) != 33554434) return 57;
+    // 58: w at 0 clashes (a[0][0].t with the base E)
+    if (sizeof(Y) != 4194316) return 58;
+    if (sizeof(X) != 200000001) return 59;
+    return 42;
+}

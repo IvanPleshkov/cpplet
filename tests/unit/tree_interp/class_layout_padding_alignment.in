@@ -1,0 +1,72 @@
+// #785 — the class layout model: fields at offsets rounded up to their
+// alignment, a class's size rounded up to its alignment, `alignof` the
+// ALIGNMENT (it used to fold to the size), unions, empty bases, the
+// vptr, bit-fields and the tail padding of a non-POD base. Every
+// number is the clang / g++ answer for the 64-bit host (Itanium ABI),
+// and the byte offsets agree with `sizeof` (#645).
+struct B { char c; double d; int i; };
+struct P { char c; int i; };
+struct A { double d; char c; };
+struct DA : A { char e; };                 // POD base: no tail reuse
+struct V { virtual ~V() {} char c; };
+struct VD : V { int x; };                  // non-POD base: x in its tail
+struct E {};
+struct D : E { int x; };                   // empty-base optimization
+struct E2 : E {};
+union U { char c; double d; int i; };
+struct S { char a; U u; };
+struct AU { char k; union { int a; long b; }; char z; };
+struct BF { unsigned a : 3; unsigned b : 5; char c; };
+struct BF2 { char c; int x : 4; int y : 30; };
+struct BF3 { char c; unsigned : 0; char d; };
+struct P1 { int a; };
+struct Dyn { virtual void f() {} };
+struct MI : P1, Dyn { char q; };           // the dynamic base goes first
+struct Arr { char c; short s[3]; };
+struct A1 { A1() {} double d; char c; };
+struct A2 { double d = 1; char c; };
+struct A4 { private: double d; public: char c; };
+struct A5 { private: double d; char c; };
+template <class T> struct X : T { char e; };
+int main() {
+    if (sizeof(B) != 24) return 50;
+    if (alignof(B) != 8) return 51;
+    if (sizeof(P) != 8) return 52;
+    P p;
+    if ((char*)&p.i - (char*)&p.c != 4) return 53;
+    if (sizeof(P[3]) != 24) return 54;
+    if (sizeof(DA) != 24) return 55;
+    if (sizeof(V) != 16 || alignof(V) != 8) return 56;
+    if (sizeof(VD) != 16) return 57;
+    VD vd;
+    if ((char*)&vd.x - (char*)&vd != 12) return 58;
+    if (sizeof(D) != 4 || sizeof(E) != 1 || sizeof(E2) != 1) return 59;
+    if (sizeof(U) != 8 || alignof(U) != 8) return 60;
+    if (sizeof(S) != 16) return 61;
+    S s;
+    if ((char*)&s.u - (char*)&s != 8) return 62;
+    if (sizeof(AU) != 24) return 63;
+    AU au;
+    if ((char*)&au.b - (char*)&au != 8) return 64;
+    if ((char*)&au.z - (char*)&au != 16) return 65;
+    if (sizeof(BF) != 4 || alignof(BF) != 4) return 66;
+    if (sizeof(BF2) != 8) return 67;
+    if (sizeof(BF3) != 5) return 68;
+    if (sizeof(MI) != 16) return 69;
+    if (sizeof(Arr) != 8 || alignof(Arr) != 2) return 70;
+    Arr ar[2];
+    if ((char*)&ar[1].s[1] - (char*)&ar[0] != 12) return 71;
+    DA da;
+    if ((char*)&da.e - (char*)&da != 16) return 72;
+    if (sizeof(X<A1>) != 16) return 73;    // user ctor: not POD
+    if (sizeof(X<A2>) != 16) return 74;    // default member initializer
+    if (sizeof(X<A4>) != 16) return 75;    // mixed access: not std-layout
+    if (sizeof(X<A5>) != 24) return 76;    // POD
+    X<A1> x1;
+    if ((char*)&x1.e - (char*)&x1 != 9) return 77;
+    int a = 1; long bb = 2;
+    auto l = [r = a, t = bb] { return r + t; };
+    if (sizeof(l) != 16) return 78;        // closure layout pads too
+    if (alignof(int&) != 4 || alignof(double[3]) != 8) return 79;
+    return 42;
+}

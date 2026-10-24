@@ -1,0 +1,97 @@
+// #785 round 3 — [intro.object]/9: two empty subobjects of the SAME type
+// never share an address. Itanium places an empty base or an empty
+// [[no_unique_address]] member at offset 0, and on a same-type conflict
+// (with anything already placed: bases, members, member arrays, empties
+// nested inside them) at dsize, then stepping by its alignment; a
+// non-empty component steps the same way from dsize. Every row matched
+// against Apple clang 16 (-std=c++20); each check returns its own code.
+#define OFF(o, m) (int)((char*)&(o).m - (char*)&(o))
+struct E {};
+struct F {};
+struct N1 { [[no_unique_address]] E a; [[no_unique_address]] E b; };
+struct N4 : E { [[no_unique_address]] E e2; int x; };
+struct D3 : E { E e; };
+struct N2 { [[no_unique_address]] E a; [[no_unique_address]] F b; };
+struct B2 : E, F {};
+struct M { E e; int x; };
+struct D5 : E { M m; };
+struct D6 : E { int x; M m; };
+struct A : E {};
+struct D7 : A { [[no_unique_address]] E e; };
+struct D8 : E { E arr[2]; };
+struct W { [[no_unique_address]] E e; };
+struct D10 : E { [[no_unique_address]] W w; };
+struct D11 : E { [[no_unique_address]] F f; int x; };
+struct B1 : E { int x; };
+struct D12 : E, B1 {};
+struct D13 { E e; [[no_unique_address]] E f; };
+struct D14 { [[no_unique_address]] E a; char c; [[no_unique_address]] E b; };
+struct alignas(4) E4 {};
+struct D15 { [[no_unique_address]] E4 a; [[no_unique_address]] E4 b; };
+struct M2 { E e; };
+struct D16 : E { M2 m; };
+struct D17 : E, F { int x; };
+struct G : E {};
+struct D18 : G, F { [[no_unique_address]] E e; };
+struct D19 { [[no_unique_address]] E a; [[no_unique_address]] E b; [[no_unique_address]] E c; };
+struct D20 { int x; [[no_unique_address]] E a; [[no_unique_address]] E b; };
+struct D21 : W { [[no_unique_address]] E e; };
+struct D22 { E arr[2]; [[no_unique_address]] E e; };
+struct D23 { M2 m; [[no_unique_address]] E e; char c; };
+int main() {
+    N1 n1; if (OFF(n1,b) != 1) return 50;  // 50: OFF(n1,b) == 1
+    N1 n1b; if ((int)sizeof(N1) != 2) return 51;  // 51: sizeof(N1) == 2
+    N4 n4; if (OFF(n4,e2) != 1) return 52;  // 52: OFF(n4,e2) == 1
+    N4 n4b; if (OFF(n4b,x) != 0) return 53;  // 53: OFF(n4b,x) == 0
+    N4 n4c; if ((int)sizeof(N4) != 4) return 54;  // 54: sizeof(N4) == 4
+    D3 d3; if (OFF(d3,e) != 1) return 55;  // 55: OFF(d3,e) == 1
+    D3 d3b; if ((int)sizeof(D3) != 2) return 56;  // 56: sizeof(D3) == 2
+    N2 n2; if (OFF(n2,b) != 0) return 57;  // 57: OFF(n2,b) == 0
+    N2 n2b; if ((int)sizeof(N2) != 1) return 58;  // 58: sizeof(N2) == 1
+    B2 b2; if ((int)sizeof(B2) != 1) return 59;  // 59: sizeof(B2) == 1
+    D5 d5; if (OFF(d5,m) != 4) return 60;  // 60: OFF(d5,m) == 4
+    D5 d5b; if ((int)sizeof(D5) != 12) return 61;  // 61: sizeof(D5) == 12
+    D6 d6; if (OFF(d6,m) != 4) return 62;  // 62: OFF(d6,m) == 4
+    D6 d6b; if ((int)sizeof(D6) != 12) return 63;  // 63: sizeof(D6) == 12
+    D7 d7; if (OFF(d7,e) != 1) return 64;  // 64: OFF(d7,e) == 1
+    D7 d7b; if ((int)sizeof(D7) != 2) return 65;  // 65: sizeof(D7) == 2
+    D8 d8; if (OFF(d8,arr) != 1) return 66;  // 66: OFF(d8,arr) == 1
+    D8 d8b; if ((int)sizeof(D8) != 3) return 67;  // 67: sizeof(D8) == 3
+    D10 d10; if (OFF(d10,w) != 1) return 68;  // 68: OFF(d10,w) == 1
+    D10 d10b; if ((int)sizeof(D10) != 2) return 69;  // 69: sizeof(D10) == 2
+    D11 d11; if (OFF(d11,f) != 0) return 70;  // 70: OFF(d11,f) == 0
+    D11 d11b; if (OFF(d11b,x) != 0) return 71;  // 71: OFF(d11b,x) == 0
+    D11 d11c; if ((int)sizeof(D11) != 4) return 72;  // 72: sizeof(D11) == 4
+    D12 d12; if (OFF(d12,x) != 4) return 73;  // 73: OFF(d12,x) == 4
+    D12 d12b; if ((int)sizeof(D12) != 8) return 74;  // 74: sizeof(D12) == 8
+    D13 d13; if (OFF(d13,f) != 1) return 75;  // 75: OFF(d13,f) == 1
+    D13 d13b; if ((int)sizeof(D13) != 2) return 76;  // 76: sizeof(D13) == 2
+    D14 d14; if (OFF(d14,c) != 0) return 77;  // 77: OFF(d14,c) == 0
+    D14 d14b; if (OFF(d14b,b) != 1) return 78;  // 78: OFF(d14b,b) == 1
+    D14 d14c; if ((int)sizeof(D14) != 2) return 79;  // 79: sizeof(D14) == 2
+    D15 d15; if (OFF(d15,b) != 4) return 80;  // 80: OFF(d15,b) == 4
+    D15 d15b; if ((int)sizeof(D15) != 8) return 81;  // 81: sizeof(D15) == 8
+    D15 d15c; if ((int)alignof(D15) != 4) return 82;  // 82: alignof(D15) == 4
+    D16 d16; if (OFF(d16,m) != 1) return 83;  // 83: OFF(d16,m) == 1
+    D16 d16b; if ((int)sizeof(D16) != 2) return 84;  // 84: sizeof(D16) == 2
+    D17 d17; if (OFF(d17,x) != 0) return 85;  // 85: OFF(d17,x) == 0
+    D17 d17c; if ((int)sizeof(D17) != 4) return 86;  // 86: sizeof(D17) == 4
+    D18 d18; if (OFF(d18,e) != 1) return 87;  // 87: OFF(d18,e) == 1
+    D18 d18c; if ((int)sizeof(D18) != 2) return 88;  // 88: sizeof(D18) == 2
+    D19 d19; if (OFF(d19,b) != 1) return 89;  // 89: OFF(d19,b) == 1
+    D19 d19b; if (OFF(d19b,c) != 2) return 90;  // 90: OFF(d19b,c) == 2
+    D19 d19c; if ((int)sizeof(D19) != 3) return 91;  // 91: sizeof(D19) == 3
+    D20 d20; if (OFF(d20,a) != 0) return 92;  // 92: OFF(d20,a) == 0
+    D20 d20b; if (OFF(d20b,b) != 4) return 93;  // 93: OFF(d20b,b) == 4
+    D20 d20c; if ((int)sizeof(D20) != 8) return 94;  // 94: sizeof(D20) == 8
+    D21 d21; if (OFF(d21,e) != 1) return 95;  // 95: OFF(d21,e) == 1
+    D21 d21b; if ((int)sizeof(D21) != 2) return 96;  // 96: sizeof(D21) == 2
+    D22 d22; if (OFF(d22,e) != 2) return 97;  // 97: OFF(d22,e) == 2
+    D22 d22b; if ((int)sizeof(D22) != 3) return 98;  // 98: sizeof(D22) == 3
+    D23 d23; if (OFF(d23,e) != 1) return 99;  // 99: OFF(d23,e) == 1
+    D23 d23b; if (OFF(d23b,c) != 1) return 100;  // 100: OFF(d23b,c) == 1
+    D23 d23c; if ((int)sizeof(D23) != 2) return 101;  // 101: sizeof(D23) == 2
+    // An empty member at a bumped offset still takes no data storage.
+    N4 w; w.x = 7; if (w.x != 7 || (char*)&w.e2 - (char*)&w.x != 1) return 102;  // 102
+    return 42;
+}

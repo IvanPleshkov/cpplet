@@ -1,5 +1,6 @@
 #include "semantics/expand_structured_binding_packs.h"
 
+#include "semantics/ast_helpers.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -104,12 +105,8 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
                     if (!body) continue;
                     int count = 0;
                     for (const auto& c : body->children) {
-                        if (!c) continue;
-                        if (c->kind == NodeKind::VarDecl
-                            || c->kind == NodeKind::BitFieldDecl
-                            || c->kind == NodeKind::FieldDecl) {
-                            ++count;
-                        }
+                        // #785 — wrapped `mutable` / `alignas` members count.
+                        if (ast_helpers::nonstatic_data_member(c.get())) ++count;
                     }
                     return count;
                 }

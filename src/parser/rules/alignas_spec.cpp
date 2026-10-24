@@ -30,8 +30,9 @@ bool is_decl_kind_for_alignas(NodeKind k) {
 //      Consume three children, re-emit just the tag keyword so
 //      class-decl can match `[kw, NameRef, …]`.
 //
-// Semantics doesn't track alignment yet — this rule's only job is
-// to keep the spec from blocking downstream rules.
+// #785 — the layout honours `alignas` on a class and on a data member,
+// so those two shapes KEEP the specifier (see each arm); elsewhere it
+// is dropped once it no longer blocks downstream rules.
 class AlignasSpecRule : public Rule {
 public:
     std::string_view name() const override { return "alignas-spec"; }
@@ -68,8 +69,19 @@ public:
                     || maybe_arg->kind == NodeKind::ParenExpr)) {
                 // #1911 — the class-decl rule copies this onto the
                 // ClassDecl it builds from the tag keyword.
+                // #785 — and it carries the specifier itself along:
+                // the `alignas` keyword, with its parenthesised
+                // argument as its one child, rides on the tag keyword
+                // and lands as a ClassDecl child before the body,
+                // where the layout reads it (and an instantiation
+                // substitutes `alignas(T)` with the rest of the tree).
+                const std::size_t aln_idx = index_alive_offset(p, i, 1);
+                const std::size_t arg_idx = index_alive_offset(p, i, 2);
+                NodePtr spec = std::move(p.children[aln_idx]);
+                spec->children.push_back(std::move(p.children[arg_idx]));
                 p.children[i]->has_alignment_spec = true;
-                return {index_alive_offset(p, i, 2) + 1 - i, std::move(p.children[i])};
+                p.children[i]->children.push_back(std::move(spec));
+                return {arg_idx + 1 - i, std::move(p.children[i])};
             }
             return {};
         }
@@ -81,8 +93,40 @@ public:
         if (!arg || (arg->kind != NodeKind::ParenGroup
                       && arg->kind != NodeKind::ParenExpr)) return {};
         if (!dec || !is_decl_kind_for_alignas(dec->kind)) return {};
-        p.children[index_alive_offset(p, i, 2)]->has_alignment_spec = true;
-        return {index_alive_offset(p, i, 2) + 1 - i, std::move(p.children[index_alive_offset(p, i, 2)])};
+        const std::size_t arg_idx = index_alive_offset(p, i, 1);
+        const std::size_t dec_idx = index_alive_offset(p, i, 2);
+        p.children[dec_idx]->has_alignment_spec = true;
+        // #785 — a DATA MEMBER's specifier is part of the class layout,
+        // so it is kept: the member becomes `(DeclModifierList (TokenKw
+        // alignas) (paren) <decl>)`, the same shape the conditional
+        // `explicit(expr)` argument has (decl-modifier rule) and a
+        // `mutable` member already has. A consumer asking "which are
+        // the non-static data members" must read the body through
+        // `ast_helpers::nonstatic_data_member`, never test the bare
+        // child for VarDecl. A multi-declarator member gets the
+        // specifier on every declarator (`clone_leading_decl_modifiers`
+        // replays it). Anywhere else the specifier changes no layout
+        // cpplet models and is dropped.
+        const bool member_var =
+            p.kind == NodeKind::ClassBody
+            && (dec->kind == NodeKind::VarDecl
+                || dec->kind == NodeKind::FieldDecl
+                || dec->kind == NodeKind::DeclModifierList);
+        if (member_var) {
+            auto rep = fresh(NodeKind::DeclModifierList, *k, *dec);
+            rep->has_alignment_spec = true;
+            rep->children.push_back(std::move(p.children[i]));
+            rep->children.push_back(std::move(p.children[arg_idx]));
+            if (dec->kind == NodeKind::DeclModifierList) {
+                for (auto& c : p.children[dec_idx]->children) {
+                    rep->children.push_back(std::move(c));
+                }
+            } else {
+                rep->children.push_back(std::move(p.children[dec_idx]));
+            }
+            return {dec_idx + 1 - i, std::move(rep)};
+        }
+        return {dec_idx + 1 - i, std::move(p.children[dec_idx])};
     }
 };
 

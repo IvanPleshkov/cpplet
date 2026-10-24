@@ -1,5 +1,6 @@
 #include "semantics/apply_ctad.h"
 
+#include "semantics/ast_helpers.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -73,10 +74,10 @@ bool match_array_shape(const Declaration& primary,
     if (!body) return false;
     std::size_t field_count = 0;
     const Node* the_field = nullptr;
-    for (const auto& c : body->children) {
-        if (!c) continue;
-        if (c->kind != NodeKind::VarDecl) continue;
-        if (field_count == 0) the_field = c.get();
+    for (const auto& m : body->children) {
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());  // #785
+        if (!c || c->kind != NodeKind::VarDecl) continue;
+        if (field_count == 0) the_field = c;
         ++field_count;
         if (field_count > 1) return false;
     }
@@ -1246,9 +1247,10 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
     // Designated-init args bind by member name, so we'd need a
     // different path; reject for now.
     std::vector<const Node*> field_types;
-    for (const auto& c : body->children) {
-        if (!c) continue;
-        if (c->kind != NodeKind::VarDecl) continue;
+    for (const auto& m : body->children) {
+        // #785 — a wrapped `mutable` / `alignas` member is a field too.
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());
+        if (!c || c->kind != NodeKind::VarDecl) continue;
         if (c->children.empty()) continue;
         field_types.push_back(c->children[0].get());
     }

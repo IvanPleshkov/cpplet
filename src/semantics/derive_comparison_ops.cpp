@@ -1,6 +1,7 @@
 #include <functional>
 #include "semantics/derive_comparison_ops.h"
 
+#include "semantics/ast_helpers.h"
 #include "parser/ast.h"
 
 #include <array>
@@ -385,7 +386,8 @@ NodePtr make_if_return_expr(NodePtr cond, NodePtr expr, const Node& src) {
 // defaulted `<=>` then yields `std::partial_ordering`
 // ([class.spaceship]/4: the common comparison category).
 bool class_has_floating_field(const Node& body) {
-    for (const auto& c : body.children) {
+    for (const auto& m : body.children) {
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());  // #785
         if (!c || c->kind != NodeKind::VarDecl) continue;
         if (c->children.empty() || !c->children[0]) continue;
         const Node* t = c->children[0].get();
@@ -545,9 +547,11 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
 // would invoke the member's own `<` / `==`.
 std::vector<std::string_view> collect_field_names(const Node& body) {
     std::vector<std::string_view> out;
-    for (const auto& c : body.children) {
-        if (!c) continue;
-        if (c->kind != NodeKind::VarDecl) continue;
+    for (const auto& m : body.children) {
+        // #785 — a `mutable` / `alignas` member is wrapped in a
+        // DeclModifierList; a static one is not compared.
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());
+        if (!c || c->kind != NodeKind::VarDecl) continue;
         if (c->children.size() < 2 || !c->children[1]) continue;
         if (c->children[1]->kind != NodeKind::NameRef) continue;
         out.push_back(c->children[1]->text);

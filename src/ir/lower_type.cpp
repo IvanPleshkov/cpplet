@@ -1,4 +1,7 @@
+#include <algorithm>
+#include <cstdint>
 #include <functional>
+#include <unordered_set>
 
 #include "ir/lower_internal.h"
 #include "semantics/fold_constants.h"
@@ -25,68 +28,555 @@
 
 namespace ir {
 
-// Compute the byte size of an IR type for `sizeof` / `alignof`
-// folding. Returns -1 when the type's layout isn't computable
-// (incomplete struct, function type, void). Sizes:
-//   * Bool       — 1 byte.
-//   * Int/Float  — `bits / 8` (rounded up).
-//   * Pointer/   — cpplet's pointer width is 64-bit on every
-//     Reference    target the tree-interp emulates.
-//   * Array      — elem size × elem count.
-//   * Struct     — sum of (best-effort layout-aware) field
-//     sizes. cpplet's IR doesn't yet model padding; for
-//     `sizeof(T) >= N` probes the underestimate is fine. A
-//     true layout pass can refine this later.
+// #785 — THE layout model: Itanium-style for the 64-bit host the
+// interpreter emulates. Every scalar is aligned to its own size
+// (char 1, short 2, int 4, long / long long / pointer / double 8,
+// long double 16); an array has its element's alignment; a class's
+// fields sit at offsets rounded up to their alignment and its size is
+// rounded up to its alignment (an empty class is 1 byte).
 //
-// Free function rather than a `Lowerer` member (it reads nothing but
+// Free functions rather than `Lowerer` members (they read nothing but
 // the type) because the interpreter needs the very same numbers to
 // answer member address arithmetic — `(char*)&s.c - (char*)&s` must
 // agree with `sizeof(S)`, and it can only do that if both come from
-// one layout rule (#645).
-std::int64_t type_byte_size(TypePtr t) {
-    if (!t) return -1;
-    switch (t->kind) {
-        case TypeKind::Void:      return -1;
-        case TypeKind::Bool:      return 1;
-        case TypeKind::Int:       return (t->int_.bits + 7) / 8;
-        case TypeKind::Float:     return (t->float_.bits + 7) / 8;
-        case TypeKind::Pointer:
-        case TypeKind::Reference: return 8;
-        case TypeKind::Array: {
-            if (!t->array.elem) return -1;
-            std::int64_t elem = type_byte_size(t->array.elem);
-            if (elem < 0) return -1;
-            return elem * static_cast<std::int64_t>(t->array.size);
-        }
-        case TypeKind::Struct: {
-            if (!t->class_def) return -1;
-            std::int64_t total = 0;
-            for (const auto& f : t->class_def->fields) {
-                std::int64_t fs = type_byte_size(f.type);
-                if (fs < 0) return -1;
-                total += fs;
-            }
-            return total > 0 ? total : 1;
-        }
-        case TypeKind::Function:  return 8;  // fn-ptr-sized
-    }
-    return -1;
+// one layout rule (#645). `type_byte_size`, `type_byte_align` and
+// `field_byte_offset` are the only questions; all three read
+// `class_layout` for a class.
+//
+// Not modelled (each one-sided: sizes stay internally consistent):
+// a nearly-empty virtual base as the primary base, and the members of an anonymous struct nested
+// in an anonymous union, which the one-slot-per-member storage model
+// keeps at distinct offsets (#685).
+namespace {
+
+struct SizeAlign {
+    std::int64_t size = -1;
+    std::int64_t align = -1;
+};
+
+std::int64_t align_up(std::int64_t v, std::int64_t a) {
+    return a > 1 ? (v + a - 1) / a * a : v;
 }
 
-// Byte offset of `cls->fields[index]`: the sum of the preceding
-// fields' sizes, which is exactly the layout `type_byte_size` sums
-// over. A base subobject occupies one leading `fields` entry of its
-// own struct type, so this walks bases and own members alike. -1 when
-// any preceding field's size is unknown.
+SizeAlign type_layout(TypePtr t);
+
+bool class_is_dynamic(const Class* cls) {
+    return !cls->vtable.empty() || !cls->virtual_subobjects.empty();
+}
+
+// A `fields` entry that is a (virtual or non-virtual) BASE subobject
+// slot rather than a data member: `flatten_class_fields` files a base
+// slot with the base itself as its origin, and a class can never have
+// a data member of its own type, so "struct-typed, origin is that
+// struct, origin is not this class" names exactly the base slots.
+const Class* base_slot_class(const Class* cls, std::size_t i) {
+    const Field& f = cls->fields[i];
+    if (!f.type || f.type->kind != TypeKind::Struct || !f.type->class_def)
+        return nullptr;
+    if (i >= cls->field_origin.size()) return nullptr;
+    const Class* origin = cls->field_origin[i];
+    if (origin != f.type->class_def || origin == cls) return nullptr;
+    return origin;
+}
+
+// The size and alignment a data member occupies: its type's, raised by
+// the member's own `alignas`.
+SizeAlign field_layout(const Field& f) {
+    SizeAlign l = type_layout(f.type);
+    if (l.size >= 0 && f.align_req > l.align) l.align = f.align_req;
+    return l;
+}
+
+const Class::Layout& class_layout(const Class* cls);
+
+// [intro.object]/9 — the EMPTY-class subobjects a component brings
+// (this class itself when empty, and every one reachable through its
+// bases, members, union members and array elements). They are never
+// materialised as a list: a 512×512 array of empty-holding elements
+// has 262144 of them, and every enclosing class would copy them again.
+// A Layout caches only the LARGEST offset among them (`max_empty`,
+// `max_empty_nv`); the subobjects themselves are enumerated on
+// demand, windowed to the offsets a conflict can reach — the same
+// bound clang's EmptySubobjectMap keeps.
+std::int64_t type_max_empty(TypePtr t) {
+    if (!t) return -1;
+    if (t->kind == TypeKind::Struct && t->class_def) {
+        const Class::Layout& l = class_layout(t->class_def);
+        return l.valid && l.size >= 0 ? l.max_empty : -1;
+    }
+    if (t->kind != TypeKind::Array || !t->array.elem || t->array.size <= 0)
+        return -1;
+    const std::int64_t em = type_max_empty(t->array.elem);
+    if (em < 0) return -1;
+    const SizeAlign e = type_layout(t->array.elem);
+    if (e.size <= 0) return -1;
+    return (static_cast<std::int64_t>(t->array.size) - 1) * e.size + em;
+}
+
+constexpr std::int64_t kNoBound = INT64_MAX;
+
+// Call `emit(C, offset)` for every empty subobject of a component
+// sitting at `base` whose offset lies in [lo, hi]; `emit` returns
+// false to stop the walk, which then returns false. `nv`: the class
+// as a BASE subobject (no virtual bases).
+template <class F>
+bool walk_type_empties(TypePtr t, std::int64_t base, std::int64_t lo,
+                       std::int64_t hi, F& emit);
+
+template <class F>
+bool walk_class_empties(const Class* cls, bool nv, std::int64_t base,
+                        std::int64_t lo, std::int64_t hi, F& emit) {
+    const Class::Layout& L = class_layout(cls);
+    if (!L.valid || L.size < 0) return true;
+    const std::int64_t m = nv ? L.max_empty_nv : L.max_empty;
+    if (m < 0 || base > hi || base + m < lo) return true;
+    if (L.empty && base >= lo && !emit(cls, base)) return false;
+    const std::size_t n = std::min(cls->fields.size(), L.offsets.size());
+    const std::size_t nvb = std::min(cls->virtual_subobjects.size(), n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (L.offsets[i] < 0) continue;
+        const std::int64_t at = base + L.offsets[i];
+        if (i < nvb) {
+            const Class* v = nv ? nullptr : base_slot_class(cls, i);
+            if (v && !walk_class_empties(v, true, at, lo, hi, emit))
+                return false;
+            continue;
+        }
+        if (const Class* b = base_slot_class(cls, i)) {
+            if (!walk_class_empties(b, true, at, lo, hi, emit)) return false;
+            continue;
+        }
+        if (cls->fields[i].bit_width >= 0) continue;
+        if (!walk_type_empties(cls->fields[i].type, at, lo, hi, emit))
+            return false;
+    }
+    return true;
+}
+
+template <class F>
+bool walk_type_empties(TypePtr t, std::int64_t base, std::int64_t lo,
+                       std::int64_t hi, F& emit) {
+    if (!t || base > hi) return true;
+    if (t->kind == TypeKind::Struct && t->class_def)
+        return walk_class_empties(t->class_def, false, base, lo, hi, emit);
+    if (t->kind != TypeKind::Array || !t->array.elem || t->array.size <= 0)
+        return true;
+    const std::int64_t em = type_max_empty(t->array.elem);
+    if (em < 0) return true;
+    const SizeAlign e = type_layout(t->array.elem);
+    if (e.size <= 0) return true;
+    // Element k's empty subobjects lie in [base + k*e, base + k*e + em]:
+    // only the elements whose span meets [lo, hi] are visited.
+    std::int64_t k0 = 0;
+    if (lo > base + em) k0 = (lo - base - em + e.size - 1) / e.size;
+    std::int64_t k1 = static_cast<std::int64_t>(t->array.size) - 1;
+    if ((hi - base) / e.size < k1) k1 = (hi - base) / e.size;
+    for (std::int64_t k = k0; k <= k1; ++k) {
+        if (!walk_type_empties(t->array.elem, base + k * e.size, lo, hi, emit))
+            return false;
+    }
+    return true;
+}
+
+// One component of a class being laid out, as the empty-subobject map
+// sees it: a base subobject, a data member's type, or a whole union
+// group (every member shares the representative's storage).
+struct EmptyComp {
+    const Class* base = nullptr;    // a base subobject (nv) …
+    TypePtr type = nullptr;         // … or a member of this type …
+    const Class* owner = nullptr;   // … or the union group `rep` of
+    int rep = -1;                   //     `owner`, from field `first`
+    std::size_t first = 0;
+};
+
+template <class F>
+bool walk_comp_empties(const EmptyComp& c, std::int64_t base,
+                       std::int64_t lo, std::int64_t hi, F& emit) {
+    if (c.base) return walk_class_empties(c.base, true, base, lo, hi, emit);
+    if (!c.owner) return walk_type_empties(c.type, base, lo, hi, emit);
+    const Class* o = c.owner;
+    for (std::size_t j = c.first; j < o->fields.size(); ++j) {
+        if (j >= o->field_union_rep.size() || o->field_union_rep[j] != c.rep
+            || o->fields[j].bit_width >= 0) continue;
+        if (!walk_type_empties(o->fields[j].type, base, lo, hi, emit))
+            return false;
+    }
+    return true;
+}
+
+struct EmptyKey {
+    const Class* cls;
+    std::int64_t off;
+    bool operator==(const EmptyKey& o) const {
+        return cls == o.cls && off == o.off;
+    }
+};
+struct EmptyKeyHash {
+    std::size_t operator()(const EmptyKey& k) const {
+        return std::hash<const void*>()(k.cls)
+               ^ (std::hash<std::int64_t>()(k.off) * 0x9e3779b97f4a7c15ULL);
+    }
+};
+
+const Class::Layout& class_layout(const Class* cls) {
+    Class::Layout& L = cls->layout;
+    const bool dynamic = class_is_dynamic(cls);
+    if (L.valid && L.nfields == cls->fields.size() && L.dynamic == dynamic)
+        return L;
+    if (L.computing) {              // a class containing itself: no layout
+        static const Class::Layout unknown{};
+        return unknown;
+    }
+    L.computing = true;
+    const std::size_t n = cls->fields.size();
+    std::vector<std::int64_t> off(n, -1);
+    // The leading `virtual_subobjects.size()` entries are the shared
+    // virtual-base slots (`flatten_class_fields` step 3); Itanium
+    // places them AFTER the non-virtual part.
+    std::size_t nvb = cls->virtual_subobjects.size();
+    if (nvb > n) nvb = n;
+    // Itanium C++ ABI 2.4 tracks three extents: `pos` is dsize (in
+    // BITS — bit-fields pack), where the next member starts; `extent`
+    // also covers empty subobjects and is what nvsize reads; `padded`
+    // is the end of every member's FULL size, which only the final
+    // sizeof sees (a `[[no_unique_address]]` member lends its tail
+    // padding to the next member, never to the class's own size).
+    std::int64_t pos = 0;
+    std::int64_t extent = 0;        // bits
+    std::int64_t padded = 0;        // bytes
+    std::int64_t align = 1;
+    bool ok = true;
+    // [intro.object]/9: two subobjects of the same type never share an
+    // address. Only EMPTY-class subobjects can collide (everything else
+    // occupies its own bytes), so the map holds exactly those, keyed
+    // by (class, offset).
+    //
+    // Bounded like clang's EmptySubobjectMap. A component is only ever
+    // probed at offset 0 (an EMPTY component's first try) or at or
+    // past the current dsize, and dsize never shrinks. So a subobject
+    // recorded at `o` can only be hit again when `o <= probe0` — the
+    // largest offset an empty component placed at 0 reaches — or when
+    // `o` is still at or past dsize once its own component is placed;
+    // every other one is dead on arrival and is never recorded. A
+    // probe checks only the subobjects at or below `max_placed`.
+    std::unordered_set<EmptyKey, EmptyKeyHash> placed;
+    std::int64_t max_placed = -1;
+    std::int64_t probe0 = -1;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (const Class* b = base_slot_class(cls, i)) {
+            const Class::Layout& bl = class_layout(b);
+            if (bl.valid && bl.empty && bl.max_empty_nv > probe0)
+                probe0 = bl.max_empty_nv;
+            continue;
+        }
+        const Field& f = cls->fields[i];
+        if (i < cls->field_union_rep.size() && cls->field_union_rep[i] >= 0)
+            continue;
+        if (f.bit_width >= 0 || !f.no_unique_address || !f.type
+            || f.type->kind != TypeKind::Struct || !f.type->class_def
+            || f.type->class_def == cls) continue;
+        const Class::Layout& ml = class_layout(f.type->class_def);
+        if (ml.valid && ml.empty && ml.max_empty > probe0)
+            probe0 = ml.max_empty;
+    }
+    auto can_place = [&](const EmptyComp& c, std::int64_t at) {
+        if (max_placed < at) return true;
+        auto miss = [&](const Class* k, std::int64_t o) {
+            return placed.count(EmptyKey{k, o}) == 0;
+        };
+        return walk_comp_empties(c, at, at, max_placed, miss);
+    };
+    // `d_after`: dsize (bytes) once the component is placed.
+    auto record = [&](const EmptyComp& c, std::int64_t at,
+                      std::int64_t d_after) {
+        auto add = [&](const Class* k, std::int64_t o) {
+            placed.insert(EmptyKey{k, o});
+            if (o > max_placed) max_placed = o;
+            return true;
+        };
+        if (d_after <= probe0 + 1) {
+            walk_comp_empties(c, at, at, kNoBound, add);
+            return;
+        }
+        if (probe0 >= at) walk_comp_empties(c, at, at, probe0, add);
+        walk_comp_empties(c, at, std::max(at, d_after), kNoBound, add);
+    };
+    auto raise_extent = [&](std::int64_t end_bytes) {
+        if (end_bytes * 8 > extent) extent = end_bytes * 8;
+    };
+    auto place_bytes = [&](std::size_t i, const SizeAlign& l) {
+        pos = align_up(pos, l.align * 8);
+        off[i] = pos / 8;
+        pos += l.size * 8;
+        if (pos > extent) extent = pos;
+        if (l.align > align) align = l.align;
+    };
+    // An EMPTY component (an empty base, or a `[[no_unique_address]]`
+    // member of empty class type) takes no storage: offset 0, else —
+    // on a same-type conflict — dsize rounded up, stepping by its
+    // alignment. It still counts toward sizeof with its full size.
+    auto place_empty = [&](std::size_t i, const EmptyComp& subs,
+                           std::int64_t full, std::int64_t a) {
+        std::int64_t at = 0;
+        while (!can_place(subs, at)) {
+            const std::int64_t d = (pos + 7) / 8;
+            at = (at == 0 && d != 0) ? align_up(d, a) : at + (a > 0 ? a : 1);
+        }
+        off[i] = at;
+        record(subs, at, (pos + 7) / 8);
+        raise_extent(at + full);
+        if (a > align) align = a;
+    };
+    // A non-empty component starts at dsize rounded up to its alignment
+    // and steps by it past a same-type empty-subobject conflict; it
+    // advances dsize by `data` (its nvsize / dsize when its tail
+    // padding is reusable, its full size otherwise).
+    auto place_data = [&](std::size_t i, const EmptyComp& subs,
+                          std::int64_t data, std::int64_t full,
+                          std::int64_t a) {
+        std::int64_t at = align_up(pos, a * 8) / 8;
+        while (!can_place(subs, at)) at += a;
+        off[i] = at;
+        record(subs, at, at + data);
+        pos = (at + data) * 8;
+        if (pos > extent) extent = pos;
+        if (at + full > padded) padded = at + full;
+        if (a > align) align = a;
+    };
+    // The primary base (Itanium C++ ABI 2.4 II): the first non-virtual
+    // dynamic base shares the class's vptr and goes first; without one
+    // a dynamic class starts with its own 8-byte vptr.
+    std::size_t primary = n;
+    if (dynamic) {
+        for (std::size_t i = nvb; i < n; ++i) {
+            const Class* b = base_slot_class(cls, i);
+            if (b && class_is_dynamic(b)) { primary = i; break; }
+        }
+        if (primary < n) {
+            const Class::Layout& bl =
+                class_layout(cls->fields[primary].type->class_def);
+            if (bl.nvsize < 0) ok = false;
+            else {
+                place_bytes(primary, {bl.nvsize, bl.nvalign});
+                record(EmptyComp{cls->fields[primary].type->class_def},
+                       off[primary], (pos + 7) / 8);
+            }
+        } else {
+            pos = 64;
+            extent = 64;
+            align = 8;
+        }
+    }
+    for (std::size_t i = nvb; ok && i < n; ++i) {
+        if (i == primary) continue;
+        const Field& f = cls->fields[i];
+        const int rep = i < cls->field_union_rep.size()
+                            ? cls->field_union_rep[i] : -1;
+        if (rep >= 0 && static_cast<std::size_t>(rep) < i) {
+            // [class.union]/1: every member of one union shares the
+            // storage its representative was placed at.
+            off[i] = off[static_cast<std::size_t>(rep)];
+            continue;
+        }
+        if (const Class* b = base_slot_class(cls, i)) {
+            const Class::Layout& bl = class_layout(b);
+            if (bl.nvsize < 0) { ok = false; break; }
+            // [intro.object]/8 — an empty base subobject occupies no
+            // storage of its own (the empty-base optimization).
+            if (bl.empty) {
+                place_empty(i, EmptyComp{b}, bl.size, bl.nvalign);
+                continue;
+            }
+            place_data(i, EmptyComp{b}, bl.nvsize, bl.nvsize, bl.nvalign);
+            continue;
+        }
+        if (rep >= 0) {
+            // A union's representative: the group is as large and as
+            // aligned as its largest / most aligned member.
+            SizeAlign g{0, 1};
+            for (std::size_t j = i; j < n; ++j) {
+                if (j >= cls->field_union_rep.size()
+                    || cls->field_union_rep[j] != rep) continue;
+                const SizeAlign m = field_layout(cls->fields[j]);
+                if (m.size < 0) { ok = false; break; }
+                if (m.size > g.size) g.size = m.size;
+                if (m.align > g.align) g.align = m.align;
+            }
+            if (!ok) break;
+            // Its members' empty subobjects all sit at its offset, so
+            // the group is placed (and recorded) as one component.
+            EmptyComp grp;
+            grp.owner = cls;
+            grp.rep = rep;
+            grp.first = i;
+            const std::int64_t gsize = align_up(g.size, g.align);
+            place_data(i, grp, gsize, gsize, g.align);
+            continue;
+        }
+        if (f.bit_width >= 0) {
+            // [class.bit] / SysV: a bit-field packs into the current
+            // allocation unit of its declared type unless it would
+            // straddle a unit boundary; width 0 closes the unit. An
+            // unnamed one pads without raising the class's alignment.
+            const SizeAlign u =
+                type_layout(f.bit_unit ? f.bit_unit : f.type);
+            if (u.size <= 0) { ok = false; break; }
+            const std::int64_t unit = u.align * 8;
+            const std::int64_t w = f.bit_width;
+            if (w == 0 || pos / unit != (pos + w - 1) / unit)
+                pos = align_up(pos, unit);
+            off[i] = pos / 8;
+            pos += w;
+            if (pos > extent) extent = pos;
+            if (!f.bit_unnamed && w > 0 && u.align > align) align = u.align;
+            continue;
+        }
+        const SizeAlign l = field_layout(f);
+        if (l.size < 0) { ok = false; break; }
+        EmptyComp subs;
+        subs.type = f.type;
+        // [[no_unique_address]] on a member of class type makes it a
+        // potentially-overlapping subobject: an EMPTY one takes no
+        // storage, like an empty base; a non-empty one occupies only
+        // its data size, so a non-POD member lends its tail padding to
+        // the next member (a POD's dsize is its full size: no reuse).
+        if (f.no_unique_address && f.type && f.type->kind == TypeKind::Struct
+            && f.type->class_def && f.type->class_def != cls) {
+            const Class::Layout& ml = class_layout(f.type->class_def);
+            if (ml.empty) {
+                place_empty(i, subs, l.size, l.align);
+                continue;
+            }
+            if (ml.dsize >= 0 && ml.nvsize >= 0) {
+                place_data(i, subs, std::max(ml.dsize, ml.nvsize), l.size,
+                           l.align);
+                continue;
+            }
+        }
+        place_data(i, subs, l.size, l.size, l.align);
+    }
+    const std::int64_t nv_bytes = (pos + 7) / 8;
+    const std::int64_t nv_extent = (extent + 7) / 8;
+    const bool empty = ok && nv_bytes == 0 && !dynamic;
+    std::int64_t nvalign = align;
+    if (cls->align_req > nvalign) nvalign = cls->align_req;
+    // What a base subobject of this class occupies in a derived class:
+    // a POD base keeps its tail padding (its full size), a non-POD one
+    // only its data size, so the derived class's next member may sit
+    // in that padding (Itanium "dsize"; the `virtual ~B()` base is the
+    // everyday case).
+    const bool pod = cls->pod_for_layout == 1
+                     || (cls->pod_for_layout < 0 && !dynamic);
+    const std::int64_t nvsize =
+        !ok ? -1
+            : (pod || nv_bytes == 0)
+                  ? align_up(std::max<std::int64_t>(
+                                 std::max(nv_extent, padded), 1),
+                             nvalign)
+                  : nv_extent;
+    // The virtual bases, once each, after the non-virtual part.
+    for (std::size_t k = 0; ok && k < nvb; ++k) {
+        const Class* v = base_slot_class(cls, k);
+        if (!v) { ok = false; break; }
+        const Class::Layout& vl = class_layout(v);
+        if (vl.nvsize < 0) { ok = false; break; }
+        if (vl.empty) {
+            place_empty(k, EmptyComp{v}, vl.size, vl.nvalign);
+            continue;
+        }
+        place_data(k, EmptyComp{v}, vl.nvsize, vl.nvsize, vl.nvalign);
+    }
+    if (cls->align_req > align) align = cls->align_req;
+    std::int64_t bytes = (extent + 7) / 8;
+    if ((pos + 7) / 8 > bytes) bytes = (pos + 7) / 8;
+    if (padded > bytes) bytes = padded;
+    L.offsets = std::move(off);
+    L.nfields = n;
+    L.dynamic = dynamic;
+    L.empty = empty;
+    L.align = ok ? align : -1;
+    L.size = ok ? align_up(bytes == 0 ? 1 : bytes, align) : -1;
+    L.nvsize = nvsize;
+    L.nvalign = ok ? nvalign : -1;
+    L.dsize = !ok ? -1 : pod ? L.size : (pos + 7) / 8;
+    // The largest offset of an empty subobject — the bound every walk
+    // of this class's empty subobjects prunes against (exactly the
+    // components `walk_class_empties` visits).
+    std::int64_t max_nv = empty ? 0 : -1;
+    std::int64_t max_all = -1;
+    for (std::size_t i = 0; ok && i < n; ++i) {
+        if (L.offsets[i] < 0) continue;
+        std::int64_t m = -1;
+        if (const Class* b = base_slot_class(cls, i)) {
+            const Class::Layout& bl = class_layout(b);
+            if (bl.valid) m = bl.max_empty_nv;
+        } else if (i >= nvb && cls->fields[i].bit_width < 0) {
+            m = type_max_empty(cls->fields[i].type);
+        }
+        if (m < 0) continue;
+        std::int64_t& into = i < nvb ? max_all : max_nv;
+        if (L.offsets[i] + m > into) into = L.offsets[i] + m;
+    }
+    L.max_empty_nv = ok ? max_nv : -1;
+    L.max_empty = ok ? std::max(max_nv, max_all) : -1;
+    L.valid = true;
+    L.computing = false;
+    return L;
+}
+
+SizeAlign type_layout(TypePtr t) {
+    if (!t) return {};
+    switch (t->kind) {
+        case TypeKind::Void:      return {};
+        case TypeKind::Bool:      return {1, 1};
+        case TypeKind::Int: {
+            const std::int64_t s = (t->int_.bits + 7) / 8;
+            return {s, s};
+        }
+        case TypeKind::Float: {
+            const std::int64_t s = (t->float_.bits + 7) / 8;
+            return {s, s > 16 ? 16 : s};
+        }
+        case TypeKind::Pointer:
+        case TypeKind::Reference: return {8, 8};
+        case TypeKind::Array: {
+            if (!t->array.elem) return {};
+            const SizeAlign e = type_layout(t->array.elem);
+            if (e.size < 0) return {};
+            return {e.size * static_cast<std::int64_t>(t->array.size),
+                    e.align};
+        }
+        case TypeKind::Struct: {
+            if (!t->class_def) return {};
+            const Class::Layout& l = class_layout(t->class_def);
+            return {l.size, l.align};
+        }
+        case TypeKind::Function:  return {8, 8};  // fn-ptr-sized
+    }
+    return {};
+}
+
+}  // namespace
+
+std::int64_t type_byte_size(TypePtr t) { return type_layout(t).size; }
+
+std::int64_t type_byte_align(TypePtr t) { return type_layout(t).align; }
+
+// Byte offset of `cls->fields[index]` in the class's own layout. A
+// base subobject occupies one `fields` entry of its own struct type,
+// so this answers bases and own members alike. -1 when the layout up
+// to that field is unknown.
 std::int64_t field_byte_offset(const Class* cls, std::size_t index) {
     if (!cls || index >= cls->fields.size()) return -1;
-    std::int64_t off = 0;
-    for (std::size_t i = 0; i < index; ++i) {
-        std::int64_t fs = type_byte_size(cls->fields[i].type);
-        if (fs < 0) return -1;
-        off += fs;
+    const Class::Layout& l = class_layout(cls);
+    return index < l.offsets.size() ? l.offsets[index] : -1;
+}
+
+void precompute_class_layouts(
+        const std::vector<std::unique_ptr<Class>>& classes) {
+    for (const auto& c : classes) {
+        if (c) (void)class_layout(c.get());
     }
-    return off;
 }
 
 // #1974 — [class.member.lookup] for a QUALIFIED type name `C::name`

@@ -1,6 +1,7 @@
 #include "semantics/validate_designated_inits.h"
 
 #include "diagnostics/diagnostics.h"
+#include "semantics/ast_helpers.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
@@ -69,11 +70,12 @@ std::size_t field_index_of(const Declaration& class_decl,
     }
     if (!body) return SIZE_MAX;
     std::size_t idx = 0;
-    for (const auto& c : body->children) {
-        if (c->kind != NodeKind::VarDecl
-            && c->kind != NodeKind::BitFieldDecl
-            && c->kind != NodeKind::FieldDecl) continue;
-        if (c->children.size() < 2) continue;
+    for (const auto& m : body->children) {
+        // #785 — a `mutable` / `alignas` member is wrapped; a static
+        // one takes no slot.
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());
+        if (!c) continue;
+        if (c->children.size() < 2 || !c->children[1]) continue;
         const Node& nm = *c->children[1];
         if (nm.kind == NodeKind::NameRef && nm.text == name) {
             return idx;

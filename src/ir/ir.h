@@ -467,13 +467,23 @@ static_assert(std::is_nothrow_move_constructible<Value>::value,
               "ir::Value must stay nothrow-movable (#2048 ValueListBox)");
 #endif
 
-// Byte size of an IR type, and the byte offset of `Class::fields[i]`
-// inside its class. -1 when the layout isn't computable (incomplete
-// struct, function type, void). Padding is not modelled — these are
-// the same numbers `sizeof` folds to, which is the point: member
-// address arithmetic and `sizeof` must agree (#645).
+// THE layout model (#785, Itanium-style for the 64-bit host): byte
+// size and alignment of an IR type, and the byte offset of
+// `Class::fields[i]` inside its class. -1 when the layout isn't
+// computable (incomplete struct, function type, void). Fields sit at
+// offsets rounded up to their alignment, a class's size is rounded up
+// to its alignment, and these are the same numbers `sizeof` /
+// `alignof` fold to, which is the point: member address arithmetic,
+// pointer stepping and `sizeof` must agree (#645). Every consumer —
+// the lowerer's folds and the interpreter's byte anchors — asks these
+// three functions and nothing else.
 std::int64_t type_byte_size(TypePtr t);
+std::int64_t type_byte_align(TypePtr t);
 std::int64_t field_byte_offset(const Class* cls, std::size_t index);
+// Compute (and cache on the Class) every class's layout up front, so
+// the interpreter — which may run guest threads — only ever READS the
+// cache. Called once at the end of lowering.
+void precompute_class_layouts(const std::vector<std::unique_ptr<Class>>& classes);
 
 // =============================================================================
 // IR nodes — tree of expressions / statements inside a Function body
@@ -1089,6 +1099,22 @@ struct Field {
     // #1887 — the member's declared type node (null for base / vbase
     // slots): a pointer member's POINTEE cv lives only there.
     const ::Node* type_ast = nullptr;
+    // #785 — layout data, read only by the layout model (lower_type.cpp
+    // `class_layout`). `bit_width` >= 0 marks a bit-field ([class.bit])
+    // of that many bits (0 = the zero-width unit break); `bit_unit` is
+    // its DECLARED type, whose size/alignment is the allocation unit —
+    // `type` itself is narrowed to the width (#625). `bit_unnamed`: an
+    // unnamed bit-field pads but does not raise the class's alignment.
+    // `align_req`: the member's `alignas(N)` (0 = none). Copied BY VALUE
+    // with the Field through flattening, like `is_const`.
+    // `no_unique_address`: `[[no_unique_address]]` on the member — an
+    // EMPTY class member then occupies no storage ([intro.object]/8,
+    // the empty-base rule applied to a member).
+    std::int32_t bit_width = -1;
+    bool bit_unnamed = false;
+    TypePtr bit_unit = nullptr;
+    std::int64_t align_req = 0;
+    bool no_unique_address = false;
 };
 
 struct Class {
@@ -1322,6 +1348,48 @@ struct Class {
     std::vector<Function*> vtable;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
+    // #785 — the class's own `alignas(N)` (0 = none), stamped by
+    // `flatten_class_fields`.
+    std::int64_t align_req = 0;
+    // #785 — Itanium "POD for the purpose of layout"
+    // (`semantics::class_is_pod_for_layout`, stamped next to
+    // `aggregate_verdict`): 1 = POD, 0 = not, -1 = never stamped (a
+    // synth closure — read as POD unless the class is dynamic). Only a
+    // NON-POD base lends its tail padding to the derived class.
+    signed char pod_for_layout = -1;
+    // #785 — the layout cache `class_layout` (lower_type.cpp) fills.
+    // Keyed on what can still change after it was first asked (the
+    // field count, and whether the class has a vptr — the vtable is
+    // built after flattening), so an early ask is recomputed rather
+    // than served stale. `precompute_class_layouts` fills every entry
+    // before the interpreter runs, which then only reads it.
+    struct Layout {
+        bool valid = false;
+        bool computing = false;
+        std::size_t nfields = 0;
+        bool dynamic = false;
+        std::int64_t size = -1;      // sizeof
+        std::int64_t align = -1;     // alignof
+        std::int64_t nvsize = -1;    // as a base subobject (no vbases)
+        std::int64_t nvalign = -1;
+        // Itanium "dsize": the data size a `[[no_unique_address]]`
+        // member of this type occupies (== size for a POD).
+        std::int64_t dsize = -1;
+        bool empty = false;          // [class.prop] empty: EBO-eligible
+        std::vector<std::int64_t> offsets;  // parallel to `fields`
+        // The largest offset of an EMPTY-class subobject (this class
+        // itself when empty, and every one reachable through bases,
+        // members, union members and array elements), -1 when there is
+        // none: `max_empty_nv` as a base subobject, `max_empty` as a
+        // complete object (virtual bases included). The subobjects
+        // themselves are enumerated on demand by lower_type.cpp's
+        // [intro.object]/9 same-type distinct-address check, windowed
+        // by this bound — never stored (an array of N empty-holding
+        // elements has N of them).
+        std::int64_t max_empty_nv = -1;
+        std::int64_t max_empty = -1;
+    };
+    mutable Layout layout;
 };
 
 struct GlobalVar {

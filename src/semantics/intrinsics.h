@@ -123,4 +123,13 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   // constraint evaluator both get.
                                   Scope* enclosing_scope = nullptr);
 
+// #785 — "POD for the purpose of layout" as the arm64-darwin clang
+// reference reads it (C++11 POD: standard-layout AND trivial): the
+// `__is_standard_layout` predicate plus a DEDICATED triviality model
+// (`class_is_layout_trivial`, intrinsics.cpp) — not the `__is_trivial`
+// arm, which misses user assignment operators and member/base types.
+// A base that is NOT POD lends its tail padding to the derived class's
+// next member. The lowerer stamps it onto `ir::Class::pod_for_layout`.
+bool class_is_pod_for_layout(const Declaration* d, SymbolTable& st);
+
 }  // namespace semantics

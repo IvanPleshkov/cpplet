@@ -118,6 +118,44 @@ inline bool is_synthesised_name(std::string_view name) {
     return name.size() >= 2 && name[0] == '_' && name[1] == '_';
 }
 
+// THE answer to "is this ClassBody child a NON-STATIC DATA MEMBER, and
+// which node declares it" (#785, #1052 one predicate per question). A
+// data member with a leading specifier is wrapped: `mutable int m;` is
+// `(DeclModifierList (TokenKw mutable) (VarDecl …))`, `alignas(8) int
+// a;` is `(DeclModifierList (TokenKw alignas) (paren) (VarDecl …))`,
+// and `static int s;` is the same wrapper with `static` — so a walk
+// that tests the bare child for `VarDecl` silently drops every
+// `mutable` / `alignas` member, and one that only peels counts the
+// statics. This peels the wrapper (the declaration is its LAST child),
+// refuses it when a keyword in it makes the member static (`static`,
+// `thread_local`; `constexpr` / `inline` are valid on a data member
+// only together with `static`), and returns the `VarDecl` /
+// `BitFieldDecl` / `FieldDecl` — or null for anything else (methods,
+// nested types, AccessSpecs, statics).
+inline const Node* nonstatic_data_member(const Node* member) {
+    if (!member) return nullptr;
+    if (member->kind == NodeKind::DeclModifierList) {
+        if (member->children.empty()) return nullptr;
+        for (const auto& m : member->children) {
+            if (m && m->kind == NodeKind::TokenKw
+                && (m->keyword_id == KeywordId::Static
+                    || m->keyword_id == KeywordId::ThreadLocal
+                    || m->keyword_id == KeywordId::Constexpr
+                    || m->keyword_id == KeywordId::Inline)) {
+                return nullptr;
+            }
+        }
+        member = member->children.back().get();
+        if (!member) return nullptr;
+    }
+    if (member->kind == NodeKind::VarDecl
+        || member->kind == NodeKind::BitFieldDecl
+        || member->kind == NodeKind::FieldDecl) {
+        return member;
+    }
+    return nullptr;
+}
+
 // The declared-type slot of the `index`-th field-like data member of a
 // class definition, in declaration order, or null when `class_decl_ast`
 // is not a `ClassDecl` / has no body / has fewer members. Field-like
@@ -135,11 +173,9 @@ inline const Node* field_decl_type_at(const Node& class_decl_ast,
     }
     if (!body) return nullptr;
     std::size_t cur = 0;
-    for (const auto& c : body->children) {
+    for (const auto& m : body->children) {
+        const Node* c = nonstatic_data_member(m.get());
         if (!c) continue;
-        if (c->kind != NodeKind::VarDecl
-            && c->kind != NodeKind::BitFieldDecl
-            && c->kind != NodeKind::FieldDecl) continue;
         if (c->children.empty()) continue;
         if (cur == index) return c->children[0].get();
         ++cur;

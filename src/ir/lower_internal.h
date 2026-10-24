@@ -867,6 +867,9 @@ public:
                 break;
             }
         }
+        // #785 — fill every class's layout cache now, so the backend
+        // (which may run guest threads) only reads it.
+        precompute_class_layouts(module_->classes);
         // docs/design/on-use-units.md — the explicit origin flags, read
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();
@@ -989,6 +992,11 @@ private:
     // narrow-on-store rule truncates writes and reads come back with
     // exactly the field's bits.
     TypePtr narrow_to_bit_field(TypePtr declared, const Node& width);
+    // The width as a constant; -1 when unreachable (#785 layout).
+    std::int64_t bit_field_width(const Node& width);
+    // #785 — the alignment an `alignas(…)` argument (the ParenExpr /
+    // ParenGroup node) requests; 0 = none / not evaluable.
+    std::int64_t alignas_value(const Node& paren);
 
     static const Node* find_classbody(const Node& cd);
 

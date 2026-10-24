@@ -362,6 +362,15 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     if (base_idx != SIZE_MAX) {
         rep->children.push_back(std::move(p.children[base_idx]));
     }
+    // #785 — the class-head `alignas(…)` the alignas-spec rule hung on
+    // the tag keyword: a `(TokenKw alignas (paren))` child right before
+    // the body, read by the layout (`flatten_class_fields`).
+    for (auto& c : p.children[i]->children) {
+        if (c && c->kind == NodeKind::TokenKw
+            && c->keyword_id == KeywordId::Alignas) {
+            rep->children.push_back(std::move(c));
+        }
+    }
     rep->children.push_back(std::move(p.children[body_idx]));  // ClassBody
     const std::size_t consumed =
         (declarator_form ? body_idx : s_idx) + 1 - i;

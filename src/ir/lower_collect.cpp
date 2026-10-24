@@ -4,6 +4,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
+#include "semantics/intrinsics.h"
 #include "semantics/instantiate.h"
 #include "semantics/value_category.h"
 
@@ -333,6 +334,10 @@ void Lowerer::stamp_aggregate_verdicts() {
         if (it == class_ast_to_ir_.end()) continue;
         it->second->aggregate_verdict = static_cast<signed char>(
             semantics::classify_aggregate(d.get()));
+        // #785 — the layout's tail-padding rule (POD for the purpose
+        // of layout; its own triviality model, not `__is_trivial`).
+        it->second->pod_for_layout =
+            semantics::class_is_pod_for_layout(d.get(), st_) ? 1 : 0;
     }
 }
 
@@ -618,16 +623,41 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                     // the member's `const` for [expr.ref]/6 purposes
                     // ([dcl.stc]/9), and it lives on this same wrapper.
                     bool saw_mutable = false;
+                    std::int64_t member_align = 0;
+                    bool no_unique_addr = false;
                     while (m && m->kind == NodeKind::DeclModifierList) {
                         DeclMods mods = collect_mods(*m);
                         if (mods.is_static || mods.is_friend) {
                             modifiers_ok = false;
                             break;
                         }
-                        for (const auto& mk : m->children) {
+                        for (std::size_t k = 0; k < m->children.size(); ++k) {
+                            const Node* mk = m->children[k].get();
                             if (mk && mk->kind == NodeKind::TokenKw
                                 && mk->keyword_id == KeywordId::Mutable) {
                                 saw_mutable = true;
+                            }
+                            if (mk && mk->kind == NodeKind::AttributeList) {
+                                for (const auto& at : mk->children) {
+                                    if (at && at->kind == NodeKind::NameRef
+                                        && at->text == "no_unique_address") {
+                                        no_unique_addr = true;
+                                    }
+                                }
+                            }
+                            // #785 — `alignas(…)` on the member: the
+                            // alignas-spec rule keeps the argument as
+                            // the keyword's next sibling.
+                            const Node* arg = k + 1 < m->children.size()
+                                                  ? m->children[k + 1].get()
+                                                  : nullptr;
+                            if (mk && mk->kind == NodeKind::TokenKw
+                                && mk->keyword_id == KeywordId::Alignas
+                                && arg
+                                && (arg->kind == NodeKind::ParenExpr
+                                    || arg->kind == NodeKind::ParenGroup)) {
+                                member_align =
+                                    std::max(member_align, alignas_value(*arg));
                             }
                         }
                         m = wrapped_decl(*m);
@@ -694,6 +724,8 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         // and `static_cast<W&&>(w).cm` MOVED out of a
                         // live object's const member.
                         f.is_mutable = saw_mutable;
+                        f.align_req = member_align;
+                        f.no_unique_address = no_unique_addr;
                         f.type_ast = m->children[0].get();
                         f.is_const =
                             !saw_mutable
@@ -722,11 +754,27 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                             // a whole slot as padding: children[1] is
                             // the width, not a name, so nothing can
                             // refer to them anyway.
-                            if (m->children[1]->kind == NodeKind::NameRef
-                                && m->children.size() >= 3
-                                && m->children[2]) {
-                                f.type = narrow_to_bit_field(
-                                    f.type, *m->children[2]);
+                            // #785 — the layout packs bit-fields into
+                            // allocation units of the DECLARED type.
+                            const bool named =
+                                m->children[1]->kind == NodeKind::NameRef;
+                            const Node* width =
+                                named ? (m->children.size() >= 3
+                                             ? m->children[2].get()
+                                             : nullptr)
+                                      : m->children[1].get();
+                            f.bit_unit = f.type;
+                            f.bit_unnamed = !named;
+                            if (width) {
+                                const std::int64_t w = bit_field_width(*width);
+                                if (w >= 0 && w <= 64 && f.type
+                                    && (f.type->kind == TypeKind::Int
+                                        || f.type->kind == TypeKind::Bool)) {
+                                    f.bit_width = static_cast<std::int32_t>(w);
+                                }
+                            }
+                            if (named && width) {
+                                f.type = narrow_to_bit_field(f.type, *width);
                             }
                         }
                         cls->nv_field_union_rep.push_back(union_rep());
@@ -750,6 +798,16 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             collect_body(*body,
                          cls->ast_back->keyword_id == KeywordId::Union
                              ? cls->ast_back : nullptr);
+            // #785 — the class-head `alignas(…)`: a `(TokenKw alignas
+            // (paren))` child of the ClassDecl (class-decl rule).
+            for (const auto& c : cls->ast_back->children) {
+                if (c && c->kind == NodeKind::TokenKw
+                    && c->keyword_id == KeywordId::Alignas
+                    && c->children.size() == 1 && c->children[0]) {
+                    cls->align_req = std::max(
+                        cls->align_req, alignas_value(*c->children[0]));
+                }
+            }
             current_scope_ = saved_scope;
         }
 
@@ -1069,6 +1127,54 @@ bool Lowerer::is_data_member_decl(const Node& n) {
         || n.kind == NodeKind::BitFieldDecl;
 }
 
+// #785 — the alignment an `alignas(…)` argument asks for, 0 when it
+// can't be evaluated (still dependent, a pack, an unfolded shape). The
+// argument is a type-id (`alignas(double)`, `alignas(T)` after
+// substitution) — its alignment — or a constant expression
+// (`alignas(16)`, `alignas(alignof(T))`, `alignas(N)`).
+std::int64_t Lowerer::alignas_value(const Node& paren) {
+    if (paren.children.size() != 1 || !paren.children[0]) return 0;
+    const Node& a = *paren.children[0];
+    const Declaration* d = a.resolved_decl;
+    if (!d && a.kind == NodeKind::QualifiedName && !a.children.empty()
+        && a.children.back()) {
+        d = a.children.back()->resolved_decl;
+    }
+    const bool names_type =
+        a.kind == NodeKind::BuiltinType || a.kind == NodeKind::PointerType
+        || a.kind == NodeKind::ArrayType || a.kind == NodeKind::QualifiedType
+        || a.kind == NodeKind::TemplateId
+        || ((a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName)
+            && d && (d->kind == DeclKind::Type
+                     || d->kind == DeclKind::TypeAlias));
+    std::int64_t v = 0;
+    if (names_type) {
+        v = type_byte_align(lower_type(a));
+    } else if (a.kind == NodeKind::SizeofType
+               || a.kind == NodeKind::SizeofExpr) {
+        IrNodePtr e = lower_expr(a);
+        if (e && e->kind == IrKind::IntConst) v = e->int_value;
+    } else {
+        std::unordered_map<std::string_view, std::int64_t> vars;
+        std::unordered_set<const Node*> active_calls;
+        if (auto c = eval_int_constexpr(a, vars, active_calls)) v = *c;
+    }
+    // [dcl.align]/2: a valid alignment is a power of two; anything
+    // else (or zero, which is ignored, /4) asks for nothing here.
+    if (v <= 0 || (v & (v - 1)) != 0) return 0;
+    return v;
+}
+
+// A bit-field's width as a constant, -1 when the constant evaluator
+// can't reach it (dependent, or not yet folded).
+std::int64_t Lowerer::bit_field_width(const Node& width) {
+    if (width.kind == NodeKind::IntegerLit) return width.int_value;
+    std::unordered_map<std::string_view, std::int64_t> vars;
+    std::unordered_set<const Node*> active_calls;
+    if (auto v = eval_int_constexpr(width, vars, active_calls)) return *v;
+    return -1;
+}
+
 TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width) {
     // Only integers carry a width worth narrowing: `bool f : 1;` is
     // already a one-bit cell, and a non-fundamental declared type is
@@ -1078,16 +1184,7 @@ TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width) {
     // and the safe direction, since an over-wide field only fails to
     // truncate.
     if (!declared || declared->kind != TypeKind::Int) return declared;
-    std::int64_t bits = -1;
-    if (width.kind == NodeKind::IntegerLit) {
-        bits = width.int_value;
-    } else {
-        std::unordered_map<std::string_view, std::int64_t> vars;
-        std::unordered_set<const Node*> active_calls;
-        if (auto v = eval_int_constexpr(width, vars, active_calls)) {
-            bits = *v;
-        }
-    }
+    const std::int64_t bits = bit_field_width(width);
     const std::uint8_t declared_bits =
         declared->int_.bits ? declared->int_.bits : 64;
     if (bits <= 0 || bits >= declared_bits) return declared;

@@ -3048,11 +3048,15 @@
           (ClassDecl struct
             (NameRef type)
             (ClassBody struct
-              (VarDecl
-                (ArrayType
-                  (BuiltinType unsigned char)
-                  (NameRef Len))
-                (NameRef data))))))
+              (DeclModifierList
+                (TokenKw alignas)
+                (ParenExpr
+                  (NameRef Align))
+                (VarDecl
+                  (ArrayType
+                    (BuiltinType unsigned char)
+                    (NameRef Len))
+                  (NameRef data)))))))
       (TokenKw template)
       (TokenPunct <)
       (VarDecl
@@ -3087,11 +3091,19 @@
             (ClassDecl struct
               (NameRef type)
               (ClassBody struct
-                (VarDecl
-                  (ArrayType
-                    (BuiltinType unsigned char)
-                    (NameRef Len))
-                  (NameRef data))))
+                (DeclModifierList
+                  (TokenKw alignas)
+                  (ParenExpr
+                    (CallExpr
+                      (NameRef __alignof)
+                      (ArgList
+                        (PackExpansion
+                          (NameRef Types)))))
+                  (VarDecl
+                    (ArrayType
+                      (BuiltinType unsigned char)
+                      (NameRef Len))
+                    (NameRef data)))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)

@@ -1,5 +1,6 @@
 #include "semantics/aggregate.h"
 
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/scope.h"
 
@@ -152,28 +153,12 @@ bool has_nonpublic_data_member(const Node& class_body) {
             access = c->keyword_id;
             continue;
         }
-        // `peel_member` unwraps a DeclModifierList; check the wrapper
-        // FIRST, because `static` lives there and a static data member
-        // is not a non-static data member.
-        if (c->kind == NodeKind::DeclModifierList) {
-            bool is_static = false;
-            for (const auto& m : c->children) {
-                if (m && m->kind == NodeKind::TokenKw
-                    && m->keyword_id == KeywordId::Static) {
-                    is_static = true;
-                    break;
-                }
-            }
-            if (is_static) continue;
-        }
-        const Node* probe = peel_member(c.get());
-        if (!probe) continue;
-        // A bit-field is a non-static data member like any other —
-        // `class A { int a : 3; public: int b; };` is not an
-        // aggregate. It gets its own node kind, so testing `VarDecl`
-        // alone missed it (#911).
-        if (probe->kind != NodeKind::VarDecl
-            && probe->kind != NodeKind::BitFieldDecl) continue;
+        // The one non-static-data-member predicate (#785): it peels the
+        // DeclModifierList a `mutable` / `alignas` member rides in and
+        // refuses a static one. A bit-field counts like any other
+        // member — `class A { int a : 3; public: int b; };` is not an
+        // aggregate (#911).
+        if (!ast_helpers::nonstatic_data_member(c.get())) continue;
         if (access != KeywordId::Public) return true;
     }
     return false;

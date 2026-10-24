@@ -2045,16 +2045,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // operation otherwise, and the result is required at
             // compile time anyway (per [expr.sizeof]/1 the
             // operand is an unevaluated operand). Sized using
-            // ir::Type's bit-width — `sizeof_of(TypePtr)`
-            // returns `bits/8` for Int/Float/Bool, the pointer
-            // size for Pointer/Reference, and the array-flat
-            // size for Array. Struct sizes are deferred (the
-            // Class layout pass isn't wired here yet); a
-            // pessimistic 1 keeps the result well-defined for
-            // `sizeof(T) >= N` probes without lying about
-            // larger-than-N (the static_assert that needs an
-            // exact value would fail in real C++ too on
-            // arbitrary cv-qual / packed configurations).
+            // the ONE layout model (`type_byte_size` /
+            // `type_byte_align`, lower_type.cpp, #785) — padded,
+            // aligned class layouts included — so the folded
+            // number is the one the interpreter's byte anchors use.
             if (n.children.empty()) return placeholder(n, "sizeof: empty");
             TypePtr operand_type = nullptr;
             // The mirror ambiguity: `sizeof(S::name)` folds into
@@ -2100,6 +2094,43 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     && (type_decl_of(op)->kind == DeclKind::Type
                          || type_decl_of(op)->kind == DeclKind::TypeAlias)) {
                     operand_type = lower_type(op);
+                } else if (op.kind == NodeKind::SubscriptExpr) {
+                    // #785 — `sizeof(P[3])`: the array type-id
+                    // parses as a SUBSCRIPT of the class name (the
+                    // same parser ambiguity as `sizeof(Empty)` above,
+                    // one declarator deeper). When the innermost base
+                    // names a type, the operand is that array type —
+                    // `P[3][2]` nests outer-extent-first.
+                    std::vector<std::int64_t> extents;
+                    const Node* base = &op;
+                    while (base && base->kind == NodeKind::SubscriptExpr
+                           && base->children.size() == 2
+                           && base->children[0] && base->children[1]) {
+                        std::unordered_map<std::string_view, std::int64_t> vars;
+                        std::unordered_set<const Node*> active;
+                        const auto v = eval_int_constexpr(
+                            *base->children[1], vars, active);
+                        if (!v || *v <= 0) { base = nullptr; break; }
+                        extents.push_back(*v);
+                        base = base->children[0].get();
+                    }
+                    if (base
+                        && (base->kind == NodeKind::NameRef
+                            || base->kind == NodeKind::QualifiedName)
+                        && type_decl_of(*base)
+                        && (type_decl_of(*base)->kind == DeclKind::Type
+                            || type_decl_of(*base)->kind
+                                   == DeclKind::TypeAlias)) {
+                        TypePtr t = lower_type(*base);
+                        for (std::size_t k = 0; t && k < extents.size(); ++k) {
+                            t = module_->types.array_of(
+                                t, static_cast<std::uint32_t>(extents[k]));
+                        }
+                        operand_type = t;
+                    } else {
+                        IrNodePtr operand_ir = lower_expr(op);
+                        if (operand_ir) operand_type = operand_ir->type;
+                    }
                 } else if (op.kind == NodeKind::BuiltinType
                            || op.kind == NodeKind::TemplateId
                            || op.kind == NodeKind::PointerType
@@ -2170,6 +2201,17 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             if (!operand_type) return placeholder(n, "sizeof: type unresolved");
             std::int64_t bytes = sizeof_of_type(operand_type);
             if (bytes < 0) return placeholder(n, "sizeof: type size unknown");
+            if (n.keyword_id == KeywordId::Alignof) {
+                // #785 — `alignof` is the layout model's ALIGNMENT, not
+                // the size ([expr.alignof]/3: of a reference, the
+                // referenced type's). `sizeof_of_type` above already
+                // rejected an incomplete or unsized operand.
+                TypePtr at = operand_type;
+                while (at && at->kind == TypeKind::Reference) at = at->pointee;
+                bytes = type_byte_align(at);
+                if (bytes <= 0)
+                    return placeholder(n, "alignof: type alignment unknown");
+            }
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = bytes;
             // `sizeof` yields `std::size_t` ([expr.sizeof]/6).

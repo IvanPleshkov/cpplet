@@ -1,0 +1,28 @@
+// #785 — `alignas` on a class (named, unnamed, dependent) and on a data
+// member raises the alignment the layout uses, so it moves `sizeof`,
+// `alignof` and the member's byte offset — the clang / g++ answers.
+struct alignas(16) A16 { int v; };
+struct alignas(8) { char c; } s1;
+struct alignas(8) N { char c; } s2;
+struct M { char c; alignas(8) char buf[3]; };
+template <class T> struct alignas(T) TA { char c; };
+template <class T> struct Opt { bool on; alignas(T) unsigned char buf[sizeof(T)]; };
+template <unsigned Al> struct alignas(Al) TN { char c; };
+struct alignas(alignof(double)) AD { char c; };
+struct W { char c; N n; };
+int main() {
+    if (alignof(A16) != 16) return 50;
+    if (sizeof(A16) != 16) return 51;
+    if (sizeof(s2) != 8) return 52;
+    if (sizeof(s1) != 8) return 53;
+    if (sizeof(M) != 16) return 54;
+    M m;
+    if ((char*)&m.buf - (char*)&m != 8) return 55;
+    if (alignof(TA<double>) != 8 || sizeof(TA<double>) != 8) return 56;
+    if (sizeof(Opt<double>) != 16) return 57;
+    if (alignof(Opt<int>) != 4) return 58;
+    if (sizeof(TN<16>) != 16) return 59;
+    if (sizeof(AD) != 8) return 60;
+    if (sizeof(W) != 16 || alignof(W) != 8) return 61;
+    return 42;
+}

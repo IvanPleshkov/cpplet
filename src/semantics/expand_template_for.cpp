@@ -1,5 +1,6 @@
 #include "semantics/expand_template_for.h"
 
+#include "semantics/ast_helpers.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -209,12 +210,7 @@ int tfor_infer_arity(const Node& src_type, SymbolTable& st,
         if (!body) return -1;
         int count = 0;
         for (const auto& c : body->children) {
-            if (!c) continue;
-            if (c->kind == NodeKind::VarDecl
-                || c->kind == NodeKind::BitFieldDecl
-                || c->kind == NodeKind::FieldDecl) {
-                ++count;
-            }
+            if (ast_helpers::nonstatic_data_member(c.get())) ++count;  // #785
         }
         return count;
     };

@@ -919,10 +919,10 @@ struct NodePayload {
     std::uint8_t type_modifiers = 0;               // BuiltinType
     // #1911 — ClassDecl (and the class-head `class`/`struct` TokenKw the
     // alignas-spec rule re-emits): the class carries an alignment
-    // specifier (`struct alignas(8) E {}`). Semantics does not model
-    // alignment; the flag only lets a consumer that reasons about the
-    // class's SIZE (constraint.cpp `sizeof_of_simple_class`) decline
-    // instead of answering 1 for a class whose size it does not know.
+    // specifier (`struct alignas(8) E {}`). The AST-side size reasoner
+    // (constraint.cpp `sizeof_of_simple_class`) does not model
+    // alignment and declines on this flag; the IR layout (#785) reads
+    // the specifier itself, kept as a `(TokenKw alignas (paren))` child.
     bool has_alignment_spec = false;
     // #2214: numeric UDL spelling is valid for raw/pack protocols even when
     // its integer value exceeds uint64_t; the cooked protocol must reject it.
