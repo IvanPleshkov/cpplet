@@ -6755,6 +6755,39 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             return make_concrete(survivors[cwinner]);
         }
     }
+    // B2 (#1855 H3) — an already-materialised instance is not a
+    // candidate of its own ([temp.over]/1: the candidate is the
+    // template's specialization, ranked AS that template). So it may
+    // not short-cut partial ordering: when a template that ties with it
+    // is more specialized for this call than the instance's own
+    // primary, the instance stands aside and the template tier below
+    // decides. `f(p, 3)` instantiating `f<int*&>(T&&, int = 0)` must
+    // not then capture a later `f(p)` that `f(T*)` wins.
+    // Each instance is judged alone, so two earlier calls that left an
+    // instance of EACH template behind keep only the one whose primary
+    // nothing outranks.
+    if (user_written.empty() && !specializations.empty()
+        && !templates.empty()) {
+        auto outranked = [&](std::size_t si) {
+            const Declaration* prim = survivors[si].decl->specialization_of;
+            const Node* prim_td = prim ? prim->template_decl_node : nullptr;
+            if (!prim_td) return false;
+            for (std::size_t t : templates) {
+                const Node* td_t = survivors[t].decl->template_decl_node;
+                if (!td_t || td_t == prim_td) continue;
+                if (is_more_specialized(*td_t, *prim_td,
+                                        static_cast<std::size_t>(n_args))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        std::vector<std::size_t> kept;
+        for (std::size_t si : specializations) {
+            if (!outranked(si)) kept.push_back(si);
+        }
+        specializations = std::move(kept);
+    }
     if (user_written.empty() && specializations.size() == 1) {
         return make_concrete(survivors[specializations.front()]);
     }
@@ -6777,7 +6810,13 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 for (std::size_t b : templates) {
                     if (a == b) continue;
                     const Node* td_b = survivors[b].decl->template_decl_node;
-                    if (!td_b || !is_more_specialized(*td_a, *td_b)) {
+                    // B2 — order on the parameters the call has
+                    // arguments for ([temp.deduct.partial]/3.1);
+                    // `n_args` excludes the object of a member call.
+                    if (!td_b
+                        || !is_more_specialized(
+                               *td_a, *td_b,
+                               static_cast<std::size_t>(n_args))) {
                         dominates_all_others = false;
                         break;
                     }

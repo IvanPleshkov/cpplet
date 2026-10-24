@@ -1,0 +1,90 @@
+// B2 (#1855 H3) — function-template partial ordering in a CALL uses
+// only the parameters the call has arguments for
+// ([temp.deduct.partial]/3.1, [temp.func.order]/3.1): a defaulted
+// trailing parameter, and a trailing pack that receives nothing, take
+// no part. /11 then prefers the template without a trailing pack over
+// the one whose pack went unused. g++ -std=c++23: 42.
+//
+// Also pins that an instance materialised by an EARLIER call does not
+// capture a later call that another template wins (pick_best's
+// specialization tier): every pair is called in both orders.
+
+// H3b — the free-function twin of the issue's H3.
+template<class T> int f(T&&, int = 0) { return 1; }
+template<class T> int f(T*) { return 2; }
+
+// Swapped declaration order.
+template<class T> int fs(T*) { return 2; }
+template<class T> int fs(T&&, int = 0) { return 1; }
+
+// By-value `T` with a defaulted tail vs `T*`, and the mirror image.
+template<class T> int g(T, int = 0) { return 1; }
+template<class T> int g(T*) { return 2; }
+template<class T> int h(T*, int = 0) { return 1; }
+template<class T> int h(T) { return 2; }
+
+// A trailing pack that receives no argument.
+template<class T> int e(T) { return 1; }
+template<class T, class... R> int e(T*, R...) { return 2; }
+
+// /11 — equally specialised on the used parameters; the template whose
+// pack went unused loses.
+template<class T, class... R> int u(T*, R...) { return 2; }
+template<class T> int u(T*) { return 1; }
+
+// H3 — the constructor form.
+struct S {
+    int k;
+    template<class T> S(T&&, int = 0) : k(1) {}
+    template<class T> S(T*) : k(2) {}
+};
+
+// The member-function form.
+struct M {
+    template<class T> int f(T&&, int = 0) { return 1; }
+    template<class T> int f(T*) { return 2; }
+};
+
+int main() {
+    int i = 0;
+    int* p = &i;
+    long l = 0;
+    long* q = &l;
+
+    if (f(p) != 2) return 50;
+    if (f(p, 3) != 1) return 51;
+    if (f(p) != 2) return 52;     // the f<int*&> instance stands aside
+    if (f(i) != 1) return 53;
+    if (f(q) != 2) return 54;
+    if (f(l) != 1) return 55;
+
+    if (fs(p) != 2) return 56;
+    if (fs(i) != 1) return 57;
+
+    if (g(p) != 2) return 58;
+    if (g(i) != 1) return 59;
+    if (h(p) != 1) return 60;
+    if (h(i) != 2) return 61;
+
+    if (e(p) != 2) return 62;
+    if (e(i) != 1) return 63;
+    if (e(p, 1) != 2) return 64;
+
+    if (u(p) != 1) return 65;
+    if (u(p, 1) != 2) return 66;
+    if (u(p) != 1) return 67;
+
+    S s1(p, 3);
+    if (s1.k != 1) return 68;
+    S s2(p);
+    if (s2.k != 2) return 69;
+    S s3(i);
+    if (s3.k != 1) return 70;
+
+    M m;
+    if (m.f(p, 3) != 1) return 71;
+    if (m.f(p) != 2) return 72;
+    if (m.f(i) != 1) return 73;
+    if (m.f(p) != 2) return 74;
+    return 42;
+}

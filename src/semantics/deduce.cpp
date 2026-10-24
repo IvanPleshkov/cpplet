@@ -10339,12 +10339,109 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
 
 }  // namespace
 
-bool is_more_specialized(const Node& a, const Node& b) {
+namespace {
+
+// Does this function template's parameter list carry a pack anywhere
+// but in its LAST position? Such a pack is a non-deduced context
+// ([temp.deduct.type]/5.7) and the trim below cannot say which
+// parameters "have arguments", so a list shaped like that keeps the
+// whole-list comparison.
+bool has_non_trailing_pack(const Node& template_decl) {
+    const Node* w = template_wrapped_decl(template_decl);
+    if (!w) return false;
+    const std::size_t pl_idx =
+        (w->kind == NodeKind::CtorDef || w->kind == NodeKind::CtorDecl)
+            ? 1 : 2;
+    if (w->children.size() <= pl_idx || !w->children[pl_idx]) return false;
+    const Node& pl = *w->children[pl_idx];
+    if (pl.kind != NodeKind::ParamList) return false;
+    std::size_t last = SIZE_MAX;
+    for (std::size_t i = 0; i < pl.children.size(); ++i) {
+        const Node* pd = pl.children[i].get();
+        if (pd && pd->kind == NodeKind::ParamDecl && !pd->children.empty())
+            last = i;
+    }
+    for (std::size_t i = 0; i < pl.children.size(); ++i) {
+        if (i == last) continue;
+        const Node* pd = pl.children[i].get();
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->children.empty())
+            continue;
+        if (pd->is_pack) return true;
+        const Node* t = pd->children[0].get();
+        if (t && t->kind == NodeKind::PackExpansion) return true;
+    }
+    return false;
+}
+
+// [temp.deduct.partial]/3.1 / [temp.func.order]/3.1 — in the context
+// of a function CALL, the types used for partial ordering are those of
+// the function parameters FOR WHICH THE CALL HAS ARGUMENTS. A trailing
+// parameter left to its default argument, and a trailing pack that
+// receives no argument, take no part. Trims `params` in place to the
+// first `call_args` positions:
+//  * no pack: drop every position past `call_args`;
+//  * a trailing pack with `call_args <= fixed`: drop the surplus fixed
+//    positions AND the pack, clear `variadic`, and report that the
+//    template had an unused pack (/11's input);
+//  * a trailing pack that receives arguments (`call_args > fixed`):
+//    unchanged — the pack absorbs the surplus in `patterns_match`.
+void trim_to_call_args(std::vector<const Node*>& params, bool& variadic,
+                       bool& had_unused_pack, std::size_t call_args) {
+    const bool pack = variadic
+        || (!params.empty() && params.back()->kind == NodeKind::PackExpansion);
+    if (!pack) {
+        if (params.size() > call_args) params.resize(call_args);
+        return;
+    }
+    const std::size_t fixed = params.size() - 1;
+    if (call_args > fixed) return;
+    params.resize(call_args);
+    variadic = false;
+    had_unused_pack = true;
+}
+
+}  // namespace
+
+bool is_more_specialized(const Node& a, const Node& b,
+                         std::size_t call_args) {
     std::vector<const Node*> a_params, b_params;
     std::unordered_set<std::string_view> a_tp, b_tp;
     bool a_var = false, b_var = false;
     if (!extract_function_template_shape(a, a_params, a_tp, &a_var)) return false;
     if (!extract_function_template_shape(b, b_params, b_tp, &b_var)) return false;
+    // B2 (#1855 H3) — order on the parameters the call supplies
+    // arguments for, not the whole list: `f(T&&, int = 0)` vs `f(T*)`
+    // called as `f(p)` compares `(T&&)` with `(T*)`, and the defaulted
+    // `int` no longer makes the pair unordered. SIZE_MAX = no call
+    // (address-of [over.over], a deduction from a target type): the
+    // whole list, as before. A non-trailing pack on either side keeps
+    // the whole-list path too.
+    bool a_unused_pack = false, b_unused_pack = false;
+    bool trimmed = false;
+    if (call_args != SIZE_MAX
+        && !has_non_trailing_pack(a) && !has_non_trailing_pack(b)) {
+        const std::size_t a_n = a_params.size(), b_n = b_params.size();
+        trim_to_call_args(a_params, a_var, a_unused_pack, call_args);
+        trim_to_call_args(b_params, b_var, b_unused_pack, call_args);
+        trimmed = a_params.size() != a_n || b_params.size() != b_n;
+    }
+    // A pair the whole-list comparison already ORDERS keeps that answer:
+    // the trim exists to order the pairs a defaulted tail or an unused
+    // pack left unordered (H3), not to re-decide ones that resolved
+    // before (`f(T&, R...)` vs `f(T, R...)` with one argument stays
+    // ordered — the #895 trade, unchanged by B2).
+    if (trimmed) {
+        const bool ab = is_more_specialized(a, b);
+        if (ab || is_more_specialized(b, a)) return ab;
+    }
+    // [temp.deduct.partial]/11 — when each template is at least as
+    // specialized as the other, the one whose trailing pack received no
+    // argument loses to one that has no trailing pack at all. Defaulted
+    // parameters get NO such rule: `f(T*, int = 0)` vs `f(T*, long = 0)`
+    // stays unordered (g++ / clang: ambiguous).
+    auto both_absorb_verdict = [&]() {
+        return b_unused_pack && !a_unused_pack && !a_var;
+    };
     // NOTE: no arity guard — `patterns_match` handles differing
     // lengths itself so a trailing pack can absorb surplus params
     // (`f(T)` vs `f(T, R...)`, #238).
@@ -10352,12 +10449,25 @@ bool is_more_specialized(const Node& a, const Node& b) {
     // A is strictly more specialised than B iff B can absorb A
     // (B's patterns match A's parameter types treated as opaque),
     // but A cannot absorb B.
+    //
+    // B2 — a pair the trim above changed is compared under the FULL
+    // [temp.deduct.partial]/5 + /7 from the start (`one_sided_ref_strip`
+    // in the first tier): such a pair was unordered on its whole lists
+    // (checked above), so no call that resolved before can lose its
+    // answer, and the newly ordered pairs get the standard's verdict —
+    // `f(U&&, int = 0)` vs `f(U)` and `f(U)` vs `f(U&, int = 0)` stay
+    // AMBIGUOUS (g++), instead of inheriting the #895 trade that orders
+    // the untrimmed `f(U)` vs `f(U&)`. Untrimmed pairs keep the
+    // two-tier rule unchanged.
     const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp,
                                             a_var, b_var,
-                                            /*func_partial_order=*/true);
+                                            /*func_partial_order=*/true,
+                                            /*one_sided_ref_strip=*/trimmed);
     const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp,
                                             b_var, a_var,
-                                            /*func_partial_order=*/true);
+                                            /*func_partial_order=*/true,
+                                            /*one_sided_ref_strip=*/trimmed);
+    if (b_absorbs_a && a_absorbs_b) return both_absorb_verdict();
     if (b_absorbs_a || a_absorbs_b) return b_absorbs_a && !a_absorbs_b;
     // #1612 — second tier: neither template absorbs the other under the
     // rule above, whose /5 is scoped to positions where BOTH sides are
@@ -10379,6 +10489,7 @@ bool is_more_specialized(const Node& a, const Node& b) {
                                              b_var, a_var,
                                              /*func_partial_order=*/true,
                                              /*one_sided_ref_strip=*/true);
+    if (b_absorbs_a2 && a_absorbs_b2) return both_absorb_verdict();
     return b_absorbs_a2 && !a_absorbs_b2;
 }
 

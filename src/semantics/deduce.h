@@ -2,6 +2,8 @@
 
 #include "semantics/substitute.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <unordered_set>
 #include <vector>
@@ -447,7 +449,18 @@ bool deduce_template_args(const Node& template_decl,
 //
 // Used by the overload picker as a tie-break among template
 // candidates that all rank equally after deduction-and-synth-rank.
-bool is_more_specialized(const Node& a, const Node& b);
+//
+// `call_args` (B2, #1855 H3) is the number of EXPLICIT call arguments
+// (the object of a member call excluded) when the ordering is for a
+// function call: [temp.deduct.partial]/3.1 uses only the parameters
+// that have arguments, so a defaulted trailing parameter and a
+// trailing pack that receives nothing are dropped first, and /11 then
+// prefers the template without a trailing pack over the one whose pack
+// went unused. SIZE_MAX (the default) = not a call — [over.over]
+// address-of, a deduction from a target type — and orders on the
+// whole parameter list.
+bool is_more_specialized(const Node& a, const Node& b,
+                         std::size_t call_args = SIZE_MAX);
 
 // Class-template partial-ordering ([temp.class.order]). Same
 // algorithm as the function-template version but compares

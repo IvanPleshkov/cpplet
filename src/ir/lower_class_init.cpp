@@ -3791,7 +3791,9 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         bool dominates_all = true;
         for (std::size_t j = 0; j < viable.size(); ++j) {
             if (i == j) continue;
-            if (!is_more_specialized(*viable[i], *viable[j])) {
+            // B2 — only the parameters this call has arguments for
+            // take part ([temp.deduct.partial]/3.1).
+            if (!is_more_specialized(*viable[i], *viable[j], call_arity)) {
                 dominates_all = false;
                 break;
             }
