@@ -14,6 +14,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
+#include "semantics/ref_binding.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
@@ -2871,6 +2872,450 @@ bool derives_from_spelled_base(const Declaration* derived, const Node& target,
     return false;
 }
 
+// [dcl.init.ref]/5 as ONE predicate — see semantics/ref_binding.h. The
+// reference arm of `conversion_rank` below decides through it and maps
+// the verdict onto the rank ladder.
+//
+// `kSubRefBindInvalid` is the historical FINITE penalty a forbidden
+// binding is charged (`NotViable` with `hard == false`): a steep rank,
+// so any other viable candidate wins, but not a rejection. Kept
+// verbatim; refusing it outright is a separate, later step.
+constexpr int kSubRefBindInvalid = 100;
+
+}  // namespace
+
+namespace refbind {
+
+namespace {
+
+// `CPPLET_DBG_REFBIND` census: one counter per (verdict, reason),
+// printed (or appended to a file) once at teardown.
+struct RefBindCensus {
+    long n[4][static_cast<int>(Reason::Count_)] = {};
+    long hard = 0;
+    // `Unknown` verdicts whose historical rank is kRankIncompat anyway
+    // (no referent conversion and no penalty to add): rejected today.
+    long unknown_incompat = 0;
+    ~RefBindCensus() {
+        const char* env = std::getenv("CPPLET_DBG_REFBIND");
+        if (!env || !*env) return;
+        long total = 0;
+        long per[4] = {0, 0, 0, 0};
+        for (int v = 0; v < 4; ++v) {
+            for (int r = 0; r < static_cast<int>(Reason::Count_); ++r) {
+                per[v] += n[v][r];
+            }
+            total += per[v];
+        }
+        if (!total) return;
+        std::string line = "[refbind-stat] queries=" + std::to_string(total);
+        for (int v = 0; v < 4; ++v) {
+            line += " ";
+            line += verdict_name(static_cast<Verdict>(v));
+            line += "=" + std::to_string(per[v]);
+        }
+        line += " hard=" + std::to_string(hard);
+        line += " Unknown-incompat=" + std::to_string(unknown_incompat);
+        for (int v = 0; v < 4; ++v) {
+            for (int r = 0; r < static_cast<int>(Reason::Count_); ++r) {
+                if (!n[v][r]) continue;
+                line += " ";
+                line += verdict_name(static_cast<Verdict>(v));
+                line += "/";
+                line += reason_name(static_cast<Reason>(r));
+                line += "=" + std::to_string(n[v][r]);
+            }
+        }
+        line += "\n";
+        if (env[0] == '1' && env[1] == '\0') {
+            std::fputs(line.c_str(), stderr);
+            return;
+        }
+        if (std::FILE* f = std::fopen(env, "a")) {
+            std::fputs(line.c_str(), f);
+            std::fclose(f);
+        }
+    }
+};
+RefBindCensus g_refbind_census;
+const bool kRefBindCensusOn = [] {
+    const char* env = std::getenv("CPPLET_DBG_REFBIND");
+    return env && *env;
+}();
+
+Result tally(Result r) {
+    if (kRefBindCensusOn) {
+        ++g_refbind_census.n[static_cast<int>(r.verdict)]
+                            [static_cast<int>(r.reason)];
+        if (r.hard) ++g_refbind_census.hard;
+        if (r.verdict == Verdict::Unknown && r.rank == kRankIncompat) {
+            ++g_refbind_census.unknown_incompat;
+        }
+    }
+    return r;
+}
+
+Result direct(int rank) {
+    return tally({Verdict::Direct, Reason::Compatible, rank, false});
+}
+Result via_temporary(Reason why, int rank) {
+    return tally({Verdict::ViaTemporary, why, rank, false});
+}
+Result refused(Reason why) {
+    return tally({Verdict::NotViable, why, kRankIncompat, true});
+}
+// A forbidden binding the ranker still charges a finite penalty on:
+// `rank` is the referent rank, the arm adds `kSubRefBindInvalid`.
+Result refused_soft(Reason why, int rank) {
+    return tally({Verdict::NotViable, why, rank, false});
+}
+Result unknown(Reason why, int historical_rank) {
+    return tally({Verdict::Unknown, why, historical_rank, false});
+}
+
+// The relation [dcl.init.ref]/4 asks about, as far as it can be read.
+enum class Rel { Compatible, RelatedNotCompatible, Unrelated, Unknown };
+
+const Node* peel_ref_and_cv(const Node* x) {
+    if (x && x->kind == NodeKind::ReferenceType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    return x;
+}
+
+// Why a relation stayed unread, from the shape of the two referents.
+Reason unknown_reason(const Node& arg_type, const Node& referent) {
+    const Node* sides[2] = {peel_ref_and_cv(&arg_type),
+                            peel_ref_and_cv(&referent)};
+    for (const Node* x : sides) {
+        if (!x || x->is_dependent || tree_has_dependent_name_ref(*x)) {
+            return Reason::DependentReferent;
+        }
+    }
+    for (const Node* x : sides) {
+        if (x->kind != NodeKind::TemplateId || x->children.empty()) continue;
+        const Node* h = x->children[0].get();
+        if (h && h->kind == NodeKind::QualifiedName && !h->children.empty()) {
+            h = h->children.back().get();
+        }
+        const Declaration* hd = h ? h->resolved_decl : nullptr;
+        const Node* dn = hd ? hd->ast_node : nullptr;
+        if (dn && dn->kind == NodeKind::TemplateDecl) {
+            dn = template_wrapped_decl(*dn);
+        }
+        if (dn && (dn->kind == NodeKind::UsingAliasDecl
+                   || dn->kind == NodeKind::TypedefDecl)) {
+            return Reason::AliasTemplate;
+        }
+    }
+    for (const Node* x : sides) {
+        if (x->kind == NodeKind::NameRef && !x->resolved_decl) {
+            return Reason::DependentReferent;
+        }
+    }
+    return Reason::ClassConversionNotModelled;
+}
+
+}  // namespace
+
+Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
+                   const Node& p, SymbolTable& st, const Scope* scope,
+                   const Scope* param_scope, bool allow_udc) {
+    const Node& pointee = *p.children[0];
+    // The ranker's one category input is "provably an lvalue"; every
+    // historical rule below reads `!lv` as an rvalue. `known_rvalue`
+    // is what a VERDICT may rely on.
+    const bool lv = category == Category::LValue;
+    const bool known_rvalue =
+        category == Category::XValue || category == Category::PRValue;
+    // An unstamped ReferenceType reads as `&` (lower_type.cpp's reading).
+    const bool rref = p.punct_id == PunctuatorId::LogicalAnd;
+    const unsigned rq = top_cv_quals(pointee);
+    // [dcl.init.ref]/5.4: a temporary is bound only by an rvalue
+    // reference or an lvalue reference to const non-volatile (/5.2).
+    const bool can_temp =
+        rref || ((rq & kCvConst) != 0 && (rq & kCvVolatile) == 0);
+
+    // `classify_reference_binding(arg_type, pointee)`, asked once.
+    bool rb_done = false;
+    RefBinding rb_cached = RefBinding::Unknown;
+    auto rb = [&]() {
+        if (!rb_done) {
+            rb_cached = classify_reference_binding(arg_type, pointee, st,
+                                                   scope, param_scope);
+            rb_done = true;
+        }
+        return rb_cached;
+    };
+    // The relation, read one step further than `classify_reference_
+    // binding` does: the same class on both sides (cv aside) is
+    // reference-related, and a pair only a USER-DEFINED conversion joins
+    // is not ([dcl.init.ref]/4: same type or a base — Exact or
+    // derived-to-base ranks, never kRankUserConversion).
+    auto relation = [&](int inner) {
+        switch (rb()) {
+        case RefBinding::Compatible: return Rel::Compatible;
+        case RefBinding::RelatedNotCompatible:
+            return Rel::RelatedNotCompatible;
+        case RefBinding::Unrelated: return Rel::Unrelated;
+        case RefBinding::Unknown: break;
+        }
+        const Node* x = peel_ref_and_cv(&arg_type);
+        const Node* y = peel_ref_and_cv(&pointee);
+        if (x && y
+            && (types_equal_with_identity(*x, *y) || same_pinned_type(*x, *y)
+                || same_canonical_type(*x, *y))) {
+            return Rel::Compatible;   // the cv direction is the guard's
+        }
+        if (inner >= kRankUserConversion) return Rel::Unrelated;
+        return Rel::Unknown;
+    };
+
+    // [dcl.init.ref]/5: the referent must be at least as cv-qualified
+    // as a reference-related initialiser — `int&` binding a `const
+    // int` lvalue is ill-formed, yet the referent comparison scores it
+    // `kRankCvAdjust` because `strip_const` ignores the direction
+    // (#337). Concrete referents only: `T&` / `T&&` deduce the const
+    // away legitimately.
+    if ((arg_cv & ~rq) != 0 && is_concrete_referent(arg_type)
+        && is_concrete_referent(pointee)) {
+        switch (relation(kRankIncompat)) {
+        case Rel::Compatible:
+        case Rel::RelatedNotCompatible:
+            return refused(Reason::CvDrop);
+        case Rel::Unrelated:
+            if (!can_temp) return refused(Reason::NonConstLrefNeedsTemp);
+            return refused(Reason::LegacyCvGuardUnrelated);
+        case Rel::Unknown:
+            break;
+        }
+        return unknown(unknown_reason(arg_type, pointee), kRankIncompat);
+    }
+    // [basic.type.qualifier]/2 — cv on an array applies to the ELEMENT
+    // type, so `const char (&)[N]` carries its const under the
+    // ArrayType rather than on top. Without looking through the array
+    // the binding read as a plain `T&` and every non-lvalue-classified
+    // argument (a string literal, a materialised temporary array) took
+    // the invalid-bind penalty below. #353.
+    const Node* const_probe = &pointee;
+    if (const_probe->kind == NodeKind::ArrayType
+        && !const_probe->children.empty() && const_probe->children[0]) {
+        const_probe = const_probe->children[0].get();
+    }
+    const bool param_const_lvalue_ref =
+        !rref && const_probe->kind == NodeKind::QualifiedType
+        && const_probe->keyword_id == KeywordId::Const;
+    // #1443 — [dcl.init.ref]/5.3-5.4: an rvalue (and a temporary a
+    // conversion makes) binds an lvalue reference only to a const
+    // NON-volatile type. `f(const volatile int&)` is not viable for `3`.
+    // Not-an-lvalue is the ranker's one category input here; a VOLATILE
+    // argument keeps the historical penalty path (it is the shape the
+    // old comparison let through), so nothing the prefix accepted is
+    // refused on an undecided category.
+    if (!rref && !lv && (top_cv_quals(*const_probe) & kCvVolatile) != 0
+        && (arg_cv & kCvVolatile) == 0) {
+        if (known_rvalue) return refused(Reason::VolatileLrefFromRvalue);
+        const Rel r = relation(kRankIncompat);
+        if (r == Rel::Unrelated || r == Rel::RelatedNotCompatible) {
+            return refused(Reason::NonConstLrefNeedsTemp);
+        }
+        return unknown(Reason::UnknownCategory, kRankIncompat);
+    }
+    // The historical finite penalties: `T&&` from an lvalue, and a
+    // non-const `T&` from an argument not known to be an lvalue.
+    int penalty = 0;
+    if (rref && lv) {
+        penalty = kSubRefBindInvalid;
+    } else if (!rref && !lv) {
+        penalty = param_const_lvalue_ref ? 0 : kSubRefBindInvalid;
+    }
+    const int inner = conversion_rank(arg_type, pointee, st, scope,
+                                      param_scope, allow_udc);
+    if (inner == kRankIncompat) {
+        // An incompatible CONCRETE referent rejects the candidate —
+        // `inner + penalty` would turn the -1 sentinel into a small,
+        // viable-looking rank (#327); so does an array referent of a
+        // different KNOWN extent (`const char (&)[6]` from a `const
+        // char[4]`, #353). DEPENDENT referents (a template's `R&&` /
+        // `const T&` ranked pre-substitution) keep the historical
+        // penalty-not-reject answer: conversion_rank cannot compare
+        // them and deduction / constraints decide later — rejecting
+        // here broke the ranges transform-closure `operator()<R>(R&&)`.
+        auto literal_extent = [](const Node& t) -> const Node* {
+            if (t.kind != NodeKind::ArrayType || t.children.size() < 2) {
+                return nullptr;
+            }
+            const Node* sz = t.children[1].get();
+            return (sz && sz->kind == NodeKind::IntegerLit) ? sz : nullptr;
+        };
+        const Node* a = &arg_type;
+        while (a->kind == NodeKind::QualifiedType && !a->children.empty()
+               && a->children[0]
+               && (a->keyword_id == KeywordId::Const
+                   || a->keyword_id == KeywordId::Volatile)) {
+            a = a->children[0].get();
+        }
+        const Node* a_ext = literal_extent(*a);
+        const Node* p_ext = literal_extent(pointee);
+        if (a_ext && p_ext && a_ext->int_value != p_ext->int_value) {
+            return refused(Reason::ArrayExtent);
+        }
+        const Node* pr = &pointee;
+        while (pr && pr->kind == NodeKind::QualifiedType
+               && !pr->children.empty()) {
+            pr = pr->children[0].get();
+        }
+        const bool concrete_pointee =
+            pr && (pr->kind == NodeKind::BuiltinType
+                   || (pr->kind == NodeKind::NameRef && !pr->is_dependent
+                       && pr->resolved_decl
+                       && pr->resolved_decl->kind == DeclKind::Type));
+        if (concrete_pointee) return refused(Reason::IncompatibleReferent);
+        // Not dependent and not an alias template: a concrete referent
+        // shape the reject above does not read (a pointer, a class-
+        // template specialisation, a function type).
+        const Reason why = unknown_reason(arg_type, pointee);
+        return unknown(why == Reason::ClassConversionNotModelled
+                           ? Reason::OpaqueReferent
+                           : why,
+                       inner + penalty);
+    }
+    // #2172 — a viable REFERENT conversion is not a viable BINDING.
+    // When the referent is not reference-compatible with the argument
+    // ([dcl.init.ref]/4: `volatile int*` / `const int*` with `int*`,
+    // `B*` with `D*`, `long` with `int`), the reference binds a
+    // temporary (/5.4) — refused by an lvalue reference to a non-const
+    // or volatile type (/5.2), and by an rvalue reference when the two
+    // types are reference-RELATED and the argument is an lvalue
+    // (/5.4.4). The rank of the referent conversion — Exact for a
+    // qualification adjustment — says nothing about this.
+    if (rb() == RefBinding::RelatedNotCompatible
+        || rb() == RefBinding::Unrelated) {
+        if (!rref && ((rq & kCvConst) == 0 || (rq & kCvVolatile) != 0)) {
+            return refused(Reason::NonConstLrefNeedsTemp);
+        }
+        if (rref && lv && rb() == RefBinding::RelatedNotCompatible) {
+            return refused(Reason::RelatedLvalueToRref);
+        }
+    }
+    // CB-11 tiebreaker: when the referent comparison fell back to
+    // `kRankConversion` (the alias-template-TemplateId fallback — the
+    // opaque-type case where we can't tell if `arg` and `pointee` would
+    // actually match), charge a 1-tick extra on `const T&` binding a
+    // non-lvalue, so `f(T&&)` wins an alias-wrapped xvalue
+    // (`f(my_move(x))`) per [over.ics.rank]/3.3 instead of source order
+    // picking `f(const T&)`. Confined to the fallback case: a wider
+    // const-lref penalty broke the iostream / std-array tests by
+    // promoting body-less synth operators over `const T&` overloads.
+    int rank = inner;
+    if (inner == kRankConversion && param_const_lvalue_ref && !lv) {
+        rank += 1;
+    }
+    const Rel rel = relation(inner);
+    const Reason temp_why = rb() == RefBinding::Unknown
+        ? Reason::TempUserConversion
+        : (rel == Rel::RelatedNotCompatible ? Reason::TempRelatedNotCompat
+                                            : Reason::TempUnrelated);
+    if (rref && lv) {
+        // `T&&` doesn't bind a reference-related lvalue ([dcl.init.ref]
+        // /5.4.4) — charged the steep finite penalty so a sibling
+        // `f(const T&)` cleanly wins the lvalue case.
+        switch (rel) {
+        case Rel::Compatible:
+            return refused_soft(Reason::LvalueToRref, rank);
+        case Rel::Unrelated:
+            return refused_soft(Reason::LegacyUnrelatedLvalueToRref, rank);
+        case Rel::RelatedNotCompatible:   // refused above
+        case Rel::Unknown:
+            break;
+        }
+        return unknown(unknown_reason(arg_type, pointee), rank + penalty);
+    }
+    if (penalty) {
+        // A non-const `T&` from an argument not known to be an lvalue.
+        if (rel != Rel::Compatible) {
+            return unknown(rel == Rel::Unknown
+                               ? unknown_reason(arg_type, pointee)
+                               : Reason::ClassConversionNotModelled,
+                           rank + penalty);
+        }
+        if (known_rvalue) {
+            return refused_soft(Reason::RvalueToNonConstLref, rank);
+        }
+        return unknown(Reason::UnknownCategory, rank + penalty);
+    }
+    if (rel == Rel::Unknown) {
+        return unknown(unknown_reason(arg_type, pointee), rank);
+    }
+    if (rref) {
+        // Not known to be an lvalue: an rvalue binds a compatible
+        // referent directly and anything else through a temporary; an
+        // lvalue binds only an unrelated one (through a temporary).
+        if (rel == Rel::Unrelated) return via_temporary(temp_why, rank);
+        if (!known_rvalue) return unknown(Reason::UnknownCategory, rank);
+        if (rel == Rel::Compatible) return direct(rank);
+        return via_temporary(temp_why, rank);
+    }
+    if (!can_temp) {
+        // A non-const / volatile `T&` from an lvalue binds only a
+        // compatible referent, directly. A user-defined conversion here
+        // is a conversion FUNCTION returning an lvalue (/5.1.2) or
+        // nothing at all — not read.
+        if (rel == Rel::Compatible) return direct(rank);
+        return unknown(Reason::ClassConversionNotModelled, rank);
+    }
+    // `const T&`, any category: direct when compatible, else through a
+    // temporary.
+    if (rel == Rel::Compatible) return direct(rank);
+    return via_temporary(temp_why, rank);
+}
+
+const char* verdict_name(Verdict v) {
+    switch (v) {
+    case Verdict::Direct: return "Direct";
+    case Verdict::ViaTemporary: return "ViaTemporary";
+    case Verdict::NotViable: return "NotViable";
+    case Verdict::Unknown: return "Unknown";
+    }
+    return "?";
+}
+
+const char* reason_name(Reason r) {
+    switch (r) {
+    case Reason::None: return "None";
+    case Reason::Compatible: return "Compatible";
+    case Reason::TempUnrelated: return "TempUnrelated";
+    case Reason::TempRelatedNotCompat: return "TempRelatedNotCompat";
+    case Reason::TempUserConversion: return "TempUserConversion";
+    case Reason::CvDrop: return "CvDrop";
+    case Reason::NonConstLrefNeedsTemp: return "NonConstLrefNeedsTemp";
+    case Reason::VolatileLrefFromRvalue: return "VolatileLrefFromRvalue";
+    case Reason::RelatedLvalueToRref: return "RelatedLvalueToRref";
+    case Reason::LvalueToRref: return "LvalueToRref";
+    case Reason::RvalueToNonConstLref: return "RvalueToNonConstLref";
+    case Reason::ArrayExtent: return "ArrayExtent";
+    case Reason::IncompatibleReferent: return "IncompatibleReferent";
+    case Reason::LegacyCvGuardUnrelated: return "LegacyCvGuardUnrelated";
+    case Reason::LegacyUnrelatedLvalueToRref:
+        return "LegacyUnrelatedLvalueToRref";
+    case Reason::DependentReferent: return "DependentReferent";
+    case Reason::AliasTemplate: return "AliasTemplate";
+    case Reason::OpaqueReferent: return "OpaqueReferent";
+    case Reason::UnknownCategory: return "UnknownCategory";
+    case Reason::ClassConversionNotModelled:
+        return "ClassConversionNotModelled";
+    case Reason::Count_: break;
+    }
+    return "?";
+}
+
+}  // namespace refbind
+
+namespace {
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -4031,189 +4476,31 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         return kRankConversion + kSubConvBoolean;
     }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
-        // Reference-binding tie-break per [over.ics.rank]:
-        //   * `T&` (lvalue ref to non-const) prefers lvalue args.
-        //     Binding to an rvalue is *invalid* per [dcl.init.ref] —
-        //     we model it as a steep penalty (`kSubRefBindInvalid`)
-        //     so any other viable candidate (incl. `const T&` or
-        //     `T&&`) wins.
-        //   * `const T&` may bind both lvalues and rvalues; rvalue
-        //     binding incurs no penalty (only the cv-adjust hit at
-        //     the inner type comparison).
-        //   * `T&&` (rvalue ref) prefers rvalues; binding to an
-        //     lvalue rates one tick worse, leaving room for a
-        //     `T&` overload to win the lvalue case.
-        // Recurse with the *un-stripped* arg type — top-level const
-        // on the arg is meaningful when binding to a reference
-        // ([dcl.init.ref]/5 disallows dropping cv-qualifiers), so
-        // the inner conversion_rank call must see it to charge the
-        // cv-adjust hit.
-        constexpr int kSubRefBindInvalid  = 100;
-        const Node& pointee = *p.children[0];
-        // [dcl.init.ref]/5: the referent type must be at least as
-        // cv-qualified as the initialiser. `int&` binding a `const
-        // int` lvalue is ill-formed, yet the inner comparison below
-        // scores it `kRankCvAdjust` because `strip_const` ignores
-        // the direction — so `f(int&)` silently won over `f(double)`
-        // for a `const int` argument (#337). Concrete referents
-        // only: `T&` / `T&&` deduce the const away legitimately.
-        if ((top_cv_quals(arg_type) & ~top_cv_quals(pointee)) != 0
-            && is_concrete_referent(arg_type)
-            && is_concrete_referent(pointee)) {
-            return kRankIncompat;
+        // Reference binding: [dcl.init.ref]/5 is ONE predicate,
+        // `refbind::ref_binding` (semantics/ref_binding.h), and this arm
+        // only maps its verdict onto the rank ladder:
+        //   * Direct / ViaTemporary — the referent conversion's rank;
+        //   * NotViable — rejected, or (`!hard`, the historical shapes)
+        //     charged the steep finite `kSubRefBindInvalid` so any other
+        //     viable candidate (`const T&` beside `T&&`, say) wins;
+        //   * Unknown — the historical answer, verbatim.
+        // The arg type is passed UN-stripped: top-level const on the
+        // argument is meaningful when binding a reference.
+        const refbind::Result bound = refbind::ref_binding(
+            arg_type, top_cv_quals(arg_type),
+            arg_is_lvalue ? refbind::Category::LValue
+                          : refbind::Category::Unknown,
+            p, st, scope, param_scope, allow_udc);
+        switch (bound.verdict) {
+        case refbind::Verdict::Direct:
+        case refbind::Verdict::ViaTemporary:
+        case refbind::Verdict::Unknown:
+            return bound.rank;
+        case refbind::Verdict::NotViable:
+            break;
         }
-        const bool param_is_rvalue_ref =
-            p.punct_id == PunctuatorId::LogicalAnd;
-        // [basic.type.qualifier]/2 — cv on an array applies to the
-        // ELEMENT type, so `const char (&)[N]` carries its const under
-        // the ArrayType rather than on top. Without looking through
-        // the array the binding read as a plain `T&` and every
-        // non-lvalue-classified argument (a string literal, a
-        // materialised temporary array) took the invalid-bind penalty
-        // below. #353.
-        const Node* const_probe = &pointee;
-        if (const_probe->kind == NodeKind::ArrayType
-            && !const_probe->children.empty()
-            && const_probe->children[0]) {
-            const_probe = const_probe->children[0].get();
-        }
-        const bool param_const_lvalue_ref =
-            !param_is_rvalue_ref
-            && const_probe->kind == NodeKind::QualifiedType
-            && const_probe->keyword_id == KeywordId::Const;
-        // #1443 — [dcl.init.ref]/5.3-5.4: an rvalue (and a temporary
-        // a conversion makes) binds an lvalue reference only to a const
-        // NON-volatile type. `f(const volatile int&)` is not viable for
-        // `3` — before #1443's all-cv strip the referent comparison
-        // happened to refuse it (`volatile int` vs `int`), after it the
-        // pair ranked a cv-adjust and beat `f(long)`. Not-an-lvalue is
-        // the ranker's one category input here; a VOLATILE argument
-        // keeps the historical penalty path (it is the shape the old
-        // comparison let through), so nothing the prefix accepted is
-        // refused on an undecided category.
-        if (!param_is_rvalue_ref && !arg_is_lvalue
-            && (top_cv_quals(*const_probe) & kCvVolatile) != 0
-            && (top_cv_quals(arg_type) & kCvVolatile) == 0) {
-            return kRankIncompat;
-        }
-        int penalty = 0;
-        if (param_is_rvalue_ref && arg_is_lvalue) {
-            // `T&&` doesn't bind to lvalue args ([dcl.init.ref]/5).
-            // Treat as invalid so a sibling `f(const T&)` cleanly
-            // wins the lvalue case in an overload set that pairs
-            // `f(const T&)` with `f(T&&)`. The previous penalty of
-            // 1 left the && candidate ranking lower than its const-
-            // & sibling whenever the const-& side incurred even a
-            // single cv-adjust hit (e.g. `int n; f(n);` with the
-            // `int n` arg ranking `kRankCvAdjust=10` against the
-            // const-T& side vs. only `1` against the T&& side).
-            penalty = kSubRefBindInvalid;
-        } else if (!param_is_rvalue_ref && !arg_is_lvalue) {
-            penalty = param_const_lvalue_ref
-                ? 0
-                : kSubRefBindInvalid;
-        }
-        int inner = conversion_rank(arg_type, *p.children[0],
-                                     st, scope, param_scope, allow_udc);
-        // An incompatible CONCRETE referent must reject the candidate
-        // — the sentinel is -1, so `inner + penalty` would otherwise
-        // turn it into a small, viable-looking rank and `f(int&)`
-        // would happily bind an unrelated class type (#327).
-        // DEPENDENT referents (a template's `R&&`/`const T&` ranked
-        // pre-substitution) keep the historical penalty-not-reject
-        // behavior: conversion_rank can't meaningfully compare them
-        // and the deduction/constraint machinery decides later —
-        // rejecting here broke the ranges transform-closure
-        // `operator()<R>(R&&)` path.
-        if (inner == kRankIncompat) {
-            // An array referent of KNOWN extent can never bind an
-            // array of a different known extent — `const char (&)[6]`
-            // does not accept a `const char[4]` lvalue. Reject
-            // outright: `inner + penalty` would otherwise turn the
-            // -1 sentinel into a small, viable-looking rank, and an
-            // already-materialised `f<char, 6>` instance would swallow
-            // every later `f("abc")` call site so the correct
-            // `f<char, 4>` instance was never requested. Both extents
-            // must be concrete IntegerLits — a still-dependent
-            // `T (&)[N]` pattern keeps the penalty-not-reject
-            // behaviour below. #353.
-            auto literal_extent = [](const Node& t) -> const Node* {
-                if (t.kind != NodeKind::ArrayType || t.children.size() < 2) {
-                    return nullptr;
-                }
-                const Node* sz = t.children[1].get();
-                return (sz && sz->kind == NodeKind::IntegerLit) ? sz : nullptr;
-            };
-            const Node* a_ext = literal_extent(a);
-            const Node* p_ext = literal_extent(pointee);
-            if (a_ext && p_ext && a_ext->int_value != p_ext->int_value) {
-                return kRankIncompat;
-            }
-            auto strip_cvq = [](const Node* x) {
-                while (x && x->kind == NodeKind::QualifiedType
-                       && !x->children.empty()) {
-                    x = x->children[0].get();
-                }
-                return x;
-            };
-            const Node* pr = strip_cvq(p.children[0].get());
-            const bool concrete_pointee =
-                pr && (pr->kind == NodeKind::BuiltinType
-                        || (pr->kind == NodeKind::NameRef
-                            && !pr->is_dependent
-                            && pr->resolved_decl
-                            && pr->resolved_decl->kind == DeclKind::Type));
-            if (concrete_pointee) return kRankIncompat;
-        } else {
-            // #2172 — a viable REFERENT conversion is not a viable
-            // BINDING. When the referent is not reference-compatible
-            // with the argument ([dcl.init.ref]/4: `volatile int*` /
-            // `const int*` with `int*`, `B*` with `D*`, `long` with
-            // `int`), the reference binds a temporary
-            // ([dcl.init.ref]/5.4) — refused by an lvalue reference
-            // to a non-const or volatile type (5.4 opening), and by
-            // an rvalue reference when the two types are
-            // reference-RELATED and the argument is an lvalue
-            // (5.4.4). The rank of the referent conversion — Exact for
-            // a qualification adjustment — says nothing about this.
-            const RefBinding rb = classify_reference_binding(
-                arg_type, pointee, st, scope, param_scope);
-            if (rb == RefBinding::RelatedNotCompatible
-                || rb == RefBinding::Unrelated) {
-                const unsigned rq = top_cv_quals(pointee);
-                if (!param_is_rvalue_ref
-                    && ((rq & kCvConst) == 0 || (rq & kCvVolatile) != 0)) {
-                    return kRankIncompat;
-                }
-                if (param_is_rvalue_ref && arg_is_lvalue
-                    && rb == RefBinding::RelatedNotCompatible) {
-                    return kRankIncompat;
-                }
-            }
-        }
-        // CB-11 tiebreaker: when the inner comparison fell back to
-        // `kRankConversion` (the alias-template-TemplateId fallback
-        // — the opaque-type case where we can't tell if `arg` and
-        // `pointee` would actually match), charge a 1-tick extra
-        // on `const T&` binding a non-lvalue. Without this, both
-        // `f(const T&)` and `f(T&&)` tie at the fallback rank for
-        // `f(my_move(x))`-style calls (alias-wrapped xvalue
-        // return) and source order silently picks `f(const T&)`.
-        // The standard preference is `f(T&&)` for an xvalue per
-        // [over.ics.rank]/3.3.
-        //
-        // Confined to the fallback case so concrete-typed overload
-        // pairs (e.g. `operator==(weak_ordering, weak_ordering) =
-        // default` vs anything in the same scope) keep their
-        // existing ranks — wider const-lref penalty broke the
-        // iostream / std-array tests by promoting body-less synth
-        // operators over body-having `const T&` overloads.
-        if (inner == kRankConversion
-            && param_const_lvalue_ref
-            && !arg_is_lvalue) {
-            inner += 1;
-        }
-        return inner + penalty;
+        return bound.hard ? kRankIncompat
+                          : bound.rank + kSubRefBindInvalid;
     }
     // Peel a single ReferenceType wrapper off the arg side too. With M4
     // structured-binding reference semantics, a `auto& [a, b] = arr;`
