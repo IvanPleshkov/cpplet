@@ -1766,17 +1766,23 @@ bool class_converts_to_by_name(const Scope& cls_scope, const Node& target,
     return false;
 }
 
-// Forward decl: `conversion_rank` has two trailing flags —
+// Forward decl: `conversion_rank` has two trailing inputs —
 // `allow_udc` suppresses further user-defined-conversion recursion
-// when matching a constructor's parameter type, and `arg_is_lvalue`
-// drives the reference-binding tie-break (`T&` favours lvalue
-// args, `T&&` favours rvalue args; mismatches get a small penalty
-// within `kRankCvAdjust`'s sub-range).
+// when matching a constructor's parameter type, and `arg_cat` is the
+// argument EXPRESSION's value category, which the reference arm hands
+// to `refbind::ref_binding` ([dcl.init.ref]/5: `T&&` refuses a related
+// lvalue, a non-const `T&` an rvalue). There is no default: every
+// caller states the category it knows — `Unknown` when it ranks a
+// bare TYPE (a referent, a probe's unwrapped type, a by-value
+// parameter) or an expression whose category it cannot prove. A
+// proven rvalue (`XValue` / `PRValue`) is what lets the predicate
+// PROVE `RvalueToNonConstLref`; `Unknown` keeps every historical
+// "not known to be an lvalue" answer.
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
                      bool allow_udc,
-                     bool arg_is_lvalue = false);
+                     refbind::Category arg_cat);
 
 // #1818 — a BY-VALUE parameter is copy-initialised from the argument:
 // the lvalue-to-rvalue conversion drops the argument's top-level cv
@@ -1939,7 +1945,8 @@ RefBinding classify_reference_binding(const Node& arg_type,
     // Identity of the two bottoms through the ranker's own identity
     // arms (alias peels included: `I*&` from `int*`).
     const int r = conversion_rank(*x, *y, st, scope, param_scope,
-                                    /*allow_udc=*/false);
+                                    /*allow_udc=*/false,
+                                    refbind::Category::Unknown);   // types
     if (r != kRankExact) return RefBinding::Unrelated;
     return compatible ? RefBinding::Compatible
                       : RefBinding::RelatedNotCompatible;
@@ -2159,10 +2166,22 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
             // enclosing scope; same scope as the class decl
             // itself lives in.
             const Scope* ctor_param_scope = target_cls->owning_scope;
+            // The source EXPRESSION's category, when there is one: the
+            // `is_convertible` reader's `declval<From>()` is an lvalue
+            // for `From = T&` and an xvalue otherwise — the reading
+            // `probe_bind_score` below already applies (a non-lvalue
+            // source binds `T&&`). The ranking reader (`source ==
+            // nullptr`) asks only "is ANY constructor viable" and has no
+            // expression: Unknown.
+            const refbind::Category src_cat = !source
+                ? refbind::Category::Unknown
+                : (source->is_ref && !source->is_rvalue_ref
+                       ? refbind::Category::LValue
+                       : refbind::Category::XValue);
             int inner = conversion_rank(arg_type, ctor_param_type,
                                           st, scope,
                                           ctor_param_scope,
-                                          /*allow_udc=*/false);
+                                          /*allow_udc=*/false, src_cat);
             if (inner == kRankIncompat) continue;
             if (!source) return true;
             // The binding of the source EXPRESSION to the parameter.
@@ -3143,9 +3162,9 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
                    const Node& p, SymbolTable& st, const Scope* scope,
                    const Scope* param_scope, bool allow_udc) {
     const Node& pointee = *p.children[0];
-    // The ranker's one category input is "provably an lvalue"; every
-    // historical rule below reads `!lv` as an rvalue. `known_rvalue`
-    // is what a VERDICT may rely on.
+    // Every historical rule below reads `!lv` ("not proven an lvalue")
+    // as an rvalue; `known_rvalue` — a PROVEN xvalue or prvalue — is
+    // what a VERDICT may rely on.
     const bool lv = category == Category::LValue;
     const bool known_rvalue =
         category == Category::XValue || category == Category::PRValue;
@@ -3254,8 +3273,10 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
     } else if (!rref && !lv) {
         penalty = param_const_lvalue_ref ? 0 : kSubRefBindInvalid;
     }
+    // The REFERENT conversion: a type-to-type question, no binding.
     const int inner = conversion_rank(arg_type, pointee, st, scope,
-                                      param_scope, allow_udc);
+                                      param_scope, allow_udc,
+                                      Category::Unknown);
     if (inner == kRankIncompat) {
         // An incompatible CONCRETE referent rejects the candidate —
         // `inner + penalty` would turn the -1 sentinel into a small,
@@ -3457,7 +3478,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
                      bool allow_udc,
-                     bool arg_is_lvalue) {
+                     refbind::Category arg_cat) {
+    const bool arg_is_lvalue = arg_cat == refbind::Category::LValue;
     // #816 — the identity shortcut must not outrank the reference
     // BINDING rule. A named rvalue-reference parameter has DECLARED
     // type `T&&` but is an LVALUE ([expr.prim.id.unqual]/2: "the
@@ -3474,17 +3496,17 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     //
     // Identical SPELLING is not a legal binding; skip the two identity
     // returns for this pair and let the `p.kind == ReferenceType`
-    // branch below charge `kSubRefBindInvalid`. Deliberately narrow:
-    // `arg_is_lvalue` defaults to false and only the two ranking
-    // entry points (`rank_args_vec`, `rank_template_candidate`)
-    // ever compute it, and the arg's inferred type equals an `&&`
-    // param spelling essentially only for a named rvalue-ref
-    // variable — an xvalue argument (`std::move(x)`,
-    // `static_cast<T&&>(x)`, a prvalue call) classifies as non-lvalue
-    // and keeps its kRankExact. The lvalue-vs-`T&&` pairs that
-    // already fell through to the branch below (a plain `int x`
-    // against `T&&`) were being charged the same penalty before this
-    // guard existed, so their ranks are unchanged.
+    // branch below decide it ([dcl.init.ref]/5.4.4, through
+    // `refbind::ref_binding`). Deliberately narrow: only an argument
+    // the caller PROVES an lvalue (`arg_cat == LValue`, computed by the
+    // ranking entry points through `arg_category`) takes the detour,
+    // and the arg's inferred type equals an `&&` param spelling
+    // essentially only for a named rvalue-ref variable — an xvalue
+    // argument (`std::move(x)`, `static_cast<T&&>(x)`, a prvalue call)
+    // is not an lvalue and keeps its kRankExact. The lvalue-vs-`T&&`
+    // pairs that already fell through to the branch below (a plain
+    // `int x` against `T&&`) were decided there before this guard
+    // existed, so their ranks are unchanged.
     const bool rvalue_ref_param_vs_lvalue_arg =
         arg_is_lvalue
         && param_type.kind == NodeKind::ReferenceType
@@ -3502,11 +3524,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     }
     if (const Node* ra = reduce_structural_alias(arg_type)) {
         return conversion_rank(*ra, param_type, st, scope, param_scope,
-                                allow_udc, arg_is_lvalue);
+                                allow_udc, arg_cat);
     }
     if (const Node* rp = reduce_structural_alias(param_type)) {
         return conversion_rank(arg_type, *rp, st, scope, param_scope,
-                                allow_udc, arg_is_lvalue);
+                                allow_udc, arg_cat);
     }
     // H6 (corpus c5rv-b) — a `decltype(e)` type-specifier denotes the
     // type the ONE decltype authority answers ([dcl.type.decltype]/1),
@@ -3535,12 +3557,12 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         };
         if (NodePtr ra = reduce_decltype(arg_type, scope)) {
             return conversion_rank(*ra, param_type, st, scope, param_scope,
-                                    allow_udc, arg_is_lvalue);
+                                    allow_udc, arg_cat);
         }
         if (NodePtr rp = reduce_decltype(param_type,
                                          param_scope ? param_scope : scope)) {
             return conversion_rank(arg_type, *rp, st, scope, param_scope,
-                                    allow_udc, arg_is_lvalue);
+                                    allow_udc, arg_cat);
         }
     }
     // #1443 — ALL top-level cv, `volatile` included and in any nesting
@@ -3599,7 +3621,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             if (progressed(arg_type, *peeled_a)) {
                 ++peel_depth;
                 int r = conversion_rank(*peeled_a, param_type, st, scope,
-                                          param_scope, allow_udc, arg_is_lvalue);
+                                          param_scope, allow_udc, arg_cat);
                 --peel_depth;
                 if (r != kRankIncompat) return r;
             }
@@ -3610,7 +3632,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             if (progressed(param_type, *peeled_p)) {
                 ++peel_depth;
                 int r = conversion_rank(arg_type, *peeled_p, st, scope,
-                                          param_scope, allow_udc, arg_is_lvalue);
+                                          param_scope, allow_udc, arg_cat);
                 --peel_depth;
                 if (r != kRankIncompat) return r;
             }
@@ -3645,7 +3667,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                     ++peel_depth;
                     int r = conversion_rank(*peeled_a, param_type, st, scope,
                                               param_scope, allow_udc,
-                                              arg_is_lvalue);
+                                              arg_cat);
                     --peel_depth;
                     if (r != kRankIncompat && r < kRankConversion) return r;
                     // #1283 — ONE exception to the gate above, and it
@@ -3691,7 +3713,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                     ++peel_depth;
                     int r = conversion_rank(arg_type, *peeled_p, st, scope,
                                               param_scope, allow_udc,
-                                              arg_is_lvalue);
+                                              arg_cat);
                     --peel_depth;
                     if (r != kRankIncompat && r < kRankConversion) return r;
                 }
@@ -3892,14 +3914,14 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (NodePtr arg_reduced = reduce_alias_template_id(arg_type)) {
             ++peel_depth;
             int r = conversion_rank(*arg_reduced, param_type, st, scope,
-                                      param_scope, allow_udc, arg_is_lvalue);
+                                      param_scope, allow_udc, arg_cat);
             --peel_depth;
             return r;
         }
         if (NodePtr param_reduced = reduce_alias_template_id(param_type)) {
             ++peel_depth;
             int r = conversion_rank(arg_type, *param_reduced, st, scope,
-                                      param_scope, allow_udc, arg_is_lvalue);
+                                      param_scope, allow_udc, arg_cat);
             --peel_depth;
             return r;
         }
@@ -3915,7 +3937,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 ++peel_depth;
                 int r = conversion_rank(arg_type, *param_reduced, st, scope,
                                           param_scope, allow_udc,
-                                          arg_is_lvalue);
+                                          arg_cat);
                 --peel_depth;
                 if (r == kRankExact) return kRankCvAdjust;
                 if (r != kRankIncompat && r < kRankConversion) return r;
@@ -3924,7 +3946,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (NodePtr arg_expanded = try_alias_template_expand(arg_type)) {
             ++peel_depth;
             int r = conversion_rank(*arg_expanded, param_type, st, scope,
-                                      param_scope, allow_udc, arg_is_lvalue);
+                                      param_scope, allow_udc, arg_cat);
             --peel_depth;
             if (r != kRankIncompat) return r;
             if (distinct_concrete_tids(*arg_expanded, param_type)) {
@@ -3935,7 +3957,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (NodePtr param_expanded = try_alias_template_expand(param_type)) {
             ++peel_depth;
             int r = conversion_rank(arg_type, *param_expanded, st, scope,
-                                      param_scope, allow_udc, arg_is_lvalue);
+                                      param_scope, allow_udc, arg_cat);
             --peel_depth;
             if (r != kRankIncompat) return r;
             if (distinct_concrete_tids(arg_type, *param_expanded)) {
@@ -4528,7 +4550,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
         }
         return conversion_rank(*a.children[0], *p.children[0],
-                                st, scope, param_scope, allow_udc);
+                                st, scope, param_scope, allow_udc,
+                                refbind::Category::Unknown);   // pointees
     }
     // Function-to-pointer decay: bare function arg `f` (typed as
     // `FunctionType`) matches a `PointerType<FunctionType>` param
@@ -4565,7 +4588,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             return kRankConversion + kSubConvPointerToVoid;
         }
         return conversion_rank(*a.children[0], *p.children[0],
-                                st, scope, param_scope, allow_udc);
+                                st, scope, param_scope, allow_udc,
+                                refbind::Category::Unknown);   // pointees
     }
     // ArrayType-vs-ArrayType same-extent comparison with element-cv
     // adjust. Reaches here under a reference-binding parent (`const T
@@ -4588,7 +4612,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
         }
         return conversion_rank(*a.children[0], *p.children[0],
-                                st, scope, param_scope, allow_udc);
+                                st, scope, param_scope, allow_udc,
+                                refbind::Category::Unknown);   // pointees
     }
     // `nullptr` → `T*` / `T (C::*)` per [conv.ptr]/1 and [conv.mem]/1
     // is a standard conversion. `infer_type` synthesises the
@@ -4646,8 +4671,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // adjustment that this peel models. Mirrors the param-side peel
     // above; cv-tracking sub-ranks are deferred.
     if (a.kind == NodeKind::ReferenceType && !a.children.empty()) {
+        // `param_type` is not a reference here (the arm above
+        // returned): the category no longer decides anything.
         return conversion_rank(*a.children[0], param_type,
-                                st, scope, param_scope, allow_udc);
+                                st, scope, param_scope, allow_udc,
+                                refbind::Category::Unknown);
     }
     // H6 (#2123 #1739) — an argument of UNSCOPED enumeration type
     // against a non-enumeration parameter: [conv.prom]/3-4 + [conv.integral]
@@ -4683,7 +4711,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 ast_helpers::enum_decl_parts(*ed->ast_node).base != nullptr;
             const Scope* u_scope = ed->owning_scope ? ed->owning_scope : scope;
             const int r = conversion_rank(*u, param_type, st, u_scope,
-                                          param_scope, /*allow_udc=*/false);
+                                          param_scope, /*allow_udc=*/false,
+                                          refbind::Category::Unknown);
             if (r != kRankIncompat && r < kRankUserConversion) {
                 if (r < kRankPromotion) return kRankPromotion;
                 if (r < kRankConversion) {
@@ -4838,6 +4867,94 @@ bool arg_is_lvalue(const Node& arg, const Node* inferred) {
         == value_category::OpCallCategory::LValue;
 }
 
+// refbind S2 — the argument EXPRESSION's value category as far as it
+// is PROVABLE, for `conversion_rank`'s reference arm: `LValue` by
+// `arg_is_lvalue`; an rvalue only on a proof — `is_rvalue_expr_shape_
+// proven` (literals, enumerators, `this`, a pinned call / cast to `T&&`
+// or to a provable non-reference, a user-defined operator whose return
+// type says so) plus two built-in shapes it does not read: the
+// built-in address-of (`&i`, a pointer prvalue — a user-defined
+// `operator&` answers through `operator_call_result_category` first,
+// and the inferred type must be a pointer), and a functional cast /
+// braced temporary of a class (`P{}`, `P()`: a CallExpr whose callee
+// names a TYPE that is provably not a reference). Everything else is
+// `Unknown` — "not known to be an lvalue", which the ranker reads as
+// it always read `false`.
+refbind::Category proven_rvalue_category(const Node& arg,
+                                         const Node* inferred) {
+    using value_category::OpCallCategory;
+    const Node* e = &arg;
+    while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    switch (value_category::operator_call_result_category(*e)) {
+    case OpCallCategory::XValue: return refbind::Category::XValue;
+    case OpCallCategory::PRValue: return refbind::Category::PRValue;
+    case OpCallCategory::LValue: return refbind::Category::Unknown;
+    case OpCallCategory::Builtin: break;
+    }
+    if (value_category::is_rvalue_expr_shape_proven(*e)) {
+        // An xvalue is a call or cast to `T&&`; every other proven
+        // rvalue shape is a prvalue.
+        const Node* t = nullptr;
+        if (e->kind == NodeKind::CallExpr) {
+            const Declaration* d = e->resolved_decl;
+            if (!d && !e->children.empty() && e->children[0]) {
+                d = e->children[0]->resolved_decl;
+            }
+            if (d && d->kind == DeclKind::Function && d->ast_node) {
+                t = value_category::decl_return_slot(*d);
+            }
+        } else if ((e->kind == NodeKind::NamedCast
+                    || e->kind == NodeKind::CastExpr)
+                   && !e->children.empty()) {
+            t = e->children[0].get();
+        }
+        return t && value_category::return_type_category(t)
+                        == OpCallCategory::XValue
+            ? refbind::Category::XValue
+            : refbind::Category::PRValue;
+    }
+    if (e->kind == NodeKind::UnaryOp && e->punct_id == PunctuatorId::Amp
+        && e->children.size() == 1 && inferred
+        && inferred->kind == NodeKind::PointerType) {
+        return refbind::Category::PRValue;
+    }
+    // The call node may carry the class (or the picked constructor) as
+    // its pin; a FUNCTION pin that is not a constructor is a real call,
+    // answered above.
+    const Declaration* call_pin = e->resolved_decl;
+    if (e->kind == NodeKind::CallExpr
+        && (!call_pin || call_pin->kind == DeclKind::Type
+            || (call_pin->kind == DeclKind::Function && call_pin->ast_node
+                && semantics::is_ctor_node(*call_pin->ast_node)))
+        && e->children.size() == 2 && e->children[0]
+        && (e->children[0]->kind == NodeKind::NameRef
+            || e->children[0]->kind == NodeKind::QualifiedName)
+        && e->children[1]
+        && (e->children[1]->kind == NodeKind::InitList
+            || e->children[1]->kind == NodeKind::ArgList)) {
+        const Node& callee = *e->children[0];
+        const Declaration* d = callee.resolved_decl;
+        if (!d && callee.kind == NodeKind::QualifiedName
+            && !callee.children.empty() && callee.children.back()) {
+            d = callee.children.back()->resolved_decl;
+        }
+        if (d && d->kind == DeclKind::Type && !d->is_dependent && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl
+            && value_category::type_provably_non_reference(&callee)) {
+            return refbind::Category::PRValue;
+        }
+    }
+    return refbind::Category::Unknown;
+}
+
+refbind::Category arg_category(const Node& arg, const Node* inferred) {
+    if (arg_is_lvalue(arg, inferred)) return refbind::Category::LValue;
+    return proven_rvalue_category(arg, inferred);
+}
+
 int rank_args_vec(const Declaration& cand,
                    const std::vector<const Node*>& args,
                    SymbolTable& st,
@@ -4930,13 +5047,13 @@ int rank_args_vec(const Declaration& cand,
             inferred_local = std::move(undecayed);
             inferred_view = inferred_local.get();
         }
-        const bool lv = arg_is_lvalue(*args[i], inferred_view);
+        const refbind::Category cat = arg_category(*args[i], inferred_view);
         const Node* rank_arg = inferred_view;
         const Node* rank_param = param_type;
         by_value_param_views(rank_arg, rank_param);   // #1818
         int r = conversion_rank(*rank_arg, *rank_param, st, scope,
                                   param_scope,
-                                  /*allow_udc=*/true, lv);
+                                  /*allow_udc=*/true, cat);
         if (r == kRankIncompat) return kRankIncompat;
         if (out_ranks) out_ranks->push_back(r);
         total += r;
@@ -6276,12 +6393,13 @@ int rank_template_candidate(const Declaration& cand,
         }
         int r = 0;
         if (inferred) {
-            const bool lv = arg_is_lvalue(*args[arg_i], inferred.get());
+            const refbind::Category cat =
+                arg_category(*args[arg_i], inferred.get());
             const Node* rank_arg = inferred.get();
             const Node* rank_param = sub.tree.get();
             by_value_param_views(rank_arg, rank_param);   // #1818
             r = conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
-                                 /*allow_udc=*/true, lv);
+                                 /*allow_udc=*/true, cat);
             // Trait-member-typed param fallback: substituting
             // `typename C<T>::member` doesn't reduce the
             // QualifiedName to its underlying type, so the
@@ -6366,7 +6484,7 @@ int rank_template_candidate(const Declaration& cand,
                             // that.
                             int r2 = conversion_rank(*inferred, *peeled,
                                                       st, scope, param_scope,
-                                                      /*allow_udc=*/true, lv);
+                                                      /*allow_udc=*/true, cat);
                             if (r2 != kRankIncompat) r = r2;
                         }
                     }
@@ -7023,9 +7141,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 }
                 const Node& at = *cached_arg_types[i];
                 const refbind::Result rbr = refbind::ref_binding(
-                    at, top_cv_quals(at),
-                    arg_is_lvalue(*args[i], &at) ? refbind::Category::LValue
-                                                 : refbind::Category::Unknown,
+                    at, top_cv_quals(at), arg_category(*args[i], &at),
                     *pt, st, scope, c.decl->owning_scope, /*allow_udc=*/true);
                 if (rbr.verdict != refbind::Verdict::ViaTemporary) continue;
                 if (temp_rref[k].empty()) temp_rref[k].assign(args.size(), 0);
@@ -7448,7 +7564,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
             if (source) {
                 const int rank = conversion_rank(*source, *t, st, scope,
                     target_scope, false,
-                    value_category::is_lvalue_expr_shape(*list.children[0]));
+                    arg_category(*list.children[0], source.get()));
                 if (rank != kRankIncompat && rank < kRankUserConversion) {
                     ListConversion result;
                     result.rank = rank;
@@ -7485,7 +7601,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         by_value_param_views(a, p);
         ListConversion result;
         result.rank = conversion_rank(*a, *p, st, scope, ps, true,
-            value_category::is_lvalue_expr_shape(arg));
+            arg_category(arg, source.get()));
         if (class_decl_for_type(*p, st, ps, registry)
             && (result.rank == kRankIncompat
                 || !class_decl_for_type(*a, st, scope, registry)))
@@ -7660,7 +7776,7 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     const Node* p = param;
     by_value_param_views(a, p);
     const int copy_rank = conversion_rank(*a, *p, st, scope, winner->owning_scope, false,
-            value_category::is_lvalue_expr_shape(arg));
+            arg_category(arg, source.get()));
     // Only a standard sequence may precede this converting constructor.
     // The legacy reference ranker can return an invalid-binding penalty
     // (99 for an incompatible lvalue bound to a class-template T&&),
@@ -12898,12 +13014,12 @@ void resolve_operator(SymbolTable& st,
                 const bool is_cls =
                     operand_is_class_typed(*a, st, scope, &registry)
                     && !operand_is_enum_typed(*a, st, scope, &registry);
-                const bool lv = arg_is_lvalue(*a, t);
+                const refbind::Category cat = arg_category(*a, t);
                 int best = kRankIncompat;
                 auto probe = [&](const std::vector<const Node*>& ts) {
                     for (const Node* p : ts) {
                         const int r = conversion_rank(*t, *p, st, scope, scope,
-                                                      /*allow_udc=*/is_cls, lv);
+                                                      /*allow_udc=*/is_cls, cat);
                         if (r == kRankIncompat) continue;
                         if (best == kRankIncompat || r < best) best = r;
                     }
@@ -15666,7 +15782,8 @@ bool probe_construct(const Node& target_type,
         const Node* src = unwrap_type_for_probe(arg_types[0]);
         if (!src) return false;
         int r = conversion_rank(*src, *t, st, scope, scope,
-                                  /*allow_udc=*/false);
+                                  /*allow_udc=*/false,
+                                  refbind::Category::Unknown);   // probe types
         if (r == kRankIncompat) return false;
         // Built-in conversions are trivial and nothrow.
         return true;
@@ -15775,7 +15892,8 @@ bool probe_construct(const Node& target_type,
                     // copy-vs-move tiebreak the unwrapped rank erases.
                     int cr = conversion_rank(*src_named, *dst, st, scope,
                                               ctor->owning_scope,
-                                              /*allow_udc=*/false);
+                                              /*allow_udc=*/false,
+                                              refbind::Category::Unknown);
                     if (cr == kRankIncompat) {
                         // Injected-class-name parameter of a class
                         // template (`Box(const Box&)` probed as
@@ -15904,7 +16022,8 @@ bool probe_construct(const Node& target_type,
             if (!src || !dst) { all_ok = false; break; }
             int r = conversion_rank(*src, *dst, st, scope,
                                      ctor->owning_scope,
-                                     /*allow_udc=*/false);
+                                     /*allow_udc=*/false,
+                                     refbind::Category::Unknown);
             if (r == kRankIncompat) { all_ok = false; break; }
             score += r;
         }
@@ -15950,7 +16069,8 @@ bool probe_assign(const Node& target_type,
             return false;
         }
         int r = conversion_rank(*u, *t, st, scope, scope,
-                                  /*allow_udc=*/false);
+                                  /*allow_udc=*/false,
+                                  refbind::Category::Unknown);   // probe types
         if (r == kRankIncompat) return false;
         // Built-in assignment is trivial + nothrow.
         return true;
@@ -16008,7 +16128,8 @@ bool probe_assign(const Node& target_type,
                     // copy-vs-move tiebreak the unwrapped rank erases.
                     int cr = conversion_rank(*u, *dst, st, scope,
                                               op->owning_scope,
-                                              /*allow_udc=*/false);
+                                              /*allow_udc=*/false,
+                                              refbind::Category::Unknown);
                     if (cr == kRankIncompat) {
                         // Injected-class-name parameter of a class
                         // template — same class, exact match.
@@ -16062,7 +16183,8 @@ bool probe_assign(const Node& target_type,
             const Node* dst = unwrap_type_for_probe(pt);
             if (!dst) continue;
             int r = conversion_rank(*u, *dst, st, scope, op->owning_scope,
-                                      /*allow_udc=*/false);
+                                      /*allow_udc=*/false,
+                                      refbind::Category::Unknown);
             if (r != kRankIncompat) cands.add(r, op->is_deleted);
         }
     }
@@ -16071,7 +16193,8 @@ bool probe_assign(const Node& target_type,
     // No user-written operator=: implicit copy/move-assign exists for
     // classes whose members are all assignable. Approximate via
     // conversion_rank from source to target.
-    int r = conversion_rank(*u, *t, st, scope, scope, /*allow_udc=*/false);
+    int r = conversion_rank(*u, *t, st, scope, scope, /*allow_udc=*/false,
+                            refbind::Category::Unknown);
     return r != kRankIncompat;
 }
 
@@ -16907,7 +17030,8 @@ bool user_conversion_exists(const Node& from_type,
                     }
                     r = conversion_rank(*rt, *unwrap_type_for_probe(&to_type),
                                         st, from_scope, &cs,
-                                        /*allow_udc=*/false);
+                                        /*allow_udc=*/false,
+                                        refbind::Category::Unknown);
                     if (r == kRankIncompat || r > kRankCvAdjust) continue;
                     // #2172 — the band is not the binding: a returned
                     // `int*&` does not bind `const int*&`.
@@ -16924,8 +17048,21 @@ bool user_conversion_exists(const Node& from_type,
                         }
                     }
                 } else {
+                    // The conversion function's CALL is the source of
+                    // the second standard conversion: its category is
+                    // its declared return type's ([expr.call]/14).
+                    refbind::Category ret_cat = refbind::Category::Unknown;
+                    switch (value_category::return_type_category(&ret)) {
+                    case value_category::OpCallCategory::LValue:
+                        ret_cat = refbind::Category::LValue; break;
+                    case value_category::OpCallCategory::XValue:
+                        ret_cat = refbind::Category::XValue; break;
+                    case value_category::OpCallCategory::PRValue:
+                        ret_cat = refbind::Category::PRValue; break;
+                    case value_category::OpCallCategory::Builtin: break;
+                    }
                     r = conversion_rank(ret, to_type, st, from_scope, &cs,
-                                        /*allow_udc=*/false);
+                                        /*allow_udc=*/false, ret_cat);
                 }
                 if (r == kRankIncompat) continue;
                 // [over.match.best]/2.1 before 2.2: the implicit object

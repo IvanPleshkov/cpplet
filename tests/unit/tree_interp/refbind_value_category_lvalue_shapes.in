@@ -1,0 +1,66 @@
+// refbind S2 (value category into every `conversion_rank` caller) — the
+// ranker now hands `refbind::ref_binding` the argument's PROVEN value
+// category: `LValue`, a proven rvalue (`XValue` / `PRValue`), or
+// `Unknown`. Before, its one bool read "provably an lvalue" and every
+// other answer was "maybe an rvalue", so no rvalue could ever be PROVEN
+// and a forbidden binding only paid a finite penalty. This test pins the
+// half that must never move: every LVALUE shape still binds a non-const
+// `P&` (and an `X&`-taking converting constructor), every proven
+// rvalue still binds `const P&` / `P&&`, and `is_convertible` reads its
+// `declval<From>()` source category from `From` ([meta.rel]/5).
+// 42 = every check held; 50 + k names the failing check.
+#include <type_traits>
+
+struct P { int v = 1; };
+struct S { P p; };
+struct X {};
+struct Y3 { Y3(X&) {} };          // an lvalue X only
+struct Y4 { Y4(X&&) {} };         // an rvalue X only
+struct Y5 { Y5(const X&) {} };    // anything
+struct CI { operator int() const { return 1; } };    // a prvalue int
+struct CR { operator int&() { static int i; return i; } };   // an lvalue
+
+int f(P&) { return 10; }
+int f(...) { return 11; }
+int h(const P&) { return 10; }
+int h(P&&) { return 12; }
+
+P g_p;
+P& ref_fn() { return g_p; }
+P val_fn() { return P{}; }
+P&& xval_fn() { return static_cast<P&&>(g_p); }
+
+int main() {
+    P x; P y; P arr[2]; P* ptr = &x; S s; bool c = true;
+    // lvalue shapes: `P&` binds every one of them.
+    if (f(x) != 10) return 50;
+    if (f(*ptr) != 10) return 51;
+    if (f(arr[1]) != 10) return 52;
+    if (f(ref_fn()) != 10) return 53;
+    if (f(static_cast<P&>(x)) != 10) return 54;
+    if (f(c ? x : y) != 10) return 55;
+    if (f(arr[0]) != 10) return 56;
+    if (f(s.p) != 10) return 57;
+    if (f(ptr->v == 1 ? *ptr : x) != 10) return 58;
+    // proven rvalues: `P&&` beats `const P&` ([over.ics.rank]/3.2.3).
+    if (h(P{}) != 12) return 59;
+    if (h(val_fn()) != 12) return 60;
+    if (h(xval_fn()) != 12) return 61;
+    if (h(static_cast<P&&>(x)) != 12) return 62;
+    // ... and an lvalue takes `const P&`.
+    if (h(x) != 10) return 63;
+    // is_convertible: the source category is `From`'s.
+    if (!std::is_convertible_v<X&, Y3>) return 64;
+    if (std::is_convertible_v<X, Y3>) return 65;
+    if (std::is_convertible_v<X&&, Y3>) return 66;
+    if (!std::is_convertible_v<X, Y4>) return 67;
+    if (std::is_convertible_v<X&, Y4>) return 68;
+    if (std::is_convertible_v<const X&, Y3>) return 69;
+    if (!std::is_convertible_v<X, Y5>) return 70;
+    if (!std::is_convertible_v<const X&, Y5>) return 71;
+    // A conversion function's call has its return type's category.
+    if (!std::is_convertible_v<CI, int&&>) return 72;
+    if (!std::is_convertible_v<CI, const int&>) return 73;
+    if (!std::is_convertible_v<CR&, int&>) return 74;
+    return 42;
+}

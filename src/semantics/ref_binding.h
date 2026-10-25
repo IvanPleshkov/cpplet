@@ -49,11 +49,16 @@ class SymbolTable;
 
 namespace refbind {
 
-// The argument expression's value category, as far as the caller knows
-// it. The overload ranker today knows only "provably an lvalue" — its
-// `false` covers both rvalues and "could not tell", so it passes
-// `Unknown` there, and the predicate answers `Unknown(UnknownCategory)`
-// wherever the two readings would disagree.
+// The argument expression's value category, as far as the caller can
+// PROVE it. Every `conversion_rank` caller states it (refbind S2): the
+// ranking entry points through overload.cpp's `arg_category` (`LValue`
+// by the lvalue shape rule, `XValue` / `PRValue` only on a proof — a
+// literal, a call or cast to `T&&` or to a non-reference, a temporary
+// `P{}`, a built-in `&x`), the `is_convertible` reader from `From`, a
+// conversion function's result from its return type; a caller ranking a
+// bare TYPE passes `Unknown`. The predicate answers
+// `Unknown(UnknownCategory)` wherever an lvalue and an rvalue reading
+// would disagree and the category is `Unknown`.
 enum class Category { LValue, XValue, PRValue, Unknown };
 
 enum class Verdict { Direct, ViaTemporary, NotViable, Unknown };
