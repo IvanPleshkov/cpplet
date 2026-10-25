@@ -2385,6 +2385,33 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 report_lowering_error(diag_loc(*stamped), message);
             return placeholder(n, message);
         }
+        // refbind S4 (#2273) — the instance-body twin of the resolve
+        // walk's "no matching function" verdict: every candidate was
+        // PROVEN non-viable (a forbidden reference binding, an argument
+        // no conversion reaches, too many arguments, an object the
+        // implicit object parameter cannot bind). Reported only for a
+        // body that is actually lowered, and never re-picked by name
+        // (`repick_method_by_score`, the ordinary-lookup pin).
+        if (stamped && stamped->call_proven_unviable
+            && constexpr_if_depth_ == 0) {
+            std::string name;
+            if (stamped->kind == NodeKind::NameRef) {
+                name = std::string(stamped->text);
+            } else if (stamped->kind == NodeKind::QualifiedName) {
+                for (const auto& q : stamped->children) {
+                    if (!q || q->text.empty()) continue;
+                    if (!name.empty()) name += "::";
+                    name += std::string(q->text);
+                }
+            }
+            const std::string message = std::string("no matching ")
+                + (c->kind == NodeKind::MemberAccess ? "member " : "")
+                + "function for call to '" + name
+                + "': no candidate can accept the arguments";
+            if (deleted_call_reported_.insert(NodeKey{stamped}).second)
+                report_lowering_error(diag_loc(*stamped), message);
+            return placeholder(n, message);
+        }
     }
     // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
     // overload of `range_adaptor_closure`'s friend `operator|`

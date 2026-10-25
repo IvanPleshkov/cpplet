@@ -1,0 +1,18 @@
+// refbind S4 (#2273) — the same verdict inside an INSTANCE body. The
+// resolve walk records no verdict there (cpplet instantiates class
+// members eagerly, #1398), so the call is STAMPED and the lowerer
+// reports it for a body it actually lowers, instead of re-picking
+// `f(int&)` by name. `W<int>::unused` holds the same ill-formed call but
+// is never used, so it is never instantiated in C++ and stays silent
+// here too. g++ -std=c++23: "binding reference of type 'int&' to 'const
+// int' discards qualifiers" in `g<int>`.
+int f(int&) { return 10; }
+template<class T> int g(const T& t) { return f(t); }
+template<class T> struct W {
+    int used() { return 1; }
+    int unused() { const T c{}; return f(c); }
+};
+int main() {
+    W<int> w;
+    return w.used() + g(1);
+}
