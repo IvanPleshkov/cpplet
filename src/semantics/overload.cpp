@@ -2895,10 +2895,15 @@ bool derives_from_spelled_base(const Declaration* derived, const Node& target,
 // reference arm of `conversion_rank` below decides through it and maps
 // the verdict onto the rank ladder.
 //
-// `kSubRefBindInvalid` is the historical FINITE penalty a forbidden
-// binding is charged (`NotViable` with `hard == false`): a steep rank,
-// so any other viable candidate wins, but not a rejection. Kept
-// verbatim; refusing it outright is a separate, later step.
+// `kSubRefBindInvalid` is the historical FINITE penalty of the two
+// distrusted bindings — `T&&` from an lvalue, a non-const `T&` from an
+// argument not known to be an lvalue — kept ONLY on the `Unknown`
+// verdicts the predicate cannot decide (a dependent or aliased referent,
+// an unknown category, a class relation it does not read). A binding it
+// PROVES forbidden is `NotViable` and rejected outright (refbind S3:
+// before, `LvalueToRref` / `RvalueToNonConstLref` paid this penalty and
+// the candidate stayed in the set, where it could cross a viable
+// sibling's ranks or beat the implicit copy / move).
 constexpr int kSubRefBindInvalid = 100;
 
 }  // namespace
@@ -2982,11 +2987,6 @@ Result via_temporary(Reason why, int rank) {
 }
 Result refused(Reason why) {
     return tally({Verdict::NotViable, why, kRankIncompat, true});
-}
-// A forbidden binding the ranker still charges a finite penalty on:
-// `rank` is the referent rank, the arm adds `kSubRefBindInvalid`.
-Result refused_soft(Reason why, int rank) {
-    return tally({Verdict::NotViable, why, rank, false});
 }
 Result unknown(Reason why, int historical_rank) {
     return tally({Verdict::Unknown, why, historical_rank, false});
@@ -3136,6 +3136,53 @@ bool ctor_takes_non_lvalue_param(const Declaration& cls, const Node& to) {
     return false;
 }
 
+// refbind S3 — may a hard refusal read the referent's spelling at face
+// value? Two facts the written shape can hide behind an alias:
+//   * that the referent is not itself a reference — `LRef<T>&&` with
+//     `using LRef = X&` collapses to `T&` ([dcl.ref]/6) and binds an
+//     lvalue (`type_provably_non_reference`: pinned non-template aliases
+//     followed, an alias TEMPLATE refused);
+//   * for the `RvalueToNonConstLref` refusal also its top-level cv —
+//     `CI&` with `using CI = const int` is `const int&`, which binds an
+//     rvalue, while `top_cv_quals` reads only written `QualifiedType`s.
+//     So that refusal needs the referent spelled WITHOUT any alias: a
+//     fundamental type, a pointer / pointer-to-member (its own cv is the
+//     written wrapper), or a name / class-template-id pinned straight to
+//     a class or enumeration.
+bool referent_cv_is_written(const Node& referent) {
+    const Node* t = &referent;
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->is_dependent) return false;
+    switch (t->kind) {
+    case NodeKind::BuiltinType:
+        return t->keyword_id != KeywordId::Auto
+            && t->keyword_id != KeywordId::Decltype;
+    case NodeKind::PointerType:
+    case NodeKind::MemberPointerType:
+        return true;
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName: {
+        if (value_category::alias_hop_through_pin(t)) return false;
+        const Node* leaf = t;
+        if (t->kind == NodeKind::QualifiedName && !t->resolved_decl
+            && !t->children.empty() && t->children.back()) {
+            leaf = t->children.back().get();
+        }
+        const Declaration* d = leaf->resolved_decl;
+        return d && d->kind == DeclKind::Type && !d->is_dependent
+            && d->ast_node
+            && (d->ast_node->kind == NodeKind::ClassDecl
+                || d->ast_node->kind == NodeKind::EnumDecl);
+    }
+    case NodeKind::TemplateId:
+        return value_category::type_provably_non_reference(t);
+    default:
+        return false;
+    }
+}
+
 bool udc_takes_source(const Node& arg_type, unsigned arg_cv,
                       const Node& referent, bool src_lvalue,
                       SymbolTable& st, const Scope* scope,
@@ -3206,6 +3253,27 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
             && (types_equal_with_identity(*x, *y) || same_pinned_type(*x, *y)
                 || same_canonical_type(*x, *y))) {
             return Rel::Compatible;   // the cv direction is the guard's
+        }
+        // refbind S3 — a class referent that is a BASE of the
+        // argument's class: reference-related, and reference-compatible
+        // up to cv ([dcl.init.ref]/4 — `B*` from `D*` is a standard
+        // pointer conversion; the cv direction is again the guard's).
+        // Read through the same two derivation readers the ranker's
+        // derived-to-base arms use (`is_derived_from`, and
+        // `derives_from_spelled_base` for a class-template base);
+        // concrete classes only.
+        if (x && y && is_concrete_referent(*x) && is_concrete_referent(*y)) {
+            const Declaration* xc = class_of(*x, st, scope);
+            const Declaration* yc =
+                class_of(*y, st, param_scope ? param_scope : scope);
+            if (xc && yc && xc != yc) {
+                if (is_derived_from(xc, yc)) return Rel::Compatible;
+                std::unordered_set<const Declaration*> seen;
+                if (y->kind == NodeKind::TemplateId
+                    && derives_from_spelled_base(xc, *y, st, 0, seen)) {
+                    return Rel::Compatible;
+                }
+            }
         }
         if (inner >= kRankUserConversion) return Rel::Unrelated;
         return Rel::Unknown;
@@ -3364,15 +3432,19 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
                                             : Reason::TempUnrelated);
     if (rref && lv) {
         // [dcl.init.ref]/5.4.4 forbids an lvalue initialiser of `T&&`
-        // only when the two types are reference-RELATED — charged the
-        // steep finite penalty so a sibling `f(const T&)` cleanly wins
-        // the lvalue case. An UNRELATED lvalue (`int` to `long&&`, a
+        // only when the two types are reference-RELATED — refused, so
+        // the candidate leaves the set (a referent an alias spelling
+        // could collapse to `T&`, [dcl.ref]/6, stays undecided with the
+        // historical penalty). An UNRELATED lvalue (`int` to `long&&`, a
         // class to `Other&&` through a converting constructor) is
         // converted into a temporary the reference binds (/5.4.1-2), so
         // `f(long&&)` is viable — and beats the non-viable `f(int&&)`.
         switch (rel) {
         case Rel::Compatible:
-            return refused_soft(Reason::LvalueToRref, rank);
+            if (!value_category::type_provably_non_reference(&pointee)) {
+                return unknown(Reason::AliasedReferent, rank + penalty);
+            }
+            return refused(Reason::LvalueToRref);
         case Rel::Unrelated:
             // A pair only a USER-DEFINED conversion joins: the referent
             // rank (`user_defined_conversion`) is category-blind, so it
@@ -3404,7 +3476,10 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
                            rank + penalty);
         }
         if (known_rvalue) {
-            return refused_soft(Reason::RvalueToNonConstLref, rank);
+            if (!referent_cv_is_written(pointee)) {
+                return unknown(Reason::AliasedReferent, rank + penalty);
+            }
+            return refused(Reason::RvalueToNonConstLref);
         }
         return unknown(Reason::UnknownCategory, rank + penalty);
     }
@@ -3461,6 +3536,7 @@ const char* reason_name(Reason r) {
     case Reason::IncompatibleReferent: return "IncompatibleReferent";
     case Reason::DependentReferent: return "DependentReferent";
     case Reason::AliasTemplate: return "AliasTemplate";
+    case Reason::AliasedReferent: return "AliasedReferent";
     case Reason::OpaqueReferent: return "OpaqueReferent";
     case Reason::UnknownCategory: return "UnknownCategory";
     case Reason::ClassConversionNotModelled:
@@ -4642,17 +4718,15 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // `refbind::ref_binding` (semantics/ref_binding.h), and this arm
         // only maps its verdict onto the rank ladder:
         //   * Direct / ViaTemporary — the referent conversion's rank;
-        //   * NotViable — rejected, or (`!hard`, the historical shapes)
-        //     charged the steep finite `kSubRefBindInvalid` so any other
-        //     viable candidate (`const T&` beside `T&&`, say) wins;
-        //   * Unknown — the historical answer, verbatim.
+        //   * NotViable — rejected (refbind S3: no forbidden binding
+        //     stays viable at a finite penalty any more);
+        //   * Unknown — the historical answer, verbatim (where the old
+        //     rule distrusted the binding, `kSubRefBindInvalid` on it).
         // The arg type is passed UN-stripped: top-level const on the
         // argument is meaningful when binding a reference.
         const refbind::Result bound = refbind::ref_binding(
             arg_type, top_cv_quals(arg_type),
-            arg_is_lvalue ? refbind::Category::LValue
-                          : refbind::Category::Unknown,
-            p, st, scope, param_scope, allow_udc);
+            arg_cat, p, st, scope, param_scope, allow_udc);
         switch (bound.verdict) {
         case refbind::Verdict::Direct:
         case refbind::Verdict::ViaTemporary:
@@ -4661,8 +4735,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         case refbind::Verdict::NotViable:
             break;
         }
-        return bound.hard ? kRankIncompat
-                          : bound.rank + kSubRefBindInvalid;
+        return kRankIncompat;
     }
     // Peel a single ReferenceType wrapper off the arg side too. With M4
     // structured-binding reference semantics, a `auto& [a, b] = arr;`

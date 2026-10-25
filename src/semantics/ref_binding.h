@@ -20,12 +20,11 @@
 //   ViaTemporary  /5.4.1-/5.4.2 — a temporary of the referent type is
 //                 copy-initialised from the argument and the reference
 //                 binds it. `rank` = the referent conversion's rank.
-//   NotViable     ill-formed binding. `hard` = the ranker rejects the
-//                 candidate (kRankIncompat); otherwise it still charges
-//                 the historical finite penalty on `rank` (the referent
-//                 rank) — see `kSubRefBindInvalid` in overload.cpp. That
-//                 penalty is a known defect (refusing it is a separate
-//                 step), kept so this predicate changes no number.
+//   NotViable     ill-formed binding: the ranker rejects the candidate
+//                 (kRankIncompat; `hard` is always set). Until refbind
+//                 S3 the `[soft]` reasons below still paid a finite
+//                 penalty (`kSubRefBindInvalid` in overload.cpp) and the
+//                 candidate stayed in the set.
 //   Unknown       not decidable on these inputs (`reason` says why);
 //                 `rank` is the ranker's historical answer, verbatim.
 //
@@ -75,14 +74,18 @@ enum class Reason {
     CvDrop,                // related, referent less cv-qualified (/5.4.4, /5.1)
     NonConstLrefNeedsTemp, // a temporary to `T&` / `volatile T&` (/5.2)
     VolatileLrefFromRvalue,// an rvalue to `[const] volatile T&` (/5.2)
-    RelatedLvalueToRref,   // related lvalue to `T&&` (/5.4.4)        [hard]
+    RelatedLvalueToRref,   // related lvalue to `T&&` (/5.4.4)
     LvalueToRref,          // compatible lvalue to `T&&` (/5.4.4)     [soft]
-    RvalueToNonConstLref,  // rvalue to a non-const `T&` (/5.2)       [soft]
+                           //   — the same class, or (S3) a base of it
+    RvalueToNonConstLref,  // proven rvalue to a non-const `T&` (/5.2) [soft]
     ArrayExtent,           // two known, different array extents
     IncompatibleReferent,  // no conversion from the argument to the referent
     // ---- Unknown ---------------------------------------------------
     DependentReferent,     // the referent is still dependent / unresolved
     AliasTemplate,         // an alias-template id: cv lives in its target
+    AliasedReferent,       // a refusal the referent's alias spelling could
+                           // overturn: it may name a reference (collapse,
+                           // [dcl.ref]/6) or hide its own `const`
     OpaqueReferent,        // no referent conversion, and the referent is a
                            // concrete shape the reject does not read (a
                            // pointer, a specialisation): penalty, not reject

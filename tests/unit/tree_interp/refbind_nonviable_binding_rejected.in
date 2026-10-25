@@ -1,0 +1,108 @@
+// refbind S3 — a reference binding [dcl.init.ref]/5 forbids makes its
+// candidate NOT VIABLE ([over.match.viable]/4), for concrete types:
+//   * a non-const `T&` from a proven rvalue (/5.2) — a prvalue `P{}`,
+//     an xvalue `static_cast<P&&>(x)`, the deduced `U&` of a template;
+//   * `T&&` from an lvalue of a reference-RELATED type (/5.4.4) — the
+//     same class, or a base of the argument's class.
+// Before, both only paid a finite penalty (`kSubRefBindInvalid`): the
+// candidate stayed in the set, crossed a viable sibling's ranks and made
+// the call ambiguous, or beat the implicit copy / move assignment. Shapes
+// from the overload corpus (run/local/ics-corpus: mem-00218, mem-00436,
+// mem-00477, asg-00190, asg-00272/3, eq-00265, eq-00174, free3-00749,
+// free3-00279), checked against g++ -std=c++23.
+// 42 = every check held; 50 + k names the failing check.
+struct B {};
+struct P : B {
+    int r = 7;
+    int g(const P&) const { return 10; }
+    int g(P&&) { return 11; }                       // x is an lvalue
+    template<class U> int g(U&&) const { return 12; }
+    int k(B&) const { return 10; }
+    template<class U> int k(U&&) const { return 11; }
+    int k(B&) { return 12; }                         // xvalue: no `B&`
+    int m(B&, int = 0) { return 10; }                // prvalue: no `B&`
+    int m(P&&) const { return 11; }
+};
+struct D : P {};
+
+// `T&&` from a related lvalue against the implicit copy assignment.
+struct A1 {
+    int r = 7;
+    A1& operator=(B&&) { r = 10; return *this; }
+};
+struct A2 : B {
+    int r = 7;
+    A2& operator=(B&&) { r = 10; return *this; }    // `y = x`: x is an A2
+};
+// The deduced `U&` of a template against the implicit move assignment.
+struct A3 {
+    int r = 7;
+    template<class U> A3& operator=(U&) { r = 11; return *this; }
+};
+
+int g_id = 0;
+struct E : B {
+    bool operator==(E&&) const { g_id = 10; return true; }
+};
+template<class V> bool operator==(const E&, V&&) { g_id = 11; return true; }
+
+struct Q : B {};
+template<class V> bool operator==(const Q&, const V&) { g_id = 20; return true; }
+bool operator==(Q&&, long) { g_id = 21; return true; }
+bool operator==(const B&, const B&) { g_id = 22; return true; }
+
+template<class U> int f(const U&, P&) { return 10; }
+template<class V, class... R> int f(long&&, V&&, R...) { return 11; }
+template<class V> int f(P&, V&&) { return 12; }
+
+template<class U> int t(U&, U*) { return 10; }
+int t(const B&, const int*) { return 11; }
+int t(const P&, int*) { return 12; }
+
+int n(P&) { return 10; }
+int n(...) { return 11; }
+int w(int&) { return 10; }
+int w(...) { return 11; }
+
+int main() {
+    P x; D d; const P cx{}; int i = 0;
+    // `g(P&&)` refuses the lvalue `x`: `g(const P&) const` against the
+    // template's `g<P&>(P&) const` — `P&` binds with less cv (/3.2.6).
+    if (x.g(x) != 12) return 50;
+    // `k(B&)` refuses an xvalue; the forwarding template takes it.
+    if (x.k(static_cast<P&&>(x)) != 11) return 51;
+    // `m(B&, int = 0)` refuses a prvalue; `m(P&&) const` takes it.
+    if (x.m(P{}) != 11) return 52;
+    // `operator=(B&&)` refuses an lvalue: the implicit copy runs.
+    A1 a1; A1 b1; b1.r = 0; b1 = a1;
+    if (b1.r != 7) return 53;
+    A2 a2; A2 b2; b2.r = 0; b2 = a2;
+    if (b2.r != 7) return 54;
+    // `operator=(U&)` refuses a prvalue / an xvalue: the implicit move.
+    A3 a3; a3.r = 0; a3 = A3{};
+    if (a3.r != 7) return 55;
+    A3 s3; A3 c3; c3.r = 0; c3 = static_cast<A3&&>(s3);
+    if (c3.r != 7) return 56;
+    // `E::operator==(E&&) const` refuses the lvalue `e`: the free
+    // template (const E&, V&&) is the only viable candidate.
+    E e, e2; (void)(e2 == e);
+    if (g_id != 11) return 57;
+    // `operator==(Q&&, long)` refuses the lvalue `q`.
+    Q q; long l = 0; g_id = 0; (void)(q == l);
+    if (g_id != 20) return 58;
+    // `f(long&&, V&&, R...)` cannot take the `D` lvalue at all and
+    // `f(const U&, P&)` cannot bind `P&` to an xvalue: `f(P&, V&&)`.
+    if (f(d, static_cast<P&&>(x)) != 12) return 59;
+    // `t(U&, U*)` deduces `U = P` and then refuses the xvalue.
+    if (t(static_cast<P&&>(x), &i) != 12) return 60;
+    // A non-const `P&` refuses a prvalue / an xvalue; `int&` a literal.
+    if (n(P{}) != 11) return 61;
+    if (n(static_cast<P&&>(x)) != 11) return 62;
+    if (w(1) != 11) return 63;
+    // ... and a const lvalue (cv drop), as before.
+    if (n(cx) != 11) return 64;
+    // The lvalues still bind.
+    if (n(x) != 10) return 65;
+    if (w(i) != 10) return 66;
+    return 42;
+}
