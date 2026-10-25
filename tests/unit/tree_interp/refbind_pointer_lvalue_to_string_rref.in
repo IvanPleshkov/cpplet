@@ -1,0 +1,17 @@
+// refbind S1 follow-up — a `const char*` lvalue binds `std::string&&`
+// through a temporary `std::string` ([dcl.init.ref]/5.4.1): the pair is
+// unrelated, and the converting constructor (a template taking the
+// pointer by value) takes an lvalue. The category-aware conversion
+// check must see through the `std::string` alias to the class, and
+// must not refuse just because a constructor TEMPLATE is not read.
+// Checked against g++ -std=c++23: returns 42.
+#include <string>
+
+int f(std::string&& s) { return s == "ab" ? 10 : 12; }
+int f(...) { return 11; }
+
+int main() {
+    const char* p = "ab";
+    if (f(p) != 10) return 50;
+    return 42;
+}

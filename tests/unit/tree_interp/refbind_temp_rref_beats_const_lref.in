@@ -1,0 +1,41 @@
+// refbind S1 follow-up — [over.ics.rank]/3.2.3 for an argument bound
+// through a TEMPORARY: `long&&` and `const long&` both bind a temporary
+// `long` made from an `int` lvalue, at the same rank, and the rvalue
+// reference — which binds an rvalue, the temporary — is the better
+// conversion sequence. S1 made `long&&` viable here, and without the
+// tie-break the pair tied: a free call ended "call target unresolved",
+// and a member call fell to the IR re-pick, which scored the
+// non-viable `push_back(long&, int = 0)` level with `const long&` and
+// reported an "ambiguous member" error. g++ picks the `&&` overload.
+// Checked against g++ -std=c++23: returns 42.
+int f(long&&) { return 10; }
+int f(const long&) { return 11; }
+int f(long&, int = 0) { return 12; }   // not viable: a temporary
+
+int g(int&&) { return 20; }
+int g(const int&) { return 21; }
+int g(int&, int = 0) { return 22; }
+
+int two(int&&) { return 30; }
+int two(const int&) { return 31; }
+
+struct V {
+    int push_back(const long&) { return 40; }
+    int push_back(long&&) { return 41; }
+    int push_back(long&, int = 0) { return 42; }
+};
+
+int main() {
+    int i = 0;
+    double d = 0;
+    long l = 0;
+    V v;
+    if (f(i) != 10) return 50;
+    if (g(d) != 20) return 51;
+    if (two(l) != 30) return 52;
+    if (v.push_back(i) != 41) return 53;
+    // A reference-RELATED lvalue still binds `const T&` / `T&` only.
+    if (two(i) != 31) return 54;
+    if (f(l) != 12) return 55;
+    return 42;
+}

@@ -1,0 +1,60 @@
+// refbind S1 follow-up — a class pair joined only by a USER-DEFINED
+// conversion is unrelated, so a `T&&` binds a temporary from an lvalue
+// ONLY when the conversion itself can take that lvalue. The referent
+// rank is category-blind; these conversions exist but cannot:
+//   * a converting ctor whose parameter is `P&&` (an lvalue `P` does
+//     not bind it, [dcl.init.ref]/5.4.4);
+//   * a converting ctor taking `P&` from a `const P` lvalue;
+//   * an `operator long() &&` (an lvalue cannot call it,
+//     [over.match.funcs]/4);
+//   * an `operator int&()`: its lvalue result direct-initialises the
+//     `int&&`, which /5.4.4 refuses — so `const int&` wins.
+// In each case the `T&&` candidate is not viable and the other one is
+// the pick. The first review of S1 found the first and third picking
+// the `T&&` (and the third then rejected as a hard error).
+// Checked against g++ -std=c++23: returns 42.
+struct P {
+    int v;
+};
+
+struct O {
+    int v;
+    O(P&& p) : v(p.v) {}
+};
+int f(O&&) { return 10; }
+int f(...) { return 11; }
+
+struct Q {
+    int v;
+    Q(P& p) : v(p.v) {}
+};
+int g(Q&&) { return 20; }
+int g(...) { return 21; }
+
+struct C {
+    operator long() && { return 7; }
+};
+int h(long&&) { return 30; }
+int h(...) { return 31; }
+
+struct R {
+    int x = 5;
+    operator int&() { return x; }
+};
+int k(int&&) { return 40; }
+int k(const int&) { return 41; }
+
+int main() {
+    P p{1};
+    const P cp{2};
+    C c;
+    R r;
+    if (f(p) != 11) return 50;
+    if (g(cp) != 21) return 51;
+    if (h(c) != 31) return 52;
+    if (k(r) != 41) return 53;
+    // An rvalue source does take the `&&` conversions.
+    if (f(static_cast<P&&>(p)) != 10) return 54;
+    if (h(static_cast<C&&>(c)) != 30) return 55;
+    return 42;
+}

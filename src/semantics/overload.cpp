@@ -3019,6 +3019,124 @@ Reason unknown_reason(const Node& arg_type, const Node& referent) {
     return Reason::ClassConversionNotModelled;
 }
 
+// The class a type node names (through cv / one reference), or null.
+const Declaration* class_of(const Node& t, SymbolTable& st,
+                            const Scope* scope) {
+    const Node* x = peel_ref_and_cv(&t);
+    if (!x) return nullptr;
+    // Through an alias spelling (`std::string`), the way
+    // `user_defined_conversion` reaches a class-template instance.
+    for (int hop = 0; hop < 8 && x->kind != NodeKind::TemplateId; ++hop) {
+        if (x->kind != NodeKind::NameRef
+            && x->kind != NodeKind::QualifiedName) {
+            break;
+        }
+        const Node* next = alias_target_type(*x, st, scope);
+        if (!next || next == x) break;
+        x = peel_ref_and_cv(next);
+        if (!x) return nullptr;
+    }
+    const Declaration* d = x->kind == NodeKind::TemplateId
+        ? resolve_templateid_instance(*x)
+        : resolve_class_decl(*x, st, scope);
+    if (!d || d->kind != DeclKind::Type || !d->introduced_scope) {
+        return nullptr;
+    }
+    return d;
+}
+
+// Is a user-defined conversion from an argument EXPRESSION of type
+// `arg_type` (cv `arg_cv`, category `src_lvalue`) to `referent`
+// PROVABLE — a non-explicit conversion function whose implicit object
+// parameter takes the argument, or a converting constructor whose
+// parameter binds it? `user_conversion_exists` (#1939) is that
+// question, one-sided: false means "not provable", never "absent".
+//
+// Asked for an RVALUE-reference target only, so a class source with a
+// conversion function returning an LVALUE reference (`operator int&()`)
+// is refused as not provable: [dcl.init.ref]/5.4.1 direct-initialises
+// the `int&&` from that lvalue, which /5.4.4 refuses, yet
+// `user_conversion_exists` would count it.
+// For a NON-class source (`const char*` to `std::string&&`) the target's
+// converting constructors decide; `user_conversion_exists` does not read
+// constructor TEMPLATES, so when it says no, the pair is still provable
+// when no non-template converting constructor of the target takes its
+// parameter by `&&` or by non-const `&` — every constructor the
+// category-blind rank could have found then takes an lvalue.
+bool class_has_lvalue_ref_conversion(const Declaration& cls) {
+    for (const auto& kv : cls.introduced_scope->by_name) {
+        if (kv.first.size() <= 9 || kv.first.substr(0, 9) != "operator ") {
+            continue;
+        }
+        for (const Declaration* d : kv.second) {
+            if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
+            const Node& fn = *d->ast_node;
+            if (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) {
+                continue;
+            }
+            if (fn.children.empty() || !fn.children[0]) return true;
+            const ProbeRefShape rs = probe_ref_shape(*fn.children[0]);
+            if (rs.is_ref && !rs.is_rvalue_ref) return true;
+        }
+    }
+    return false;
+}
+
+bool ctor_takes_non_lvalue_param(const Declaration& cls, const Node& to) {
+    const auto* hit = cls.introduced_scope->find_direct(cls.name);
+    if (!hit && to.kind == NodeKind::TemplateId && !to.children.empty()
+        && to.children[0]) {
+        const Node& h = *to.children[0];
+        const std::string_view bare =
+            h.kind == NodeKind::QualifiedName && !h.children.empty()
+                && h.children.back()
+            ? h.children.back()->text
+            : h.text;
+        if (!bare.empty()) hit = cls.introduced_scope->find_direct(bare);
+    }
+    if (!hit) return false;
+    for (const Declaration* d : *hit) {
+        if (!d || d->is_explicit || d->is_template || !d->ast_node) continue;
+        const Node& cd = *d->ast_node;
+        if (cd.kind != NodeKind::CtorDecl && cd.kind != NodeKind::CtorDef) {
+            continue;
+        }
+        if (cd.children.size() < 2 || !cd.children[1]
+            || cd.children[1]->kind != NodeKind::ParamList) {
+            continue;
+        }
+        if (!callable_with_one_arg(*d)) continue;
+        for (const auto& c : cd.children[1]->children) {
+            if (!c || c->kind != NodeKind::ParamDecl) continue;
+            if (c->children.empty() || !c->children[0]) return true;
+            const ProbeRefShape ps = probe_ref_shape(*c->children[0]);
+            if (ps.is_ref && (ps.is_rvalue_ref || !ps.is_const)) return true;
+            break;   // the first parameter is the one the argument binds
+        }
+    }
+    return false;
+}
+
+bool udc_takes_source(const Node& arg_type, unsigned arg_cv,
+                      const Node& referent, bool src_lvalue,
+                      SymbolTable& st, const Scope* scope,
+                      const Scope* param_scope) {
+    const Node* from = peel_ref_and_cv(&arg_type);
+    const Node* to = peel_ref_and_cv(&referent);
+    if (!from || !to) return false;
+    const Declaration* from_cls = class_of(*from, st, scope);
+    const Declaration* to_cls =
+        class_of(*to, st, param_scope ? param_scope : scope);
+    if (!from_cls && !to_cls) return false;
+    if (from_cls && class_has_lvalue_ref_conversion(*from_cls)) return false;
+    if (user_conversion_exists(*from, from_cls, *to, to_cls, st, scope,
+                               src_lvalue, (arg_cv & kCvConst) != 0,
+                               /*to_lvalue_ref=*/false)) {
+        return true;
+    }
+    return !from_cls && to_cls && !ctor_takes_non_lvalue_param(*to_cls, *to);
+}
+
 }  // namespace
 
 Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
@@ -3235,6 +3353,20 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
         case Rel::Compatible:
             return refused_soft(Reason::LvalueToRref, rank);
         case Rel::Unrelated:
+            // A pair only a USER-DEFINED conversion joins: the referent
+            // rank (`user_defined_conversion`) is category-blind, so it
+            // also counts a converting ctor taking `P&&` or an
+            // `operator long() &&` — neither callable on an lvalue
+            // ([over.match.funcs]/4, [dcl.init.ref]/5.4.4 on the ctor's
+            // own parameter). Viable only when a conversion that TAKES
+            // this lvalue (and its cv) is provable; otherwise the
+            // historical answer stands.
+            if (rb() == RefBinding::Unknown
+                && !udc_takes_source(arg_type, arg_cv, pointee,
+                                     /*src_lvalue=*/true, st, scope,
+                                     param_scope)) {
+                break;
+            }
             return via_temporary(temp_why, rank);
         case Rel::RelatedNotCompatible:   // refused above
         case Rel::Unknown:
@@ -6859,7 +6991,59 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 any_rvalue = true;
             }
         }
-        if (any_rvalue) {
+        // refbind S1 — the same rule for an argument that binds through
+        // a TEMPORARY: a `T&&` the predicate reads as ViaTemporary
+        // (`long&&` from an `int` lvalue) binds an rvalue — the
+        // temporary — so against an lvalue reference of the same rank
+        // (`const long&`, also a temporary) it is the better binding.
+        // Asked only of a NON-template candidate's concrete `&&`
+        // parameter; every other shape stays "not read". Without it the
+        // two tied and the call was ambiguous (or fell to the IR
+        // re-pick), where g++ picks the `&&` overload.
+        const std::size_t off_t = object ? 1 : 0;
+        std::vector<std::vector<char>> temp_rref(survivors.size());
+        bool any_temp = false;
+        for (std::size_t k = 0; k < survivors.size(); ++k) {
+            const Candidate& c = survivors[k];
+            if (c.is_template || c.ranks.size() != args.size() + off_t) {
+                continue;
+            }
+            const Node* fn = c.decl->ast_node;
+            if (!fn || pack_position(*c.decl) != SIZE_MAX) continue;
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                if (rvalue_arg[i] || !args[i]
+                    || i >= cached_arg_types.size() || !cached_arg_types[i]) {
+                    continue;
+                }
+                const Node* pt = param_type_at_node(*fn, static_cast<int>(i));
+                if (!pt || pt->kind != NodeKind::ReferenceType
+                    || pt->punct_id != PunctuatorId::LogicalAnd
+                    || pt->children.empty() || !is_concrete_referent(*pt)) {
+                    continue;
+                }
+                const Node& at = *cached_arg_types[i];
+                const refbind::Result rbr = refbind::ref_binding(
+                    at, top_cv_quals(at),
+                    arg_is_lvalue(*args[i], &at) ? refbind::Category::LValue
+                                                 : refbind::Category::Unknown,
+                    *pt, st, scope, c.decl->owning_scope, /*allow_udc=*/true);
+                if (rbr.verdict != refbind::Verdict::ViaTemporary) continue;
+                if (temp_rref[k].empty()) temp_rref[k].assign(args.size(), 0);
+                temp_rref[k][i] = 1;
+                any_temp = true;
+            }
+        }
+        if (any_temp) {
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                for (std::size_t k = 0; k < survivors.size(); ++k) {
+                    if (!temp_rref[k].empty() && temp_rref[k][i]) {
+                        rvalue_arg[i] = 2;   // read below, as a temporary
+                        break;
+                    }
+                }
+            }
+        }
+        if (any_rvalue || any_temp) {
             const std::size_t off = object ? 1 : 0;
             // +1 rvalue reference, -1 lvalue reference, 0 not read.
             std::vector<std::vector<int>> binds(survivors.size());
@@ -6877,6 +7061,18 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                     if (!rvalue_arg[i]) continue;
                     const Node* pt = param_type_at_node(*fn, static_cast<int>(i));
                     if (!pt) continue;
+                    if (rvalue_arg[i] == 2) {
+                        // A temporary-bound argument: +1 only for the
+                        // `&&` the predicate read as ViaTemporary, -1
+                        // for a non-template lvalue reference.
+                        if (!temp_rref[k].empty() && temp_rref[k][i]) {
+                            b[i] = 1;
+                        } else if (!td && reference_param_kind(nullptr, *pt)
+                                              == ReferenceParamKind::LValue) {
+                            b[i] = -1;
+                        }
+                        continue;
+                    }
                     switch (reference_param_kind(td, *pt)) {
                         case ReferenceParamKind::LValue:     b[i] = -1; break;
                         case ReferenceParamKind::RValue:     b[i] = 1;  break;
