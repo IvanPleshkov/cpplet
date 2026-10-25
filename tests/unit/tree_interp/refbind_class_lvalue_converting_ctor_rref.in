@@ -1,0 +1,32 @@
+// refbind S1 — a CLASS lvalue binds an rvalue reference to an unrelated
+// class through a temporary made by a converting constructor
+// ([dcl.init.ref]/5.4.1: the user-defined conversion initialises a
+// `Other` temporary, which `Other&&` binds). Only a reference-RELATED
+// lvalue is refused by /5.4.4 — so `g(P&&)` is not viable for a `P`
+// lvalue and `g(Other&&)` is the pick. Before S1 both candidates took
+// the same lvalue-to-`T&&` penalty and the cheaper referent conversion
+// (`P` → `P`, Exact) made the non-viable `g(P&&)` win.
+// Checked against g++ -std=c++23: returns 42.
+struct P {
+    int v;
+};
+
+struct Other {
+    int v;
+    Other(const P& p) : v(p.v + 1) {}
+};
+
+int f(Other&& o) { return o.v; }   // the only candidate
+
+int g(P&&) { return 10; }
+int g(Other&&) { return 11; }
+
+int main() {
+    P x{4};
+    if (f(x) != 5) return 50;
+    if (g(x) != 11) return 51;
+    if (x.v != 4) return 52;
+    // An rvalue `P` binds `P&&` directly, which beats the conversion.
+    if (g(static_cast<P&&>(x)) != 10) return 53;
+    return 42;
+}

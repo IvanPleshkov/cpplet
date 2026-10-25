@@ -75,13 +75,6 @@ enum class Reason {
     RvalueToNonConstLref,  // rvalue to a non-const `T&` (/5.2)       [soft]
     ArrayExtent,           // two known, different array extents
     IncompatibleReferent,  // no conversion from the argument to the referent
-    // Historical over-strict answers, kept so this predicate's first
-    // landing changes no number: an UNRELATED pair binds through a
-    // temporary ([dcl.init.ref]/5.4.1-2; /5.4.4 is about related types
-    // only), but the ranker refused the cv drop / charged the
-    // `T&&`-from-lvalue penalty regardless of relatedness.
-    LegacyCvGuardUnrelated,      // `const int` lvalue to `long&&`   [hard]
-    LegacyUnrelatedLvalueToRref, // `int` lvalue to `long&&`         [soft]
     // ---- Unknown ---------------------------------------------------
     DependentReferent,     // the referent is still dependent / unresolved
     AliasTemplate,         // an alias-template id: cv lives in its target

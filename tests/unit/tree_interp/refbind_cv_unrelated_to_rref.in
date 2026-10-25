@@ -1,0 +1,34 @@
+// refbind S1 — the [dcl.init.ref]/5 "referent at least as cv-qualified
+// as the initialiser" rule (#337) is about reference-RELATED types
+// only. A `const int` lvalue is unrelated to `long`: a temporary `long`
+// is copy-initialised from it and `long&&` / `const long&` bind that
+// (/5.4.1-2). Before S1 the cv guard refused the drop of `const`
+// regardless, so `g(long&&)` was not viable and `g(ci)` ended
+// unresolved (corpus free2-01358).
+// Checked against g++ -std=c++23: returns 42.
+struct P {};
+
+int g(P&) { return 10; }        // not viable: no conversion from int
+int g(long&&) { return 11; }
+
+long take(long&& r) { return r; }
+
+// Related types keep the rule: `const int` cannot bind `int&&` (cv
+// drop) nor `int&` — the by-value `long` overload wins.
+int m(int&&) { return 20; }
+int m(long) { return 21; }
+int n(int&) { return 30; }
+int n(long) { return 31; }
+
+// `const long&` was always viable here; it still is.
+int c(const long&) { return 40; }
+
+int main() {
+    const int ci = 7;
+    if (g(ci) != 11) return 50;
+    if (take(ci) != 7) return 51;
+    if (m(ci) != 21) return 52;
+    if (n(ci) != 31) return 53;
+    if (c(ci) != 40) return 54;
+    return 42;
+}

@@ -1,0 +1,39 @@
+// refbind S1 — the other side of the line: a reference-RELATED lvalue
+// (same type, or derived → base) never binds an rvalue reference
+// ([dcl.init.ref]/5.4.4), so a `const T&` sibling is the viable pick.
+// S1 made UNRELATED lvalues bind `T&&` through a temporary; these must
+// stay refused.
+// Checked against g++ -std=c++23: returns 42.
+struct B {};
+struct P : B {};
+struct D : P {};
+
+int f(P&&) { return 10; }
+int f(const P&) { return 11; }
+
+int g(B&&) { return 20; }
+int g(const B&) { return 21; }
+
+int h(int&&) { return 30; }
+int h(const int&) { return 31; }
+
+// A `const P` lvalue: related, and the cv drop is refused too.
+int k(P&&) { return 40; }
+int k(const P&) { return 41; }
+
+int main() {
+    P x;
+    D d;
+    const P cx{};
+    int i = 0;
+    if (f(x) != 11) return 50;
+    if (g(d) != 21) return 51;
+    if (g(x) != 21) return 52;
+    if (h(i) != 31) return 53;
+    if (k(cx) != 41) return 54;
+    // Rvalues of the same types do bind the `&&` overloads.
+    if (f(static_cast<P&&>(x)) != 10) return 55;
+    if (g(static_cast<D&&>(d)) != 20) return 56;
+    if (h(i + 0) != 30) return 57;
+    return 42;
+}

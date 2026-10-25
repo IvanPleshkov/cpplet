@@ -3075,11 +3075,15 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
     };
 
     // [dcl.init.ref]/5: the referent must be at least as cv-qualified
-    // as a reference-related initialiser — `int&` binding a `const
-    // int` lvalue is ill-formed, yet the referent comparison scores it
-    // `kRankCvAdjust` because `strip_const` ignores the direction
-    // (#337). Concrete referents only: `T&` / `T&&` deduce the const
-    // away legitimately.
+    // as a reference-RELATED initialiser (/5.1 for a direct binding,
+    // /5.4.4 for a temporary) — `int&` binding a `const int` lvalue is
+    // ill-formed, yet the referent comparison scores it `kRankCvAdjust`
+    // because `strip_const` ignores the direction (#337). Concrete
+    // referents only: `T&` / `T&&` deduce the const away legitimately.
+    // An UNRELATED initialiser's cv constrains nothing: a temporary of
+    // the referent type is copy-initialised from it (/5.4.1-2), which
+    // an rvalue reference or a `const` non-volatile lvalue reference
+    // binds — `const int` to `long&&` or to `const long&` is viable.
     if ((arg_cv & ~rq) != 0 && is_concrete_referent(arg_type)
         && is_concrete_referent(pointee)) {
         switch (relation(kRankIncompat)) {
@@ -3088,11 +3092,11 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
             return refused(Reason::CvDrop);
         case Rel::Unrelated:
             if (!can_temp) return refused(Reason::NonConstLrefNeedsTemp);
-            return refused(Reason::LegacyCvGuardUnrelated);
+            break;   // binds a temporary: ranked below
         case Rel::Unknown:
-            break;
+            return unknown(unknown_reason(arg_type, pointee),
+                           kRankIncompat);
         }
-        return unknown(unknown_reason(arg_type, pointee), kRankIncompat);
     }
     // [basic.type.qualifier]/2 — cv on an array applies to the ELEMENT
     // type, so `const char (&)[N]` carries its const under the
@@ -3220,14 +3224,18 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
         : (rel == Rel::RelatedNotCompatible ? Reason::TempRelatedNotCompat
                                             : Reason::TempUnrelated);
     if (rref && lv) {
-        // `T&&` doesn't bind a reference-related lvalue ([dcl.init.ref]
-        // /5.4.4) — charged the steep finite penalty so a sibling
-        // `f(const T&)` cleanly wins the lvalue case.
+        // [dcl.init.ref]/5.4.4 forbids an lvalue initialiser of `T&&`
+        // only when the two types are reference-RELATED — charged the
+        // steep finite penalty so a sibling `f(const T&)` cleanly wins
+        // the lvalue case. An UNRELATED lvalue (`int` to `long&&`, a
+        // class to `Other&&` through a converting constructor) is
+        // converted into a temporary the reference binds (/5.4.1-2), so
+        // `f(long&&)` is viable — and beats the non-viable `f(int&&)`.
         switch (rel) {
         case Rel::Compatible:
             return refused_soft(Reason::LvalueToRref, rank);
         case Rel::Unrelated:
-            return refused_soft(Reason::LegacyUnrelatedLvalueToRref, rank);
+            return via_temporary(temp_why, rank);
         case Rel::RelatedNotCompatible:   // refused above
         case Rel::Unknown:
             break;
@@ -3298,9 +3306,6 @@ const char* reason_name(Reason r) {
     case Reason::RvalueToNonConstLref: return "RvalueToNonConstLref";
     case Reason::ArrayExtent: return "ArrayExtent";
     case Reason::IncompatibleReferent: return "IncompatibleReferent";
-    case Reason::LegacyCvGuardUnrelated: return "LegacyCvGuardUnrelated";
-    case Reason::LegacyUnrelatedLvalueToRref:
-        return "LegacyUnrelatedLvalueToRref";
     case Reason::DependentReferent: return "DependentReferent";
     case Reason::AliasTemplate: return "AliasTemplate";
     case Reason::OpaqueReferent: return "OpaqueReferent";

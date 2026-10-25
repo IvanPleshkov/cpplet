@@ -1,0 +1,39 @@
+// refbind S1 — [dcl.init.ref]/5.4.4 refuses an LVALUE initialiser of an
+// rvalue reference only when the two types are reference-RELATED. An
+// lvalue of an UNRELATED type (`int` vs `long`) is converted into a
+// temporary of the referent type and the reference binds that
+// (/5.4.1-2), so `f(long&&)` is viable for an `int` lvalue — and wins
+// over the non-viable `f(int&&)`. Before S1 the ranker charged every
+// lvalue-to-`T&&` pair the same "invalid binding" penalty, related or
+// not, and picked `f(int&&)` (corpus free2-01252).
+// Checked against g++ -std=c++23: returns 42.
+int f1(int&&) { return 10; }
+int f1(long&&) { return 11; }
+
+int f2(int&&) { return 20; }
+int f2(const long&) { return 21; }
+
+int f3(long&&) { return 30; }   // the only candidate: viable
+
+// A `short` lvalue is unrelated to `int` too: both candidates bind a
+// temporary, and the promotion beats the conversion.
+int f4(int&&) { return 40; }
+int f4(long&&) { return 41; }
+
+// The temporary is a COPY: writing through the reference leaves the
+// argument alone.
+long bump(long&& r) { r += 5; return r; }
+
+int main() {
+    int i = 3;
+    short s = 1;
+    if (f1(i) != 11) return 50;
+    if (f2(i) != 21) return 51;
+    if (f3(i) != 30) return 52;
+    if (f4(s) != 40) return 53;
+    if (bump(i) != 8) return 54;
+    if (i != 3) return 55;
+    // An rvalue still binds `int&&` directly.
+    if (f1(i + 0) != 10) return 56;
+    return 42;
+}
