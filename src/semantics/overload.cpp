@@ -12652,6 +12652,24 @@ void resolve_operator(SymbolTable& st,
     // `pick_best`, `materialise_pick`) is followed by an invalidation.
     OperandTypeMemoScope operand_memo(op_node);
 
+    // refbind S2 — [over.match.oper]/3: the candidate set of `x == y`
+    // is the member, non-member and built-in candidates of `x == y`
+    // TOGETHER with the reversed rewritten candidates `y == x`, ranked
+    // in ONE comparison ([over.match.best]/2.1), and only an
+    // INDISTINGUISHABLE pair falls to the /2.8 tie-break that prefers
+    // the non-rewritten candidate. #404's "an in-order candidate beats
+    // any reversed one" took the in-order pick whatever its conversions
+    // cost, so `d == x` with `bool operator==(const B&, const P&)` (D →
+    // B a derived-to-base conversion) beat the reversed member
+    // `x.operator==(const D&)` (two exact matches). The reversed set is
+    // read only for `==` with a class-typed RIGHT operand (the #404
+    // gate `try_rewritten` keeps) and only when the in-order winner is
+    // not already an exact match on both operands.
+    const bool eq_reversible = op_node.punct_id == PunctuatorId::Equal
+        && name == "operator==" && args.size() == 2 && args[0] && args[1]
+        && operand_is_class_typed(*args[1], st, scope, &registry);
+    const Declaration* member_in_order = nullptr;
+    bool member_in_order_is_free = false;
     const Declaration* m = try_member_operator(st, args, scope, name,
                                                &registry, &diagnostics);
     operand_type_memo_invalidate();
@@ -12664,11 +12682,16 @@ void resolve_operator(SymbolTable& st,
         // where the member is viable only through an enum promotion is
         // left unresolved (the built-in-on-a-class Placeholder, loud).
         if (undecided) return;
-        op_node.resolved_decl = freer ? freer : m;
-        // An in-order candidate beats any reversed one; clear a mark a
-        // previous resolve round may have left behind (#404).
-        op_node.is_reversed_operands = false;
-        return;
+        // refbind S2 — an in-order `==` competes with its REVERSED
+        // rewritten candidates ([over.match.oper]/3.4.4): decided below,
+        // once the rewrite machinery exists.
+        if (!eq_reversible) {
+            op_node.resolved_decl = freer ? freer : m;
+            op_node.is_reversed_operands = false;
+            return;
+        }
+        member_in_order = freer ? freer : m;
+        member_in_order_is_free = freer != nullptr;
     }
 
     LookupRequest req;
@@ -12837,6 +12860,25 @@ void resolve_operator(SymbolTable& st,
     // One rewritten candidate over one operand order: member form first
     // (receiver = `cand_args[0]`), then ordinary lookup + ADL. Nothing
     // is materialised here — only the ranking's winner is (below).
+    // The implicit object parameter of member operator `d` against the
+    // receiver EXPRESSION `recv` — `object_param_rank`, the rule every
+    // member ranker applies — when the receiver's cv and category are
+    // known; otherwise (and for a static member) Exact, the historical
+    // stand-in. Derived-to-base on the object is not charged.
+    auto receiver_object_rank = [&](const Declaration& d,
+                                    const Node& recv) -> int {
+        const RecvCv cv = expr_object_cv(recv, scope, /*pointee=*/false, &st);
+        const RecvCat cat = receiver_value_category(recv, &st, scope);
+        if (cv == RecvCv::Unknown || cat == RecvCat::Unknown) {
+            return kRankExact;
+        }
+        ObjectArg obj;
+        obj.is_const = receiver_cv_has(cv, 1u);
+        obj.is_volatile = receiver_cv_has(cv, 2u);
+        obj.is_rvalue = cat == RecvCat::RValue;
+        const int r = object_param_rank(d, obj);
+        return r == kNoObjectIcs ? kRankExact : r;
+    };
     struct RewriteCand {
         bool found = false;
         const Declaration* member = nullptr;  // materialised already
@@ -12851,7 +12893,13 @@ void resolve_operator(SymbolTable& st,
             try_member_operator(st, cand_args, scope, target,
                                 &registry, &diagnostics);
         operand_type_memo_invalidate();
-        if (mem) {
+        // refbind S2 — a member the receiver cannot bind (a non-const
+        // member on a const object, a ref-qualifier against the
+        // receiver's category: `object_param_rank`) is no candidate of
+        // this order; the non-member candidates are.
+        const int mem_obj = mem && !cand_args.empty() && cand_args[0]
+            ? receiver_object_rank(*mem, *cand_args[0]) : kRankExact;
+        if (mem && mem_obj != kRankIncompat) {
             rc.found = true;
             rc.member = mem;
             if (!mem->is_template && cand_args.size() >= 1) {
@@ -12862,7 +12910,7 @@ void resolve_operator(SymbolTable& st,
                         != kRankIncompat
                     && r.size() == explicit_args.size()) {
                     // The implicit object parameter binds the receiver.
-                    rc.ranks.push_back(kRankExact);
+                    rc.ranks.push_back(mem_obj);
                     rc.ranks.insert(rc.ranks.end(), r.begin(), r.end());
                 }
             }
@@ -13330,12 +13378,83 @@ void resolve_operator(SymbolTable& st,
         return false;
     };
 
+    // refbind S2 — the in-order `==` winner's per-operand ranks (written
+    // order) against the reversed rewritten candidate's: the reversed
+    // one is taken when it is STRICTLY better (/2.1); equal ranks keep
+    // the in-order, non-rewritten candidate (/2.8). A mixed comparison
+    // is ambiguous by the standard and keeps the in-order pick, as
+    // before (one-sided: never a new rejection). `try_rewritten` then
+    // runs its own built-in competition and materialisation.
+    auto reversed_beats_in_order = [&](std::vector<int> in_ranks) -> bool {
+        if (!eq_reversible || in_ranks.size() != 2) return false;
+        if (in_ranks[0] == kRankExact && in_ranks[1] == kRankExact) {
+            return false;   // nothing is strictly better
+        }
+        const std::vector<const Node*> rev_args = {args[1], args[0]};
+        RewriteCand reversed = find_rewrite_candidate("operator==", rev_args);
+        if (!reversed.found || reversed.ranks.size() != 2) return false;
+        const std::vector<int> rev_ranks = {reversed.ranks[1],
+                                            reversed.ranks[0]};
+        return compare_ranks(rev_ranks, in_ranks) > 0;
+    };
+    auto pick_ranks = [&](const PickResult& p) -> std::vector<int> {
+        std::vector<int> r;
+        if (p.concrete) {
+            if (rank_args_vec(*p.concrete, args, st, scope, &r)
+                    == kRankIncompat) {
+                r.clear();
+            }
+        } else if (p.template_decl) {
+            SubstitutionMap mapping;
+            SubstitutionPackMap pack_mapping;
+            std::vector<NodePtr> storage;
+            if (rank_template_candidate(*p.template_decl, args, st, scope,
+                                        nullptr, mapping, pack_mapping,
+                                        storage, &r)
+                    == kRankIncompat) {
+                r.clear();
+            }
+        }
+        operand_type_memo_invalidate();
+        return r;
+    };
+    if (member_in_order) {
+        std::vector<int> in_ranks;
+        if (member_in_order_is_free) {
+            PickResult p;
+            p.concrete = member_in_order;
+            in_ranks = pick_ranks(p);
+        } else if (!member_in_order->is_template) {
+            // The receiver binds the implicit object parameter, ranked
+            // as `find_rewrite_candidate` ranks the reversed member.
+            const std::vector<const Node*> explicit_args(args.begin() + 1,
+                                                         args.end());
+            std::vector<int> r;
+            const int obj = receiver_object_rank(*member_in_order, *args[0]);
+            if (obj != kRankIncompat
+                && rank_args_vec(*member_in_order, explicit_args, st, scope, &r)
+                    != kRankIncompat
+                && r.size() == explicit_args.size()) {
+                in_ranks.push_back(obj);
+                in_ranks.insert(in_ranks.end(), r.begin(), r.end());
+            }
+            operand_type_memo_invalidate();
+        }
+        if (reversed_beats_in_order(in_ranks) && try_rewritten()) return;
+        op_node.resolved_decl = member_in_order;
+        op_node.is_reversed_operands = false;
+        return;
+    }
     if (functions.empty()) {
         try_rewritten();
         return;
     }
     PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);
     operand_type_memo_invalidate();
+    if ((pick.concrete || pick.template_decl) && eq_reversible
+        && reversed_beats_in_order(pick_ranks(pick)) && try_rewritten()) {
+        return;
+    }
     if ((pick.concrete || pick.template_decl) && builtin_beats_in_order(pick)) {
         // The built-in operator: no user candidate on the node.
         op_node.resolved_decl = nullptr;

@@ -1,0 +1,82 @@
+// refbind S2 — [over.match.oper]/3.4.4: the candidates of `x == y` are
+// the member, non-member and built-in candidates of `x == y` TOGETHER
+// with the reversed rewritten candidates `y == x`, and one ranking
+// ([over.match.best]/2.1) decides; the /2.8 tie-break (a non-rewritten
+// candidate beats a rewritten one) applies only to INDISTINGUISHABLE
+// conversion sequences. #404's "an in-order candidate beats any
+// reversed one" took the in-order pick whatever its conversions cost.
+// The reversed member also has to be callable on its receiver (a
+// non-const member is no candidate for a const object). Each case lives
+// in its own namespace so no operator leaks into another's set; the
+// expected ids are g++ -std=c++23's (overload corpus eq-00045 / 00088 /
+// 00111 / 00168 / 00183 / 00223 / 00228 for c2..c8).
+// 42 = every check held; 50 + k names the failing check.
+int g_id = 0;
+
+namespace c1 {   // reversed member (exact, exact) vs in-order (D→B, exact)
+struct B {};
+struct D;
+struct P : B { bool operator==(const D&) const { g_id = 10; return true; } };
+struct D : P {};
+bool operator==(const B&, const P&) { g_id = 11; return true; }
+int run() { P x; D d; g_id = 0; (void)(d == x); return g_id; }
+}
+namespace c2 {
+struct B {}; struct P : B {};
+template<class V> bool operator==(const P&, const V&) { g_id = 10; return true; }
+template<class V> bool operator==(P&, V&&) { g_id = 11; return true; }
+int run() { P x; g_id = 0; (void)(P{} == x); return g_id; }
+}
+namespace c3 {
+struct B {};
+struct P : B { bool operator==(P&&) { g_id = 10; return true; } };
+bool operator==(P&, const B&) { g_id = 11; return true; }
+int run() { P x; g_id = 0; (void)(P{} == x); return g_id; }
+}
+namespace c4 {
+struct B {}; struct P : B {};
+bool operator==(P&, P) { g_id = 10; return true; }
+bool operator==(const B&, const B&) { g_id = 11; return true; }
+int run() { P x; g_id = 0; (void)(P{} == x); return g_id; }
+}
+namespace c5 {
+struct B {};
+struct P : B { bool operator==(P&&) const { g_id = 10; return true; } };
+bool operator==(int, P&&) { g_id = 11; return true; }
+template<class V> bool operator==(const B&, const V&) { g_id = 12; return true; }
+int run() { P x; g_id = 0; (void)(P{} == x); return g_id; }
+}
+namespace c6 {   // the reversed member is non-const: no candidate on `cx`
+struct B {};
+struct P : B { bool operator==(long) { g_id = 10; return true; } };
+bool operator==(int, const B&) { g_id = 11; return true; }
+int run() { const P cx{}; long l = 0; g_id = 0; (void)(l == cx); return g_id; }
+}
+namespace c7 {   // in-order free (exact, exact) ties the reversed member
+struct B {};
+struct P : B { bool operator==(P&) const { g_id = 10; return true; } };
+template<class U> bool operator==(const U&, P&) { g_id = 11; return true; }
+bool operator==(P&, const P&) { g_id = 12; return true; }
+int run() { P x; g_id = 0; (void)(x == P{}); return g_id; }
+}
+namespace c8 {   // equal conversions: the non-rewritten candidate (/2.8)
+struct B {};
+struct P : B {
+    template<class U> bool operator==(const U&) { g_id = 10; return true; }
+    bool operator==(int) const { g_id = 11; return true; }
+};
+bool operator==(int, P) { g_id = 12; return true; }
+int run() { const P cx{}; long l = 0; g_id = 0; (void)(l == cx); return g_id; }
+}
+
+int main() {
+    if (c1::run() != 10) return 50;
+    if (c2::run() != 11) return 51;
+    if (c3::run() != 10) return 52;
+    if (c4::run() != 10) return 53;
+    if (c5::run() != 10) return 54;
+    if (c6::run() != 11) return 55;
+    if (c7::run() != 12) return 56;
+    if (c8::run() != 12) return 57;
+    return 42;
+}
