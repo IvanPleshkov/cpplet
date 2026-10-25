@@ -1,0 +1,88 @@
+// refbind S3 review — [expr.ref]/6.2 + [expr.sub]/2: `E.m` (a
+// non-static data member of non-reference type) is an XVALUE when `E`
+// is an xvalue or a prvalue, and `E.arr[i]` follows `E.arr`;
+// `is_lvalue_expr_shape` reads every `.` access as an lvalue. Once S3
+// refused a `T&&` bound to a PROVEN lvalue, that misreading made
+// `g(A{{4}}.m)` with `g(M&&)` / `g(char*)` run `g(char*)` on an `M`
+// (review probes e02 e02a e02c e02d f04). The ranker's `arg_category`
+// now reads the object's category; a member of reference type, a
+// static member and `p->m` stay lvalues, and an object whose category
+// cannot be proven gives Unknown, never an lvalue verdict. The same fix
+// makes `int&&` / `M&&` win over a by-value or `M&` sibling for such an
+// argument (probes p07 e10-e12), as g++ -std=c++23 does.
+// 42 = every check held; 50 + k names the failing check.
+#include <utility>
+
+namespace e02 {   // M&& vs char*
+struct M { int v; };
+struct A { M m; M arr[2]; };
+int g(M&& m) { return m.v; }
+int g(char*) { return 2; }
+A mk() { return A{{9}, {{11}, {12}}}; }
+int run() {
+    A a{{3}, {{11}, {12}}};
+    if (g(std::move(a).m) != 3) return 50;
+    if (g(A{{4}, {{0}, {0}}}.m) != 4) return 51;
+    if (g(mk().m) != 9) return 52;
+    if (g(static_cast<A&&>(a).m) != 3) return 53;
+    if (g(mk().arr[1]) != 12) return 54;
+    return 0;
+}
+}
+namespace e02d {  // int&& vs char*
+struct A { int m; };
+int g(int&& m) { return m; }
+int g(char*) { return 2; }
+A mk() { return A{9}; }
+int run() {
+    A a{3};
+    if (g(mk().m) != 9) return 55;
+    if (g(static_cast<A&&>(a).m) != 3) return 56;
+    return 0;
+}
+}
+namespace e10 {   // int&& vs long
+struct A { int m; };
+int g(int&&) { return 1; }
+int g(long) { return 2; }
+A mk() { return A{9}; }
+int run() {
+    A a{1};
+    if (g(mk().m) != 1) return 57;
+    if (g(A{9}.m) != 1) return 58;
+    if (g(static_cast<A&&>(a).m) != 1) return 59;
+    return 0;
+}
+}
+namespace p07 {   // M& vs M&&; the lvalue shapes keep `M&`
+struct M { int v; };
+struct A { M m; int i; static M s; M& r; };
+M A::s{};
+int g(M&) { return 1; }
+int g(M&&) { return 2; }
+int gi(int&) { return 1; }
+int gi(int&&) { return 2; }
+M gm{};
+A mk() { return A{{}, 0, gm}; }
+int run() {
+    A a{{}, 0, gm};
+    if (g(a.m) != 1) return 60;
+    if (g(std::move(a).m) != 2) return 61;
+    if (g(A{{}, 0, gm}.m) != 2) return 62;
+    if (g(mk().m) != 2) return 63;
+    if (gi(std::move(a).i) != 2) return 64;
+    A* pa = &a;
+    if (g(pa->m) != 1) return 65;
+    if (g(std::move(a.m)) != 2) return 66;
+    if (g(mk().r) != 1) return 67;       // a reference member: lvalue
+    return 0;
+}
+}
+
+int main() {
+    if (int r = e02::run()) return r;
+    if (int r = e02d::run()) return r;
+    if (int r = e10::run()) return r;
+    if (int r = p07::run()) return r;
+    return 42;
+}

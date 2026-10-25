@@ -5023,7 +5023,146 @@ refbind::Category proven_rvalue_category(const Node& arg,
     return refbind::Category::Unknown;
 }
 
-refbind::Category arg_category(const Node& arg, const Node* inferred) {
+refbind::Category arg_category(const Node& arg, const Node* inferred,
+                               SymbolTable& st, const Scope* scope,
+                               int depth = 0);
+
+// refbind S3 review — the category of a built-in member access `E.m` or
+// subscript `E.arr[i]`, which `is_lvalue_expr_shape` reads as an lvalue
+// whatever `E` is. [expr.ref]/6.2: `E.m` for a non-static data member
+// of non-reference type is an lvalue when `E` is an lvalue and an XVALUE
+// otherwise (a prvalue `E` is materialised, [class.temporary]/2.6); a
+// member of reference type and a static member are lvalues ([expr.ref]
+// /6.1, /6.2's static case); `E->m` is an lvalue. [expr.sub]/2: an
+// array subscript follows the array operand's category (a pointer
+// operand: an lvalue). `answered` is false when `e` is not such a shape
+// (the caller keeps the general answer). Unknown whenever the object's
+// category or the member's declaration cannot be read — never an lvalue
+// verdict on an object not proven to be one, which `ref_binding` would
+// turn into a hard `LvalueToRref` refusal (`g(A{}.m)` with `g(M&&)` ran
+// a `g(char*)` sibling on an `M`).
+refbind::Category member_access_category(const Node& e, SymbolTable& st,
+                                         const Scope* scope, int depth,
+                                         bool& answered) {
+    using refbind::Category;
+    answered = false;
+    if (value_category::operator_call_result_category(e)
+        != value_category::OpCallCategory::Builtin) {
+        return Category::Unknown;   // a user-defined operator: not ours
+    }
+    auto peel = [](const Node* x) {
+        while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()) {
+            x = x->children[0].get();
+        }
+        return x;
+    };
+    if (e.kind == NodeKind::MemberAccess) {
+        if (e.punct_id != PunctuatorId::Dot || e.is_destructor_name
+            || e.children.size() != 2 || !e.children[0] || !e.children[1]) {
+            return Category::Unknown;   // `->` etc.: the shape rule's
+        }
+        answered = true;
+        const Node& obj = *e.children[0];
+        // A call object (`v.front().m`) needs its inferred type: an
+        // unpinned call's category is read off its declared return type.
+        NodePtr obj_t;
+        if (peel(&obj) && peel(&obj)->kind == NodeKind::CallExpr) {
+            obj_t = infer_operand_type(obj, st, scope);
+        }
+        const Category oc =
+            arg_category(obj, obj_t.get(), st, scope, depth + 1);
+        if (oc == Category::LValue) return Category::LValue;
+        const Node& mem = *e.children[1];
+        const Declaration* d = mem.resolved_decl;
+        if (!d && mem.kind == NodeKind::NameRef && !mem.text.empty()) {
+            NodePtr ot = infer_operand_type(obj, st, scope);
+            const Declaration* cls =
+                ot ? refbind::class_of(*ot, st, scope) : nullptr;
+            if (cls && cls->introduced_scope) {
+                if (const auto* hit = cls->introduced_scope->find_direct(mem.text);
+                    hit && hit->size() == 1) {
+                    d = hit->front();
+                }
+            }
+        }
+        if (!d) return Category::Unknown;
+        if (d->kind != DeclKind::Variable) {
+            answered = false;   // a member function: not a data member
+            return Category::Unknown;
+        }
+        if (d->is_static_member) return Category::LValue;
+        const Node* decl = d->ast_node;
+        const Node* t = decl && !decl->children.empty()
+            ? decl->children[0].get() : nullptr;
+        if (!t || !decl || (decl->kind != NodeKind::FieldDecl
+                            && decl->kind != NodeKind::BitFieldDecl
+                            && decl->kind != NodeKind::VarDecl)) {
+            return Category::Unknown;
+        }
+        if (value_category::is_lvalue_ref_type(t)) return Category::LValue;
+        {
+            const Node* r = t;
+            while (r && r->kind == NodeKind::QualifiedType
+                   && !r->children.empty()) {
+                r = r->children[0].get();
+            }
+            if (r && r->kind == NodeKind::ReferenceType) {
+                return Category::LValue;   // `T&&` member: /6.1 too
+            }
+        }
+        if (!value_category::type_provably_non_reference(t)
+            && t->kind != NodeKind::ArrayType) {
+            return Category::Unknown;   // an alias may name a reference
+        }
+        if (oc == Category::XValue || oc == Category::PRValue) {
+            return Category::XValue;
+        }
+        return Category::Unknown;
+    }
+    if (e.kind == NodeKind::SubscriptExpr) {
+        if (e.children.empty() || !e.children[0]) return Category::Unknown;
+        const Node* base = peel(e.children[0].get());
+        if (!base || (base->kind != NodeKind::MemberAccess
+                      && base->kind != NodeKind::SubscriptExpr)) {
+            return Category::Unknown;   // a named array / a pointer: lvalue
+        }
+        answered = true;
+        const Category bc = arg_category(*base, nullptr, st, scope, depth + 1);
+        if (bc == Category::LValue) return Category::LValue;
+        NodePtr bt = infer_operand_type(*base, st, scope);
+        const Node* b = bt.get();
+        if (b && b->kind == NodeKind::ReferenceType && !b->children.empty()) {
+            b = b->children[0].get();
+        }
+        while (b && b->kind == NodeKind::QualifiedType && !b->children.empty()) {
+            b = b->children[0].get();
+        }
+        if (b && b->kind == NodeKind::PointerType) return Category::LValue;
+        if (b && b->kind == NodeKind::ArrayType
+            && (bc == Category::XValue || bc == Category::PRValue)) {
+            return Category::XValue;
+        }
+        return Category::Unknown;
+    }
+    return Category::Unknown;
+}
+
+refbind::Category arg_category(const Node& arg, const Node* inferred,
+                               SymbolTable& st, const Scope* scope,
+                               int depth) {
+    const Node* e = &arg;
+    while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    if (depth < 16
+        && (e->kind == NodeKind::MemberAccess
+            || e->kind == NodeKind::SubscriptExpr)) {
+        bool answered = false;
+        const refbind::Category c =
+            member_access_category(*e, st, scope, depth, answered);
+        if (answered) return c;
+    }
     if (arg_is_lvalue(arg, inferred)) return refbind::Category::LValue;
     return proven_rvalue_category(arg, inferred);
 }
@@ -5120,7 +5259,7 @@ int rank_args_vec(const Declaration& cand,
             inferred_local = std::move(undecayed);
             inferred_view = inferred_local.get();
         }
-        const refbind::Category cat = arg_category(*args[i], inferred_view);
+        const refbind::Category cat = arg_category(*args[i], inferred_view, st, scope);
         const Node* rank_arg = inferred_view;
         const Node* rank_param = param_type;
         by_value_param_views(rank_arg, rank_param);   // #1818
@@ -6467,7 +6606,7 @@ int rank_template_candidate(const Declaration& cand,
         int r = 0;
         if (inferred) {
             const refbind::Category cat =
-                arg_category(*args[arg_i], inferred.get());
+                arg_category(*args[arg_i], inferred.get(), st, scope);
             const Node* rank_arg = inferred.get();
             const Node* rank_param = sub.tree.get();
             by_value_param_views(rank_arg, rank_param);   // #1818
@@ -7214,7 +7353,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 }
                 const Node& at = *cached_arg_types[i];
                 const refbind::Result rbr = refbind::ref_binding(
-                    at, top_cv_quals(at), arg_category(*args[i], &at),
+                    at, top_cv_quals(at), arg_category(*args[i], &at, st, scope),
                     *pt, st, scope, c.decl->owning_scope, /*allow_udc=*/true);
                 if (rbr.verdict != refbind::Verdict::ViaTemporary) continue;
                 if (temp_rref[k].empty()) temp_rref[k].assign(args.size(), 0);
@@ -7668,7 +7807,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
             if (source) {
                 const int rank = conversion_rank(*source, *t, st, scope,
                     target_scope, false,
-                    arg_category(*list.children[0], source.get()));
+                    arg_category(*list.children[0], source.get(), st, scope));
                 if (rank != kRankIncompat && rank < kRankUserConversion) {
                     ListConversion result;
                     result.rank = rank;
@@ -7705,7 +7844,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         by_value_param_views(a, p);
         ListConversion result;
         result.rank = conversion_rank(*a, *p, st, scope, ps, true,
-            arg_category(arg, source.get()));
+            arg_category(arg, source.get(), st, scope));
         if (class_decl_for_type(*p, st, ps, registry)
             && (result.rank == kRankIncompat
                 || !class_decl_for_type(*a, st, scope, registry)))
@@ -7880,7 +8019,7 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     const Node* p = param;
     by_value_param_views(a, p);
     const int copy_rank = conversion_rank(*a, *p, st, scope, winner->owning_scope, false,
-            arg_category(arg, source.get()));
+            arg_category(arg, source.get(), st, scope));
     // Only a standard sequence may precede this converting constructor.
     // The legacy reference ranker can return an invalid-binding penalty
     // (99 for an incompatible lvalue bound to a class-template T&&),
@@ -13166,7 +13305,7 @@ void resolve_operator(SymbolTable& st,
                 const bool is_cls =
                     operand_is_class_typed(*a, st, scope, &registry)
                     && !operand_is_enum_typed(*a, st, scope, &registry);
-                const refbind::Category cat = arg_category(*a, t);
+                const refbind::Category cat = arg_category(*a, t, st, scope);
                 int best = kRankIncompat;
                 auto probe = [&](const std::vector<const Node*>& ts) {
                     for (const Node* p : ts) {
