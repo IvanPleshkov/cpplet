@@ -1,0 +1,55 @@
+// refbind S4 (#2273) — VALID calls next to the verdict's proofs, each
+// a shape whose refusal it must not claim: a `mutable` member of a
+// const object, a by-copy capture of a mutable lambda, a named rvalue
+// reference at `T&`, a call returning `int&`, a referent `const` hidden
+// behind a typedef (binds an rvalue), a reference collapsed through an
+// alias (`IR&&` is `int&`), a `const int` prvalue at `int&&` (its cv is
+// dropped, [expr.type]/2), an `int` lvalue at `long&&` (a temporary of
+// an UNRELATED type), a converting constructor reached by `const P2&`,
+// `P2&&` and by value, an inherited constructor, a braced argument, a
+// default argument, and a C variadic. Each check returns its own code
+// (50 + n) on failure; g++ -std=c++23 returns 42.
+int f(int&) { return 1; }
+struct S { mutable int m = 0; };
+int g_i = 0;
+int& get() { return g_i; }
+typedef const int CI;
+int ci_ref(CI&) { return 2; }
+using IR = int&;
+int collapse(IR&&) { return 3; }
+const int make() { return 4; }
+int rref(int&&) { return 4; }
+int widen(long&&) { return 5; }
+struct P2 { int v; P2(int x) : v(x) {} };
+struct Q2 : P2 { using P2::P2; };
+int by_cref(const P2& p) { return p.v; }
+int by_rref(P2&& p) { return p.v; }
+int by_val(P2 p) { return p.v; }
+int inh(const Q2& q) { return q.v; }
+struct Agg { int a; };
+int agg(Agg x) { return x.a; }
+int dflt(int&, int = 0) { return 6; }
+int ellip(...) { return 7; }
+int main() {
+    const S cs{};
+    if (f(cs.m) != 1) return 50;
+    int x = 0;
+    if ([x]() mutable { return f(x); }() != 1) return 51;
+    int&& rr = 1;
+    if (f(rr) != 1) return 52;
+    if (f(get()) != 1) return 53;
+    if (ci_ref(1) != 2) return 54;
+    int i = 0;
+    if (collapse(i) != 3) return 55;
+    if (rref(make()) != 4) return 56;
+    if (widen(i) != 5) return 57;
+    if (by_cref(8) != 8) return 58;
+    if (by_rref(i) != 0) return 59;
+    if (by_val(9) != 9) return 60;
+    if (inh(10) != 10) return 61;
+    if (agg({11}) != 11) return 62;
+    if (dflt(i) != 6) return 63;
+    const int ci = 0;
+    if (ellip(ci) != 7) return 64;
+    return 42;
+}

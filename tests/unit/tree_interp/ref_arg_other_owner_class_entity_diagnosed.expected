@@ -1,1 +1,1 @@
-<unknown>:5:38: error: no matching function for call to 'g' with argument types (Box<B::Inner>); candidates: g(Box<A::Inner>&)
+<unknown>:5:38: error: no matching function for call to 'g' with argument types (Box<B::Inner>); candidates: g(Box<A::Inner>&) [argument 1: cannot bind non-const lvalue reference 'Box<A::Inner>&' to a value of type 'Box<B::Inner>']

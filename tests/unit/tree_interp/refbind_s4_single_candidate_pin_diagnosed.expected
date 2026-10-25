@@ -1,0 +1,3 @@
+<unknown>:16:12: error: no matching function for call to 'take' with argument types (int); candidates: take(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:16:22: error: no matching function for call to 'need' with argument types (int); candidates: need(P) [argument 1: no implicit conversion from 'int' to 'P']
+<unknown>:16:32: error: no matching function for call to 'two' with argument types (int); candidates: two(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int'], two() [takes 0 arguments, 1 given]

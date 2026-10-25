@@ -1,0 +1,61 @@
+// refbind S4 (#2273) — the verdict speaks only when EVERY candidate is
+// proven non-viable: one viable sibling, an implicitly-declared special
+// member, a template, a conversion the proof cannot rule out, or an
+// unused instance member keeps the call alive, and the right candidate
+// runs. Each check returns its own code (50 + n) on the wrong pick; g++
+// -std=c++23 returns 42.
+struct B { int v = 1; };
+struct P : B { int r = 0; };
+int f(int&) { return 1; }
+int f(const int&) { return 2; }
+int g(int&&) { return 3; }
+int g(const int&) { return 4; }
+int h(P&) { return 5; }
+int h(const B&) { return 6; }
+template<class T> int t(T&&) { return 7; }
+int t(int&) { return 8; }
+int g_i = 0;
+struct Conv { operator int&() { return g_i; } };
+int c(int&) { return 9; }
+struct S {
+    int m(int&) { return 10; }
+    int m(const int&) const { return 11; }
+};
+struct A {
+    int r = 0;
+    A& operator=(int&) { r = 12; return *this; }
+};
+struct Q { int r = 0; };
+int operator+(Q&, Q&) { return 13; }
+int operator+(const Q&, const Q&) { return 14; }
+template<class T> struct W {
+    int used() { return 15; }
+    int unused() { const T k{}; return f2(k); }
+    static int f2(int&) { return 0; }
+};
+int main() {
+    const int ci = 0;
+    int i = 0;
+    const P cx{};
+    if (f(ci) != 2) return 50;
+    if (g(i) != 4) return 51;
+    if (h(cx) != 6) return 52;
+    if (t(ci) != 7) return 53;
+    Conv cv;
+    if (c(cv) != 9) return 54;
+    const S cs{};
+    if (cs.m(i) != 11) return 55;
+    A a;
+    A src;
+    src.r = 40;
+    a = src;                       // the implicit copy assignment
+    if (a.r != 40) return 56;
+    a = i;                         // operator=(int&)
+    if (a.r != 12) return 57;
+    const Q cq{};
+    Q q;
+    if (q + cq != 14) return 58;
+    W<int> w;
+    if (w.used() != 15) return 59;
+    return 42;
+}

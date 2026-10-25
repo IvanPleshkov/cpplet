@@ -1,0 +1,20 @@
+// refbind S4 (#2273) — overloaded operators whose every candidate
+// refuses a const operand: a free binary `operator+`, a member
+// compound `operator+=` and a free unary `operator-`. `P` has no
+// conversion function, so no built-in candidate exists either
+// ([over.built]); before S4 the unpinned operator ran as a built-in on
+// a class (cpplet returned 0). g++ -std=c++23: "no match for
+// 'operator+'" etc.
+struct P {
+    int r = 0;
+    P& operator+=(P& o) { r += o.r; return *this; }
+};
+int operator+(P&, P&) { return 10; }
+int operator-(P&) { return 11; }
+int main() {
+    const P cx{};
+    P y;
+    int a = y + cx;
+    y += cx;
+    return a + (-cx);
+}

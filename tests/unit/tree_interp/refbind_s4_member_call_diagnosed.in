@@ -1,0 +1,20 @@
+// refbind S4 (#2273) — the member-call form. The receiver's cv and
+// category are known, so every candidate is judged with its implicit
+// object parameter as well: `g(int&)` and `g(long&)` both refuse a
+// `const int` argument, and `h(int&&) const` refuses the lvalue `i`
+// while `h(int&) &&` refuses the lvalue object. Before S4 the null
+// pick fell to the IR's `repick_method_by_score`, which chose among
+// the refused candidates by name, blind to category and cv. g++
+// -std=c++23 rejects both calls (no matching function).
+struct S {
+    int g(int&) { return 10; }
+    int g(long&) { return 11; }
+    int h(int&&) const { return 12; }
+    int h(int&) && { return 13; }
+};
+int main() {
+    S s;
+    const int ci = 1;
+    int i = 0;
+    return s.g(ci) + s.h(i);
+}

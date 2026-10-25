@@ -1,8 +1,11 @@
 // #1940 (3) — a scalar at a class-reference parameter with NO converting
 // constructor at all is ill-formed (clang: no viable conversion). The
 // bool used to be bound as the `V` and `v.tag` trapped deep in the
-// callee (or read garbage); now the argument is a loud Placeholder
-// "no conversion from bool to V" at the call.
+// callee (or read garbage); then the argument was a loud Placeholder
+// "no conversion from bool to V" at the call, and since refbind S4
+// (#2273) the call is rejected at compile time: `V` has no converting
+// constructor and `bool` no conversion function, so `const V&` cannot
+// bind it (g++: invalid initialization of reference).
 struct V {
     int tag;
     V() : tag(0) {}

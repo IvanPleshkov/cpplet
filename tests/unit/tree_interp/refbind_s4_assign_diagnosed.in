@@ -1,0 +1,23 @@
+// refbind S4 (#2273) — `operator=`. `P` declares a copy assignment
+// operator (`operator=(P&)`), which suppresses the implicit copy and
+// move ones ([class.copy.assign]/2, /4), so its two user overloads are
+// the whole candidate set and both refuse a const lvalue. `Q` declares
+// none: the implicit pair is listed, and refuses an `int` that no
+// constructor of `Q` converts. Before S4 the null pick fell to the IR's
+// `operator=` fallback, which ran `operator=(P&)` by name. g++
+// -std=c++23: "binding reference of type 'P&' to 'const P' discards
+// qualifiers" / "no match for 'operator='".
+struct P {
+    int r = 7;
+    P& operator=(P&) { r = 10; return *this; }
+    P& operator=(P&&) { r = 11; return *this; }
+};
+struct Q { int v = 0; };
+int main() {
+    const P cx{};
+    P y;
+    y = cx;
+    Q q;
+    q = 5;
+    return y.r + q.v;
+}

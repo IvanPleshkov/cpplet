@@ -1156,6 +1156,12 @@ struct NodePayload {
     // under the same body-use ownership as the flag above. 0 = not
     // stamped; otherwise 1 + the longest template-parameter list.
     std::uint16_t excess_template_args_accepted = 0;
+    // refbind S4 (#2273): on a call's callee NameRef / QualifiedName (or
+    // a member call's method name) whose every candidate the resolve walk
+    // PROVED non-viable, in an INSTANCE body (where the walk records no
+    // verdict). Lowered as an error under the same body-use ownership as
+    // the two flags above — and never re-picked by name.
+    bool call_proven_unviable = false;
     // #2240: on a RequiresExpr, the scope it is WRITTEN in (stamped by
     // build_scopes) — the context its requirements' access checks belong
     // to. A payload field, so every substituted copy keeps it.

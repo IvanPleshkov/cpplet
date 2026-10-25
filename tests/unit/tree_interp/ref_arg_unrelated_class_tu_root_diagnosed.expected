@@ -1,1 +1,1 @@
-<unknown>:11:34: error: no matching function for call to 'g' with argument types (C); candidates: g(A&)
+<unknown>:11:34: error: no matching function for call to 'g' with argument types (C); candidates: g(A&) [argument 1: cannot bind non-const lvalue reference 'A&' to a value of type 'C']

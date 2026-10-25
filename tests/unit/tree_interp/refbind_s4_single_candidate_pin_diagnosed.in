@@ -1,0 +1,17 @@
+// refbind S4 (#2273) — a call whose ONLY candidate refuses its
+// argument. Ordinary lookup pins that candidate before overload
+// resolution runs, and before S4 a refusal of a reference binding
+// (rather than #1394's `X&`-to-class shape) left the pin in place: the
+// call ran `take(int&&)` on an lvalue. Also by value: `need(P)` from an
+// `int`, which no converting constructor of `P` accepts; and a sibling
+// that takes too few parameters (`two()`), proven non-viable by arity
+// next to `two(int&&)`. g++ -std=c++23 rejects each call.
+struct P { int v = 0; };
+int take(int&&) { return 10; }
+int need(P) { return 11; }
+int two(int&&) { return 12; }
+int two() { return 13; }
+int main() {
+    int i = 0;
+    return take(i) + need(i) + two(i);
+}

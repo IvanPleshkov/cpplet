@@ -1,0 +1,4 @@
+<unknown>:15:12: error: no matching function for call to 'f' with argument types (int); candidates: f(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:15:19: error: no matching function for call to 'f' with argument types (int&&); candidates: f(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:15:27: error: no matching function for call to 'g' with argument types (P); candidates: g(P&&) [argument 1: cannot bind rvalue reference 'P&&' to an lvalue of type 'P']
+<unknown>:15:34: error: no matching function for call to 'h' with argument types (P); candidates: h(B&&) [argument 1: cannot bind rvalue reference 'B&&' to an lvalue of type 'P']

@@ -1,2 +1,0 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "no conversion from (Bool) to (Struct V)" (at 14:17)
-  #0 main called from <entry>

@@ -1,0 +1,4 @@
+<unknown>:15:12: error: no matching function for call to 'f' with argument types (int); candidates: f(int&) [argument 1: cannot bind non-const lvalue reference 'int&' to an rvalue of type 'int']
+<unknown>:15:19: error: no matching function for call to 'g' with argument types (P); candidates: g(P&) [argument 1: cannot bind non-const lvalue reference 'P&' to an rvalue of type 'P']
+<unknown>:15:28: error: no matching function for call to 'g' with argument types (P); candidates: g(P&) [argument 1: cannot bind non-const lvalue reference 'P&' to an rvalue of type 'P']
+<unknown>:15:53: error: no matching function for call to 'k' with argument types (int); candidates: k(long int&) [argument 1: cannot bind non-const lvalue reference 'long int&' to a value of type 'int']

@@ -1,0 +1,19 @@
+// refbind S4 (#2273) — a non-const `T&` cannot bind a const lvalue
+// ([dcl.init.ref]/5.1: the referent is less cv-qualified than the
+// initialiser), for a fundamental referent, a class referent and a base
+// referent of a derived argument. Before S4 semantics refused every
+// candidate SILENTLY and the call kept the pin ordinary lookup gave it:
+// `f(ci)` ran `f(int&)` (and with a `long&` sibling, the IR re-picked
+// among the refused two). g++ -std=c++23: "binding reference of type
+// 'int&' to 'const int' discards qualifiers" on each call.
+struct B {};
+struct P : B {};
+int f(int&) { return 10; }
+int f(long&) { return 11; }
+int g(P&) { return 12; }
+int h(B&) { return 13; }
+int main() {
+    const int ci = 1;
+    const P cx{};
+    return f(ci) + g(cx) + h(cx);
+}

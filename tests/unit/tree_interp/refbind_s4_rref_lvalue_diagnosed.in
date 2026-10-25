@@ -1,0 +1,16 @@
+// refbind S4 (#2273) — `T&&` cannot bind an lvalue of a reference-
+// related type ([dcl.init.ref]/5.4.4): a named `int`, a named rvalue
+// reference (an lvalue, [expr.prim.id.unqual]/3), a class lvalue and a
+// derived-class lvalue at a base `B&&`. g++ -std=c++23: "cannot bind
+// rvalue reference of type 'int&&' to lvalue of type 'int'".
+struct B {};
+struct P : B {};
+int f(int&&) { return 10; }
+int g(P&&) { return 11; }
+int h(B&&) { return 12; }
+int main() {
+    int i = 0;
+    int&& rr = 1;
+    P x;
+    return f(i) + f(rr) + g(x) + h(x);
+}

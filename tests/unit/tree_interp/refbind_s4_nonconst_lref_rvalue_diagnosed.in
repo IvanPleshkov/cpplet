@@ -1,0 +1,16 @@
+// refbind S4 (#2273) — a non-const `T&` cannot bind an rvalue
+// ([dcl.init.ref]/5.2): a literal, a class prvalue `P{}`, an xvalue
+// `static_cast<P&&>(x)`, and a fundamental argument whose conversion
+// to `long` would need a temporary. Every candidate is refused for a
+// proven reason, so the call is reported instead of running one of
+// them. g++ -std=c++23: "cannot bind non-const lvalue reference of type
+// 'int&' to an rvalue of type 'int'" (and likewise for the others).
+struct P { int v = 0; };
+int f(int&) { return 10; }
+int g(P&) { return 11; }
+int k(long&) { return 12; }
+int main() {
+    P x;
+    int i = 0;
+    return f(1) + g(P{}) + g(static_cast<P&&>(x)) + k(i);
+}

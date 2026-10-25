@@ -8965,6 +8965,492 @@ bool param_provably_cannot_bind(const Node& param_type, const Node& arg_type,
     return class_binds_only_its_own_type(acls);
 }
 
+// ---- refbind S4 (#2273) — the PROOF, widened to the predicate ----------
+//
+// `param_provably_cannot_bind` above proves one shape (a plain `X&` to a
+// class). S4 lets every refusal `refbind::ref_binding` makes HARD count as
+// a proof too — but only where the refusal's own inputs are proven, since
+// a loud verdict on a VALID program is a compile error while silence is
+// only the status quo:
+//   * both types are spelled with nothing an alias could hide (a cv, a
+//     reference, a template argument): fundamental types, pointers to
+//     them, and names pinned straight to a complete non-template class or
+//     enumeration (`verdict_type_is_written`);
+//   * a refusal that reads the argument's category reads a PROVEN one: a
+//     named variable, or a member access `member_access_category` proves
+//     (`lvalue_proven_for_verdict`); `arg_category`'s rvalue answers are
+//     proofs already (refbind S2);
+//   * a refusal of an UNRELATED pair (no conversion of the argument to
+//     the referent at all, or one only a temporary could carry) also
+//     needs that no user-defined conversion can reach the referent: no
+//     conversion function on the argument's class (or its bases), and —
+//     where the reference can bind a temporary — no converting
+//     constructor on the referent's class.
+// One unreadable thing answers false, and the caller goes silent for the
+// whole call.
+
+// A type spelled without any alias hop, through cv / one reference (the
+// argument side) / pointers, down to a fundamental type or a name pinned
+// straight to a complete, non-template class or enumeration.
+bool verdict_type_is_written(const Node* t, bool allow_ref) {
+    if (!t) return false;
+    if (allow_ref && t->kind == NodeKind::ReferenceType) {
+        if (t->children.empty() || !t->children[0]) return false;
+        t = t->children[0].get();
+    }
+    for (int depth = 0; t && depth < 16; ++depth) {
+        while (t && t->kind == NodeKind::QualifiedType) {
+            if (t->children.empty() || !t->children[0]
+                || (t->keyword_id != KeywordId::Const
+                    && t->keyword_id != KeywordId::Volatile)) {
+                return false;
+            }
+            t = t->children[0].get();
+        }
+        if (!t || t->is_dependent) return false;
+        switch (t->kind) {
+        case NodeKind::PointerType:
+            if (t->children.empty() || !t->children[0]) return false;
+            t = t->children[0].get();
+            continue;
+        case NodeKind::BuiltinType:
+            return t->keyword_id != KeywordId::Auto
+                && t->keyword_id != KeywordId::Decltype;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            if (value_category::alias_hop_through_pin(t)) return false;
+            const Node* leaf = t;
+            if (t->kind == NodeKind::QualifiedName && !t->resolved_decl
+                && !t->children.empty() && t->children.back()) {
+                leaf = t->children.back().get();
+            }
+            const Declaration* d = leaf->resolved_decl;
+            if (!d || d->kind != DeclKind::Type || d->is_dependent
+                || d->template_decl_node || !d->ast_node) {
+                return false;
+            }
+            if (d->ast_node->kind == NodeKind::EnumDecl) return true;
+            return d->ast_node->kind == NodeKind::ClassDecl
+                && d->introduced_scope;
+        }
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
+// The complete class a WRITTEN type names at its top (through cv and one
+// reference), or null for a fundamental / pointer / enumeration type.
+const Declaration* verdict_class_of(const Node* t) {
+    if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || (t->kind != NodeKind::NameRef
+               && t->kind != NodeKind::QualifiedName)) {
+        return nullptr;
+    }
+    const Node* leaf = t;
+    if (t->kind == NodeKind::QualifiedName && !t->resolved_decl
+        && !t->children.empty() && t->children.back()) {
+        leaf = t->children.back().get();
+    }
+    const Declaration* d = leaf->resolved_decl;
+    if (!d || d->kind != DeclKind::Type || !d->ast_node
+        || d->ast_node->kind != NodeKind::ClassDecl) {
+        return nullptr;
+    }
+    return d;
+}
+
+const Node* verdict_class_body(const Declaration& cls) {
+    if (!cls.ast_node) return nullptr;
+    for (const auto& c : cls.ast_node->children) {
+        if (c && c->kind == NodeKind::ClassBody) return c.get();
+    }
+    return nullptr;
+}
+
+// Every base specifier of `cls` resolved to a complete non-template
+// class (`Declaration::bases` silently leaves out the ones it could not
+// resolve, so the count is compared against the written specifiers).
+bool verdict_bases_known(const Declaration& cls) {
+    if (!cls.ast_node) return false;
+    std::size_t specs = 0;
+    for (const auto& c : cls.ast_node->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) ++specs;
+        if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& b : c->children) {
+                if (b && b->kind == NodeKind::BaseSpec) ++specs;
+            }
+        }
+    }
+    if (specs != cls.bases.size()) return false;
+    for (const Declaration* b : cls.bases) {
+        if (!b || b->template_decl_node || !b->introduced_scope
+            || !b->ast_node || b->ast_node->kind != NodeKind::ClassDecl) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// No conversion function ([class.conv.fct]) anywhere in `cls` or its
+// bases — so no expression of the class converts to anything but its
+// own type and its bases ([over.best.ics], [dcl.init.ref]/5.1.2, 5.3.2).
+// A member template, an unresolved base or a missing body answers false.
+bool class_has_no_conversion_function(const Declaration& cls, int depth) {
+    if (depth > 32 || !cls.introduced_scope || !verdict_bases_known(cls)) {
+        return false;
+    }
+    const Node* body = verdict_class_body(cls);
+    if (!body) return false;
+    for (const auto& m : body->children) {
+        if (m && m->kind == NodeKind::TemplateDecl) return false;
+    }
+    for (const auto& kv : cls.introduced_scope->by_name) {
+        if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ") {
+            for (const Declaration* d : kv.second) {
+                if (d && d->kind == DeclKind::Function) return false;
+            }
+        }
+    }
+    for (const Declaration* b : cls.bases) {
+        if (!class_has_no_conversion_function(*b, depth + 1)) return false;
+    }
+    return true;
+}
+
+// No converting constructor ([class.conv.ctor]) in `cls`: every
+// user-declared constructor is not callable with one argument, or is a
+// non-explicit copy / move constructor (`[cv] X&` / `[cv] X&&`) — which
+// [over.best.ics]/4 does not consider for this conversion. No
+// constructor template, no `explicit` one-argument constructor (see
+// below) and no inheriting `using` may exist at all.
+bool class_has_no_converting_ctor(const Declaration& cls) {
+    const Node* body = verdict_class_body(cls);
+    if (!body || !cls.introduced_scope) return false;
+    for (const auto& m : body->children) {
+        if (!m) continue;
+        if (m->kind == NodeKind::TemplateDecl
+            || m->kind == NodeKind::UsingDecl) {
+            return false;
+        }
+    }
+    const auto* hit = cls.introduced_scope->find_direct(cls.name);
+    if (!hit) return true;
+    for (const Declaration* d : *hit) {
+        if (!d || d->kind != DeclKind::Function) continue;
+        if (d->is_template) return false;
+        if (!d->ast_node) return false;
+        const Node& cd = *d->ast_node;
+        if (cd.kind != NodeKind::CtorDecl && cd.kind != NodeKind::CtorDef) {
+            continue;
+        }
+        if (!callable_with_one_arg(*d)) continue;
+        // An `explicit` one-argument constructor converts nothing in a
+        // copy-initialisation, but the IR's copy-initialisation check
+        // names it ("the only constructor ... is explicit"), which says
+        // more than this verdict would: left to it.
+        if (d->is_explicit) return false;
+        const Node* p0 = param_type_at(*d, 0);
+        if (!p0) return false;
+        if (p0->kind != NodeKind::ReferenceType || p0->children.empty()) {
+            return false;   // `X(int)`, `X(X)`: converting (or unread)
+        }
+        const Node* r = p0->children[0].get();
+        while (r && r->kind == NodeKind::QualifiedType && !r->children.empty()) {
+            r = r->children[0].get();
+        }
+        if (!r || (r->kind != NodeKind::NameRef
+                   && r->kind != NodeKind::QualifiedName)) {
+            return false;
+        }
+        const Node* leaf = r;
+        if (r->kind == NodeKind::QualifiedName && !r->resolved_decl
+            && !r->children.empty() && r->children.back()) {
+            leaf = r->children.back().get();
+        }
+        if (leaf->resolved_decl != &cls && leaf->text != cls.name) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The argument expression is PROVABLY an lvalue: a named variable (or
+// parameter), or a member access whose category `member_access_category`
+// proves. `arg_category`'s LValue answer is the general lvalue SHAPE
+// rule, which a ranking may read but a verdict does not.
+bool lvalue_proven_for_verdict(const Node& arg, SymbolTable& st,
+                               const Scope* scope) {
+    const Node* e = &arg;
+    while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    if (e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName) {
+        const Declaration* d = e->resolved_decl;
+        if (!d && e->kind == NodeKind::QualifiedName && !e->children.empty()
+            && e->children.back()) {
+            d = e->children.back()->resolved_decl;
+        }
+        return d && d->kind == DeclKind::Variable;
+    }
+    if (e->kind == NodeKind::MemberAccess) {
+        bool answered = false;
+        const refbind::Category c =
+            member_access_category(*e, st, scope, 0, answered);
+        return answered && c == refbind::Category::LValue;
+    }
+    return false;
+}
+
+bool verdict_type_is_class(const Node* t) {
+    if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t && verdict_class_of(t) != nullptr;
+}
+
+// refbind S4 — does argument `arg` (type `at`) PROVABLY not initialise
+// parameter `pt` of candidate `cand`? On true, `why` says why, in words.
+bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
+                              const Declaration& cand, SymbolTable& st,
+                              const Scope* scope, std::string& why) {
+    const std::string ps = spell_for_verdict(pt);
+    // An expression has no reference type ([expr.type]/1): the reason
+    // names the argument's type without the one the ranker may carry.
+    const std::string as = spell_for_verdict(
+        at.kind == NodeKind::ReferenceType && !at.children.empty()
+            && at.children[0] ? *at.children[0] : at);
+    if (ps == "?" || as == "?") return false;
+    // The #1394 proof reads class-template specialisations by their
+    // canonical spelling, which an instance body's half-substituted
+    // member types can get wrong (`tget<U, Tail...>::at(s.tail_)` in
+    // std/variant): TU-root walks only.
+    if (g_record_unviable && param_provably_cannot_bind(pt, at, st, scope)) {
+        why = "cannot bind non-const lvalue reference '" + ps
+              + "' to a value of type '" + as + "'";
+        return true;
+    }
+    const Node* e = &arg;
+    while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    if (e->kind == NodeKind::InitList || e->kind == NodeKind::StringLit) {
+        return false;
+    }
+    if (tree_has_dependent_name_ref(pt) || tree_has_dependent_name_ref(at)
+        || tree_has_dependent_name_ref(arg)) {
+        return false;
+    }
+    if (pt.kind != NodeKind::ReferenceType) {
+        // A BY-VALUE parameter is copy-initialised from the argument
+        // ([dcl.init]/17.6): with a class on either side only a
+        // user-defined conversion joins two types that are not the same
+        // class or derived from it. Read only where none can exist; two
+        // non-class types are the ranker's business (a null pointer
+        // constant converts to a pointer, which a type cannot show).
+        if (!verdict_type_is_written(&pt, false)
+            || !verdict_type_is_written(&at, true)) {
+            return false;
+        }
+        const Declaration* pc = verdict_class_of(&pt);
+        const Declaration* ac = verdict_class_of(&at);
+        if (!pc && !ac) return false;
+        if (pc && ac && (pc == ac || is_derived_from(ac, pc))) return false;
+        if (ac && !class_has_no_conversion_function(*ac, 0)) return false;
+        if (pc && !class_has_no_converting_ctor(*pc)) return false;
+        why = "no implicit conversion from '" + as + "' to '" + ps + "'";
+        return true;
+    }
+    if (pt.children.empty() || !pt.children[0]) return false;
+    // An unstamped ReferenceType is UNDEFINED (CLAUDE.md landmines).
+    if (pt.punct_id != PunctuatorId::Amp
+        && pt.punct_id != PunctuatorId::LogicalAnd) {
+        return false;
+    }
+    const Node& referent = *pt.children[0];
+    if (!verdict_type_is_written(&referent, false)
+        || !verdict_type_is_written(&at, true)) {
+        return false;
+    }
+    const refbind::Category cat = arg_category(arg, &at, st, scope);
+    const refbind::Result r = refbind::ref_binding(
+        at, top_cv_quals(at), cat, pt, st, scope,
+        cand.owning_scope, /*allow_udc=*/true);
+    if (r.verdict != refbind::Verdict::NotViable || !r.hard) return false;
+    const bool rref = pt.punct_id == PunctuatorId::LogicalAnd;
+    const unsigned rq = top_cv_quals(referent);
+    const bool can_temp =
+        rref || ((rq & kCvConst) != 0 && (rq & kCvVolatile) == 0);
+    const bool lv = cat == refbind::Category::LValue
+        && lvalue_proven_for_verdict(arg, st, scope);
+    const bool rv = cat == refbind::Category::XValue
+        || cat == refbind::Category::PRValue;
+    // An unrelated pair: no user-defined conversion may reach the
+    // referent — none out of the argument's class, and none into the
+    // referent's class where the reference could bind its temporary.
+    auto no_udc = [&]() {
+        if (const Declaration* ac = verdict_class_of(&at)) {
+            if (!class_has_no_conversion_function(*ac, 0)) return false;
+        }
+        if (can_temp) {
+            if (const Declaration* pc = verdict_class_of(&referent)) {
+                if (!class_has_no_converting_ctor(*pc)) return false;
+            }
+        }
+        return true;
+    };
+    using refbind::Reason;
+    switch (r.reason) {
+    case Reason::CvDrop:
+        // A related initialiser less cv-qualified than the referent. A
+        // non-class PRVALUE has its cv dropped ([expr.type]/2), so the
+        // refusal stands only for a reference that cannot take a
+        // temporary at all, or a proven lvalue / xvalue / class object.
+        if (!can_temp || lv || cat == refbind::Category::XValue
+            || (cat == refbind::Category::PRValue
+                && verdict_type_is_class(&at))) {
+            why = "binding reference '" + ps + "' to "
+                  + (lv ? "an lvalue" : "a value") + " of type '" + as
+                  + "' discards qualifiers";
+            return true;
+        }
+        return false;
+    case Reason::NonConstLrefNeedsTemp:
+        if (!no_udc()) return false;
+        why = std::string("cannot bind ")
+              + ((rq & kCvVolatile) != 0 && (rq & kCvConst) != 0
+                     ? "volatile" : "non-const")
+              + " lvalue reference '" + ps + "' to a value of type '" + as
+              + "'";
+        return true;
+    case Reason::VolatileLrefFromRvalue:
+        if (!rv || !no_udc()) return false;
+        why = "cannot bind volatile lvalue reference '" + ps
+              + "' to an rvalue of type '" + as + "'";
+        return true;
+    case Reason::RelatedLvalueToRref:
+    case Reason::LvalueToRref:
+        if (!lv) return false;
+        why = "cannot bind rvalue reference '" + ps
+              + "' to an lvalue of type '" + as + "'";
+        return true;
+    case Reason::RvalueToNonConstLref:
+        if (!rv) return false;
+        why = "cannot bind non-const lvalue reference '" + ps
+              + "' to an rvalue of type '" + as + "'";
+        return true;
+    case Reason::IncompatibleReferent: {
+        // No conversion at all. A pointer referent is never read here:
+        // a null pointer constant (`0`) converts to it, and its TYPE is
+        // all the ranker saw.
+        const Node* rc = &referent;
+        while (rc && rc->kind == NodeKind::QualifiedType
+               && !rc->children.empty()) {
+            rc = rc->children[0].get();
+        }
+        if (!rc || rc->kind == NodeKind::PointerType) return false;
+        if (!no_udc()) return false;
+        std::string rs = spell_for_verdict(referent);
+        if (rs == "?") return false;
+        why = "no implicit conversion from '" + as + "' to '" + rs + "'";
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+// refbind S4 — is non-template candidate `d` PROVABLY not viable for
+// `args` (explicit arguments only; `arg_types` the ranker's inferred
+// types, parallel)? Proven reasons: too many arguments for a parameter
+// list without `...`, or one argument `arg_provably_cannot_bind`. On
+// true, `why` names the reason; false is silence, never "viable".
+bool candidate_provably_nonviable(const Declaration& d,
+                                  const std::vector<const Node*>& args,
+                                  const std::vector<NodePtr>& arg_types,
+                                  SymbolTable& st, const Scope* scope,
+                                  std::string& why) {
+    if (d.kind != DeclKind::Function || d.is_template || !d.ast_node) {
+        return false;
+    }
+    if (is_ctor_decl(d) || decl_has_c_ellipsis(d)) return false;
+    const int pc = param_count(d);
+    const int pmin = param_count_min(d);
+    if (pc < 0 || pmin < 0) return false;
+    if (args.size() > static_cast<std::size_t>(pc)) {
+        why = "takes " + std::to_string(pc) + " argument"
+              + (pc == 1 ? "" : "s") + ", "
+              + std::to_string(args.size()) + " given";
+        return true;
+    }
+    // Fewer than the non-defaulted parameters: a default argument may
+    // live on another declaration ([dcl.fct.default]/4) — not read.
+    if (args.size() < static_cast<std::size_t>(pmin)) return false;
+    if (arg_types.size() != args.size()) return false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* pt = param_type_at(d, static_cast<int>(i));
+        const Node* at = arg_types[i].get();
+        if (!pt) return false;
+        if (tree_has_dependent_name_ref(*pt)) return false;
+        if (!at || !args[i]) continue;
+        std::string w;
+        if (arg_provably_cannot_bind(*pt, *at, *args[i], d, st, scope, w)) {
+            why = "argument " + std::to_string(i + 1) + ": " + w;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The message tail shared by every S4 verdict: `cands` (each spelled
+// candidate with its proven reason), capped at four.
+std::string verdict_candidate_list(
+        const std::vector<std::pair<std::string, std::string>>& cands) {
+    std::string msg;
+    const std::size_t cap = 4;
+    for (std::size_t i = 0; i < cands.size() && i < cap; ++i) {
+        if (i) msg += ", ";
+        msg += cands[i].first + " [" + cands[i].second + "]";
+    }
+    if (cands.size() > cap) {
+        msg += ", ... (" + std::to_string(cands.size() - cap) + " more)";
+    }
+    return msg;
+}
+
+// The argument types of a call, spelled for the message; false when one
+// has no type, is still dependent or has no canonical identity — the
+// same refusals `note_unviable_call` has always made.
+bool verdict_arg_list(const std::vector<const Node*>& args,
+                      const std::vector<NodePtr>& arg_types,
+                      std::string& out) {
+    if (arg_types.size() != args.size()) return false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (!args[i]) return false;
+        const Node* t = arg_types[i].get();
+        if (!t) return false;
+        if (tree_has_dependent_name_ref(*args[i])) return false;
+        if (tree_has_dependent_name_ref(*t)) return false;
+        std::string s;
+        if (!canonical::spell(*t, s) || s.empty()) return false;
+        if (i) out += ", ";
+        out += s;
+    }
+    return true;
+}
+
 // #2133 — a member use on a concrete class whose using-declaration of
 // `name` names a base instance lookup cannot determine
 // (`class_using_set_undecided`): its set still holds a base TEMPLATE's
@@ -9166,16 +9652,44 @@ void note_excess_explicit_args(Node& callee,
 // and a single unreadable thing abandons the whole call: a false
 // rejection is a compile error on valid code, while silence is only
 // the status quo.
-void note_unviable_call(const Node& callee,
+// refbind S4 — where a proven verdict goes: the TU-root walk RECORDS it
+// (drained by `report_unviable_calls` once the fixpoint converged); an
+// instance-body walk, which records nothing (eager instantiation, see
+// `resolve_one_instance_tree`), STAMPS `stamp_on` instead, and the
+// lowerer reports it only for a body it actually lowers — so neither
+// path leaves the null pick to an IR re-pick by name.
+bool unviable_verdict_wanted() {
+    return g_record_unviable || g_instance_body_depth > 0;
+}
+
+void record_or_stamp_unviable(Node& stamp_on, const Node& at,
+                              std::string message) {
+    if (g_record_unviable) {
+        UnviableCall rec;
+        rec.loc.line = static_cast<std::uint32_t>(at.start_loc.line);
+        rec.loc.column = static_cast<std::uint32_t>(at.start_loc.column);
+        rec.message = std::move(message);
+        g_unviable_calls.push_back(std::move(rec));
+    } else if (g_instance_body_depth > 0) {
+        stamp_on.call_proven_unviable = true;
+    }
+}
+
+void note_unviable_call(Node& callee,
                         const std::vector<const Node*>& args,
                         const std::vector<const Declaration*>& functions,
                         const PickProbe& probe,
                         SymbolTable& st,
                         const Scope* scope) {
-    if (!g_record_unviable || probe.undecided) return;
+    if (!unviable_verdict_wanted() || probe.undecided) return;
     // A call in an uninstantiated template body is ranked against
-    // arguments that do not exist yet.
-    if (g_template_body_depth > 0) return;
+    // arguments that do not exist yet; a call inside a requirement fails
+    // the requirement, not the program; and a body under
+    // `g_verdict_mute_depth` is judged through its closure-class copy.
+    if (g_template_body_depth > 0 || g_requirement_depth > 0
+        || g_verdict_mute_depth > 0) {
+        return;
+    }
     // The callee must NAME the candidate set. A TemplateId callee adds
     // explicit-argument filtering on top of the ranker, and a callable
     // object / expression callee is not a name at all.
@@ -9201,63 +9715,359 @@ void note_unviable_call(const Node& callee,
     // that [dcl.init.ref] forbids binding — a plain `X&` to a class,
     // against an argument of a provably different type that cannot
     // convert. One candidate we cannot prove abandons the whole call.
+    //
+    // refbind S4 (#2273) — the proof is `candidate_provably_nonviable`:
+    // the #1394 `X&` shape, every HARD `refbind::ref_binding` refusal
+    // whose inputs are themselves proven, or too many arguments. A
+    // candidate whose refusal is Unknown, unmodelled or dependent keeps
+    // the whole call silent, as before.
+    std::vector<std::pair<std::string, std::string>> proven;
     for (const Declaration* d : functions) {
         if (!d || d->kind != DeclKind::Function) return;
         // A template candidate's parameters are patterns, not types:
         // deduction, not [dcl.init.ref], decides them.
         if (d->is_template) return;
-        if (decl_has_c_ellipsis(*d)) return;
-        const int pc = param_count(*d);
-        if (pc < 0) return;
-        if (pc != static_cast<int>(args.size())) {
-            // Not a candidate the ranker judged on types (defaults /
-            // arity): it carries no proof either way.
+        std::string why;
+        if (!candidate_provably_nonviable(*d, args, probe.arg_types, st,
+                                          scope, why)) {
             return;
         }
-        bool proved = false;
-        for (std::size_t i = 0; i < args.size() && !proved; ++i) {
-            const Node* pt = param_type_at(*d, static_cast<int>(i));
-            const Node* at = probe.arg_types[i].get();
-            if (!pt || !at) continue;
-            if (tree_has_dependent_name_ref(*pt)) return;
-            proved = param_provably_cannot_bind(*pt, *at, st, scope);
-        }
-        if (!proved) return;
+        proven.emplace_back(candidate_spelling(*d), std::move(why));
     }
 
+    // No type, still dependent, or no canonical identity: silence.
     std::string arg_list;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        if (!args[i]) return;
-        const Node* t = probe.arg_types[i].get();
-        // No type at all — the ranker had nothing to rank.
-        if (!t) return;
-        // Still dependent, on either side: "not yet", not "never".
-        if (tree_has_dependent_name_ref(*args[i])) return;
-        if (tree_has_dependent_name_ref(*t)) return;
-        // No canonical identity — the same refusal `registry_key()`
-        // gives an unresolved or half-formed type node.
-        std::string s;
-        if (!canonical::spell(*t, s) || s.empty()) return;
-        if (i) arg_list += ", ";
-        arg_list += s;
-    }
+    if (!verdict_arg_list(args, probe.arg_types, arg_list)) return;
 
     std::string msg = "no matching function for call to '"
                       + callee_spelling(callee) + "' with argument types ("
-                      + arg_list + "); candidates: ";
-    const std::size_t cap = 4;
-    for (std::size_t i = 0; i < functions.size() && i < cap; ++i) {
-        if (i) msg += ", ";
-        msg += candidate_spelling(*functions[i]);
-    }
-    if (functions.size() > cap) {
-        msg += ", ... (" + std::to_string(functions.size() - cap) + " more)";
-    }
+                      + arg_list + "); candidates: "
+                      + verdict_candidate_list(proven);
+    record_or_stamp_unviable(callee, callee, std::move(msg));
+}
 
+// The object of a member call, in words: "a const lvalue".
+std::string verdict_object_spelling(const ObjectArg& object) {
+    std::string s = object.is_const ? "a const" : "a non-const";
+    if (object.is_volatile) s += " volatile";
+    s += object.is_rvalue ? " rvalue object" : " lvalue object";
+    return s;
+}
+
+// refbind S4 (#2273) — the member-call twin of `note_unviable_call`:
+// the receiver's cv and category are KNOWN (`object`), nothing was
+// picked, the ranker refused every candidate, and each refusal is
+// PROVEN — the implicit object parameter cannot bind the object
+// (`object_param_rank`, #2043's proof) or one argument cannot bind its
+// parameter (`candidate_provably_nonviable`). Before S4 this call stayed
+// unpinned and the IR's `repick_method_by_score` chose among the same
+// candidates by name, blind to category and cv.
+void note_unviable_member_call(Node& method, std::string_view name,
+                               const std::vector<const Declaration*>& fns,
+                               const std::vector<const Node*>& args,
+                               const PickProbe& probe,
+                               const ObjectArg& object,
+                               SymbolTable& st, const Scope* scope) {
+    if (!unviable_verdict_wanted() || g_template_body_depth > 0
+        || g_requirement_depth > 0 || g_verdict_mute_depth > 0) {
+        return;
+    }
+    if (probe.undecided || probe.ambiguous || probe.viable != 0
+        || probe.arity_matches <= 0 || fns.empty()) {
+        return;
+    }
+    if (probe.arg_types.size() != args.size()) return;
+    std::vector<std::pair<std::string, std::string>> proven;
+    for (const Declaration* d : fns) {
+        if (!d || d->kind != DeclKind::Function || d->is_template) return;
+        std::string why;
+        if (object_param_rank(*d, object) == kRankIncompat) {
+            why = "its implicit object parameter cannot bind "
+                  + verdict_object_spelling(object);
+        } else if (!candidate_provably_nonviable(*d, args, probe.arg_types,
+                                                 st, scope, why)) {
+            return;
+        }
+        proven.emplace_back(candidate_spelling(*d), std::move(why));
+    }
+    std::string arg_list;
+    if (!verdict_arg_list(args, probe.arg_types, arg_list)) return;
+    record_or_stamp_unviable(method, method,
+        "no matching member function for call to '"
+        + std::string(name) + "' on " + verdict_object_spelling(object)
+        + " with argument types (" + arg_list + "); candidates: "
+        + verdict_candidate_list(proven));
+}
+
+// Is `d` a user-declared COPY assignment operator of `cls`
+// ([class.copy.assign]/1: a non-template `operator=` with exactly one
+// parameter of type `X`, `X&`, `const X&`, `volatile X&` or `const
+// volatile X&`)? Declaring one suppresses BOTH implicit assignment
+// operators: the copy one outright, the move one by /4.
+bool is_user_copy_assignment(const Declaration& d, const Declaration& cls) {
+    if (d.kind != DeclKind::Function || d.is_template) return false;
+    if (param_count(d) != 1 || decl_has_c_ellipsis(d)) return false;
+    const Node* p = param_type_at(d, 0);
+    if (!p) return false;
+    if (p->kind == NodeKind::ReferenceType) {
+        if (p->punct_id != PunctuatorId::Amp || p->children.empty()) {
+            return false;
+        }
+        p = p->children[0].get();
+    }
+    while (p && p->kind == NodeKind::QualifiedType && !p->children.empty()) {
+        p = p->children[0].get();
+    }
+    if (!p || p->kind != NodeKind::NameRef) return false;
+    return p->resolved_decl == &cls;
+}
+
+// refbind S4 (#2273) — `x = y` on a class object whose `operator=`
+// overloads ALL provably refuse. The candidate set is the class's own
+// `operator=` declarations ([over.match.oper]/3.1; an assignment
+// operator is never a non-member, and there is no built-in candidate
+// for a class left operand, [over.built]/19), plus the implicitly-
+// declared copy / move assignment operators unless the class declares a
+// copy assignment operator itself (which suppresses both). Each written
+// candidate is refused by its implicit object parameter (receiver cv /
+// category known) or by `candidate_provably_nonviable` on the right
+// operand; the implicit pair by the receiver's cv, or by a right operand
+// that converts to the class in no way at all.
+// Before S4 the null pick fell to the IR's `operator=` fallback, which
+// ran one of the refused overloads by name.
+void note_unviable_assignment(const Node& op_node,
+                              const std::vector<const Node*>& args,
+                              SymbolTable& st, const Scope* scope,
+                              const InstanceRegistry* registry) {
+    if (!g_record_unviable || g_template_body_depth > 0
+        || g_requirement_depth > 0 || g_verdict_mute_depth > 0) {
+        return;
+    }
+    if (args.size() != 2 || !args[0] || !args[1]) return;
+    if (tree_has_dependent_name_ref(*args[0])
+        || tree_has_dependent_name_ref(*args[1])) {
+        return;
+    }
+    NodePtr lhs_t = infer_operand_type(*args[0], st, scope, registry);
+    if (!lhs_t || !verdict_type_is_written(lhs_t.get(), true)) return;
+    const Declaration* cls = verdict_class_of(lhs_t.get());
+    if (!cls || !cls->introduced_scope
+        || cls->introduced_scope->kind != ScopeKind::Class) {
+        return;
+    }
+    std::vector<Declaration*> own;
+    class_own_member_set(cls->introduced_scope, "operator=", own);
+    bool user_copy = false;
+    std::vector<const Declaration*> fns;
+    for (const Declaration* d : own) {
+        if (!d || d->kind != DeclKind::Function || d->is_template) return;
+        // A using-declared base `operator=` joins the set from another
+        // class: not read.
+        if (d->owning_scope != cls->introduced_scope) return;
+        if (is_user_copy_assignment(*d, *cls)) user_copy = true;
+        fns.push_back(d);
+    }
+    // The receiver, as far as it is PROVEN: its cv from its written type,
+    // its category from the expression.
+    bool object_known = false;
+    ObjectArg object;
+    {
+        const unsigned cv = top_cv_quals(*lhs_t);
+        object.is_const = (cv & kCvConst) != 0;
+        object.is_volatile = (cv & kCvVolatile) != 0;
+        const refbind::Category c =
+            arg_category(*args[0], lhs_t.get(), st, scope);
+        if (c == refbind::Category::LValue
+            && lvalue_proven_for_verdict(*args[0], st, scope)) {
+            object_known = true;
+        } else if (c == refbind::Category::XValue
+                   || c == refbind::Category::PRValue) {
+            object.is_rvalue = true;
+            object_known = true;
+        }
+    }
+    const std::vector<const Node*> rhs{args[1]};
+    std::vector<NodePtr> rhs_t;
+    rhs_t.push_back(infer_operand_type(*args[1], st, scope, registry));
+    if (!rhs_t[0]) return;
+    std::vector<std::pair<std::string, std::string>> proven;
+    for (const Declaration* d : fns) {
+        std::string why;
+        if (object_known && object_param_rank(*d, object) == kRankIncompat) {
+            why = "its implicit object parameter cannot bind "
+                  + verdict_object_spelling(object);
+        } else if (!candidate_provably_nonviable(*d, rhs, rhs_t, st, scope,
+                                                 why)) {
+            return;
+        }
+        proven.emplace_back(candidate_spelling(*d), std::move(why));
+    }
+    if (!user_copy) {
+        // The implicitly-declared copy / move assignment operators are
+        // candidates too ([class.copy.assign]/2-4 — the copy one, maybe
+        // defined as deleted, whenever no copy assignment is declared).
+        // Both are non-const, unqualified members taking `[const] X&` /
+        // `X&&`: refused for a const / volatile object, or when the
+        // right operand does not convert to `X` at all — not `X` or a
+        // class derived from it, no conversion function out of its
+        // class, no converting constructor of `X`.
+        std::string why;
+        if (object.is_const || object.is_volatile) {
+            why = std::string("its implicit object parameter cannot bind a ")
+                  + (object.is_const ? "const" : "volatile") + " object";
+        } else {
+            const Node* rt = rhs_t[0].get();
+            if (!verdict_type_is_written(rt, true)) return;
+            const Declaration* rc = verdict_class_of(rt);
+            if (rc && (rc == cls || is_derived_from(rc, cls))) return;
+            if (rc && !class_has_no_conversion_function(*rc, 0)) return;
+            if (!class_has_no_converting_ctor(*cls)) return;
+            const Node* e = args[1];
+            while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+                   && e->children[0]) {
+                e = e->children[0].get();
+            }
+            if (e->kind == NodeKind::InitList) return;
+            why = "no implicit conversion from '" + spell_for_verdict(*rt)
+                  + "' to '" + std::string(cls->name) + "'";
+        }
+        const std::string cn(cls->name);
+        proven.emplace_back("operator=(const " + cn + "&) (implicit)", why);
+        proven.emplace_back("operator=(" + cn + "&&) (implicit)", why);
+    }
+    if (proven.empty()) return;
+    std::string arg_list;
+    if (!verdict_arg_list(rhs, rhs_t, arg_list)) return;
     UnviableCall rec;
-    rec.loc.line = static_cast<std::uint32_t>(callee.start_loc.line);
-    rec.loc.column = static_cast<std::uint32_t>(callee.start_loc.column);
-    rec.message = std::move(msg);
+    rec.loc.line = static_cast<std::uint32_t>(op_node.start_loc.line);
+    rec.loc.column = static_cast<std::uint32_t>(op_node.start_loc.column);
+    rec.message = "no viable 'operator=' for assignment to an object of type '"
+        + spell_for_verdict(*lhs_t) + "' from argument type (" + arg_list
+        + "); candidates: " + verdict_candidate_list(proven);
+    g_unviable_calls.push_back(std::move(rec));
+}
+
+// refbind S4 (#2273) — an overloaded operator (`a + b`, `-a`, `a += b`)
+// none of whose candidates is viable, every refusal PROVEN. The set of
+// [over.match.oper]/3 is complete only where it can be read whole:
+//   * the member candidates — the left operand's class's OWN `operator@`
+//     set (a class with bases that declares none is not read);
+//   * the non-member candidates — `functions`, the visible + ADL set
+//     `resolve_operator` ranked;
+//   * no built-in candidate ([over.built]): every class operand has no
+//     conversion function, so no operand converts to anything a built-in
+//     operator takes;
+//   * no rewritten candidate: comparisons (`==` `!=` `<` `>` `<=` `>=`
+//     `<=>`, [over.match.oper]/3.4) are not judged here, nor are the
+//     operators whose built-in reading needs no conversion (`,`, unary
+//     `&`), the postfix forms (their dummy `int`), and `=` `->` `[]`
+//     `()` `&&` `||`.
+void note_unviable_operator(const Node& op_node,
+                            const std::vector<const Node*>& args,
+                            std::string_view name,
+                            const std::vector<const Declaration*>& functions,
+                            SymbolTable& st, const Scope* scope,
+                            const InstanceRegistry* registry) {
+    if (!g_record_unviable || g_template_body_depth > 0
+        || g_requirement_depth > 0 || g_verdict_mute_depth > 0) {
+        return;
+    }
+    if (op_node.kind != NodeKind::BinaryOp && op_node.kind != NodeKind::UnaryOp) {
+        return;
+    }
+    static const char* const kNotJudged[] = {
+        "operator==", "operator!=", "operator<", "operator>", "operator<=",
+        "operator>=", "operator<=>", "operator,", "operator=", "operator->",
+        "operator->*", "operator[]", "operator()", "operator&&",
+        "operator||", "operator++", "operator--",
+    };
+    for (const char* n : kNotJudged) {
+        if (name == n) return;
+    }
+    if (op_node.kind == NodeKind::UnaryOp && name == "operator&") return;
+    if (args.empty() || args.size() > 2) return;
+    std::vector<NodePtr> types;
+    bool any_class = false;
+    for (const Node* a : args) {
+        if (!a || tree_has_dependent_name_ref(*a)) return;
+        NodePtr t = infer_operand_type(*a, st, scope, registry);
+        if (!t || !verdict_type_is_written(t.get(), true)) return;
+        if (const Declaration* c = verdict_class_of(t.get())) {
+            if (!class_has_no_conversion_function(*c, 0)) return;
+            any_class = true;
+        }
+        types.push_back(std::move(t));
+    }
+    if (!any_class) return;
+    std::vector<std::pair<std::string, std::string>> proven;
+    // The member candidates of the left operand's class.
+    if (const Declaration* lc = verdict_class_of(types[0].get())) {
+        if (!lc->introduced_scope
+            || lc->introduced_scope->kind != ScopeKind::Class) {
+            return;
+        }
+        std::vector<Declaration*> own;
+        class_own_member_set(lc->introduced_scope, name, own);
+        if (own.empty() && !lc->bases.empty()) return;
+        ObjectArg object;
+        bool object_known = false;
+        const unsigned cv = top_cv_quals(*types[0]);
+        object.is_const = (cv & kCvConst) != 0;
+        object.is_volatile = (cv & kCvVolatile) != 0;
+        const refbind::Category c =
+            arg_category(*args[0], types[0].get(), st, scope);
+        if (c == refbind::Category::LValue
+            && lvalue_proven_for_verdict(*args[0], st, scope)) {
+            object_known = true;
+        } else if (c == refbind::Category::XValue
+                   || c == refbind::Category::PRValue) {
+            object.is_rvalue = true;
+            object_known = true;
+        }
+        const std::vector<const Node*> explicit_args(args.begin() + 1,
+                                                     args.end());
+        std::vector<NodePtr> explicit_types;
+        for (std::size_t i = 1; i < types.size(); ++i) {
+            explicit_types.push_back(deep_copy(*types[i]));
+        }
+        for (const Declaration* d : own) {
+            if (!d || d->kind != DeclKind::Function || d->is_template
+                || d->owning_scope != lc->introduced_scope) {
+                return;
+            }
+            std::string why;
+            if (object_known && object_param_rank(*d, object) == kRankIncompat) {
+                why = "its implicit object parameter cannot bind "
+                      + verdict_object_spelling(object);
+            } else if (!candidate_provably_nonviable(*d, explicit_args,
+                                                     explicit_types, st,
+                                                     scope, why)) {
+                return;
+            }
+            proven.emplace_back(candidate_spelling(*d), std::move(why));
+        }
+    }
+    // The non-member candidates.
+    for (const Declaration* d : functions) {
+        if (!d || d->kind != DeclKind::Function || d->is_template) return;
+        if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class) {
+            return;   // a member reached through lookup: not read
+        }
+        std::string why;
+        if (!candidate_provably_nonviable(*d, args, types, st, scope, why)) {
+            return;
+        }
+        proven.emplace_back(candidate_spelling(*d), std::move(why));
+    }
+    if (proven.empty()) return;
+    std::string arg_list;
+    if (!verdict_arg_list(args, types, arg_list)) return;
+    UnviableCall rec;
+    rec.loc.line = static_cast<std::uint32_t>(op_node.start_loc.line);
+    rec.loc.column = static_cast<std::uint32_t>(op_node.start_loc.column);
+    rec.message = "no viable '" + std::string(name)
+        + "' for operand types (" + arg_list + "); candidates: "
+        + verdict_candidate_list(proven);
     g_unviable_calls.push_back(std::move(rec));
 }
 
@@ -9897,6 +10707,7 @@ void resolve_callee(SymbolTable& st,
                      Node& callee, Scope* scope,
                      const Node& args) {
     callee.excess_template_args_accepted = 0;
+    callee.call_proven_unviable = false;
     CallCandidates cc;
     if (!collect_call_candidates(st, callee, scope, args, &registry, cc)) {
         return;
@@ -10920,6 +11731,7 @@ void resolve_member_call(SymbolTable& st,
     if (member_access.children.size() != 2) return;
     Node& method = *member_access.children[1];
     method.excess_template_args_accepted = 0;
+    method.call_proven_unviable = false;
     const bool is_dtor_call = member_access.is_destructor_name;
     // CB-138: the member slot can be a TemplateId
     // (`obj.fn<I>(args)` — explicit template args). Treat it
@@ -11515,6 +12327,32 @@ void resolve_member_call(SymbolTable& st,
                 + "' is ambiguous (the implicit object argument and the "
                   "arguments rank no candidate best)";
             g_unviable_calls.push_back(std::move(rec));
+        }
+    }
+    // refbind S4 — every candidate refused, each for a PROVEN reason:
+    // its implicit object parameter cannot bind the object, or an
+    // argument cannot bind its parameter. The set must be exactly the
+    // class's functions of that name (no data member or field-as-
+    // callable in it). An all-object refusal at the TU root is #2043's
+    // verdict above, reported once.
+    if (object_known && !pick.concrete && !pick.template_decl
+        && !member_probe.ambiguous
+        && std::all_of(hit->begin(), hit->end(),
+                       [](const Declaration* d) {
+                           return d && d->kind == DeclKind::Function;
+                       })
+        && !class_using_set_undecided(class_scope, lookup_name)) {
+        bool all_object_refused = true;
+        for (const Declaration* d : member_fns) {
+            if (!d || object_param_rank(*d, object) != kRankIncompat) {
+                all_object_refused = false;
+                break;
+            }
+        }
+        if (!(all_object_refused && g_record_unviable)) {
+            note_unviable_member_call(method, method_name_node->text,
+                                      member_fns, args_v, member_probe,
+                                      object, st, scope);
         }
     }
     // Member-template-of-class-template path: if the receiver is a
@@ -12941,6 +13779,11 @@ void resolve_operator(SymbolTable& st,
     const Declaration* m = try_member_operator(st, args, scope, name,
                                                &registry, &diagnostics);
     operand_type_memo_invalidate();
+    // refbind S4 — a class assignment with no viable `operator=`.
+    if (!m && name == "operator=" && op_node.punct_id == PunctuatorId::Assign) {
+        note_unviable_assignment(op_node, args, st, scope, &registry);
+        operand_type_memo_invalidate();
+    }
     if (m) {
         bool undecided = false;
         const Declaration* freer =
@@ -13714,6 +14557,8 @@ void resolve_operator(SymbolTable& st,
         return;
     }
     if (functions.empty()) {
+        if (!m) note_unviable_operator(op_node, args, name, functions, st,
+                                       scope, &registry);
         try_rewritten();
         return;
     }
@@ -13744,6 +14589,10 @@ void resolve_operator(SymbolTable& st,
     // `!=` → `==`, reversed-`==` and relational → `<=>` rewrites as a
     // fallback so an unrelated template that ranked incompat doesn't
     // suppress the synthesised path.
+    if (!m && !pick.concrete && !pick.template_decl) {
+        note_unviable_operator(op_node, args, name, functions, st, scope,
+                               &registry);
+    }
     try_rewritten();
 }
 
