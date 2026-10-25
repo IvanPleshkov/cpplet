@@ -1,0 +1,35 @@
+// refbind S2 — [temp.deduct.partial]/5-/7 at every position: `g(U)` and
+// `g(U&&)` (or `g(U&)`) deduce from each other once the reference is
+// replaced by its referent, so neither is more specialised and, with
+// identical conversion sequences, the call is AMBIGUOUS (g++ -std=c++23
+// rejects every call below). Before, the first ordering tier applied /5
+// only where BOTH sides were references and ordered `g(U&&)` above
+// `g(U)`. A pair partial ordering PROVES equivalent is now reported as
+// ambiguous on the member-call path instead of being left to the IR's
+// name-based re-pick, which could run a candidate the ranker refused
+// (`x.f(d)` below ran the non-viable `f(P&&)`; overload corpus mem-00289
+// / mem-00376). B2's arity trim makes the defaulted pair (`k`) the same
+// question on one argument.
+struct B {};
+struct P : B {
+    template<class U> int g(U) const { return 10; }
+    template<class U> int g(U&&) const { return 11; }
+    template<class U> int h(U) const { return 10; }
+    template<class U> int h(U&) const { return 11; }
+    template<class U> int k(const U&, int = 0) const { return 10; }
+    template<class U> int k(const U&) const { return 11; }
+    template<class U> int f(U) const { return 10; }
+    template<class U> int f(U&&) const { return 11; }
+    int f(P&&) { return 12; }
+};
+struct D : P {};
+
+int main() {
+    P x; D d; int i = 0;
+    int r = x.g(i);
+    r += x.g(1);
+    r += x.h(i);
+    r += x.k(d);
+    r += x.f(d);
+    return r;
+}

@@ -462,6 +462,16 @@ bool deduce_template_args(const Node& template_decl,
 bool is_more_specialized(const Node& a, const Node& b,
                          std::size_t call_args = SIZE_MAX);
 
+// refbind S2 — true iff partial ordering PROVES the pair unordered:
+// each template is at least as specialised as the other
+// ([temp.deduct.partial]/10 both ways) and the /11 trailing-pack rule
+// does not decide it (`g(U)` vs `g(U&&)`, `f(const U&, int = 0)` vs
+// `f(const U&)` called with one argument). "Neither deduces from the
+// other" (a shape the deducer cannot read) is NOT this answer. Same
+// `call_args` contract as `is_more_specialized`.
+bool partial_order_equivalent(const Node& a, const Node& b,
+                              std::size_t call_args = SIZE_MAX);
+
 // Class-template partial-ordering ([temp.class.order]). Same
 // algorithm as the function-template version but compares
 // specialisation arg-patterns rather than function param-types.

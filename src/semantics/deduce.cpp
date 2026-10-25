@@ -10402,13 +10402,21 @@ void trim_to_call_args(std::vector<const Node*>& params, bool& variadic,
 
 }  // namespace
 
-bool is_more_specialized(const Node& a, const Node& b,
-                         std::size_t call_args) {
+namespace {
+
+enum class PartialOrder { AMore, BMore, Equivalent, Unordered };
+
+PartialOrder partial_order(const Node& a, const Node& b,
+                           std::size_t call_args) {
     std::vector<const Node*> a_params, b_params;
     std::unordered_set<std::string_view> a_tp, b_tp;
     bool a_var = false, b_var = false;
-    if (!extract_function_template_shape(a, a_params, a_tp, &a_var)) return false;
-    if (!extract_function_template_shape(b, b_params, b_tp, &b_var)) return false;
+    if (!extract_function_template_shape(a, a_params, a_tp, &a_var)) {
+        return PartialOrder::Unordered;
+    }
+    if (!extract_function_template_shape(b, b_params, b_tp, &b_var)) {
+        return PartialOrder::Unordered;
+    }
     // B2 (#1855 H3) — order on the parameters the call supplies
     // arguments for, not the whole list: `f(T&&, int = 0)` vs `f(T*)`
     // called as `f(p)` compares `(T&&)` with `(T*)`, and the defaulted
@@ -10428,11 +10436,12 @@ bool is_more_specialized(const Node& a, const Node& b,
     // A pair the whole-list comparison already ORDERS keeps that answer:
     // the trim exists to order the pairs a defaulted tail or an unused
     // pack left unordered (H3), not to re-decide ones that resolved
-    // before (`f(T&, R...)` vs `f(T, R...)` with one argument stays
-    // ordered — the #895 trade, unchanged by B2).
+    // before.
     if (trimmed) {
-        const bool ab = is_more_specialized(a, b);
-        if (ab || is_more_specialized(b, a)) return ab;
+        const PartialOrder whole = partial_order(a, b, SIZE_MAX);
+        if (whole == PartialOrder::AMore || whole == PartialOrder::BMore) {
+            return whole;
+        }
     }
     // [temp.deduct.partial]/11 — when each template is at least as
     // specialized as the other, the one whose trailing pack received no
@@ -10440,57 +10449,58 @@ bool is_more_specialized(const Node& a, const Node& b,
     // parameters get NO such rule: `f(T*, int = 0)` vs `f(T*, long = 0)`
     // stays unordered (g++ / clang: ambiguous).
     auto both_absorb_verdict = [&]() {
-        return b_unused_pack && !a_unused_pack && !a_var;
+        if (b_unused_pack && !a_unused_pack && !a_var) {
+            return PartialOrder::AMore;
+        }
+        if (a_unused_pack && !b_unused_pack && !b_var) {
+            return PartialOrder::BMore;
+        }
+        return PartialOrder::Equivalent;
     };
     // NOTE: no arity guard — `patterns_match` handles differing
     // lengths itself so a trailing pack can absorb surplus params
     // (`f(T)` vs `f(T, R...)`, #238).
-
-    // A is strictly more specialised than B iff B can absorb A
-    // (B's patterns match A's parameter types treated as opaque),
-    // but A cannot absorb B.
     //
-    // B2 — a pair the trim above changed is compared under the FULL
-    // [temp.deduct.partial]/5 + /7 from the start (`one_sided_ref_strip`
-    // in the first tier): such a pair was unordered on its whole lists
-    // (checked above), so no call that resolved before can lose its
-    // answer, and the newly ordered pairs get the standard's verdict —
-    // `f(U&&, int = 0)` vs `f(U)` and `f(U)` vs `f(U&, int = 0)` stay
-    // AMBIGUOUS (g++), instead of inheriting the #895 trade that orders
-    // the untrimmed `f(U)` vs `f(U&)`. Untrimmed pairs keep the
-    // two-tier rule unchanged.
+    // A is strictly more specialised than B iff B can absorb A (B's
+    // patterns match A's parameter types treated as opaque), but A
+    // cannot absorb B.
+    //
+    // refbind S2 — [temp.deduct.partial]/5 and /7 at EVERY position:
+    // a reference is replaced by its referent and top-level cv is
+    // dropped, also where only ONE side is a reference
+    // (`one_sided_ref_strip`); /9 still decides a position where both
+    // were references. Before, the first tier applied /5 only where
+    // both sides were references (the #895 trade) and a second tier the
+    // full rule only when the first found no relation, so `g(U)` vs
+    // `g(U&&)` came out ORDERED — `U` deduces from `U&&` but not the
+    // other way round — and a call g++ rejects as ambiguous picked
+    // `g(U&&)`. Under the full rule the two absorb each other: the pair
+    // is EQUIVALENT (and so are `f(T)` / `f(T&)`, `f(T)` / `f(const
+    // T&)`), and only the rank vectors or a /11 pack can still decide.
     const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp,
                                             a_var, b_var,
                                             /*func_partial_order=*/true,
-                                            /*one_sided_ref_strip=*/trimmed);
+                                            /*one_sided_ref_strip=*/true);
     const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp,
                                             b_var, a_var,
                                             /*func_partial_order=*/true,
-                                            /*one_sided_ref_strip=*/trimmed);
+                                            /*one_sided_ref_strip=*/true);
     if (b_absorbs_a && a_absorbs_b) return both_absorb_verdict();
-    if (b_absorbs_a || a_absorbs_b) return b_absorbs_a && !a_absorbs_b;
-    // #1612 — second tier: neither template absorbs the other under the
-    // rule above, whose /5 is scoped to positions where BOTH sides are
-    // references (#895). [temp.deduct.partial]/5 and /7 apply at every
-    // position, so a reference-vs-value position is compared on the
-    // referent with top-level cv dropped: `bg(IL<E>)` is then strictly
-    // more specialised than `bg(C&)` / `bg(const C&)` (clang picks it
-    // for an lvalue `IL<int>` — `std::begin(initializer_list)`). The
-    // tier is consulted ONLY when the first found no relation at all,
-    // so a pair it already orders keeps its answer (the #895 trade:
-    // `f(T)` vs `f(T&)` stays resolved, where the unrestricted rule
-    // would make it mutually absorbing), and a pair it leaves mutually
-    // absorbing stays unordered.
-    const bool b_absorbs_a2 = patterns_match(a_params, b_params, b_tp,
-                                             a_var, b_var,
-                                             /*func_partial_order=*/true,
-                                             /*one_sided_ref_strip=*/true);
-    const bool a_absorbs_b2 = patterns_match(b_params, a_params, a_tp,
-                                             b_var, a_var,
-                                             /*func_partial_order=*/true,
-                                             /*one_sided_ref_strip=*/true);
-    if (b_absorbs_a2 && a_absorbs_b2) return both_absorb_verdict();
-    return b_absorbs_a2 && !a_absorbs_b2;
+    if (b_absorbs_a) return PartialOrder::AMore;
+    if (a_absorbs_b) return PartialOrder::BMore;
+    return PartialOrder::Unordered;
+}
+
+}  // namespace
+
+bool is_more_specialized(const Node& a, const Node& b,
+                         std::size_t call_args) {
+    return partial_order(a, b, call_args) == PartialOrder::AMore;
+}
+
+bool partial_order_equivalent(const Node& a, const Node& b,
+                              std::size_t call_args) {
+    return partial_order(a, b, call_args) == PartialOrder::Equivalent;
 }
 
 bool patterns_more_specialized(

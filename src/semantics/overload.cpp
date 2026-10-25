@@ -7478,6 +7478,37 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             if (cwinner != SIZE_MAX) {
                 return make_template(survivors[cwinner]);
             }
+            // refbind S2 — no tie-break decided and partial ordering
+            // PROVED every pair of the tied templates equivalent (each
+            // at least as specialised as the other, no /11 pack rule):
+            // the call is ambiguous ([over.match.best]/2), not merely
+            // undecided. Said so on the probe — the member-call path
+            // diagnoses it like a crossing pair instead of leaving the
+            // call to the IR's name-based re-pick, which may run a
+            // candidate the ranker refused (`x.g(d)` with `g(U)`,
+            // `g(U&&)` and a non-viable `g(P&&)` ran `g(P&&)`). Only
+            // UNCONSTRAINED templates: a constraint pair the subsumption
+            // reader cannot order is not a proof.
+            bool proved_tie = probe != nullptr;
+            for (std::size_t a : templates) {
+                if (!proved_tie) break;
+                const Declaration* da = survivors[a].decl;
+                if (da->constraint_expr || !da->template_decl_node) {
+                    proved_tie = false;
+                    break;
+                }
+                for (std::size_t b : templates) {
+                    if (b <= a) continue;
+                    const Node* td_b = survivors[b].decl->template_decl_node;
+                    if (!td_b || !partial_order_equivalent(
+                                     *da->template_decl_node, *td_b,
+                                     static_cast<std::size_t>(n_args))) {
+                        proved_tie = false;
+                        break;
+                    }
+                }
+            }
+            if (proved_tie) probe->ambiguous = true;
         }
     }
     return none;

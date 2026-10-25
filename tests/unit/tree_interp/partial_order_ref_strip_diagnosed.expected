@@ -1,0 +1,5 @@
+<unknown>:29:15: error: call to member function 'g' is ambiguous (the implicit object argument and the arguments rank no candidate best)
+<unknown>:30:12: error: call to member function 'g' is ambiguous (the implicit object argument and the arguments rank no candidate best)
+<unknown>:31:12: error: call to member function 'h' is ambiguous (the implicit object argument and the arguments rank no candidate best)
+<unknown>:32:12: error: call to member function 'k' is ambiguous (the implicit object argument and the arguments rank no candidate best)
+<unknown>:33:12: error: call to member function 'f' is ambiguous (the implicit object argument and the arguments rank no candidate best)

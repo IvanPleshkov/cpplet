@@ -1,0 +1,45 @@
+// refbind S2 — function-template partial ordering applies
+// [temp.deduct.partial]/5 (a reference is replaced by its referent) and
+// /7 (top-level cv dropped) at EVERY position, also where only one side
+// is a reference, so `f(U)` vs `f(U&&)` and `f(U)` vs `f(U&)` are
+// EQUIVALENT (see partial_order_ref_strip_diagnosed). This test pins the
+// pairs the rule must still ORDER, or that the ranks decide before
+// ordering is asked, against g++ -std=c++23.
+// 42 = every check held; 50 + k names the failing check.
+template<class T> int a(T&) { return 10; }
+template<class T> int a(T&&) { return 11; }          // /9: `T&` wins
+template<class T> int b(T*) { return 10; }
+template<class T> int b(T) { return 11; }             // `T*` more specialised
+template<class T> int c(T) { return 10; }
+template<class T, class... R> int c(T, R...) { return 11; }   // /11
+template<class T> int d(const T&) { return 10; }
+template<class T> int d(T&&) { return 11; }           // rvalue: /3.2.3
+template<class T> int e(const T&) { return 10; }
+template<class T> int e(T&) { return 11; }            // /9: more cv wins
+template<class U> int g(U) { return 10; }
+template<class U> int g(U&&) { return 11; }
+int g(int) { return 12; }                              // /2.4 non-template
+template<class T> int h(T*, int = 0) { return 10; }
+template<class T> int h(T&&) { return 11; }           // B2: `T*` (one arg)
+struct S {
+    template<class U> int m(U&) const { return 10; }
+    template<class U> int m(U&&) const { return 11; }
+};
+
+int main() {
+    int i = 0; const int ci = 0; int* p = &i; S s;
+    if (a(i) != 10) return 50;
+    if (a(1) != 11) return 51;
+    if (b(p) != 10) return 52;
+    if (b(i) != 11) return 53;
+    if (c(i) != 10) return 54;
+    if (d(1) != 11) return 55;
+    if (d(ci) != 10) return 56;
+    if (e(ci) != 10) return 57;
+    if (e(i) != 11) return 58;
+    if (g(i) != 12) return 59;
+    if (h(p) != 10) return 60;
+    if (s.m(i) != 10) return 61;
+    if (s.m(2) != 11) return 62;
+    return 42;
+}
