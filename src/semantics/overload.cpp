@@ -3274,6 +3274,17 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
                     return Rel::Compatible;
                 }
             }
+            // refbind S4 — a fundamental type and a class are never
+            // reference-related ([dcl.init.ref]/4: neither is the other
+            // nor a base of it). Only the referent conversion — a
+            // user-defined one, into a temporary — can join them.
+            auto fundamental = [](const Node* n) {
+                return n->kind == NodeKind::BuiltinType
+                    && n->keyword_id != KeywordId::Auto
+                    && n->keyword_id != KeywordId::Decltype;
+            };
+            if (fundamental(x) && yc) return Rel::Unrelated;
+            if (fundamental(y) && xc) return Rel::Unrelated;
         }
         if (inner >= kRankUserConversion) return Rel::Unrelated;
         return Rel::Unknown;
@@ -3501,6 +3512,20 @@ Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
         // is a conversion FUNCTION returning an lvalue (/5.1.2) or
         // nothing at all — not read.
         if (rel == Rel::Compatible) return direct(rank);
+        // refbind S4 — a FUNDAMENTAL argument has no conversion function,
+        // so an unrelated class referent is reachable only through a
+        // converting constructor's temporary, which this reference
+        // cannot bind (/5.2): `P&` from an `int` with `P(int)`.
+        if (rel == Rel::Unrelated) {
+            const Node* x = peel_ref_and_cv(&arg_type);
+            if (x && x->kind == NodeKind::BuiltinType
+                && x->keyword_id != KeywordId::Auto
+                && x->keyword_id != KeywordId::Decltype
+                && is_concrete_referent(pointee)
+                && class_of(pointee, st, param_scope ? param_scope : scope)) {
+                return refused(Reason::NonConstLrefNeedsTemp);
+            }
+        }
         return unknown(Reason::ClassConversionNotModelled, rank);
     }
     // `const T&`, any category: direct when compatible, else through a
