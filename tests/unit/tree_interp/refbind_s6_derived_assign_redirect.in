@@ -1,0 +1,39 @@
+// refbind S6 — #647's redirect (bind_callsites.cpp
+// `redirect_to_own_assign`): `D : B` declares no `operator=`, B declares
+// a pair, and the resolver pins B's; the target is D's own implicitly-
+// declared `const D&` / `D&&` pair, and WHICH of the two binds the right
+// operand is now the ONE semantic predicate's answer
+// (`semantic_assign_pick`) instead of the redirect's category rule.
+// Each D assignment runs B's operator through the memberwise body plus
+// D's own member `y`. Checked against g++ -std=c++23: 42.
+int copies = 0;
+int moves = 0;
+struct B {
+    int x = 0;
+    B() {}
+    B(const B& o) : x(o.x) {}
+    B(B&& o) : x(o.x) {}
+    B& operator=(const B& o) { x = o.x; ++copies; return *this; }
+    B& operator=(B&& o) { x = o.x; o.x = -1; ++moves; return *this; }
+};
+struct D : B { int y = 0; };
+const D mkc() { D d; d.x = 8; d.y = 9; return d; }
+D mk() { D d; d.x = 5; d.y = 6; return d; }
+int main() {
+    D a, b;
+    b.x = 40; b.y = 2;
+    a = b;                                  // lvalue: copy
+    if (a.x != 40 || a.y != 2 || copies != 1 || moves != 0) return 50;
+    const D cb = b;
+    a = static_cast<const D&&>(cb);         // const xvalue: copy
+    if (a.x != 40 || cb.x != 40 || copies != 2 || moves != 0) return 51;
+    a = mkc();                              // const prvalue: copy
+    if (a.x != 8 || a.y != 9 || copies != 3 || moves != 0) return 52;
+    a = static_cast<D&&>(b);                // xvalue: move
+    if (a.x != 40 || b.x != -1 || moves != 1 || copies != 3) return 53;
+    a = mk();                               // prvalue: move
+    if (a.x != 5 || a.y != 6 || moves != 2 || copies != 3) return 54;
+    a = cb;                                 // const lvalue: copy
+    if (a.x != 40 || copies != 4 || moves != 2) return 55;
+    return 42;
+}

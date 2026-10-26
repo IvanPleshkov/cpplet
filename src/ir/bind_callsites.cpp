@@ -1388,14 +1388,10 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
     }
     if (!derived) return target;
 
-    // #1050 r2 — a const rvalue selects the copy operator.
-    const int want =
-        rhs_category_with_cv(
-            rhs_value_category(*n.children[1], rhs_t.get()) == 2,
-            *n.children[1]) == AssignRhsCategory::Rvalue
-            ? 2 : 1;
-    Function* pick = nullptr;
-    Function* fallback = nullptr;
+    // The receiver's own reference-taking `operator=` of its own class
+    // — the implicitly-declared `const D&` / `D&&` pair (a user-declared
+    // one would have been pinned by the resolver, not the base's).
+    std::vector<Function*> own;
     for (Function* m : recv_cls->methods) {
         if (!m || m->owning_class != recv_cls) continue;
         if (m->name != "operator=") continue;
@@ -1406,6 +1402,30 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
         pt = pt->pointee;
         if (!pt || pt->kind != TypeKind::Struct
             || pt->class_def != recv_cls) continue;
+        own.push_back(m);
+    }
+    // refbind S6 — which of them binds the right operand is the ONE
+    // predicate's answer (`semantic_assign_pick`, which reads the
+    // parameter the standard declares for an implicit member). Census
+    // over unit tree_interp: all 8 redirects decided by it, each the
+    // pick the category rule below makes.
+    Function* sem = nullptr;
+    if (semantic_assign_pick(own, *n.children[1],
+                             module_->types.struct_of(recv_cls), &sem)
+        == 1) {
+        return sem;
+    }
+    // KEPT for an operand the predicate is silent on (one the semantic
+    // side cannot type, an `Unknown` verdict): the historical category
+    // rule. #1050 r2 — a const rvalue selects the copy operator.
+    const int want =
+        rhs_category_with_cv(
+            rhs_value_category(*n.children[1], rhs_t.get()) == 2,
+            *n.children[1]) == AssignRhsCategory::Rvalue
+            ? 2 : 1;
+    Function* pick = nullptr;
+    Function* fallback = nullptr;
+    for (Function* m : own) {
         const int rk = first_param_ref_kind(m);
         if (rk == want) { pick = m; break; }
         if (rk == 1 && !fallback) fallback = m;
