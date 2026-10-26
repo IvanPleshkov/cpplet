@@ -9066,6 +9066,25 @@ const Declaration* verdict_class_of(const Node* t) {
     return d;
 }
 
+// review A2 — a pack-flagged ParamDecl in a NON-template function is the
+// comma-less C variadic `f(int...)` (= `f(int, ...)`, [dcl.fct]/3), which
+// `decl_has_c_ellipsis` (a VariadicEllipsis sibling) does not see: the
+// proofs treat it as unbounded arity.
+bool verdict_has_pack_param(const Declaration& d) {
+    if (!d.ast_node) return true;
+    const Node& n = *d.ast_node;
+    std::size_t pl = SIZE_MAX;
+    if (n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl) pl = 1;
+    else if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl) pl = 2;
+    if (pl == SIZE_MAX || n.children.size() <= pl || !n.children[pl]) {
+        return true;
+    }
+    for (const auto& c : n.children[pl]->children) {
+        if (c && c->kind == NodeKind::ParamDecl && c->is_pack) return true;
+    }
+    return false;
+}
+
 const Node* verdict_class_body(const Declaration& cls) {
     if (!cls.ast_node) return nullptr;
     for (const auto& c : cls.ast_node->children) {
@@ -9103,10 +9122,24 @@ bool verdict_bases_known(const Declaration& cls) {
 // bases — so no expression of the class converts to anything but its
 // own type and its bases ([over.best.ics], [dcl.init.ref]/5.1.2, 5.3.2).
 // A member template, an unresolved base or a missing body answers false.
+// A lambda's closure type (lowered to a `__lambda_N` ClassDecl).
+bool verdict_is_closure_class(const Declaration* cls) {
+    if (!cls) return false;
+    if (cls->name.rfind("__lambda", 0) == 0) return true;
+    return cls->ast_node && cls->ast_node->kind == NodeKind::ClassDecl
+        && cls->ast_node->lambda_pointer_conversion
+               != LambdaPointerConversion::NotClosure;
+}
+
 bool class_has_no_conversion_function(const Declaration& cls, int depth) {
     if (depth > 32 || !cls.introduced_scope || !verdict_bases_known(cls)) {
         return false;
     }
+    // review B2 — a captureless closure converts to a pointer to function
+    // ([expr.prim.lambda.closure]/8; a generic one through a conversion
+    // TEMPLATE, /9), and the lowered class need not declare it: every
+    // closure is read as having a conversion function.
+    if (verdict_is_closure_class(&cls)) return false;
     const Node* body = verdict_class_body(cls);
     if (!body) return false;
     for (const auto& m : body->children) {
@@ -9126,11 +9159,12 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth) {
 }
 
 // No converting constructor ([class.conv.ctor]) in `cls`: every
-// user-declared constructor is not callable with one argument, or is a
-// non-explicit copy / move constructor (`[cv] X&` / `[cv] X&&`) — which
-// [over.best.ics]/4 does not consider for this conversion. No
-// constructor template, no `explicit` one-argument constructor (see
-// below) and no inheriting `using` may exist at all.
+// user-declared constructor takes no parameter, or is a non-explicit
+// constructor whose FIRST parameter is a copy / move form (`[cv] X&` /
+// `[cv] X&&`) — which [over.best.ics]/4 does not consider for this
+// conversion. No constructor template, no `explicit` constructor with a
+// parameter (see below), no `...` / pack parameter and no inheriting
+// `using` may exist at all.
 bool class_has_no_converting_ctor(const Declaration& cls) {
     const Node* body = verdict_class_body(cls);
     if (!body || !cls.introduced_scope) return false;
@@ -9151,7 +9185,20 @@ bool class_has_no_converting_ctor(const Declaration& cls) {
         if (cd.kind != NodeKind::CtorDecl && cd.kind != NodeKind::CtorDef) {
             continue;
         }
-        if (!callable_with_one_arg(*d)) continue;
+        // review C2 — `P(...)` / `P(int, ...)` / the comma-less
+        // `P(int...)` take one argument whatever the fixed list says.
+        if (decl_has_c_ellipsis(*d) || verdict_has_pack_param(*d)) {
+            return false;
+        }
+        const int pc = param_count(*d);
+        if (pc < 0) return false;
+        if (pc == 0) continue;   // a default constructor converts nothing
+        // review C1 — whether the constructor is callable with ONE
+        // argument depends on default arguments a later (out-of-line)
+        // declaration may add ([dcl.fct.default]/4: `P::P(int a, int b =
+        // 0)`), so the parameter count of this declaration decides
+        // nothing: any constructor with a first parameter that is not a
+        // copy / move form may convert.
         // An `explicit` one-argument constructor converts nothing in a
         // copy-initialisation, but the IR's copy-initialisation check
         // names it ("the only constructor ... is explicit"), which says
@@ -9220,6 +9267,54 @@ bool verdict_type_is_class(const Node* t) {
     return t && verdict_class_of(t) != nullptr;
 }
 
+// review B1 — may argument-dependent lookup reach a class the candidate
+// collection does not walk? [basic.lookup.argdep]/3 makes the class of
+// which an argument's class is a MEMBER an associated class (its hidden
+// friends join the set), and cpplet's ADL does not collect it. A verdict
+// on an unqualified call must not rest on that set: true when any
+// argument's class — through references, cv and pointers, or any of its
+// bases — is nested in a class.
+bool verdict_adl_set_may_be_incomplete(const std::vector<NodePtr>& types) {
+    std::function<bool(const Declaration*, int)> nested =
+        [&](const Declaration* c, int depth) -> bool {
+        if (!c || depth > 32) return true;
+        if (c->owning_scope && c->owning_scope->kind == ScopeKind::Class) {
+            return true;
+        }
+        for (const Declaration* b : c->bases) {
+            if (nested(b, depth + 1)) return true;
+        }
+        return false;
+    };
+    for (const NodePtr& t : types) {
+        const Node* x = t.get();
+        while (x && (x->kind == NodeKind::ReferenceType
+                     || x->kind == NodeKind::QualifiedType
+                     || x->kind == NodeKind::PointerType)
+               && !x->children.empty()) {
+            x = x->children[0].get();
+        }
+        if (!x) return true;
+        if (const Declaration* c = verdict_class_of(x)) {
+            if (nested(c, 0)) return true;
+        } else if ((x->kind == NodeKind::NameRef
+                    || x->kind == NodeKind::QualifiedName)) {
+            // An enumeration that is a class member (/3.3) likewise.
+            const Node* leaf = x;
+            if (x->kind == NodeKind::QualifiedName && !x->resolved_decl
+                && !x->children.empty() && x->children.back()) {
+                leaf = x->children.back().get();
+            }
+            const Declaration* d = leaf->resolved_decl;
+            if (d && d->owning_scope
+                && d->owning_scope->kind == ScopeKind::Class) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // refbind S4 — does argument `arg` (type `at`) PROVABLY not initialise
 // parameter `pt` of candidate `cand`? On true, `why` says why, in words.
 bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
@@ -9248,6 +9343,17 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
     }
     if (e->kind == NodeKind::InitList || e->kind == NodeKind::StringLit) {
         return false;
+    }
+    // review A1 — a lambda capture, read as a field of its closure class:
+    // the field's type is the one `bind_capture_types` gave it, and an
+    // init-capture `[c = ci]` keeps `ci`'s `const` there although `c`
+    // deduces like `auto` (a plain `int`). Its cv is not a proof.
+    if (e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName) {
+        const Declaration* d = e->resolved_decl;
+        if (d && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+            && verdict_is_closure_class(d->owning_scope->owning_decl)) {
+            return false;
+        }
     }
     if (tree_has_dependent_name_ref(pt) || tree_has_dependent_name_ref(at)
         || tree_has_dependent_name_ref(arg)) {
@@ -9385,7 +9491,9 @@ bool candidate_provably_nonviable(const Declaration& d,
     if (d.kind != DeclKind::Function || d.is_template || !d.ast_node) {
         return false;
     }
-    if (is_ctor_decl(d) || decl_has_c_ellipsis(d)) return false;
+    if (is_ctor_decl(d) || decl_has_c_ellipsis(d) || verdict_has_pack_param(d)) {
+        return false;
+    }
     const int pc = param_count(d);
     const int pmin = param_count_min(d);
     if (pc < 0 || pmin < 0) return false;
@@ -9721,6 +9829,11 @@ void note_unviable_call(Node& callee,
     // whose inputs are themselves proven, or too many arguments. A
     // candidate whose refusal is Unknown, unmodelled or dependent keeps
     // the whole call silent, as before.
+    // An unqualified callee's set is complete only where ADL's is.
+    if (callee.kind == NodeKind::NameRef
+        && verdict_adl_set_may_be_incomplete(probe.arg_types)) {
+        return;
+    }
     std::vector<std::pair<std::string, std::string>> proven;
     for (const Declaration* d : functions) {
         if (!d || d->kind != DeclKind::Function) return;
@@ -9999,6 +10112,8 @@ void note_unviable_operator(const Node& op_node,
         types.push_back(std::move(t));
     }
     if (!any_class) return;
+    // The non-member half is complete only where ADL's set is.
+    if (verdict_adl_set_may_be_incomplete(types)) return;
     std::vector<std::pair<std::string, std::string>> proven;
     // The member candidates of the left operand's class.
     if (const Declaration* lc = verdict_class_of(types[0].get())) {

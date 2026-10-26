@@ -1,0 +1,32 @@
+// refbind S4 review A1/A2 (#2273) — two VALID shapes the first S4 proof
+// rejected:
+//  * A1 — an init-capture `[c = ci]` deduces like `auto`, so in a
+//    mutable lambda `c` is a plain non-const `int` (or `P`) that `f(int&)`
+//    binds; the closure field cpplet builds keeps `ci`'s `const`, which
+//    the CvDrop proof must not trust (a capture's cv is no proof);
+//  * A2 — the comma-less C variadic `f(int...)` (= `f(int, ...)`,
+//    [dcl.fct]/3) is a pack-flagged ParamDecl in a non-template
+//    function; the too-many-arguments proof must read it as unbounded.
+// Each check returns its own code (50 + n) on failure; g++ -std=c++23
+// returns 42.
+int f(int&) { return 1; }
+struct P { int v = 0; };
+int fp(P&) { return 2; }
+int va(int...) { return 3; }
+int vb(int, ...) { return 4; }
+int vc(...) { return 5; }
+struct S { int m(int...) { return 6; } };
+int main() {
+    const int ci = 0;
+    auto l = [c = ci]() mutable { return f(c); };
+    if (l() != 1) return 50;
+    const P cp{};
+    auto lp = [c = cp]() mutable { return fp(c); };
+    if (lp() != 2) return 51;
+    if (va(1, 2, 3) != 3) return 52;
+    if (vb(1, 2, 3) != 4) return 53;
+    if (vc(1, 2) != 5) return 54;
+    S s;
+    if (s.m(1, 2) != 6) return 55;
+    return 42;
+}

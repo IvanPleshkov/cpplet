@@ -1,0 +1,23 @@
+// refbind S4 review B1 (#2273) — [basic.lookup.argdep]/3 makes the class
+// of which an argument's class is a MEMBER an associated class, so the
+// hidden friends of `O` are candidates for an `O::I` argument. cpplet's
+// ADL does not collect them, so the candidate set it ranked is
+// incomplete, and the S4 verdict must stay silent here (it used to
+// report "no matching function"). The program is valid; g++ -std=c++23
+// returns 42. It is skipped until ADL collects the enclosing class's
+// friends (cpplet still picks `f(int&)` / the `Z` operator and returns
+// 50).
+struct O {
+    struct I {};
+    friend int f(I&) { return 3; }
+    friend int operator+(const I&, int) { return 4; }
+};
+int f(int&) { return 2; }
+struct Z {};
+int operator+(const Z&, int) { return 1; }
+int main() {
+    O::I i;
+    if (f(i) != 3) return 50;
+    if (i + 1 != 4) return 51;
+    return 42;
+}

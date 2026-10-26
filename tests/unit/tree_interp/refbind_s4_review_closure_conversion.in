@@ -1,0 +1,26 @@
+// refbind S4 review B2 (#2273) — a captureless closure has a conversion
+// function to a pointer to function ([expr.prim.lambda.closure]/8), so
+// it converts to `bool` and to a function pointer, and `+l` / `*l` /
+// `!l` are built-in operators on that pointer. The S4 proof read the
+// lowered closure class as having NO conversion function and reported
+// "no matching function" / "no viable 'operator+'"; it now treats every
+// closure as convertible and stays silent. The program is valid; g++
+// -std=c++23 returns 42. It is skipped until cpplet lowers the closure's
+// pointer conversion in these contexts (it returns 50, or traps on the
+// unary operators).
+struct Z {};
+int operator+(const Z&) { return 1; }
+int operator*(const Z&) { return 1; }
+int operator!(const Z&) { return 1; }
+int pick(const bool& b) { return b ? 1 : 0; }
+int main() {
+    auto l = []() { return 3; };
+    if (pick(l) != 1) return 50;
+    if (pick([] {}) != 1) return 51;
+    auto fp = +l;
+    if (fp() != 3) return 52;
+    auto& fr = *l;
+    if (fr() != 3) return 53;
+    if (!l) return 54;
+    return 42;
+}
