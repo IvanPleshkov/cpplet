@@ -2041,6 +2041,18 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
     // binds an lvalue to `T&&` through a temporary (see (2) below).
     std::size_t survivors = 0;
     bool unrankable_temp = false;
+    // Every scored candidate, with the two verdicts kept apart: the
+    // predicate's (`pred_refused`) and the pre-S6 rule's
+    // (`legacy_reject`), so an unrankable set can fall back to the pick
+    // the re-pick made before S6.
+    struct Scored {
+        Function* m;
+        int sum;
+        bool pred_refused;
+        bool legacy_reject;
+        bool temp;
+    };
+    std::vector<Scored> scored;
     for (Function* m : hits) {
         if (!candidate_arity_ok(m)) {
             if (kDbgPick) {
@@ -2055,6 +2067,8 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
         int sum = 0;
         bool reject = false;
         bool cand_temp = false;
+        bool pred_refused = false;
+        bool legacy_reject = false;
         for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
             const Node* a = args_ast.children[i].get();
             if (!a) { reject = true; break; }
@@ -2088,7 +2102,12 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // inherited synthesized pair ran the MOVE).
             const BindingAnswer bind = veto
                 ? veto->answer(*m, i, i + param_base) : BindingAnswer::Unknown;
-            if (bind == BindingAnswer::Refuses) { reject = true; break; }
+            // A refusal takes the candidate out of the pick; it is still
+            // scored, for the pre-S6 fallback below.
+            if (bind == BindingAnswer::Refuses) {
+                pred_refused = true;
+                if (param_is_rref && arg_is_lvalue) legacy_reject = true;
+            }
             // KEPT: "`T&&` doesn't bind to lvalue arg", the re-pick's own
             // rule, only where the predicate cannot be asked
             // (`Unknown`): no `veto` (a caller without the argument
@@ -2110,8 +2129,9 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // viable, which the old rule denied — but the scorer below
             // cannot rank a temporary binding (its category band reads
             // lvalue-against-`T&&` as the worse one). With a rival left
-            // the pick is then not trusted at all (`unrankable_temp`):
-            // corpus free3-00429, `f(const long)` / `f(long&&)` /
+            // the scores are not trusted (`unrankable_temp`, resolved
+            // after the loop by /3.2.3 or the pre-S6 pick): corpus
+            // free3-00429, `f(const long)` / `f(long&&)` /
             // `f(long&, int = 0)` from a `const int`, is ambiguous in
             // g++ between the first two, and once the predicate refused
             // `f(long&)` the old rule left `f(const long)` alone and
@@ -2119,6 +2139,7 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             if (bind == BindingAnswer::Binds && param_is_rref
                 && arg_is_lvalue) {
                 cand_temp = true;
+                legacy_reject = true;
             }
             // CB-111: InitList arg with an
             // `initializer_list<E>` param wins decisively
@@ -2392,6 +2413,8 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                          reject ? "REJECT" : "score", sum);
         }
         if (reject) continue;
+        scored.push_back({m, sum, pred_refused, legacy_reject, cand_temp});
+        if (pred_refused) continue;
         ++survivors;
         if (cand_temp) unrankable_temp = true;
         if (!have_best || sum > best_score) {
@@ -2401,9 +2424,75 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
         }
     }
     if (unrankable_temp && survivors > 1) {
-        if (kDbgPick) {
-            std::fprintf(stderr, "[pick] unrankable temporary binding\n");
+        // S6 review (a) — [over.ics.rank]/3.2.3, the rule `pick_best`
+        // states for the same pair (d5573f8f): two survivors that differ
+        // ONLY in binding the temporary to `T&&` versus `const T&` (same
+        // referent, every other parameter identical) — the `T&&` one is
+        // better. `vector<long>::insert(pos, i)` from an `int` lvalue
+        // (corpus-free review probe q4): before this, the pick was
+        // abandoned and the call became an "ambiguous member" error.
+        const Scored* rr = nullptr;
+        const Scored* lr = nullptr;
+        std::size_t live = 0;
+        for (const Scored& s : scored) {
+            if (s.pred_refused) continue;
+            ++live;
+            if (s.temp) rr = &s;
+            else lr = &s;
         }
+        if (live == 2 && rr && lr
+            && rr->m->params.size() == lr->m->params.size()) {
+            bool only_ref_form = true;
+            bool saw_form = false;
+            for (std::size_t k = param_base; k < rr->m->params.size(); ++k) {
+                const Variable* a = rr->m->params[k].get();
+                const Variable* b = lr->m->params[k].get();
+                const Type* ta = a ? a->type : nullptr;
+                const Type* tb = b ? b->type : nullptr;
+                if (!ta || !tb) { only_ref_form = false; break; }
+                if (ta == tb) continue;
+                if (ta->kind == TypeKind::Reference
+                    && tb->kind == TypeKind::Reference
+                    && ta->pointee == tb->pointee && ta->ref_is_rvalue
+                    && !tb->ref_is_rvalue) {
+                    saw_form = true;
+                    continue;
+                }
+                only_ref_form = false;
+                break;
+            }
+            if (only_ref_form && saw_form) {
+                if (kDbgPick) {
+                    std::fprintf(stderr, "[pick] temporary: T&& over const T&"
+                                         " ([over.ics.rank]/3.2.3)\n");
+                }
+                return rr->m;
+            }
+        }
+        // (b) — otherwise the scorer cannot rank the set, so the pick is
+        // the one the re-pick made before S6 (the old `T&&` rule, no
+        // predicate refusals), unless the predicate refuses that very
+        // candidate: then nothing is picked, and the call stays
+        // unresolved, as before S6 whenever the old pick tied
+        // (free3-00429, ambiguous in g++).
+        const Scored* lbest = nullptr;
+        bool lambig = false;
+        for (const Scored& s : scored) {
+            if (s.legacy_reject) continue;
+            if (!lbest || s.sum > lbest->sum) {
+                lbest = &s;
+                lambig = false;
+            } else if (s.sum == lbest->sum) {
+                lambig = true;
+            }
+        }
+        if (kDbgPick) {
+            std::fprintf(stderr, "[pick] unrankable temporary binding:"
+                                 " pre-S6 pick %p%s\n",
+                         lbest ? static_cast<const void*>(lbest->m) : nullptr,
+                         lambig ? " (tie)" : "");
+        }
+        if (lbest && !lambig && !lbest->pred_refused) return lbest->m;
         return nullptr;
     }
     if (kDbgPick) {
