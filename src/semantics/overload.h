@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "semantics/ref_binding.h"
 #include "semantics/substitute.h"
 
 class SymbolTable;
@@ -289,6 +290,47 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope);
+
+// refbind S5 (#2275) — the IR constructor picker's questions, asked of
+// the ONE semantic answer instead of a second set of binding rules.
+//
+// `IrOperandShape` is the shape of the LOWERED operand the caller will
+// pass: its class's ClassDecl, or its scalar kind.
+struct IrOperandShape {
+    enum class Kind { Unknown, Class, Integer, Bool, Floating, Pointer };
+    Kind kind = Kind::Unknown;
+    const Node* class_ast = nullptr;   // Kind::Class: the class's ClassDecl
+};
+// `argument_binding_type`: the argument expression's type as the
+// overload ranker reads it (`infer_operand_type`), or null when no
+// binding verdict may rest on it — a braced list, a string literal, a
+// closure capture (#2281), anything dependent, or a type that does not
+// agree with `operand` (the caller's AST is then not the operand it
+// lowered: a cast whose subject was lowered, a statement node).
+NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
+                              SymbolTable& st, const Scope* scope,
+                              const InstanceRegistry* registry);
+// `argument_value_category`: the argument expression's value category as
+// the overload ranker reads it (`arg_category`: the lvalue shape rule,
+// `member_access_category`'s [expr.ref]/6.2 proof, a proven xvalue /
+// prvalue); `inferred` is its type from `argument_binding_type`.
+refbind::Category argument_value_category(const Node& arg,
+                                          const Node* inferred,
+                                          SymbolTable& st,
+                                          const Scope* scope);
+// `reference_param_refuses_argument`: true when the reference parameter
+// type `param_ref` (a stamped ReferenceType from the parameter's
+// declaration) provably cannot bind an argument of type `arg_type` and
+// `category` — `refbind::ref_binding`'s HARD `NotViable` for one of the
+// BINDING reasons of [dcl.init.ref]/5 (cv drop, a temporary to a
+// non-const `T&`, an lvalue to a related `T&&`, an rvalue to a
+// non-const `T&`). Type mismatches, a dependent parameter and every
+// `Unknown` answer false: the caller keeps its own score.
+bool reference_param_refuses_argument(const Node& param_ref,
+                                      const Node& arg_type,
+                                      refbind::Category category,
+                                      SymbolTable& st, const Scope* scope,
+                                      const Scope* param_scope);
 
 // #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
 // the ONE best non-explicit conversion function of `from_cls` callable

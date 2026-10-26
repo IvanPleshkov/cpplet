@@ -12564,6 +12564,146 @@ void resolve_member_call(SymbolTable& st,
 
 }  // namespace
 
+// refbind S5 (#2275) — see overload.h.
+NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
+                              SymbolTable& st, const Scope* scope,
+                              const InstanceRegistry* registry) {
+    if (operand.kind == IrOperandShape::Kind::Unknown) return nullptr;
+    const Node* e = &arg;
+    while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    // A braced list initialises the parameter by [over.ics.list], not
+    // by [dcl.init.ref]/5 on an expression; a string literal's array
+    // type is the ranker's business.
+    if (e->kind == NodeKind::InitList || e->kind == NodeKind::StringLit) {
+        return nullptr;
+    }
+    // S4 review A1 — a lambda capture read as a field of its closure
+    // class carries the cv `bind_capture_types` gave it, which for an
+    // init-capture is not the variable's (#2281): no proof.
+    if (e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName) {
+        const Declaration* d = e->resolved_decl;
+        if (d && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+            && verdict_is_closure_class(d->owning_scope->owning_decl)) {
+            return nullptr;
+        }
+    }
+    if (tree_has_dependent_name_ref(arg)) return nullptr;
+    NodePtr at = infer_operand_type(arg, st, scope, registry);
+    if (!at || tree_has_dependent_name_ref(*at)) return nullptr;
+    // The caller's operand must BE this expression: a site that hands
+    // the converted node with a different AST (a cast whose subject was
+    // lowered, a statement node) would otherwise be judged by the
+    // wrong type and category. Agreement with the lowered type's shape
+    // is the check — anything it cannot read vetoes nothing.
+    const Node* x = at.get();
+    if (x->kind == NodeKind::ReferenceType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    if (!x) return nullptr;
+    const KeywordId kw = x->kind == NodeKind::BuiltinType ? x->keyword_id
+                                                          : KeywordId::Invalid;
+    auto is_enum = [&]() {
+        if (x->kind != NodeKind::NameRef && x->kind != NodeKind::QualifiedName) {
+            return false;
+        }
+        const Node* leaf = x;
+        if (x->kind == NodeKind::QualifiedName && !x->resolved_decl
+            && !x->children.empty() && x->children.back()) {
+            leaf = x->children.back().get();
+        }
+        const Declaration* d = leaf->resolved_decl;
+        return d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl;
+    };
+    bool agrees = false;
+    switch (operand.kind) {
+    case IrOperandShape::Kind::Class: {
+        const Declaration* d = refbind::class_of(*x, st, scope);
+        agrees = d && operand.class_ast && d->ast_node == operand.class_ast;
+        break;
+    }
+    case IrOperandShape::Kind::Bool:
+        agrees = kw == KeywordId::Bool;
+        break;
+    case IrOperandShape::Kind::Floating:
+        agrees = kw == KeywordId::Float || kw == KeywordId::Double
+            || kw == KeywordId::Float16 || kw == KeywordId::Float32
+            || kw == KeywordId::Float64 || kw == KeywordId::Float128
+            || kw == KeywordId::BFloat16;
+        break;
+    case IrOperandShape::Kind::Integer:
+        switch (kw) {
+        case KeywordId::Char: case KeywordId::Char8T:
+        case KeywordId::Char16T: case KeywordId::Char32T:
+        case KeywordId::WCharT: case KeywordId::Short:
+        case KeywordId::Int: case KeywordId::Long:
+        case KeywordId::Signed: case KeywordId::Unsigned:
+            agrees = true;
+            break;
+        default:
+            agrees = is_enum();
+            break;
+        }
+        break;
+    case IrOperandShape::Kind::Pointer:
+        agrees = x->kind == NodeKind::PointerType;
+        break;
+    case IrOperandShape::Kind::Unknown:
+        break;
+    }
+    return agrees ? std::move(at) : nullptr;
+}
+
+// refbind S5 (#2275) — see overload.h.
+refbind::Category argument_value_category(const Node& arg,
+                                          const Node* inferred,
+                                          SymbolTable& st,
+                                          const Scope* scope) {
+    return arg_category(arg, inferred, st, scope);
+}
+
+// refbind S5 (#2275) — see overload.h.
+bool reference_param_refuses_argument(const Node& param_ref,
+                                      const Node& arg_type,
+                                      refbind::Category category,
+                                      SymbolTable& st, const Scope* scope,
+                                      const Scope* param_scope) {
+    if (param_ref.kind != NodeKind::ReferenceType || param_ref.children.empty()
+        || !param_ref.children[0]) {
+        return false;
+    }
+    // An unstamped ReferenceType is UNDEFINED (CLAUDE.md landmines).
+    if (param_ref.punct_id != PunctuatorId::Amp
+        && param_ref.punct_id != PunctuatorId::LogicalAnd) {
+        return false;
+    }
+    if (tree_has_dependent_name_ref(param_ref)) return false;
+    const refbind::Result r = refbind::ref_binding(
+        arg_type, top_cv_quals(arg_type), category, param_ref, st, scope,
+        param_scope, /*allow_udc=*/true);
+    if (r.verdict != refbind::Verdict::NotViable || !r.hard) return false;
+    switch (r.reason) {
+    case refbind::Reason::CvDrop:
+    case refbind::Reason::NonConstLrefNeedsTemp:
+    case refbind::Reason::VolatileLrefFromRvalue:
+    case refbind::Reason::RelatedLvalueToRref:
+    case refbind::Reason::LvalueToRref:
+    case refbind::Reason::RvalueToNonConstLref:
+        return true;
+    default:
+        // A TYPE mismatch (`IncompatibleReferent`, `ArrayExtent`) is the
+        // IR scorer's own comparison of the lowered types; the veto adds
+        // the binding rules only, so a semantic type the IR does not
+        // share cannot take a candidate the IR finds viable out.
+        return false;
+    }
+}
+
 // Punctuator → operator-function name. Returns empty for puncts
 // that aren't overloadable operators (matches the slice-8 operator-
 // name rule). Declared in overload.h (w118 r4: deduce.cpp shares it).

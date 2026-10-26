@@ -1,0 +1,48 @@
+// refbind S5 (#2275) prerequisite — once the reference veto takes a
+// non-viable concrete constructor out of the set, a constructor
+// TEMPLATE must still be considered. Two shapes:
+// - the template is the only viable candidate (`T(P&&)` vetoed for an
+//   lvalue): the no-concrete-match rescue deduces it;
+// - a concrete one stays viable but converts a CLASS argument
+//   (derived-to-base) that the template binds exactly:
+//   [over.match.best]/2.1 ranks the template's identity binding first.
+//   Before S5 the non-viable `S(P&)` tied `S(const B&)`, the tie
+//   dropped the concrete pick and the rescue found the template by
+//   accident.
+// Checked against g++ -std=c++23: returns 42.
+struct B {};
+struct P : B {};
+struct D : P {};
+
+struct T {
+    int v;
+    template <class U> T(U&&) : v(10) {}
+    T(P&&) : v(11) {}
+};
+struct S {
+    int v;
+    template <class U> S(const U&) : v(20) {}
+    S(const B&) : v(21) {}
+    S(P&) : v(22) {}
+};
+struct R {
+    int v;
+    template <class U> R(const U&) : v(30) {}
+    R(const B&) : v(31) {}
+};
+
+int main() {
+    P x;
+    const D cd{};
+    D d;
+    { T t = x; if (t.v != 10) return 50; }
+    { T t(x); if (t.v != 10) return 51; }
+    { T t(static_cast<P&&>(x)); if (t.v != 11) return 52; }
+    { S s(cd); if (s.v != 20) return 53; }
+    { S s = cd; if (s.v != 20) return 54; }
+    // `S(P&)` binds a `P` lvalue exactly; the template's `const P&` adds
+    // const, so the non-template wins ([over.ics.rank]/3.2.6).
+    { S s(x); if (s.v != 22) return 55; }
+    { R r(d); if (r.v != 30) return 56; }
+    return 42;
+}

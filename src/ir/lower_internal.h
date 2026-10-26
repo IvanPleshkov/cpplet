@@ -607,6 +607,36 @@ enum class BuiltinOperand {
     Pointer,
 };
 
+// refbind S5 (#2275) — the [dcl.init.ref]/5 veto the constructor
+// pickers ask (`callable_select::CtorBindingVeto`): per argument, the
+// argument EXPRESSION, the shape of its lowered operand, and its value
+// category from ONE producer — `argument_value_category` (the semantic
+// classifier the overload ranker reads), with the IR's #1506
+// member-access proof on top (`Lowerer::ctor_binding_veto`). A
+// candidate's reference parameter is refused through
+// `reference_param_refuses_argument` (overload.h), the one predicate.
+// The argument's type and category are computed on the first question
+// about that argument (most picks never ask: a synthesized or by-value
+// parameter is answered without them); a null argument (a braced list,
+// an unlowered slot) is never vetoed.
+struct SemanticCtorVeto final : callable_select::CtorBindingVeto {
+    SymbolTable* st = nullptr;
+    const Scope* scope = nullptr;
+    const InstanceRegistry* reg = nullptr;
+    std::vector<const Node*> args;
+    std::vector<IrOperandShape> shapes;   // the lowered operand's shape
+    std::vector<int> proven_xvalue;       // #1506 / [class.copy.elision]/3
+    bool refuses(const Function& ctor, std::size_t arg_idx) const override;
+
+private:
+    struct ArgFacts {
+        bool done = false;
+        NodePtr type;   // null: no verdict rests on this argument
+        refbind::Category cat = refbind::Category::Unknown;
+    };
+    mutable std::vector<ArgFacts> facts_;
+};
+
 class Lowerer {
     // The funnel's token reads `to_rvalue` / `bind_ref` / `make_node`
     // and the type arena off the Lowerer that minted it.
@@ -2571,12 +2601,31 @@ private:
     // `crowned` unchanged unless the instantiated template scores
     // STRICTLY higher on the same scorer; runs only when `crowned` is
     // not already an exact match at every position.
+    //
+    // refbind S5 — `veto` is the pick's own [dcl.init.ref]/5 veto, so
+    // both sides of the comparison are scored by the same rules. A
+    // CLASS argument is weighed too, but only where `crowned` binds it
+    // to a BASE of its class (a derived-to-base Conversion the
+    // template's identity binding beats, [over.ics.rank]/4.4): every
+    // other class position is the copy / move constructor's or the
+    // forwarding tiebreak's business, as before.
     Function* prefer_better_ctor_template(
         Class* cls, Function* crowned,
         const std::vector<TypePtr>& arg_types,
         const std::vector<bool>* arg_is_null,
         const Node& args_holder, const Node& loc_src,
-        bool allow_explicit);
+        bool allow_explicit,
+        const callable_select::CtorBindingVeto* veto = nullptr);
+    // refbind S5 (#2275) — the veto for one argument list. `irs[k]` is
+    // the lowered argument (null when there is none — no veto there),
+    // read for the #1506 proof and for its type's shape, which the
+    // semantic type of `args[k]` must agree with; `cat0` is a caller's statement about the FIRST
+    // argument's category (the return route's implicit move, #1381's
+    // `Rvalue`; #1391's `Lvalue`), which wins over the classifier.
+    SemanticCtorVeto ctor_binding_veto(const std::vector<const Node*>& args,
+                                       const std::vector<const IrNode*>& irs,
+                                       InitCategory cat0
+                                           = InitCategory::AsWritten) const;
     // The [over.match.copy]/1 diagnosis both routes emit, deduplicated
     // per site through `deleted_call_reported_`.
     void report_blocked_explicit_init(const Node& site, Class* cls);

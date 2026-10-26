@@ -366,6 +366,22 @@ int ctor_param_score(const Function& ctor, std::size_t param_idx,
                      bool arg_is_null_constant = false,
                      bool arg_is_const = false);
 
+// refbind S5 (#2275) — the [dcl.init.ref]/5 veto on a constructor
+// candidate. `ctor_param_score` compares LOWERED types, which carry no
+// cv and (for a scalar) no value category, so it cannot tell `O(int&&)`
+// from `O(const int&)` for an `int` lvalue; the caller that holds the
+// argument EXPRESSIONS answers the binding question through the ONE
+// semantic predicate (`refbind::ref_binding`, behind
+// `reference_param_refuses_argument`, overload.h) and the picker skips
+// a candidate it refuses — the same as a -1 score. A null veto (every
+// caller without the argument ASTs) keeps the historical scores.
+struct CtorBindingVeto {
+    virtual ~CtorBindingVeto() = default;
+    // True when user parameter `arg_idx` of `ctor` is a reference that
+    // provably cannot bind argument `arg_idx`.
+    virtual bool refuses(const Function& ctor, std::size_t arg_idx) const = 0;
+};
+
 // #2160 r2 — the ONE answer to "which conversion function converts an
 // object of class `cls` to the scalar type `dst`" ([over.match.conv]/1
 // + [over.match.best]/2.2), asked by the constructor scorer's UDC tier
@@ -477,7 +493,8 @@ Function* pick_constructor_by_types(Class* cls,
                                     const std::vector<std::size_t>*
                                         arg_brace_elems = nullptr,
                                     const std::vector<bool>* arg_is_const
-                                        = nullptr);
+                                        = nullptr,
+                                    const CtorBindingVeto* veto = nullptr);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

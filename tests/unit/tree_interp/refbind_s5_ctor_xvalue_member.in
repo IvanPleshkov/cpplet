@@ -1,0 +1,47 @@
+// refbind S5 (#2275) — the value category the IR constructor veto reads
+// comes from ONE producer: the semantic classifier, with the IR's #1506
+// member-access proof on top. A member of an xvalue is an xvalue
+// ([expr.ref]/6.2), so `C(C&&)` must stay viable for it; a CONST member
+// of an xvalue, or a member of a CONST xvalue, is a const xvalue that
+// `C&&` cannot bind. The E3 prototype read the AST shape instead and
+// vetoed the move constructor for every member access.
+// Checked against g++ -std=c++23: returns 42.
+int copies = 0, moves = 0;
+struct C {
+    int v;
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) { ++copies; }
+    C(C&& o) : v(o.v) { o.v = -1; ++moves; }
+};
+struct S {
+    C m;
+    const C cm;
+    int i;
+    S() : m(1), cm(2), i(3) {}
+};
+struct N { S s; };
+struct O {
+    int v;
+    O(int&&) : v(10) {}
+    O(const int&) : v(11) {}
+};
+
+int main() {
+    { S s; C d(static_cast<S&&>(s).m);
+      if (moves != 1 || copies != 0) return 50;
+      if (s.m.v != -1) return 51; }
+    { S s; C d(s.m); if (moves != 1 || copies != 1) return 52; }
+    { S s; C d(static_cast<S&&>(s).cm);
+      if (moves != 1 || copies != 2) return 53; }
+    { S s; const S& cs = s; C d(static_cast<const S&&>(cs).m);
+      if (moves != 1 || copies != 3) return 54;
+      if (s.m.v != 1) return 55; }
+    { N n; C d(static_cast<N&&>(n).s.m);
+      if (moves != 2 || copies != 3) return 56; }
+    // Scalar members through the same producer.
+    { S s; O o(static_cast<S&&>(s).i); if (o.v != 10) return 57; }
+    { S s; O o(s.i); if (o.v != 11) return 58; }
+    { S s; const S& cs = s; O o(cs.i); if (o.v != 11) return 59; }
+    { S s; O o = static_cast<S&&>(s).i; if (o.v != 10) return 60; }
+    return 42;
+}

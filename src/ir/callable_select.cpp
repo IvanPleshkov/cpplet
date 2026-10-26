@@ -1256,7 +1256,8 @@ Function* pick_constructor_by_types(Class* cls,
                             bool allow_udc, bool allow_explicit,
                             const std::vector<bool>* arg_is_null,
                             const std::vector<std::size_t>* arg_brace_elems,
-                            const std::vector<bool>* arg_is_const) {
+                            const std::vector<bool>* arg_is_const,
+                            const CtorBindingVeto* veto) {
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
@@ -1319,6 +1320,9 @@ Function* pick_constructor_by_types(Class* cls,
             int s = ctor_param_score(*m, i, arg_types[i], allow_udc,
                                      is_null_arg, is_const_arg);
             if (s < 0) { reject = true; break; }
+            // refbind S5 — a reference parameter [dcl.init.ref]/5
+            // forbids from binding this argument is not viable.
+            if (veto && veto->refuses(*m, i)) { reject = true; break; }
             // CB-155 — when the candidate is a previously-
             // materialised template-ctor instance, require an
             // exact-type match (score 0 with no conversion

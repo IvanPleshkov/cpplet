@@ -1,0 +1,67 @@
+// refbind S5 (#2275) — the IR constructor picker must respect
+// [dcl.init.ref]/5: an rvalue reference parameter never binds a
+// reference-RELATED lvalue (/5.4.4), and no reference binds an argument
+// less cv-qualified than its referent. Before S5 `ctor_param_score`
+// stripped the reference from both sides and scored `O(int&&)` 66 for
+// an `int` lvalue, above `O(const int&)` at 65, so `O a(i)` ran the
+// rvalue-reference constructor. Pinned in the three routes that reach
+// the picker: direct-init, copy-init and a by-value argument.
+// Checked against g++ -std=c++23: returns 42.
+struct O {
+    int v;
+    O(int&&) : v(10) {}
+    O(const int&) : v(11) {}
+};
+int byval(O o) { return o.v; }
+
+struct B {};
+struct P : B {};
+struct D : P {};
+
+struct T {
+    int v;
+    T(P&&) : v(20) {}
+    T(const P&) : v(21) {}
+};
+int byval_t(T t) { return t.v; }
+
+// The base band: `B&&` from a derived lvalue is refused too.
+struct U {
+    int v;
+    U(B&&) : v(30) {}
+    U(const B&) : v(31) {}
+};
+
+int main() {
+    int i = 1;
+    const int ci = 2;
+    long l = 3;
+    // #2275's repro: an `int` lvalue.
+    { O a(i); if (a.v != 11) return 50; }
+    { O b = i; if (b.v != 11) return 51; }
+    if (byval(i) != 11) return 52;
+    // A const lvalue: `int&&` would drop the const.
+    { O a(ci); if (a.v != 11) return 53; }
+    { O b = ci; if (b.v != 11) return 54; }
+    if (byval(ci) != 11) return 55;
+    // An rvalue still prefers `int&&` ([over.ics.rank]/3.2.3).
+    { O a(5); if (a.v != 10) return 56; }
+    { O a(static_cast<int&&>(i)); if (a.v != 10) return 57; }
+    // An UNRELATED lvalue binds `int&&` through a temporary (/5.4.1).
+    { O a(l); if (a.v != 10) return 58; }
+
+    P x;
+    const P cx{};
+    D d;
+    { T a(x); if (a.v != 21) return 59; }
+    { T b = x; if (b.v != 21) return 60; }
+    if (byval_t(x) != 21) return 61;
+    { T a(cx); if (a.v != 21) return 62; }
+    { T a(d); if (a.v != 21) return 63; }
+    { T a(static_cast<P&&>(x)); if (a.v != 20) return 64; }
+    { T a(P{}); if (a.v != 20) return 65; }
+    { U a(d); if (a.v != 31) return 66; }
+    { U a(x); if (a.v != 31) return 67; }
+    { U a(static_cast<D&&>(d)); if (a.v != 30) return 68; }
+    return 42;
+}

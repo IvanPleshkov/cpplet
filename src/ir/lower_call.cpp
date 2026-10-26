@@ -5218,9 +5218,19 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                && probe_t->pointee->kind == TypeKind::Struct) {
         pick_probe_t = probe_t->pointee;
     }
+    // refbind S5 (#2275) — the [dcl.init.ref]/5 veto on the one
+    // argument. Not under the probe: the probe's answer stays the
+    // historical one (only a proof it can whitelist reads Formable).
+    SemanticCtorVeto veto_store;
+    const SemanticCtorVeto* veto = nullptr;
+    if (!probe && deduce_src.kind != NodeKind::InitList) {
+        veto_store = ctor_binding_veto({&deduce_src}, {arg.get()}, cat);
+        veto = &veto_store;
+    }
     Function* ctor = callable_select::pick_constructor_by_types(
         class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
-        allow_explicit, &null_args);
+        allow_explicit, &null_args, /*arg_brace_elems=*/nullptr,
+        /*arg_is_const=*/nullptr, veto);
     // #1944 — a better-matching constructor TEMPLATE beats it
     // ([over.match.best]/2.1 before the /2.4 non-template tiebreak).
     // Not under the probe: only deduction could tell, and it
@@ -5234,7 +5244,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         ctor = prefer_better_ctor_template(class_t->class_def, ctor,
                                            {pick_probe_t}, &null_args,
                                            ctor_args, deduce_src,
-                                           allow_explicit);
+                                           allow_explicit, veto);
     }
     // #1062 — the ctor the UNFILTERED pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
@@ -5261,7 +5271,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // report for `f(nullptr)` at a `C` parameter.
         blocked_explicit = callable_select::pick_constructor_by_types(
             class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
-            /*allow_explicit=*/true, &null_args);
+            /*allow_explicit=*/true, &null_args, /*arg_brace_elems=*/nullptr,
+            /*arg_is_const=*/nullptr, veto);
         if (blocked_explicit && !blocked_explicit->is_explicit) {
             blocked_explicit = nullptr;
         }

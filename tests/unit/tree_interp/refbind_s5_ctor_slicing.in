@@ -1,0 +1,66 @@
+// refbind S5 (#2275) prerequisite — a BY-VALUE base-class parameter
+// takes a derived-class argument: the parameter is copy-initialised
+// from it and the copy constructor's `const B&` binds the derived
+// object (a slice; [over.best.ics]/6 ranks it a derived-to-base
+// Conversion). `ctor_param_score` rejected it as "different classes",
+// and a non-viable `T(P&)` sibling that used to win hid that; once the
+// reference veto removes the sibling the slice must still be found.
+// Checked against g++ -std=c++23: returns 42.
+struct B { int b = 7; };
+struct P : B { int p = 8; };
+struct D : P { int d = 9; };
+
+struct T {
+    int v;
+    int seen;
+    T(P q) : v(10), seen(q.p) {}
+    T(P&) : v(11), seen(0) {}
+};
+struct V {
+    int v;
+    V(B q) : v(20 + q.b) {}
+    V(volatile P&) : v(21) {}
+};
+struct W {
+    int v;
+    W(B) : v(30) {}
+};
+int byval(W w) { return w.v; }
+
+// A base the ABI passes BY ADDRESS (user copy constructor and
+// destructor): the slice runs `NB`'s copy constructor on the base
+// subobject, and the by-value `X` parameter goes through `pass_arg`.
+int nb_copies = 0;
+struct NB {
+    int b;
+    NB(int x) : b(x) {}
+    NB(const NB& o) : b(o.b) { ++nb_copies; }
+    ~NB() {}
+};
+struct ND : NB { int pad; ND() : NB(5), pad(6) {} };
+struct X {
+    int v;
+    X(NB q) : v(q.b) {}
+    X(NB&) : v(-1) {}
+    ~X() {}
+};
+int byval_x(X x) { return x.v; }
+
+int main() {
+    const D cd{};
+    D d;
+    const P cp{};
+    { T t = cd; if (t.v != 10) return 50; if (t.seen != 8) return 51; }
+    { T t(cd); if (t.v != 10) return 52; }
+    { T t(cp); if (t.v != 10) return 53; }
+    { V v = cd; if (v.v != 27) return 55; }
+    { V v(cd); if (v.v != 27) return 56; }
+    { W w(d); if (w.v != 30) return 57; }
+    { W w = cd; if (w.v != 30) return 58; }
+    if (byval(d) != 30) return 59;
+    const ND cnd;
+    { X x(cnd); if (x.v != 5) return 60; if (nb_copies != 1) return 61; }
+    { X x = cnd; if (x.v != 5) return 62; }
+    if (byval_x(cnd) != 5) return 63;
+    return 42;
+}

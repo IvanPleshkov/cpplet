@@ -3876,13 +3876,109 @@ Function* Lowerer::prefer_forwarding_ctor_template(
     return tf;
 }
 
+// refbind S5 (#2275) — contract in lower_internal.h.
+bool SemanticCtorVeto::refuses(const Function& ctor, std::size_t i) const {
+    if (!st || i >= args.size() || !args[i] || i >= shapes.size()
+        || shapes[i].kind == IrOperandShape::Kind::Unknown) {
+        return false;
+    }
+    if (i + 1 >= ctor.params.size() || !ctor.params[i + 1]) return false;
+    const Variable& pv = *ctor.params[i + 1];
+    // A lowered non-reference parameter is no reference binding.
+    if (pv.type && pv.type->kind != TypeKind::Reference) return false;
+    // The parameter's SEMANTIC type is its declaration's: a synthesized
+    // special member (no ParamDecl) is not vetoed.
+    if (!pv.ast_back || pv.ast_back->children.empty()
+        || !pv.ast_back->children[0]) {
+        return false;
+    }
+    const Node& pt = *pv.ast_back->children[0];
+    if (pt.kind != NodeKind::ReferenceType) return false;
+    if (facts_.size() < args.size()) facts_.resize(args.size());
+    ArgFacts& f = facts_[i];
+    if (!f.done) {
+        f.done = true;
+        f.type = argument_binding_type(*args[i], shapes[i], *st, scope, reg);
+        if (f.type) {
+            f.cat = i < proven_xvalue.size() && proven_xvalue[i]
+                ? refbind::Category::XValue
+                : argument_value_category(*args[i], f.type.get(), *st, scope);
+        }
+    }
+    if (!f.type) return false;
+    const Scope* param_scope = nullptr;
+    if (ctor.owning_class && ctor.owning_class->ast_back) {
+        param_scope = st->scope_for(ctor.owning_class->ast_back);
+    }
+    return reference_param_refuses_argument(pt, *f.type, f.cat, *st, scope,
+                                            param_scope);
+}
+
+// refbind S5 (#2275) — contract in lower_internal.h.
+SemanticCtorVeto Lowerer::ctor_binding_veto(
+        const std::vector<const Node*>& args,
+        const std::vector<const IrNode*>& irs, InitCategory cat0) const {
+    SemanticCtorVeto v;
+    v.st = &st_;
+    v.scope = current_scope_;
+    v.reg = &reg_;
+    v.args = args;
+    v.shapes.reserve(args.size());
+    v.proven_xvalue.reserve(args.size());
+    for (std::size_t k = 0; k < args.size(); ++k) {
+        IrOperandShape shape;
+        const IrNode* ir = k < irs.size() ? irs[k] : nullptr;
+        TypePtr t = ir ? ir->type : TypePtr{};
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (t) {
+            switch (t->kind) {
+            case TypeKind::Struct:
+                if (t->class_def && t->class_def->ast_back) {
+                    shape.kind = IrOperandShape::Kind::Class;
+                    shape.class_ast = t->class_def->ast_back;
+                }
+                break;
+            case TypeKind::Int: shape.kind = IrOperandShape::Kind::Integer; break;
+            case TypeKind::Bool: shape.kind = IrOperandShape::Kind::Bool; break;
+            case TypeKind::Float: shape.kind = IrOperandShape::Kind::Floating; break;
+            case TypeKind::Pointer: shape.kind = IrOperandShape::Kind::Pointer; break;
+            default: break;
+            }
+        }
+        v.shapes.push_back(shape);
+        bool xv = false;
+        if (args[k] && ir) {
+            // #1506 — the IR proved `E.m` a plain data member of an
+            // object it walked: an xvalue where the AST shape rule reads
+            // an lvalue ([expr.ref]/6.2). The SAME proof
+            // `ctor_pick_arg_type` reads, so the score and the veto
+            // agree on the category; it overrides the classifier.
+            const value_category::MemberProof proof = member_proof_of(ir);
+            const Node* e = args[k];
+            while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+                   && e->children[0]) {
+                e = e->children[0].get();
+            }
+            xv = proof != value_category::MemberProof::Unknown
+                && e->kind == NodeKind::MemberAccess
+                && !value_category::is_lvalue_expr_shape(*args[k], proof);
+        }
+        // [class.copy.elision]/3 — the caller treats the operand as an
+        // rvalue in the first overload resolution.
+        if (k == 0 && cat0 == InitCategory::Rvalue) xv = true;
+        v.proven_xvalue.push_back(xv ? 1 : 0);
+    }
+    return v;
+}
+
 // #1944 — contract in lower_internal.h.
 Function* Lowerer::prefer_better_ctor_template(
         Class* cls, Function* crowned,
         const std::vector<TypePtr>& arg_types,
         const std::vector<bool>* arg_is_null,
         const Node& args_holder, const Node& loc_src,
-        bool allow_explicit) {
+        bool allow_explicit,
+        const callable_select::CtorBindingVeto* veto) {
     if (!crowned || !cls || !cls->ast_back || crowned->is_template_instance
         || !callable_select::class_declares_ctor_template(cls)) {
         return crowned;
@@ -3928,6 +4024,7 @@ Function* Lowerer::prefer_better_ctor_template(
             const int s = callable_select::ctor_param_score(
                 f, i, arg_types[i], /*allow_udc=*/false, null_i);
             if (s < 0) return -1;
+            if (veto && veto->refuses(f, i)) return -1;
             if (per) per->push_back(s);
             sum += s;
         }
@@ -4077,8 +4174,26 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         arg_const_bits.size() == arg_types.size() ? &arg_const_bits
                                                   : nullptr;
     const bool allow_explicit = init_ctx == ConvInit::Direct;
+    // refbind S5 (#2275) — the [dcl.init.ref]/5 veto, laid out like the
+    // brace counts: a holder that does not line up with `arg_types`
+    // vetoes nothing. A braced argument is never vetoed (null slot).
+    SemanticCtorVeto veto_store;
+    const SemanticCtorVeto* veto = nullptr;
+    if (holder_args.size() == arg_types.size()) {
+        std::vector<const Node*> veto_args;
+        std::vector<const IrNode*> veto_irs;
+        for (std::size_t k = 0; k < holder_args.size(); ++k) {
+            veto_args.push_back(holder_args[k]->kind == NodeKind::InitList
+                                    ? nullptr : holder_args[k]);
+            veto_irs.push_back(k < arg_irs.size() ? arg_irs[k].get()
+                                                  : nullptr);
+        }
+        veto_store = ctor_binding_veto(veto_args, veto_irs);
+        veto = &veto_store;
+    }
     out.ctor = callable_select::pick_constructor_by_types(
-        cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null, brace_elems);
+        cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
+        brace_elems, /*arg_is_const=*/nullptr, veto);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the
@@ -4103,7 +4218,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // report for `C c = nullptr;`.
         out.blocked_explicit = callable_select::pick_constructor_by_types(
             cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
-            &arg_is_null, brace_elems);
+            &arg_is_null, brace_elems, /*arg_is_const=*/nullptr, veto);
         if (out.blocked_explicit && !out.blocked_explicit->is_explicit) {
             out.blocked_explicit = nullptr;
         }
@@ -4145,7 +4260,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // concrete ctor ([over.match.best]/2.1 before /2.4).
     out.ctor = prefer_better_ctor_template(cls, out.ctor, arg_types,
                                            &arg_is_null, args_holder,
-                                           loc_src, allow_explicit);
+                                           loc_src, allow_explicit, veto);
     // Member-template ctor fallback: when no concrete ctor
     // matches, walk the class's AST for `template<…> Cls(…)`
     // ctors, deduce template args from the arg expressions,
@@ -4197,7 +4312,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // more reachable from copy-initialisation than a direct match.
         out.ctor = callable_select::pick_constructor_by_types(
             cls, arg_types, /*allow_udc=*/true, allow_explicit,
-            &arg_is_null, brace_elems, arg_is_const);
+            &arg_is_null, brace_elems, arg_is_const, veto);
         out.needs_conversion = out.ctor != nullptr;
     } else if (!out.ctor) {
         // What the leg WOULD have crowned: the program's only route
@@ -4211,7 +4326,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // this selector cannot tell whether it yields X.
         Function* two_udc = callable_select::pick_constructor_by_types(
             cls, arg_types, /*allow_udc=*/true, allow_explicit,
-            &arg_is_null, brace_elems, arg_is_const);
+            &arg_is_null, brace_elems, arg_is_const, veto);
         TypePtr u = arg_types[0];
         if (u->kind == TypeKind::Reference) u = u->pointee;
         bool has_class_conversion = false;
