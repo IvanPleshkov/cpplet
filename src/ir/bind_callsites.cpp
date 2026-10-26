@@ -441,6 +441,37 @@ int recovered_value_category(const Node& e, const IrNode* ir) {
 
 }  // namespace
 
+// refbind S6 — contract in lower_internal.h.
+int Lowerer::semantic_assign_pick(const std::vector<Function*>& cands,
+                                  const Node& rhs, TypePtr rhs_t,
+                                  Function** out) {
+    using callable_select::BindingAnswer;
+    *out = nullptr;
+    if (!rhs_t || cands.empty()) return 0;
+    const std::vector<TypePtr> types{rhs_t};
+    const SemanticBindingVeto veto =
+        binding_veto({&rhs}, {nullptr}, InitCategory::AsWritten, &types);
+    std::vector<Function*> live;
+    for (Function* m : cands) {
+        if (!m || m->params.size() < 2) return 0;
+        const BindingAnswer a = veto.answer(*m, 0, 1);
+        if (a == BindingAnswer::Unknown) return 0;
+        if (a == BindingAnswer::Binds) live.push_back(m);
+    }
+    if (live.empty()) return 2;
+    if (live.size() == 1) {
+        *out = live.front();
+        return 1;
+    }
+    if (live.size() == 2) {
+        const int k0 = first_param_ref_kind(live[0]);
+        const int k1 = first_param_ref_kind(live[1]);
+        if (k0 == 2 && k1 == 1) { *out = live[0]; return 1; }
+        if (k1 == 2 && k0 == 1) { *out = live[1]; return 1; }
+    }
+    return 3;
+}
+
 // Compute the overload-resolved class operator target (member
 // `operator=`, `operator==`, etc) for a BinaryOp node. Returns
 // nullptr when the operator doesn't resolve to a user-defined
@@ -726,6 +757,31 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     }
                     if (exact.size() == 1) return exact.front();
                     if (exact.size() > 1) {
+                        // refbind S6 — the ONE predicate decides which
+                        // of the pair binds the right operand
+                        // (`semantic_assign_pick`): its refusals drop
+                        // out, and of two that both bind the `T&&` one
+                        // wins ([over.ics.rank]/3.2.3). That covers the
+                        // implicitly-declared pair too (the veto reads
+                        // the `const X&` / `X&&` the standard declares
+                        // for it), which is nearly every multi-candidate
+                        // pick this pass makes — a user-declared pair is
+                        // pinned by the resolver and never gets here.
+                        // Measured over unit tree_interp: 95 of 108
+                        // picks decided by the predicate, every one the
+                        // category rule below agreed with.
+                        Function* sem = nullptr;
+                        if (semantic_assign_pick(exact, *n.children[1],
+                                                 want_t, &sem) == 1) {
+                            return sem;
+                        }
+                        // KEPT for the picks the predicate is silent on
+                        // (13 of the 108): an operand the semantic side
+                        // cannot type, a by-value `operator=(X)`
+                        // sibling, an `Unknown` verdict — e.g. std/
+                        // variant's `__store_ = o.__store_`, a
+                        // recursive `storage<Types...>` specialisation
+                        // whose referent the predicate reads as opaque.
                         // The canonical `const T&` + `T&&` pair: both
                         // "exactly" match after the IR peel, so pick
                         // the one ordinary overload resolution would —
@@ -908,6 +964,20 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         rhs_category_with_cv(rhs_vc == 2, *n.children[1])
                                 == AssignRhsCategory::Rvalue
                             ? 2 : 1;
+                    // refbind S6 — whether a candidate's reference
+                    // parameter can bind the operand at all is the
+                    // ONE predicate's answer: a candidate it refuses is
+                    // skipped. The category SEEK below is KEPT: it is
+                    // the ranking of a `const T&` against a `T&&` for
+                    // an operand no candidate matched exactly, and it
+                    // mostly runs on an operand nobody could type
+                    // (#225's `r += s[i]`, #1089) — 12 of the 19 unit
+                    // tree_interp sites, where the predicate cannot be
+                    // asked. It never chose a refused candidate there.
+                    const std::vector<TypePtr> tie_types{rhs_t};
+                    const SemanticBindingVeto tie_veto = binding_veto(
+                        {n.children[1].get()}, {nullptr},
+                        InitCategory::AsWritten, &tie_types);
                     for (int pass = 0; pass < 2 && !target; ++pass) {
                         const int seek = pass == 0 ? want : 1;
                         if (pass == 1 && seek == want) break;
@@ -915,6 +985,12 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                             if (!m || m->name != op_name) continue;
                             if (m->owning_class != recv_cls) continue;
                             if (first_param_ref_kind(m) != seek) continue;
+                            if (m->params.size() == 2
+                                && tie_veto.answer(*m, 0, 1)
+                                       == callable_select::BindingAnswer::
+                                              Refuses) {
+                                continue;
+                            }
                             target = m;
                             break;
                         }

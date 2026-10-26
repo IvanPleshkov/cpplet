@@ -2633,10 +2633,17 @@ private:
     // semantic type of `args[k]` must agree with; `cat0` is a caller's statement about the FIRST
     // argument's category (the return route's implicit move, #1381's
     // `Rvalue`; #1391's `Lvalue`), which wins over the classifier.
+    // refbind S6 — `types[k]`, when given, is the argument's lowered
+    // TYPE for a slot with no IR node (`irs[k]` null): a caller that
+    // typed the operand without lowering it (bind_callsites.cpp's
+    // `operator=` tie-breaks read `infer_type`). Such a slot has no
+    // #1506 proof; the semantic classifier alone names its category.
     SemanticBindingVeto binding_veto(const std::vector<const Node*>& args,
                                        const std::vector<const IrNode*>& irs,
                                        InitCategory cat0
-                                           = InitCategory::AsWritten) const;
+                                           = InitCategory::AsWritten,
+                                       const std::vector<TypePtr>* types
+                                           = nullptr) const;
     // The [over.match.copy]/1 diagnosis both routes emit, deduplicated
     // per site through `deleted_call_reported_`.
     void report_blocked_explicit_init(const Node& site, Class* cls);
@@ -2895,6 +2902,25 @@ private:
     IrNodePtr lower_overloaded_bin_op(const Node& n, Function* target);
 
     Function* resolve_binary_op_target(const Node& n);
+
+    // refbind S6 — the `const T&` / `T&&` tie of an unpinned
+    // `operator@=` answered by the ONE predicate instead of the
+    // binding pass's own category rule. `cands` are the receiver's
+    // same-class candidates whose parameter matches `rhs_t` exactly
+    // after the IR's reference peel; `rhs` is the right operand.
+    // Each candidate's parameter is asked through `binding_veto`
+    // (`reference_param_binding`, overload.h): the refused ones drop
+    // out, and of two that both bind — which, for an exact match of
+    // one type, only a non-const RVALUE does — the `T&&` one wins by
+    // [over.ics.rank]/3.2.3. Returns 1 with `*out` set when that
+    // settles it; 0 when the predicate is silent for some candidate (a
+    // by-value or synthesized parameter, an operand the semantic side
+    // cannot type), 2 when it refuses every one, 3 when several bind
+    // and /3.2.3 does not order them — in all three the caller keeps
+    // its historical tie-break, unchanged.
+    int semantic_assign_pick(const std::vector<Function*>& cands,
+                             const Node& rhs, TypePtr rhs_t,
+                             Function** out);
 
     // #647 — a derived class's own (usually implicitly synthesized)
     // `operator=` hides every base-class one. The AST resolver can

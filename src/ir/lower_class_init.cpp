@@ -3982,7 +3982,8 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
 // refbind S5 (#2275) — contract in lower_internal.h.
 SemanticBindingVeto Lowerer::binding_veto(
         const std::vector<const Node*>& args,
-        const std::vector<const IrNode*>& irs, InitCategory cat0) const {
+        const std::vector<const IrNode*>& irs, InitCategory cat0,
+        const std::vector<TypePtr>* types) const {
     SemanticBindingVeto v;
     v.st = &st_;
     v.scope = current_scope_;
@@ -3993,7 +3994,8 @@ SemanticBindingVeto Lowerer::binding_veto(
     for (std::size_t k = 0; k < args.size(); ++k) {
         IrOperandShape shape;
         const IrNode* ir = k < irs.size() ? irs[k] : nullptr;
-        TypePtr t = ir ? ir->type : TypePtr{};
+        TypePtr t = ir ? ir->type
+            : (types && k < types->size() ? (*types)[k] : TypePtr{});
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
         if (t) {
             switch (t->kind) {

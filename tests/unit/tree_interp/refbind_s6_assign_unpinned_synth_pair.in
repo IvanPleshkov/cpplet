@@ -1,0 +1,56 @@
+// refbind S6 — the binding pass's `operator=` tie-break between a
+// `const X&` and an `X&&` (bind_callsites.cpp `exact_pick`) asks the ONE
+// semantic predicate (`semantic_assign_pick`) instead of its own
+// category rule. The receivers below are reached through `operator->`
+// (no resolver pin) and through a derived class, and their pairs are
+// IMPLICITLY declared, which is the shape this pass decides: the
+// predicate reads `const X&` / `X&&` for them. A const xvalue or const
+// prvalue copies; a non-const rvalue moves; a const lvalue copies.
+// Checked against g++ -std=c++23: 42.
+int copies = 0;
+int moves = 0;
+struct S {
+    int v = 0;
+    S() {}
+    S(const S& o) { copies++; v = o.v; }
+    S(S&& o) { moves++; v = o.v; }
+    S& operator=(const S& o) { copies += 10; v = o.v; return *this; }
+    S& operator=(S&& o) { moves += 10; v = o.v; return *this; }
+};
+struct Wrap { S s; int tag = 0; };
+struct Deep : Wrap { };
+template <class T> struct Ptr { T* p; T* operator->() const { return p; } };
+struct Holder { Wrap w; Deep d; };
+const Deep mkc() { Deep d; d.s.v = 7; return d; }
+const Wrap mkw() { Wrap d; d.s.v = 7; return d; }
+int main() {
+    Deep d1; d1.s.v = 4;
+    const Deep cd = d1;
+    Deep d2;
+    copies = 0; moves = 0;
+    d2 = cd;
+    if (copies != 10 || moves != 0) return 50;
+    d2 = static_cast<const Deep&&>(cd);
+    if (copies != 20 || moves != 0) return 51;
+    d2 = static_cast<Deep&&>(d1);
+    if (copies != 20 || moves != 10) return 52;
+    d2 = mkc();
+    if (copies != 30 || moves != 10) return 53;
+    Holder h;
+    Ptr<Holder> p{&h};
+    const Wrap cw;
+    copies = 0; moves = 0;
+    p->w = cw;
+    if (copies != 10 || moves != 0) return 54;
+    p->w = static_cast<const Wrap&&>(cw);
+    if (copies != 20 || moves != 0) return 55;
+    p->w = mkw();
+    if (copies != 30 || moves != 0) return 56;
+    p->w = Wrap{};
+    if (copies != 30 || moves != 10) return 57;
+    p->d = static_cast<const Deep&&>(cd);
+    if (copies != 40 || moves != 10) return 58;
+    p->d = Deep{};
+    if (copies != 40 || moves != 20) return 59;
+    return 42;
+}
