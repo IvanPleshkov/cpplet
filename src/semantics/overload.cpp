@@ -3009,6 +3009,26 @@ Result unknown(Reason why, int historical_rank) {
 // The relation [dcl.init.ref]/4 asks about, as far as it can be read.
 enum class Rel { Compatible, RelatedNotCompatible, Unrelated, Unknown };
 
+// S6 review — every base of `d`, transitively, resolved: scope_builder
+// leaves a NULL entry in `Declaration::bases` for a base it could not
+// resolve (a dependent or forward-referenced one), and a class whose
+// base set is not fully read cannot be proven unrelated to anything.
+bool class_bases_fully_read(const Declaration* d) {
+    std::unordered_set<const Declaration*> seen;
+    std::vector<const Declaration*> work{d};
+    while (!work.empty()) {
+        const Declaration* c = work.back();
+        work.pop_back();
+        if (!c) return false;
+        if (!seen.insert(c).second) continue;
+        for (const Declaration* b : c->bases) {
+            if (!b) return false;
+            work.push_back(b);
+        }
+    }
+    return true;
+}
+
 const Node* peel_ref_and_cv(const Node* x) {
     if (x && x->kind == NodeKind::ReferenceType && !x->children.empty()) {
         x = x->children[0].get();
@@ -3317,6 +3337,27 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
                 if (y->kind == NodeKind::TemplateId
                     && derives_from_spelled_base(xc, *y, st, 0, seen)) {
                     return Rel::Compatible;
+                }
+                // S6 review (#2276 item 2) — two DIFFERENT classes, the
+                // referent not a base of the argument's class: NOT
+                // reference-related ([dcl.init.ref]/4), whatever
+                // conversion function or converting constructor joins
+                // them. The cv guard compares cv only between related
+                // types, so `const C` with `operator X() const` binds
+                // `X&&` through a temporary (the UDC path, /5.4.1) —
+                // before, the guard read the pair as Unknown and the
+                // ranker fell back to `const X&`. Only where the
+                // argument's whole base graph is READ (no unresolved
+                // base anywhere) and both sides are plain class names:
+                // a specialisation's bases may be spelled through
+                // template arguments `is_derived_from` does not follow.
+                if (x->kind != NodeKind::TemplateId
+                    && y->kind != NodeKind::TemplateId
+                    && class_bases_fully_read(xc)
+                    && xc->ast_node && yc->ast_node
+                    && xc->ast_node->kind == NodeKind::ClassDecl
+                    && yc->ast_node->kind == NodeKind::ClassDecl) {
+                    return Rel::Unrelated;
                 }
             }
             // refbind S4 — a fundamental type and a class are never

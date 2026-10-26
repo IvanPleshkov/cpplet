@@ -1,0 +1,53 @@
+// refbind S6 review (#2276 item 2) — a CONST class lvalue converted to an
+// UNRELATED class `X` binds `X&&` through a temporary ([dcl.init.ref]/
+// 5.4.1): two different classes, neither a base of the other, are not
+// reference-related ([dcl.init.ref]/4) whatever conversion joins them, so
+// the [dcl.init.ref]/5 cv guard does not apply, and `f(X&&)` beats
+// `f(const X&)` by [over.ics.rank]/3.2.3. The guard used to read such a
+// pair as Unknown and the ranker fell back to `const X&` (main b9a40eaa:
+// the unqualified, converting-ctor and std::string forms; the S6 cut
+// that made `ns::X` concrete: the qualified forms too).
+// Checked against g++ -std=c++23: 42.
+#include <string>
+namespace ns {
+struct X { int v = 7; };
+struct C { operator X() const { return X{}; } };
+}
+int f(ns::X&&) { return 1; }
+int f(const ns::X&) { return 2; }
+struct S {
+    int f(ns::X&&) { return 1; }
+    int f(const ns::X&) { return 2; }
+};
+struct X2 { int v = 7; };
+struct C2 { operator X2() const { return X2{}; } };
+int g(X2&&) { return 1; }
+int g(const X2&) { return 2; }
+namespace ny {
+struct Y {};
+struct X { int v = 7; X() = default; X(const Y&) {} };
+}
+int h(ny::X&&) { return 1; }
+int h(const ny::X&) { return 2; }
+int k(std::string&&) { return 1; }
+int k(const std::string&) { return 2; }
+struct CS { operator std::string() const { return "a"; } };
+struct CL { operator long() const { return 5; } };
+int m(long&&) { return 1; }
+int main() {
+    const ns::C cc;
+    if (f(cc) != 1) return 50;               // qualified class, free
+    S s;
+    if (s.f(cc) != 1) return 51;             // qualified class, member
+    ns::C c;
+    if (f(c) != 1) return 52;                // non-const source
+    const C2 c2;
+    if (g(c2) != 1) return 53;               // unqualified class
+    const ny::Y y;
+    if (h(y) != 1) return 54;                // converting constructor
+    const CS cs;
+    if (k(cs) != 1) return 55;               // operator std::string()
+    const CL cl;
+    if (m(cl) != 1) return 56;               // class to fundamental
+    return 42;
+}
