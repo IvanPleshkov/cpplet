@@ -1,0 +1,75 @@
+// refbind S6 review — a CONST xvalue of a class named by a QUALIFIED
+// name (`q::X`, a nested `O::I`) must copy-assign, never move-assign.
+// `refbind::ref_binding`'s [dcl.init.ref]/5 cv guard asked
+// `is_concrete_referent`, which read a bare NameRef only: `const q::X`
+// skipped the guard and read Direct against the implicitly-declared
+// `q::X&&`, and once S6 trusted that answer the implicit MOVE ran
+// (main b9a40eaa: 42; the first S6 cut: 60). Now a qualified class /
+// enum name is concrete, and a related binding whose cv could not be
+// compared is Unknown, never Direct. Also the #647 redirect (`q::D : q::B`)
+// and the copy / move constructors of the same classes.
+// Checked against g++ -std=c++23: 42.
+#include <utility>
+#include <vector>
+int log_ = 0;
+struct M {
+    M() = default;
+    M(const M&) { log_ += 1000; }
+    M(M&&) { log_ += 10000; }
+    M& operator=(const M&) { log_ += 1; return *this; }
+    M& operator=(M&&) { log_ += 10; return *this; }
+};
+// Assignment-only member for the vector element (no user ctors).
+struct MA {
+    MA& operator=(const MA&) { log_ += 1; return *this; }
+    MA& operator=(MA&&) { log_ += 10; return *this; }
+};
+namespace p { struct X { M m; }; }
+namespace q {
+struct X { M m; int k = 0; };
+struct B { M m; };
+struct D : B { int z = 0; };
+struct Y { MA m; };
+}
+struct O { struct I { M m; }; };
+struct GB { M m; };
+namespace q { struct GD : GB { }; }
+const q::X&& cx(q::X& x) { return static_cast<const q::X&&>(x); }
+int main() {
+    q::X a, b;
+    const q::X cb;
+    log_ = 0; a = static_cast<const q::X&&>(b);
+    if (log_ != 1) return 50;
+    log_ = 0; a = std::move(cb);
+    if (log_ != 1) return 51;
+    log_ = 0; a = cx(b);
+    if (log_ != 1) return 52;
+    log_ = 0; a = static_cast<q::X&&>(b);
+    if (log_ != 10) return 53;
+    log_ = 0; a = cb;
+    if (log_ != 1) return 54;
+    O::I oa, ob;
+    log_ = 0; oa = static_cast<const O::I&&>(ob);
+    if (log_ != 1) return 55;
+    q::GD ga, gb;
+    log_ = 0; ga = static_cast<const q::GD&&>(gb);
+    if (log_ != 1) return 56;
+    q::D da;
+    const q::D dc{};
+    q::B& br = da;
+    log_ = 0; br = std::move(dc);
+    if (log_ != 1) return 57;
+    log_ = 0; da = std::move(dc);
+    if (log_ != 1) return 58;
+    std::vector<q::Y> v(2);
+    const std::vector<q::Y>& cv = v;
+    log_ = 0; v[0] = std::move(cv[1]);
+    if (log_ != 1) return 59;
+    log_ = 0;
+    { q::X c(static_cast<const q::X&&>(b)); if (log_ != 1000) return 60; }
+    log_ = 0;
+    { q::X c(static_cast<q::X&&>(b)); if (log_ != 10000) return 61; }
+    log_ = 0;
+    { q::X c(cb); if (log_ != 1000) return 62; }
+    return 42;
+}

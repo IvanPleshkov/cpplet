@@ -1723,6 +1723,20 @@ bool is_concrete_referent(const Node& t) {
         }
         return !tree_has_dependent_name_ref(*x);
     }
+    // S6 review — a QUALIFIED class / enum name (`q::X`, a nested
+    // `O::I`) is as concrete as the bare one. Without this arm the
+    // [dcl.init.ref]/5 cv guard skipped `const q::X` against the
+    // synthesized `q::X&&` and `ref_binding` answered Direct: the
+    // implicit MOVE assignment ran for `a = std::move(b)` with `b` const.
+    if (x->kind == NodeKind::QualifiedName && !x->children.empty()) {
+        if (x->is_dependent || tree_has_dependent_name_ref(*x)) return false;
+        const Declaration* d = x->resolved_decl;
+        const Node* leaf = x->children.back().get();
+        if (!d && leaf && leaf->kind == NodeKind::NameRef) {
+            d = leaf->resolved_decl;
+        }
+        return d && d->kind == DeclKind::Type;
+    }
     return x->kind == NodeKind::NameRef && !x->is_dependent
            && x->resolved_decl && x->resolved_decl->kind == DeclKind::Type;
 }
@@ -3205,9 +3219,40 @@ bool udc_takes_source(const Node& arg_type, unsigned arg_cv,
 
 }  // namespace
 
+static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
+                             Category category, const Node& p,
+                             SymbolTable& st, const Scope* scope,
+                             const Scope* param_scope, bool allow_udc);
+
+// S6 review — a verdict that asserts a reference-RELATED binding (Direct,
+// or a temporary of a related-but-not-compatible type) is only as sound
+// as the cv guard behind it. When the argument is more cv-qualified than
+// the referent and the guard could not compare them (a referent shape
+// `is_concrete_referent` does not read), the verdict is downgraded to
+// Unknown with its rank kept: the ranking is unchanged, and no consumer
+// (S3's rejection, S4's proofs, the S5 / S6 IR vetoes) may rest on it.
 Result ref_binding(const Node& arg_type, unsigned arg_cv, Category category,
                    const Node& p, SymbolTable& st, const Scope* scope,
                    const Scope* param_scope, bool allow_udc) {
+    Result r = ref_binding_unguarded(arg_type, arg_cv, category, p, st, scope,
+                                     param_scope, allow_udc);
+    if (r.verdict != Verdict::Direct
+        && !(r.verdict == Verdict::ViaTemporary
+             && r.reason == Reason::TempRelatedNotCompat)) {
+        return r;
+    }
+    const Node& pointee = *p.children[0];
+    if ((arg_cv & ~top_cv_quals(pointee)) == 0) return r;
+    if (is_concrete_referent(arg_type) && is_concrete_referent(pointee)) {
+        return r;
+    }
+    return unknown(Reason::CvNotCompared, r.rank);
+}
+
+static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
+                             Category category, const Node& p,
+                             SymbolTable& st, const Scope* scope,
+                             const Scope* param_scope, bool allow_udc) {
     const Node& pointee = *p.children[0];
     // Every historical rule below reads `!lv` ("not proven an lvalue")
     // as an rvalue; `known_rvalue` — a PROVEN xvalue or prvalue — is
@@ -3566,6 +3611,8 @@ const char* reason_name(Reason r) {
     case Reason::UnknownCategory: return "UnknownCategory";
     case Reason::ClassConversionNotModelled:
         return "ClassConversionNotModelled";
+    case Reason::CvNotCompared:
+        return "CvNotCompared";
     case Reason::Count_: break;
     }
     return "?";

@@ -91,6 +91,12 @@ enum class Reason {
                            // pointer, a specialisation): penalty, not reject
     UnknownCategory,       // the answer differs for an lvalue and an rvalue
     ClassConversionNotModelled, // class referent, relation not read
+    CvNotCompared,         // S6 review — the argument is more cv-qualified
+                           // than the referent, but the referents are not
+                           // concrete enough for the [dcl.init.ref]/5 cv
+                           // guard to read: a reference-RELATED binding
+                           // (Direct, or a related temporary) cannot be
+                           // asserted
     Count_
 };
 
