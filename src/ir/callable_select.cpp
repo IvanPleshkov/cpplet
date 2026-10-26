@@ -2037,6 +2037,10 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
     int best_score = 0;
     bool have_best = false;
     bool best_ambig = false;
+    // refbind S6 — candidates that survive, and whether one of them
+    // binds an lvalue to `T&&` through a temporary (see (2) below).
+    std::size_t survivors = 0;
+    bool unrankable_temp = false;
     for (Function* m : hits) {
         if (!candidate_arity_ok(m)) {
             if (kDbgPick) {
@@ -2050,6 +2054,7 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
         if (user_param_count < args_ast.children.size()) continue;
         int sum = 0;
         bool reject = false;
+        bool cand_temp = false;
         for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
             const Node* a = args_ast.children[i].get();
             if (!a) { reject = true; break; }
@@ -2080,28 +2085,40 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // re-pick's blindness to a const lvalue / const xvalue
             // against `T&&` and to a temporary against a non-const `T&`
             // (`d.operator=(static_cast<const D&&>(cd))` over an
-            // inherited synthesized pair ran the MOVE); a `Binds`
-            // keeps it, including the unrelated lvalue a `T&&` binds
-            // through a temporary ([dcl.init.ref]/5.4.1), which the old
-            // rule below refused.
+            // inherited synthesized pair ran the MOVE).
             const BindingAnswer bind = veto
                 ? veto->answer(*m, i, i + param_base) : BindingAnswer::Unknown;
             if (bind == BindingAnswer::Refuses) { reject = true; break; }
-            // KEPT, for the arguments the predicate cannot be asked
-            // about only (`Unknown`): no `veto` (a caller without the
-            // argument ASTs), an argument `argument_binding_type` cannot
-            // type — `push_back(other[i])` in std/deque's copy
-            // constructor, whose `const_reference` result the shape
-            // check does not read, and `select(I::z)` on an alias-typed
-            // static member (static_constexpr_member_template_identity)
-            // — or an `Unknown` verdict. Measured over the unit corpus
-            // and the std suite: this arm fires only there (3 unit
-            // sites, 60 std ones, 58 of them that deque call), and the
-            // predicate refused every site it could answer where the
-            // old rule refused. `T&&` doesn't bind to lvalue arg.
+            // KEPT: "`T&&` doesn't bind to lvalue arg", the re-pick's own
+            // rule, only where the predicate cannot be asked
+            // (`Unknown`): no `veto` (a caller without the argument
+            // ASTs), an argument `argument_binding_type` cannot type —
+            // `push_back(other[i])` in std/deque's copy constructor,
+            // whose `const_reference` result the shape check does not
+            // read, and `select(I::z)` on an alias-typed static member
+            // (static_constexpr_member_template_identity) — or an
+            // `Unknown` verdict. Census over the unit corpus and the
+            // std suite: 3 unit sites, 60 std ones (58 of them that
+            // deque call); wherever the predicate could answer and this
+            // rule refused, the predicate refused too.
             if (bind == BindingAnswer::Unknown && param_is_rref
                 && arg_is_lvalue) {
                 reject = true; break;
+            }
+            // (2) A `Binds` for an lvalue against `T&&` is an UNRELATED
+            // lvalue bound through a temporary ([dcl.init.ref]/5.4.1):
+            // viable, which the old rule denied — but the scorer below
+            // cannot rank a temporary binding (its category band reads
+            // lvalue-against-`T&&` as the worse one). With a rival left
+            // the pick is then not trusted at all (`unrankable_temp`):
+            // corpus free3-00429, `f(const long)` / `f(long&&)` /
+            // `f(long&, int = 0)` from a `const int`, is ambiguous in
+            // g++ between the first two, and once the predicate refused
+            // `f(long&)` the old rule left `f(const long)` alone and
+            // the call was silently lowered to it.
+            if (bind == BindingAnswer::Binds && param_is_rref
+                && arg_is_lvalue) {
+                cand_temp = true;
             }
             // CB-111: InitList arg with an
             // `initializer_list<E>` param wins decisively
@@ -2375,11 +2392,19 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                          reject ? "REJECT" : "score", sum);
         }
         if (reject) continue;
+        ++survivors;
+        if (cand_temp) unrankable_temp = true;
         if (!have_best || sum > best_score) {
             best = m; best_score = sum; have_best = true; best_ambig = false;
         } else if (sum == best_score) {
             best_ambig = true;
         }
+    }
+    if (unrankable_temp && survivors > 1) {
+        if (kDbgPick) {
+            std::fprintf(stderr, "[pick] unrankable temporary binding\n");
+        }
+        return nullptr;
     }
     if (kDbgPick) {
         std::fprintf(stderr, "[pick] best=%p score=%d ambig=%d\n",
