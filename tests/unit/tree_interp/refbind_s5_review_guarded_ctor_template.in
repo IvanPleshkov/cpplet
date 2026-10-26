@@ -1,0 +1,89 @@
+// refbind S5 review R1 — `prefer_better_ctor_template`'s class-position
+// leg crowns a constructor TEMPLATE over a concrete base-class binding
+// on RANK alone, and `try_instantiate_ctor_template` evaluates none of
+// the SFINAE guards below. So the guarded template was instantiated and
+// RUN for a `D` — the classic `template<class U, enable_if_t<
+// !is_base_of_v<B, decay_t<U>>, int> = 0> B(U&&)` forwarding ctor
+// (check 50) included. The leg now fires only when every ctor template
+// of the class is provably unguarded: no non-type / defaulted template
+// parameter, no type-constraint (scope_builder rewrites one into a
+// plain `typename U` plus a synthesized constraint), no requires-clause
+// and no defaulted function parameter. Otherwise the concrete pick
+// stands, as before S5.
+// Checked against g++ -std=c++23: returns 42.
+#include <type_traits>
+#include <utility>
+
+// No std: the r1 / r5 probes.
+template <bool C, class T = void> struct en_if {};
+template <class T> struct en_if<true, T> { using type = T; };
+template <class A, class Bx> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+struct B { int b = 1; };
+struct D : B { int d = 2; };
+
+struct Q {
+    int k;
+    template <class U, typename en_if<same<U, int>::value, int>::type = 0>
+    Q(const U&) : k(50) {}
+    Q(const B&) : k(42) {}
+};
+
+struct F {
+    int k;
+    F() : k(0) {}
+    F(const F&) : k(42) {}
+    template <class U,
+              std::enable_if_t<!std::is_base_of_v<F, std::decay_t<U>>, int> = 0>
+    F(U&&) : k(50) {}
+};
+struct FD : F {};
+
+struct R1 { int k; template<class U> R1(const U&, std::enable_if_t<std::is_same_v<U,int>>* = nullptr):k(1){} R1(const B&):k(2){} };
+struct R2 { int k; template<class U, class = decltype(std::declval<U>().foo())> R2(const U&):k(1){} R2(const B&):k(2){} };
+struct R3 { int k; template<class U, std::enable_if_t<!std::is_base_of_v<B, U>, bool> = true> R3(const U&):k(1){} R3(const B&):k(2){} };
+struct R4 { int k; template<class U, std::enable_if_t<std::is_integral_v<U>, int> = 0> R4(U&&):k(1){} R4(const B&):k(2){} };
+struct R5 { int k; template<class U> requires std::is_integral_v<U> R5(const U&):k(1){} R5(const B&):k(2){} };
+template<class T> concept Ints = std::is_integral_v<T>;
+struct R6 { int k; template<Ints U> R6(const U&):k(1){} R6(const B&):k(2){} };
+struct R7 { int k; R7(Ints auto const&):k(1){} R7(const B&):k(2){} };
+struct R8 { int k; template<class U, typename std::enable_if<std::is_integral<U>::value, int>::type = 0> R8(U):k(1){} R8(B):k(2){} };
+
+// The p160 shapes: base-init and member-init through the guarded ctor.
+struct G { int k; G():k(0){} G(const G&):k(1){} G(G&&):k(2){}
+  template<class U, std::enable_if_t<!std::is_base_of_v<G, std::decay_t<U>>, int> = 0> G(U&&):k(3){} };
+struct GD : G { int d=5; GD(){} GD(const GD& o):G(o){} GD(GD&& o):G(static_cast<GD&&>(o)){} };
+struct GD2 : G { int d=5; };
+struct GM { G g; GM(){} GM(const GD& o):g(o){} };
+
+int main() {
+    D d;
+    const D cd;
+    { Q q(d); if (q.k != 42) return 50; }
+    { Q q = d; if (q.k != 42) return 51; }
+    { FD fd; F f(fd); if (f.k != 42) return 52; }
+    { R1 r(d); if (r.k != 2) return 53; }
+    { R2 r(d); if (r.k != 2) return 54; }
+    { R3 r(d); if (r.k != 2) return 55; }
+    { R4 r(d); if (r.k != 2) return 56; }
+    { R4 r(cd); if (r.k != 2) return 57; }
+    { R5 r(d); if (r.k != 2) return 58; }
+    { R6 r(d); if (r.k != 2) return 59; }
+    { R7 r(d); if (r.k != 2) return 60; }
+    { R8 r(d); if (r.k != 2) return 61; }
+    { R3 r = d; if (r.k != 2) return 62; }
+    { R3 r(D{}); if (r.k != 2) return 63; }
+    GD gd; const GD cgd;
+    { GD e(gd); if (e.k != 1) return 64; }
+    { GD e(cgd); if (e.k != 1) return 65; }
+    { GD e(static_cast<GD&&>(gd)); if (e.k != 2) return 66; }
+    { G g(gd); if (g.k != 1) return 67; }
+    { G g(cgd); if (g.k != 1) return 68; }
+    { G g = gd; if (g.k != 1) return 69; }
+    { G g(static_cast<GD&&>(gd)); if (g.k != 2) return 70; }
+    { GM m(gd); if (m.g.k != 1) return 71; }
+    { G g(5); if (g.k != 3) return 72; }
+    { GD2 x; GD2 y(x); if (y.k != 1) return 73; }
+    return 42;
+}

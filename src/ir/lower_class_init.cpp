@@ -3971,6 +3971,24 @@ SemanticCtorVeto Lowerer::ctor_binding_veto(
     return v;
 }
 
+// S5 review R1 — a constructor of `cls` whose Declaration carries a
+// constraint: a requires-clause, or the one scope_builder SYNTHESISES
+// for a type-constraint (`template<Ints U>`, an abbreviated `Ints auto`)
+// after rewriting the parameter into a plain `typename U` — which the
+// AST shape test (`ctor_templates_provably_unguarded`) can no longer
+// see. True also when the class scope cannot be read (one-sided).
+static bool class_declares_constrained_ctor(SymbolTable& st, const Class& cls) {
+    if (!cls.ast_back) return true;
+    const Scope* cs = st.scope_for(cls.ast_back);
+    if (!cs) return true;
+    if (const auto* hits = cs->find_direct(cls.leaf)) {
+        for (const Declaration* d : *hits) {
+            if (d && d->constraint_expr) return true;
+        }
+    }
+    return false;
+}
+
 // #1944 — contract in lower_internal.h.
 Function* Lowerer::prefer_better_ctor_template(
         Class* cls, Function* crowned,
@@ -4013,6 +4031,19 @@ Function* Lowerer::prefer_better_ctor_template(
             || !t->class_def || pt->class_def == t->class_def
             || !callable_select::class_is_base_of(pt->class_def,
                                                   t->class_def)) {
+            return crowned;
+        }
+        // S5 review R1 — the class-position leg crowns the template on
+        // RANK alone, so the template must be PROVABLY viable once
+        // deduced: `try_instantiate_ctor_template` evaluates no
+        // `enable_if_t<…, int> = 0` parameter, no `enable_if_t<…>* =
+        // nullptr` default and no type-constraint, and the classic
+        // guarded forwarding ctor `template<class U, enable_if_t<
+        // !is_base_of_v<B, decay_t<U>>, int> = 0> B(U&&)` was RUN for a
+        // `D` (g++ copies). Any guard keeps the concrete pick — the
+        // pre-S5 answer for a class argument.
+        if (!callable_select::ctor_templates_provably_unguarded(cls)
+            || class_declares_constrained_ctor(st_, *cls)) {
             return crowned;
         }
     }

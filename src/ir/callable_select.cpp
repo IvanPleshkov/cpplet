@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <functional>
 
 // Implementation notes live with the API docs in callable_select.h;
 // the named policies [P1]–[P9] referenced below are defined there.
@@ -267,6 +268,105 @@ bool class_declares_ctor_template(const Class* cls) {
         }
     }
     return false;
+}
+
+bool ctor_templates_provably_unguarded(const Class* cls) {
+    if (!cls || !cls->ast_back) return false;
+    const Node* class_body = nullptr;
+    for (const auto& c : cls->ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
+    }
+    if (!class_body) return false;
+    auto is_ctor = [](const Node& n) {
+        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+    };
+    // Does `t` name one of the template's own parameters?
+    std::function<bool(const Node&, const std::vector<std::string_view>&)>
+        mentions = [&](const Node& t, const std::vector<std::string_view>& names) {
+            if (t.kind == NodeKind::NameRef) {
+                for (std::string_view n : names) {
+                    if (t.text == n) return true;
+                }
+            }
+            for (const auto& c : t.children) {
+                if (c && mentions(*c, names)) return true;
+            }
+            return false;
+        };
+    auto ctor_unguarded = [&](const Node& ctor,
+                              const std::vector<std::string_view>& names) {
+        for (const auto& part : ctor.children) {
+            if (!part) continue;
+            switch (part->kind) {
+            case NodeKind::NameRef:
+            case NodeKind::MemInitList:
+            case NodeKind::Block:
+                continue;
+            case NodeKind::ParamList:
+                for (const auto& pd : part->children) {
+                    if (!pd) continue;
+                    if (pd->kind == NodeKind::VariadicEllipsis) continue;
+                    if (pd->kind != NodeKind::ParamDecl) return false;
+                    // type [name] [default]: a default argument whose
+                    // parameter TYPE is dependent is a SFINAE guard
+                    // (`enable_if_t<…>* = nullptr`); `int = 0` is not.
+                    const bool has_default = pd->children.size() > 2
+                        || (pd->children.size() == 2 && pd->children[1]
+                            && pd->children[1]->kind != NodeKind::NameRef);
+                    if (has_default && (!pd->children[0]
+                                        || mentions(*pd->children[0], names))) {
+                        return false;
+                    }
+                }
+                continue;
+            default:
+                return false;   // a requires-clause, noexcept, … : unread
+            }
+        }
+        return true;
+    };
+    for (const auto& member : class_body->children) {
+        if (!member) continue;
+        // A requires-clause the parser left unfolded at class-body level
+        // (`TemplateParamList` + `requires` loose in the body): unread.
+        if (member->kind == NodeKind::TemplateParamList) return false;
+        if (member->kind != NodeKind::TemplateDecl) continue;
+        const Node* ctor = nullptr;
+        bool params_plain = true;
+        bool other = false;
+        std::vector<std::string_view> names;
+        for (const auto& tc : member->children) {
+            if (!tc) continue;
+            if (tc->kind == NodeKind::TemplateParamList) {
+                for (const auto& tp : tc->children) {
+                    if (!tp) continue;
+                    // An unconstrained type parameter (a pack too) with
+                    // no default; anything else may be a guard.
+                    if (tp->kind != NodeKind::TemplateTypeParam
+                        || tp->children.size() != 1 || !tp->children[0]
+                        || tp->children[0]->kind != NodeKind::NameRef) {
+                        params_plain = false;
+                        continue;
+                    }
+                    names.push_back(tp->children[0]->text);
+                }
+                continue;
+            }
+            if (is_ctor(*tc)) { ctor = tc.get(); continue; }
+            if (tc->kind == NodeKind::DeclModifierList) {
+                for (const auto& mc : tc->children) {
+                    if (mc && is_ctor(*mc)) ctor = mc.get();
+                }
+                continue;
+            }
+            other = true;
+        }
+        if (!ctor) continue;            // not a constructor template
+        if (!params_plain || other || !ctor_unguarded(*ctor, names)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void count_ctor_templates_by_explicitness(const Class* cls,
