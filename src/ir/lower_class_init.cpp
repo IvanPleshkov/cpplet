@@ -3894,9 +3894,29 @@ Function* Lowerer::prefer_better_ctor_template(
     // constructor's business, and a CONSTRAINED template is refused
     // outright for the reason that tiebreak gives — `evaluate_
     // constraint` is fail-open on the shapes it cannot introspect.
-    for (TypePtr t : arg_types) {
+    //
+    // refbind S5 (#2275) — except a class argument `crowned` binds to a
+    // BASE of its class (by reference, or by value: the slice). That is
+    // a derived-to-base Conversion ([over.best.ics]/6), which a
+    // template deducing the argument's own class beats with an identity
+    // binding — `template<class U> T(const U&)` against `T(const B&)`
+    // for a `const D` (corpus ctor-00111). Before S5 a NON-viable
+    // concrete sibling (`T(P&)`) tied the base one, the tie dropped the
+    // concrete pick, and the no-match rescue found the template by
+    // accident; the veto removes the sibling, so the comparison has to
+    // be made here, on its merits.
+    for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        TypePtr t = arg_types[i];
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
-        if (!t || t->kind == TypeKind::Struct || t->kind == TypeKind::Array) {
+        if (!t || t->kind == TypeKind::Array) return crowned;
+        if (t->kind != TypeKind::Struct) continue;
+        TypePtr pt = i + 1 < crowned->params.size() && crowned->params[i + 1]
+            ? crowned->params[i + 1]->type : TypePtr{};
+        if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+        if (!pt || pt->kind != TypeKind::Struct || !pt->class_def
+            || !t->class_def || pt->class_def == t->class_def
+            || !callable_select::class_is_base_of(pt->class_def,
+                                                  t->class_def)) {
             return crowned;
         }
     }
@@ -3947,6 +3967,40 @@ Function* Lowerer::prefer_better_ctor_template(
         return crowned;
     }
     const int tf_sum = score(*tf, nullptr);
+    // refbind S5 — a CLASS position (admitted above only where `crowned`
+    // binds a base of the argument's class) is decided by the RANK, not
+    // by the scorer's numbers: the template wins it when it binds the
+    // argument's own class (identity, [over.ics.rank]/4.4 against the
+    // derived-to-base Conversion), and the scalar positions must be no
+    // worse ([over.match.best]/2.1). The by-value slice band (83) and
+    // an rvalue's `const T&` / by-value identity score (90) are closer
+    // than the scalar margin below, which is about scorer nuances
+    // between scalar bands.
+    bool any_class_position = false;
+    for (TypePtr t : arg_types) {
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (t && t->kind == TypeKind::Struct) any_class_position = true;
+    }
+    if (any_class_position) {
+        std::vector<int> cp, tp;
+        if (score(*crowned, &cp) < 0 || score(*tf, &tp) < 0) return crowned;
+        for (std::size_t i = 0; i < arg_types.size(); ++i) {
+            TypePtr t = arg_types[i];
+            if (t && t->kind == TypeKind::Reference) t = t->pointee;
+            if (t && t->kind == TypeKind::Struct) {
+                TypePtr pt = i + 1 < tf->params.size() && tf->params[i + 1]
+                    ? tf->params[i + 1]->type : TypePtr{};
+                if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+                if (!pt || pt->kind != TypeKind::Struct
+                    || pt->class_def != t->class_def) {
+                    return crowned;
+                }
+            } else if (i >= tp.size() || i >= cp.size() || tp[i] < cp[i]) {
+                return crowned;
+            }
+        }
+        return tf;
+    }
     // A BETTER conversion sequence, not a scorer nuance: the template
     // must win by a whole rank band (an exact / promotion binding
     // against a conversion — `int` → `const int&` 65 vs `int` → `bool`

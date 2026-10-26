@@ -1,0 +1,41 @@
+// refbind S5 (#2275) prerequisite — [over.match.best]/2.1 before /2.4:
+// a constructor TEMPLATE that binds a class argument as its own type
+// (identity) beats a concrete constructor that binds it to a BASE (a
+// derived-to-base Conversion, [over.ics.rank]/4.4).
+// `prefer_better_ctor_template` asked that question for scalar
+// arguments only, so `R r(d)` ran `R(const B&)`. The template must
+// still lose to an identity binding (`Q(const P&)` for a `P`).
+// Checked against g++ -std=c++23: returns 42.
+struct B {};
+struct P : B {};
+struct D : P {};
+
+struct R {
+    int v;
+    template <class U> R(const U&) : v(30) {}
+    R(const B&) : v(31) {}
+};
+struct Q {
+    int v;
+    template <class U> Q(const U&) : v(40) {}
+    Q(const P&) : v(41) {}
+};
+struct F {
+    int v;
+    template <class U> F(U&&) : v(50) {}
+    F(const B&) : v(51) {}
+};
+
+int main() {
+    D d;
+    const D cd{};
+    P x;
+    { R r(d); if (r.v != 30) return 50; }
+    { R r = cd; if (r.v != 30) return 51; }
+    { R r(D{}); if (r.v != 30) return 52; }
+    { Q q(x); if (q.v != 41) return 53; }
+    { Q q(d); if (q.v != 40) return 54; }
+    { F f(d); if (f.v != 50) return 55; }
+    { F f(static_cast<D&&>(d)); if (f.v != 50) return 56; }
+    return 42;
+}
