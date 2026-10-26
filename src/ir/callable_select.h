@@ -382,20 +382,37 @@ int ctor_param_score(const Function& ctor, std::size_t param_idx,
                      bool arg_is_null_constant = false,
                      bool arg_is_const = false);
 
-// refbind S5 (#2275) — the [dcl.init.ref]/5 veto on a constructor
-// candidate. `ctor_param_score` compares LOWERED types, which carry no
-// cv and (for a scalar) no value category, so it cannot tell `O(int&&)`
-// from `O(const int&)` for an `int` lvalue; the caller that holds the
+// refbind S5 (#2275) / S6 — the [dcl.init.ref]/5 veto on a candidate.
+// The IR pickers compare LOWERED types, which carry no cv and (for a
+// scalar) no value category, so they cannot tell `O(int&&)` from
+// `O(const int&)` for an `int` lvalue; the caller that holds the
 // argument EXPRESSIONS answers the binding question through the ONE
 // semantic predicate (`refbind::ref_binding`, behind
-// `reference_param_refuses_argument`, overload.h) and the picker skips
-// a candidate it refuses — the same as a -1 score. A null veto (every
+// `reference_param_binding`, overload.h) and the picker skips a
+// candidate it refuses — the same as a -1 score. A null veto (every
 // caller without the argument ASTs) keeps the historical scores.
-struct CtorBindingVeto {
-    virtual ~CtorBindingVeto() = default;
-    // True when user parameter `arg_idx` of `ctor` is a reference that
-    // provably cannot bind argument `arg_idx`.
-    virtual bool refuses(const Function& ctor, std::size_t arg_idx) const = 0;
+//
+// S5 asked it of constructors only (`refuses`). S6 widened it to the
+// method / free / operator re-picks (`repick_method_by_score`, the
+// `operator=` tie-breaks of bind_callsites.cpp), which also need the
+// third answer: `Binds` means the predicate DECIDED that the parameter
+// binds the argument, so the picker's own category rule has nothing
+// left to say; `Unknown` (a synthesized special member with no
+// ParamDecl, an argument the semantic side cannot type, a soft or
+// type-mismatch verdict) leaves the picker where it was.
+enum class BindingAnswer { Unknown, Binds, Refuses };
+struct BindingVeto {
+    virtual ~BindingVeto() = default;
+    // The answer for argument `arg_idx` against `fn.params[param_idx]`
+    // (`param_idx` counts the implicit object parameter, when `fn` has
+    // one, at 0).
+    virtual BindingAnswer answer(const Function& fn, std::size_t arg_idx,
+                                 std::size_t param_idx) const = 0;
+    // True when user parameter `arg_idx` of constructor `ctor` is a
+    // reference that provably cannot bind argument `arg_idx`.
+    bool refuses(const Function& ctor, std::size_t arg_idx) const {
+        return answer(ctor, arg_idx, arg_idx + 1) == BindingAnswer::Refuses;
+    }
 };
 
 // #2160 r2 — the ONE answer to "which conversion function converts an
@@ -510,7 +527,7 @@ Function* pick_constructor_by_types(Class* cls,
                                         arg_brace_elems = nullptr,
                                     const std::vector<bool>* arg_is_const
                                         = nullptr,
-                                    const CtorBindingVeto* veto = nullptr);
+                                    const BindingVeto* veto = nullptr);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later
@@ -601,7 +618,8 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const std::vector<TypePtr>& arg_types,
                                  bool has_implicit_this = true,
                                  const std::vector<std::vector<TypePtr>>*
-                                     list_elem_types = nullptr);
+                                     list_elem_types = nullptr,
+                                 const BindingVeto* veto = nullptr);
 
 // Site 6 — candidate gather for the re-pick above (#541). Follows
 // [P5] OwnShadowsInherited: own methods when the receiver class

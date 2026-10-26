@@ -1,0 +1,45 @@
+// refbind S6 — the IR method re-pick (`repick_method_by_score`) asks the
+// ONE semantic predicate whether a reference parameter binds the
+// argument, instead of its own "`T&&` refuses an lvalue" rule.
+//
+// `Deep` inherits `Wrap`'s implicitly-declared copy / move assignment, so
+// an explicit `d.operator=(x)` meets `operator=` in two subobjects and the
+// IR re-picks among the SYNTHESIZED pairs (no ParamDecl: the predicate
+// reads the parameter the standard declares for them, `const X&` /
+// `X&&`). The old rule refused `X&&` only for an lvalue, so a CONST
+// xvalue / prvalue reached the move form and moved out of a const object
+// (main: 51). [dcl.init.ref]/5 refuses `X&&` for any const argument.
+// Checked against g++ -std=c++23: 42.
+int copies = 0;
+int moves = 0;
+struct S {
+    int v = 0;
+    S() {}
+    S(const S& o) { copies++; v = o.v; }
+    S(S&& o) { moves++; v = o.v; }
+    S& operator=(const S& o) { copies += 10; v = o.v; return *this; }
+    S& operator=(S&& o) { moves += 10; v = o.v; return *this; }
+};
+struct Wrap { S s; int tag = 0; };
+struct Deep : Wrap { };
+const Deep mkc() { Deep d; d.s.v = 7; return d; }
+int main() {
+    Deep d1; d1.s.v = 4;
+    const Deep cd = d1;
+    Deep d2;
+    copies = 0; moves = 0;
+    d2.operator=(cd);                                   // const lvalue: copy
+    if (copies != 10 || moves != 0) return 50;
+    d2.operator=(static_cast<const Deep&&>(cd));        // const xvalue: copy
+    if (copies != 20 || moves != 0) return 51;
+    if (d2.s.v != 4 || cd.s.v != 4) return 52;
+    d2.operator=(static_cast<Deep&&>(d1));              // xvalue: move
+    if (copies != 20 || moves != 10) return 53;
+    d2.operator=(mkc());                                // const prvalue: copy
+    if (copies != 30 || moves != 10 || d2.s.v != 7) return 54;
+    d2.operator=(Deep{});                               // prvalue: move
+    if (copies != 30 || moves != 20) return 55;
+    d2.operator=(d1);                                   // lvalue: copy
+    if (copies != 40 || moves != 20) return 56;
+    return 42;
+}

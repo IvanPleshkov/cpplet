@@ -1357,7 +1357,7 @@ Function* pick_constructor_by_types(Class* cls,
                             const std::vector<bool>* arg_is_null,
                             const std::vector<std::size_t>* arg_brace_elems,
                             const std::vector<bool>* arg_is_const,
-                            const CtorBindingVeto* veto) {
+                            const BindingVeto* veto) {
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
@@ -1940,7 +1940,8 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const std::vector<TypePtr>& arg_types,
                                  bool has_implicit_this,
                                  const std::vector<std::vector<TypePtr>>*
-                                     list_elem_types) {
+                                     list_elem_types,
+                                 const BindingVeto* veto) {
     // #1420 — the implicit receiver occupies `params[0]` for a member
     // overload set and NOTHING for a free one; every param index below
     // is offset by it and nothing else changes.
@@ -2070,8 +2071,36 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // spelling, and this site asks it like everyone else.
             const bool param_is_rref =
                 pv && param_is_rvalue_ref(*pv);
-            // `T&&` doesn't bind to lvalue arg.
-            if (param_is_rref && arg_is_lvalue) {
+            // refbind S6 — "can this reference parameter bind this
+            // argument" is the ONE semantic predicate's question
+            // (`veto`: `refbind::ref_binding` behind
+            // `reference_param_binding`, with the argument's category
+            // from the semantic classifier and the IR's #1506 proof). A
+            // refusal takes the candidate out — that is what retired the
+            // re-pick's blindness to a const lvalue / const xvalue
+            // against `T&&` and to a temporary against a non-const `T&`
+            // (`d.operator=(static_cast<const D&&>(cd))` over an
+            // inherited synthesized pair ran the MOVE); a `Binds`
+            // keeps it, including the unrelated lvalue a `T&&` binds
+            // through a temporary ([dcl.init.ref]/5.4.1), which the old
+            // rule below refused.
+            const BindingAnswer bind = veto
+                ? veto->answer(*m, i, i + param_base) : BindingAnswer::Unknown;
+            if (bind == BindingAnswer::Refuses) { reject = true; break; }
+            // KEPT, for the arguments the predicate cannot be asked
+            // about only (`Unknown`): no `veto` (a caller without the
+            // argument ASTs), an argument `argument_binding_type` cannot
+            // type — `push_back(other[i])` in std/deque's copy
+            // constructor, whose `const_reference` result the shape
+            // check does not read, and `select(I::z)` on an alias-typed
+            // static member (static_constexpr_member_template_identity)
+            // — or an `Unknown` verdict. Measured over the unit corpus
+            // and the std suite: this arm fires only there (3 unit
+            // sites, 60 std ones, 58 of them that deque call), and the
+            // predicate refused every site it could answer where the
+            // old rule refused. `T&&` doesn't bind to lvalue arg.
+            if (bind == BindingAnswer::Unknown && param_is_rref
+                && arg_is_lvalue) {
                 reject = true; break;
             }
             // CB-111: InitList arg with an

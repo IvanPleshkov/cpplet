@@ -12673,20 +12673,40 @@ bool reference_param_refuses_argument(const Node& param_ref,
                                       refbind::Category category,
                                       SymbolTable& st, const Scope* scope,
                                       const Scope* param_scope) {
+    return reference_param_binding(param_ref, arg_type, category, st, scope,
+                                   param_scope)
+        == ReferenceParamAnswer::Refuses;
+}
+
+// refbind S6 — see overload.h.
+ReferenceParamAnswer reference_param_binding(const Node& param_ref,
+                                             const Node& arg_type,
+                                             refbind::Category category,
+                                             SymbolTable& st,
+                                             const Scope* scope,
+                                             const Scope* param_scope) {
     if (param_ref.kind != NodeKind::ReferenceType || param_ref.children.empty()
         || !param_ref.children[0]) {
-        return false;
+        return ReferenceParamAnswer::Unknown;
     }
     // An unstamped ReferenceType is UNDEFINED (CLAUDE.md landmines).
     if (param_ref.punct_id != PunctuatorId::Amp
         && param_ref.punct_id != PunctuatorId::LogicalAnd) {
-        return false;
+        return ReferenceParamAnswer::Unknown;
     }
-    if (tree_has_dependent_name_ref(param_ref)) return false;
+    if (tree_has_dependent_name_ref(param_ref)) {
+        return ReferenceParamAnswer::Unknown;
+    }
     const refbind::Result r = refbind::ref_binding(
         arg_type, top_cv_quals(arg_type), category, param_ref, st, scope,
         param_scope, /*allow_udc=*/true);
-    if (r.verdict != refbind::Verdict::NotViable || !r.hard) return false;
+    if (r.verdict == refbind::Verdict::Direct
+        || r.verdict == refbind::Verdict::ViaTemporary) {
+        return ReferenceParamAnswer::Binds;
+    }
+    if (r.verdict != refbind::Verdict::NotViable || !r.hard) {
+        return ReferenceParamAnswer::Unknown;
+    }
     switch (r.reason) {
     case refbind::Reason::CvDrop:
     case refbind::Reason::NonConstLrefNeedsTemp:
@@ -12694,13 +12714,13 @@ bool reference_param_refuses_argument(const Node& param_ref,
     case refbind::Reason::RelatedLvalueToRref:
     case refbind::Reason::LvalueToRref:
     case refbind::Reason::RvalueToNonConstLref:
-        return true;
+        return ReferenceParamAnswer::Refuses;
     default:
         // A TYPE mismatch (`IncompatibleReferent`, `ArrayExtent`) is the
         // IR scorer's own comparison of the lowered types; the veto adds
         // the binding rules only, so a semantic type the IR does not
         // share cannot take a candidate the IR finds viable out.
-        return false;
+        return ReferenceParamAnswer::Unknown;
     }
 }
 

@@ -2004,24 +2004,43 @@ Function* Lowerer::repick_call_operator(Class* cls, const Node& n) {
     const Node& args_ast = *n.children[1];
     std::vector<TypePtr> arg_types;
     std::vector<std::vector<TypePtr>> list_elem_types;
-    prelower_repick_args(args_ast, arg_types, list_elem_types);
+    SemanticBindingVeto veto;
+    prelower_repick_args(args_ast, arg_types, list_elem_types, &veto);
     return callable_select::repick_method_by_score(
         hits, args_ast, arg_types, /*has_implicit_this=*/true,
-        &list_elem_types);
+        &list_elem_types, &veto);
 }
 
 void Lowerer::prelower_repick_args(
     const Node& args_ast, std::vector<TypePtr>& arg_types,
-    std::vector<std::vector<TypePtr>>& list_elem_types) {
+    std::vector<std::vector<TypePtr>>& list_elem_types,
+    SemanticBindingVeto* veto_out) {
     arg_types.clear();
     list_elem_types.clear();
     arg_types.reserve(args_ast.children.size());
     list_elem_types.resize(args_ast.children.size());
+    std::vector<const Node*> veto_args;
+    std::vector<IrNodePtr> veto_keep;
+    if (veto_out) {
+        veto_args.reserve(args_ast.children.size());
+        veto_keep.reserve(args_ast.children.size());
+    }
     for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
         const Node* a = args_ast.children[i].get();
-        if (!a) { arg_types.push_back(nullptr); continue; }
+        if (!a) {
+            arg_types.push_back(nullptr);
+            if (veto_out) {
+                veto_args.push_back(nullptr);
+                veto_keep.push_back(nullptr);
+            }
+            continue;
+        }
         IrNodePtr lowered = lower_expr(*a);
         arg_types.push_back(lowered ? lowered->type : nullptr);
+        if (veto_out) {
+            veto_args.push_back(a);
+            veto_keep.push_back(std::move(lowered));
+        }
         if (a->kind != NodeKind::InitList) continue;
         for (const auto& e : a->children) {
             TypePtr et = nullptr;
@@ -2031,6 +2050,12 @@ void Lowerer::prelower_repick_args(
             }
             list_elem_types[i].push_back(et);
         }
+    }
+    if (veto_out) {
+        std::vector<const IrNode*> irs;
+        irs.reserve(veto_keep.size());
+        for (const IrNodePtr& ir : veto_keep) irs.push_back(ir.get());
+        *veto_out = binding_veto(veto_args, irs);
     }
 }
 
@@ -4320,13 +4345,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // sibling otherwise.
             std::vector<TypePtr> arg_types;
             std::vector<std::vector<TypePtr>> list_elem_types;
-            prelower_repick_args(args_ast, arg_types, list_elem_types);
+            SemanticBindingVeto veto;
+            prelower_repick_args(args_ast, arg_types, list_elem_types,
+                                 &veto);
             // Ambiguity-recovery re-pick — scoring + arity gate
             // live in callable_select (#471, policies [P1]/[P7]/
             // [P10]).
             if (Function* best = callable_select::repick_method_by_score(
                     hits, args_ast, arg_types, /*has_implicit_this=*/true,
-                    &list_elem_types)) {
+                    &list_elem_types, &veto)) {
                 method = best;
                 ambiguous = false;
             }
@@ -5221,10 +5248,10 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // refbind S5 (#2275) — the [dcl.init.ref]/5 veto on the one
     // argument. Not under the probe: the probe's answer stays the
     // historical one (only a proof it can whitelist reads Formable).
-    SemanticCtorVeto veto_store;
-    const SemanticCtorVeto* veto = nullptr;
+    SemanticBindingVeto veto_store;
+    const SemanticBindingVeto* veto = nullptr;
     if (!probe && deduce_src.kind != NodeKind::InitList) {
-        veto_store = ctor_binding_veto({&deduce_src}, {arg.get()}, cat);
+        veto_store = binding_veto({&deduce_src}, {arg.get()}, cat);
         veto = &veto_store;
     }
     Function* ctor = callable_select::pick_constructor_by_types(

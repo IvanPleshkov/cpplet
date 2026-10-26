@@ -331,6 +331,21 @@ bool reference_param_refuses_argument(const Node& param_ref,
                                       refbind::Category category,
                                       SymbolTable& st, const Scope* scope,
                                       const Scope* param_scope);
+// refbind S6 — the same question with its third answer kept:
+// `Refuses` is exactly `reference_param_refuses_argument`; `Binds` is
+// `ref_binding`'s Direct / ViaTemporary verdict (the reference binds the
+// argument, or a temporary copy-initialised from it); `Unknown` is every
+// other answer — a type mismatch, a soft or undecidable verdict, a
+// dependent or unstamped parameter. The IR method / operator pickers
+// (callable_select.h `BindingVeto`) read `Binds` as "the semantic
+// predicate decided, keep no rule of your own".
+enum class ReferenceParamAnswer { Unknown, Binds, Refuses };
+ReferenceParamAnswer reference_param_binding(const Node& param_ref,
+                                             const Node& arg_type,
+                                             refbind::Category category,
+                                             SymbolTable& st,
+                                             const Scope* scope,
+                                             const Scope* param_scope);
 
 // #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
 // the ONE best non-explicit conversion function of `from_cls` callable

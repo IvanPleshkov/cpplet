@@ -3876,24 +3876,84 @@ Function* Lowerer::prefer_forwarding_ctor_template(
     return tf;
 }
 
-// refbind S5 (#2275) — contract in lower_internal.h.
-bool SemanticCtorVeto::refuses(const Function& ctor, std::size_t i) const {
+// refbind S6 — contract in lower_internal.h. Only the shape the
+// synthesis mints: an implicitly-declared constructor or `operator=` of
+// `fn.owning_class` whose one user parameter lowered to a reference to
+// that same class. The copy form is `const X&` — [class.copy.ctor]/7
+// and [class.copy.assign]/2 make it `X&` only when a subobject's own
+// copy member takes a non-const reference, which the IR does not
+// record; the IR pickers never told the two apart either.
+const Node* SemanticBindingVeto::implicit_param_type(
+        const Function& fn, const Variable& pv) const {
+    for (const auto& e : implicit_params_) {
+        if (e.first == &fn) return e.second.get();
+    }
+    NodePtr built;
+    Class* cls = fn.owning_class;
+    const TypePtr t = pv.type;
+    if (st && fn.implicitly_declared && cls && cls->ast_back
+        && (fn.is_constructor || fn.name == "operator=")
+        && fn.params.size() == 2 && fn.params[1].get() == &pv
+        && t && t->kind == TypeKind::Reference && t->pointee
+        && t->pointee->kind == TypeKind::Struct
+        && t->pointee->class_def == cls) {
+        const Scope* cs = st->scope_for(cls->ast_back);
+        const ::Declaration* cd = cs ? cs->owning_decl : nullptr;
+        if (cd) {
+            auto name = std::make_unique<Node>();
+            name->kind = NodeKind::NameRef;
+            name->text = cd->name;
+            name->resolved_decl = cd;
+            NodePtr referent = std::move(name);
+            if (!t->ref_is_rvalue) {
+                auto q = std::make_unique<Node>();
+                q->kind = NodeKind::QualifiedType;
+                q->keyword_id = KeywordId::Const;
+                q->children.push_back(std::move(referent));
+                referent = std::move(q);
+            }
+            auto r = std::make_unique<Node>();
+            r->kind = NodeKind::ReferenceType;
+            r->punct_id = t->ref_is_rvalue ? PunctuatorId::LogicalAnd
+                                           : PunctuatorId::Amp;
+            r->children.push_back(std::move(referent));
+            built = std::move(r);
+        }
+    }
+    const Node* out = built.get();
+    implicit_params_.emplace_back(&fn, std::move(built));
+    return out;
+}
+
+// refbind S5 (#2275) / S6 — contract in lower_internal.h.
+callable_select::BindingAnswer SemanticBindingVeto::answer(
+        const Function& fn, std::size_t i, std::size_t param_idx) const {
+    using callable_select::BindingAnswer;
     if (!st || i >= args.size() || !args[i] || i >= shapes.size()
         || shapes[i].kind == IrOperandShape::Kind::Unknown) {
-        return false;
+        return BindingAnswer::Unknown;
     }
-    if (i + 1 >= ctor.params.size() || !ctor.params[i + 1]) return false;
-    const Variable& pv = *ctor.params[i + 1];
+    if (param_idx >= fn.params.size() || !fn.params[param_idx]) {
+        return BindingAnswer::Unknown;
+    }
+    const Variable& pv = *fn.params[param_idx];
     // A lowered non-reference parameter is no reference binding.
-    if (pv.type && pv.type->kind != TypeKind::Reference) return false;
-    // The parameter's SEMANTIC type is its declaration's: a synthesized
-    // special member (no ParamDecl) is not vetoed.
-    if (!pv.ast_back || pv.ast_back->children.empty()
-        || !pv.ast_back->children[0]) {
-        return false;
+    if (pv.type && pv.type->kind != TypeKind::Reference) {
+        return BindingAnswer::Unknown;
     }
-    const Node& pt = *pv.ast_back->children[0];
-    if (pt.kind != NodeKind::ReferenceType) return false;
+    // The parameter's SEMANTIC type is its declaration's. A synthesized
+    // copy / move member has none; its parameter is the one the
+    // standard declares for it (`implicit_param_type`).
+    const Node* ptp = nullptr;
+    if (pv.ast_back && !pv.ast_back->children.empty()
+        && pv.ast_back->children[0]) {
+        ptp = pv.ast_back->children[0].get();
+    } else {
+        ptp = implicit_param_type(fn, pv);
+    }
+    if (!ptp) return BindingAnswer::Unknown;
+    const Node& pt = *ptp;
+    if (pt.kind != NodeKind::ReferenceType) return BindingAnswer::Unknown;
     if (facts_.size() < args.size()) facts_.resize(args.size());
     ArgFacts& f = facts_[i];
     if (!f.done) {
@@ -3905,20 +3965,25 @@ bool SemanticCtorVeto::refuses(const Function& ctor, std::size_t i) const {
                 : argument_value_category(*args[i], f.type.get(), *st, scope);
         }
     }
-    if (!f.type) return false;
+    if (!f.type) return BindingAnswer::Unknown;
     const Scope* param_scope = nullptr;
-    if (ctor.owning_class && ctor.owning_class->ast_back) {
-        param_scope = st->scope_for(ctor.owning_class->ast_back);
+    if (fn.owning_class && fn.owning_class->ast_back) {
+        param_scope = st->scope_for(fn.owning_class->ast_back);
     }
-    return reference_param_refuses_argument(pt, *f.type, f.cat, *st, scope,
-                                            param_scope);
+    switch (reference_param_binding(pt, *f.type, f.cat, *st, scope,
+                                    param_scope)) {
+    case ReferenceParamAnswer::Binds: return BindingAnswer::Binds;
+    case ReferenceParamAnswer::Refuses: return BindingAnswer::Refuses;
+    case ReferenceParamAnswer::Unknown: break;
+    }
+    return BindingAnswer::Unknown;
 }
 
 // refbind S5 (#2275) — contract in lower_internal.h.
-SemanticCtorVeto Lowerer::ctor_binding_veto(
+SemanticBindingVeto Lowerer::binding_veto(
         const std::vector<const Node*>& args,
         const std::vector<const IrNode*>& irs, InitCategory cat0) const {
-    SemanticCtorVeto v;
+    SemanticBindingVeto v;
     v.st = &st_;
     v.scope = current_scope_;
     v.reg = &reg_;
@@ -3996,7 +4061,7 @@ Function* Lowerer::prefer_better_ctor_template(
         const std::vector<bool>* arg_is_null,
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
-        const callable_select::CtorBindingVeto* veto) {
+        const callable_select::BindingVeto* veto) {
     if (!crowned || !cls || !cls->ast_back || crowned->is_template_instance
         || !callable_select::class_declares_ctor_template(cls)) {
         return crowned;
@@ -4208,8 +4273,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // refbind S5 (#2275) — the [dcl.init.ref]/5 veto, laid out like the
     // brace counts: a holder that does not line up with `arg_types`
     // vetoes nothing. A braced argument is never vetoed (null slot).
-    SemanticCtorVeto veto_store;
-    const SemanticCtorVeto* veto = nullptr;
+    SemanticBindingVeto veto_store;
+    const SemanticBindingVeto* veto = nullptr;
     if (holder_args.size() == arg_types.size()) {
         std::vector<const Node*> veto_args;
         std::vector<const IrNode*> veto_irs;
@@ -4219,7 +4284,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             veto_irs.push_back(k < arg_irs.size() ? arg_irs[k].get()
                                                   : nullptr);
         }
-        veto_store = ctor_binding_veto(veto_args, veto_irs);
+        veto_store = binding_veto(veto_args, veto_irs);
         veto = &veto_store;
     }
     out.ctor = callable_select::pick_constructor_by_types(

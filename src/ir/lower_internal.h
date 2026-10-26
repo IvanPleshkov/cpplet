@@ -608,25 +608,29 @@ enum class BuiltinOperand {
 };
 
 // refbind S5 (#2275) — the [dcl.init.ref]/5 veto the constructor
-// pickers ask (`callable_select::CtorBindingVeto`): per argument, the
+// pickers ask (`callable_select::BindingVeto`): per argument, the
 // argument EXPRESSION, the shape of its lowered operand, and its value
 // category from ONE producer — `argument_value_category` (the semantic
 // classifier the overload ranker reads), with the IR's #1506
-// member-access proof on top (`Lowerer::ctor_binding_veto`). A
+// member-access proof on top (`Lowerer::binding_veto`). A
 // candidate's reference parameter is refused through
 // `reference_param_refuses_argument` (overload.h), the one predicate.
 // The argument's type and category are computed on the first question
 // about that argument (most picks never ask: a synthesized or by-value
 // parameter is answered without them); a null argument (a braced list,
-// an unlowered slot) is never vetoed.
-struct SemanticCtorVeto final : callable_select::CtorBindingVeto {
+// an unlowered slot) is never vetoed. S6 asks the same object of a
+// method / free / operator candidate (`answer` with the candidate's
+// own parameter index), and keeps the predicate's `Binds` answer too.
+struct SemanticBindingVeto final : callable_select::BindingVeto {
     SymbolTable* st = nullptr;
     const Scope* scope = nullptr;
     const InstanceRegistry* reg = nullptr;
     std::vector<const Node*> args;
     std::vector<IrOperandShape> shapes;   // the lowered operand's shape
     std::vector<int> proven_xvalue;       // #1506 / [class.copy.elision]/3
-    bool refuses(const Function& ctor, std::size_t arg_idx) const override;
+    callable_select::BindingAnswer answer(const Function& fn,
+                                          std::size_t arg_idx,
+                                          std::size_t param_idx) const override;
 
 private:
     struct ArgFacts {
@@ -635,6 +639,13 @@ private:
         refbind::Category cat = refbind::Category::Unknown;
     };
     mutable std::vector<ArgFacts> facts_;
+    // refbind S6 — the declared type an IMPLICITLY-declared copy / move
+    // member would carry (`const X&` / `X&&`, [class.copy.ctor]/7-8,
+    // [class.copy.assign]/2-4), built once per Function: it has no
+    // ParamDecl for the predicate to read.
+    const Node* implicit_param_type(const Function& fn,
+                                    const Variable& pv) const;
+    mutable std::vector<std::pair<const Function*, NodePtr>> implicit_params_;
 };
 
 class Lowerer {
@@ -2615,14 +2626,14 @@ private:
         const std::vector<bool>* arg_is_null,
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
-        const callable_select::CtorBindingVeto* veto = nullptr);
+        const callable_select::BindingVeto* veto = nullptr);
     // refbind S5 (#2275) — the veto for one argument list. `irs[k]` is
     // the lowered argument (null when there is none — no veto there),
     // read for the #1506 proof and for its type's shape, which the
     // semantic type of `args[k]` must agree with; `cat0` is a caller's statement about the FIRST
     // argument's category (the return route's implicit move, #1381's
     // `Rvalue`; #1391's `Lvalue`), which wins over the classifier.
-    SemanticCtorVeto ctor_binding_veto(const std::vector<const Node*>& args,
+    SemanticBindingVeto binding_veto(const std::vector<const Node*>& args,
                                        const std::vector<const IrNode*>& irs,
                                        InitCategory cat0
                                            = InitCategory::AsWritten) const;
@@ -3094,9 +3105,14 @@ private:
     // argument's IR type, and for a braced-list argument each
     // ELEMENT's, so [over.ics.list]/5's per-element viability of an
     // `initializer_list<E>` parameter can be asked of the elements.
+    // refbind S6 — `veto_out`, when given, receives the semantic
+    // [dcl.init.ref]/5 veto for the same argument list (`binding_veto`
+    // over the arguments and the IR this pre-lowering produced), which
+    // the re-pick asks instead of a category rule of its own.
     void prelower_repick_args(
         const Node& args_ast, std::vector<TypePtr>& arg_types,
-        std::vector<std::vector<TypePtr>>& list_elem_types);
+        std::vector<std::vector<TypePtr>>& list_elem_types,
+        SemanticBindingVeto* veto_out = nullptr);
 
     // The variable a QualifiedName callee names (local or global),
     // walked by name; #1888. lower_call.cpp.

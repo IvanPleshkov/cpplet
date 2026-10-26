@@ -1741,7 +1741,9 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     const Node& args_ast = *n.children[1];
                     std::vector<TypePtr> arg_types;
                     std::vector<std::vector<TypePtr>> list_elem_types;
-                    prelower_repick_args(args_ast, arg_types, list_elem_types);
+                    SemanticBindingVeto veto;
+                    prelower_repick_args(args_ast, arg_types, list_elem_types,
+                                         &veto);
                     // #2017 — a braced argument whose elements have no
                     // IR type yet (a body-block local, the #1089 note)
                     // cannot be asked [over.ics.list]/5's per-element
@@ -1767,7 +1769,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                             callable_select::repick_method_by_score(
                                 distinct_fns, args_ast, arg_types,
                                 /*has_implicit_this=*/all_with_this,
-                                &list_elem_types)) {
+                                &list_elem_types, &veto)) {
                         target = best;
                         rescue_decided = true;
                     }
@@ -2029,10 +2031,12 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                                                    name_node->text);
             std::vector<TypePtr> arg_types;
             std::vector<std::vector<TypePtr>> list_elem_types;
-            prelower_repick_args(args_ast, arg_types, list_elem_types);
+            SemanticBindingVeto veto;
+            prelower_repick_args(args_ast, arg_types, list_elem_types,
+                                 &veto);
             target = callable_select::repick_method_by_score(
                 hits, args_ast, arg_types, /*has_implicit_this=*/true,
-                &list_elem_types);
+                &list_elem_types, &veto);
         }
     }
     return prefer_definition_over_declaration(target);
