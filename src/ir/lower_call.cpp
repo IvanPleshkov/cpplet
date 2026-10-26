@@ -5580,8 +5580,16 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     if (probe_t->kind == TypeKind::Struct) {
         TypePtr cp = ctor_param_t;
         if (cp && cp->kind == TypeKind::Reference) cp = cp->pointee;
-        if (!cp || cp->kind != TypeKind::Struct
-            || cp->class_def != probe_t->class_def) {
+        // refbind S5 (#2275) — or a BASE of it: `W(const B&)` /
+        // `W(B)` converts a `D` ([dcl.init.ref]/5.1 binds the base
+        // subobject; a by-value `B` is sliced from it, the band
+        // `ctor_param_score` scores). The rule's point — a ctor that
+        // takes some UNRELATED type is no conversion of this operand —
+        // is unchanged.
+        if (!cp || cp->kind != TypeKind::Struct || !cp->class_def
+            || (cp->class_def != probe_t->class_def
+                && !callable_select::class_is_base_of(
+                       cp->class_def, probe_t->class_def))) {
             return false;
         }
     }

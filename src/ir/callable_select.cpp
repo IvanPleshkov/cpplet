@@ -1150,6 +1150,30 @@ int ctor_param_score(const Function& ctor,
         if (is_rvalue_ref) return arg_is_rref ? 86 : 82;
         return arg_is_rref ? 84 : 85;
     }
+    // refbind S5 (#2275) — a BY-VALUE base-class parameter from a
+    // derived-class argument: the parameter is copy-initialised from
+    // it, and its copy / move constructor binds the derived object
+    // through the reference arm above (a slice). [over.best.ics]/6
+    // makes that a derived-to-base CONVERSION sequence — the same rank
+    // as the reference bind, so scored in the same band, one below the
+    // lvalue `const B&` bind (85) that every existing golden was
+    // measured on: a `T(B)` / `T(const B&)` pair keeps the reference
+    // pick it always had rather than turning into a tie. This used to
+    // be rejected as "different classes" below, and a NON-viable
+    // `T(P&)` sibling winning in its place hid that (`T(P)` + `T(P&)`
+    // from a `const D`, corpus ctor-00283); once the reference veto
+    // removes the sibling, the slice is the one candidate left. The
+    // emitter is `pass_arg`'s by-value class arm, which constructs the
+    // parameter object from the argument with the base's own
+    // constructor — the path a free function `f(B)` called with a `D`
+    // already takes.
+    if (pt->kind == TypeKind::Struct
+        && at->kind == TypeKind::Struct
+        && pv.type && pv.type->kind == TypeKind::Struct
+        && pt->class_def && at->class_def
+        && class_has_base(at->class_def, pt->class_def)) {
+        return 83;
+    }
     // Both Struct but DIFFERENT classes — no concrete ctor takes
     // `array<int,4>&` and binds via `const span&` etc. Reject so
     // the template-ctor fallback (`try_instantiate_ctor_template`)

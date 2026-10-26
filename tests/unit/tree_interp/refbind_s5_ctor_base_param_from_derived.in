@@ -1,0 +1,45 @@
+// refbind S5 (#2275) prerequisite — a constructor whose parameter is a
+// BASE of the argument's class converts it: by value the parameter is
+// copy-initialised from the derived object (a slice; [over.best.ics]/6
+// ranks it a derived-to-base Conversion), by reference it binds the
+// base subobject ([dcl.init.ref]/5.1). `ctor_param_score` rejected the
+// by-value form as "different classes", and the argument route
+// (`convert_arg_via_ctor`, a by-value `W` parameter) refused every
+// constructor that did not name the argument's own class, so
+// `byval(d)` handed the callee a raw `D` image as its `W`.
+// Checked against g++ -std=c++23: returns 42.
+struct B { int b = 7; };
+struct P : B { int p = 8; };
+struct D : P { int d = 9; };
+
+struct W {
+    int v;
+    W(B q) : v(30 + q.b) {}
+};
+int byval(W w) { return w.v; }
+
+struct R {
+    int v;
+    R(const B& q) : v(40 + q.b) {}
+};
+int byval_r(R r) { return r.v; }
+
+struct T {
+    int v;
+    T(P q) : v(q.p) {}
+};
+
+int main() {
+    D d;
+    const D cd{};
+    P x;
+    { W w(d); if (w.v != 37) return 50; }
+    { W w = cd; if (w.v != 37) return 51; }
+    if (byval(d) != 37) return 52;
+    if (byval(x) != 37) return 53;
+    if (byval_r(d) != 47) return 54;
+    if (byval_r(cd) != 47) return 55;
+    { T t(d); if (t.v != 8) return 56; }
+    { T t = cd; if (t.v != 8) return 57; }
+    return 42;
+}
