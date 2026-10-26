@@ -1859,6 +1859,36 @@ InitCategory Lowerer::implicit_move_category(const IrNode& expr,
                    ? InitCategory::Rvalue
                    : InitCategory::AsWritten;
     }
+    // S5 review R2 — a SCALAR object is an implicitly movable entity too
+    // ([class.copy.elision]/3: "a non-volatile object or rvalue
+    // reference to non-volatile object type" of automatic storage).
+    // It only matters where the destination is a CLASS whose converting
+    // constructors bind the operand by reference: `R f() { int i = 0;
+    // return i; }` with `R(const int&)` + `R(int&&)` takes `R(int&&)`
+    // (g++). Before the refbind S5 veto the scorer ranked `int&&` first
+    // for every `int`, so the missing category was invisible; with it,
+    // the operand read as an lvalue and `R(int&&)` was vetoed. A const
+    // or volatile object keeps `AsWritten`, as #1381's class arm does.
+    if (v->type->kind == TypeKind::Int || v->type->kind == TypeKind::Bool
+        || v->type->kind == TypeKind::Float
+        || v->type->kind == TypeKind::Pointer) {
+        if (v->ast_back && !v->ast_back->children.empty()) {
+            const Node* t = v->ast_back->children[0].get();
+            if (value_category::is_const_qualified_type(t)) {
+                return InitCategory::AsWritten;
+            }
+            for (const Node* q = t; q && q->kind == NodeKind::QualifiedType;
+                 q = q->children.empty() ? nullptr : q->children[0].get()) {
+                if (q->keyword_id == KeywordId::Volatile) {
+                    return InitCategory::AsWritten;
+                }
+            }
+        }
+        return (variable_is_param_of(*current_fn_, v)
+                || variable_is_automatic_local_of(*current_fn_, v))
+                   ? InitCategory::Rvalue
+                   : InitCategory::AsWritten;
+    }
     if (v->type->kind == TypeKind::Reference && v->type->pointee
         && v->type->pointee->kind == TypeKind::Struct
         && callable_select::param_is_rvalue_ref(*v)

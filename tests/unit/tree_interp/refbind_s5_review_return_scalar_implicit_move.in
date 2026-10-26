@@ -1,0 +1,33 @@
+// refbind S5 review R2 — [class.copy.elision]/3: a `return` operand
+// naming an automatic object or a parameter is an xvalue (C++23; tried
+// as an rvalue first before), and that includes a SCALAR object. So
+// `R f() { int i = 0; return i; }` with `R(const int&)` + `R(int&&)`
+// takes `R(int&&)`. The implicit-move predicate read only class objects
+// and rvalue references; the S5 veto then saw the scalar as an lvalue
+// and took `R(int&&)` out. A const object is not moved (check 53), and
+// neither is a static local (check 54).
+// Checked against g++ -std=c++23: returns 42.
+struct R {
+    int k;
+    R(const int&) : k(50) {}
+    R(int&&) : k(42) {}
+};
+R f() { int i = 0; return i; }
+R g(int p) { return p; }
+R h() { const int c = 0; return c; }
+R s() { static int st = 0; return st; }
+struct P {
+    int k;
+    P(int* const&) : k(50) {}
+    P(int*&&) : k(42) {}
+};
+P pp() { int x = 0; int* q = &x; return q; }
+
+int main() {
+    if (g(1).k != 42) return 50;
+    if (f().k != 42) return 51;
+    if (pp().k != 42) return 52;
+    if (h().k != 50) return 53;
+    if (s().k != 50) return 54;
+    return 42;
+}
