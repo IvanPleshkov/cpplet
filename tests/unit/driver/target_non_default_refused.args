@@ -1,0 +1,3 @@
+--target=i686-linux-gnu
+--execute
+tests/unit/driver/target_non_default_refused.in

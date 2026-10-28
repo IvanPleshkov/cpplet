@@ -63,6 +63,7 @@
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
 #include "semantics/symbol_table.h"
+#include "target/target.h"
 #include <iostream>
 #include <memory>
 #include <string>
@@ -149,7 +150,8 @@ int main() {
     resolve_overloads(st, registry, d, *root);
     if (d.has_errors()) return 57;              // 57: the resolver reported an error
 
-    std::unique_ptr<ir::Module> m = ir::lower_to_ir(*root, st, d, registry);
+    std::unique_ptr<ir::Module> m =
+        ir::lower_to_ir(*root, st, d, registry, target::default_target());
     if (!m) return 58;                          // 58: lower_to_ir returned no Module
     if (d.has_errors()) return 59;              // 59: lowering reported an error
 

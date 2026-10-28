@@ -1,0 +1,2 @@
+// #2300 — an empty --target= is an unknown triple, not an unknown option.
+// The invocation is the .args; this file is never read.

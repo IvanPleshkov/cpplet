@@ -20,6 +20,17 @@ jobs:
       # direction. It checks BOTH runners.
       - name: Harness self-test
         run: tests/run-harness-selftest.sh
+      # #2300 — every fact of src/target/ against the real compilers:
+      # `cpplet --target=T --dump-target` compiled by clang++ --target=T
+      # and g++ (-m32 for i386). Needs clang++ and g++ (both on the
+      # ubuntu-latest image); no multilib package — the script falls back
+      # to -ffreestanding when the target's libc headers are missing, and
+      # a missing compiler FAILS loudly rather than skipping.
+      - name: Target description oracle
+        run: |
+          clang++ --version | head -1
+          g++ --version | head -1
+          tools/target-oracle.sh
       # Primary: the linked harness (#906/#907). Faster, and it is the
       # only one that can tell "passed" from "never executed".
       # C6 ARMED (docs/design/consolidation.md §5, 2026-09-25): every

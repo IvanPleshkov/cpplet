@@ -27,19 +27,19 @@ struct Module;
 // Unsupported constructs become `IrKind::Placeholder` nodes; the
 // caller still gets a Module that backends can walk (and fail
 // gracefully on Placeholder reach).
+//   - `tgt`:  the compilation's target (#2300), which the Module
+//             carries as `Module::target` — required, so a Module never
+//             exists without one.
 //   - `input_path`: the TU path the pipeline's intrinsic folds use
 //             (`__builtin_FILE()`); an instance born DURING lowering
 //             (`Lowerer::instantiate_member_template_late`) is folded
 //             against it too (#2124).
-//   - `tgt`:  the compilation's target (#2300), stamped on the Module
-//             as `Module::target`. Null only for an embedder that names
-//             none (the self-interp probes); the driver always passes one.
 std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      SymbolTable& st,
                                      Diagnostics& diag,
                                      InstanceRegistry& reg,
-                                     std::string_view input_path = {},
-                                     const target::Target* tgt = nullptr);
+                                     const target::Target& tgt,
+                                     std::string_view input_path = {});
 
 // [temp.inst]/3 (#1398) — "the specialization of the member is
 // implicitly instantiated when the specialization is referenced in a

@@ -1,0 +1,2 @@
+// #2300 — --dump-target with a `--` guest tail is rejected, never ignored.
+// The invocation is the .args; this file is never read.

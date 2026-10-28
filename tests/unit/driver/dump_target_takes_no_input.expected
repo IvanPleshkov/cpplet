@@ -1,1 +1,1 @@
-cpplet: --dump-target takes no input file
+cpplet: --dump-target takes no input file, no other mode and no guest arguments

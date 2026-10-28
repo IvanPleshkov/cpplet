@@ -38,9 +38,10 @@ directory level deeper than the `<kind>/*.in` glob reaches.
 | `exit_code_clamped_to_byte` | `return 300` is observed as 44 — the reason CLAUDE.md's exit-code budget is a rule |
 | `constexpr_trap_reports_and_exits_one` | an interpreter failure during constant folding surfaces as `cpplet: <what>` and exit 1 |
 | `target_default_dump` / `target_i386_dump` | #2300 — `--dump-target` prints the selected description as C++ static_asserts; no `--target` means x86_64-unknown-linux-gnu. The goldens are the text `tools/target-oracle.sh` checks against clang++ and g++ — re-run it before re-blessing either |
-| `target_alias_executes` | `--target=x86_64-linux-gnu` (a short alias) selects the default and a program runs under it |
-| `target_unknown_triple` | an unknown `--target=` triple → exit 2, one `cpplet:` line |
-| `dump_target_takes_no_input` | `--dump-target` with an input → exit 2, never silently ignored |
+| `target_alias_*_dump` | the aliases `x86_64-linux-gnu`, `x86_64-pc-linux-gnu`, `i686-linux-gnu` select a description whose dump header names the canonical triple |
+| `target_non_default_refused` | a non-default target outside `--dump-target` → exit 2 naming the canonical triple and #2300: compiling for it would silently give LP64 answers. Delete with the gate (`compilation_supports`, run.cpp) |
+| `target_unknown_triple` / `target_empty_triple` | an unknown (or empty) `--target=` triple → exit 2, one `cpplet:` line |
+| `dump_target_takes_no_input` / `dump_target_rejects_other_modes` / `dump_target_rejects_guest_tail` | `--dump-target` with an input, another mode or a `--` tail → exit 2, never silently ignored |
 | `terminate_convention_single_line` | C2 / P2900 — a contract violation prints exactly ONE `cpplet:` line; the empty-`what()` rethrow must not make a second |
 
 ## What is deliberately NOT pinned, and why

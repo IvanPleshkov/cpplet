@@ -1,0 +1,2 @@
+// #2300 — --dump-target with another mode is rejected, never ignored.
+// The invocation is the .args; this file is never read.

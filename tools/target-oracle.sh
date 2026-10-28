@@ -15,14 +15,23 @@
 # Every failing assertion is reported by its `// fact:<id>` tag. A failure
 # is FATAL unless it is a documented divergence below — a fact where the
 # two oracles disagree and the description follows g++/glibc (design §0
-# decision 3). A documented divergence that stops failing is reported as
-# STALE, so the table cannot outlive the reason for an entry.
+# decision 3). A documented divergence that stops failing is STALE, and
+# that is fatal too, so the table cannot outlive the reason for an entry.
+#
+# A kind the description says is ABSENT appears as a guarded use
+# (`#ifdef TGT_ABSENT_PROBE_<id>`); each is compiled once more with its
+# macro defined, and the oracle must REJECT that line — otherwise the kind
+# exists and the description is wrong.
 #
 # Hosted vs freestanding: the file includes <stddef.h>/<stdint.h>. When
-# the oracle has the target's libc headers (x86_64 on this machine) it
-# compiles hosted — glibc's own typedefs; otherwise (-m32 / i386 without
-# multilib headers) it compiles -ffreestanding — the compiler's own
-# headers, which for g++ follow glibc and for clang do not (int_fast*).
+# the oracle has the target's libc headers (x86_64 on a stock Linux box)
+# it compiles hosted — glibc's own typedefs; otherwise (-m32 without
+# gcc-multilib / libc6-dev-i386) it compiles -ffreestanding — the
+# compiler's own headers, which for g++ follow glibc and for clang do not
+# (int_fast*). No multilib package is needed.
+#
+# Prerequisites: clang++ (any recent; facts read with 18) and g++ (13).
+# A missing compiler is a FAIL, never a skip.
 #
 # Env: CPPLET (default ./cpplet), CLANGXX (clang++), GXX (g++).
 # Exit: 0 every fact holds or is a documented divergence; 1 otherwise.
@@ -56,25 +65,42 @@ divergence() {
         END { exit !found }'
 }
 
+# errors_in <log> <file> → "line<TAB>fact" for every error IN <file>; an
+# error anywhere else (a header) is printed as "header<TAB><text>".
+errors_in() {
+    local log=$1 file=$2
+    grep -E ': (fatal )?error:' "$log" | while IFS= read -r e; do
+        case "$e" in
+            "$file":*)
+                line=$(printf '%s' "${e#"$file":}" | cut -d: -f1)
+                fact=$(sed -n "${line}p" "$file" | grep -oE '// fact:.*$' | sed 's#^// fact:##')
+                printf '%s\t%s\n' "$line" "${fact:-<untagged>}" ;;
+            *) printf 'header\t%s\n' "$e" ;;
+        esac
+    done | sort -u
+}
+
 # check <oracle-name> <file> <triple> <compiler argv…>
 check() {
     local oracle=$1 file=$2 triple=$3; shift 3
+    if ! command -v "$1" >/dev/null 2>&1; then
+        echo "  $oracle: FAIL — compiler '$1' not found (prerequisite; see the header)"
+        status=1; return
+    fi
     local mode=hosted modeflag=""
     if ! printf '#include <stdint.h>\n' | "$@" -std=c++23 -x c++ -fsyntax-only - >/dev/null 2>&1; then
         mode=freestanding; modeflag=-ffreestanding
     fi
-    local log=$tmp/$oracle.log
+    local log=$tmp/$oracle.log failed=$tmp/$oracle.failed
     "$@" -std=c++23 $modeflag -fsyntax-only "$file" >"$log" 2>&1
     local rc=$?
-    # Every error line → the fact tag of its source line.
-    local failed=$tmp/$oracle.failed
-    grep -oE "^[^:]*:[0-9]+:[0-9]+: error" "$log" | cut -d: -f2 | sort -un | while read -r line; do
-        fact=$(sed -n "${line}p" "$file" | grep -oE '// fact:.*$' | sed 's#^// fact:##')
-        printf '%s\t%s\n' "$line" "${fact:-<untagged>}"
-    done >"$failed"
-    local bad=0 known=0
+    errors_in "$log" "$file" >"$failed"
+    local bad=0 known=0 line fact reason
     while IFS=$'\t' read -r line fact; do
-        if reason=$(divergence "$oracle" "$triple" "$mode" "$fact"); then
+        if [ "$line" = header ]; then
+            echo "  $oracle ($mode): FAIL — error outside the dump: $fact"
+            bad=$((bad + 1))
+        elif reason=$(divergence "$oracle" "$triple" "$mode" "$fact"); then
             echo "  $oracle ($mode): known divergence $fact — $reason"
             known=$((known + 1))
         else
@@ -89,14 +115,30 @@ check() {
         bad=$((bad + 1))
     fi
     # A listed divergence that no longer fails is a stale table entry.
-    printf '%s\n' "$divergences" | awk -F'|' -v o="$oracle" -v t="$triple" -v m="$mode" \
-        '$1 == o && $2 == t && ($3 == m || $3 == "*") { print $4 }' | while read -r fact; do
-        cut -f2 "$failed" | grep -qxF "$fact" || echo "  $oracle ($mode): STALE divergence entry $fact (it holds now)"
-    done
+    while read -r fact; do
+        [ -n "$fact" ] || continue
+        if ! cut -f2 "$failed" | grep -qxF "$fact"; then
+            echo "  $oracle ($mode): FAIL — STALE divergence entry $fact (it holds now)"
+            bad=$((bad + 1))
+        fi
+    done < <(printf '%s\n' "$divergences" | awk -F'|' -v o="$oracle" -v t="$triple" -v m="$mode" \
+                 '$1 == o && $2 == t && ($3 == m || $3 == "*") { print $4 }')
+    # Every absent kind: the oracle must reject its probe line.
+    local probes=0 macro pline
+    while read -r macro; do
+        probes=$((probes + 1))
+        pline=$(grep -n "^#ifdef $macro\$" "$file" | cut -d: -f1); pline=$((pline + 1))
+        fact=$(sed -n "${pline}p" "$file" | grep -oE '// fact:.*$' | sed 's#^// fact:##')
+        "$@" -std=c++23 $modeflag -fsyntax-only -D"$macro" "$file" >"$log.probe" 2>&1
+        if ! errors_in "$log.probe" "$file" | cut -f1 | grep -qx "$pline"; then
+            echo "  $oracle ($mode): FAIL fact:$fact — the oracle ACCEPTS a kind the description says is absent"
+            bad=$((bad + 1))
+        fi
+    done < <(grep -oE '^#ifdef TGT_ABSENT_PROBE_[A-Za-z0-9_]+$' "$file" | sed 's/^#ifdef //')
     local facts
     facts=$(grep -c '// fact:' "$file")
     if [ $bad -eq 0 ]; then
-        echo "  $oracle ($mode): ok — $facts assertions, $known known divergence(s)"
+        echo "  $oracle ($mode): ok — $facts assertions ($probes absent-kind probes), $known known divergence(s)"
     else
         status=1
     fi
@@ -113,7 +155,7 @@ for triple in "$@"; do
     case "$canon" in
         x86_64-unknown-linux-gnu) gflags=() ;;
         i386-unknown-linux-gnu) gflags=(-m32) ;;
-        *) echo "  no g++ spelling for $canon"; status=1; gflags=() ;;
+        *) echo "  FAIL — no g++ spelling for $canon"; status=1; continue ;;
     esac
     check clang "$file" "$canon" "$clangxx" --target="$canon"
     check gcc "$file" "$canon" "$gxx" "${gflags[@]}"

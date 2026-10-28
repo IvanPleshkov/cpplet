@@ -42,14 +42,17 @@ static_assert(sizeof(bool) == 1); // fact:size:bool
 static_assert(alignof(bool) == 1); // fact:align:bool
 static_assert(__builtin_offsetof(tgt_field<bool>, m) == 1); // fact:field:bool
 static_assert(!((bool)-1 < (bool)0)); // fact:signed:bool
+static_assert(1 == 1); // fact:width:bool
 static_assert(sizeof(char) == 1); // fact:size:char
 static_assert(alignof(char) == 1); // fact:align:char
 static_assert(__builtin_offsetof(tgt_field<char>, m) == 1); // fact:field:char
 static_assert(((char)-1 < (char)0)); // fact:signed:char
+static_assert((char)((unsigned long long)1 << 7) < (char)0 && (char)((unsigned long long)1 << 6) > (char)0); // fact:width:char
 static_assert(sizeof(signed char) == 1); // fact:size:signed char
 static_assert(alignof(signed char) == 1); // fact:align:signed char
 static_assert(__builtin_offsetof(tgt_field<signed char>, m) == 1); // fact:field:signed char
 static_assert(((signed char)-1 < (signed char)0)); // fact:signed:signed char
+static_assert((signed char)((unsigned long long)1 << 7) < (signed char)0 && (signed char)((unsigned long long)1 << 6) > (signed char)0); // fact:width:signed char
 static_assert(sizeof(unsigned char) == 1); // fact:size:unsigned char
 static_assert(alignof(unsigned char) == 1); // fact:align:unsigned char
 static_assert(__builtin_offsetof(tgt_field<unsigned char>, m) == 1); // fact:field:unsigned char
@@ -59,6 +62,7 @@ static_assert(sizeof(wchar_t) == 4); // fact:size:wchar_t
 static_assert(alignof(wchar_t) == 4); // fact:align:wchar_t
 static_assert(__builtin_offsetof(tgt_field<wchar_t>, m) == 4); // fact:field:wchar_t
 static_assert(((wchar_t)-1 < (wchar_t)0)); // fact:signed:wchar_t
+static_assert((wchar_t)((unsigned long long)1 << 31) < (wchar_t)0 && (wchar_t)((unsigned long long)1 << 30) > (wchar_t)0); // fact:width:wchar_t
 static_assert(sizeof(char8_t) == 1); // fact:size:char8_t
 static_assert(alignof(char8_t) == 1); // fact:align:char8_t
 static_assert(__builtin_offsetof(tgt_field<char8_t>, m) == 1); // fact:field:char8_t
@@ -78,6 +82,7 @@ static_assert(sizeof(short) == 2); // fact:size:short
 static_assert(alignof(short) == 2); // fact:align:short
 static_assert(__builtin_offsetof(tgt_field<short>, m) == 2); // fact:field:short
 static_assert(((short)-1 < (short)0)); // fact:signed:short
+static_assert((short)((unsigned long long)1 << 15) < (short)0 && (short)((unsigned long long)1 << 14) > (short)0); // fact:width:short
 static_assert(sizeof(unsigned short) == 2); // fact:size:unsigned short
 static_assert(alignof(unsigned short) == 2); // fact:align:unsigned short
 static_assert(__builtin_offsetof(tgt_field<unsigned short>, m) == 2); // fact:field:unsigned short
@@ -87,6 +92,7 @@ static_assert(sizeof(int) == 4); // fact:size:int
 static_assert(alignof(int) == 4); // fact:align:int
 static_assert(__builtin_offsetof(tgt_field<int>, m) == 4); // fact:field:int
 static_assert(((int)-1 < (int)0)); // fact:signed:int
+static_assert((int)((unsigned long long)1 << 31) < (int)0 && (int)((unsigned long long)1 << 30) > (int)0); // fact:width:int
 static_assert(sizeof(unsigned int) == 4); // fact:size:unsigned int
 static_assert(alignof(unsigned int) == 4); // fact:align:unsigned int
 static_assert(__builtin_offsetof(tgt_field<unsigned int>, m) == 4); // fact:field:unsigned int
@@ -96,6 +102,7 @@ static_assert(sizeof(long) == 4); // fact:size:long
 static_assert(alignof(long) == 4); // fact:align:long
 static_assert(__builtin_offsetof(tgt_field<long>, m) == 4); // fact:field:long
 static_assert(((long)-1 < (long)0)); // fact:signed:long
+static_assert((long)((unsigned long long)1 << 31) < (long)0 && (long)((unsigned long long)1 << 30) > (long)0); // fact:width:long
 static_assert(sizeof(unsigned long) == 4); // fact:size:unsigned long
 static_assert(alignof(unsigned long) == 4); // fact:align:unsigned long
 static_assert(__builtin_offsetof(tgt_field<unsigned long>, m) == 4); // fact:field:unsigned long
@@ -105,13 +112,20 @@ static_assert(sizeof(long long) == 8); // fact:size:long long
 static_assert(alignof(long long) == 4); // fact:align:long long
 static_assert(__builtin_offsetof(tgt_field<long long>, m) == 4); // fact:field:long long
 static_assert(((long long)-1 < (long long)0)); // fact:signed:long long
+static_assert((long long)((unsigned long long)1 << 63) < (long long)0 && (long long)((unsigned long long)1 << 62) > (long long)0); // fact:width:long long
 static_assert(sizeof(unsigned long long) == 8); // fact:size:unsigned long long
 static_assert(alignof(unsigned long long) == 4); // fact:align:unsigned long long
 static_assert(__builtin_offsetof(tgt_field<unsigned long long>, m) == 4); // fact:field:unsigned long long
 static_assert(!((unsigned long long)-1 < (unsigned long long)0)); // fact:signed:unsigned long long
 static_assert(((unsigned long long)~(unsigned long long)0 >> 63) == 1); // fact:width:unsigned long long
-// __int128: not on this target
-// unsigned __int128: not on this target
+// __int128: not on this target (the oracle must reject the probe)
+#ifdef TGT_ABSENT_PROBE___int128
+__int128 tgt_absent_probe___int128; // fact:absent:__int128
+#endif
+// unsigned __int128: not on this target (the oracle must reject the probe)
+#ifdef TGT_ABSENT_PROBE_unsigned___int128
+unsigned __int128 tgt_absent_probe_unsigned___int128; // fact:absent:unsigned __int128
+#endif
 
 // ---- floating kinds: size, align, member offset, format
 // float: IEEESingle, 32 value bits
@@ -120,26 +134,36 @@ static_assert(alignof(float) == 4); // fact:align:float
 static_assert(__builtin_offsetof(tgt_field<float>, m) == 4); // fact:field:float
 static_assert(tgt_mant_dig<float>() == 24); // fact:format:float
 static_assert(tgt_halvings_to_zero<float>() == 150); // fact:format:float
+static_assert(32 == 32); // fact:width:float
 // double: IEEEDouble, 64 value bits
 static_assert(sizeof(double) == 8); // fact:size:double
 static_assert(alignof(double) == 4); // fact:align:double
 static_assert(__builtin_offsetof(tgt_field<double>, m) == 4); // fact:field:double
 static_assert(tgt_mant_dig<double>() == 53); // fact:format:double
 static_assert(tgt_halvings_to_zero<double>() == 1075); // fact:format:double
+static_assert(64 == 64); // fact:width:double
 // long double: X87DoubleExtended, 80 value bits
 static_assert(sizeof(long double) == 12); // fact:size:long double
 static_assert(alignof(long double) == 4); // fact:align:long double
 static_assert(__builtin_offsetof(tgt_field<long double>, m) == 4); // fact:field:long double
 static_assert(tgt_mant_dig<long double>() == 64); // fact:format:long double
 static_assert(tgt_halvings_to_zero<long double>() == 16446); // fact:format:long double
-// _Float16: not on this target
-// __bf16: not on this target
+static_assert(80 == 80); // fact:width:long double
+// _Float16: not on this target (the oracle must reject the probe)
+#ifdef TGT_ABSENT_PROBE__Float16
+_Float16 tgt_absent_probe__Float16; // fact:absent:_Float16
+#endif
+// __bf16: not on this target (the oracle must reject the probe)
+#ifdef TGT_ABSENT_PROBE___bf16
+__bf16 tgt_absent_probe___bf16; // fact:absent:__bf16
+#endif
 // __float128: IEEEQuad, 128 value bits
 static_assert(sizeof(__float128) == 16); // fact:size:__float128
 static_assert(alignof(__float128) == 16); // fact:align:__float128
 static_assert(__builtin_offsetof(tgt_field<__float128>, m) == 16); // fact:field:__float128
 static_assert(tgt_mant_dig<__float128>() == 113); // fact:format:__float128
 static_assert(tgt_halvings_to_zero<__float128>() == 16495); // fact:format:__float128
+static_assert(128 == 128); // fact:width:__float128
 
 // ---- pointers
 static_assert(sizeof(void*) == 4); // fact:size:data pointer

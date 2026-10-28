@@ -1,0 +1,7 @@
+// #2300 — until the consumers migrate, a non-default target is accepted
+// only by --dump-target: compiling for it would silently give x86_64
+// answers (this program would return 88 under 'i386'), a substitution
+// design §0 decision 5 forbids. The diagnostic names the CANONICAL
+// triple, which also pins the i686 alias. The gate is
+// `compilation_supports` in src/driver/run.cpp.
+int main() { return sizeof(long) + 10 * sizeof(void*); }

@@ -1,0 +1,3 @@
+// #2300 — the alias i686-linux-gnu selects a description whose dump
+// header names the CANONICAL triple (target::lookup lists the
+// aliases). The invocation is the .args; this file is never read.

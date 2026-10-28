@@ -23,11 +23,12 @@ void set_int(TargetInfo& t, IntKind k, std::uint16_t width, std::uint16_t size,
     t.int_field_align[i] = align;
 }
 
-void set_float(TargetInfo& t, FloatKind k, FloatFormat f, std::uint16_t width,
-               std::uint16_t size, std::uint16_t align) {
+// The width is the format's (`format_width_bits`), never a second literal.
+void set_float(TargetInfo& t, FloatKind k, FloatFormat f, std::uint16_t size,
+               std::uint16_t align) {
     const std::size_t i = TargetInfo::index(k);
     t.float_formats[i] = f;
-    t.float_reps[i] = ScalarRep{width, size, align};
+    t.float_reps[i] = ScalarRep{format_width_bits(f), size, align};
     t.float_field_align[i] = align;
 }
 
@@ -55,8 +56,8 @@ void set_common_x86_linux(TargetInfo& t) {
     set_int(t, IntKind::UShort, 16, 2, 2, false);
     set_int(t, IntKind::Int, 32, 4, 4, true);
     set_int(t, IntKind::UInt, 32, 4, 4, false);
-    set_float(t, FloatKind::Float, FloatFormat::IEEESingle, 32, 4, 4);
-    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 128, 16, 16);
+    set_float(t, FloatKind::Float, FloatFormat::IEEESingle, 4, 4);
+    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
     t.wint_type = IntKind::UInt;
     t.int_least[0] = IntKind::SChar;
     t.int_least[1] = IntKind::Short;
@@ -83,10 +84,10 @@ Target make_x86_64_linux_gnu() {
     set_int(t, IntKind::ULongLong, 64, 8, 8, false);
     set_int(t, IntKind::Int128, 128, 16, 16, true);
     set_int(t, IntKind::UInt128, 128, 16, 16, false);
-    set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 64, 8, 8);
-    set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 80, 16, 16);
-    set_float(t, FloatKind::Float16, FloatFormat::IEEEHalf, 16, 2, 2);
-    set_float(t, FloatKind::BFloat16, FloatFormat::BFloat16, 16, 2, 2);
+    set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 8);
+    set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 16, 16);
+    set_float(t, FloatKind::Float16, FloatFormat::IEEEHalf, 2, 2);
+    set_float(t, FloatKind::BFloat16, FloatFormat::BFloat16, 2, 2);
     set_pointers(t, 64, 8, 8);
     t.size_type = IntKind::ULong;
     t.ptrdiff_type = IntKind::Long;
@@ -106,8 +107,8 @@ Target make_x86_64_linux_gnu() {
 // ILP32, glibc. `long long` and `double` have `alignof` 4 (both alone and
 // as a member; the 8 of `__alignof__` is the preferred alignment, not
 // modelled), x87 `long double` is 12 bytes aligned 4. No `__int128`; no
-// `_Float16` / `__bf16` (g++ -m32 refuses both without SSE2 — clang 18
-// accepts `_Float16`; the description follows g++).
+// `_Float16` / `__bf16` (clang 18 and g++ -m32 both refuse them: "not
+// supported on this target").
 Target make_i386_linux_gnu() {
     Target tgt;
     TargetInfo& t = tgt.info;
@@ -117,8 +118,8 @@ Target make_i386_linux_gnu() {
     set_int(t, IntKind::ULong, 32, 4, 4, false);
     set_int(t, IntKind::LongLong, 64, 8, 4, true);
     set_int(t, IntKind::ULongLong, 64, 8, 4, false);
-    set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 64, 8, 4);
-    set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 80, 12, 4);
+    set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 4);
+    set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 12, 4);
     set_pointers(t, 32, 4, 4);
     t.size_type = IntKind::UInt;
     t.ptrdiff_type = IntKind::Int;
@@ -155,6 +156,23 @@ bool split_triple(std::string_view triple, std::string_view& arch,
 }
 
 }  // namespace
+
+std::uint16_t format_width_bits(FloatFormat f) {
+    switch (f) {
+    case FloatFormat::IEEEHalf: return 16;
+    case FloatFormat::BFloat16: return 16;
+    case FloatFormat::IEEESingle: return 32;
+    case FloatFormat::IEEEDouble: return 64;
+    case FloatFormat::X87DoubleExtended: return 80;
+    case FloatFormat::IEEEQuad: return 128;
+    case FloatFormat::PPCDoubleDouble: return 128;
+    }
+    return 0;
+}
+
+std::vector<std::string> canonical_triples() {
+    return {"x86_64-unknown-linux-gnu", "i386-unknown-linux-gnu"};
+}
 
 const Target* lookup(std::string_view triple) {
     // Built once, on first use, and immutable afterwards: the registry is

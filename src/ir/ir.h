@@ -1759,7 +1759,12 @@ struct Module {
     // Out of line: `::Node` is incomplete here and the vector above
     // needs it complete to destroy (ir.cpp includes parser/ast.h).
     ~Module();
-    Module() = default;
+    // #2300 — a Module is always FOR a target: there is no default.
+    // Out of line for the same reason as the destructor (a member
+    // initialiser must be able to destroy the members before it), and
+    // in lower.cpp — the one TU that constructs a Module — so a
+    // single-TU self-interp of lowering sees its definition.
+    explicit Module(const ::target::Target& t);
     // Resolved `main`, if present. Backends use this as the entry
     // point for `--execute` mode.
     Function* entry = nullptr;
@@ -1798,11 +1803,11 @@ struct Module {
     std::vector<std::string> tu_paths;
     // #2300 — the target this module was lowered FOR (docs/design/
     // target-abi.md §2, §5): IR identity is target-independent, IR
-    // contents (folded sizes, layouts) belong to this target. Set by
-    // `lower_to_ir` from the driver's `Compiler`; registry storage,
-    // never owned. Null only when an embedder named no target. No
-    // consumer reads it yet (T0); the backend will (T5/T7).
-    const ::target::Target* target = nullptr;
+    // contents (folded sizes, layouts) belong to this target. Bound at
+    // construction (`lower_to_ir` takes it), so never absent; registry
+    // storage, never owned. No consumer reads it yet (T0); the backend
+    // will (T5/T7).
+    const ::target::Target& target;
     TypeArena types;
 };
 

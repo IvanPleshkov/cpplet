@@ -1,3 +1,0 @@
---target=x86_64-linux-gnu
---execute
-tests/unit/driver/target_alias_executes.in

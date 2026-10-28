@@ -5,6 +5,7 @@
 #include <iosfwd>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // The target description (#2300; design: docs/design/target-abi.md §3).
 //
@@ -34,20 +35,31 @@ enum class IntKind : std::uint8_t {
     Int128, UInt128,
 };
 constexpr std::size_t kIntKindCount = 18;
+static_assert(kIntKindCount == static_cast<std::size_t>(IntKind::UInt128) + 1,
+              "the IntKind tables are sized by kIntKindCount");
 
 enum class FloatKind : std::uint8_t {
     Float, Double, LongDouble, Float16, BFloat16, Float128,
 };
 constexpr std::size_t kFloatKindCount = 6;
+static_assert(kFloatKindCount == static_cast<std::size_t>(FloatKind::Float128) + 1,
+              "the FloatKind tables are sized by kFloatKindCount");
 
 enum class FloatFormat : std::uint8_t {
     IEEEHalf, BFloat16, IEEESingle, IEEEDouble,
     X87DoubleExtended, IEEEQuad, PPCDoubleDouble,
 };
+// The value bits of a format (80 for x87: sign, 15 exponent bits, a 64-bit
+// significand with its explicit integer bit). The ONE source of a floating
+// kind's `width_bits`: the registry derives it, so a description cannot
+// claim a width its format does not have.
+std::uint16_t format_width_bits(FloatFormat f);
 enum class Endian : std::uint8_t { Little, Big };
 // Function pointers may live in a different space than data pointers.
 enum class AddressSpace : std::uint8_t { Data, Code };
 constexpr std::size_t kAddressSpaceCount = 2;
+static_assert(kAddressSpaceCount == static_cast<std::size_t>(AddressSpace::Code) + 1,
+              "the AddressSpace table is sized by kAddressSpaceCount");
 enum class BitFieldPolicy : std::uint8_t { SysV, Microsoft };
 
 // The representation of one scalar kind, in bits (`width_bits` — the
@@ -150,6 +162,11 @@ struct Target {
 // spellings, is unknown. Returns nullptr for an unknown triple; the
 // pointee lives for the whole process and never changes.
 const Target* lookup(std::string_view triple);
+
+// The canonical triple of every description, default first — for the
+// driver's diagnostics and usage text, so no list of triples is spelled
+// outside the registry.
+std::vector<std::string> canonical_triples();
 
 // The default target, `x86_64-unknown-linux-gnu`. For embedders that build
 // a `Compiler` without naming one (the harness, the self-interp probes).

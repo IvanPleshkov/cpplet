@@ -673,11 +673,11 @@ class Lowerer {
 
 public:
     Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg,
-            std::string_view input_path = {})
-        : st_(st), diag_(diag), reg_(reg), input_path_(input_path) {}
+            const target::Target& tgt, std::string_view input_path = {})
+        : st_(st), diag_(diag), reg_(reg), target_(tgt), input_path_(input_path) {}
 
     std::unique_ptr<Module> lower(const Node& root) {
-        module_ = std::make_unique<Module>();
+        module_ = std::make_unique<Module>(target_);
         lower_root_ = &root;
         // Three sweeps over the AST plus a body sweep:
         //   A1: create empty ir::Class for every ClassDecl
@@ -5902,6 +5902,8 @@ private:
     // #2124 — the TU path the pipeline's `fold_intrinsics` passes fold
     // `__builtin_FILE()` against; the late-instantiation funnel folds
     // the instances it births against the same one.
+    // #2300 — the module's target; nothing in lowering reads it yet (T3).
+    const target::Target& target_;
     std::string_view input_path_;
     std::unique_ptr<Module> module_;
 

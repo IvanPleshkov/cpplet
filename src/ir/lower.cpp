@@ -211,16 +211,16 @@ std::string spell_ir_type_for_reason(TypePtr t) {
 
 }  // namespace detail
 
+Module::Module(const ::target::Target& t) : target(t) {}
+
 std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      SymbolTable& st,
                                      Diagnostics& diag,
                                      InstanceRegistry& reg,
-                                     std::string_view input_path,
-                                     const target::Target* tgt) {
-    detail::Lowerer L(st, diag, reg, input_path);
-    std::unique_ptr<Module> m = L.lower(root);
-    m->target = tgt;
-    return m;
+                                     const target::Target& tgt,
+                                     std::string_view input_path) {
+    detail::Lowerer L(st, diag, reg, tgt, input_path);
+    return L.lower(root);
 }
 
 }  // namespace ir

@@ -112,7 +112,12 @@ struct TargetInfo {
     uint16_t default_new_align;     // __STDCPP_DEFAULT_NEW_ALIGNMENT__
     uint16_t max_atomic_inline_width;
     // Field alignment inside a record may differ from the type's own
-    // alignment (i386 SysV: `double` aligns 8 alone, 4 as a member):
+    // alignment on some ABIs (AIX power alignment). NOT on i386 SysV:
+    // there `alignof(double)` and `alignof(long long)` are 4 both alone
+    // and as a member (clang 18, g++ 13); the 8 is GCC's PREFERRED
+    // alignment (`__alignof__`, used for standalone objects), which T0
+    // does not model — a future fact, needed for `__alignof__` and for
+    // clang's `max_align_t`:
     uint16_t record_field_align(IntKind) const;
     uint16_t record_field_align(FloatKind) const;
     BitFieldPolicy bitfield_policy;
@@ -309,20 +314,29 @@ target data model equals the host's) and foreign calls classified by
 ## 7. Verification — proving nothing leaks
 
 A second description, **`i386-unknown-linux-gnu`** (ILP32, Itanium, x87
-`long double` of size 12/align 4, `double` field-aligned 4), is added in
-T0, before any consumer migrates. It is cheap (data only — it shares
-`ItaniumCXXABI`) and it is the leak detector: every stage's gate runs a
-target corpus under both triples.
+`long double` of size 12/align 4, `double` and `long long` with `alignof`
+4 — alone and as a member; their 8 is the preferred alignment
+`__alignof__`, not modelled yet), is added in T0, before any consumer
+migrates. It is cheap (data only — it shares `ItaniumCXXABI`) and it is
+the leak detector: from the first consumer step on, every stage's gate
+runs a target corpus under both triples. Until then the driver accepts a
+non-default target only with `--dump-target` (T0: compiling for i386
+would silently give LP64 answers, which decision 5 forbids); each step
+lifts that gate (`compilation_supports`, src/driver/run.cpp) as far as
+its consumers reach.
 
 The oracle exists on this machine without any cross toolchain:
 `clang++ --target=<triple> -fsyntax-only` (and `g++ -m32 -fsyntax-only`)
 check compile-time facts written as `static_assert`s — sizes, alignments,
 offsets, member-pointer sizes, `is_same` of std typedefs, `numeric_limits`
 — and `clang --target=<triple> -dM -E -x c++ /dev/null` is the golden for
-§3.2. A `tests/unit/target/` corpus is a list of such static_assert files,
-each run by cpplet `--target=<t>` and by clang with the same triple;
-the oracle is checked in as a script under tools/, not trusted from
-memory. Execution under i386 is gated on T7 (the cell heap can't
+§3.2. In T0 that corpus is ONE file per triple: `cpplet --target=<t>
+--dump-target` prints the description as tagged static_asserts, and
+`tools/target-oracle.sh` (a CI step) checks it with clang and g++. A
+`tests/unit/target/` corpus of static_assert files, each run by cpplet
+`--target=<t>` and by clang with the same triple, starts with the first
+consumer step (T1/T2), when cpplet can compile for i386 at all; the
+oracle is checked in as a script under tools/, not trusted from memory. Execution under i386 is gated on T7 (the cell heap can't
 represent a 4-byte pointer). `x86_64-pc-windows-msvc` (LLP64 +
 Microsoft ABI) is the description that would prove the `CXXABI` split;
 it is not on the plan, but nothing in this design assumes it away.
@@ -330,12 +344,13 @@ it is not on the plan, but nothing in this design assumes it away.
 ## 8. Migration order
 
 Each step is a landing with the usual gates (unit + std strict, sweep,
-rungs, ratchet; ladder-judge for T3/T4), plus the target corpus under both
-triples from T0 on.
+rungs, ratchet; ladder-judge for T3/T4), plus the description oracle
+(`tools/target-oracle.sh`, in CI) from T0 on and the target corpus under
+both triples from the first consumer step on.
 
 | Step | Content | Fixes |
 |---|---|---|
-| **T0** | `src/target/`: `TargetInfo`, the registry, the two descriptions, `--target=<triple>` (default x86_64-linux-gnu), `Compiler` owns the `Target`, `Module` carries it. No consumer changes. `tests/unit/target/` + the clang oracle script. | — |
+| **T0** | `src/target/`: `TargetInfo`, the registry, the two descriptions, `--target=<triple>` (default x86_64-linux-gnu), `Compiler` owns the `Target`, `Module` carries it. No consumer changes; a non-default target is accepted only by `--dump-target`. Corpus: the `--dump-target` file per triple + `tools/target-oracle.sh` (clang and g++, in CI). | — |
 | **T1** | `predefine_macros`; std/ numeric headers derive from macros. | #2295, #2296 |
 | **T2** | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. | #2289 (semantics half), #2290, #2299 |
 | **T3** | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. | #2292, #2289 |

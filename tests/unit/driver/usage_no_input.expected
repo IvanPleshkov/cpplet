@@ -29,7 +29,7 @@ options:
   -I <dir>                      add an include search directory
   -o <file>                     output path (inert; no codegen yet)
   -std=c++23 | -std=c++26       select the language standard (default c++26)
-  --target=<triple>             x86_64-unknown-linux-gnu (default) or
+  --target=<triple>             x86_64-unknown-linux-gnu (default; others only with --dump-target)
                                 i386-unknown-linux-gnu
   -fcontracts=<ignore|observe|enforce|quick_enforce>
                                 TU-level contract semantic (default enforce)

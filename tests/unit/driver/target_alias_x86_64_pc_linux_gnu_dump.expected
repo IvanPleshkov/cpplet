@@ -1,0 +1,225 @@
+// cpplet --dump-target: x86_64-unknown-linux-gnu
+// Every fact of the target description as a static_assert. Check with
+//   clang++ --target=x86_64-unknown-linux-gnu -std=c++23 -fsyntax-only
+// and g++ (tools/target-oracle.sh; -ffreestanding where the target's libc
+// headers are not installed); a failing line names its fact.
+#include <stddef.h>
+#include <stdint.h>
+
+template <class A, class B> struct tgt_same { static constexpr bool value = false; };
+template <class A> struct tgt_same<A, A> { static constexpr bool value = true; };
+template <class T> struct tgt_field { char c; T m; };
+// Significand digits: halve an epsilon until 1 + e/2 rounds back to 1.
+template <class T> constexpr int tgt_mant_dig() {
+    T one = 1;
+    T e = 1;
+    int n = 1;
+    for (;;) {
+        T h = e / 2;
+        T s = one + h;
+        if (s == one) return n;
+        e = h;
+        ++n;
+    }
+}
+// Halvings of 1 until 0: mant_dig - emin (the last subnormal rounds to 0).
+template <class T> constexpr int tgt_halvings_to_zero() {
+    T x = 1;
+    int n = 0;
+    while (x != 0) {
+        x = x / 2;
+        ++n;
+    }
+    return n;
+}
+
+// ---- bytes
+static_assert((unsigned char)-1 == (1u << 8) - 1); // fact:char_bit
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__); // fact:endian
+
+// ---- integer kinds: size, align, member offset, signedness, width
+static_assert(sizeof(bool) == 1); // fact:size:bool
+static_assert(alignof(bool) == 1); // fact:align:bool
+static_assert(__builtin_offsetof(tgt_field<bool>, m) == 1); // fact:field:bool
+static_assert(!((bool)-1 < (bool)0)); // fact:signed:bool
+static_assert(1 == 1); // fact:width:bool
+static_assert(sizeof(char) == 1); // fact:size:char
+static_assert(alignof(char) == 1); // fact:align:char
+static_assert(__builtin_offsetof(tgt_field<char>, m) == 1); // fact:field:char
+static_assert(((char)-1 < (char)0)); // fact:signed:char
+static_assert((char)((unsigned long long)1 << 7) < (char)0 && (char)((unsigned long long)1 << 6) > (char)0); // fact:width:char
+static_assert(sizeof(signed char) == 1); // fact:size:signed char
+static_assert(alignof(signed char) == 1); // fact:align:signed char
+static_assert(__builtin_offsetof(tgt_field<signed char>, m) == 1); // fact:field:signed char
+static_assert(((signed char)-1 < (signed char)0)); // fact:signed:signed char
+static_assert((signed char)((unsigned long long)1 << 7) < (signed char)0 && (signed char)((unsigned long long)1 << 6) > (signed char)0); // fact:width:signed char
+static_assert(sizeof(unsigned char) == 1); // fact:size:unsigned char
+static_assert(alignof(unsigned char) == 1); // fact:align:unsigned char
+static_assert(__builtin_offsetof(tgt_field<unsigned char>, m) == 1); // fact:field:unsigned char
+static_assert(!((unsigned char)-1 < (unsigned char)0)); // fact:signed:unsigned char
+static_assert(((unsigned char)~(unsigned char)0 >> 7) == 1); // fact:width:unsigned char
+static_assert(sizeof(wchar_t) == 4); // fact:size:wchar_t
+static_assert(alignof(wchar_t) == 4); // fact:align:wchar_t
+static_assert(__builtin_offsetof(tgt_field<wchar_t>, m) == 4); // fact:field:wchar_t
+static_assert(((wchar_t)-1 < (wchar_t)0)); // fact:signed:wchar_t
+static_assert((wchar_t)((unsigned long long)1 << 31) < (wchar_t)0 && (wchar_t)((unsigned long long)1 << 30) > (wchar_t)0); // fact:width:wchar_t
+static_assert(sizeof(char8_t) == 1); // fact:size:char8_t
+static_assert(alignof(char8_t) == 1); // fact:align:char8_t
+static_assert(__builtin_offsetof(tgt_field<char8_t>, m) == 1); // fact:field:char8_t
+static_assert(!((char8_t)-1 < (char8_t)0)); // fact:signed:char8_t
+static_assert(((char8_t)~(char8_t)0 >> 7) == 1); // fact:width:char8_t
+static_assert(sizeof(char16_t) == 2); // fact:size:char16_t
+static_assert(alignof(char16_t) == 2); // fact:align:char16_t
+static_assert(__builtin_offsetof(tgt_field<char16_t>, m) == 2); // fact:field:char16_t
+static_assert(!((char16_t)-1 < (char16_t)0)); // fact:signed:char16_t
+static_assert(((char16_t)~(char16_t)0 >> 15) == 1); // fact:width:char16_t
+static_assert(sizeof(char32_t) == 4); // fact:size:char32_t
+static_assert(alignof(char32_t) == 4); // fact:align:char32_t
+static_assert(__builtin_offsetof(tgt_field<char32_t>, m) == 4); // fact:field:char32_t
+static_assert(!((char32_t)-1 < (char32_t)0)); // fact:signed:char32_t
+static_assert(((char32_t)~(char32_t)0 >> 31) == 1); // fact:width:char32_t
+static_assert(sizeof(short) == 2); // fact:size:short
+static_assert(alignof(short) == 2); // fact:align:short
+static_assert(__builtin_offsetof(tgt_field<short>, m) == 2); // fact:field:short
+static_assert(((short)-1 < (short)0)); // fact:signed:short
+static_assert((short)((unsigned long long)1 << 15) < (short)0 && (short)((unsigned long long)1 << 14) > (short)0); // fact:width:short
+static_assert(sizeof(unsigned short) == 2); // fact:size:unsigned short
+static_assert(alignof(unsigned short) == 2); // fact:align:unsigned short
+static_assert(__builtin_offsetof(tgt_field<unsigned short>, m) == 2); // fact:field:unsigned short
+static_assert(!((unsigned short)-1 < (unsigned short)0)); // fact:signed:unsigned short
+static_assert(((unsigned short)~(unsigned short)0 >> 15) == 1); // fact:width:unsigned short
+static_assert(sizeof(int) == 4); // fact:size:int
+static_assert(alignof(int) == 4); // fact:align:int
+static_assert(__builtin_offsetof(tgt_field<int>, m) == 4); // fact:field:int
+static_assert(((int)-1 < (int)0)); // fact:signed:int
+static_assert((int)((unsigned long long)1 << 31) < (int)0 && (int)((unsigned long long)1 << 30) > (int)0); // fact:width:int
+static_assert(sizeof(unsigned int) == 4); // fact:size:unsigned int
+static_assert(alignof(unsigned int) == 4); // fact:align:unsigned int
+static_assert(__builtin_offsetof(tgt_field<unsigned int>, m) == 4); // fact:field:unsigned int
+static_assert(!((unsigned int)-1 < (unsigned int)0)); // fact:signed:unsigned int
+static_assert(((unsigned int)~(unsigned int)0 >> 31) == 1); // fact:width:unsigned int
+static_assert(sizeof(long) == 8); // fact:size:long
+static_assert(alignof(long) == 8); // fact:align:long
+static_assert(__builtin_offsetof(tgt_field<long>, m) == 8); // fact:field:long
+static_assert(((long)-1 < (long)0)); // fact:signed:long
+static_assert((long)((unsigned long long)1 << 63) < (long)0 && (long)((unsigned long long)1 << 62) > (long)0); // fact:width:long
+static_assert(sizeof(unsigned long) == 8); // fact:size:unsigned long
+static_assert(alignof(unsigned long) == 8); // fact:align:unsigned long
+static_assert(__builtin_offsetof(tgt_field<unsigned long>, m) == 8); // fact:field:unsigned long
+static_assert(!((unsigned long)-1 < (unsigned long)0)); // fact:signed:unsigned long
+static_assert(((unsigned long)~(unsigned long)0 >> 63) == 1); // fact:width:unsigned long
+static_assert(sizeof(long long) == 8); // fact:size:long long
+static_assert(alignof(long long) == 8); // fact:align:long long
+static_assert(__builtin_offsetof(tgt_field<long long>, m) == 8); // fact:field:long long
+static_assert(((long long)-1 < (long long)0)); // fact:signed:long long
+static_assert((long long)((unsigned long long)1 << 63) < (long long)0 && (long long)((unsigned long long)1 << 62) > (long long)0); // fact:width:long long
+static_assert(sizeof(unsigned long long) == 8); // fact:size:unsigned long long
+static_assert(alignof(unsigned long long) == 8); // fact:align:unsigned long long
+static_assert(__builtin_offsetof(tgt_field<unsigned long long>, m) == 8); // fact:field:unsigned long long
+static_assert(!((unsigned long long)-1 < (unsigned long long)0)); // fact:signed:unsigned long long
+static_assert(((unsigned long long)~(unsigned long long)0 >> 63) == 1); // fact:width:unsigned long long
+static_assert(sizeof(__int128) == 16); // fact:size:__int128
+static_assert(alignof(__int128) == 16); // fact:align:__int128
+static_assert(__builtin_offsetof(tgt_field<__int128>, m) == 16); // fact:field:__int128
+static_assert(((__int128)-1 < (__int128)0)); // fact:signed:__int128
+static_assert((__int128)((unsigned __int128)1 << 127) < (__int128)0 && (__int128)((unsigned __int128)1 << 126) > (__int128)0); // fact:width:__int128
+static_assert(sizeof(unsigned __int128) == 16); // fact:size:unsigned __int128
+static_assert(alignof(unsigned __int128) == 16); // fact:align:unsigned __int128
+static_assert(__builtin_offsetof(tgt_field<unsigned __int128>, m) == 16); // fact:field:unsigned __int128
+static_assert(!((unsigned __int128)-1 < (unsigned __int128)0)); // fact:signed:unsigned __int128
+static_assert(((unsigned __int128)~(unsigned __int128)0 >> 127) == 1); // fact:width:unsigned __int128
+
+// ---- floating kinds: size, align, member offset, format
+// float: IEEESingle, 32 value bits
+static_assert(sizeof(float) == 4); // fact:size:float
+static_assert(alignof(float) == 4); // fact:align:float
+static_assert(__builtin_offsetof(tgt_field<float>, m) == 4); // fact:field:float
+static_assert(tgt_mant_dig<float>() == 24); // fact:format:float
+static_assert(tgt_halvings_to_zero<float>() == 150); // fact:format:float
+static_assert(32 == 32); // fact:width:float
+// double: IEEEDouble, 64 value bits
+static_assert(sizeof(double) == 8); // fact:size:double
+static_assert(alignof(double) == 8); // fact:align:double
+static_assert(__builtin_offsetof(tgt_field<double>, m) == 8); // fact:field:double
+static_assert(tgt_mant_dig<double>() == 53); // fact:format:double
+static_assert(tgt_halvings_to_zero<double>() == 1075); // fact:format:double
+static_assert(64 == 64); // fact:width:double
+// long double: X87DoubleExtended, 80 value bits
+static_assert(sizeof(long double) == 16); // fact:size:long double
+static_assert(alignof(long double) == 16); // fact:align:long double
+static_assert(__builtin_offsetof(tgt_field<long double>, m) == 16); // fact:field:long double
+static_assert(tgt_mant_dig<long double>() == 64); // fact:format:long double
+static_assert(tgt_halvings_to_zero<long double>() == 16446); // fact:format:long double
+static_assert(80 == 80); // fact:width:long double
+// _Float16: IEEEHalf, 16 value bits
+static_assert(sizeof(_Float16) == 2); // fact:size:_Float16
+static_assert(alignof(_Float16) == 2); // fact:align:_Float16
+static_assert(__builtin_offsetof(tgt_field<_Float16>, m) == 2); // fact:field:_Float16
+static_assert(tgt_mant_dig<_Float16>() == 11); // fact:format:_Float16
+static_assert(tgt_halvings_to_zero<_Float16>() == 25); // fact:format:_Float16
+static_assert(16 == 16); // fact:width:_Float16
+// __bf16: BFloat16, 16 value bits
+static_assert(sizeof(__bf16) == 2); // fact:size:__bf16
+static_assert(alignof(__bf16) == 2); // fact:align:__bf16
+static_assert(__builtin_offsetof(tgt_field<__bf16>, m) == 2); // fact:field:__bf16
+static_assert(tgt_mant_dig<__bf16>() == 8); // fact:format:__bf16
+static_assert(tgt_halvings_to_zero<__bf16>() == 134); // fact:format:__bf16
+static_assert(16 == 16); // fact:width:__bf16
+// __float128: IEEEQuad, 128 value bits
+static_assert(sizeof(__float128) == 16); // fact:size:__float128
+static_assert(alignof(__float128) == 16); // fact:align:__float128
+static_assert(__builtin_offsetof(tgt_field<__float128>, m) == 16); // fact:field:__float128
+static_assert(tgt_mant_dig<__float128>() == 113); // fact:format:__float128
+static_assert(tgt_halvings_to_zero<__float128>() == 16495); // fact:format:__float128
+static_assert(128 == 128); // fact:width:__float128
+
+// ---- pointers
+static_assert(sizeof(void*) == 8); // fact:size:data pointer
+static_assert(alignof(void*) == 8); // fact:align:data pointer
+static_assert(__builtin_offsetof(tgt_field<void*>, m) == 8); // fact:field:data pointer
+static_assert(sizeof(void (*)()) == 8); // fact:size:code pointer
+static_assert(alignof(void (*)()) == 8); // fact:align:code pointer
+static_assert(__builtin_offsetof(tgt_field<void (*)()>, m) == 8); // fact:field:code pointer
+
+// ---- the C library's typedefs
+static_assert(tgt_same<decltype(sizeof 0), unsigned long>::value); // fact:typedef:size_t
+static_assert(tgt_same<size_t, unsigned long>::value); // fact:typedef:size_t
+static_assert(tgt_same<decltype((char*)0 - (char*)0), long>::value); // fact:typedef:ptrdiff_t
+static_assert(tgt_same<ptrdiff_t, long>::value); // fact:typedef:ptrdiff_t
+static_assert(tgt_same<intptr_t, long>::value); // fact:typedef:intptr_t
+static_assert(tgt_same<uintptr_t, unsigned long>::value); // fact:typedef:uintptr_t
+static_assert(tgt_same<intmax_t, long>::value); // fact:typedef:intmax_t
+static_assert(tgt_same<uintmax_t, unsigned long>::value); // fact:typedef:uintmax_t
+static_assert(tgt_same<__WINT_TYPE__, unsigned int>::value); // fact:typedef:wint_t
+static_assert(tgt_same<int8_t, signed char>::value); // fact:typedef:int8_t
+static_assert(tgt_same<uint8_t, unsigned char>::value); // fact:typedef:uint8_t
+static_assert(tgt_same<int_least8_t, signed char>::value); // fact:typedef:int_least8_t
+static_assert(tgt_same<uint_least8_t, unsigned char>::value); // fact:typedef:uint_least8_t
+static_assert(tgt_same<int_fast8_t, signed char>::value); // fact:typedef:int_fast8_t
+static_assert(tgt_same<uint_fast8_t, unsigned char>::value); // fact:typedef:uint_fast8_t
+static_assert(tgt_same<int16_t, short>::value); // fact:typedef:int16_t
+static_assert(tgt_same<uint16_t, unsigned short>::value); // fact:typedef:uint16_t
+static_assert(tgt_same<int_least16_t, short>::value); // fact:typedef:int_least16_t
+static_assert(tgt_same<uint_least16_t, unsigned short>::value); // fact:typedef:uint_least16_t
+static_assert(tgt_same<int_fast16_t, long>::value); // fact:typedef:int_fast16_t
+static_assert(tgt_same<uint_fast16_t, unsigned long>::value); // fact:typedef:uint_fast16_t
+static_assert(tgt_same<int32_t, int>::value); // fact:typedef:int32_t
+static_assert(tgt_same<uint32_t, unsigned int>::value); // fact:typedef:uint32_t
+static_assert(tgt_same<int_least32_t, int>::value); // fact:typedef:int_least32_t
+static_assert(tgt_same<uint_least32_t, unsigned int>::value); // fact:typedef:uint_least32_t
+static_assert(tgt_same<int_fast32_t, long>::value); // fact:typedef:int_fast32_t
+static_assert(tgt_same<uint_fast32_t, unsigned long>::value); // fact:typedef:uint_fast32_t
+static_assert(tgt_same<int64_t, long>::value); // fact:typedef:int64_t
+static_assert(tgt_same<uint64_t, unsigned long>::value); // fact:typedef:uint64_t
+static_assert(tgt_same<int_least64_t, long>::value); // fact:typedef:int_least64_t
+static_assert(tgt_same<uint_least64_t, unsigned long>::value); // fact:typedef:uint_least64_t
+static_assert(tgt_same<int_fast64_t, long>::value); // fact:typedef:int_fast64_t
+static_assert(tgt_same<uint_fast64_t, unsigned long>::value); // fact:typedef:uint_fast64_t
+
+// ---- alignment limits, atomics, bit-fields
+static_assert(alignof(max_align_t) == 16); // fact:max_align
+static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ == 16); // fact:default_new_align
+static_assert(__atomic_always_lock_free(8, 0)); // fact:max_atomic_inline_width
+static_assert(!__atomic_always_lock_free(16, 0)); // fact:max_atomic_inline_width
+struct tgt_bitfield { char a; int b : 4; };
+static_assert(sizeof(tgt_bitfield) == 4); // fact:bitfield_policy

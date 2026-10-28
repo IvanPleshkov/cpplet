@@ -8,21 +8,55 @@
 
 #include <cstdio>
 #include <iostream>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace driver {
 
+namespace {
+
+// #2300 — THE gate a later target step lifts. Until the consumers migrate
+// (docs/design/target-abi.md §8: literal typing T2, IR types T3, layout
+// T4, the executor T5/T7), every phase still answers LP64 questions with
+// LP64 literals, so compiling for any other description would SILENTLY
+// give x86_64 answers (`sizeof(long)` 8 under i386) — a substitution §0
+// decision 5 forbids. A non-default target is therefore accepted only by
+// `--dump-target`, which reads nothing but the description itself.
+bool compilation_supports(const target::Target& t) {
+    return &t == &target::default_target();
+}
+
+}  // namespace
+
 int run(CommandLine cmd, RunReport* report) {
     // #2300 — `--dump-target` describes the selected target, not a
-    // program: it reads no input, so one given is a mistake, not ignored.
+    // program: an input, another mode or a guest tail given with it is a
+    // mistake, rejected rather than ignored.
     if (cmd.dump_target) {
-        if (cmd.build_mode || !cmd.inputs.empty()) {
-            Diagnostics::emit_tool_error(std::cerr,
-                                         "--dump-target takes no input file");
+        const bool other_mode = cmd.dump_pp_tokens || cmd.dump_preprocessed_tokens
+            || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
+            || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
+            || cmd.dump_resolved_ast || cmd.dump_instantiations
+            || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute
+            || cmd.program_mode;
+        if (cmd.build_mode || !cmd.inputs.empty() || other_mode
+            || !cmd.guest_args.empty()) {
+            Diagnostics::emit_tool_error(
+                std::cerr,
+                "--dump-target takes no input file, no other mode and no guest arguments");
             return 2;
         }
         target::print_target_as_cpp(*cmd.selected_target, std::cout);
         return 0;
+    }
+    if (!compilation_supports(*cmd.selected_target)) {
+        Diagnostics::emit_tool_error(
+            std::cerr,
+            "target " + cmd.selected_target->info.triple
+                + " is accepted only with --dump-target until the compiler's "
+                  "consumers migrate to the target description (#2300)");
+        return 2;
     }
 
     if (cmd.build_mode) {
@@ -93,9 +127,18 @@ int run(CommandLine cmd, RunReport* report) {
             "                                of <unknown>\n"
             "  -I <dir>                      add an include search directory\n"
             "  -o <file>                     output path (inert; no codegen yet)\n"
-            "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n"
-            "  --target=<triple>             x86_64-unknown-linux-gnu (default) or\n"
-            "                                i386-unknown-linux-gnu\n"
+            "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n",
+            stderr);
+        // The triples come from the registry, never spelled here.
+        const std::vector<std::string> triples = target::canonical_triples();
+        for (std::size_t t = 0; t < triples.size(); ++t) {
+            std::string line = t == 0 ? "  --target=<triple>             " : std::string(32, ' ');
+            line += triples[t];
+            if (t == 0) line += " (default; others only with --dump-target)";
+            line += '\n';
+            std::fputs(line.c_str(), stderr);
+        }
+        std::fputs(
             "  -fcontracts=<ignore|observe|enforce|quick_enforce>\n"
             "                                TU-level contract semantic (default enforce)\n"
             "  --max-instantiation-depth=N   template instantiation depth cap (default 1024)\n"

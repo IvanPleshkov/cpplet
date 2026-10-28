@@ -74,22 +74,45 @@ IntKind unsigned_of(IntKind k) {
 // A format is identified by its significand digits (`*_MANT_DIG`) and
 // its minimum normal exponent (`*_MIN_EXP - 1`); the file recomputes
 // both by constexpr arithmetic in the type itself. 0 = no static check.
+//
+// `exp_bits` / `explicit_int_bit` complete the encoding, so the file can
+// cross-check `format_width_bits` (target.cpp) against THIS independent
+// table, whose digits and exponent the oracle measures: width = sign +
+// exponent + significand, less the hidden bit unless it is explicit (x87).
 struct FormatFacts {
     int mant_dig;
     int min_exp;  // emin: 2^emin is the smallest normal
+    int exp_bits;
+    bool explicit_int_bit;
 };
 
 FormatFacts facts_of(FloatFormat f) {
     switch (f) {
-    case FloatFormat::IEEEHalf: return {11, -14};
-    case FloatFormat::BFloat16: return {8, -126};
-    case FloatFormat::IEEESingle: return {24, -126};
-    case FloatFormat::IEEEDouble: return {53, -1022};
-    case FloatFormat::X87DoubleExtended: return {64, -16382};
-    case FloatFormat::IEEEQuad: return {113, -16382};
-    case FloatFormat::PPCDoubleDouble: return {0, 0};
+    case FloatFormat::IEEEHalf: return {11, -14, 5, false};
+    case FloatFormat::BFloat16: return {8, -126, 8, false};
+    case FloatFormat::IEEESingle: return {24, -126, 8, false};
+    case FloatFormat::IEEEDouble: return {53, -1022, 11, false};
+    case FloatFormat::X87DoubleExtended: return {64, -16382, 15, true};
+    case FloatFormat::IEEEQuad: return {113, -16382, 15, false};
+    case FloatFormat::PPCDoubleDouble: return {0, 0, 0, false};
     }
-    return {0, 0};
+    return {0, 0, 0, false};
+}
+
+// A kind the description says does NOT exist cannot be static_asserted
+// away, so the file carries a guarded use of it. tools/target-oracle.sh
+// compiles the file once per probe with the macro defined and requires
+// the oracle to REJECT that line; a cpplet run never defines it.
+void absent_probe(std::ostream& out, const std::string& type) {
+    std::string id;
+    for (char c : type)
+        id += ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+                  ? c
+                  : '_';
+    out << "// " << type << ": not on this target (the oracle must reject the probe)\n"
+        << "#ifdef TGT_ABSENT_PROBE_" << id << "\n"
+        << type << " tgt_absent_probe_" << id << "; // fact:absent:" << type << "\n"
+        << "#endif\n";
 }
 
 const char* format_name(FloatFormat f) {
@@ -191,19 +214,33 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
         const ScalarRep rep = t.int_rep(k);
         const std::string ty = spelling(k);
         if (rep.width_bits == 0) {
-            out << "// " << ty << ": not on this target\n";
+            absent_probe(out, ty);
             continue;
         }
         layout(out, ty, rep, t.record_field_align(k), ty);
         check(out, std::string(t.is_signed(k) ? "" : "!") + "((" + ty + ")-1 < (" + ty + ")0)",
               "signed:" + ty);
-        // The value width, exactly, for every kind with no sign bit; a
-        // signed kind's width is its unsigned counterpart's
-        // ([basic.fundamental]/3), and `bool`'s is 1 by definition.
-        if (!t.is_signed(k) && k != IntKind::Bool)
+        // The value width, exactly. Unsigned: all-ones shifted down by
+        // w-1 leaves 1 (a shift >= the real width does not fold). Signed:
+        // bit w-1 converts to a negative value and bit w-2 to a positive
+        // one ([conv.integral]/3 is modular since C++20). `bool`'s width
+        // is 1 by definition ([basic.fundamental]/10), so that is all a
+        // description may claim.
+        const std::string w = std::to_string(rep.width_bits);
+        if (k == IntKind::Bool) {
+            check(out, w + " == 1", "width:" + ty);
+        } else if (t.is_signed(k)) {
+            const std::string one = rep.width_bits > 64 ? "(unsigned __int128)1"
+                                                        : "(unsigned long long)1";
+            check(out, "(" + ty + ")(" + one + " << " + std::to_string(rep.width_bits - 1)
+                           + ") < (" + ty + ")0 && (" + ty + ")(" + one + " << "
+                           + std::to_string(rep.width_bits - 2) + ") > (" + ty + ")0",
+                  "width:" + ty);
+        } else {
             check(out, "((" + ty + ")~(" + ty + ")0 >> " + std::to_string(rep.width_bits - 1)
                            + ") == 1",
                   "width:" + ty);
+        }
     }
 
     out << "\n// ---- floating kinds: size, align, member offset, format\n";
@@ -211,7 +248,7 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
         const ScalarRep rep = t.float_rep(k);
         const std::string ty = spelling(k);
         if (rep.width_bits == 0) {
-            out << "// " << ty << ": not on this target\n";
+            absent_probe(out, ty);
             continue;
         }
         const FloatFormat f = t.float_format(k);
@@ -228,6 +265,9 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
         check(out, "tgt_halvings_to_zero<" + ty + ">() == "
                        + std::to_string(ff.mant_dig - ff.min_exp),
               "format:" + ty);
+        const int implied = 1 + ff.exp_bits + ff.mant_dig - (ff.explicit_int_bit ? 0 : 1);
+        check(out, std::to_string(rep.width_bits) + " == " + std::to_string(implied),
+              "width:" + ty);
     }
 
     out << "\n// ---- pointers\n";

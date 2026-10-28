@@ -242,7 +242,10 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/abbreviated_templates.cpp
              src/semantics/resolve_auto.cpp
              src/semantics/bind_capture_types.cpp
-             src/semantics/lower_lambdas.cpp) ;;
+             src/semantics/lower_lambdas.cpp
+             src/semantics/validate_narrowing.cpp
+             src/semantics/validate_member_access.cpp
+             src/target/target.cpp) ;;
 # The execution segment (Tree IR -> the CPS interpreter running a guest
 # program): the lower rung's TU set plus the interpreter, its operator
 # helpers and the default runtime host — the RUN block of run_pipeline.
@@ -284,7 +287,10 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/lower_lambdas.cpp
              src/backends/cps_interp/cps_interp.cpp
              src/backends/interp_ops.cpp
-             src/runtime/default_runtime_host.cpp) ;;
+             src/runtime/default_runtime_host.cpp
+             src/semantics/validate_narrowing.cpp
+             src/semantics/validate_member_access.cpp
+             src/target/target.cpp) ;;
 *)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute|driver> [outdir]" >&2; exit 2 ;;
 esac
 
