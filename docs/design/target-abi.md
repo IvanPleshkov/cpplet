@@ -1,0 +1,348 @@
+# Target and ABI layer (`src/target/`)
+
+**Status: ACCEPTED (2026-10-28, owner).** Precedes #2048: the byte heap
+is the first big consumer of this layer and is re-specified on top of it
+(§6). Inventory this design answers: 73 findings at main 47da9610, kept
+in run/local/abi/inventory.md (local); the bugs it found against the
+current target are filed separately (#2289–#2297, plus the open #2064,
+#2065) and are fixed independently of this design.
+
+## 0. Decisions
+
+| # | Decision |
+|---|---|
+| 1 | Two layers: **`TargetInfo`** (language-neutral: data model, float formats, byte order, C record layout, C calling convention) and **`CXXABI`** (C++ on top of it: class layout with bases/vptr, vtables, member pointers, RTTI, array cookies, class passing, later mangling and exceptions). C reuses `TargetInfo` alone. |
+| 2 | **The interpreter has no ABI of its own.** It is an executor parameterised by the module's target: it reads layout, widths and encodings from the target and never invents them. A "virtual" target, if ever wanted, is just one more description. |
+| 3 | Default target is exactly **`x86_64-unknown-linux-gnu`** (LP64, Itanium, x87 80-bit `long double`, signed `char`, 32-bit signed `wchar_t`) — g++ on x86-64 is the oracle of every differential corpus and every host comparison. |
+| 4 | **A pointer is an address of the target**: an unsigned integer of the target pointer width in a virtual address space owned by the executor. Provenance is side metadata, never bits of the address. The `bit63\|block31\|off32` handle of the #2048 draft is withdrawn — it is exactly a 64-bit leak (a 4-byte pointer cannot carry it). |
+| 5 | **A floating format is a target fact**, and the executor implements every format a target names *exactly* or refuses it loudly. Never a silent substitution (today every format is host `double`). x87-80 and binary128 get an own soft implementation, staged (T6). |
+| 6 | **Native libraries**: C-level FFI is designed for (a host-mapped address space + C calling convention), not built. C++-level interop (vtables crossing the boundary, unwinding, header templates) is a codegen/JIT concern and out of scope for the interpreter. |
+| 7 | Questions are asked **by kind, never by width**: `width(IntKind::Long)`, not "64". No consumer outside `src/target/` may spell a size, width, alignment or encoding of a target type as a literal. |
+
+## 1. Why — the shape of the problem
+
+There is no target object. The LP64/Itanium facts are spelled
+independently in at least 12 width tables across the AST semantics (5),
+the IR lowering (4), the interpreter (2) and std/ (dozens of literals),
+and the preprocessor publishes none of them. Worse, the IR's integer type
+is `Int{bits, sgn}` (ir.h `IntPayload`), so the data model is baked into
+IR type identity: on LP64 `long` and `long long` are one `TypePtr`, so
+are `int`/`wchar_t` and `char`/`signed char` (#2292). There are three
+layout engines (`class_layout` in lower_type.cpp, `layout_of_simple_class`
+in constraint.cpp, and the interpreter's one-cell-per-field storage), and
+the interpreter leaks the host in three places: pointer → integer is the
+host address (ASLR-dependent hashing and ordering), every float is a host
+`double`, and host `FILE*`/`DIR*` round-trip through guest `long`.
+
+## 2. Layering and dependencies
+
+```
+            src/target/      (no dependency on anything in src/)
+   ┌────────────┼──────────────────┬─────────────────┐
+preprocessor  semantics          ir            backends/cps_interp
+(macros)      (constant folding,  (types,      (scalars, floats,
+              conversions,        layout,      address space,
+              literal typing)     sizeof)      encodings)
+```
+
+`src/target/` depends on nothing in src/ (it is the bottom of the graph,
+under the lexer). It must be self-hostable plain C++17 — no `__int128`,
+no host `long double`, no compiler builtins — because cpplet compiles and
+runs its own sources.
+
+A `Target` is created once per compilation from a triple and handed down:
+`Compiler` owns it, the preprocessor receives it before phase 4, the
+semantic passes reach it through the compilation context, and the IR
+`Module` holds a `const target::Target*` that the backend reads. No global
+"current target" — two compilations of different targets in one process
+must work (the harness runs many tests in one process, #906).
+
+## 3. `TargetInfo` — the language-neutral layer
+
+`TargetInfo` is **data**, not behaviour: a plain struct built by the
+target registry, queried on hot paths (interpreter arithmetic), so
+lookups are table reads, not virtual calls. Behavioural differences
+between targets that do not fit a table are enums of a policy
+(`BitFieldPolicy`), interpreted by one shared engine.
+
+```cpp
+namespace target {
+
+// Every scalar kind the C and C++ type systems distinguish. A kind is
+// IDENTITY; its width and signedness are target facts.
+enum class IntKind : uint8_t {
+    Bool, Char, SChar, UChar, WChar, Char8, Char16, Char32,
+    Short, UShort, Int, UInt, Long, ULong, LongLong, ULongLong,
+    Int128, UInt128,
+};
+// _BitInt(N) is a separate type constructor (width in the type, not in
+// the target) — not an IntKind.
+
+enum class FloatKind : uint8_t {
+    Float, Double, LongDouble, Float16, BFloat16, Float128,
+};
+enum class FloatFormat : uint8_t {
+    IEEEHalf, BFloat16, IEEESingle, IEEEDouble,
+    X87DoubleExtended, IEEEQuad, PPCDoubleDouble,
+};
+enum class Endian : uint8_t { Little, Big };
+enum class AddressSpace : uint8_t { Data, Code };   // fn pointers may differ
+enum class BitFieldPolicy : uint8_t { SysV, Microsoft };
+
+struct ScalarRep { uint16_t width_bits; uint16_t size; uint16_t align; };
+
+struct TargetInfo {
+    std::string triple;
+    uint8_t char_bit;               // 8 for every description; asserted by the heap
+    Endian endian;
+
+    ScalarRep   int_rep(IntKind) const;      // width, storage size, alignment
+    bool        is_signed(IntKind) const;    // Char, WChar: target-dependent
+    FloatFormat float_format(FloatKind) const;
+    ScalarRep   float_rep(FloatKind) const;  // x87: width 80, size 16 (LP64) / 12 (i386)
+    ScalarRep   pointer_rep(AddressSpace) const;
+
+    // The types the standard library's typedefs name ([support.types],
+    // [cstdint]) — a C library ABI fact, so it lives here:
+    IntKind size_type, ptrdiff_type, intptr_type, uintptr_type,
+            intmax_type, uintmax_type, wint_type;
+    IntKind int_least[4], int_fast[4], int_exact[4];   // 8/16/32/64
+
+    uint16_t max_align;             // alignof(max_align_t)
+    uint16_t default_new_align;     // __STDCPP_DEFAULT_NEW_ALIGNMENT__
+    uint16_t max_atomic_inline_width;
+    // Field alignment inside a record may differ from the type's own
+    // alignment (i386 SysV: `double` aligns 8 alone, 4 as a member):
+    uint16_t record_field_align(IntKind) const;
+    uint16_t record_field_align(FloatKind) const;
+    BitFieldPolicy bitfield_policy;
+
+    void predefine_macros(MacroSink&) const;    // §3.2
+};
+
+const Target* lookup(std::string_view triple);   // nullptr: unknown triple
+}
+```
+
+### 3.1 What does NOT belong to `TargetInfo`
+
+Language rules stay in semantics and are written **in kinds plus width
+queries**: integral promotion ([conv.prom]/2 for `wchar_t`/`char16_t`:
+"the first of int, unsigned int, long, … that can represent all
+values"), the usual arithmetic conversions ([expr.arith.conv]/1.5.3:
+"the signed type can represent all values of the unsigned type" — a
+width comparison, not "higher rank wins", which is only true on LP64),
+integer-literal typing ([lex.icon]/3, the base-dependent ladder), enum
+underlying types ([dcl.enum]/7). Each of these exists today in 2–4
+copies with the LP64 answer folded in; each becomes ONE function in
+semantics over `IntKind` that asks `TargetInfo` only for widths.
+
+### 3.2 The preprocessor publishes the target
+
+`predefine_macros` emits the GCC/Clang-compatible set: `__SIZEOF_*__`,
+`__CHAR_BIT__`, `__LP64__`/`_LP64` or `__ILP32__`, the architecture and
+OS macros (`__x86_64__`, `__linux__`), `__SIZE_TYPE__`,
+`__PTRDIFF_TYPE__`, `__INTPTR_TYPE__`, `__INT64_TYPE__` …,
+`__INT_MAX__` …, `__BYTE_ORDER__`, `__CHAR_UNSIGNED__` (when unsigned),
+`__WCHAR_TYPE__`/`__WCHAR_MAX__`, `__FLT_*`/`__DBL_*`/`__LDBL_*`,
+`__STDCPP_DEFAULT_NEW_ALIGNMENT__`. Compatible names because std/ must
+match the oracle and because `clang --target=<t> -dM -E` is then a
+golden for the whole set.
+
+std/ headers (`cstdint`, `climits`, `cfloat`, `limits`, `cstddef`,
+`stdatomic.h`) are rewritten to derive everything from these macros —
+no literal width, limit or typedef target left in std/. That fixes
+#2295 and #2296 as a consequence.
+
+## 4. `CXXABI` — the C++ layer
+
+`CXXABI` is **behaviour**: Itanium and Microsoft differ in algorithms,
+not in table entries, so it is an interface with one implementation per
+ABI family (`ItaniumCXXABI` with its documented variants — the ARM
+member-function-pointer encoding, the AArch64 array cookie — as
+parameters of that implementation, not subclasses per triple).
+
+```cpp
+namespace target {
+
+// A neutral description of a record, built by BOTH callers (the AST
+// level for constant evaluation, the IR level for lowering): replaces
+// the two engines with one.
+struct FieldShape  { TypeShape type; int32_t bit_width = -1; bool no_unique_address = false; };
+struct BaseShape   { const RecordShape* record; bool is_virtual; };
+struct RecordShape {
+    bool is_union, is_dynamic, pod_for_layout;   // pod: Itanium tail-padding rule
+    std::vector<BaseShape> bases;                // declaration order
+    std::vector<FieldShape> fields;
+};
+// TypeShape: a scalar kind, a pointer (address space), a member pointer
+// (record + data/function), an array (elem, count), or a record.
+
+struct RecordLayout {
+    uint64_t size, align, nvsize, nvalign, dsize;
+    std::vector<uint64_t> base_offsets, vbase_offsets, field_offsets;
+    std::vector<uint32_t> bit_offsets;            // for bit-fields
+    std::optional<uint64_t> vptr_offset;
+    // + the empty-subobject bounds class_layout computes today (#785)
+};
+
+class CXXABI {
+public:
+    virtual RecordLayout layout(const RecordShape&) const = 0;
+
+    // Polymorphism: WHERE things are, not how the executor stores them.
+    virtual VTableLayout vtable_layout(const RecordShape&, const VirtualSet&) const = 0;
+    //   slot index of each virtual function, offset-to-top / RTTI
+    //   slots, vbase-offset and vcall-offset slots; MS: vftable+vbtable.
+
+    // Member pointers: size/align AND the encoding, because the encoding
+    // is what differs (Itanium x86: virtual bit in ptr&1; ARM: in adj;
+    // MS: size depends on the class's inheritance model).
+    virtual ScalarRep member_pointer_rep(const RecordShape&, MemberKind) const = 0;
+    virtual void encode(const MemberPtrValue&, Bytes out) const = 0;
+    virtual MemberPtrValue decode(const RecordShape&, MemberKind, ConstBytes) const = 0;
+    //   MemberPtrValue = {null | field byte offset | non-virtual Function* |
+    //                     virtual slot index} + this-adjustment
+
+    // `new T[n]` cookie ([expr.new]/16 makes it observable through the
+    // size passed to operator new[]):
+    virtual uint64_t array_cookie_size(const TypeShape& elem, bool elem_needs_dtor) const = 0;
+
+    // [class.temporary]/3 "non-trivial for the purposes of calls" and who
+    // destroys the parameter — today Class::passed_by_address, Itanium's
+    // answer hard-wired in lowering (D2').
+    virtual ClassPassing class_passing(const ClassCallFacts&) const = 0;
+
+    // RTTI: type_info layout, name() string, equality by address vs name.
+    virtual TypeInfoModel type_info_model() const = 0;
+};
+}
+```
+
+**Declared when a consumer exists, designed now:** the mangler
+(`type_info::name()` needs it first; linkage names when codegen arrives),
+exception object layout/unwind (the interpreter's `Unwind` register is an
+executor detail until FFI unwinding exists), and the C calling-convention
+classifier in `TargetInfo` (FFI). These are part of the design — their
+place and shape are fixed here — but no unimplemented virtual is added to
+the code ahead of its first caller.
+
+## 5. The IR becomes target-independent in identity
+
+- `Type`'s `IntPayload{bits, sgn}` becomes `IntKind`; `FloatPayload{bits}`
+  becomes `FloatKind`. `TypeArena::int_t(bits, sgn)` is removed
+  (57 sites), `int_t(IntKind)` replaces it. `long` and `long long` are
+  different `TypePtr`s on every target; `typeid`, IR-side overload
+  ranking (`callable_select.cpp`) and diagnostics' type rendering answer
+  from the kind (#2292 is fixed by construction).
+- Everything that read `.bits` (37 reads / 13 files) asks the module's
+  `TargetInfo` instead; the "promotion ⇔ to 32 bits" style checks
+  (`second_standard_conversion_rank`, `arith_conv.h`) become the one
+  semantics-side rule of §3.1.
+- `type_byte_size` / `type_byte_align` / `field_byte_offset` (ir.h) stay
+  as THE layout entry points but take the module's target; `class_layout`
+  moves into `ItaniumCXXABI::layout` and lowering builds the
+  `RecordShape`. constraint.cpp's `layout_of_simple_class` builds the same
+  shape from the AST and calls the same engine.
+- `sizeof`/`alignof` keep folding during lowering — that is legitimate
+  *because* the IR is per-target (one module = one target), the way
+  clang's AST is target-specific. The claim in docs/tree_ir.md that the IR
+  is target-independent is corrected: IR **identity** is target-
+  independent, IR **contents** (folded sizes, layouts) belong to the
+  module's target.
+
+## 6. The executor (cps_interp) and #2048
+
+**Scalars.** An integer register value is a target-width integer up to
+128 bits (`Wide` — two `uint64_t`, self-hostable), with arithmetic that
+wraps at `int_rep(kind).width_bits` and honours `is_signed(kind)`. The
+`int64_t` payload cap (V2) and the sign-ignoring int→float conversion
+(#2293) go with it.
+
+**Floats.** A float register value is `{FloatFormat, bits}`; each
+operation dispatches on the format. `IEEESingle`/`IEEEDouble` use host
+`float`/`double` (asserted `is_iec559`), and a `float` operation is
+computed in `float` — no excess precision, matching the published
+`FLT_EVAL_METHOD 0`. `X87DoubleExtended` and `IEEEQuad` use an own soft
+implementation (T6, fixes #2294); until it lands those formats are a loud
+"floating format not implemented" error, not double.
+
+**Memory (#2048 re-specified).** An `AddressSpace` interface owns
+allocation and translation:
+
+```cpp
+class AddressSpace {                 // executor-side, not part of the target
+    virtual Address allocate(uint64_t size, uint64_t align, BlockKind) = 0;
+    virtual void    release(Address) = 0;
+    virtual Resolved resolve(Address, uint64_t len) const = 0;  // block + offset, or trap
+};
+```
+
+`VirtualAddressSpace` (the only one built): deterministic first-fit over
+`[guard, 2^pointer_width)` with guard gaps between blocks, null = 0, an
+interval map from address to block. Objects are bytes in **target
+layout** (sizes, alignment, padding and byte order from the target), so
+`(char*)` views (#2064), base-subobject adjustment (#2065) and
+`offsetof` agree with `sizeof` by construction. Pointer → integer is the
+target address: deterministic per run and per host (closes H1/H2), and
+ILP32 works by construction.
+
+**Provenance** is side metadata in the block (a sparse per-offset map of
+which stored bytes carry a pointer and from which allocation — the Miri
+model), so bounds and use-after-free traps survive storing a pointer to
+memory and reading it back, without stealing address bits.
+
+**Encodings through the ABI.** vptrs are pointer-sized fields at
+`vptr_offset` pointing into the code address space; member pointers are
+stored as `CXXABI::encode` bytes; `new T[n]` reserves
+`array_cookie_size`. The interpreter's knowledge of std/ class layouts by
+field NAME (`_data`/`_size`, V8) is replaced by intrinsics.
+
+**Host boundary.** `RuntimeHost` handles (`FILE*`, `DIR*`) become indices
+into a host handle table; the guest never sees a host address, so a
+32-bit `long` cannot truncate one. `__cpplet_*` intrinsic signatures use
+the std typedefs, not `long`. Reserved for FFI: `HostMappedAddressSpace`
+(guest address = host address in a reserved mapping, only when the
+target data model equals the host's) and foreign calls classified by
+`TargetInfo`'s C calling convention — interfaces only, no code.
+
+## 7. Verification — proving nothing leaks
+
+A second description, **`i386-unknown-linux-gnu`** (ILP32, Itanium, x87
+`long double` of size 12/align 4, `double` field-aligned 4), is added in
+T0, before any consumer migrates. It is cheap (data only — it shares
+`ItaniumCXXABI`) and it is the leak detector: every stage's gate runs a
+target corpus under both triples.
+
+The oracle exists on this machine without any cross toolchain:
+`clang++ --target=<triple> -fsyntax-only` (and `g++ -m32 -fsyntax-only`)
+check compile-time facts written as `static_assert`s — sizes, alignments,
+offsets, member-pointer sizes, `is_same` of std typedefs, `numeric_limits`
+— and `clang --target=<triple> -dM -E -x c++ /dev/null` is the golden for
+§3.2. A `tests/unit/target/` corpus is a list of such static_assert files,
+each run by cpplet `--target=<t>` and by clang with the same triple;
+the oracle is checked in as a script under tools/, not trusted from
+memory. Execution under i386 is gated on T7 (the cell heap can't
+represent a 4-byte pointer). `x86_64-pc-windows-msvc` (LLP64 +
+Microsoft ABI) is the description that would prove the `CXXABI` split;
+it is not on the plan, but nothing in this design assumes it away.
+
+## 8. Migration order
+
+Each step is a landing with the usual gates (unit + std strict, sweep,
+rungs, ratchet; ladder-judge for T3/T4), plus the target corpus under both
+triples from T0 on.
+
+| Step | Content | Fixes |
+|---|---|---|
+| **T0** | `src/target/`: `TargetInfo`, the registry, the two descriptions, `--target=<triple>` (default x86_64-linux-gnu), `Compiler` owns the `Target`, `Module` carries it. No consumer changes. `tests/unit/target/` + the clang oracle script. | — |
+| **T1** | `predefine_macros`; std/ numeric headers derive from macros. | #2295, #2296 |
+| **T2** | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. | #2289 (semantics half), #2290, unsuffixed hex literal type (no issue yet) |
+| **T3** | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. | #2292, #2289 |
+| **T4** | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. | #2291 (size); `offsetof` (#2297) folds from this engine once `__builtin_offsetof` resolves |
+| **T5** | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). | #2293 |
+| **T6** | Soft x87-80 and binary128. | #2294 |
+| **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, H1–H4 |
+
+T1 and T2 are independent after T0; T5 needs T3; T7 needs T4 and T5.
+T6 can run any time after T5.
