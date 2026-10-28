@@ -53,7 +53,9 @@ public:
     Emitter(const TargetInfo& t, MacroSink& sink) : t_(t), sink_(sink) {}
 
     void def(const std::string& name, const std::string& body) { sink_.define(name, body); }
-    void def(const std::string& name, long long v) { def(name, str(v)); }
+    // One name per argument type: an overload set here meets #2302 under
+    // self-interpretation (the sweep compiles this TU with cpplet).
+    void num(const std::string& name, long long v) { def(name, str(v)); }
 
     unsigned width(IntKind k) const { return t_.int_rep(k).width_bits; }
 
@@ -96,7 +98,7 @@ public:
         def("__" + stem + "_TYPE__", spelling(k));
     }
     void width_of(const std::string& stem, IntKind k) {
-        def("__" + stem + "_WIDTH__", width(k));
+        num("__" + stem + "_WIDTH__", width(k));
     }
 
     // `__INTn_C(c)` (g++) and `__INTn_C_SUFFIX__` (clang): an integer
@@ -123,9 +125,10 @@ public:
         case IntKind::ULongLong: mod = "ll"; break;
         default: break;
         }
-        const char* const convs = t_.is_signed(k) ? "di" : "ouxX";
-        for (const char* c = convs; *c != '\0'; ++c)
-            def("__" + stem + "_FMT" + *c + "__", "\"" + mod + *c + "\"");
+        std::string convs = "ouxX";
+        if (t_.is_signed(k)) convs = "di";
+        for (std::size_t i = 0; i < convs.size(); ++i)
+            def("__" + stem + "_FMT" + convs[i] + "__", "\"" + mod + convs[i] + "\"");
     }
 
     const TargetInfo& t_;
@@ -156,7 +159,9 @@ long long floor_n_log10_2(long long n, long long bias) {
 
 // A power of two as a hex-float literal: `0x1p-126`.
 std::string hex_pow2(long long e, const std::string& suf) {
-    return "0x1p" + std::string(e >= 0 ? "+" : "") + str(e) + suf;
+    std::string out = "0x1p";
+    if (e >= 0) out += '+';
+    return out + str(e) + suf;
 }
 
 void float_family(Emitter& em, const TargetInfo& t, FloatKind k, const std::string& stem,
@@ -167,7 +172,7 @@ void float_family(Emitter& em, const TargetInfo& t, FloatKind k, const std::stri
     if (f.mant_dig == 0) return;
     const long long p = f.mant_dig;
     const std::string pre = "__" + stem + "_";
-    em.def(pre + "MANT_DIG__", p);
+    em.num(pre + "MANT_DIG__", p);
     // [c.limits] via C 5.2.4.2.2/11, radix 2: DIG = floor((p-1) log10 2),
     // DECIMAL_DIG = ceil(1 + p log10 2) = 2 + floor(p log10 2) (never an
     // integer), MIN_10_EXP = ceil((min_exp-1) log10 2), and MAX_10_EXP =
@@ -177,14 +182,14 @@ void float_family(Emitter& em, const TargetInfo& t, FloatKind k, const std::stri
     // fractional part is below the margin; the floor is taken twice, with
     // and without a 10^-3 margin, and must agree (else abort — a format
     // this simple method does not cover).
-    em.def(pre + "DIG__", floor_n_log10_2(p - 1, 0));
-    em.def(pre + "DECIMAL_DIG__", 2 + floor_n_log10_2(p, 0));
+    em.num(pre + "DIG__", floor_n_log10_2(p - 1, 0));
+    em.num(pre + "DECIMAL_DIG__", 2 + floor_n_log10_2(p, 0));
     em.def(pre + "MIN_EXP__", "(" + str(f.min_exp) + ")");
-    em.def(pre + "MAX_EXP__", f.max_exp);
+    em.num(pre + "MAX_EXP__", f.max_exp);
     em.def(pre + "MIN_10_EXP__", "(" + str(-floor_n_log10_2(-(f.min_exp - 1), 0)) + ")");
     const long long max10 = floor_n_log10_2(f.max_exp, 0);
     if (floor_n_log10_2(f.max_exp, -kE15 / 1000) != max10) std::abort();
-    em.def(pre + "MAX_10_EXP__", max10);
+    em.num(pre + "MAX_10_EXP__", max10);
     // The constants, exact: largest finite (1 - 2^-p) 2^max_exp = 0x1.ff…f
     // (p-1 one bits after the point) p+(max_exp-1); smallest normal
     // 2^(min_exp-1); epsilon 2^(1-p); smallest subnormal 2^(min_exp-p).
@@ -198,9 +203,9 @@ void float_family(Emitter& em, const TargetInfo& t, FloatKind k, const std::stri
     em.def(pre + "EPSILON__", hex_pow2(1 - p, suf));
     em.def(pre + "DENORM_MIN__", f.has_denorm ? hex_pow2(f.min_exp - p, suf)
                                               : hex_pow2(f.min_exp - 1, suf));
-    em.def(pre + "HAS_DENORM__", f.has_denorm ? 1 : 0);
-    em.def(pre + "HAS_INFINITY__", f.has_infinity ? 1 : 0);
-    em.def(pre + "HAS_QUIET_NAN__", f.has_quiet_nan ? 1 : 0);
+    em.num(pre + "HAS_DENORM__", f.has_denorm ? 1 : 0);
+    em.num(pre + "HAS_INFINITY__", f.has_infinity ? 1 : 0);
+    em.num(pre + "HAS_QUIET_NAN__", f.has_quiet_nan ? 1 : 0);
 }
 
 }  // namespace
@@ -212,27 +217,27 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     // ---- the triple
     switch (arch) {
     case Arch::X86_64:
-        em.def("__x86_64__", 1);
-        em.def("__x86_64", 1);
-        em.def("__amd64__", 1);
-        em.def("__amd64", 1);
+        em.num("__x86_64__", 1);
+        em.num("__x86_64", 1);
+        em.num("__amd64__", 1);
+        em.num("__amd64", 1);
         break;
     case Arch::X86:
         // The i386 description is an i686 baseline (target.h, registry).
-        em.def("__i386__", 1);
-        em.def("__i386", 1);
-        em.def("__i686__", 1);
-        em.def("__i686", 1);
+        em.num("__i386__", 1);
+        em.num("__i386", 1);
+        em.num("__i686__", 1);
+        em.num("__i686", 1);
         break;
     }
     switch (os) {
     case OS::Linux:
-        em.def("__linux__", 1);
-        em.def("__linux", 1);
-        if (environment == Environment::GNU) em.def("__gnu_linux__", 1);
-        em.def("__unix__", 1);
-        em.def("__unix", 1);
-        em.def("__ELF__", 1);
+        em.num("__linux__", 1);
+        em.num("__linux", 1);
+        if (environment == Environment::GNU) em.num("__gnu_linux__", 1);
+        em.num("__unix__", 1);
+        em.num("__unix", 1);
+        em.num("__ELF__", 1);
         break;
     }
 
@@ -240,40 +245,43 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     const unsigned int_w = int_rep(IntKind::Int).width_bits;
     const unsigned long_w = int_rep(IntKind::Long).width_bits;
     if (int_w == 32 && long_w == 64 && ptr.width_bits == 64) {
-        em.def("__LP64__", 1);
-        em.def("_LP64", 1);
+        em.num("__LP64__", 1);
+        em.num("_LP64", 1);
     } else if (int_w == 32 && long_w == 32 && ptr.width_bits == 32) {
-        em.def("__ILP32__", 1);
-        em.def("_ILP32", 1);
+        em.num("__ILP32__", 1);
+        em.num("_ILP32", 1);
     }
-    em.def("__CHAR_BIT__", char_bit);
+    em.num("__CHAR_BIT__", char_bit);
     // GCC's byte-order constants (the values ARE the convention: the digit
     // order of the bytes of 0x01020304 in memory).
-    em.def("__ORDER_LITTLE_ENDIAN__", 1234);
-    em.def("__ORDER_BIG_ENDIAN__", 4321);
-    em.def("__ORDER_PDP_ENDIAN__", 3412);
-    em.def("__BYTE_ORDER__", endian == Endian::Little ? "__ORDER_LITTLE_ENDIAN__"
-                                                      : "__ORDER_BIG_ENDIAN__");
-    if (!is_signed(IntKind::Char)) em.def("__CHAR_UNSIGNED__", 1);
-    if (!is_signed(wchar_type)) em.def("__WCHAR_UNSIGNED__", 1);
+    em.num("__ORDER_LITTLE_ENDIAN__", 1234);
+    em.num("__ORDER_BIG_ENDIAN__", 4321);
+    em.num("__ORDER_PDP_ENDIAN__", 3412);
+    // (an if, not a conditional of two string literals: #2302)
+    if (endian == Endian::Little)
+        em.def("__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__");
+    else
+        em.def("__BYTE_ORDER__", "__ORDER_BIG_ENDIAN__");
+    if (!is_signed(IntKind::Char)) em.num("__CHAR_UNSIGNED__", 1);
+    if (!is_signed(wchar_type)) em.num("__WCHAR_UNSIGNED__", 1);
 
     // ---- sizes
-    em.def("__SIZEOF_SHORT__", int_rep(IntKind::Short).size);
-    em.def("__SIZEOF_INT__", int_rep(IntKind::Int).size);
-    em.def("__SIZEOF_LONG__", int_rep(IntKind::Long).size);
-    em.def("__SIZEOF_LONG_LONG__", int_rep(IntKind::LongLong).size);
-    em.def("__SIZEOF_POINTER__", ptr.size);
-    em.def("__SIZEOF_FLOAT__", float_rep(FloatKind::Float).size);
-    em.def("__SIZEOF_DOUBLE__", float_rep(FloatKind::Double).size);
-    em.def("__SIZEOF_LONG_DOUBLE__", float_rep(FloatKind::LongDouble).size);
-    em.def("__SIZEOF_SIZE_T__", int_rep(size_type).size);
-    em.def("__SIZEOF_PTRDIFF_T__", int_rep(ptrdiff_type).size);
-    em.def("__SIZEOF_WCHAR_T__", int_rep(IntKind::WChar).size);
-    em.def("__SIZEOF_WINT_T__", int_rep(wint_type).size);
+    em.num("__SIZEOF_SHORT__", int_rep(IntKind::Short).size);
+    em.num("__SIZEOF_INT__", int_rep(IntKind::Int).size);
+    em.num("__SIZEOF_LONG__", int_rep(IntKind::Long).size);
+    em.num("__SIZEOF_LONG_LONG__", int_rep(IntKind::LongLong).size);
+    em.num("__SIZEOF_POINTER__", ptr.size);
+    em.num("__SIZEOF_FLOAT__", float_rep(FloatKind::Float).size);
+    em.num("__SIZEOF_DOUBLE__", float_rep(FloatKind::Double).size);
+    em.num("__SIZEOF_LONG_DOUBLE__", float_rep(FloatKind::LongDouble).size);
+    em.num("__SIZEOF_SIZE_T__", int_rep(size_type).size);
+    em.num("__SIZEOF_PTRDIFF_T__", int_rep(ptrdiff_type).size);
+    em.num("__SIZEOF_WCHAR_T__", int_rep(IntKind::WChar).size);
+    em.num("__SIZEOF_WINT_T__", int_rep(wint_type).size);
     if (int_rep(IntKind::Int128).width_bits != 0)
-        em.def("__SIZEOF_INT128__", int_rep(IntKind::Int128).size);
+        em.num("__SIZEOF_INT128__", int_rep(IntKind::Int128).size);
     if (float_rep(FloatKind::Float128).width_bits != 0)
-        em.def("__SIZEOF_FLOAT128__", float_rep(FloatKind::Float128).size);
+        em.num("__SIZEOF_FLOAT128__", float_rep(FloatKind::Float128).size);
 
     // ---- the C library's typedefs, their limits and widths
     em.type("SIZE", size_type);
@@ -320,7 +328,7 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     em.width_of("UINTMAX", uintmax_type);
     em.width_of("INTPTR", intptr_type);
     em.width_of("UINTPTR", uintptr_type);
-    em.def("__POINTER_WIDTH__", ptr.width_bits);
+    em.num("__POINTER_WIDTH__", ptr.width_bits);
 
     // The <stdint.h> families, n = 8/16/32/64: exact, least, fast.
     const char* const n[4] = {"8", "16", "32", "64"};
@@ -357,16 +365,16 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     em.fmt("SIZE", size_type);
 
     // ---- floating
-    em.def("__FLT_RADIX__", 2);
+    em.num("__FLT_RADIX__", 2);
     float_family(em, *this, FloatKind::Float, "FLT", "F");
     float_family(em, *this, FloatKind::Double, "DBL", "");
     float_family(em, *this, FloatKind::LongDouble, "LDBL", "L");
     // DECIMAL_DIG: for the widest supported floating type (C 5.2.4.2.2/11).
     {
         const FormatParams ld = format_params(float_format(FloatKind::LongDouble));
-        em.def("__DECIMAL_DIG__", 2 + floor_n_log10_2(ld.mant_dig, 0));
+        em.num("__DECIMAL_DIG__", 2 + floor_n_log10_2(ld.mant_dig, 0));
     }
-    em.def("__FLT_EVAL_METHOD__", flt_eval_method);
+    em.num("__FLT_EVAL_METHOD__", flt_eval_method);
 
     // ---- alignment and atomics
     // [cpp.predefined]/1: "an integer literal of type std::size_t" — so
@@ -378,7 +386,7 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     // max_align_t is 8 — a divergence of max_align, not of this macro), so
     // it is published from `max_align` until a description separates them
     // (x86_64 with -mavx would: 32 vs 16) — then it becomes its own fact.
-    em.def("__BIGGEST_ALIGNMENT__", max_align);
+    em.num("__BIGGEST_ALIGNMENT__", max_align);
     // GCC's convention: 2 = always lock-free (a power-of-two size the
     // target's atomic instructions cover), 1 = sometimes (libatomic).
     const unsigned inline_bytes = max_atomic_inline_width / char_bit;
@@ -393,9 +401,9 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
                                       IntKind::Short,  IntKind::Int,    IntKind::Long,
                                       IntKind::LongLong};
     for (int i = 0; i < 10; ++i)
-        em.def(std::string("__GCC_ATOMIC_") + atomic_names[i] + "_LOCK_FREE",
+        em.num(std::string("__GCC_ATOMIC_") + atomic_names[i] + "_LOCK_FREE",
                lock_free(int_rep(atomic_kinds[i]).size));
-    em.def("__GCC_ATOMIC_POINTER_LOCK_FREE", lock_free(ptr.size));
+    em.num("__GCC_ATOMIC_POINTER_LOCK_FREE", lock_free(ptr.size));
 }
 
 }  // namespace target
