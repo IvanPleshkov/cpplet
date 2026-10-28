@@ -1,6 +1,6 @@
 # Target and ABI layer (`src/target/`)
 
-**Status: ACCEPTED (2026-10-28, owner).** Precedes #2048: the byte heap
+**Status: ACCEPTED (2026-10-28, owner). Tracking issue #2300.** Precedes #2048: the byte heap
 is the first big consumer of this layer and is re-specified on top of it
 (§6). Inventory this design answers: 73 findings at main 47da9610, kept
 in run/local/abi/inventory.md (local); the bugs it found against the
@@ -337,12 +337,12 @@ triples from T0 on.
 |---|---|---|
 | **T0** | `src/target/`: `TargetInfo`, the registry, the two descriptions, `--target=<triple>` (default x86_64-linux-gnu), `Compiler` owns the `Target`, `Module` carries it. No consumer changes. `tests/unit/target/` + the clang oracle script. | — |
 | **T1** | `predefine_macros`; std/ numeric headers derive from macros. | #2295, #2296 |
-| **T2** | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. | #2289 (semantics half), #2290, unsuffixed hex literal type (no issue yet) |
+| **T2** | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. | #2289 (semantics half), #2290, #2299 |
 | **T3** | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. | #2292, #2289 |
 | **T4** | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. | #2291 (size); `offsetof` (#2297) folds from this engine once `__builtin_offsetof` resolves |
 | **T5** | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). | #2293 |
 | **T6** | Soft x87-80 and binary128. | #2294 |
-| **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, H1–H4 |
+| **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |
 
 T1 and T2 are independent after T0; T5 needs T3; T7 needs T4 and T5.
 T6 can run any time after T5.
