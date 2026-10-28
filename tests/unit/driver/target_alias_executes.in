@@ -1,0 +1,4 @@
+// #2300 — the short spelling x86_64-linux-gnu names the default
+// description, and a program compiles and RUNS under it (42 = ran to the
+// end). The accepted aliases are listed at target::lookup.
+int main() { return 42; }

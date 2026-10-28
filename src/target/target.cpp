@@ -1,0 +1,178 @@
+#include "target/target.h"
+
+namespace target {
+
+namespace {
+
+// Every fact below was read off the oracle, not written from memory:
+// `clang++ --target=<triple> -fsyntax-only` and `g++ [-m32]
+// -fsyntax-only` over static_asserts, `-dM -E` for the predefined
+// `__SIZEOF_*__` / `__*_TYPE__` / `__STDCPP_DEFAULT_NEW_ALIGNMENT__`
+// set, and glibc's <stdint.h> for the int_fast choices (clang 18 /
+// g++ 13, 2026-10-28). `tools/target-oracle.sh` re-checks all of it
+// through `--dump-target`; a fact edited here without the script
+// passing is a regression. Where the oracles disagree the description
+// follows g++ / glibc (§0 decision 3) and the script lists the
+// divergence by fact id.
+
+void set_int(TargetInfo& t, IntKind k, std::uint16_t width, std::uint16_t size,
+             std::uint16_t align, bool is_signed) {
+    const std::size_t i = TargetInfo::index(k);
+    t.int_reps[i] = ScalarRep{width, size, align};
+    t.int_signed[i] = is_signed;
+    t.int_field_align[i] = align;
+}
+
+void set_float(TargetInfo& t, FloatKind k, FloatFormat f, std::uint16_t width,
+               std::uint16_t size, std::uint16_t align) {
+    const std::size_t i = TargetInfo::index(k);
+    t.float_formats[i] = f;
+    t.float_reps[i] = ScalarRep{width, size, align};
+    t.float_field_align[i] = align;
+}
+
+void set_pointers(TargetInfo& t, std::uint16_t width, std::uint16_t size,
+                  std::uint16_t align) {
+    t.pointer_reps[TargetInfo::index(AddressSpace::Data)] = ScalarRep{width, size, align};
+    t.pointer_reps[TargetInfo::index(AddressSpace::Code)] = ScalarRep{width, size, align};
+}
+
+// The kinds whose representation is the same on every x86 Linux
+// description. `bool`'s width is 1 ([basic.fundamental]/10 gives it the
+// values true/false; its storage is the 1-byte `size`).
+void set_common_x86_linux(TargetInfo& t) {
+    t.char_bit = 8;
+    t.endian = Endian::Little;
+    set_int(t, IntKind::Bool, 1, 1, 1, false);
+    set_int(t, IntKind::Char, 8, 1, 1, true);  // `char` is signed on x86 SysV
+    set_int(t, IntKind::SChar, 8, 1, 1, true);
+    set_int(t, IntKind::UChar, 8, 1, 1, false);
+    set_int(t, IntKind::WChar, 32, 4, 4, true);  // glibc: 32-bit signed
+    set_int(t, IntKind::Char8, 8, 1, 1, false);
+    set_int(t, IntKind::Char16, 16, 2, 2, false);
+    set_int(t, IntKind::Char32, 32, 4, 4, false);
+    set_int(t, IntKind::Short, 16, 2, 2, true);
+    set_int(t, IntKind::UShort, 16, 2, 2, false);
+    set_int(t, IntKind::Int, 32, 4, 4, true);
+    set_int(t, IntKind::UInt, 32, 4, 4, false);
+    set_float(t, FloatKind::Float, FloatFormat::IEEESingle, 32, 4, 4);
+    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 128, 16, 16);
+    t.wint_type = IntKind::UInt;
+    t.int_least[0] = IntKind::SChar;
+    t.int_least[1] = IntKind::Short;
+    t.int_least[2] = IntKind::Int;
+    t.int_exact[0] = IntKind::SChar;
+    t.int_exact[1] = IntKind::Short;
+    t.int_exact[2] = IntKind::Int;
+    t.int_fast[0] = IntKind::SChar;
+    t.max_align = 16;
+    t.default_new_align = 16;
+    t.max_atomic_inline_width = 64;  // 16-byte atomics need -mcx16
+    t.bitfield_policy = BitFieldPolicy::SysV;
+}
+
+// LP64, glibc, x87 80-bit `long double` padded to 16.
+Target make_x86_64_linux_gnu() {
+    Target tgt;
+    TargetInfo& t = tgt.info;
+    t.triple = "x86_64-unknown-linux-gnu";
+    set_common_x86_linux(t);
+    set_int(t, IntKind::Long, 64, 8, 8, true);
+    set_int(t, IntKind::ULong, 64, 8, 8, false);
+    set_int(t, IntKind::LongLong, 64, 8, 8, true);
+    set_int(t, IntKind::ULongLong, 64, 8, 8, false);
+    set_int(t, IntKind::Int128, 128, 16, 16, true);
+    set_int(t, IntKind::UInt128, 128, 16, 16, false);
+    set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 64, 8, 8);
+    set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 80, 16, 16);
+    set_float(t, FloatKind::Float16, FloatFormat::IEEEHalf, 16, 2, 2);
+    set_float(t, FloatKind::BFloat16, FloatFormat::BFloat16, 16, 2, 2);
+    set_pointers(t, 64, 8, 8);
+    t.size_type = IntKind::ULong;
+    t.ptrdiff_type = IntKind::Long;
+    t.intptr_type = IntKind::Long;
+    t.uintptr_type = IntKind::ULong;
+    t.intmax_type = IntKind::Long;
+    t.uintmax_type = IntKind::ULong;
+    t.int_least[3] = IntKind::Long;
+    t.int_exact[3] = IntKind::Long;
+    // glibc: every fast type wider than 8 bits is `long` on LP64.
+    t.int_fast[1] = IntKind::Long;
+    t.int_fast[2] = IntKind::Long;
+    t.int_fast[3] = IntKind::Long;
+    return tgt;
+}
+
+// ILP32, glibc. `long long` and `double` have `alignof` 4 (both alone and
+// as a member; the 8 of `__alignof__` is the preferred alignment, not
+// modelled), x87 `long double` is 12 bytes aligned 4. No `__int128`; no
+// `_Float16` / `__bf16` (g++ -m32 refuses both without SSE2 — clang 18
+// accepts `_Float16`; the description follows g++).
+Target make_i386_linux_gnu() {
+    Target tgt;
+    TargetInfo& t = tgt.info;
+    t.triple = "i386-unknown-linux-gnu";
+    set_common_x86_linux(t);
+    set_int(t, IntKind::Long, 32, 4, 4, true);
+    set_int(t, IntKind::ULong, 32, 4, 4, false);
+    set_int(t, IntKind::LongLong, 64, 8, 4, true);
+    set_int(t, IntKind::ULongLong, 64, 8, 4, false);
+    set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 64, 8, 4);
+    set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 80, 12, 4);
+    set_pointers(t, 32, 4, 4);
+    t.size_type = IntKind::UInt;
+    t.ptrdiff_type = IntKind::Int;
+    t.intptr_type = IntKind::Int;
+    t.uintptr_type = IntKind::UInt;
+    t.intmax_type = IntKind::LongLong;
+    t.uintmax_type = IntKind::ULongLong;
+    t.int_least[3] = IntKind::LongLong;
+    t.int_exact[3] = IntKind::LongLong;
+    t.int_fast[1] = IntKind::Int;
+    t.int_fast[2] = IntKind::Int;
+    t.int_fast[3] = IntKind::LongLong;
+    // glibc >= 2.26 malloc and g++'s max_align_t (it includes
+    // `__float128`): 16. clang 18 says 8 for both — a documented
+    // divergence in tools/target-oracle.sh.
+    t.max_align = 16;
+    t.default_new_align = 16;
+    return tgt;
+}
+
+// Strip an optional vendor (`unknown` / `pc`) from `arch-vendor-rest`, so
+// `x86_64-pc-linux-gnu` and `x86_64-linux-gnu` both read as
+// `x86_64` + `linux-gnu`.
+bool split_triple(std::string_view triple, std::string_view& arch,
+                  std::string_view& os_env) {
+    const std::size_t dash = triple.find('-');
+    if (dash == std::string_view::npos) return false;
+    arch = triple.substr(0, dash);
+    std::string_view rest = triple.substr(dash + 1);
+    if (rest.substr(0, 8) == "unknown-") rest = rest.substr(8);
+    else if (rest.substr(0, 3) == "pc-") rest = rest.substr(3);
+    os_env = rest;
+    return true;
+}
+
+}  // namespace
+
+const Target* lookup(std::string_view triple) {
+    // Built once, on first use, and immutable afterwards: the registry is
+    // shared, a "current" target is not.
+    static const Target x86_64 = make_x86_64_linux_gnu();
+    static const Target i386 = make_i386_linux_gnu();
+
+    std::string_view arch;
+    std::string_view os_env;
+    if (!split_triple(triple, arch, os_env)) return nullptr;
+    if (os_env != "linux-gnu") return nullptr;
+    if (arch == "x86_64") return &x86_64;
+    if (arch == "i386" || arch == "i686") return &i386;
+    return nullptr;
+}
+
+const Target& default_target() {
+    return *lookup("x86_64-unknown-linux-gnu");
+}
+
+}  // namespace target

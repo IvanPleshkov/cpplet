@@ -4,6 +4,7 @@
 #include "diagnostics/diagnostics.h"
 #include "driver/manifest.h"
 #include "file_system/disk_file_system.h"
+#include "target/target.h"
 
 #include <cstdio>
 #include <iostream>
@@ -12,6 +13,18 @@
 namespace driver {
 
 int run(CommandLine cmd, RunReport* report) {
+    // #2300 — `--dump-target` describes the selected target, not a
+    // program: it reads no input, so one given is a mistake, not ignored.
+    if (cmd.dump_target) {
+        if (cmd.build_mode || !cmd.inputs.empty()) {
+            Diagnostics::emit_tool_error(std::cerr,
+                                         "--dump-target takes no input file");
+            return 2;
+        }
+        target::print_target_as_cpp(*cmd.selected_target, std::cout);
+        return 0;
+    }
+
     if (cmd.build_mode) {
         driver::Manifest manifest;
         std::string error;
@@ -66,6 +79,8 @@ int run(CommandLine cmd, RunReport* report) {
             "  --dump-instantiations         AST + template instances\n"
             "  --dump-instance-symbols       symbol table after instantiation\n"
             "  --dump-tree-ir                lowered Tree IR module\n"
+            "  --dump-target                 the selected target as a C++ file of\n"
+            "                                static_asserts (no input)\n"
             "\n"
             "options:\n"
             "  build [dir] [--plan]          read <dir>/project.cpplet (default: .) and run\n"
@@ -79,6 +94,8 @@ int run(CommandLine cmd, RunReport* report) {
             "  -I <dir>                      add an include search directory\n"
             "  -o <file>                     output path (inert; no codegen yet)\n"
             "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n"
+            "  --target=<triple>             x86_64-unknown-linux-gnu (default) or\n"
+            "                                i386-unknown-linux-gnu\n"
             "  -fcontracts=<ignore|observe|enforce|quick_enforce>\n"
             "                                TU-level contract semantic (default enforce)\n"
             "  --max-instantiation-depth=N   template instantiation depth cap (default 1024)\n"
@@ -126,6 +143,7 @@ int run(CommandLine cmd, RunReport* report) {
         compiler.set_max_parse_passes(cmd.max_parse_passes);
         compiler.set_cpp_standard(cmd.cpp_standard);
         compiler.set_contracts_semantic(cmd.contracts_semantic);
+        compiler.set_target(*cmd.selected_target);
         compiler.set_diag_paths(cmd.diag_paths);
         compiler.set_dump_after(cmd.dump_after);
         compiler.set_guest_args(cmd.guest_args);

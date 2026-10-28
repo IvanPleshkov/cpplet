@@ -14,6 +14,8 @@ modes (pick one; default runs the incomplete phases-4-7 stub):
   --dump-instantiations         AST + template instances
   --dump-instance-symbols       symbol table after instantiation
   --dump-tree-ir                lowered Tree IR module
+  --dump-target                 the selected target as a C++ file of
+                                static_asserts (no input)
 
 options:
   build [dir] [--plan]          read <dir>/project.cpplet (default: .) and run
@@ -27,6 +29,8 @@ options:
   -I <dir>                      add an include search directory
   -o <file>                     output path (inert; no codegen yet)
   -std=c++23 | -std=c++26       select the language standard (default c++26)
+  --target=<triple>             x86_64-unknown-linux-gnu (default) or
+                                i386-unknown-linux-gnu
   -fcontracts=<ignore|observe|enforce|quick_enforce>
                                 TU-level contract semantic (default enforce)
   --max-instantiation-depth=N   template instantiation depth cap (default 1024)

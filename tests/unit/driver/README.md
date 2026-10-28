@@ -37,6 +37,10 @@ directory level deeper than the `<kind>/*.in` glob reaches.
 | `sequential_inputs_in_argv_order` | N inputs behave as N sequential processes, in argv order, with the flush boundary keeping the concatenation byte-identical |
 | `exit_code_clamped_to_byte` | `return 300` is observed as 44 — the reason CLAUDE.md's exit-code budget is a rule |
 | `constexpr_trap_reports_and_exits_one` | an interpreter failure during constant folding surfaces as `cpplet: <what>` and exit 1 |
+| `target_default_dump` / `target_i386_dump` | #2300 — `--dump-target` prints the selected description as C++ static_asserts; no `--target` means x86_64-unknown-linux-gnu. The goldens are the text `tools/target-oracle.sh` checks against clang++ and g++ — re-run it before re-blessing either |
+| `target_alias_executes` | `--target=x86_64-linux-gnu` (a short alias) selects the default and a program runs under it |
+| `target_unknown_triple` | an unknown `--target=` triple → exit 2, one `cpplet:` line |
+| `dump_target_takes_no_input` | `--dump-target` with an input → exit 2, never silently ignored |
 | `terminate_convention_single_line` | C2 / P2900 — a contract violation prints exactly ONE `cpplet:` line; the empty-`what()` rethrow must not make a second |
 
 ## What is deliberately NOT pinned, and why

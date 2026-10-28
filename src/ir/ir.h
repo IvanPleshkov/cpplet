@@ -19,6 +19,11 @@ struct Node;
 // one as an OPAQUE identity token for "which namespace does this free
 // function's name live in" (#1411); the IR layer never dereferences it.
 struct Scope;
+// The target description (src/target/target.h, #2300). `Module` holds
+// one; the IR layer reads it through that pointer and owns none.
+namespace target {
+struct Target;
+}
 
 namespace ir {
 
@@ -1791,6 +1796,13 @@ struct Module {
     // that builds a Module directly), which every consumer must
     // tolerate by falling back to a bare `line:col`.
     std::vector<std::string> tu_paths;
+    // #2300 — the target this module was lowered FOR (docs/design/
+    // target-abi.md §2, §5): IR identity is target-independent, IR
+    // contents (folded sizes, layouts) belong to this target. Set by
+    // `lower_to_ir` from the driver's `Compiler`; registry storage,
+    // never owned. Null only when an embedder named no target. No
+    // consumer reads it yet (T0); the backend will (T5/T7).
+    const ::target::Target* target = nullptr;
     TypeArena types;
 };
 

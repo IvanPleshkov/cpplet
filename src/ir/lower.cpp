@@ -215,9 +215,12 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      SymbolTable& st,
                                      Diagnostics& diag,
                                      InstanceRegistry& reg,
-                                     std::string_view input_path) {
+                                     std::string_view input_path,
+                                     const target::Target* tgt) {
     detail::Lowerer L(st, diag, reg, input_path);
-    return L.lower(root);
+    std::unique_ptr<Module> m = L.lower(root);
+    m->target = tgt;
+    return m;
 }
 
 }  // namespace ir

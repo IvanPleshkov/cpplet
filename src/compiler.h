@@ -8,6 +8,9 @@
 #include <vector>
 
 class VirtualFileSystem;
+namespace target {
+struct Target;
+}
 
 class Compiler {
 public:
@@ -124,6 +127,13 @@ public:
     void set_contracts_semantic(ContractsSemantic s) { contracts_semantic_ = s; }
     ContractsSemantic contracts_semantic() const { return contracts_semantic_; }
 
+    // #2300 — the target this compilation is FOR (docs/design/
+    // target-abi.md). Backs `--target=<triple>`; the default is
+    // `target::default_target()`. Owned per Compiler, never global, and
+    // handed to the IR `Module` at lowering. Nothing reads it yet (T0).
+    void set_target(const target::Target& t) { target_ = &t; }
+    const target::Target& selected_target() const { return *target_; }
+
     // --program (build-system stage 1, #711): an additional translation
     // unit merged into this compilation. Each TU runs the lexer+parser
     // front end on its own (fresh Preprocessor — macros do not leak),
@@ -196,6 +206,7 @@ private:
     int max_parse_passes_ = 0;
     CppStandard cpp_standard_ = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;
+    const target::Target* target_;  // registry storage; set in the ctor
     std::string dump_after_pass_;
     std::vector<std::string> guest_args_;
     ExecutionLiveness execution_liveness_;

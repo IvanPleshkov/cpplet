@@ -129,6 +129,23 @@ bool parse_command_line(int argc, char** argv_in,
             // labels in Compiler::run_pipeline (e.g. build_scopes,
             // instantiate_all, resolve_overloads).
             out.dump_after = std::string(arg.substr(13));
+        } else if (arg == "--dump-target") {
+            out.dump_target = true;
+        } else if (arg.size() > 9 && arg.substr(0, 9) == "--target=") {
+            // #2300 — the target description of this compilation
+            // (docs/design/target-abi.md). Looked up HERE so an unknown
+            // triple is a command-line rejection like a bad `-std=`.
+            const std::string_view triple = arg.substr(9);
+            const target::Target* t = target::lookup(triple);
+            if (!t) {
+                Diagnostics::emit_tool_error(
+                    std::cerr,
+                    "unknown target triple '" + std::string(triple)
+                        + "' (use x86_64-unknown-linux-gnu or i386-unknown-linux-gnu)");
+                exit_code = 2;
+                return false;
+            }
+            out.selected_target = t;
         } else if (arg == "--execute") {
             out.execute = true;
         } else if (arg == "--diag-paths") {

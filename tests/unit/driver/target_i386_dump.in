@@ -1,0 +1,4 @@
+// #2300 — --target=i386-unknown-linux-gnu selects the ILP32 description
+// (the leak detector, design §7). tools/target-oracle.sh checks the same
+// text against clang++ and g++ -m32. The invocation is the .args; this
+// file is never read.

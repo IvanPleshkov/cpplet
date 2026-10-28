@@ -1,0 +1,3 @@
+// #2300 — --dump-target with no --target prints the DEFAULT description,
+// x86_64-unknown-linux-gnu (docs/design/target-abi.md §0 decision 3).
+// The invocation is the .args; this file is never read.

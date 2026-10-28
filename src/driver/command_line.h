@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compile_options.h"
+#include "target/target.h"
 
 #include <filesystem>
 #include <string>
@@ -33,6 +34,10 @@ struct CommandLine {
     bool dump_instance_symbols = false;
     bool dump_tree_ir = false;
     bool execute = false;
+    // #2300 — print the selected target description as a C++ file of
+    // static_asserts (the oracle bridge, tools/target-oracle.sh) and stop.
+    // Takes no input.
+    bool dump_target = false;
 
     bool program_mode = false;
     bool diag_paths = false;
@@ -47,6 +52,9 @@ struct CommandLine {
     // whether the value above came from the command line or the default.
     bool std_flag_given = false;
     ContractsSemantic contracts_semantic = ContractsSemantic::Enforce;
+    // #2300 — `--target=<triple>`, already looked up: an unknown triple is
+    // rejected here, so `run` never sees one. Registry storage, never null.
+    const ::target::Target* selected_target = &::target::default_target();
 
     std::string dump_after;
     std::vector<std::filesystem::path> include_paths;

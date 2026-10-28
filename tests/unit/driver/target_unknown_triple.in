@@ -1,0 +1,3 @@
+// #2300 — an unknown triple is a command-line rejection, like a bad -std=:
+// exit 2 and one cpplet: line, before any input is read. The invocation is
+// the .args; this file is never read.

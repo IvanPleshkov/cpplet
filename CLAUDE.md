@@ -234,6 +234,12 @@ error, and lowering the flag is how a test reaches that path — #446) ·
 fixpoint, default 100 — real input converges in 2–4 — and non-convergence is
 now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `-std=c++23|c++26` · `-fcontracts=ignore|observe|enforce|quick_enforce` ·
+`--target=<triple>` (#2300, src/target/: `x86_64-unknown-linux-gnu` default,
+`i386-unknown-linux-gnu` the ILP32 leak detector; aliases at
+`target::lookup`; unknown → exit 2. Nothing reads it yet — T0 of
+docs/design/target-abi.md) · `--dump-target` (the selected description as a
+file of tagged static_asserts, no input; `tools/target-oracle.sh [triple…]`
+checks it against clang++ and g++, and must pass after any src/target/ edit) ·
 `--diag-paths` (print real input paths in diagnostics instead of
 `<unknown>` — opt-in because ~50 goldens pin the `<unknown>` spelling;
 single-TU: whole-run default file, `--program`: per-TU stamp on the

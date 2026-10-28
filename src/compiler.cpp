@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "runtime/default_runtime_host.h"
+#include "target/target.h"
 #include "file_system/virtual_file_system.h"
 #include "lexer/lexer.h"
 #include "parser/ast.h"
@@ -292,7 +293,8 @@ Compiler::Compiler(std::string input_path,
                    VirtualFileSystem& file_system)
     : input_path_(std::move(input_path)),
       output_path_(std::move(output_path)),
-      file_system_(file_system) {}
+      file_system_(file_system),
+      target_(&target::default_target()) {}
 
 int Compiler::run() {
     auto source_file = read_input(file_system_, input_path_, diagnostics_);
@@ -1654,7 +1656,7 @@ int Compiler::run_pipeline(Stage stop) {
     // ---- LOWER: AST → Tree IR → backend compile -----------------------------
     std::unique_ptr<ir::Module> module;
     timed("mark_superseded_pattern_closures", [&] { mark_superseded_pattern_closures(st, *root, registry); });
-    timed("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry, input_path_); });
+    timed("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry, input_path_, target_); });
     // C2 / P2900 — thread TU-level contract config into the module so the
     // tree-interp's `ContractCheck` handler picks the semantic + reports the
     // source path on violations.
@@ -1696,7 +1698,7 @@ int Compiler::run_pipeline(Stage stop) {
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
         timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("mark_superseded_pattern_closures#2", [&] { mark_superseded_pattern_closures(st, *root, registry); });
-        timed("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry, input_path_); });
+        timed("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry, input_path_, target_); });
         // Re-lowering builds a FRESH Module, so the driver-side fields
         // have to be restamped before the backend sees it (#951).
         module->contracts_semantic = static_cast<int>(contracts_semantic_);

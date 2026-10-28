@@ -1,0 +1,3 @@
+// #2300 — --dump-target describes the target, not a program; an input
+// given with it is a mistake, rejected with exit 2 rather than ignored.
+// The invocation is the .args; this file is never read.
