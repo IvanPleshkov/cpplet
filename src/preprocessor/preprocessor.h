@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +18,9 @@
 #include <vector>
 
 class HeaderTokenCache;
+namespace target {
+struct Target;
+}
 
 // Phase 4: PreprocessingToken stream -> PreprocessedToken stream.
 //
@@ -47,14 +51,29 @@ public:
     // rule keeps all of them alive together). When null, the constructor
     // creates a private per-instance cache iff CPPLET_HEADER_CACHE=1 —
     // off by default, zero cost when the env var is unset.
+    //
+    // `target` (#2300, docs/design/target-abi.md §3.2): the compilation's
+    // target, whose description is predefined as macros (`__SIZEOF_LONG__`,
+    // `__INT64_TYPE__`, `__FLT_MAX__`, …) before the first token is read.
+    // Required — there is no "current" target to fall back to; an embedder
+    // without one passes `target::default_target()`.
     Preprocessor(VirtualFileSystem& file_system,
                  Diagnostics& diagnostics,
+                 const target::Target& target,
                  std::string root_path,
                  std::string root_raw_source,
                  CppStandard cpp_standard = CppStandard::Cpp26,
                  HeaderTokenCache* header_cache = nullptr);
 
     std::vector<PreprocessedToken> run();
+
+    // `--dump-predefined-macros` (#2300): every object-like and
+    // function-like macro currently defined, one `#define NAME BODY` line
+    // each, sorted by name — `-dM -E` on an empty input, the oracle's
+    // format. Call it before `run()` for the predefined set. The four
+    // dynamic built-ins (`__FILE__`, `__LINE__`, `__DATE__`, `__TIME__`)
+    // are left out, as the oracles leave them out.
+    void print_macro_definitions(std::ostream& out) const;
 
 private:
     friend class HeaderTokenCache;
@@ -160,7 +179,11 @@ private:
                                         const MacroDefinition& b);
 
     void push_source(std::string path, std::string_view raw_source);
-    void init_predefined_macros();
+    void init_predefined_macros(const target::Target& target);
+    // `text` is `NAME[(params)] body` lines, each processed exactly as the
+    // rest of a `#define` directive (so a function-like built-in needs no
+    // second parser); the buffer stays alive in `all_sources_`.
+    void define_builtin_macros(std::string text);
 
     void process_directive(std::vector<PreprocessedToken>& out);
     void process_define();

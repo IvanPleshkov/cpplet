@@ -4,6 +4,7 @@
 #include "diagnostics/diagnostics.h"
 #include "driver/manifest.h"
 #include "file_system/disk_file_system.h"
+#include "preprocessor/preprocessor.h"
 #include "target/target.h"
 
 #include <cstdio>
@@ -22,7 +23,9 @@ namespace {
 // LP64 literals, so compiling for any other description would SILENTLY
 // give x86_64 answers (`sizeof(long)` 8 under i386) — a substitution §0
 // decision 5 forbids. A non-default target is therefore accepted only by
-// `--dump-target`, which reads nothing but the description itself.
+// `--dump-target` and `--dump-predefined-macros` (T1), which read nothing
+// but the description itself — the preprocessor is the one consumer that
+// has migrated, and the dump stops before anything else runs.
 bool compilation_supports(const target::Target& t) {
     return &t == &target::default_target();
 }
@@ -50,11 +53,37 @@ int run(CommandLine cmd, RunReport* report) {
         target::print_target_as_cpp(*cmd.selected_target, std::cout);
         return 0;
     }
+    // #2300 (T1) — the predefined macros of an EMPTY translation unit:
+    // the target's (TargetInfo::predefine_macros) and the language's.
+    // `-std=` is honoured (it decides `__cplusplus`); an input, another
+    // mode or a guest tail is rejected like `--dump-target`'s.
+    if (cmd.dump_predefined_macros) {
+        const bool other_mode = cmd.dump_pp_tokens || cmd.dump_preprocessed_tokens
+            || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
+            || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
+            || cmd.dump_resolved_ast || cmd.dump_instantiations
+            || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute
+            || cmd.program_mode;
+        if (cmd.build_mode || !cmd.inputs.empty() || other_mode
+            || !cmd.guest_args.empty()) {
+            Diagnostics::emit_tool_error(
+                std::cerr,
+                "--dump-predefined-macros takes no input file, no other mode and no "
+                "guest arguments");
+            return 2;
+        }
+        DiskFileSystem file_system(cmd.include_paths);
+        Diagnostics diagnostics;
+        const Preprocessor preprocessor(file_system, diagnostics, *cmd.selected_target,
+                                        "<empty>", "", cmd.cpp_standard);
+        preprocessor.print_macro_definitions(std::cout);
+        return 0;
+    }
     if (!compilation_supports(*cmd.selected_target)) {
         Diagnostics::emit_tool_error(
             std::cerr,
             "target " + cmd.selected_target->info.triple
-                + " is accepted only with --dump-target until the compiler's "
+                + " is accepted only with --dump-target or --dump-predefined-macros until the compiler's "
                   "consumers migrate to the target description (#2300)");
         return 2;
     }
@@ -115,6 +144,8 @@ int run(CommandLine cmd, RunReport* report) {
             "  --dump-tree-ir                lowered Tree IR module\n"
             "  --dump-target                 the selected target as a C++ file of\n"
             "                                static_asserts (no input)\n"
+            "  --dump-predefined-macros      the predefined macros, one sorted #define\n"
+            "                                per line, like -dM -E (no input)\n"
             "\n"
             "options:\n"
             "  build [dir] [--plan]          read <dir>/project.cpplet (default: .) and run\n"
@@ -134,7 +165,7 @@ int run(CommandLine cmd, RunReport* report) {
         for (std::size_t t = 0; t < triples.size(); ++t) {
             std::string line = t == 0 ? "  --target=<triple>             " : std::string(32, ' ');
             line += triples[t];
-            if (t == 0) line += " (default; others only with --dump-target)";
+            if (t == 0) line += " (default; others only with the no-input dumps)";
             line += '\n';
             std::fputs(line.c_str(), stderr);
         }

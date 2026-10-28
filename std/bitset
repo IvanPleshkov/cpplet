@@ -52,7 +52,7 @@ public:
     // first arg, so we provide concrete `string` / `const char*`
     // forms only. Non-char specializations stay unreachable.
     explicit bitset(const string& str, size_t pos = 0,
-                    size_t n = 18446744073709551615ULL,
+                    size_t n = static_cast<size_t>(-1),  // string::npos
                     char zero = '0', char one = '1') : w_(0) {
         // Per [bitset.cons]/3: M = min(n, str.size() - pos); bit i is
         // initialized from str[pos + M - 1 - i] for i in [0, min(M, N)).
@@ -66,7 +66,7 @@ public:
         }
         w_ = w_ & _mask();
     }
-    explicit bitset(const char* str, size_t n = 18446744073709551615ULL,
+    explicit bitset(const char* str, size_t n = static_cast<size_t>(-1),
                     char zero = '0', char one = '1') : w_(0) {
         // Read up to n chars (or until null terminator).
         size_t len = 0;

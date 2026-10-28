@@ -1,0 +1,5 @@
+// #2300 (T1) — --dump-predefined-macros is accepted for EVERY target (it
+// reads only the description): the ILP32 set, -std=c++23. Checked against
+// clang++ --target=i386-unknown-linux-gnu and g++ -m32 by
+// tools/target-oracle.sh. The invocation is the .args; this file is never
+// read.

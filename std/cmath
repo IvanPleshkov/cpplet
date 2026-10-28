@@ -1159,8 +1159,8 @@ constexpr long double lerp(long double a, long double b, long double t) noexcept
 // `x + epsilon(x)` where epsilon scales with x's magnitude.
 inline double nextup(double x) {
     double ax = x < 0 ? -x : x;
-    double eps = ax * 2.220446049250313e-16;  // double precision epsilon
-    if (eps == 0.0) eps = 5e-324;  // denormal min
+    double eps = ax * __DBL_EPSILON__;  // the target's double epsilon
+    if (eps == 0.0) eps = __DBL_DENORM_MIN__;  // and smallest subnormal
     return x + eps;
 }
 inline float nextup(float x) { return (float)nextup((double)x); }
@@ -1168,8 +1168,8 @@ inline long double nextup(long double x) { return (long double)nextup((double)x)
 // https://en.cppreference.com/w/cpp/numeric/math/nextdown
 inline double nextdown(double x) {
     double ax = x < 0 ? -x : x;
-    double eps = ax * 2.220446049250313e-16;
-    if (eps == 0.0) eps = 5e-324;
+    double eps = ax * __DBL_EPSILON__;
+    if (eps == 0.0) eps = __DBL_DENORM_MIN__;
     return x - eps;
 }
 inline float nextdown(float x) { return (float)nextdown((double)x); }

@@ -39,9 +39,11 @@ directory level deeper than the `<kind>/*.in` glob reaches.
 | `constexpr_trap_reports_and_exits_one` | an interpreter failure during constant folding surfaces as `cpplet: <what>` and exit 1 |
 | `target_default_dump` / `target_i386_dump` | #2300 — `--dump-target` prints the selected description as C++ static_asserts; no `--target` means x86_64-unknown-linux-gnu. The goldens are the text `tools/target-oracle.sh` checks against clang++ and g++ — re-run it before re-blessing either |
 | `target_alias_*_dump` | the aliases `x86_64-linux-gnu`, `x86_64-pc-linux-gnu`, `i686-linux-gnu` select a description whose dump header names the canonical triple |
-| `target_non_default_refused` | a non-default target outside `--dump-target` → exit 2 naming the canonical triple and #2300: compiling for it would silently give LP64 answers. Delete with the gate (`compilation_supports`, run.cpp) |
+| `target_non_default_refused` | a non-default target outside the two no-input dumps → exit 2 naming the canonical triple and #2300: compiling for it would silently give LP64 answers. Delete with the gate (`compilation_supports`, run.cpp) |
 | `target_unknown_triple` / `target_empty_triple` | an unknown (or empty) `--target=` triple → exit 2, one `cpplet:` line |
 | `dump_target_takes_no_input` / `dump_target_rejects_other_modes` / `dump_target_rejects_guest_tail` | `--dump-target` with an input, another mode or a `--` tail → exit 2, never silently ignored |
+| `predefined_macros_default_dump` / `predefined_macros_i386_dump` | #2300 (T1) — `--dump-predefined-macros` prints the predefined macros of an empty TU, sorted (`-dM -E` style), for any target. The goldens are what `tools/target-macro-oracle.py` (run by `tools/target-oracle.sh`) checks macro by macro against clang++ and g++ — re-run it before re-blessing either |
+| `dump_predefined_macros_takes_no_input` | `--dump-predefined-macros` with an input or another mode → exit 2 |
 | `terminate_convention_single_line` | C2 / P2900 — a contract violation prints exactly ONE `cpplet:` line; the empty-`what()` rethrow must not make a second |
 
 ## What is deliberately NOT pinned, and why

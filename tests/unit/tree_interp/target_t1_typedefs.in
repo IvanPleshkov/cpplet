@@ -1,0 +1,89 @@
+// #2300 T1 target corpus — the std typedefs of <cstddef> / <cstdint> /
+// <stdatomic.h> name the C library's types for the triple (glibc): on
+// x86_64 `int64_t`, `intptr_t`, `intmax_t` and the fast types are `long`
+// (#2296), and the size/pointer-width atomic typedefs are as wide as
+// `size_t` (#2295). Run by cpplet on x86_64 and, through
+// tools/target-oracle.sh, by clang++ and g++ for both triples with
+// cpplet's own std/ (-nostdinc++ -I std) and, on x86_64, with the real
+// libstdc++/glibc. Returns 42 when every check held.
+#include <cstddef>
+#include <cstdint>
+#include <stdatomic.h>
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+#if defined(__x86_64__)
+#define T_W long            // the 64-bit glibc type
+#define T_P long            // ptrdiff_t / intptr_t
+#define T_FAST long         // int_fast16_t / int_fast32_t
+#define T_PTR 8
+#elif defined(__i386__)
+#define T_W long long
+#define T_P int
+#define T_FAST int
+#define T_PTR 4
+#endif
+
+// <cstddef>: the types of `sizeof` and of a pointer difference.
+static_assert(same<std::size_t, decltype(sizeof 0)>::value, "size_t");
+static_assert(same<std::size_t, unsigned T_P>::value, "size_t is the target's");
+// (That ptrdiff_t IS a pointer difference's type is target_t1_ptrdiff_type,
+// skipped on #2290; the global C names after <stddef.h> are
+// target_t1_global_c_names, skipped on #2301.)
+static_assert(same<std::ptrdiff_t, T_P>::value, "ptrdiff_t is the target's");
+static_assert(alignof(std::max_align_t) == 16, "max_align_t");
+static_assert(alignof(std::max_align_t) >= alignof(long double)
+                  && alignof(std::max_align_t) >= alignof(long long),
+              "max_align_t covers every scalar");
+
+// <cstdint>: exact, least, fast, max and pointer types.
+static_assert(same<std::int8_t, signed char>::value && same<std::uint8_t, unsigned char>::value, "8");
+static_assert(same<std::int16_t, short>::value && same<std::uint16_t, unsigned short>::value, "16");
+static_assert(same<std::int32_t, int>::value && same<std::uint32_t, unsigned int>::value, "32");
+static_assert(same<std::int64_t, T_W>::value && same<std::uint64_t, unsigned T_W>::value, "64");
+static_assert(same<std::int_least8_t, signed char>::value, "least8");
+static_assert(same<std::int_least16_t, short>::value, "least16");
+static_assert(same<std::int_least32_t, int>::value, "least32");
+static_assert(same<std::int_least64_t, T_W>::value, "least64");
+static_assert(same<std::uint_least64_t, unsigned T_W>::value, "uleast64");
+static_assert(same<std::int_fast8_t, signed char>::value, "fast8");
+// clang's own freestanding <stdint.h> picks short / int for these (a
+// documented divergence); glibc's, and cpplet's std/, the target's types.
+#if !defined(__clang__) || defined(__cpplet__) || defined(_GLIBCXX_RELEASE) || defined(__GLIBC__)
+static_assert(same<std::int_fast16_t, T_FAST>::value, "fast16");
+static_assert(same<std::int_fast32_t, T_FAST>::value, "fast32");
+static_assert(same<std::uint_fast32_t, unsigned T_FAST>::value, "ufast32");
+#endif
+static_assert(same<std::int_fast64_t, T_W>::value, "fast64");
+static_assert(same<std::intmax_t, T_W>::value && same<std::uintmax_t, unsigned T_W>::value, "max");
+static_assert(same<std::intptr_t, T_P>::value && same<std::uintptr_t, unsigned T_P>::value, "ptr");
+static_assert(same<std::intptr_t, std::ptrdiff_t>::value, "intptr_t is ptrdiff_t (#2296)");
+
+// <stdatomic.h>: each atomic is as wide as the type it holds (#2295).
+static_assert(sizeof(atomic_size_t) == sizeof(std::size_t) && sizeof(atomic_size_t) == T_PTR,
+              "atomic_size_t");
+static_assert(sizeof(atomic_ptrdiff_t) == T_PTR, "atomic_ptrdiff_t");
+static_assert(sizeof(atomic_intptr_t) == T_PTR, "atomic_intptr_t");
+static_assert(sizeof(atomic_uintptr_t) == T_PTR, "atomic_uintptr_t");
+static_assert(sizeof(atomic_intmax_t) == 8 && sizeof(atomic_uintmax_t) == 8, "atomic_intmax_t");
+static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_LLONG_LOCK_FREE == 2
+                  && ATOMIC_POINTER_LOCK_FREE == 2, "lock-free atomics");
+
+int pick(long) { return 1; }
+int pick(long long) { return 2; }
+int pick(int) { return 3; }
+
+int main() {
+    // The overload an int64_t argument selects is the target's type's.
+    std::int64_t w = 1;
+    if (pick(w) != (same<T_W, long>::value ? 1 : 2)) return 50;
+    std::intptr_t p = 0;
+    if (pick(p) != (same<T_P, long>::value ? 1 : 3)) return 51;
+    // A value past 2^32 survives in the pointer-width atomic types.
+    atomic_size_t s = static_cast<std::size_t>(-1);
+    if (s != static_cast<std::size_t>(-1)) return 52;
+    std::uint64_t big = 0x100000000ull;
+    if (big >> 32 != 1) return 53;
+    return 42;
+}

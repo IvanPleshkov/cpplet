@@ -1,0 +1,27 @@
+// #2300 T1 target corpus — the C-compatibility headers' global names
+// denote the very types of the std ones ([support.types.layout]/1,
+// [depr.c.headers]): `::size_t` after <stddef.h>, `::int64_t` after
+// <stdint.h>. Checked by clang++ and g++ for both triples
+// (tools/target-oracle.sh); skipped under cpplet on #2301 (a global alias
+// `using size_t = std::size_t;` stops naming its type in a template
+// argument once <stddef.h>'s `using namespace std;` is in effect).
+// Returns 42 when every check held.
+#include <stddef.h>
+#include <stdint.h>
+#include <cstddef>
+#include <cstdint>
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+static_assert(same<::size_t, std::size_t>::value, "::size_t");
+static_assert(same<::size_t, decltype(sizeof 0)>::value, "::size_t is sizeof's");
+static_assert(same<::ptrdiff_t, std::ptrdiff_t>::value, "::ptrdiff_t");
+static_assert(same<::int64_t, std::int64_t>::value, "::int64_t");
+static_assert(same<::uintptr_t, std::uintptr_t>::value, "::uintptr_t");
+
+int main() {
+    ::size_t n = sizeof(long);
+    if (n != sizeof(std::size_t) && n != 4) return 50;
+    return 42;
+}

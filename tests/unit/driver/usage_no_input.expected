@@ -16,6 +16,8 @@ modes (pick one; default runs the incomplete phases-4-7 stub):
   --dump-tree-ir                lowered Tree IR module
   --dump-target                 the selected target as a C++ file of
                                 static_asserts (no input)
+  --dump-predefined-macros      the predefined macros, one sorted #define
+                                per line, like -dM -E (no input)
 
 options:
   build [dir] [--plan]          read <dir>/project.cpplet (default: .) and run
@@ -29,7 +31,7 @@ options:
   -I <dir>                      add an include search directory
   -o <file>                     output path (inert; no codegen yet)
   -std=c++23 | -std=c++26       select the language standard (default c++26)
-  --target=<triple>             x86_64-unknown-linux-gnu (default; others only with --dump-target)
+  --target=<triple>             x86_64-unknown-linux-gnu (default; others only with the no-input dumps)
                                 i386-unknown-linux-gnu
   -fcontracts=<ignore|observe|enforce|quick_enforce>
                                 TU-level contract semantic (default enforce)

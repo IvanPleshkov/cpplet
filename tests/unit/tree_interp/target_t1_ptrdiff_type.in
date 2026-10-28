@@ -1,0 +1,23 @@
+// #2300 T1 target corpus — `std::ptrdiff_t` (the target's
+// `__PTRDIFF_TYPE__`) IS the type of a pointer difference ([expr.add]/5,
+// [support.types.layout]/2): `long` on x86_64, `int` on i386. Checked by
+// clang++ and g++ for both triples (tools/target-oracle.sh); skipped under
+// cpplet on #2290 (`p - q` is typed `int` in both layers) — the std/ side
+// is right, the compiler's is not. Returns 42 when every check held.
+#include <cstddef>
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+char tgt_buf[2];
+static_assert(same<std::ptrdiff_t, decltype(&tgt_buf[1] - &tgt_buf[0])>::value, "ptrdiff_t");
+static_assert(sizeof(&tgt_buf[1] - &tgt_buf[0]) == sizeof(void*), "pointer-width difference");
+
+int main() {
+    char* p = tgt_buf;
+    char* q = tgt_buf + 1;
+    auto d = q - p;
+    if (sizeof(d) != sizeof(std::ptrdiff_t)) return 50;
+    if (d != 1) return 51;
+    return 42;
+}

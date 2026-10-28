@@ -3,10 +3,12 @@
 // asserting the macro expanded EXACTLY once (52 was #946's residual).
 // Expected exit: 42.  Byte-identity with the host build was shown 2026-08-25
 // (ladder wave 6) by a dump-comparison probe; this one asserts the expansion count only.
-// Merged with: src/preprocessor/*.cpp, src/lexer/*.cpp, src/diagnostics/diagnostics.cpp
+// Merged with: src/preprocessor/*.cpp, src/lexer/*.cpp, src/diagnostics/diagnostics.cpp,
+// src/target/target.cpp, src/target/predefine_macros.cpp (the predefined macros, #2300)
 #include "diagnostics/diagnostics.h"
 #include "file_system/virtual_file_system.h"
 #include "preprocessor/preprocessor.h"
+#include "target/target.h"
 #include <string>
 #include <vector>
 
@@ -25,7 +27,7 @@ int main() {
     MemFs fs;
     Diagnostics d;
     std::string src = "#define TWO 2\nint x = TWO;\n";
-    Preprocessor pp(fs, d, std::string("<probe>"), src);
+    Preprocessor pp(fs, d, target::default_target(), std::string("<probe>"), src);
     std::vector<PreprocessedToken> out = pp.run();
     if (d.has_errors()) return 50;
     if (out.empty()) return 51;

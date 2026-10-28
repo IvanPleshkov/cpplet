@@ -5,7 +5,8 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/utility/program/sig_atomic_t
-using sig_atomic_t = int;
+// The C library's choice for the target (#2300 design §3.2).
+using sig_atomic_t = __SIG_ATOMIC_TYPE__;
 
 using __sighandler_t = void(*)(int);
 

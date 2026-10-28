@@ -14,37 +14,16 @@
 // installed. A typedef is compared against a plain spelling (`long`),
 // never against `__INT64_TYPE__` — that would be the compiler checking
 // itself. The predefined macros it does use (`__BYTE_ORDER__`,
-// `__STDCPP_DEFAULT_NEW_ALIGNMENT__`, `__WINT_TYPE__`) are the only
-// spelling of those facts without a hosted header.
+// `__STDCPP_DEFAULT_NEW_ALIGNMENT__`, `__WINT_TYPE__`, `__WCHAR_TYPE__`,
+// `__SIG_ATOMIC_WIDTH__`, `__FLT_EVAL_METHOD__` and the arch/OS
+// macros) are the only spelling of those facts without a hosted header.
+// The full predefined-macro set is checked separately, macro by macro
+// (`--dump-predefined-macros`, the second half of the oracle script).
 namespace target {
 
 namespace {
 
-const char* spelling(IntKind k) {
-    switch (k) {
-    case IntKind::Bool: return "bool";
-    case IntKind::Char: return "char";
-    case IntKind::SChar: return "signed char";
-    case IntKind::UChar: return "unsigned char";
-    case IntKind::WChar: return "wchar_t";
-    case IntKind::Char8: return "char8_t";
-    case IntKind::Char16: return "char16_t";
-    case IntKind::Char32: return "char32_t";
-    case IntKind::Short: return "short";
-    case IntKind::UShort: return "unsigned short";
-    case IntKind::Int: return "int";
-    case IntKind::UInt: return "unsigned int";
-    case IntKind::Long: return "long";
-    case IntKind::ULong: return "unsigned long";
-    case IntKind::LongLong: return "long long";
-    case IntKind::ULongLong: return "unsigned long long";
-    case IntKind::Int128: return "__int128";
-    case IntKind::UInt128: return "unsigned __int128";
-    }
-    return "?";
-}
-
-const char* spelling(FloatKind k) {
+const char* float_spelling(FloatKind k) {
     switch (k) {
     case FloatKind::Float: return "float";
     case FloatKind::Double: return "double";
@@ -202,6 +181,20 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
            "    return n;\n"
            "}\n";
 
+    out << "\n// ---- the triple: architecture, OS, environment\n";
+    {
+        // One macro per fact, the one both oracles define; the full
+        // arch/OS family is compared by the predefined-macro oracle.
+        const char* arch = t.arch == Arch::X86_64 ? "__x86_64__" : "__i386__";
+        const char* os = t.os == OS::Linux ? "__linux__" : "?";
+        const char* env = t.environment == Environment::GNU ? "__gnu_linux__" : "?";
+        const char* const macros[3] = {arch, os, env};
+        const char* const ids[3] = {"arch", "os", "environment"};
+        for (int i = 0; i < 3; ++i)
+            out << "#ifndef " << macros[i] << "\nstatic_assert(false, \"" << macros[i]
+                << "\"); // fact:" << ids[i] << "\n#endif\n";
+    }
+
     out << "\n// ---- bytes\n";
     check(out, "(unsigned char)-1 == (1u << " + cb + ") - 1", "char_bit");
     check(out, std::string("__BYTE_ORDER__ == ")
@@ -246,7 +239,7 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
     out << "\n// ---- floating kinds: size, align, member offset, format\n";
     for (FloatKind k : kAllFloats) {
         const ScalarRep rep = t.float_rep(k);
-        const std::string ty = spelling(k);
+        const std::string ty = float_spelling(k);
         if (rep.width_bits == 0) {
             absent_probe(out, ty);
             continue;
@@ -286,6 +279,14 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
     same(out, "intmax_t", t.intmax_type, "intmax_t");
     same(out, "uintmax_t", t.uintmax_type, "uintmax_t");
     same(out, "__WINT_TYPE__", t.wint_type, "wint_t");
+    // C's `wchar_t` typedef (a keyword in C++, so only the macro spells it).
+    same(out, "__WCHAR_TYPE__", t.wchar_type, "wchar_t(C)");
+    // <signal.h> is hosted-only; its width is the freestanding spelling
+    // (the type itself is compared with g++'s `__SIG_ATOMIC_TYPE__` by the
+    // macro oracle).
+    check(out, "__SIG_ATOMIC_WIDTH__ == "
+                   + std::to_string(t.int_rep(t.sig_atomic_type).width_bits),
+          "sig_atomic_t");
     const char* const bits[4] = {"8", "16", "32", "64"};
     for (int i = 0; i < 4; ++i) {
         const std::string n = bits[i];
@@ -298,6 +299,9 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
         same(out, "uint_fast" + n + "_t", unsigned_of(t.int_fast[i]),
              "uint_fast" + n + "_t");
     }
+
+    check(out, "__FLT_EVAL_METHOD__ == " + std::to_string(t.flt_eval_method),
+          "flt_eval_method");
 
     out << "\n// ---- alignment limits, atomics, bit-fields\n";
     check(out, "alignof(max_align_t) == " + std::to_string(t.max_align), "max_align");

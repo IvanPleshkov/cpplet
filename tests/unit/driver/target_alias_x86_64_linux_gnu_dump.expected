@@ -33,6 +33,17 @@ template <class T> constexpr int tgt_halvings_to_zero() {
     return n;
 }
 
+// ---- the triple: architecture, OS, environment
+#ifndef __x86_64__
+static_assert(false, "__x86_64__"); // fact:arch
+#endif
+#ifndef __linux__
+static_assert(false, "__linux__"); // fact:os
+#endif
+#ifndef __gnu_linux__
+static_assert(false, "__gnu_linux__"); // fact:environment
+#endif
+
 // ---- bytes
 static_assert((unsigned char)-1 == (1u << 8) - 1); // fact:char_bit
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__); // fact:endian
@@ -191,6 +202,8 @@ static_assert(tgt_same<uintptr_t, unsigned long>::value); // fact:typedef:uintpt
 static_assert(tgt_same<intmax_t, long>::value); // fact:typedef:intmax_t
 static_assert(tgt_same<uintmax_t, unsigned long>::value); // fact:typedef:uintmax_t
 static_assert(tgt_same<__WINT_TYPE__, unsigned int>::value); // fact:typedef:wint_t
+static_assert(tgt_same<__WCHAR_TYPE__, int>::value); // fact:typedef:wchar_t(C)
+static_assert(__SIG_ATOMIC_WIDTH__ == 32); // fact:sig_atomic_t
 static_assert(tgt_same<int8_t, signed char>::value); // fact:typedef:int8_t
 static_assert(tgt_same<uint8_t, unsigned char>::value); // fact:typedef:uint8_t
 static_assert(tgt_same<int_least8_t, signed char>::value); // fact:typedef:int_least8_t
@@ -215,6 +228,7 @@ static_assert(tgt_same<int_least64_t, long>::value); // fact:typedef:int_least64
 static_assert(tgt_same<uint_least64_t, unsigned long>::value); // fact:typedef:uint_least64_t
 static_assert(tgt_same<int_fast64_t, long>::value); // fact:typedef:int_fast64_t
 static_assert(tgt_same<uint_fast64_t, unsigned long>::value); // fact:typedef:uint_fast64_t
+static_assert(__FLT_EVAL_METHOD__ == 0); // fact:flt_eval_method
 
 // ---- alignment limits, atomics, bit-fields
 static_assert(alignof(max_align_t) == 16); // fact:max_align

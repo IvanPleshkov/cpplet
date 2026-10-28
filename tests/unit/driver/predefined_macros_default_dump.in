@@ -1,0 +1,7 @@
+// #2300 (T1) — --dump-predefined-macros prints every predefined macro of an
+// empty TU, sorted, `-dM -E` style: the target's (TargetInfo::
+// predefine_macros, default x86_64-unknown-linux-gnu) and the language's
+// (default -std=c++26). tools/target-macro-oracle.py checks each target
+// macro against clang++ and g++ by value and type — re-run
+// tools/target-oracle.sh before re-blessing. The invocation is the .args;
+// this file is never read.

@@ -131,6 +131,8 @@ bool parse_command_line(int argc, char** argv_in,
             out.dump_after = std::string(arg.substr(13));
         } else if (arg == "--dump-target") {
             out.dump_target = true;
+        } else if (arg == "--dump-predefined-macros") {
+            out.dump_predefined_macros = true;
         } else if (arg.size() >= 9 && arg.substr(0, 9) == "--target=") {
             // #2300 — the target description of this compilation
             // (docs/design/target-abi.md). Looked up HERE so an unknown

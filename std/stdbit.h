@@ -8,15 +8,23 @@
 #define __STDC_VERSION_STDBIT_H__ 202311L
 #define __STDC_ENDIAN_LITTLE__ 1234
 #define __STDC_ENDIAN_BIG__    4321
+// The target's byte order (#2300 design §3.2).
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define __STDC_ENDIAN_NATIVE__ __STDC_ENDIAN_LITTLE__
+#elif __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define __STDC_ENDIAN_NATIVE__ __STDC_ENDIAN_BIG__
+#endif
 
 // Width helpers — each call site uses the per-type width directly,
-// avoiding `numeric_limits<T>::digits` which trips picker chains.
-#define __STDBIT_W_UC  8
-#define __STDBIT_W_US  16
-#define __STDBIT_W_UI  32
-#define __STDBIT_W_UL  64
-#define __STDBIT_W_ULL 64
+// avoiding `numeric_limits<T>::digits` which trips picker chains. The
+// widths are the target's (#2300); the `_ul` bodies below still split a
+// value in 32-bit halves, i.e. assume an LP64 `unsigned long` — correct
+// on x86_64, to be made width-generic before i386 executes (T7).
+#define __STDBIT_W_UC  __CHAR_BIT__
+#define __STDBIT_W_US  __SHRT_WIDTH__
+#define __STDBIT_W_UI  __INT_WIDTH__
+#define __STDBIT_W_UL  __LONG_WIDTH__
+#define __STDBIT_W_ULL __LONG_LONG_WIDTH__
 
 // --- leading_zeros: count of high-order zero bits. All-zero input
 // returns the type width. O(log W) binary-search reduces tree-interp

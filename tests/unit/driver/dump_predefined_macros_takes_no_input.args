@@ -1,0 +1,3 @@
+--dump-predefined-macros
+--execute
+some-input.cpp

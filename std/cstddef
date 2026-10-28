@@ -4,19 +4,25 @@
 
 namespace std {
 
+// The target's typedef choices (#2300, design §3.2), as GCC's <stddef.h>
+// spells them; the target corpus (tests/unit/tree_interp/target_*) pins
+// that they ARE the types of `sizeof` and of a pointer difference.
 // https://en.cppreference.com/w/cpp/types/size_t
-using size_t = decltype(sizeof(0));
+using size_t = __SIZE_TYPE__;
 // https://en.cppreference.com/w/cpp/types/ptrdiff_t
-// Spec is "implementation-defined signed integer type" — on cpplet's
-// 64-bit target that's `long`. The standard would express this via
-// `decltype((char*)0 - (char*)0)` but cpplet's parser still trips on
-// the C-style cast inside the decltype operand (parked under the
-// parser-gaps notes).
-using ptrdiff_t = long;
+using ptrdiff_t = __PTRDIFF_TYPE__;
 // https://en.cppreference.com/w/cpp/types/nullptr_t
 using nullptr_t = decltype(nullptr);
 // https://en.cppreference.com/w/cpp/types/max_align_t
-using max_align_t = long double;
+// "A trivial standard-layout type whose alignment requirement is at least
+// as great as that of every scalar type" ([support.types.layout]/5): the
+// target's largest alignment (`__BIGGEST_ALIGNMENT__`, which on both
+// descriptions is alignof(max_align_t) of g++ — design §3.2), carried by
+// GCC's two members so the size matches g++'s on x86_64 too.
+struct max_align_t {
+    alignas(__BIGGEST_ALIGNMENT__) long long __max_align_ll;
+    alignas(__BIGGEST_ALIGNMENT__) long double __max_align_ld;
+};
 
 // https://en.cppreference.com/w/cpp/types/byte
 enum class byte : unsigned char {};

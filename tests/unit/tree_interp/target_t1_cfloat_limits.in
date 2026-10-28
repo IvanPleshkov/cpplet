@@ -1,0 +1,111 @@
+// #2300 T1 target corpus — <cfloat> and the floating `numeric_limits`,
+// derived from the target's `__FLT_*__` / `__DBL_*__` / `__LDBL_*__`
+// (computed by the target layer from the format parameters, spelled as
+// exact hex-float literals). Every constant is compared EXACTLY, against
+// the hex-float value of the format (float binary32, double binary64,
+// long double x87 80-bit on both x86 triples) and against the decimal
+// spelling the oracles publish. Run by cpplet on x86_64 and, through
+// tools/target-oracle.sh, by clang++ and g++ for both triples with
+// cpplet's own std/ and (x86_64) the real libstdc++.
+//
+// long double: cpplet still computes it as a host `double` (#2294, design
+// T6), so the LDBL constants beyond double's range read inf / 0 there and
+// their checks below only pin that <cfloat> IS the target's macro (both
+// sides go through the same conversion); under the oracles they pin the
+// x87 value. Returns 42 when every check held.
+#include <cfloat>
+#include <limits>
+
+#if defined(__x86_64__)
+#define T_EVAL 0
+#elif defined(__i386__)
+#define T_EVAL 2
+#endif
+
+static_assert(FLT_RADIX == 2, "radix");
+static_assert(FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 && LDBL_MANT_DIG == 64, "MANT_DIG");
+static_assert(FLT_DIG == 6 && DBL_DIG == 15 && LDBL_DIG == 18, "DIG");
+static_assert(FLT_MIN_EXP == -125 && DBL_MIN_EXP == -1021 && LDBL_MIN_EXP == -16381, "MIN_EXP");
+static_assert(FLT_MAX_EXP == 128 && DBL_MAX_EXP == 1024 && LDBL_MAX_EXP == 16384, "MAX_EXP");
+static_assert(FLT_MIN_10_EXP == -37 && DBL_MIN_10_EXP == -307 && LDBL_MIN_10_EXP == -4931,
+              "MIN_10_EXP");
+static_assert(FLT_MAX_10_EXP == 38 && DBL_MAX_10_EXP == 308 && LDBL_MAX_10_EXP == 4932,
+              "MAX_10_EXP");
+static_assert(FLT_DECIMAL_DIG == 9 && DBL_DECIMAL_DIG == 17 && LDBL_DECIMAL_DIG == 21
+                  && DECIMAL_DIG == 21, "DECIMAL_DIG");
+static_assert(FLT_HAS_SUBNORM == 1 && DBL_HAS_SUBNORM == 1 && LDBL_HAS_SUBNORM == 1, "subnormals");
+static_assert(FLT_EVAL_METHOD == T_EVAL, "FLT_EVAL_METHOD");
+
+// float and double: exact, both spellings. The decimal one is cast to its
+// type: under FLT_EVAL_METHOD 2 (i386) a floating literal may keep excess
+// precision until converted ([expr.pre]/6) — why g++ itself spells these
+// `double(…L)`.
+static_assert(FLT_MAX == 0x1.fffffep+127F && FLT_MAX == (float)3.40282346638528859811704183484516925e+38F,
+              "FLT_MAX");
+static_assert(FLT_MIN == 0x1p-126F && FLT_MIN == (float)1.17549435082228750796873653722224568e-38F,
+              "FLT_MIN");
+static_assert(FLT_EPSILON == 0x1p-23F && FLT_EPSILON == (float)1.19209289550781250000000000000000000e-7F,
+              "FLT_EPSILON");
+static_assert(FLT_TRUE_MIN == 0x1p-149F && FLT_TRUE_MIN == (float)1.40129846432481707092372958328991613e-45F,
+              "FLT_TRUE_MIN");
+static_assert(DBL_MAX == 0x1.fffffffffffffp+1023 && DBL_MAX == (double)1.7976931348623157e+308, "DBL_MAX");
+static_assert(DBL_MIN == 0x1p-1022 && DBL_MIN == (double)2.2250738585072014e-308, "DBL_MIN");
+static_assert(DBL_EPSILON == 0x1p-52 && DBL_EPSILON == (double)2.2204460492503131e-16, "DBL_EPSILON");
+static_assert(DBL_TRUE_MIN == 0x1p-1074 && DBL_TRUE_MIN == (double)4.9406564584124654e-324, "DBL_TRUE_MIN");
+// long double: see the header.
+static_assert(LDBL_MAX == 0x1.fffffffffffffffep+16383L
+                  && LDBL_MAX == 1.18973149535723176502126385303097021e+4932L, "LDBL_MAX");
+static_assert(LDBL_MIN == 0x1p-16382L && LDBL_MIN == 3.36210314311209350626267781732175260e-4932L,
+              "LDBL_MIN");
+static_assert(LDBL_EPSILON == 0x1p-63L && LDBL_EPSILON == 1.08420217248550443400745280086994171e-19L,
+              "LDBL_EPSILON");
+static_assert(LDBL_TRUE_MIN == 0x1p-16445L, "LDBL_TRUE_MIN");
+
+// The literal types.
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+static_assert(same<decltype(FLT_MAX), float>::value && same<decltype(DBL_MAX), double>::value
+                  && same<decltype(LDBL_MAX), long double>::value, "constant types");
+
+// numeric_limits: every member from <cfloat>.
+template <class T> constexpr bool iec559_shape(int digits, int digits10, int max_digits10,
+                                               int min_exp, int max_exp, int min_exp10,
+                                               int max_exp10) {
+    using L = std::numeric_limits<T>;
+    return L::is_specialized && !L::is_integer && L::is_signed && !L::is_exact
+        && L::radix == 2 && L::digits == digits && L::digits10 == digits10
+        && L::max_digits10 == max_digits10 && L::min_exponent == min_exp
+        && L::max_exponent == max_exp && L::min_exponent10 == min_exp10
+        && L::max_exponent10 == max_exp10 && L::has_infinity && L::has_quiet_NaN
+        && L::has_denorm == std::denorm_present && L::is_iec559 && L::is_bounded
+        && L::round_style == std::round_to_nearest;
+}
+static_assert(iec559_shape<float>(24, 6, 9, -125, 128, -37, 38), "float");
+static_assert(iec559_shape<double>(53, 15, 17, -1021, 1024, -307, 308), "double");
+static_assert(iec559_shape<long double>(64, 18, 21, -16381, 16384, -4931, 4932), "long double");
+static_assert(std::numeric_limits<float>::max() == FLT_MAX
+                  && std::numeric_limits<float>::min() == FLT_MIN
+                  && std::numeric_limits<float>::lowest() == -FLT_MAX
+                  && std::numeric_limits<float>::epsilon() == FLT_EPSILON
+                  && std::numeric_limits<float>::denorm_min() == FLT_TRUE_MIN, "float values");
+static_assert(std::numeric_limits<double>::max() == DBL_MAX
+                  && std::numeric_limits<double>::min() == DBL_MIN
+                  && std::numeric_limits<double>::epsilon() == DBL_EPSILON
+                  && std::numeric_limits<double>::denorm_min() == DBL_TRUE_MIN, "double values");
+static_assert(std::numeric_limits<long double>::max() == LDBL_MAX
+                  && std::numeric_limits<long double>::epsilon() == LDBL_EPSILON,
+              "long double values");
+
+int main() {
+    // epsilon is the gap above 1, at run time, in double.
+    volatile double one = 1.0;
+    double e = std::numeric_limits<double>::epsilon();
+    if (one + e == one) return 50;
+    if (one + e / 2 != one) return 51;
+    // The smallest subnormal halves to zero.
+    double t = DBL_TRUE_MIN;
+    if (t == 0.0) return 52;
+    if (t / 2 != 0.0) return 53;
+    if (DBL_MAX * 0.5 * 2 != DBL_MAX) return 54;
+    return 42;
+}

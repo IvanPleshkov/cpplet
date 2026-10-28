@@ -357,6 +357,7 @@ int Compiler::dump_preprocessed_tokens() {
 
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
+                              *target_,
                               std::move(source_file->path),
                               std::move(source_file->contents),
                               cpp_standard_);
@@ -396,6 +397,7 @@ int Compiler::dump_escape_resolved_tokens() {
 
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
+                              *target_,
                               std::move(source_file->path),
                               std::move(source_file->contents),
                               cpp_standard_);
@@ -419,6 +421,7 @@ int Compiler::dump_concatenated_tokens() {
 
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
+                              *target_,
                               std::move(source_file->path),
                               std::move(source_file->contents),
                               cpp_standard_);
@@ -677,6 +680,7 @@ int Compiler::dump_tokens() {
 
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
+                              *target_,
                               std::move(source_file->path),
                               std::move(source_file->contents),
                               cpp_standard_);
@@ -711,6 +715,7 @@ int Compiler::dump_ast() {
 
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
+                              *target_,
                               std::move(source_file->path),
                               std::move(source_file->contents),
                               cpp_standard_);
@@ -1115,7 +1120,7 @@ int Compiler::run_pipeline(Stage stop) {
         }
         auto tu = std::make_unique<TuFrontEnd>();
         tu->preprocessor = std::make_unique<Preprocessor>(
-            file_system_, diagnostics_, std::move(source_file->path),
+            file_system_, diagnostics_, *target_, std::move(source_file->path),
             std::move(source_file->contents), cpp_standard_,
             header_cache.get());
         // Each token vector is a local released right after its one

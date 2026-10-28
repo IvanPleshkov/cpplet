@@ -38,6 +38,11 @@ struct CommandLine {
     // static_asserts (the oracle bridge, tools/target-oracle.sh) and stop.
     // Takes no input.
     bool dump_target = false;
+    // #2300 (T1) — print the predefined macros of the selected target and
+    // language standard, `-dM -E` style (one sorted `#define` per line),
+    // and stop. Takes no input; accepted for EVERY target, because it
+    // reads nothing but the description and the language options.
+    bool dump_predefined_macros = false;
 
     bool program_mode = false;
     bool diag_paths = false;

@@ -17,8 +17,10 @@
 // A target is DATA: one table-driven `TargetInfo` per description, queried
 // by kind, never by width (§0 decision 7: `int_rep(IntKind::Long)`, not
 // "64"). `Target` is the object a compilation selects; `CXXABI` joins it
-// in T4, `predefine_macros` in T1 — no interface lands ahead of its first
-// caller (§4, last paragraph).
+// in T4 — no interface lands ahead of its first caller (§4, last
+// paragraph). Its first consumer is the preprocessor (T1, §3.2):
+// `TargetInfo::predefine_macros` publishes the description as the
+// GCC/Clang-compatible predefined macros std/ derives everything from.
 //
 // There is no "current target": `Compiler` owns the selected one and the
 // IR `Module` carries it (`Module::target`), so two compilations of
@@ -54,13 +56,50 @@ enum class FloatFormat : std::uint8_t {
 // kind's `width_bits`: the registry derives it, so a description cannot
 // claim a width its format does not have.
 std::uint16_t format_width_bits(FloatFormat f);
+// The decimal parameters of a binary format in C's <float.h> convention
+// ([c.limits]/C 5.2.4.2.2): `mant_dig` significand digits p (the hidden
+// bit included), `max_exp` = emax + 1 and `min_exp` = emin + 1, so the
+// largest finite value is (1 - 2^-p) * 2^max_exp and the smallest normal
+// 2^(min_exp - 1). The ONE source of the published `__FLT_*__` /
+// `__DBL_*__` / `__LDBL_*__` set; every constant is derived from these
+// (predefine_macros.cpp), never spelled. `mant_dig == 0`: no parameters
+// (PPCDoubleDouble is not binary-exponent-regular; no description names it).
+struct FormatParams {
+    int mant_dig = 0;
+    int max_exp = 0;
+    int min_exp = 0;
+    bool has_denorm = false;
+    bool has_infinity = false;
+    bool has_quiet_nan = false;
+};
+FormatParams format_params(FloatFormat f);
 enum class Endian : std::uint8_t { Little, Big };
+// The architecture and operating system of a triple: what the arch/OS
+// macros (`__x86_64__`, `__linux__`, …) are derived from. `X86` is the
+// 32-bit i386/i686 description (§7).
+enum class Arch : std::uint8_t { X86, X86_64 };
+enum class OS : std::uint8_t { Linux };
+// The environment (C library ABI) of the triple: `-gnu` is glibc, which
+// the typedef choices below and `__gnu_linux__` follow.
+enum class Environment : std::uint8_t { GNU };
 // Function pointers may live in a different space than data pointers.
 enum class AddressSpace : std::uint8_t { Data, Code };
 constexpr std::size_t kAddressSpaceCount = 2;
 static_assert(kAddressSpaceCount == static_cast<std::size_t>(AddressSpace::Code) + 1,
               "the AddressSpace table is sized by kAddressSpaceCount");
 enum class BitFieldPolicy : std::uint8_t { SysV, Microsoft };
+
+// Where `predefine_macros` sends the macros. The preprocessor implements
+// it (src/preprocessor/); `name` is the macro name, followed directly by a
+// parameter list for a function-like macro (`__INT64_C(c)`), `body` the
+// replacement list as source text — both exactly as after `#define`.
+class MacroSink {
+public:
+    virtual void define(const std::string& name, const std::string& body) = 0;
+
+protected:
+    ~MacroSink() = default;
+};
 
 // The representation of one scalar kind, in bits (`width_bits` — the
 // VALUE bits: 80 for x87 `long double`, 1 for `bool`) and bytes (`size`
@@ -83,6 +122,9 @@ struct ScalarRep {
 struct TargetInfo {
     // The canonical triple of the description, whatever alias selected it.
     std::string triple;
+    Arch arch = Arch::X86_64;
+    OS os = OS::Linux;
+    Environment environment = Environment::GNU;
     std::uint8_t char_bit = 8;  // 8 for every description; asserted by the heap
     Endian endian = Endian::Little;
 
@@ -110,6 +152,13 @@ struct TargetInfo {
     IntKind intmax_type = {};
     IntKind uintmax_type = {};
     IntKind wint_type = {};
+    // The type C's `wchar_t` typedef names (`__WCHAR_TYPE__`): the C
+    // library's choice, NOT the C++ kind `WChar`, which has its own
+    // identity and only shares width and signedness with it. glibc: `int`
+    // on x86_64, `long` on i386 (clang says `int` there — a documented
+    // divergence, design §3.2).
+    IntKind wchar_type = {};
+    IntKind sig_atomic_type = {};  // C's `sig_atomic_t` ([csignal.syn])
     IntKind int_least[4] = {};
     IntKind int_fast[4] = {};
     IntKind int_exact[4] = {};
@@ -119,6 +168,9 @@ struct TargetInfo {
     // In BITS, as clang's MaxAtomicInlineWidth: the widest object an
     // atomic operation handles without a lock (`__atomic_always_lock_free`).
     std::uint16_t max_atomic_inline_width = 0;
+    // C's FLT_EVAL_METHOD ([c.limits]/C 5.2.4.2.2/9): 0 = every operation
+    // in its own type (SSE on x86_64), 2 = in long double (x87 on i386).
+    std::int8_t flt_eval_method = 0;
 
     // The alignment of a (non-bit-field) member of this kind inside a
     // record. Equal to `align` on both T0 descriptions — C++ `alignof` of
@@ -128,6 +180,15 @@ struct TargetInfo {
     std::uint16_t record_field_align(IntKind k) const { return int_field_align[index(k)]; }
     std::uint16_t record_field_align(FloatKind k) const { return float_field_align[index(k)]; }
     BitFieldPolicy bitfield_policy = BitFieldPolicy::SysV;
+
+    // Publish the description as the predefined macros of a GCC/Clang
+    // compatible preprocessor (design §3.2; predefine_macros.cpp): the
+    // `__SIZEOF_*__` / `__*_TYPE__` / `__*_MAX__` / `__*_WIDTH__` set, the
+    // data-model, arch, OS and byte-order macros, the `__FLT_*__` family
+    // and the alignment and atomics facts — every value derived from the
+    // tables here, none spelled per target. `--dump-predefined-macros`
+    // prints them, tools/target-oracle.sh compares them with the oracles.
+    void predefine_macros(MacroSink& sink) const;
 
     // ---- the tables behind the queries (filled by the registry) ----------
     ScalarRep int_reps[kIntKindCount] = {};
@@ -171,6 +232,11 @@ std::vector<std::string> canonical_triples();
 // The default target, `x86_64-unknown-linux-gnu`. For embedders that build
 // a `Compiler` without naming one (the harness, the self-interp probes).
 const Target& default_target();
+
+// The C++ spelling of a kind (`unsigned long`, `__int128`). The ONE
+// table: `predefine_macros` spells `__*_TYPE__` with it and
+// `--dump-target` its typedef identities.
+const char* spelling(IntKind k);
 
 // `--dump-target`: the description AS C++ — a self-contained file of
 // `static_assert`s over every fact, which `clang++ --target=<triple>` and

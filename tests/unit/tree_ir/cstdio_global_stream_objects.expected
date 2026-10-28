@@ -1,4 +1,8 @@
 (Module
+  (Class max_align_t
+    (Field __max_align_ll (Int 64 signed))
+    (Field __max_align_ld (Float 128))
+    (Methods ~max_align_t))
   (Function operator|= constexpr
     (Returns (Reference (Int 8 unsigned)))
     (Param l (Reference (Int 8 unsigned)))
@@ -488,6 +492,11 @@
       (Block
         (Return
           (IntConst 0)))))
+  (Function max_align_t::~max_align_t
+    (Returns (Void))
+    (Param this (Pointer (Struct max_align_t)))
+    (Body
+      (Block)))
   (GlobalVar stdin (Pointer (Void)))
   (GlobalVar stdout (Pointer (Void)))
   (GlobalVar stderr (Pointer (Void)))

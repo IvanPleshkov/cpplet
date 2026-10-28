@@ -74,17 +74,25 @@ template<class T> class numeric_limits<const T> : public numeric_limits<T> {};
 template<class T> class numeric_limits<volatile T> : public numeric_limits<T> {};
 template<class T> class numeric_limits<const volatile T> : public numeric_limits<T> {};
 
-#define _STD_NL_INT(TYPE, MIN_V, MAX_V, DIG, DIG10, IS_S) \
+// The integer kinds, derived from the target (#2300, design §3.2): min /
+// max are the <climits> / <cstdint> macros (themselves the target's
+// predefined ones), and the digit counts follow from the type itself the
+// way libstdc++ computes them — `digits` = value bits less the sign
+// (sizeof * CHAR_BIT: no description has padding bits), `digits10` =
+// floor(digits * log10 2) by the exact-to-128-bits ratio 643/2136. No
+// width or limit is spelled here; `bool` alone has its digits by
+// definition ([numeric.limits.members]/9: 1).
+#define _STD_NL_INT(TYPE, MIN_V, MAX_V) \
 template<> class numeric_limits<TYPE> { \
 public: \
     static constexpr bool is_specialized = true; \
     static constexpr TYPE min() noexcept { return MIN_V; } \
     static constexpr TYPE max() noexcept { return MAX_V; } \
     static constexpr TYPE lowest() noexcept { return MIN_V; } \
-    static constexpr int digits = DIG; \
-    static constexpr int digits10 = DIG10; \
+    static constexpr bool is_signed = (TYPE)-1 < (TYPE)0; \
+    static constexpr int digits = sizeof(TYPE) * __CHAR_BIT__ - (is_signed ? 1 : 0); \
+    static constexpr int digits10 = digits * 643L / 2136; \
     static constexpr int max_digits10 = 0; \
-    static constexpr bool is_signed = IS_S; \
     static constexpr bool is_integer = true; \
     static constexpr bool is_exact = true; \
     static constexpr int radix = 2; \
@@ -92,29 +100,58 @@ public: \
     static constexpr TYPE round_error() noexcept { return 0; } \
     static constexpr bool is_iec559 = false; \
     static constexpr bool is_bounded = true; \
-    static constexpr bool is_modulo = !IS_S; \
+    static constexpr bool is_modulo = !is_signed; \
     static constexpr bool traps = false; \
 }
 
-_STD_NL_INT(bool, false, true, 1, 0, false);
-_STD_NL_INT(char, CHAR_MIN, CHAR_MAX, 7, 2, true);
-_STD_NL_INT(signed char, SCHAR_MIN, SCHAR_MAX, 7, 2, true);
-_STD_NL_INT(unsigned char, 0, UCHAR_MAX, 8, 2, false);
-_STD_NL_INT(short, SHRT_MIN, SHRT_MAX, 15, 4, true);
-_STD_NL_INT(unsigned short, 0, USHRT_MAX, 16, 4, false);
-_STD_NL_INT(int, INT_MIN, INT_MAX, 31, 9, true);
-_STD_NL_INT(unsigned int, 0, UINT_MAX, 32, 9, false);
-_STD_NL_INT(long, LONG_MIN, LONG_MAX, 63, 18, true);
-_STD_NL_INT(unsigned long, 0, ULONG_MAX, 64, 19, false);
-_STD_NL_INT(long long, LLONG_MIN, LLONG_MAX, 63, 18, true);
-_STD_NL_INT(unsigned long long, 0, ULLONG_MAX, 64, 19, false);
-_STD_NL_INT(wchar_t, INT_MIN, INT_MAX, 31, 9, true);
-_STD_NL_INT(char8_t, 0, UCHAR_MAX, 8, 2, false);
-_STD_NL_INT(char16_t, 0, USHRT_MAX, 16, 4, false);
-_STD_NL_INT(char32_t, 0, UINT_MAX, 32, 9, false);
+template<> class numeric_limits<bool> {
+public:
+    static constexpr bool is_specialized = true;
+    static constexpr bool min() noexcept { return false; }
+    static constexpr bool max() noexcept { return true; }
+    static constexpr bool lowest() noexcept { return false; }
+    static constexpr int digits = 1;
+    static constexpr int digits10 = 0;
+    static constexpr int max_digits10 = 0;
+    static constexpr bool is_signed = false;
+    static constexpr bool is_integer = true;
+    static constexpr bool is_exact = true;
+    static constexpr int radix = 2;
+    static constexpr bool epsilon() noexcept { return 0; }
+    static constexpr bool round_error() noexcept { return 0; }
+    static constexpr bool is_iec559 = false;
+    static constexpr bool is_bounded = true;
+    static constexpr bool is_modulo = false;
+    static constexpr bool traps = false;
+};
+_STD_NL_INT(char, CHAR_MIN, CHAR_MAX);
+_STD_NL_INT(signed char, SCHAR_MIN, SCHAR_MAX);
+_STD_NL_INT(unsigned char, 0, UCHAR_MAX);
+_STD_NL_INT(short, SHRT_MIN, SHRT_MAX);
+_STD_NL_INT(unsigned short, 0, USHRT_MAX);
+_STD_NL_INT(int, INT_MIN, INT_MAX);
+_STD_NL_INT(unsigned int, 0, UINT_MAX);
+_STD_NL_INT(long, LONG_MIN, LONG_MAX);
+_STD_NL_INT(unsigned long, 0, ULONG_MAX);
+_STD_NL_INT(long long, LLONG_MIN, LLONG_MAX);
+_STD_NL_INT(unsigned long long, 0, ULLONG_MAX);
+// wchar_t has the width and signedness of C's wchar_t typedef, whose limit
+// is `__WCHAR_MAX__` (both oracles; `__WCHAR_MIN__` is g++-only).
+#ifdef __WCHAR_UNSIGNED__
+_STD_NL_INT(wchar_t, 0, __WCHAR_MAX__);
+#else
+_STD_NL_INT(wchar_t, (-__WCHAR_MAX__ - 1), __WCHAR_MAX__);
+#endif
+// The underlying types: unsigned char, uint_least16_t, uint_least32_t
+// ([basic.fundamental]/9).
+_STD_NL_INT(char8_t, 0, UCHAR_MAX);
+_STD_NL_INT(char16_t, 0, __UINT_LEAST16_MAX__);
+_STD_NL_INT(char32_t, 0, __UINT_LEAST32_MAX__);
 
 #undef _STD_NL_INT
 
+// The floating kinds: every value from <cfloat>, i.e. from the target's
+// `__FLT_*__` / `__DBL_*__` / `__LDBL_*__` (#2300).
 // https://en.cppreference.com/w/cpp/types/numeric_limits
 template<> class numeric_limits<float> {
 public:
@@ -135,16 +172,20 @@ public:
     static constexpr int min_exponent10 = FLT_MIN_10_EXP;
     static constexpr int max_exponent = FLT_MAX_EXP;
     static constexpr int max_exponent10 = FLT_MAX_10_EXP;
-    static constexpr bool has_infinity = true;
-    static constexpr bool has_quiet_NaN = true;
-    static constexpr bool has_signaling_NaN = true;
-    static constexpr float_denorm_style has_denorm = denorm_present;
+    static constexpr bool has_infinity = __FLT_HAS_INFINITY__;
+    static constexpr bool has_quiet_NaN = __FLT_HAS_QUIET_NAN__;
+    // Every format with a quiet NaN encodes a signaling one too (libstdc++).
+    static constexpr bool has_signaling_NaN = has_quiet_NaN;
+    static constexpr float_denorm_style has_denorm =
+        __FLT_HAS_DENORM__ ? denorm_present : denorm_absent;
     static constexpr bool has_denorm_loss = false;
     static constexpr float infinity() noexcept { return __builtin_huge_valf(); }
     static constexpr float quiet_NaN() noexcept { return __builtin_nanf(""); }
     static constexpr float signaling_NaN() noexcept { return __builtin_nansf(""); }
     static constexpr float denorm_min() noexcept { return FLT_TRUE_MIN; }
-    static constexpr bool is_iec559 = true;
+    // IEC 559 when the format has all of IEEE's special values (libstdc++).
+    static constexpr bool is_iec559 =
+        has_infinity && has_quiet_NaN && has_denorm == denorm_present;
     static constexpr bool is_bounded = true;
     static constexpr bool is_modulo = false;
     static constexpr bool traps = false;
@@ -171,16 +212,20 @@ public:
     static constexpr int min_exponent10 = DBL_MIN_10_EXP;
     static constexpr int max_exponent = DBL_MAX_EXP;
     static constexpr int max_exponent10 = DBL_MAX_10_EXP;
-    static constexpr bool has_infinity = true;
-    static constexpr bool has_quiet_NaN = true;
-    static constexpr bool has_signaling_NaN = true;
-    static constexpr float_denorm_style has_denorm = denorm_present;
+    static constexpr bool has_infinity = __DBL_HAS_INFINITY__;
+    static constexpr bool has_quiet_NaN = __DBL_HAS_QUIET_NAN__;
+    // Every format with a quiet NaN encodes a signaling one too (libstdc++).
+    static constexpr bool has_signaling_NaN = has_quiet_NaN;
+    static constexpr float_denorm_style has_denorm =
+        __DBL_HAS_DENORM__ ? denorm_present : denorm_absent;
     static constexpr bool has_denorm_loss = false;
     static constexpr double infinity() noexcept { return __builtin_huge_val(); }
     static constexpr double quiet_NaN() noexcept { return __builtin_nan(""); }
     static constexpr double signaling_NaN() noexcept { return __builtin_nans(""); }
     static constexpr double denorm_min() noexcept { return DBL_TRUE_MIN; }
-    static constexpr bool is_iec559 = true;
+    // IEC 559 when the format has all of IEEE's special values (libstdc++).
+    static constexpr bool is_iec559 =
+        has_infinity && has_quiet_NaN && has_denorm == denorm_present;
     static constexpr bool is_bounded = true;
     static constexpr bool is_modulo = false;
     static constexpr bool traps = false;
@@ -207,16 +252,20 @@ public:
     static constexpr int min_exponent10 = LDBL_MIN_10_EXP;
     static constexpr int max_exponent = LDBL_MAX_EXP;
     static constexpr int max_exponent10 = LDBL_MAX_10_EXP;
-    static constexpr bool has_infinity = true;
-    static constexpr bool has_quiet_NaN = true;
-    static constexpr bool has_signaling_NaN = true;
-    static constexpr float_denorm_style has_denorm = denorm_present;
+    static constexpr bool has_infinity = __LDBL_HAS_INFINITY__;
+    static constexpr bool has_quiet_NaN = __LDBL_HAS_QUIET_NAN__;
+    // Every format with a quiet NaN encodes a signaling one too (libstdc++).
+    static constexpr bool has_signaling_NaN = has_quiet_NaN;
+    static constexpr float_denorm_style has_denorm =
+        __LDBL_HAS_DENORM__ ? denorm_present : denorm_absent;
     static constexpr bool has_denorm_loss = false;
     static constexpr long double infinity() noexcept { return __builtin_huge_vall(); }
     static constexpr long double quiet_NaN() noexcept { return __builtin_nanl(""); }
     static constexpr long double signaling_NaN() noexcept { return __builtin_nansl(""); }
     static constexpr long double denorm_min() noexcept { return LDBL_TRUE_MIN; }
-    static constexpr bool is_iec559 = true;
+    // IEC 559 when the format has all of IEEE's special values (libstdc++).
+    static constexpr bool is_iec559 =
+        has_infinity && has_quiet_NaN && has_denorm == denorm_present;
     static constexpr bool is_bounded = true;
     static constexpr bool is_modulo = false;
     static constexpr bool traps = false;

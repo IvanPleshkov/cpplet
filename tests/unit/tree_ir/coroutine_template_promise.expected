@@ -1,4 +1,8 @@
 (Module
+  (Class max_align_t
+    (Field __max_align_ll (Int 64 signed))
+    (Field __max_align_ld (Float 128))
+    (Methods ~max_align_t))
   (Class aligned_storage
     (Methods ~aligned_storage))
   (Class aligned_storage::type
@@ -1482,6 +1486,11 @@
   (Function promise_type::unhandled_exception
     (Returns (Void))
     (Param this (Pointer (Struct promise_type)))
+    (Body
+      (Block)))
+  (Function max_align_t::~max_align_t
+    (Returns (Void))
+    (Param this (Pointer (Struct max_align_t)))
     (Body
       (Block)))
   (Function aligned_storage::~aligned_storage

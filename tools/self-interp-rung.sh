@@ -72,7 +72,9 @@ p4)     probe=$probes/p4_preprocessor.cpp
              src/lexer/source_character_mapper.cpp
              src/lexer/line_splicer.cpp
              src/lexer/preprocessing_token_lexer.cpp
-             src/diagnostics/diagnostics.cpp) ;;
+             src/diagnostics/diagnostics.cpp
+             src/target/target.cpp
+             src/target/predefine_macros.cpp) ;;
 p5)     probe=$probes/p5_literal_escape_resolver.cpp
         tus=(src/lexer/literal_escape_resolver.cpp
              src/lexer/named_character_table.cpp

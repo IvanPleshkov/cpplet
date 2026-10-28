@@ -10,7 +10,8 @@ namespace std {
 // https://en.cppreference.com/w/cpp/string/multibyte/mbstate_t
 using mbstate_t = int;
 // https://en.cppreference.com/w/cpp/string/wide
-using wint_t = unsigned int;
+// The C library's choice for the target (#2300 design §3.2).
+using wint_t = __WINT_TYPE__;
 
 struct tm;
 

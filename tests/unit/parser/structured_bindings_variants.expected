@@ -4,9 +4,7 @@
     (NamespaceBody
       (UsingAliasDecl
         (NameRef size_t)
-        (DecltypeExpr
-          (SizeofExpr
-            (IntegerLit 0))))
+        (BuiltinType unsigned long int))
       (UsingAliasDecl
         (NameRef ptrdiff_t)
         (BuiltinType long int))
@@ -14,9 +12,23 @@
         (NameRef nullptr_t)
         (DecltypeExpr
           (NullPtrLit)))
-      (UsingAliasDecl
+      (ClassDecl struct
         (NameRef max_align_t)
-        (BuiltinType long double))
+        (ClassBody struct
+          (DeclModifierList
+            (TokenKw alignas)
+            (ParenExpr
+              (IntegerLit 16))
+            (VarDecl
+              (BuiltinType long long int)
+              (NameRef __max_align_ll)))
+          (DeclModifierList
+            (TokenKw alignas)
+            (ParenExpr
+              (IntegerLit 16))
+            (VarDecl
+              (BuiltinType long double)
+              (NameRef __max_align_ld)))))
       (EnumDecl class
         (NameRef byte)
         (BuiltinType unsigned char))
@@ -8100,8 +8112,7 @@
               (VarDecl
                 (BuiltinType bool)
                 (NameRef is_modulo)
-                (UnaryOp !
-                  (BoolLit false))))
+                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8135,8 +8146,10 @@
                 (Block
                   (ReturnStmt
                     (ParenExpr
-                      (UnaryOp -
-                        (IntegerLit 128)))))))
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 127))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8157,22 +8170,51 @@
                 (Block
                   (ReturnStmt
                     (ParenExpr
-                      (UnaryOp -
-                        (IntegerLit 128)))))))
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 127))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType char)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType char)
+                    (IntegerLit 0)))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 7)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType char))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 2)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8180,13 +8222,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit true)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8249,7 +8284,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit true))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8283,8 +8318,10 @@
                 (Block
                   (ReturnStmt
                     (ParenExpr
-                      (UnaryOp -
-                        (IntegerLit 128)))))))
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 127))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8305,22 +8342,51 @@
                 (Block
                   (ReturnStmt
                     (ParenExpr
-                      (UnaryOp -
-                        (IntegerLit 128)))))))
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 127))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType signed char)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType signed char)
+                    (IntegerLit 0)))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 7)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType signed char))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 2)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8328,13 +8394,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit true)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8397,7 +8456,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit true))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8440,7 +8499,12 @@
                 (ParamList)
                 (Block
                   (ReturnStmt
-                    (IntegerLit 255)))))
+                    (ParenExpr
+                      (BinaryOp +
+                        (BinaryOp *
+                          (IntegerLit 127)
+                          (IntegerLit 2))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8455,16 +8519,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType unsigned char)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType unsigned char)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 8)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType unsigned char))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 2)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8472,13 +8563,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8541,7 +8625,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8575,8 +8659,10 @@
                 (Block
                   (ReturnStmt
                     (ParenExpr
-                      (UnaryOp -
-                        (IntegerLit 32768)))))))
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 32767))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8597,22 +8683,51 @@
                 (Block
                   (ReturnStmt
                     (ParenExpr
-                      (UnaryOp -
-                        (IntegerLit 32768)))))))
+                      (BinaryOp -
+                        (UnaryOp -
+                          (IntegerLit 32767))
+                        (IntegerLit 1)))))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType short int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType short int)
+                    (IntegerLit 0)))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 15)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType short int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 4)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8620,13 +8735,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit true)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8689,7 +8797,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit true))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8732,7 +8840,12 @@
                 (ParamList)
                 (Block
                   (ReturnStmt
-                    (IntegerLit 65535)))))
+                    (ParenExpr
+                      (BinaryOp +
+                        (BinaryOp *
+                          (IntegerLit 32767)
+                          (IntegerLit 2))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8747,16 +8860,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType unsigned short int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType unsigned short int)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 16)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType unsigned short int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 4)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8764,13 +8904,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8833,7 +8966,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8899,16 +9032,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType int)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 31)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 9)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8916,13 +9076,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit true)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -8985,7 +9138,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit true))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9028,7 +9181,12 @@
                 (ParamList)
                 (Block
                   (ReturnStmt
-                    (IntegerLit 4294967295)))))
+                    (ParenExpr
+                      (BinaryOp +
+                        (BinaryOp *
+                          (IntegerLit 2147483647)
+                          (IntegerLit 2))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9043,16 +9201,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType unsigned int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType unsigned int)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 32)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType unsigned int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 9)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9060,13 +9245,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9129,7 +9307,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9195,16 +9373,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType long int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType long int)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 63)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType long int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 18)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9212,13 +9417,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit true)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9281,7 +9479,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit true))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9324,7 +9522,12 @@
                 (ParamList)
                 (Block
                   (ReturnStmt
-                    (IntegerLit -1)))))
+                    (ParenExpr
+                      (BinaryOp +
+                        (BinaryOp *
+                          (IntegerLit 9223372036854775807)
+                          (IntegerLit 2))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9339,16 +9542,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType unsigned long int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType unsigned long int)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 64)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType unsigned long int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 19)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9356,13 +9586,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9425,7 +9648,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9491,16 +9714,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType long long int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType long long int)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 63)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType long long int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 18)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9508,13 +9758,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit true)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9577,7 +9820,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit true))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9620,7 +9863,12 @@
                 (ParamList)
                 (Block
                   (ReturnStmt
-                    (IntegerLit -1)))))
+                    (ParenExpr
+                      (BinaryOp +
+                        (BinaryOp *
+                          (IntegerLit 9223372036854775807)
+                          (IntegerLit 2))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9635,16 +9883,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType unsigned long long int)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType unsigned long long int)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 64)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType unsigned long long int))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 19)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9652,13 +9927,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9721,7 +9989,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9787,16 +10055,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType wchar_t)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType wchar_t)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 31)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType wchar_t))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 9)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9804,13 +10099,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit true)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9873,7 +10161,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit true))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9916,7 +10204,12 @@
                 (ParamList)
                 (Block
                   (ReturnStmt
-                    (IntegerLit 255)))))
+                    (ParenExpr
+                      (BinaryOp +
+                        (BinaryOp *
+                          (IntegerLit 127)
+                          (IntegerLit 2))
+                        (IntegerLit 1)))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9931,16 +10224,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType char8_t)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType char8_t)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 8)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType char8_t))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 2)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -9948,13 +10268,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10017,7 +10330,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10075,16 +10388,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType char16_t)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType char16_t)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 16)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType char16_t))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 4)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10092,13 +10432,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10161,7 +10494,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10219,16 +10552,43 @@
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
+                (BuiltinType bool)
+                (NameRef is_signed)
+                (BinaryOp <
+                  (CastExpr
+                    (BuiltinType char32_t)
+                    (UnaryOp -
+                      (IntegerLit 1)))
+                  (CastExpr
+                    (BuiltinType char32_t)
+                    (IntegerLit 0)))))
+            (DeclModifierList
+              (TokenKw static)
+              (TokenKw constexpr)
+              (VarDecl
                 (BuiltinType int)
                 (NameRef digits)
-                (IntegerLit 32)))
+                (BinaryOp -
+                  (BinaryOp *
+                    (SizeofType
+                      (BuiltinType char32_t))
+                    (IntegerLit 8))
+                  (ParenExpr
+                    (TernaryExpr
+                      (NameRef is_signed)
+                      (IntegerLit 1)
+                      (IntegerLit 0))))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType int)
                 (NameRef digits10)
-                (IntegerLit 9)))
+                (BinaryOp /
+                  (BinaryOp *
+                    (NameRef digits)
+                    (IntegerLit 643))
+                  (IntegerLit 2136))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10236,13 +10596,6 @@
                 (BuiltinType int)
                 (NameRef max_digits10)
                 (IntegerLit 0)))
-            (DeclModifierList
-              (TokenKw static)
-              (TokenKw constexpr)
-              (VarDecl
-                (BuiltinType bool)
-                (NameRef is_signed)
-                (BoolLit false)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10305,7 +10658,7 @@
                 (BuiltinType bool)
                 (NameRef is_modulo)
                 (UnaryOp !
-                  (BoolLit false))))
+                  (NameRef is_signed))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10467,28 +10820,31 @@
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_infinity)
-                (BoolLit true)))
+                (IntegerLit 1)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_quiet_NaN)
-                (BoolLit true)))
+                (IntegerLit 1)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_signaling_NaN)
-                (BoolLit true)))
+                (NameRef has_quiet_NaN)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (NameRef float_denorm_style)
                 (NameRef has_denorm)
-                (NameRef denorm_present)))
+                (TernaryExpr
+                  (IntegerLit 1)
+                  (NameRef denorm_present)
+                  (NameRef denorm_absent))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10550,7 +10906,13 @@
               (VarDecl
                 (BuiltinType bool)
                 (NameRef is_iec559)
-                (BoolLit true)))
+                (BinaryOp &&
+                  (BinaryOp &&
+                    (NameRef has_infinity)
+                    (NameRef has_quiet_NaN))
+                  (BinaryOp ==
+                    (NameRef has_denorm)
+                    (NameRef denorm_present)))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10740,28 +11102,31 @@
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_infinity)
-                (BoolLit true)))
+                (IntegerLit 1)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_quiet_NaN)
-                (BoolLit true)))
+                (IntegerLit 1)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_signaling_NaN)
-                (BoolLit true)))
+                (NameRef has_quiet_NaN)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (NameRef float_denorm_style)
                 (NameRef has_denorm)
-                (NameRef denorm_present)))
+                (TernaryExpr
+                  (IntegerLit 1)
+                  (NameRef denorm_present)
+                  (NameRef denorm_absent))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -10823,7 +11188,13 @@
               (VarDecl
                 (BuiltinType bool)
                 (NameRef is_iec559)
-                (BoolLit true)))
+                (BinaryOp &&
+                  (BinaryOp &&
+                    (NameRef has_infinity)
+                    (NameRef has_quiet_NaN))
+                  (BinaryOp ==
+                    (NameRef has_denorm)
+                    (NameRef denorm_present)))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -11013,28 +11384,31 @@
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_infinity)
-                (BoolLit true)))
+                (IntegerLit 1)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_quiet_NaN)
-                (BoolLit true)))
+                (IntegerLit 1)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (BuiltinType bool)
                 (NameRef has_signaling_NaN)
-                (BoolLit true)))
+                (NameRef has_quiet_NaN)))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
               (VarDecl
                 (NameRef float_denorm_style)
                 (NameRef has_denorm)
-                (NameRef denorm_present)))
+                (TernaryExpr
+                  (IntegerLit 1)
+                  (NameRef denorm_present)
+                  (NameRef denorm_absent))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)
@@ -11096,7 +11470,13 @@
               (VarDecl
                 (BuiltinType bool)
                 (NameRef is_iec559)
-                (BoolLit true)))
+                (BinaryOp &&
+                  (BinaryOp &&
+                    (NameRef has_infinity)
+                    (NameRef has_quiet_NaN))
+                  (BinaryOp ==
+                    (NameRef has_denorm)
+                    (NameRef denorm_present)))))
             (DeclModifierList
               (TokenKw static)
               (TokenKw constexpr)

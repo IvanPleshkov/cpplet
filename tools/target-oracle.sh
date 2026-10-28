@@ -30,7 +30,13 @@
 # compiler's own headers, which for g++ follow glibc and for clang do not
 # (int_fast*). No multilib package is needed.
 #
-# Prerequisites: clang++ (any recent; facts read with 18) and g++ (13).
+# Then (T1) every predefined macro: tools/target-macro-oracle.py compares
+# `cpplet --target=<t> --dump-predefined-macros` with both oracles' own
+# macros, by value and type; and tools/target-corpus-oracle.sh compiles
+# the target corpus with both oracles for both triples. Their verdicts are
+# part of this script's.
+#
+# Prerequisites: clang++ (any recent; facts read with 18), g++ (13), python3.
 # A missing compiler is a FAIL, never a skip.
 #
 # Env: CPPLET (default ./cpplet), CLANGXX (clang++), GXX (g++).
@@ -52,6 +58,7 @@ clang|i386-unknown-linux-gnu|freestanding|typedef:int_fast16_t|clang stdint.h: s
 clang|i386-unknown-linux-gnu|freestanding|typedef:uint_fast16_t|clang stdint.h: unsigned short, glibc: unsigned int
 clang|i386-unknown-linux-gnu|*|max_align|clang 18 max_align_t has no __float128 member: 8; g++: 16
 clang|i386-unknown-linux-gnu|*|default_new_align|clang 18: 8; g++ and glibc >= 2.26 malloc: 16
+clang|i386-unknown-linux-gnu|*|typedef:wchar_t(C)|clang 18 __WCHAR_TYPE__: int; g++ and glibc i386: long
 '
 
 tmp=$(mktemp -d)
@@ -160,4 +167,18 @@ for triple in "$@"; do
     check clang "$file" "$canon" "$clangxx" --target="$canon"
     check gcc "$file" "$canon" "$gxx" "${gflags[@]}"
 done
+
+# T1: the predefined macros, each by value and type against both oracles'
+# own (`--dump-predefined-macros`; the method and its divergence table are
+# in the script's header).
+echo "predefined macros (tools/target-macro-oracle.py):"
+CPPLET=$cpplet CLANGXX=$clangxx GXX=$gxx python3 tools/target-macro-oracle.py "$@" \
+    | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+
+# T1: the target corpus (tests/unit/tree_interp/target_t*.in) under both
+# oracles for both triples, with cpplet's own std/ and the real library.
+echo "target corpus (tools/target-corpus-oracle.sh):"
+CLANGXX=$clangxx GXX=$gxx tools/target-corpus-oracle.sh | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 exit $status

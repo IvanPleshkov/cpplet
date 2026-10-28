@@ -159,6 +159,95 @@ std/ headers (`cstdint`, `climits`, `cfloat`, `limits`, `cstddef`,
 no literal width, limit or typedef target left in std/. That fixes
 #2295 and #2296 as a consequence.
 
+**As landed (T1).** The seam is `TargetInfo::predefine_macros(MacroSink&)`
+(src/target/predefine_macros.cpp). `MacroSink` is a two-method interface
+in target.h (`define(name, body)`, the name carrying a parameter list for
+a function-like macro); the preprocessor's sink collects the lines into
+a `<built-in>` buffer that the ordinary `#define` parser processes, so a
+function-like built-in (`__INT64_C(c)`) needs no second parser.
+`Preprocessor` takes the `Target` as a REQUIRED constructor argument
+(`Compiler` passes its own; embedders without one pass
+`default_target()`), and the language macros (`__cplusplus`,
+`__STDC_HOSTED__`, …) stay in the preprocessor — everything a target
+decides, `__STDCPP_DEFAULT_NEW_ALIGNMENT__` included, moved out.
+
+Spelling conventions (the two oracles differ in spelling, never in what
+is compared — value and type):
+
+- types as clang spells them (`unsigned long`), from the one
+  `target::spelling(IntKind)` table that `--dump-target` uses too;
+- integer limits in decimal with the suffix of the kind's literal
+  (`9223372036854775807L`); a kind narrower than `int` gets an `int`
+  literal, as both oracles give it;
+- floating constants as **hex-float literals** (`__FLT_MAX__
+  0x1.fffffep+127F`, `__LDBL_DENORM_MIN__ 0x1p-16445L`): exact by
+  construction from `FormatParams` (target.h: significand digits,
+  `max_exp`, `min_exp`, the three IEEE capabilities), with no host
+  floating arithmetic and no multi-precision decimal conversion, which
+  the self-interpreted driver would pay on every TU. The digit counts
+  (`DIG`, `DECIMAL_DIG`, `*_10_EXP`) are `floor(n·log10 2)` by bracketed
+  integer arithmetic that aborts rather than publish an ambiguous digit.
+  The oracle compares each constant with its own decimal spelling by
+  exact value (`static_assert(__FLT_MAX__ == CPPLET___FLT_MAX__)`);
+- where only one oracle has a name, cpplet publishes the UNION: g++'s
+  `__INT64_C(c)`, `__WCHAR_MIN__`, `__WINT_MIN__`, `__SIG_ATOMIC_*__`,
+  `__SCHAR_WIDTH__`, `__LONG_LONG_WIDTH__` and clang's
+  `__INT64_C_SUFFIX__`, `__LLONG_WIDTH__`, `__POINTER_WIDTH__`,
+  `__U*_WIDTH__` and the `__INT64_FMTd__ "ld"` family (which
+  `<cinttypes>`'s `PRI*` / `SCN*` are spelled with, so they follow the
+  typedef's kind by construction).
+
+Decisions (2026-10-28):
+
+- `__STDCPP_DEFAULT_NEW_ALIGNMENT__` is "an integer literal of type
+  std::size_t" ([cpp.predefined]/1): its suffix is `size_type`'s —
+  `16UL` on LP64, `16U` on i386, clang's spelling. g++'s plain `16` (an
+  `int`) is a documented oracle divergence.
+- `__WCHAR_TYPE__` (C's `wchar_t` typedef, which in C++ is NOT the kind
+  `WChar`) is a new fact, `TargetInfo::wchar_type`, following g++ /
+  glibc: `int` on x86_64, `long` on i386. clang's `int` on i386 is a
+  documented divergence.
+- `int_fast*` follow glibc (the T0 table): the published
+  `__INT_FAST*_TYPE__` equal g++'s; clang's `short` / `int` are
+  documented divergences.
+- Further facts T1 needed, each checked by the oracles: `arch` / `os` /
+  `environment` (the arch and OS macros), `sig_atomic_type`,
+  `flt_eval_method` (0 on x86_64, 2 on i386 — x87; both oracles agree)
+  and `format_params(FloatFormat)`.
+- `__BIGGEST_ALIGNMENT__` is published from `max_align`: on both
+  descriptions g++'s `alignof(max_align_t)` and its BIGGEST_ALIGNMENT
+  are the same 16 (clang's i386 max_align_t is 8 — a divergence of
+  `max_align`, not of this macro). A description that separates them
+  (x86_64 with AVX: 32 vs 16) makes it its own fact. std/cstddef's
+  `max_align_t` is GCC's two-member struct aligned to it.
+
+Verification: `cpplet --dump-predefined-macros` (no input; any target;
+`-std=` honoured) prints the set `-dM -E` style, and
+`tools/target-macro-oracle.py` — run by `tools/target-oracle.sh`, so by
+CI — compares every published macro with clang++ `--target=<t>` and
+g++ `[-m32]` by value and type, with the T0 divergence-table + STALE
+rule; a macro the oracle defines that cpplet lacks FAILs when it is in
+the T1 set and is listed report-only otherwise. The target corpus
+(`tests/unit/tree_interp/target_t*.in`, §7) is compiled by
+`tools/target-corpus-oracle.sh` with both oracles for both triples —
+with cpplet's OWN std/ (`-nostdinc++ -I std`) and, on x86_64, with the
+real libstdc++ — so the i386 expectations of the std/ derivation are
+checked before cpplet can compile for i386.
+
+What std/ still spells, deliberately: C-library facts that are not part
+of the data model and that no compiler predefines (`MB_LEN_MAX`,
+`RAND_MAX`, `FILENAME_MAX`, `FLT_ROUNDS` — the one rounding mode); the
+cache-line `hardware_*_interference_size` (g++'s `__GCC_*_SIZE`, a
+micro-architecture fact TargetInfo does not carry); the libc typedefs
+outside [support.types] / [cstdint] (`time_t`, `clock_t`, `fpos_t`,
+`streamoff`, `jmp_buf` — `long long` today, glibc says `long` on
+x86_64: they need TargetInfo facts first); `<atomic>`'s
+`ATOMIC_*_LOCK_FREE 0`, a property of cpplet's single-threaded
+emulation, not of the target; and algorithms written for 64-bit words
+(`<stdbit.h>`'s `_ul` bodies, the FNV-1a constants of the string hashes),
+which are correct on x86_64 and are to be made width-generic before
+i386 executes (T7).
+
 ## 4. `CXXABI` — the C++ layer
 
 `CXXABI` is **behaviour**: Itanium and Microsoft differ in algorithms,
@@ -336,7 +425,18 @@ offsets, member-pointer sizes, `is_same` of std typedefs, `numeric_limits`
 `tests/unit/target/` corpus of static_assert files, each run by cpplet
 `--target=<t>` and by clang with the same triple, starts with the first
 consumer step (T1/T2), when cpplet can compile for i386 at all; the
-oracle is checked in as a script under tools/, not trusted from memory. Execution under i386 is gated on T7 (the cell heap can't
+oracle is checked in as a script under tools/, not trusted from memory.
+**As started in T1:** the corpus lives in the existing behavioural kind,
+`tests/unit/tree_interp/target_t*.in` (a new kind touches three runners,
+and every file must also be an ordinary `return 42` test the unit suite
+gates); each file carries its expectations for BOTH triples under
+`#if defined(__x86_64__)` / `__i386__`. cpplet runs them on x86_64;
+`tools/target-corpus-oracle.sh` compiles them with clang++ and g++ for
+both triples. Until a step lifts the `compilation_supports` gate for
+i386, cpplet's own i386 run of the corpus is the missing third leg — the
+oracles' i386 run of cpplet's std/ is what covers that triple. A file
+that pins a known compiler bug is `.skip`ped under cpplet on its issue
+and still compiled by the oracles. Execution under i386 is gated on T7 (the cell heap can't
 represent a 4-byte pointer). `x86_64-pc-windows-msvc` (LLP64 +
 Microsoft ABI) is the description that would prove the `CXXABI` split;
 it is not on the plan, but nothing in this design assumes it away.

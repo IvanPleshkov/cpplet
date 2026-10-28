@@ -42,6 +42,8 @@ void set_pointers(TargetInfo& t, std::uint16_t width, std::uint16_t size,
 // description. `bool`'s width is 1 ([basic.fundamental]/10 gives it the
 // values true/false; its storage is the 1-byte `size`).
 void set_common_x86_linux(TargetInfo& t) {
+    t.os = OS::Linux;
+    t.environment = Environment::GNU;
     t.char_bit = 8;
     t.endian = Endian::Little;
     set_int(t, IntKind::Bool, 1, 1, 1, false);
@@ -59,6 +61,7 @@ void set_common_x86_linux(TargetInfo& t) {
     set_float(t, FloatKind::Float, FloatFormat::IEEESingle, 4, 4);
     set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
     t.wint_type = IntKind::UInt;
+    t.sig_atomic_type = IntKind::Int;
     t.int_least[0] = IntKind::SChar;
     t.int_least[1] = IntKind::Short;
     t.int_least[2] = IntKind::Int;
@@ -77,6 +80,7 @@ Target make_x86_64_linux_gnu() {
     Target tgt;
     TargetInfo& t = tgt.info;
     t.triple = "x86_64-unknown-linux-gnu";
+    t.arch = Arch::X86_64;
     set_common_x86_linux(t);
     set_int(t, IntKind::Long, 64, 8, 8, true);
     set_int(t, IntKind::ULong, 64, 8, 8, false);
@@ -95,12 +99,14 @@ Target make_x86_64_linux_gnu() {
     t.uintptr_type = IntKind::ULong;
     t.intmax_type = IntKind::Long;
     t.uintmax_type = IntKind::ULong;
+    t.wchar_type = IntKind::Int;
     t.int_least[3] = IntKind::Long;
     t.int_exact[3] = IntKind::Long;
     // glibc: every fast type wider than 8 bits is `long` on LP64.
     t.int_fast[1] = IntKind::Long;
     t.int_fast[2] = IntKind::Long;
     t.int_fast[3] = IntKind::Long;
+    t.flt_eval_method = 0;  // SSE: float in float, double in double
     return tgt;
 }
 
@@ -113,6 +119,7 @@ Target make_i386_linux_gnu() {
     Target tgt;
     TargetInfo& t = tgt.info;
     t.triple = "i386-unknown-linux-gnu";
+    t.arch = Arch::X86;
     set_common_x86_linux(t);
     set_int(t, IntKind::Long, 32, 4, 4, true);
     set_int(t, IntKind::ULong, 32, 4, 4, false);
@@ -127,6 +134,9 @@ Target make_i386_linux_gnu() {
     t.uintptr_type = IntKind::UInt;
     t.intmax_type = IntKind::LongLong;
     t.uintmax_type = IntKind::ULongLong;
+    // glibc's i386 <stddef.h> wchar_t typedef, as g++ -m32 publishes it;
+    // clang 18 says `int` — a documented divergence (design §3.2).
+    t.wchar_type = IntKind::Long;
     t.int_least[3] = IntKind::LongLong;
     t.int_exact[3] = IntKind::LongLong;
     t.int_fast[1] = IntKind::Int;
@@ -137,6 +147,9 @@ Target make_i386_linux_gnu() {
     // divergence in tools/target-oracle.sh.
     t.max_align = 16;
     t.default_new_align = 16;
+    // x87 arithmetic: every float and double operation in long double
+    // (both oracles publish 2).
+    t.flt_eval_method = 2;
     return tgt;
 }
 
@@ -168,6 +181,47 @@ std::uint16_t format_width_bits(FloatFormat f) {
     case FloatFormat::PPCDoubleDouble: return 128;
     }
     return 0;
+}
+
+// Read off the formats themselves (IEEE 754-2008 table 3.5, the x87
+// manual's double-extended format, bfloat16 = binary32 truncated to 8
+// significand bits) and checked through the published macros by
+// tools/target-oracle.sh.
+FormatParams format_params(FloatFormat f) {
+    switch (f) {
+    case FloatFormat::IEEEHalf: return {11, 16, -13, true, true, true};
+    case FloatFormat::BFloat16: return {8, 128, -125, true, true, true};
+    case FloatFormat::IEEESingle: return {24, 128, -125, true, true, true};
+    case FloatFormat::IEEEDouble: return {53, 1024, -1021, true, true, true};
+    case FloatFormat::X87DoubleExtended: return {64, 16384, -16381, true, true, true};
+    case FloatFormat::IEEEQuad: return {113, 16384, -16381, true, true, true};
+    case FloatFormat::PPCDoubleDouble: return {};
+    }
+    return {};
+}
+
+const char* spelling(IntKind k) {
+    switch (k) {
+    case IntKind::Bool: return "bool";
+    case IntKind::Char: return "char";
+    case IntKind::SChar: return "signed char";
+    case IntKind::UChar: return "unsigned char";
+    case IntKind::WChar: return "wchar_t";
+    case IntKind::Char8: return "char8_t";
+    case IntKind::Char16: return "char16_t";
+    case IntKind::Char32: return "char32_t";
+    case IntKind::Short: return "short";
+    case IntKind::UShort: return "unsigned short";
+    case IntKind::Int: return "int";
+    case IntKind::UInt: return "unsigned int";
+    case IntKind::Long: return "long";
+    case IntKind::ULong: return "unsigned long";
+    case IntKind::LongLong: return "long long";
+    case IntKind::ULongLong: return "unsigned long long";
+    case IntKind::Int128: return "__int128";
+    case IntKind::UInt128: return "unsigned __int128";
+    }
+    return "?";
 }
 
 std::vector<std::string> canonical_triples() {

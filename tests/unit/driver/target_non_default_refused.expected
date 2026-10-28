@@ -1,1 +1,1 @@
-cpplet: target i386-unknown-linux-gnu is accepted only with --dump-target until the compiler's consumers migrate to the target description (#2300)
+cpplet: target i386-unknown-linux-gnu is accepted only with --dump-target or --dump-predefined-macros until the compiler's consumers migrate to the target description (#2300)

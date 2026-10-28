@@ -33,6 +33,7 @@
 #include "parser/parser.h"
 #include "parser/rule.h"
 #include "preprocessor/preprocessor.h"
+#include "target/target.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -147,7 +148,8 @@ int main(int argc, char** argv) {
     // Phases 1-7, exactly as Compiler::run_pipeline drives them. The
     // token vectors and their owners must outlive the parse: AST nodes
     // hold string_views into them.
-    Preprocessor preprocessor(file_system, diagnostics, std::move(source->path),
+    Preprocessor preprocessor(file_system, diagnostics, target::default_target(),
+                              std::move(source->path),
                               std::move(source->contents));
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
     LiteralEscapeResolver resolver(diagnostics, input);

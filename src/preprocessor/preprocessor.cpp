@@ -3,6 +3,7 @@
 #include "lexer/lexer.h"
 #include "lexer/preprocessing_token_lexer.h"
 #include "preprocessor/expression_evaluator.h"
+#include "target/target.h"
 
 #include <algorithm>
 #include <chrono>
@@ -10,6 +11,7 @@
 #include <ctime>
 #include <iostream>
 #include <filesystem>
+#include <ostream>
 #include <system_error>
 #include <utility>
 
@@ -30,6 +32,7 @@ std::string canonicalise_for_pragma_once(std::string_view path) {
 
 Preprocessor::Preprocessor(VirtualFileSystem& file_system,
                            Diagnostics& diagnostics,
+                           const target::Target& target,
                            std::string root_path,
                            std::string root_raw_source,
                            CppStandard cpp_standard,
@@ -48,11 +51,73 @@ Preprocessor::Preprocessor(VirtualFileSystem& file_system,
         owned_header_cache_ = std::make_unique<HeaderTokenCache>();
         header_cache_ = owned_header_cache_.get();
     }
-    init_predefined_macros();
+    init_predefined_macros(target);
     push_source(std::move(root_path), root_raw_source);
 }
 
-void Preprocessor::init_predefined_macros() {
+namespace {
+
+// The preprocessor's side of `target::MacroSink`: collects the target's
+// macros as `#define`-line text for `define_builtin_macros`.
+class BuiltinMacroText : public target::MacroSink {
+public:
+    void define(const std::string& name, const std::string& body) override {
+        text += name;
+        text += ' ';
+        text += body;
+        text += '\n';
+    }
+    std::string text;
+};
+
+}  // namespace
+
+void Preprocessor::define_builtin_macros(std::string text) {
+    push_source("<built-in>", text);
+    Source& s = top();
+    while (s.position < s.tokens.size()
+           && s.tokens[s.position].kind != PreprocessingTokenKind::EndOfFile) {
+        if (s.tokens[s.position].kind == PreprocessingTokenKind::Newline) {
+            ++s.position;
+            continue;
+        }
+        process_define();
+    }
+    release_tokens(s);
+    active_stack_.pop_back();
+}
+
+void Preprocessor::print_macro_definitions(std::ostream& out) const {
+    std::vector<std::string> lines;
+    for (const auto& entry : macros_) {
+        const std::string_view name = entry.first;
+        if (name == "__FILE__" || name == "__LINE__" || name == "__DATE__"
+            || name == "__TIME__")
+            continue;
+        const MacroDefinition& def = entry.second;
+        std::string line = "#define ";
+        line += name;
+        if (def.is_function_like) {
+            line += '(';
+            for (std::size_t i = 0; i < def.parameters.size(); ++i) {
+                if (i != 0) line += ", ";
+                line += def.parameters[i];
+            }
+            if (def.is_variadic) line += def.parameters.empty() ? "..." : ", ...";
+            line += ')';
+        }
+        line += ' ';
+        for (std::size_t i = 0; i < def.replacement.size(); ++i) {
+            if (i != 0 && def.replacement[i].has_leading_space) line += ' ';
+            line += def.replacement[i].lexeme;
+        }
+        lines.push_back(std::move(line));
+    }
+    std::sort(lines.begin(), lines.end());
+    for (const std::string& line : lines) out << line << '\n';
+}
+
+void Preprocessor::init_predefined_macros(const target::Target& target) {
     // Names and replacement bodies live in `synthetic_lexeme_storage_`
     // (deque<string>) so that string_views into them stay valid as the
     // storage grows during normal preprocessing.
@@ -95,9 +160,14 @@ void Preprocessor::init_predefined_macros() {
     add("__STDC_HOSTED__",  "1",       PreprocessingTokenKind::PreprocessingNumber);
     // Some standard-library headers gate on these; conservative defaults.
     add("__STDC__",         "1",       PreprocessingTokenKind::PreprocessingNumber);
-    add("__STDCPP_DEFAULT_NEW_ALIGNMENT__",
-        "16",
-        PreprocessingTokenKind::PreprocessingNumber);
+    // Everything the target decides — sizes, the data model, typedefs,
+    // limits, floating formats, `__STDCPP_DEFAULT_NEW_ALIGNMENT__` — comes
+    // from its description (#2300, design §3.2), never from here.
+    {
+        BuiltinMacroText sink;
+        target.info.predefine_macros(sink);
+        define_builtin_macros(std::move(sink.text));
+    }
     // `__has_embed` result constants per [cpp.embed].
     add("__STDC_EMBED_NOT_FOUND__", "0", PreprocessingTokenKind::PreprocessingNumber);
     add("__STDC_EMBED_FOUND__",     "1", PreprocessingTokenKind::PreprocessingNumber);

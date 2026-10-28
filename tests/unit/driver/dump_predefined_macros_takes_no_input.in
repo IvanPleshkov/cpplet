@@ -1,0 +1,4 @@
+// #2300 (T1) — --dump-predefined-macros describes an EMPTY translation
+// unit; an input, another mode or a guest tail given with it is a mistake,
+// rejected with exit 2 rather than ignored. The invocation is the .args;
+// this file is never read.
