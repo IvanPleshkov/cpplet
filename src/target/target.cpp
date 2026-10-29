@@ -62,6 +62,9 @@ void set_common_x86_linux(TargetInfo& t) {
     set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
     t.wint_type = IntKind::UInt;
     t.sig_atomic_type = IntKind::Int;
+    t.time_type = IntKind::Long;
+    t.clock_type = IntKind::Long;
+    t.off_type = IntKind::Long;
     t.int_least[0] = IntKind::SChar;
     t.int_least[1] = IntKind::Short;
     t.int_least[2] = IntKind::Int;
@@ -70,6 +73,7 @@ void set_common_x86_linux(TargetInfo& t) {
     t.int_exact[2] = IntKind::Int;
     t.int_fast[0] = IntKind::SChar;
     t.max_align = 16;
+    t.max_align_size = 32;
     t.default_new_align = 16;
     t.max_atomic_inline_width = 64;  // 16-byte atomics need -mcx16
     t.bitfield_policy = BitFieldPolicy::SysV;
@@ -106,6 +110,7 @@ Target make_x86_64_linux_gnu() {
     t.int_fast[1] = IntKind::Long;
     t.int_fast[2] = IntKind::Long;
     t.int_fast[3] = IntKind::Long;
+    t.jmp_buf_words = 8;  // glibc __jmp_buf: long[8]
     t.flt_eval_method = 0;  // SSE: float in float, double in double
     return tgt;
 }
@@ -146,7 +151,9 @@ Target make_i386_linux_gnu() {
     // `__float128`): 16. clang 18 says 8 for both — a documented
     // divergence in tools/target-oracle.sh.
     t.max_align = 16;
+    t.max_align_size = 48;  // g++ -m32: + __float128
     t.default_new_align = 16;
+    t.jmp_buf_words = 6;    // glibc __jmp_buf: int[6]
     // x87 arithmetic: every float and double operation in long double
     // (both oracles publish 2).
     t.flt_eval_method = 2;

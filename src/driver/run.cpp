@@ -36,13 +36,17 @@ int run(CommandLine cmd, RunReport* report) {
     // #2300 — `--dump-target` describes the selected target, not a
     // program: an input, another mode or a guest tail given with it is a
     // mistake, rejected rather than ignored.
+    // The two no-input dumps also exclude each other and `--dump-after`
+    // (which names a pipeline pass they never run): one would otherwise be
+    // silently dropped.
+    const bool any_other_mode = cmd.dump_pp_tokens || cmd.dump_preprocessed_tokens
+        || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
+        || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
+        || cmd.dump_resolved_ast || cmd.dump_instantiations
+        || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute
+        || cmd.program_mode || !cmd.dump_after.empty();
     if (cmd.dump_target) {
-        const bool other_mode = cmd.dump_pp_tokens || cmd.dump_preprocessed_tokens
-            || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
-            || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
-            || cmd.dump_resolved_ast || cmd.dump_instantiations
-            || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute
-            || cmd.program_mode;
+        const bool other_mode = any_other_mode || cmd.dump_predefined_macros;
         if (cmd.build_mode || !cmd.inputs.empty() || other_mode
             || !cmd.guest_args.empty()) {
             Diagnostics::emit_tool_error(
@@ -58,12 +62,7 @@ int run(CommandLine cmd, RunReport* report) {
     // `-std=` is honoured (it decides `__cplusplus`); an input, another
     // mode or a guest tail is rejected like `--dump-target`'s.
     if (cmd.dump_predefined_macros) {
-        const bool other_mode = cmd.dump_pp_tokens || cmd.dump_preprocessed_tokens
-            || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
-            || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
-            || cmd.dump_resolved_ast || cmd.dump_instantiations
-            || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute
-            || cmd.program_mode;
+        const bool other_mode = any_other_mode;
         if (cmd.build_mode || !cmd.inputs.empty() || other_mode
             || !cmd.guest_args.empty()) {
             Diagnostics::emit_tool_error(

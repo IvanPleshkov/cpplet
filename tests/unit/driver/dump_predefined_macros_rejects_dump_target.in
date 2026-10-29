@@ -1,0 +1,3 @@
+// #2300 (T1) — the two no-input dumps exclude each other: given both, one
+// would be silently dropped, so it is exit 2 (the first one checked names
+// itself). The invocation is the .args; this file is never read.

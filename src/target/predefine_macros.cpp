@@ -125,10 +125,9 @@ public:
         case IntKind::ULongLong: mod = "ll"; break;
         default: break;
         }
-        std::string convs = "ouxX";
-        if (t_.is_signed(k)) convs = "di";
-        for (std::size_t i = 0; i < convs.size(); ++i)
-            def("__" + stem + "_FMT" + convs[i] + "__", "\"" + mod + convs[i] + "\"");
+        const char* const convs = t_.is_signed(k) ? "di" : "ouxX";
+        for (const char* c = convs; *c != '\0'; ++c)
+            def("__" + stem + "_FMT" + *c + "__", "\"" + mod + *c + "\"");
     }
 
     const TargetInfo& t_;
@@ -159,9 +158,7 @@ long long floor_n_log10_2(long long n, long long bias) {
 
 // A power of two as a hex-float literal: `0x1p-126`.
 std::string hex_pow2(long long e, const std::string& suf) {
-    std::string out = "0x1p";
-    if (e >= 0) out += '+';
-    return out + str(e) + suf;
+    return "0x1p" + std::string(e >= 0 ? "+" : "") + str(e) + suf;
 }
 
 void float_family(Emitter& em, const TargetInfo& t, FloatKind k, const std::string& stem,
@@ -252,18 +249,19 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
         em.num("_ILP32", 1);
     }
     em.num("__CHAR_BIT__", char_bit);
-    // GCC's byte-order constants (the values ARE the convention: the digit
-    // order of the bytes of 0x01020304 in memory).
+    // GCC's byte-order constants. The values are a naming convention, not
+    // a target fact: read from the lowest address up, each digit is the
+    // significance rank of that byte of a 32-bit word (1 = least
+    // significant), so little-endian is 1234 and big-endian 4321.
     em.num("__ORDER_LITTLE_ENDIAN__", 1234);
     em.num("__ORDER_BIG_ENDIAN__", 4321);
     em.num("__ORDER_PDP_ENDIAN__", 3412);
-    // (an if, not a conditional of two string literals: #2302)
-    if (endian == Endian::Little)
-        em.def("__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__");
-    else
-        em.def("__BYTE_ORDER__", "__ORDER_BIG_ENDIAN__");
+    em.def("__BYTE_ORDER__", endian == Endian::Little ? "__ORDER_LITTLE_ENDIAN__"
+                                                      : "__ORDER_BIG_ENDIAN__");
     if (!is_signed(IntKind::Char)) em.num("__CHAR_UNSIGNED__", 1);
     if (!is_signed(wchar_type)) em.num("__WCHAR_UNSIGNED__", 1);
+    // clang's (g++ has no such macro; cpplet publishes the union).
+    if (!is_signed(wint_type)) em.num("__WINT_UNSIGNED__", 1);
 
     // ---- sizes
     em.num("__SIZEOF_SHORT__", int_rep(IntKind::Short).size);
@@ -278,10 +276,12 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     em.num("__SIZEOF_PTRDIFF_T__", int_rep(ptrdiff_type).size);
     em.num("__SIZEOF_WCHAR_T__", int_rep(IntKind::WChar).size);
     em.num("__SIZEOF_WINT_T__", int_rep(wint_type).size);
-    if (int_rep(IntKind::Int128).width_bits != 0)
-        em.num("__SIZEOF_INT128__", int_rep(IntKind::Int128).size);
-    if (float_rep(FloatKind::Float128).width_bits != 0)
-        em.num("__SIZEOF_FLOAT128__", float_rep(FloatKind::Float128).size);
+    // `__SIZEOF_INT128__` / `__SIZEOF_FLOAT128__` are WITHHELD although the
+    // facts are true (x86_64 has both kinds, i386 has __float128): they are
+    // how code feature-tests `__int128` / `__float128`, which cpplet's front
+    // end cannot compile yet (#2304). Publish them from int_rep(Int128) /
+    // float_rep(Float128) when it can; tools/target-macro-oracle.py lists
+    // them as `missing:` divergences tied to #2304 until then.
 
     // ---- the C library's typedefs, their limits and widths
     em.type("SIZE", size_type);
@@ -387,6 +387,16 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     // it is published from `max_align` until a description separates them
     // (x86_64 with -mavx would: 32 vs 16) — then it becomes its own fact.
     em.num("__BIGGEST_ALIGNMENT__", max_align);
+
+    // ---- the C library's facts no compiler predefines (design §3.2): under
+    // cpplet's own names, so no oracle macro is shadowed. std/ derives
+    // time_t, clock_t, fpos_t, jmp_buf and max_align_t's size from them;
+    // the target corpus checks them against glibc / libstdc++.
+    em.type("CPPLET_TIME", time_type);
+    em.type("CPPLET_CLOCK", clock_type);
+    em.type("CPPLET_OFF", off_type);
+    em.num("__CPPLET_JMP_BUF_WORDS__", jmp_buf_words);
+    em.num("__CPPLET_MAX_ALIGN_SIZE__", max_align_size);
     // GCC's convention: 2 = always lock-free (a power-of-two size the
     // target's atomic instructions cover), 1 = sometimes (libatomic).
     const unsigned inline_bytes = max_atomic_inline_width / char_bit;

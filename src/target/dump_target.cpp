@@ -305,6 +305,7 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
 
     out << "\n// ---- alignment limits, atomics, bit-fields\n";
     check(out, "alignof(max_align_t) == " + std::to_string(t.max_align), "max_align");
+    check(out, "sizeof(max_align_t) == " + std::to_string(t.max_align_size), "max_align_size");
     check(out, "__STDCPP_DEFAULT_NEW_ALIGNMENT__ == " + std::to_string(t.default_new_align),
           "default_new_align");
     const unsigned atomic_bytes = t.max_atomic_inline_width / t.char_bit;

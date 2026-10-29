@@ -26,7 +26,7 @@ Punctuator ";" 5:17
 Identifier "int" 6:1
 Identifier "f" 6:5
 Punctuator "=" 6:7
-PreprocessingNumber "16UL" 287:34
+PreprocessingNumber "16UL" 286:34
 Punctuator ";" 6:41
 Identifier "int" 8:1
 Identifier "has_cpp17" 8:5

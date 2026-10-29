@@ -43,7 +43,7 @@ directory level deeper than the `<kind>/*.in` glob reaches.
 | `target_unknown_triple` / `target_empty_triple` | an unknown (or empty) `--target=` triple → exit 2, one `cpplet:` line |
 | `dump_target_takes_no_input` / `dump_target_rejects_other_modes` / `dump_target_rejects_guest_tail` | `--dump-target` with an input, another mode or a `--` tail → exit 2, never silently ignored |
 | `predefined_macros_default_dump` / `predefined_macros_i386_dump` | #2300 (T1) — `--dump-predefined-macros` prints the predefined macros of an empty TU, sorted (`-dM -E` style), for any target. The goldens are what `tools/target-macro-oracle.py` (run by `tools/target-oracle.sh`) checks macro by macro against clang++ and g++ — re-run it before re-blessing either |
-| `dump_predefined_macros_takes_no_input` | `--dump-predefined-macros` with an input or another mode → exit 2 |
+| `dump_predefined_macros_takes_no_input` / `dump_predefined_macros_rejects_dump_target` / `dump_predefined_macros_rejects_dump_after` | `--dump-predefined-macros` with an input, another mode (`--dump-target` included) or a `--dump-after=` → exit 2, never one silently dropped |
 | `terminate_convention_single_line` | C2 / P2900 — a contract violation prints exactly ONE `cpplet:` line; the empty-`what()` rethrow must not make a second |
 
 ## What is deliberately NOT pinned, and why

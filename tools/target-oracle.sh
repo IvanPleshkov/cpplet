@@ -57,6 +57,7 @@ clang|x86_64-unknown-linux-gnu|freestanding|typedef:uint_fast32_t|clang stdint.h
 clang|i386-unknown-linux-gnu|freestanding|typedef:int_fast16_t|clang stdint.h: short, glibc: int
 clang|i386-unknown-linux-gnu|freestanding|typedef:uint_fast16_t|clang stdint.h: unsigned short, glibc: unsigned int
 clang|i386-unknown-linux-gnu|*|max_align|clang 18 max_align_t has no __float128 member: 8; g++: 16
+clang|i386-unknown-linux-gnu|*|max_align_size|clang 18 max_align_t {long long, long double}: 24; g++ (+ __float128): 48
 clang|i386-unknown-linux-gnu|*|default_new_align|clang 18: 8; g++ and glibc >= 2.26 malloc: 16
 clang|i386-unknown-linux-gnu|*|typedef:wchar_t(C)|clang 18 __WCHAR_TYPE__: int; g++ and glibc i386: long
 '

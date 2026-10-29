@@ -1,0 +1,4 @@
+// #2300 (T1) — `--dump-after=<pass>` names a pipeline pass the no-input
+// dumps never run; given with --dump-predefined-macros it would be
+// silently ignored, so it is exit 2. The invocation is the .args; this file
+// is never read.

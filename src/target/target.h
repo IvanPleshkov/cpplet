@@ -159,11 +159,26 @@ struct TargetInfo {
     // divergence, design §3.2).
     IntKind wchar_type = {};
     IntKind sig_atomic_type = {};  // C's `sig_atomic_t` ([csignal.syn])
+    // The C library's other ABI typedefs ([ctime.syn], [cstdio.syn],
+    // [csetjmp.syn]) — glibc's: `time_t` and `clock_t` are `long` on both
+    // x86 descriptions, `off_t` (the position in `fpos_t`) `long`, and
+    // `jmp_buf`'s register save area `jmp_buf_words` longs (x86_64 8,
+    // i386 6). No compiler predefines these, so they are published under
+    // cpplet's own names (`__CPPLET_TIME_TYPE__`, … — design §3.2).
+    IntKind time_type = {};
+    IntKind clock_type = {};
+    IntKind off_type = {};
+    std::uint8_t jmp_buf_words = 0;
     IntKind int_least[4] = {};
     IntKind int_fast[4] = {};
     IntKind int_exact[4] = {};
 
     std::uint16_t max_align = 0;          // alignof(max_align_t)
+    // sizeof(max_align_t): GCC's <stddef.h> struct is {long long, long
+    // double} plus, on i386, a __float128 member, each at its PREFERRED
+    // alignment (not modelled) — 32 on x86_64, 48 on i386 (g++; clang's
+    // i386 one is 24). A fact, so std/cstddef needs no layout guess.
+    std::uint16_t max_align_size = 0;
     std::uint16_t default_new_align = 0;  // __STDCPP_DEFAULT_NEW_ALIGNMENT__
     // In BITS, as clang's MaxAtomicInlineWidth: the widest object an
     // atomic operation handles without a lock (`__atomic_always_lock_free`).

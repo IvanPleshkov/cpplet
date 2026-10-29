@@ -232,6 +232,7 @@ static_assert(__FLT_EVAL_METHOD__ == 0); // fact:flt_eval_method
 
 // ---- alignment limits, atomics, bit-fields
 static_assert(alignof(max_align_t) == 16); // fact:max_align
+static_assert(sizeof(max_align_t) == 32); // fact:max_align_size
 static_assert(__STDCPP_DEFAULT_NEW_ALIGNMENT__ == 16); // fact:default_new_align
 static_assert(__atomic_always_lock_free(8, 0)); // fact:max_atomic_inline_width
 static_assert(!__atomic_always_lock_free(16, 0)); // fact:max_atomic_inline_width
