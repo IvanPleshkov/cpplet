@@ -15,9 +15,11 @@ int main() {
     if (_IOLBF != 1) return 9;
     if (_IONBF != 2) return 10;
 
-    // fpos_t is an arithmetic type.
-    std::fpos_t pos = 0;
-    pos = 12345;
-    if (pos != 12345) return 11;
+    // fpos_t is "a complete object type other than an array type"
+    // ([cstdio.syn] via C 7.21.1) — glibc's is a struct (#2300), so it is
+    // copyable but not arithmetic.
+    std::fpos_t pos{};
+    std::fpos_t copy = pos;
+    if (sizeof(copy) == 0) return 11;
     return 0;
 }
