@@ -1,0 +1,24 @@
+// #2303 review — `deque<std::string>::push_back(std::move(s))` must pick
+// the `value_type&&` overload. Before #2303 the qualified std alias
+// `std::string` was kept literal in registry keys (one type, two key
+// spellings), and on main 6ae293df the COPY overload won here: `s` was
+// left intact (exit 50); the #2303 fix alone makes it 42. A moved-from string
+// is only "valid but unspecified" ([lib.types.movedfrom]); the checks
+// below pin what cpplet's std/ and libstdc++ both do for a string too
+// long for SSO — leave the source empty. g++ 42.
+#include <deque>
+#include <string>
+#include <vector>
+#include <utility>
+int main() {
+    std::deque<std::string> d;
+    std::string s = "abcdefghijklmnopqrstuvwxyz0123456789";
+    d.push_back(std::move(s));
+    if (!s.empty()) return 50;
+    std::vector<std::string> v;
+    std::string t = "abcdefghijklmnopqrstuvwxyz0123456789";
+    v.push_back(std::move(t));
+    if (!t.empty()) return 51;
+    if (d.back().size() != 36 || v.back().size() != 36) return 52;
+    return 42;
+}

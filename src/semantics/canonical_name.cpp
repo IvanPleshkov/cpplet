@@ -23,17 +23,19 @@ namespace {
 
 // #1025 (A8 of #1049) — the ONE `::std` namespace scope, by IDENTITY.
 //
-// Both key-spelling scope limits in this file exclude the standard
-// library: the #989 enclosing-namespace walk in
-// `spell_owner_class_prefix` and the #1029 QualifiedName alias-peel
-// widening in `head_decl`. Both used to spell that exclusion as
-// `p->name == "std"`, and a NAME also matches a USER
-// `namespace proj { namespace std { … } }`. The walk then dropped the
-// WHOLE prefix, so a `proj::std::X` keyed as bare `X` and shared one
-// `Vec<X>` instance with the global `::X` (#1025); the peel refused an
-// ordinary user alias, so `Vec<proj::std::NP, …>` kept its decoy
-// instance next to the real key (#1029 review probe
-// run/local/1029rv-v8-user-std.in). One datum fixes both.
+// The key-spelling scope limit in this file excludes the standard
+// library from the #989 enclosing-namespace walk in
+// `spell_owner_class_prefix`. (There used to be a second one, in the
+// #1029 QualifiedName alias-peel widening of `head_decl`; #2303 lifted
+// it — a qualified std alias such as `std::ptrdiff_t` now peels like
+// any other.) Both used to spell the exclusion as `p->name == "std"`,
+// and a NAME also matches a USER `namespace proj { namespace std { … }
+// }`. The walk then dropped the WHOLE prefix, so a `proj::std::X` keyed
+// as bare `X` and shared one `Vec<X>` instance with the global `::X`
+// (#1025); the peel refused an ordinary user alias, so
+// `Vec<proj::std::NP, …>` kept its decoy instance next to the real key
+// (#1029 review probe run/local/1029rv-v8-user-std.in). One datum fixed
+// both.
 //
 // There is exactly one scope that can BE `::std`: re-opening a
 // namespace reuses its scope, so the global scope has at most one
@@ -364,7 +366,10 @@ const ::Declaration* head_decl(const Node& n) {
     // string_view` and friends were keyed under their ALIAS spelling
     // by some consumer, and peeling them re-broke #946's
     // `nested_class_as_template_arg`). That consumer is gone — lifting
-    // the limit is byte-neutral on the unit corpus — while the limit
+    // the limit leaves every unit and std golden's OUTPUT unchanged
+    // (the registry KEYS themselves re-spell throughout: `std::string`,
+    // `std::string_view`, `std::uint64_t` … arguments now key as their
+    // targets) — while the limit
     // itself was a live #1029-gap-2 decoy: the QUALIFIED spelling of a
     // std alias (`std::vector<std::ptrdiff_t>`) kept `std::ptrdiff_t`
     // in the key while the unqualified `ptrdiff_t` inside std/ (and the
@@ -780,9 +785,10 @@ bool head_names_class(const Node& head) {
     };
     if (is_class(head_decl(head))) return true;
     // A QUALIFIED head pinned to the class on the node itself: read the
-    // pin directly — `head_decl`'s widening stops at `::std` scope
-    // (`std::chrono::system_clock::duration` spliced in whole), and a
-    // CLASS pin there is exactly the direct case.
+    // pin directly — `head_decl`'s widening is namespace-scope only, so
+    // a class-scope pin (`std::chrono::system_clock::duration` spliced
+    // in whole) never reaches it, and a CLASS pin there is exactly the
+    // direct case.
     if (head.kind == NodeKind::QualifiedName && is_class(head.resolved_decl)) {
         return true;
     }
