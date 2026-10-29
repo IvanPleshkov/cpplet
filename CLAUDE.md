@@ -237,10 +237,17 @@ now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `--target=<triple>` (#2300, src/target/: `x86_64-unknown-linux-gnu` default,
 `i386-unknown-linux-gnu` the ILP32 leak detector; aliases at
 `target::lookup`; unknown → exit 2. A non-default target is accepted ONLY
-with `--dump-target` until the consumers migrate — T0 of
-docs/design/target-abi.md, gate `compilation_supports` in driver/run.cpp) · `--dump-target` (the selected description as a
-file of tagged static_asserts, no input; `tools/target-oracle.sh [triple…]`
-checks it against clang++ and g++, and must pass after any src/target/ edit) ·
+with `--dump-target` / `--dump-predefined-macros` until the consumers
+migrate — T0 of docs/design/target-abi.md, gate `compilation_supports` in
+driver/run.cpp) · `--dump-target` (the selected description as a
+file of tagged static_asserts, no input) · `--dump-predefined-macros`
+(T1: every predefined macro, `-dM -E` style, no input — the target's come
+from `TargetInfo::predefine_macros`, and std/'s numeric headers derive
+from them). `tools/target-oracle.sh [triple…]` checks both against
+clang++ and g++ (it runs `tools/target-macro-oracle.py` and
+`tools/target-corpus-oracle.sh`, the corpus being
+`tests/unit/tree_interp/target_t*.in`) and must pass after any src/target/
+or std/ numeric-header edit ·
 `--diag-paths` (print real input paths in diagnostics instead of
 `<unknown>` — opt-in because ~50 goldens pin the `<unknown>` spelling;
 single-TU: whole-run default file, `--program`: per-TU stamp on the

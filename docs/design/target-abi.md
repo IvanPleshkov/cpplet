@@ -219,31 +219,62 @@ Decisions (2026-10-28):
   are the same 16 (clang's i386 max_align_t is 8 — a divergence of
   `max_align`, not of this macro). A description that separates them
   (x86_64 with AVX: 32 vs 16) makes it its own fact. std/cstddef's
-  `max_align_t` is GCC's two-member struct aligned to it.
+  `max_align_t` is opaque storage aligned to it, of size
+  `max_align_size` (g++'s: 32 on x86_64, 48 on i386, where GCC's struct
+  gains a `__float128` member — its members sit at their PREFERRED
+  alignment, which T0 does not model, so the size is a fact of its own).
+- `__SIZEOF_INT128__` / `__SIZEOF_FLOAT128__` are WITHHELD although the
+  facts are true: they are how code feature-tests `__int128` /
+  `__float128`, which the front end cannot compile yet (#2304). The
+  oracle lists them as `missing:` divergences tied to that issue.
+- The C library's ABI facts that NO compiler predefines are TargetInfo
+  facts published under cpplet's own reserved names, so no oracle macro
+  is shadowed: `__CPPLET_TIME_TYPE__` / `__CPPLET_CLOCK_TYPE__`
+  (glibc: `long`), `__CPPLET_OFF_TYPE__` (`off_t`, the position in
+  `fpos_t`: `long`), `__CPPLET_JMP_BUF_WORDS__` (glibc's `__jmp_buf`
+  register area: 8 longs on x86_64, 6 on i386) and
+  `__CPPLET_MAX_ALIGN_SIZE__`. std/ctime, cstdio (`fpos_t`), csetjmp
+  (`jmp_buf`) and cstddef derive from them; `streamoff` is libstdc++'s
+  `int64_t` (`__INT64_TYPE__`), `streamsize` its `ptrdiff_t`, and
+  `mbstate_t` glibc's 8-byte struct (the same on every glibc target).
+- Atomics are lock-free, decided once in `<atomic>`: cpplet's
+  cooperative scheduler runs every atomic operation without pre-emption
+  and without a lock, so `ATOMIC_*_LOCK_FREE` are the target's
+  `__GCC_ATOMIC_*_LOCK_FREE` and `is_always_lock_free` is the target's
+  answer for the object's size; `<stdatomic.h>` includes `<atomic>`
+  instead of spelling its own macros.
+- `<cinttypes>`: `SCN*` are the `__X_FMTy__` strings (scanf needs `hh` /
+  `h`); `PRI*` follow glibc — a type narrower than `int` is promoted in
+  a printf argument list, so it has no length modifier (`PRId8 "d"`) —
+  decided per target by a width test in the header.
 
 Verification: `cpplet --dump-predefined-macros` (no input; any target;
 `-std=` honoured) prints the set `-dM -E` style, and
 `tools/target-macro-oracle.py` — run by `tools/target-oracle.sh`, so by
 CI — compares every published macro with clang++ `--target=<t>` and
 g++ `[-m32]` by value and type, with the T0 divergence-table + STALE
-rule; a macro the oracle defines that cpplet lacks FAILs when it is in
-the T1 set and is listed report-only otherwise. The target corpus
+rule, applied per member of a glob entry; a macro only the other oracle
+defines is accepted only when that oracle AGREES with it; every
+`__X_FMTy__` is also checked against `__X_TYPE__` by the oracles' format
+checkers (`-Werror=format` on scanf / printf); a macro the oracle defines
+that cpplet lacks FAILs when it is in the T1 set and is listed
+report-only otherwise. The target corpus
 (`tests/unit/tree_interp/target_t*.in`, §7) is compiled by
 `tools/target-corpus-oracle.sh` with both oracles for both triples —
-with cpplet's OWN std/ (`-nostdinc++ -I std`) and, on x86_64, with the
-real libstdc++ — so the i386 expectations of the std/ derivation are
-checked before cpplet can compile for i386.
+with cpplet's OWN std/ (`-nostdinc++ -I std`, plus cpplet's macros the
+oracle lacks `-include`d behind `#ifndef`) and with the real libstdc++ /
+glibc: x86_64 always, i386 when a -m32 libc is installed (Ubuntu
+`libc6-dev-i386 g++-multilib`; the T1 landing machine has it, CI does
+not, and the script then says the i386 libc values are verified by
+documentation only) — so the i386 expectations of the std/ derivation
+are checked before cpplet can compile for i386.
 
 What std/ still spells, deliberately: C-library facts that are not part
 of the data model and that no compiler predefines (`MB_LEN_MAX`,
 `RAND_MAX`, `FILENAME_MAX`, `FLT_ROUNDS` — the one rounding mode); the
 cache-line `hardware_*_interference_size` (g++'s `__GCC_*_SIZE`, a
-micro-architecture fact TargetInfo does not carry); the libc typedefs
-outside [support.types] / [cstdint] (`time_t`, `clock_t`, `fpos_t`,
-`streamoff`, `jmp_buf` — `long long` today, glibc says `long` on
-x86_64: they need TargetInfo facts first); `<atomic>`'s
-`ATOMIC_*_LOCK_FREE 0`, a property of cpplet's single-threaded
-emulation, not of the target; and algorithms written for 64-bit words
+micro-architecture fact TargetInfo does not carry); and
+algorithms written for 64-bit words
 (`<stdbit.h>`'s `_ul` bodies, the FNV-1a constants of the string hashes),
 which are correct on x86_64 and are to be made width-generic before
 i386 executes (T7).
