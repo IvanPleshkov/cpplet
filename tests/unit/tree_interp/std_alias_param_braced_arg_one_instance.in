@@ -1,0 +1,30 @@
+// #2303 — the QUALIFIED spelling of a std alias of a builtin
+// (`std::ptrdiff_t`) in a template argument is the same
+// type as the builtin ([dcl.typedef]/2), so `std::vector<std::ptrdiff_t>`
+// and `std::vector<long>` are ONE instance. The key engine used to keep
+// `std::`-scope aliases literal when written qualified, filing a decoy
+// `vector<std::ptrdiff_t, …>` next to `vector<long int, …>`; a `{}`
+// argument for the alias-spelled parameter then matched neither and the
+// call was "call target unresolved". g++ 42. (No explicitly spelled
+// `std::vector<std::ptrdiff_t>{}` argument before the `{}` calls: on the
+// unfixed compiler that one masked the miss.)
+#include <cstddef>
+#include <vector>
+
+std::vector<long> first_signed;
+
+template <class S> int f(S s, std::vector<std::ptrdiff_t> p) { return (int)p.size() + s; }
+int k(std::vector<std::ptrdiff_t> p) { return (int)p.size(); }
+
+int main() {
+    if (f(1, {}) != 1) return 50;
+    if (k({}) != 0) return 51;
+    // The builtin spelling and the alias spelling bind to one another.
+    std::vector<std::ptrdiff_t> a{7, 8};
+    std::vector<long>& b = a;
+    if (b.size() != 2 || b[1] != 8) return 52;
+    if (f(3, b) != 5) return 53;
+    first_signed.push_back(9);
+    if (f(4, first_signed) != 5) return 54;
+    return 42;
+}

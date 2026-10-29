@@ -360,21 +360,20 @@ const ::Declaration* head_decl(const Node& n) {
             ? n.children.back()->resolved_decl
             : nullptr;
     if (leaf_d) return leaf_d;
-    // The widening carries the SAME `::std` scope limit the namespace
-    // walk above documents — by scope identity since #1025, so a user
-    // `proj::std::NP` IS peeled — and for the same reason:
-    // `std::string_view`
-    // and the rest of cpplet's own std/ headers are keyed today under
-    // their ALIAS spelling by every consumer, and peeling them here
-    // re-keys the whole std corpus at once (measured: it turns
-    // `unordered_map<std::string_view, …>` into
-    // `unordered_map<basic_string_view<char, char_traits<char>>, …>`
-    // and re-breaks #946's `nested_class_as_template_arg`, whose
-    // receiver speller still says `std::string_view`). Lifting it means
-    // finding that consumer first — the same debt the walk's exclusion
-    // names. Outside `std` there is no such corpus, and leaving
-    // `app::NP` unpeeled is #1029 gap 2: two keys for one
-    // specialization.
+    // The widening used to carry a `::std` scope limit (`std::
+    // string_view` and friends were keyed under their ALIAS spelling
+    // by some consumer, and peeling them re-broke #946's
+    // `nested_class_as_template_arg`). That consumer is gone — lifting
+    // the limit is byte-neutral on the unit corpus — while the limit
+    // itself was a live #1029-gap-2 decoy: the QUALIFIED spelling of a
+    // std alias (`std::vector<std::ptrdiff_t>`) kept `std::ptrdiff_t`
+    // in the key while the unqualified `ptrdiff_t` inside std/ (and the
+    // builtin `long`) peeled, so ONE type filed TWO instances
+    // (`vector<std::ptrdiff_t, …>` next to `vector<long int, …>`) and a
+    // `{}` argument for the alias-spelled parameter matched neither —
+    // #2303. A std alias is an alias like any other ([dcl.typedef]/2);
+    // the head of a std CLASS still keeps its unprefixed spelling, which
+    // is the namespace walk's own (separate) exclusion above.
     const ::Declaration* d = n.resolved_decl;
     if (!d) return nullptr;
     // NAMESPACE-scope aliases only. A CLASS-scope alias (`struct H {
@@ -389,10 +388,6 @@ const ::Declaration* head_decl(const Node& n) {
         || (d->owning_scope->kind != ScopeKind::Namespace
             && d->owning_scope->kind != ScopeKind::Global)) {
         return nullptr;
-    }
-    for (const Scope* p = d->owning_scope; p && p->kind == ScopeKind::Namespace;
-         p = p->parent) {
-        if (is_global_std_namespace(p)) return nullptr;
     }
     return d;
 }
