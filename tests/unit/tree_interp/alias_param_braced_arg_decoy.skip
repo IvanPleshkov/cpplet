@@ -1,0 +1,1 @@
+#2303 — `std::vector<std::ptrdiff_t>` / `std::vector<std::size_t>` as a function-template parameter, called with `{}` after `std::vector<long>` / `std::vector<unsigned long>` was instantiated, files a decoy instance `vector<std::ptrdiff_t, …>` and the call is "call target unresolved" (g++ 42). Delete this file when #2303 closes.
