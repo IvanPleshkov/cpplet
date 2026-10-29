@@ -17,23 +17,32 @@
 #   std/     -nostdinc++ -I std : cpplet's OWN std/ headers under the
 #            oracle, for both triples — the strongest check: the same
 #            std/ that derives everything from the target macros must
-#            satisfy the asserts of each triple under the real compilers;
-#   hosted   the oracle's own library (libstdc++ / glibc), x86_64 only
-#            (no -m32 libc is installed): the expectations themselves
-#            agree with the real toolchain.
+#            satisfy the asserts of each triple under the real compilers.
+#            Every macro cpplet publishes that the oracle does NOT define
+#            (the C-library facts no compiler predefines, `__CPPLET_*`,
+#            design §3.2, and the other compiler's spellings, e.g. clang's
+#            `__INT64_FMTd__` under g++) is taken from `cpplet --target=<t>
+#            --dump-predefined-macros` and `-include`d behind `#ifndef`, so
+#            std/ sees the oracle's own value wherever it has one;
+#   hosted   the oracle's own library (libstdc++ / glibc): the
+#            expectations themselves agree with the real toolchain. x86_64
+#            always; i386 when a -m32 libc is installed (Ubuntu:
+#            libc6-dev-i386 g++-multilib) — otherwise the i386 libc values
+#            stand verified by documentation only, and the script says so.
 #
 # A header-free file is compiled once per triple (freestanding). Every
 # compilation must succeed; a combination that cannot is listed in the
 # skip table below with its reason (a stale entry — one that compiles now —
 # is a FAIL, like the other two oracle scripts).
 #
-# Env: CLANGXX (clang++), GXX (g++), STD (the std/ directory, default
+# Env: CPPLET (./cpplet), CLANGXX (clang++), GXX (g++), STD (the std/ directory, default
 # std — a mutated copy is how the corpus's own power is measured).
 # Exit: 0 all pass; 1 otherwise.
 set -u
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 clangxx=${CLANGXX:-clang++}
 gxx=${GXX:-g++}
+cpplet=${CPPLET:-./cpplet}
 std=${STD:-std}
 [ $# -gt 0 ] || set -- tests/unit/tree_interp/target_t*.in
 
@@ -78,6 +87,26 @@ run() {
     fi
 }
 
+# cpplet's macros as a header for -include, each behind #ifndef.
+for triple in x86_64-unknown-linux-gnu i386-unknown-linux-gnu; do
+    if ! "$cpplet" --target="$triple" --dump-predefined-macros >"$tmp/all-$triple.h" 2>"$tmp/err"; then
+        echo "  FAIL cpplet --target=$triple --dump-predefined-macros: $(cat "$tmp/err")"
+        exit 1
+    fi
+    # (not `__cpplet__`: it means "compiled BY cpplet", which this is not)
+    grep -v '^#define __cpplet__ ' "$tmp/all-$triple.h" \
+        | sed -E 's/^#define ([A-Za-z_][A-Za-z0-9_]*)(.*)$/#ifndef \1\n#define \1\2\n#endif/' \
+        >"$tmp/cpplet-$triple.h"
+done
+hosted32=0
+if printf '#include <ctime>\n#include <cstdint>\n' | "$gxx" -m32 -std=c++23 -fsyntax-only -x c++ - \
+        >/dev/null 2>&1; then
+    hosted32=1
+else
+    echo "  note: no -m32 libc installed — the i386 C-library values (time_t, jmp_buf, …)"
+    echo "        are verified by documentation (glibc's i386 headers), not by a hosted oracle"
+fi
+
 for file in "$@"; do
     has_include=0
     grep -qE '^[[:space:]]*#[[:space:]]*include' "$file" && has_include=1
@@ -91,11 +120,13 @@ for file in "$@"; do
             run "$file" gcc "$triple" freestanding "$gxx" "${gflags[@]}"
             continue
         fi
-        run "$file" clang "$triple" std/ "$clangxx" --target="$triple" -nostdinc++ -I "$std"
-        run "$file" gcc "$triple" std/ "$gxx" "${gflags[@]}" -nostdinc++ -I "$std"
-        if [ "$triple" = x86_64-unknown-linux-gnu ]; then
+        run "$file" clang "$triple" std/ "$clangxx" --target="$triple" -nostdinc++ -I "$std" \
+            -include "$tmp/cpplet-$triple.h"
+        run "$file" gcc "$triple" std/ "$gxx" "${gflags[@]}" -nostdinc++ -I "$std" \
+            -include "$tmp/cpplet-$triple.h"
+        if [ "$triple" = x86_64-unknown-linux-gnu ] || [ $hosted32 -eq 1 ]; then
             run "$file" clang "$triple" hosted "$clangxx" --target="$triple"
-            run "$file" gcc "$triple" hosted "$gxx"
+            run "$file" gcc "$triple" hosted "$gxx" "${gflags[@]}"
         fi
     done
 done

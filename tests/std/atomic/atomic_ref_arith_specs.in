@@ -26,7 +26,8 @@ int main() {
     rf = 8.0f; if (f != 8.0f) return 67;              // 67: operator=(T)
     float back = rf; if (back != 8.0f) return 68;     // 68: operator T()
     if (!rf.is_lock_free()) return 69;                // 69: inherited is_lock_free
-    if (std::atomic_ref<float>::is_always_lock_free) return 70;   // 70: static
+    // 70: static — lock-free like the target's 4-byte atomics (#2300; g++ true)
+    if (!std::atomic_ref<float>::is_always_lock_free) return 70;
     if (std::atomic_ref<float>::required_alignment != alignof(float)) return 71;  // 71
 
     // double

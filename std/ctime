@@ -24,10 +24,13 @@ extern "C" long long __cpplet_time_now();
 
 namespace std {
 
+// The C library's choices for the target (#2300 design §3.2: cpplet's
+// own predefined names — no compiler publishes these): `long` for both
+// on glibc x86.
 // https://en.cppreference.com/w/cpp/chrono/c/time_t
-using time_t = long long;
+using time_t = __CPPLET_TIME_TYPE__;
 // https://en.cppreference.com/w/cpp/chrono/c/clock_t
-using clock_t = long long;
+using clock_t = __CPPLET_CLOCK_TYPE__;
 
 // https://en.cppreference.com/w/cpp/chrono/c/tm
 struct tm {

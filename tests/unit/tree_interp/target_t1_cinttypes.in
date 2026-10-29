@@ -1,0 +1,55 @@
+// #2300 T1 target corpus — <cinttypes>'s PRI* / SCN* conversion strings
+// are glibc's for the triple: derived from the target's `__X_FMTy__`
+// (the typedef's own length modifier), with no modifier in a PRI for a
+// type narrower than int. Run by cpplet on x86_64 and, through
+// tools/target-oracle.sh, by clang++ and g++ for both triples with
+// cpplet's own std/ and with the real glibc. Returns 42 when every check
+// held.
+#include <cinttypes>
+
+constexpr bool streq(const char* a, const char* b) {
+    while (*a != 0 && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+#if defined(__x86_64__)
+#define T_64 "l"     // int64_t, intmax_t: long
+#define T_PTR "l"    // intptr_t: long
+#define T_FAST "l"   // int_fast16_t / int_fast32_t: long
+#elif defined(__i386__)
+#define T_64 "ll"
+#define T_PTR ""
+#define T_FAST ""
+#endif
+
+// printf: narrow types are promoted, so no modifier (glibc).
+static_assert(streq(PRId8, "d") && streq(PRIi16, "i") && streq(PRIu8, "u") && streq(PRIX16, "X"),
+              "PRI narrow");
+static_assert(streq(PRIdLEAST8, "d") && streq(PRIuLEAST16, "u") && streq(PRIxFAST8, "x"),
+              "PRI least / fast8");
+static_assert(streq(PRId32, "d") && streq(PRIu32, "u") && streq(PRIxLEAST32, "x"), "PRI 32");
+static_assert(streq(PRId64, T_64 "d") && streq(PRIu64, T_64 "u") && streq(PRIX64, T_64 "X"),
+              "PRI 64");
+static_assert(streq(PRIdLEAST64, T_64 "d") && streq(PRIoFAST64, T_64 "o"), "PRI least/fast 64");
+static_assert(streq(PRIdMAX, T_64 "d") && streq(PRIuMAX, T_64 "u"), "PRI max");
+static_assert(streq(PRIdPTR, T_PTR "d") && streq(PRIxPTR, T_PTR "x"), "PRI ptr");
+
+// scanf: the exact modifier of the type.
+static_assert(streq(SCNd8, "hhd") && streq(SCNu8, "hhu") && streq(SCNdLEAST8, "hhd"), "SCN 8");
+static_assert(streq(SCNd16, "hd") && streq(SCNxLEAST16, "hx"), "SCN 16");
+static_assert(streq(SCNd32, "d") && streq(SCNo32, "o"), "SCN 32");
+static_assert(streq(SCNd64, T_64 "d") && streq(SCNuMAX, T_64 "u") && streq(SCNxPTR, T_PTR "x"),
+              "SCN 64 / max / ptr");
+
+// The fast types: clang's own <stdint.h> types them short / int — a
+// documented divergence — so only glibc and cpplet are held to glibc's.
+#if !defined(__clang__) || defined(__GLIBC__)
+static_assert(streq(PRIdFAST16, T_FAST "d") && streq(PRIuFAST32, T_FAST "u"), "PRI fast");
+static_assert(streq(SCNdFAST16, T_FAST "d") && streq(SCNxFAST32, T_FAST "x"), "SCN fast");
+#endif
+
+int main() {
+    const char* p = PRId64;
+    if (!streq(p, T_64 "d")) return 50;
+    return 42;
+}

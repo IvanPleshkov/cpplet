@@ -1,0 +1,48 @@
+// #2300 T1 target corpus — the C library's ABI typedefs no compiler
+// predefines, which std/ derives from cpplet's own `__CPPLET_*` facts
+// (design §3.2): `time_t` / `clock_t` are glibc's `long`, `streamoff` is
+// libstdc++'s int64_t, `streamsize` its ptrdiff_t, and `fpos_t` /
+// `jmp_buf` have glibc's size and alignment. Run by cpplet on x86_64 and,
+// through tools/target-oracle.sh, by clang++ and g++ for both triples with
+// cpplet's own std/ and with the real glibc / libstdc++ (i386 hosted when a
+// -m32 libc is installed). Returns 42 when every check held.
+#include <csetjmp>
+#include <cstdio>
+#include <ctime>
+#include <cwchar>
+#include <iosfwd>
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+#if defined(__x86_64__)
+#define T_I64 long
+#define T_PD long
+#define T_JMP 200
+#define T_FPOS 16
+#define T_ALIGN 8
+#elif defined(__i386__)
+#define T_I64 long long
+#define T_PD int
+#define T_JMP 156
+#define T_FPOS 12
+#define T_ALIGN 4
+#endif
+
+static_assert(same<std::time_t, long>::value, "time_t (glibc: long)");
+static_assert(same<std::clock_t, long>::value, "clock_t (glibc: long)");
+static_assert(same<std::streamoff, T_I64>::value, "streamoff (libstdc++: int64_t)");
+static_assert(same<std::streamsize, T_PD>::value, "streamsize (libstdc++: ptrdiff_t)");
+static_assert(sizeof(std::jmp_buf) == T_JMP && alignof(std::jmp_buf) == T_ALIGN, "jmp_buf");
+static_assert(sizeof(std::fpos_t) == T_FPOS && alignof(std::fpos_t) == T_ALIGN, "fpos_t");
+static_assert(sizeof(std::mbstate_t) == 8 && alignof(std::mbstate_t) == 4, "mbstate_t");
+
+int main() {
+    std::time_t t = 0;
+    t += 1;
+    if (t != 1) return 50;
+    std::streamoff off = 1;
+    off <<= 40;
+    if (off >> 40 != 1) return 51;
+    return 42;
+}

@@ -5,7 +5,16 @@
 namespace std {
 
 // https://en.cppreference.com/w/cpp/utility/program/jmp_buf
-using jmp_buf = long long[64];
+// glibc's `struct __jmp_buf_tag[1]`: the target's register save area
+// (`__CPPLET_JMP_BUF_WORDS__` longs, #2300 design §3.2), the signal-mask
+// flag and a 1024-bit `__sigset_t` — so its size is glibc's (200 on
+// x86_64, 156 on i386). Opaque: setjmp / longjmp are stubs.
+struct __jmp_buf_tag {
+    long __jmpbuf[__CPPLET_JMP_BUF_WORDS__];
+    int __mask_was_saved;
+    unsigned long __saved_mask[1024 / (8 * sizeof(unsigned long))];
+};
+using jmp_buf = __jmp_buf_tag[1];
 
 // https://en.cppreference.com/w/cpp/utility/program/setjmp
 int setjmp(jmp_buf env) { throw 0; }

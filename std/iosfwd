@@ -8,7 +8,9 @@ namespace std {
 
 // https://en.cppreference.com/w/cpp/io/fpos
 template<class State> class fpos;
-using streamoff = long long;
+// libstdc++'s `int64_t`: the target's 64-bit type (#2300) — `long` on
+// x86_64, `long long` on i386.
+using streamoff = __INT64_TYPE__;
 using streamsize = ptrdiff_t;
 using streampos = fpos<int>;
 using wstreampos = fpos<int>;

@@ -32,7 +32,12 @@ static_assert(same<std::size_t, unsigned T_P>::value, "size_t is the target's");
 // skipped on #2290; the global C names after <stddef.h> are
 // target_t1_global_c_names, skipped on #2301.)
 static_assert(same<std::ptrdiff_t, T_P>::value, "ptrdiff_t is the target's");
+// clang's own i386 max_align_t is 8-aligned and 24 bytes (a documented
+// divergence; cpplet follows g++). Its std/ run has cpplet's facts.
+#if !(defined(__clang__) && defined(__i386__) && !defined(__CPPLET_MAX_ALIGN_SIZE__))
 static_assert(alignof(std::max_align_t) == 16, "max_align_t");
+static_assert(sizeof(std::max_align_t) == (T_PTR == 8 ? 32 : 48), "max_align_t size (g++)");
+#endif
 static_assert(alignof(std::max_align_t) >= alignof(long double)
                   && alignof(std::max_align_t) >= alignof(long long),
               "max_align_t covers every scalar");

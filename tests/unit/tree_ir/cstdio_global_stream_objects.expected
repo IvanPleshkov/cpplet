@@ -1,8 +1,12 @@
 (Module
   (Class max_align_t
-    (Field __max_align_ll (Int 64 signed))
-    (Field __max_align_ld (Float 128))
+    (Field __max_align_storage (Array (Int 8 unsigned) 32))
     (Methods ~max_align_t))
+  (Class fpos_t
+    (Field __pos (Int 64 signed))
+    (Field __state_count (Int 32 signed))
+    (Field __state_value (Int 32 unsigned))
+    (Methods ~fpos_t))
   (Function operator|= constexpr
     (Returns (Reference (Int 8 unsigned)))
     (Param l (Reference (Int 8 unsigned)))
@@ -390,7 +394,7 @@
   (Function fgetpos
     (Returns (Int 32 signed))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 64 signed)))
+    (Param  (Pointer (Struct fpos_t)))
     (Body
       (Block
         (Throw
@@ -407,7 +411,7 @@
   (Function fsetpos
     (Returns (Int 32 signed))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 64 signed)))
+    (Param  (Pointer (Struct fpos_t)))
     (Body
       (Block
         (Throw
@@ -495,6 +499,11 @@
   (Function max_align_t::~max_align_t
     (Returns (Void))
     (Param this (Pointer (Struct max_align_t)))
+    (Body
+      (Block)))
+  (Function fpos_t::~fpos_t
+    (Returns (Void))
+    (Param this (Pointer (Struct fpos_t)))
     (Body
       (Block)))
   (GlobalVar stdin (Pointer (Void)))

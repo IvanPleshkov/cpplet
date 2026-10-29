@@ -3,11 +3,13 @@
 // C11 <stdatomic.h>. No C++ counterpart -- C++ uses <atomic>. Minimal
 // stub: types as their plain value types, all operations as `throw 0;`
 // placeholders. Each typedef names the type its atomic holds, so its
-// width follows the target's data model (#2295), and the lock-free
-// macros are the target's (#2300, design §3.2).
+// width follows the target's data model (#2295). The ATOMIC_*_LOCK_FREE,
+// ATOMIC_FLAG_INIT and ATOMIC_VAR_INIT macros are <atomic>'s — ONE
+// definition (std/__atomic_lock_free) whichever header comes first (#2300).
 
 #include "cstddef"
 #include "cstdint"
+#include "__atomic_lock_free"
 
 typedef enum memory_order {
     memory_order_relaxed = 0,
@@ -18,19 +20,6 @@ typedef enum memory_order {
     memory_order_seq_cst = 5,
 } memory_order;
 
-#define ATOMIC_BOOL_LOCK_FREE     __GCC_ATOMIC_BOOL_LOCK_FREE
-#define ATOMIC_CHAR_LOCK_FREE     __GCC_ATOMIC_CHAR_LOCK_FREE
-#define ATOMIC_CHAR16_T_LOCK_FREE __GCC_ATOMIC_CHAR16_T_LOCK_FREE
-#define ATOMIC_CHAR32_T_LOCK_FREE __GCC_ATOMIC_CHAR32_T_LOCK_FREE
-#define ATOMIC_WCHAR_T_LOCK_FREE  __GCC_ATOMIC_WCHAR_T_LOCK_FREE
-#define ATOMIC_SHORT_LOCK_FREE    __GCC_ATOMIC_SHORT_LOCK_FREE
-#define ATOMIC_INT_LOCK_FREE      __GCC_ATOMIC_INT_LOCK_FREE
-#define ATOMIC_LONG_LOCK_FREE     __GCC_ATOMIC_LONG_LOCK_FREE
-#define ATOMIC_LLONG_LOCK_FREE    __GCC_ATOMIC_LLONG_LOCK_FREE
-#define ATOMIC_POINTER_LOCK_FREE  __GCC_ATOMIC_POINTER_LOCK_FREE
-
-#define ATOMIC_FLAG_INIT 0
-#define ATOMIC_VAR_INIT(value) (value)
 
 typedef int atomic_flag;
 typedef bool          atomic_bool;

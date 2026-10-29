@@ -419,7 +419,7 @@ inline int __format_float(double v, int prec, bool fixed, bool sci,
     }
     if (neg) { out[len++] = '-'; v = -v; }
     else if (showpos) out[len++] = '+';
-    if (v > 1.7976931348623157e308) {
+    if (v > __DBL_MAX__) {  // the target's largest double (#2300)
         if (upper) { out[len++] = 'I'; out[len++] = 'N'; out[len++] = 'F'; }
         else       { out[len++] = 'i'; out[len++] = 'n'; out[len++] = 'f'; }
         return len;

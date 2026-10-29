@@ -17,11 +17,12 @@ using nullptr_t = decltype(nullptr);
 // "A trivial standard-layout type whose alignment requirement is at least
 // as great as that of every scalar type" ([support.types.layout]/5): the
 // target's largest alignment (`__BIGGEST_ALIGNMENT__`, which on both
-// descriptions is alignof(max_align_t) of g++ — design §3.2), carried by
-// GCC's two members so the size matches g++'s on x86_64 too.
+// descriptions is alignof(max_align_t) of g++ — design §3.2) and g++'s
+// size (`__CPPLET_MAX_ALIGN_SIZE__`: 32 on x86_64, 48 on i386, where
+// GCC's struct has an extra __float128 member). Opaque storage rather than
+// GCC's members, whose preferred alignments cpplet does not model.
 struct max_align_t {
-    alignas(__BIGGEST_ALIGNMENT__) long long __max_align_ll;
-    alignas(__BIGGEST_ALIGNMENT__) long double __max_align_ld;
+    alignas(__BIGGEST_ALIGNMENT__) unsigned char __max_align_storage[__CPPLET_MAX_ALIGN_SIZE__];
 };
 
 // https://en.cppreference.com/w/cpp/types/byte

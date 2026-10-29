@@ -6,6 +6,9 @@
 #include "cstdint"
 #include "type_traits"
 #include "compare"
+// ATOMIC_*_LOCK_FREE, ATOMIC_FLAG_INIT / ATOMIC_VAR_INIT and the
+// `is_always_lock_free` answer: one definition, shared with <stdatomic.h>.
+#include "__atomic_lock_free"
 
 namespace std {
 
@@ -40,7 +43,7 @@ template<class T>
 struct atomic {
     using value_type = T;
     using difference_type = T;
-    static constexpr bool is_always_lock_free = false;
+    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T));
 
     atomic() noexcept = default;
     constexpr atomic(T desired) noexcept : value_(desired) {}
@@ -154,7 +157,7 @@ template<class T>
 struct atomic<T*> {
     using value_type = T*;
     using difference_type = ptrdiff_t;
-    static constexpr bool is_always_lock_free = false;
+    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T*));
 
     // CB-194/195/196 lifted the parser silhouettes that were
     // dropping these methods on the partial spec. The full
@@ -232,7 +235,7 @@ private:
 template<> struct atomic<FP> { \
     using value_type = FP; \
     using difference_type = FP; \
-    static constexpr bool is_always_lock_free = false; \
+    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(FP)); \
     atomic() noexcept = default; \
     constexpr atomic(FP d) noexcept : value_(d) {} \
     atomic(const atomic&) = delete; \
@@ -337,7 +340,7 @@ template<class T>
 struct __atomic_ref_base {
     using value_type = T;
     static constexpr size_t required_alignment = alignof(T);
-    static constexpr bool is_always_lock_free = false;
+    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T));
     explicit __atomic_ref_base(T& r) noexcept : p_(&r) {}
     __atomic_ref_base(const __atomic_ref_base&) noexcept = default;
     __atomic_ref_base& operator=(const __atomic_ref_base&) = delete;
@@ -378,7 +381,7 @@ template<class T>
 struct atomic_ref : __atomic_ref_base<T> {
     using value_type = T;
     static constexpr size_t required_alignment = alignof(T);
-    static constexpr bool is_always_lock_free = false;
+    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T));
     using __atomic_ref_base<T>::__atomic_ref_base;
     atomic_ref(const atomic_ref&) noexcept = default;
     atomic_ref& operator=(const atomic_ref&) = delete;
@@ -420,7 +423,7 @@ template<> struct atomic_ref<FP> : __atomic_ref_arith<FP> { \
     using value_type = FP; \
     using difference_type = value_type; \
     static constexpr size_t required_alignment = alignof(FP); \
-    static constexpr bool is_always_lock_free = false; \
+    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(FP)); \
     using __atomic_ref_arith<FP>::__atomic_ref_arith; \
     using __atomic_ref_arith<FP>::p_; \
     atomic_ref(const atomic_ref&) noexcept = default; \
@@ -439,7 +442,7 @@ struct atomic_ref<T*> {
     using value_type = T*;
     using difference_type = ptrdiff_t;
     static constexpr size_t required_alignment = alignof(T*);
-    static constexpr bool is_always_lock_free = false;
+    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T*));
     explicit atomic_ref(T*& r) noexcept : p_(&r) {}
     atomic_ref(const atomic_ref&) noexcept = default;
     atomic_ref& operator=(const atomic_ref&) = delete;
@@ -544,19 +547,6 @@ using atomic_uintptr_t     = atomic<uintptr_t>;
 using atomic_signed_lock_free = atomic<int>;
 using atomic_unsigned_lock_free = atomic<unsigned int>;
 
-#define ATOMIC_BOOL_LOCK_FREE      0
-#define ATOMIC_CHAR_LOCK_FREE      0
-#define ATOMIC_CHAR8_T_LOCK_FREE   0
-#define ATOMIC_CHAR16_T_LOCK_FREE  0
-#define ATOMIC_CHAR32_T_LOCK_FREE  0
-#define ATOMIC_WCHAR_T_LOCK_FREE   0
-#define ATOMIC_SHORT_LOCK_FREE     0
-#define ATOMIC_INT_LOCK_FREE       0
-#define ATOMIC_LONG_LOCK_FREE      0
-#define ATOMIC_LLONG_LOCK_FREE     0
-#define ATOMIC_POINTER_LOCK_FREE   0
-#define ATOMIC_FLAG_INIT           {}
-#define ATOMIC_VAR_INIT(value)     value
 
 template<class T> void atomic_store(atomic<T>* obj, T desired) noexcept { obj->store(desired); }
 template<class T> void atomic_store_explicit(atomic<T>* obj, T desired, memory_order order) noexcept { obj->store(desired, order); }

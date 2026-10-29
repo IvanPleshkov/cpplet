@@ -1,0 +1,22 @@
+// #2300 T1 — <stdatomic.h> and <atomic> share ONE definition of the
+// lock-free answers (std/__atomic_lock_free, from the target's
+// __GCC_ATOMIC_*_LOCK_FREE): whichever header comes first, the macros,
+// `is_always_lock_free` and `is_lock_free()` agree (cpplet's atomics are
+// genuinely lock-free: its cooperative scheduler never pre-empts one).
+// Before, <stdatomic.h> said 2 and <atomic> 0, and the include order
+// decided. g++ 42.
+#include <stdatomic.h>
+#include <atomic>
+
+static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_POINTER_LOCK_FREE == 2, "macros");
+static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2, "macros");
+
+int main() {
+    if (!std::atomic<int>::is_always_lock_free) return 50;
+    if (!std::atomic<long long>::is_always_lock_free) return 51;
+    if (!std::atomic<int*>::is_always_lock_free) return 52;
+    std::atomic<int> a{0};
+    if (!a.is_lock_free()) return 53;
+    if (sizeof(atomic_size_t) != sizeof(std::size_t)) return 54;
+    return 42;
+}

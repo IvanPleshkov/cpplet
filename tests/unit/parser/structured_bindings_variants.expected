@@ -20,15 +20,10 @@
             (ParenExpr
               (IntegerLit 16))
             (VarDecl
-              (BuiltinType long long int)
-              (NameRef __max_align_ll)))
-          (DeclModifierList
-            (TokenKw alignas)
-            (ParenExpr
-              (IntegerLit 16))
-            (VarDecl
-              (BuiltinType long double)
-              (NameRef __max_align_ld)))))
+              (ArrayType
+                (BuiltinType unsigned char)
+                (IntegerLit 32))
+              (NameRef __max_align_storage)))))
       (EnumDecl class
         (NameRef byte)
         (BuiltinType unsigned char))

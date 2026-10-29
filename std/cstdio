@@ -10,7 +10,16 @@ namespace std {
 // https://en.cppreference.com/w/cpp/io/c/FILE
 using FILE = void;
 // https://en.cppreference.com/w/cpp/io/c/fpos_t
-using fpos_t = long long;
+// glibc's `struct _G_fpos_t { __off_t __pos; __mbstate_t __state; }` —
+// the position in the target's `off_t` (#2300 design §3.2) and an 8-byte
+// conversion state (an int count and a 4-byte value), so its size and
+// alignment are glibc's (16 / 8 on x86_64, 12 / 4 on i386). Opaque: only
+// the fgetpos / fsetpos stubs use it.
+struct fpos_t {
+    __CPPLET_OFF_TYPE__ __pos;
+    int __state_count;
+    unsigned int __state_value;
+};
 
 // https://en.cppreference.com/w/cpp/io/c/std_streams
 extern FILE* stdin;
