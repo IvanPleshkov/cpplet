@@ -264,8 +264,8 @@ report-only otherwise. The target corpus
 with cpplet's OWN std/ (`-nostdinc++ -I std`, plus cpplet's macros the
 oracle lacks `-include`d behind `#ifndef`) and with the real libstdc++ /
 glibc: x86_64 always, i386 when a -m32 libc is installed (Ubuntu
-`libc6-dev-i386 g++-multilib`; the T1 landing machine has it, CI does
-not, and the script then says the i386 libc values are verified by
+`libc6-dev-i386 g++-multilib`, which CI installs; in CI its absence is a
+FAIL, elsewhere the script says the i386 libc values are verified by
 documentation only) — so the i386 expectations of the std/ derivation
 are checked before cpplet can compile for i386.
 

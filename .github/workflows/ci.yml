@@ -21,13 +21,17 @@ jobs:
       - name: Harness self-test
         run: tests/run-harness-selftest.sh
       # #2300 — every fact of src/target/ against the real compilers:
-      # `cpplet --target=T --dump-target` compiled by clang++ --target=T
-      # and g++ (-m32 for i386). Needs clang++ and g++ (both on the
-      # ubuntu-latest image); no multilib package — the script falls back
-      # to -ffreestanding when the target's libc headers are missing, and
-      # a missing compiler FAILS loudly rather than skipping.
+      # `cpplet --target=T --dump-target` and `--dump-predefined-macros`
+      # compiled by clang++ --target=T and g++ (-m32 for i386), and the
+      # target corpus (tests/unit/tree_interp/target_t*.in) with both.
+      # The 32-bit glibc / libstdc++ (libc6-dev-i386, g++-multilib) gives
+      # the corpus its HOSTED i386 leg; tools/target-corpus-oracle.sh
+      # FAILS in CI without it rather than degrading to documentation. A
+      # missing compiler FAILS loudly rather than skipping.
       - name: Target description oracle
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libc6-dev-i386 g++-multilib
           clang++ --version | head -1
           g++ --version | head -1
           tools/target-oracle.sh

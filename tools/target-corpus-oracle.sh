@@ -28,7 +28,9 @@
 #            expectations themselves agree with the real toolchain. x86_64
 #            always; i386 when a -m32 libc is installed (Ubuntu:
 #            libc6-dev-i386 g++-multilib) — otherwise the i386 libc values
-#            stand verified by documentation only, and the script says so.
+#            stand verified by documentation only, and the script says so;
+#            in CI (`$CI` / `$GITHUB_ACTIONS` set) a missing -m32 libc is a
+#            FAIL, since the workflow installs it.
 #
 # A header-free file is compiled once per triple (freestanding). Every
 # compilation must succeed; a combination that cannot is listed in the
@@ -102,6 +104,11 @@ hosted32=0
 if printf '#include <ctime>\n#include <cstdint>\n' | "$gxx" -m32 -std=c++23 -fsyntax-only -x c++ - \
         >/dev/null 2>&1; then
     hosted32=1
+elif [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # In CI the hosted i386 leg is REQUIRED (the workflow installs it): a
+    # missing -m32 libc must not silently turn the check into documentation.
+    echo "  FAIL: no -m32 libc in CI — install libc6-dev-i386 g++-multilib (the CI workflow does)"
+    exit 1
 else
     echo "  note: no -m32 libc installed — the i386 C-library values (time_t, jmp_buf, …)"
     echo "        are verified by documentation (glibc's i386 headers), not by a hosted oracle"

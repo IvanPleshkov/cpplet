@@ -1,9 +1,10 @@
 // #2303 — a function-template parameter spelled through a std alias of a
 // builtin (`std::vector<std::ptrdiff_t>`, and since #2300 T1 also
 // `std::vector<std::size_t>`), called with `{}` after the builtin spelling
-// was instantiated, files a decoy instance and the call is unresolved.
+// was instantiated, filed a decoy instance and the call was unresolved.
 // The shape of find_field_path / find_subobject_path in
-// src/backends/cps_interp/cps_interp.cpp (the T1 ladder's two gains).
+// src/backends/cps_interp/cps_interp.cpp (the T1 ladder's two gains,
+// gone since the #2303 fix).
 // g++ 42.
 #include <cstddef>
 #include <vector>
