@@ -57,32 +57,37 @@ semantic passes reach it through the compilation context, and the IR
 "current target" — two compilations of different targets in one process
 must work (the harness runs many tests in one process, #906).
 
-**As landed (T2): the semantics compilation context is the
-`SymbolTable`.** It is constructed FROM the target (`SymbolTable
-st(target)` — no default constructor; the self-interp probes name
-`target::default_target()` themselves, as they already did for
-`lower_to_ir`) and exposes `st.target_info()`. The semantic rules of §3.1 take
-the `TargetInfo` as an explicit argument. What is NOT threaded is a
-handful of context-free entry points that have no `SymbolTable` and are
-called from everywhere — the constant folder (`try_fold_constant` and
-family, 19 call sites in 9 files), the canonical key speller
-(`canonical::spell`, 48 call sites in 13 files, recursing through
-`substitute`), and the AST `sizeof` (`sizeof_of_type_ast`, 15 sites).
-Those read `semantics::compilation_target()`, which the SymbolTable
-INSTALLS for its own lifetime (an RAII binding that nests and restores,
-src/semantics/builtin_kinds.h): every pass, lowering and the
-context-free helpers of one compilation see that compilation's target,
-and sequential or nested compilations of different targets each see
-their own. A read with no SymbolTable alive is a loud internal error,
-never a default — so this is not a "current target" in the sense this
-section forbids (a process-wide default a consumer could fall back to),
-but the compilation context made reachable from code that has no handle
-on it, exactly as `canonical::InstanceLookupScope` already is. Threading
-an explicit `TargetInfo&` through the speller and the substituter
-instead would change ~80 signatures and every recursion inside them for
-no difference in what any caller can observe.
+**As landed (T2): the target flows explicitly — there is no
+process-wide target** (owner's decision on the T2 review, 2026-10-31,
+which replaced a first cut that installed one in a RAII binding). The
+semantics compilation context is the `SymbolTable`: it is constructed
+FROM the target (`SymbolTable st(target)`, no default constructor; the
+self-interp probes name `target::default_target()` themselves, as they do
+for `lower_to_ir`) and answers `st.target_info()`. Every §3.1 rule takes
+the `TargetInfo` as an explicit argument, and every caller passes the one
+its own context holds — never a default:
 
-## 3. `TargetInfo` — the language-neutral layer
+- code that has the table: `st.target_info()` (deduce, overload,
+  intrinsics, specialize, instantiate, apply_ctad, the validate_* passes);
+- code that holds only a Declaration or a Scope (the qualified-lookup
+  walk, the instance-scope speller): `target_of(scope)` — the table
+  stamps `Scope::target_info` on every scope it makes;
+- the constant folder: its `EvalCtx` is built from a target (required
+  constructor argument), and its public entry points take one
+  (`try_fold_constant`, `sizeof_of_type_ast`, `nttp_value`,
+  `nttp_literal_type`, `fold_template_arg`, `stamp_literal_as_type`,
+  `fold_nttp_argument_as_type`, `enumerator_value`,
+  `enum_underlying_type`, `underlying_type_for`, …); its per-EnumDecl
+  memo belongs to one target;
+- the canonical key speller: `canonical::Contract::target_info`, set by
+  every preset (`registry_key(ti)`, `as_registered(ti, …)`, …), so a key
+  is always spelled for the compilation that asks; the per-argument
+  spellers (`SpellRef`) receive it;
+- `substitute(…, ti)`; fold_variable_templates' `TargetMaps` and
+  overload.cpp's `StructuralTypeIdentity` are built from a target;
+- the IR lowering: `module_->target.info`.
+
+## 3. `TargetInfo` — the language-neutral layer## 3. `TargetInfo` — the language-neutral layer
 
 `TargetInfo` is **data**, not behaviour: a plain struct built by the
 target registry, queried on hot paths (interpreter arithmetic), so
@@ -235,10 +240,30 @@ Decisions (2026-10-31):
   enumeration's range rather than by its storage type (T3), so it is a
   separate defect, reported with T2; the corpus pins only the cases both
   readings agree on.
-- A literal no standard candidate holds (`18446744073709551615` with no
-  suffix) would need an extended integer type ([lex.icon]/4); it gets the
-  first unsigned counterpart of a candidate that holds it — the pre-T2
-  answer and g++'s "integer constant is so large that it is unsigned".
+- A literal no type of its candidate list can represent
+  (`9223372036854775808`, `18446744073709551615` without `u`, with or
+  without `l` / `ll`; `2147483648z` on ILP32) is **ill-formed**
+  ([lex.icon]/4: only an extended integer type could hold it, and cpplet
+  has none, #2304). `integer_literal_kind` answers no type and the
+  `validate_integer_literals` pass reports an error at the literal (T2
+  review N1). Neither compiler's extension is taken: g++ gives such a
+  decimal literal `__int128` with a pedantic warning, clang `unsigned long
+  long` with a warning. (The first T2 cut silently typed it `unsigned
+  long`; its "matches g++" claim was wrong.)
+- A synthesised integer literal (the folder's result, a non-type argument
+  stamped with its parameter's type) states its KIND exactly
+  (`kIntLitExactKind` + the kind in `int_literal_form`), so a negative
+  value is not misread as a source magnitude above INT64_MAX, and a
+  `short` / `char` / `wchar_t` argument keeps its PARAMETER's type
+  ([temp.arg.nontype]/2, T2 review N2); the folder promotes where it reads.
+- Every front-end fold of `sizeof` / `sizeof...` is a `std::size_t`
+  literal of the target (T2 review B2), and so is the length argument a
+  string-literal operator is ranked with (N3).
+- The narrowing pass ([dcl.init.list]/7) evaluates an integral constant
+  with the ONE folder and fits it with the target's widths, naming the
+  constant's own type (B1); floating narrowing is judged by
+  floating-point conversion RANK, the format's digits only deciding the
+  7.3 constant-value exception (N4).
 - A user-defined literal is a call: the constant folder no longer folds
   `13_x` to 13.
 - **`compilation_supports` stays closed for i386** (src/driver/run.cpp).
