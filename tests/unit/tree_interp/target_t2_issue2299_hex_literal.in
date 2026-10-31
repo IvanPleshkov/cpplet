@@ -1,0 +1,33 @@
+// #2299 (T2, #2300) — [lex.icon]/3, Table 8: an unsuffixed binary / octal /
+// hexadecimal literal takes the first of int, unsigned int, long, unsigned
+// long, … that holds its value, while a DECIMAL one skips the unsigned
+// types. The lexer used to drop the base, so every typer read the decimal
+// list and `0x80000000` was a `long` (sizeof 8, g++ 4). The issue's repro,
+// with the per-triple answer for the decimal literal; the `!same<…>::v`
+// test of the original is spelled through a named constant (that
+// expression shape does not parse under cpplet — a separate parser bug).
+// No header: compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check its number.
+using U = unsigned;
+template <class T, class V> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+
+#if defined(__x86_64__)
+#define T_DEC 8      // 2147483648 is a `long`
+#elif defined(__i386__)
+#define T_DEC 8      // … a `long long` (long is 32 bits)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+int main() {
+    if (sizeof(0x80000000) != 4) return 50;
+    constexpr bool hex_is_unsigned = same<decltype(0x80000000), U>::v;
+    if (!hex_is_unsigned) return 51;
+    if (sizeof(020000000000) != 4) return 52;
+    if (sizeof(2147483648) != T_DEC) return 53;   // decimal: a signed type
+    if (sizeof(0b10000000000000000000000000000000) != 4) return 54;
+    auto x = 0xFFFFFFFF;
+    if (x + 1 != 0) return 55;                    // unsigned int wraps
+    return 42;
+}

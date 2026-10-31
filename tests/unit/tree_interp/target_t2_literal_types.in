@@ -1,0 +1,101 @@
+// #2300 T2 target corpus — the type of an integer literal ([lex.icon]/3,
+// Table 8: the base-dependent candidate lists and the suffixes u / l /
+// ll / z and their `u` forms), of a floating literal ([lex.fcon]/1) and
+// of a character literal ([lex.ccon]), with the answer each triple must
+// give. cpplet types every literal through ONE rule over the target's
+// widths (semantics::integer_literal_kind_of); this file pins it in
+// static_asserts (the constant folder, deduction) and at run time (the
+// IR's `sizeof` of the same literals). No header: valid freestanding for
+// every oracle — tools/target-corpus-oracle.sh compiles it with clang++
+// and g++ for both triples. Returns 42 when every check held; a failing
+// run-time check returns its number (50 upward).
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+#if defined(__x86_64__)
+// LP64: `long` is 64 bits, so the decimal ladder stops at `long`.
+#define T_L64 long                  // the first 64-bit signed candidate
+#define T_UL64 unsigned long        // … and unsigned one
+#define T_SZ unsigned long          // std::size_t
+#define T_SSZ long                  // its signed counterpart (`z`)
+#define T_LONG 8
+#define T_HEX_L long                // 0x80000000l: `long` holds 2^31
+#elif defined(__i386__)
+// ILP32: `long` is 32 bits, so a value past `unsigned int` skips it.
+#define T_L64 long long
+#define T_UL64 unsigned long long
+#define T_SZ unsigned int
+#define T_SSZ int
+#define T_LONG 4
+#define T_HEX_L unsigned long       // … here only `unsigned long` does
+#else
+#error "target corpus: unknown triple"
+#endif
+
+// ---- decimal: int, long, long long --------------------------------------
+static_assert(same<decltype(0), int>::value, "0");
+static_assert(same<decltype(2147483647), int>::value, "INT_MAX");
+static_assert(same<decltype(2147483648), T_L64>::value, "INT_MAX + 1 (decimal: no unsigned)");
+static_assert(same<decltype(4294967295), T_L64>::value, "UINT_MAX decimal");
+static_assert(same<decltype(4294967296), T_L64>::value, "2^32");
+static_assert(same<decltype(9223372036854775807), T_L64>::value, "INT64_MAX");
+
+// ---- binary / octal / hex: int, unsigned, long, unsigned long, … (#2299)
+static_assert(same<decltype(0x7FFFFFFF), int>::value, "hex INT_MAX");
+static_assert(same<decltype(0x80000000), unsigned>::value, "hex INT_MAX + 1 is unsigned");
+static_assert(same<decltype(020000000000), unsigned>::value, "octal INT_MAX + 1");
+static_assert(same<decltype(0b10000000000000000000000000000000), unsigned>::value, "binary 2^31");
+static_assert(same<decltype(0xFFFFFFFF), unsigned>::value, "hex UINT_MAX");
+static_assert(same<decltype(0x100000000), T_L64>::value, "hex 2^32");
+static_assert(same<decltype(0x7FFFFFFFFFFFFFFF), T_L64>::value, "hex INT64_MAX");
+static_assert(same<decltype(0x8000000000000000), T_UL64>::value, "hex 2^63 is unsigned");
+static_assert(same<decltype(0xFFFFFFFFFFFFFFFF), T_UL64>::value, "hex UINT64_MAX");
+
+// ---- suffixes -----------------------------------------------------------
+static_assert(same<decltype(1u), unsigned>::value, "u");
+static_assert(same<decltype(4294967295u), unsigned>::value, "UINT_MAX u");
+static_assert(same<decltype(4294967296u), T_UL64>::value, "2^32 u");
+static_assert(same<decltype(1l), long>::value, "l");
+static_assert(same<decltype(2147483648l), T_L64>::value, "2^31 l");
+static_assert(same<decltype(1ul), unsigned long>::value, "ul");
+static_assert(same<decltype(4294967296ul), T_UL64>::value, "2^32 ul");
+static_assert(same<decltype(0x80000000l), T_HEX_L>::value, "hex 2^31 l");
+static_assert(same<decltype(1ll), long long>::value, "ll");
+static_assert(same<decltype(0x8000000000000000ll), unsigned long long>::value, "hex 2^63 ll");
+static_assert(same<decltype(1ull), unsigned long long>::value, "ull");
+static_assert(same<decltype(1z), T_SSZ>::value, "z: signed size_t");
+static_assert(same<decltype(1uz), T_SZ>::value, "uz: size_t");
+static_assert(same<decltype(sizeof 0), T_SZ>::value, "sizeof is size_t");
+
+// ---- floating and character literals ------------------------------------
+static_assert(same<decltype(1.0), double>::value, "1.0");
+static_assert(same<decltype(1.0f), float>::value, "1.0f");
+static_assert(same<decltype(1.0L), long double>::value, "1.0L");
+static_assert(same<decltype('a'), char>::value, "'a'");
+static_assert(same<decltype(L'a'), wchar_t>::value, "L'a'");
+static_assert(same<decltype(u8'a'), char8_t>::value, "u8'a'");
+static_assert(same<decltype(u'a'), char16_t>::value, "u'a'");
+static_assert(same<decltype(U'a'), char32_t>::value, "U'a'");
+
+int main() {
+    // The IR's types of the same literals (sizeof is folded by lowering).
+    if (sizeof(0x80000000) != sizeof(unsigned)) return 50;
+    if (sizeof(2147483648) != sizeof(T_L64)) return 51;
+    if (sizeof(0x100000000) != sizeof(T_L64)) return 52;
+    if (sizeof(1l) != T_LONG) return 53;
+    if (sizeof(1z) != sizeof(T_SZ)) return 54;
+    if (sizeof(1.0f) != sizeof(float)) return 55;
+    if (sizeof(1.0L) != sizeof(long double)) return 56;
+    if (sizeof(L'a') != sizeof(wchar_t)) return 57;
+    // `auto` deduces the literal's type.
+    auto h = 0x80000000;
+    // (A named constant: `if (!same<decltype(h), …>::value)` itself does
+    // not parse under cpplet — a separate parser bug, see the T2 report.)
+    constexpr bool h_unsigned = same<decltype(h), unsigned>::value;
+    if (!h_unsigned) return 58;
+    if (h + h != 0) return 59;               // unsigned wraps at its width
+    auto d = 2147483648;
+    if (d + d != 4294967296) return 60;      // a 64-bit signed type
+    return 42;
+}

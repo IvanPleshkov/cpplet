@@ -50,6 +50,7 @@ std=${STD:-std}
 
 # file-basename|oracle|triple|config|reason   (oracle/triple/config may be *)
 skips='
+target_t2_enum_underlying|*|*|std/|std/type_traits is written over the cpplet intrinsics (`__is_void(T)`, …), which neither oracle defines — the hosted configuration (libstdc++) checks this file
 '
 
 tmp=$(mktemp -d)

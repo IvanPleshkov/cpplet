@@ -1,0 +1,123 @@
+// #2300 T2 target corpus — the integral promotions ([conv.prom]/1-2, /5, /6:
+// bool, char and short to `int`; `wchar_t` / `char8_t` / `char16_t` /
+// `char32_t` to the FIRST of int, unsigned int, long, … that holds all
+// their values) and the usual arithmetic conversions ([expr.arith.conv]
+// /1.5, whose "the signed type can represent every value of the unsigned
+// one" leg is a WIDTH comparison: `long + unsigned int` is `long` on
+// LP64 and `unsigned long` on ILP32), plus the shift rule ([expr.shift]
+// /1: the promoted LEFT operand's type). cpplet answers them through ONE
+// rule over the target's widths (semantics::promoted_int_kind,
+// usual_arithmetic_int_kind); pinned here in deduction (`decltype`) and
+// at run time (the values the operations produce). No header: valid
+// freestanding for every oracle (tools/target-corpus-oracle.sh, clang++
+// and g++, both triples). Returns 42 when every check held; a failing
+// run-time check returns its number (50 upward).
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+#if defined(__x86_64__)
+#define T_L_PLUS_U long                     // long holds every unsigned int
+#define T_LL_PLUS_UL unsigned long long     // long long does not hold unsigned long
+#define T_UL_MINUS 18446744073709551615ull  // (unsigned long)-1
+#elif defined(__i386__)
+#define T_L_PLUS_U unsigned long            // same width: the unsigned type wins
+#define T_LL_PLUS_UL long long              // long long holds every unsigned long
+#define T_UL_MINUS 4294967295ull
+#else
+#error "target corpus: unknown triple"
+#endif
+
+bool b = true;
+char c = 'a';
+signed char sc = 1;
+unsigned char uc = 200;
+short s = 1;
+unsigned short us = 65535;
+wchar_t w = L'a';
+char8_t c8 = u8'a';
+char16_t c16 = u'a';
+char32_t c32 = U'a';
+int i = -1;
+unsigned u = 1;
+long l = -1;
+unsigned long ul = 1;
+long long ll = -1;
+unsigned long long ull = 1;
+
+// ---- [conv.prom] -------------------------------------------------------
+static_assert(same<decltype(+b), int>::value, "bool");
+static_assert(same<decltype(+c), int>::value, "char");
+static_assert(same<decltype(+sc), int>::value, "signed char");
+static_assert(same<decltype(+uc), int>::value, "unsigned char");
+static_assert(same<decltype(+s), int>::value, "short");
+static_assert(same<decltype(+us), int>::value, "unsigned short: int holds it");
+static_assert(same<decltype(+w), int>::value, "wchar_t (32-bit signed)");
+static_assert(same<decltype(+c8), int>::value, "char8_t");
+static_assert(same<decltype(+c16), int>::value, "char16_t");
+static_assert(same<decltype(+c32), unsigned>::value, "char32_t: int cannot hold it");
+static_assert(same<decltype(-u), unsigned>::value, "unsigned is not promoted");
+static_assert(same<decltype(~l), long>::value, "long is not promoted");
+static_assert(same<decltype(L'a' + 0), int>::value, "wchar_t literal + int");
+static_assert(same<decltype(U'a' + 0), unsigned>::value, "char32_t literal + int");
+static_assert(same<decltype(c16 + c16), int>::value, "char16_t + char16_t");
+
+// ---- [conv.prom]/5: a bit-field promotes by its WIDTH --------------------
+struct Bits {
+    unsigned u3 : 3;
+    unsigned u31 : 31;
+    unsigned u32 : 32;
+    long long s5 : 5;
+    unsigned long long u40 : 40;
+};
+Bits bits;
+static_assert(same<decltype(bits.u3 + 0), int>::value, "unsigned:3 -> int");
+static_assert(same<decltype(+bits.u31), int>::value, "unsigned:31 -> int");
+static_assert(same<decltype(+bits.u32), unsigned>::value, "unsigned:32 -> unsigned");
+static_assert(same<decltype(bits.s5 + 0), int>::value, "long long:5 -> int");
+static_assert(same<decltype(+bits.u40), unsigned long long>::value, "40 bits: no promotion");
+
+// ---- [expr.arith.conv]/1.5 ---------------------------------------------
+static_assert(same<decltype(i + u), unsigned>::value, "int + unsigned");
+static_assert(same<decltype(l + u), T_L_PLUS_U>::value, "long + unsigned int (WIDTH)");
+static_assert(same<decltype(ll + ul), T_LL_PLUS_UL>::value, "long long + unsigned long (WIDTH)");
+static_assert(same<decltype(l + ul), unsigned long>::value, "long + unsigned long");
+static_assert(same<decltype(ll + u), long long>::value, "long long + unsigned");
+static_assert(same<decltype(ll + ull), unsigned long long>::value, "long long + unsigned long long");
+static_assert(same<decltype(l + ll), long long>::value, "long + long long");
+static_assert(same<decltype(c32 + i), unsigned>::value, "char32_t + int");
+static_assert(same<decltype(us + u), unsigned>::value, "unsigned short + unsigned");
+static_assert(same<decltype(true ? l : u), T_L_PLUS_U>::value, "conditional arms");
+
+// ---- [expr.shift]/1: the promoted left operand --------------------------
+static_assert(same<decltype(1 << 2L), int>::value, "int << long");
+static_assert(same<decltype(c << 1ull), int>::value, "char << unsigned long long");
+static_assert(same<decltype(u >> 1L), unsigned>::value, "unsigned >> long");
+
+// The folder: the same rules in constant expressions.
+static_assert(-1L < 1u == (sizeof(long) > sizeof(unsigned)), "long vs unsigned compare");
+static_assert((0u - 1u) == 4294967295u, "unsigned wraps at its width");
+static_assert((unsigned long)-1 == T_UL_MINUS, "unsigned long width");
+
+int main() {
+    // The IR computes in the same types.
+    auto lu = l + u;     // -1 + 1
+    if (lu != 0) return 50;
+    if (sizeof(lu) != sizeof(T_L_PLUS_U)) return 51;
+    constexpr bool lu_type = same<decltype(lu), T_L_PLUS_U>::value;
+    if (!lu_type) return 52;
+    auto lc = l < u;     // -1 < 1 in the common type
+    if (lc != (sizeof(long) > sizeof(unsigned))) return 53;
+    auto wp = w + 0;
+    constexpr bool wp_int = same<decltype(wp), int>::value;
+    if (!wp_int) return 54;
+    auto sh = 1 << 2L;
+    if (sizeof(sh) != sizeof(int)) return 55;
+    if (+uc != 200) return 56;
+    bits.u3 = 7;
+    auto bf = bits.u3 - 8;   // int arithmetic: -1
+    if (bf >= 0) return 57;
+    constexpr bool bf_int = same<decltype(bf), int>::value;
+    if (!bf_int) return 58;
+    return 42;
+}

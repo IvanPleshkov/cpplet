@@ -1,0 +1,34 @@
+// #2290 (T2, #2300) — [expr.add]/5: the difference of two pointers has
+// type std::ptrdiff_t — the target's `ptrdiff_type` (`long` on x86_64,
+// `int` on i386). Both semantics (deduction, `decltype`) and the IR
+// (`sizeof`, the run-time width of `auto n = p - q`) typed it as a 32-bit
+// `int`. The issue's repro, with the per-triple answer. No header:
+// compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check its number.
+template <class T, class U> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+
+#if defined(__x86_64__)
+#define T_PTRDIFF long
+#elif defined(__i386__)
+#define T_PTRDIFF int
+#else
+#error "target corpus: unknown triple"
+#endif
+
+static_assert(sizeof(T_PTRDIFF) == sizeof(void*), "ptrdiff_t is pointer-wide");
+
+int a[4];
+
+int main() {
+    int* p = a + 3;
+    int* q = a;
+    if (sizeof(p - q) != sizeof(T_PTRDIFF)) return 50;
+    constexpr bool is_ptrdiff = same<decltype(p - q), T_PTRDIFF>::v;
+    if (!is_ptrdiff) return 51;
+    auto n = p - q;
+    if (sizeof(n) != sizeof(T_PTRDIFF)) return 52;
+    if (n != 3) return 53;
+    if (q - p != -3) return 54;
+    return 42;
+}

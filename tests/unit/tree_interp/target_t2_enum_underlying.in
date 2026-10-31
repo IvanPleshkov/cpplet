@@ -1,0 +1,74 @@
+// #2300 T2 target corpus — the underlying type of an enumeration
+// ([dcl.enum]/5, /7) and its integral promotion ([conv.prom]/3-4), with
+// the answer each triple must give. Without a fixed type the underlying
+// type is the first of int, unsigned int, long, unsigned long, long long,
+// unsigned long long that holds every enumerator — by the TARGET's widths:
+// a value past `unsigned int` makes it `long` on LP64 and `long long` on
+// ILP32 (cpplet: semantics::unfixed_enum_underlying_kind, the ONE rule
+// storage and promotion share). An enumeration whose values are all
+// non-negative is pinned here only where cpplet and the oracles agree:
+// g++ and clang store such an enumeration in the first UNSIGNED type
+// that holds it (`enum { a = 1 }` is `unsigned int`, `enum { a = 1LL <<
+// 32 }` `unsigned long`) while cpplet takes the ladder in order (`int`,
+// `long`) — an oracle divergence reported with T2, independent of the
+// target. The PROMOTED type ([conv.prom]/3, from the enumeration's
+// // value range) is the same for both readings and is pinned for all.
+// Checked by clang++ and g++ for both triples, with cpplet's std/ and the
+// real libstdc++ (tools/target-corpus-oracle.sh). Returns 42 when every
+// check held; a failing run-time check returns its number (50 upward).
+#include <type_traits>
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+#if defined(__x86_64__)
+#define T_WIDE long                  // first signed kind past 32 bits
+#define T_UWIDE unsigned long
+#elif defined(__i386__)
+#define T_WIDE long long
+#define T_UWIDE unsigned long long
+#else
+#error "target corpus: unknown triple"
+#endif
+
+enum Neg { neg_a = -1, neg_b = 1 };
+enum Big { big_a = 0x80000000 };                    // past int, fits unsigned
+enum Mixed { mixed_a = -1, mixed_b = 0x80000000 };  // needs a wider signed type
+enum Huge { huge_a = 0x100000000 };                 // past unsigned int
+enum HugeNeg { hn_a = -0x100000000LL };
+enum Top { top_a = 0xFFFFFFFFFFFFFFFFull };         // only a 64-bit unsigned
+enum class Scoped { s_a };
+enum Fixed : unsigned char { fixed_a = 200 };
+enum FixedL : long { fixedl_a = 1 };
+
+static_assert(same<std::underlying_type_t<Neg>, int>::value, "negative values: int");
+static_assert(same<std::underlying_type_t<Big>, unsigned>::value, "2^31: unsigned int");
+static_assert(same<std::underlying_type_t<Mixed>, T_WIDE>::value, "-1 and 2^31: wider signed");
+static_assert(same<std::underlying_type_t<HugeNeg>, T_WIDE>::value, "-2^32");
+static_assert(same<std::underlying_type_t<Top>, T_UWIDE>::value, "2^64 - 1");
+static_assert(same<std::underlying_type_t<Scoped>, int>::value, "scoped: int");
+static_assert(same<std::underlying_type_t<Fixed>, unsigned char>::value, "fixed");
+static_assert(same<std::underlying_type_t<FixedL>, long>::value, "fixed long");
+
+// [conv.prom]/3-4: an unscoped enumeration promotes to the first type of
+// the ladder holding its values (no fixed type), or as its fixed type.
+static_assert(same<decltype(+neg_a), int>::value, "Neg promotes to int");
+static_assert(same<decltype(+big_a), unsigned>::value, "Big promotes to unsigned");
+static_assert(same<decltype(+mixed_a), T_WIDE>::value, "Mixed promotes wider");
+static_assert(same<decltype(+huge_a), T_WIDE>::value, "Huge: its VALUES fit the signed type");
+static_assert(same<decltype(+fixed_a), int>::value, "unsigned char base promotes to int");
+static_assert(same<decltype(+fixedl_a), long>::value, "long base");
+static_assert(same<decltype(mixed_a + 0), T_WIDE>::value, "Mixed + int");
+
+int main() {
+    Mixed m = mixed_b;
+    if (sizeof(m) != sizeof(T_WIDE)) return 50;
+    if (sizeof(Huge) != sizeof(T_WIDE)) return 51;   // both readings: 8 / 8
+    if (sizeof(Big) != sizeof(unsigned)) return 52;
+    auto p = +mixed_a;
+    if (p != -1) return 53;
+    if (sizeof(p) != sizeof(T_WIDE)) return 54;
+    if (mixed_b != 0x80000000) return 55;
+    if (sizeof(+fixed_a) != sizeof(int)) return 56;
+    return 42;
+}

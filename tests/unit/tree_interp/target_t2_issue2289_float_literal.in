@@ -1,0 +1,32 @@
+// #2289 (T2, #2300) — [lex.fcon]/1: a floating literal's type is its
+// suffix's — `1.0f` a float, `1.0L` a long double, `1.0` a double. Both
+// semantics and the IR now ask the ONE rule (semantics::
+// floating_literal_kind_of); the IR used to type every floating literal
+// `Float(64)`, so `sizeof(1.0f)` and `sizeof(1.0L)` were 8 while
+// `decltype(1.0f)` was `float`. The issue's repro, plus the literal in a
+// constant initialiser (the lowering's constexpr folds typed it the same
+// way). `long double` is 16 bytes on x86_64 and 12 on i386 — asked of the
+// compiler itself, never spelled. The IR's long-double IDENTITY is T3's
+// (#2300 §5). No header: compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check its number.
+template <class T, class U> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+
+constexpr float kf = 1.5f;
+constexpr long double kl = 2.5L;
+
+int main() {
+    if (sizeof(1.0f) != 4) return 50;
+    if (sizeof(1.0L) != sizeof(long double)) return 51;
+    constexpr bool f_is_float = same<decltype(1.0f), float>::v;
+    if (!f_is_float) return 52;
+    constexpr bool l_is_ld = same<decltype(1.0L), long double>::v;
+    if (!l_is_ld) return 53;
+    auto x = 1.0f;
+    if (sizeof(x) != 4) return 54;
+    if (sizeof(1.0) != sizeof(double)) return 55;
+    if (sizeof(kf) != sizeof(float)) return 56;
+    if (sizeof(kl) != sizeof(long double)) return 57;
+    if (kf + kf != 3.0f) return 58;
+    return 42;
+}

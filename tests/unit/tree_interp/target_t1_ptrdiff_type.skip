@@ -1,1 +1,0 @@
-#2290 — a pointer difference `p - q` is typed `int` (32-bit) in both semantics and IR, not `std::ptrdiff_t` (the target's `__PTRDIFF_TYPE__`, `long` on x86_64); the std/ side this file pins is right and passes under clang++ / g++ for both triples (tools/target-corpus-oracle.sh). Delete this file when #2290 closes (target step T2).
