@@ -189,7 +189,7 @@ Scope* alias_target_scope(const Declaration* d) {
 Scope* alias_target_scope_hop(const Declaration* d, int hops) {
     if (!d || !d->ast_node || !d->owning_scope) return nullptr;
     // The alias's own table names the target its key is spelled for.
-    const target::TargetInfo& ti = target_of(*d->owning_scope);
+    const ::target::TargetInfo& ti = target_of(*d->owning_scope);
     const Node& a = *d->ast_node;
     const Node* target = nullptr;
     if (a.kind == NodeKind::UsingAliasDecl && a.children.size() >= 2) {
@@ -325,7 +325,7 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
         const Node& leaf =
             canonical::template_id_head_leaf(*target->children[0]);
         auto spell_one = [](const Node& n, std::string& o,
-                            const target::TargetInfo& ti) {
+                            const ::target::TargetInfo& ti) {
             return spell_type_canonical(n, o, ti);
         };
         std::string canon;
@@ -401,7 +401,7 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
                         if (ok2) {
                             auto spell_filled =
                                 [](const Node& n, std::string& o,
-                                   const target::TargetInfo& ti) {
+                                   const ::target::TargetInfo& ti) {
                                     return
                                         spell_type_canonical_with_defaults(
                                             n, o, ti);
