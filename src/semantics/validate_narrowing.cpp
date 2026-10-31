@@ -26,16 +26,30 @@ DiagnosticLocation loc_of(const Node& n) {
     return loc;
 }
 
-// A fundamental arithmetic type reduced to the three properties
-// [dcl.init.list]/7 actually asks about: floating vs integral, the
-// value range, and signedness. `bits` is an integer kind's WIDTH and a
-// floating kind's PRECISION (significand digits) — the two are never
-// compared to each other numerically across the is_float boundary.
+// A fundamental arithmetic type reduced to the properties
+// [dcl.init.list]/7 asks about: floating vs integral, the value range
+// and signedness of an integer KIND (`bits` is its width), and for a
+// floating kind its floating-point conversion RANK ([conv.rank]/2,
+// `bits`: float < double < long double — 7.2 is a rank rule, never a
+// representation one, T2 N4) plus the format's significand digits
+// (`digits`), which only the 7.3 constant-value exception reads. Width
+// and rank are never compared across the is_float boundary.
 struct Scalar {
     bool is_float = false;
     int bits = 0;
     bool is_unsigned = false;
+    int digits = 0;
 };
+
+// [conv.rank]/2 among the three standard floating types.
+int floating_conversion_rank(target::FloatKind f) {
+    switch (f) {
+        case target::FloatKind::Float:      return 0;
+        case target::FloatKind::Double:     return 1;
+        case target::FloatKind::LongDouble: return 2;
+        default:                            return -1;
+    }
+}
 
 // T2 (#2300) — through the ONE mapping (`int_kind_of` / `float_kind_of`,
 // builtin_kinds.h) and the compilation's target: widths, signedness
@@ -49,7 +63,7 @@ bool classify_builtin(const Node* t, Scalar& out, const target::TargetInfo& ti) 
         const unsigned w = semantics::int_width(*k, ti);
         if (w == 0) return false;
         out = Scalar{false, static_cast<int>(w),
-                     !semantics::int_is_signed(*k, ti)};
+                     !semantics::int_is_signed(*k, ti), 0};
         return true;
     }
     if (t->keyword_id != KeywordId::Float && t->keyword_id != KeywordId::Double) {
@@ -57,9 +71,10 @@ bool classify_builtin(const Node* t, Scalar& out, const target::TargetInfo& ti) 
     }
     const std::optional<target::FloatKind> f = semantics::float_kind_of(*t, ti);
     if (!f) return false;
+    const int rank = floating_conversion_rank(*f);
     const int digits = target::format_params(ti.float_format(*f)).mant_dig;
-    if (digits <= 0) return false;   // a format with no binary parameters
-    out = Scalar{true, digits, false};
+    if (rank < 0 || digits <= 0) return false;   // no binary parameters
+    out = Scalar{true, rank, false, digits};
     return true;
 }
 
@@ -91,8 +106,11 @@ bool integer_range_covers(const Scalar& src, const Scalar& dst) {
     return false;                                     // signed -> unsigned
 }
 
-// Does the constant `v` fit in the integral type `dst`?
-bool constant_fits(std::int64_t v, const Scalar& dst) {
+// Does the constant fit in the integral type `dst`? `v` is the value,
+// or — `v_is_u64` — the bit pattern of a value above INT64_MAX (the
+// folder's representation of a 64-bit unsigned constant).
+bool constant_fits(std::int64_t v, bool v_is_u64, const Scalar& dst) {
+    if (v_is_u64) return dst.is_unsigned && dst.bits >= 64;
     if (dst.is_unsigned) {
         if (v < 0) return false;
         if (dst.bits >= 64) return true;
@@ -104,30 +122,46 @@ bool constant_fits(std::int64_t v, const Scalar& dst) {
     return v >= -limit && v <= limit - 1;
 }
 
-// An integral constant the pass can evaluate exactly. Unary `+`/`-` on
-// a literal is folded; nothing else counts as constant here, which is
-// what keeps the [dcl.init.list]/7 carve-out from being over-applied.
-bool integral_constant(const Node* e, std::int64_t& out) {
+// An integral constant the pass evaluates EXACTLY, with its TYPE: an
+// integer literal, or an expression over literals the ONE constant
+// folder reduces (`-1u`, `-0x80000000`, `1 << 40`) — the folder types
+// every literal by the ONE [lex.icon]/3 rule and computes in the
+// promoted / common type on the target (T2 B1: this pass used to read a
+// literal's `int_value` as an int64 and negate it typeless, so `-1u`
+// was -1 and `0xFFFFFFFFFFFFFFFF` was -1 too). A name, a character or
+// boolean literal is not judged here (the name leg below decides names).
+struct TypedConstant {
+    std::int64_t value = 0;
+    bool is_u64 = false;          // `value` is a 64-bit unsigned pattern
+    target::IntKind kind = target::IntKind::Int;
+};
+bool integral_constant(const Node* e, const target::TargetInfo& ti,
+                       TypedConstant& out) {
     e = peel_parens(e);
     if (!e) return false;
-    if (e->kind == NodeKind::UnaryOp && e->children.size() == 1
-        && e->children[0]
-        && (e->punct_id == PunctuatorId::Plus
-            || e->punct_id == PunctuatorId::Minus)) {
-        std::int64_t inner = 0;
-        if (!integral_constant(e->children[0].get(), inner)) return false;
-        out = (e->punct_id == PunctuatorId::Minus) ? -inner : inner;
-        return true;
+    switch (e->kind) {
+        case NodeKind::IntegerLit:
+        case NodeKind::UnaryOp:
+        case NodeKind::BinaryOp:
+            break;
+        default:
+            return false;
     }
-    // Only `IntegerLit` — a `CharLit` keeps its content in `text`, not in
-    // `int_value`, and a character/boolean source never narrows to any
-    // integral type wide enough to be worth the risk of reading a payload
-    // this pass has not verified.
-    if (e->kind == NodeKind::IntegerLit) {
-        out = e->int_value;
-        return true;
+    NodePtr folded;
+    const Node* lit = e;
+    if (e->kind != NodeKind::IntegerLit) {
+        folded = semantics::try_fold_constant(*e, ti);
+        lit = folded.get();
     }
-    return false;
+    if (!lit || lit->kind != NodeKind::IntegerLit) return false;
+    const std::optional<target::IntKind> k =
+        semantics::integer_literal_kind_of(*lit, ti);
+    if (!k) return false;
+    out.kind = *k;
+    out.value = lit->int_value;
+    out.is_u64 = !semantics::int_is_signed(*k, ti)
+        && semantics::int_width(*k, ti) >= 64 && lit->int_value < 0;
+    return true;
 }
 
 // Is `e` a floating-point literal (possibly signed)? The *value* is not
@@ -242,17 +276,14 @@ void check_var_decl(const Node& n, Scope* current, const SymbolTable& st,
     }
 
     // [dcl.init.list]/7.4 — an integral constant is narrowing only when
-    // the value does not survive the conversion.
-    std::int64_t value = 0;
-    if (integral_constant(elem, value)) {
-        if (!dst.is_float && !constant_fits(value, dst)) {
-            // A decimal integer literal takes the first of int / long
-            // that holds it ([lex.icon]); name that in the message so
-            // the text lines up with what other compilers print.
-            const Scalar as_int{false, 32, false};
-            report(diag, *elem,
-                   constant_fits(value, as_int) ? "int" : "long int",
-                   *type_n);
+    // the value does not survive the conversion. The message names the
+    // constant's own type (the [lex.icon]/3 one for a literal), as g++
+    // and clang do: `int a{0x80000000}` narrows from 'unsigned int'.
+    TypedConstant c;
+    if (integral_constant(elem, st.target_info(), c)) {
+        if (!dst.is_float && !constant_fits(c.value, c.is_u64, dst)) {
+            const NodePtr src_t = semantics::int_kind_type_node(c.kind, *elem);
+            report(diag, *elem, spell_builtin(*src_t), *type_n);
         }
         return;
     }
@@ -339,14 +370,14 @@ bool list_conversion_provably_narrows(const Node& expression,
             const bool high_unsigned = src.is_unsigned && src.bits >= 64
                                        && *value < 0;
             if (!dst.is_float) {
-                if (high_unsigned) return !(dst.is_unsigned && dst.bits >= 64);
-                return !constant_fits(*value, dst);
+                return !constant_fits(*value, high_unsigned, dst);
             }
-            // A binary floating format represents an integer exactly
-            // when its significant bits fit the significand (`dst.bits`,
-            // the target format's digits). Avoid a host float round
-            // trip (and any overflowing integer conversion).
-            const int precision = dst.bits;
+            // [dcl.init.list]/7.3 — a binary floating format represents
+            // an integer exactly when its significant bits fit the
+            // significand (`dst.digits`, the target format's). Avoid a
+            // host float round trip (and any overflowing integer
+            // conversion).
+            const int precision = dst.digits;
             std::uint64_t magnitude = static_cast<std::uint64_t>(*value);
             if (!src.is_unsigned && *value < 0) magnitude = 0 - magnitude;
             if (!magnitude) return false;
@@ -376,4 +407,25 @@ bool list_conversion_provably_narrows(const Node& expression,
 
 void validate_narrowing(SymbolTable& st, Diagnostics& diag, Node& root) {
     walk(root, &st.root(), st, diag);
+}
+
+namespace {
+void check_integer_literals(const Node& n, const target::TargetInfo& ti,
+                            Diagnostics& diag) {
+    if (n.kind == NodeKind::IntegerLit && n.ud_suffix.empty()
+        && !n.literal_magnitude_overflow
+        && !semantics::integer_literal_kind_of(n, ti)) {
+        diag.error(loc_of(n), "integer literal is too large to be represented "
+                              "in any of its allowed types ([lex.icon]/4: "
+                              "cpplet has no extended integer type)");
+    }
+    for (const auto& c : n.children) {
+        if (c) check_integer_literals(*c, ti, diag);
+    }
+}
+}  // namespace
+
+void validate_integer_literals(SymbolTable& st, Diagnostics& diag,
+                               const Node& root) {
+    check_integer_literals(root, st.target_info(), diag);
 }

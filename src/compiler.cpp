@@ -1262,6 +1262,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("validate_void_usage", validate_void_usage(st, diagnostics_, *root));
     STEP("validate_undeclared_names", validate_undeclared_names(st, diagnostics_, *root));
     STEP("validate_narrowing", validate_narrowing(st, diagnostics_, *root));
+    STEP("validate_integer_literals", validate_integer_literals(st, diagnostics_, *root));
     STEP("validate_pointer_init", validate_pointer_init(st, diagnostics_, *root));
     STEP("validate_member_access", validate_member_access(st, diagnostics_, *root));
     STEP("validate_const_correctness", validate_const_correctness(st, diagnostics_, *root));

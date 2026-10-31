@@ -967,7 +967,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // literal is a CALL ([lex.ext]/2), never its spelled value.
             const std::optional<IntKind> k = integer_literal_kind_of(expr, ti);
             if (!k) return {};
-            return int_of(ti, expr.int_value, *k);
+            // The folder carries promoted types (a stamped `short` / `char`
+            // literal is an `int` the moment it takes part in arithmetic).
+            return int_of(ti, convert_to_int_kind(expr.int_value, *k, ti),
+                          promoted_int_kind(*k, ti));
         }
         case NodeKind::CharLit:
             return eval_char_literal(ti, expr);
@@ -1271,10 +1274,12 @@ bool stamp_literal_as_type(Node& lit, const Node& type, const target::TargetInfo
     // stamped).
     const std::optional<IntKind> k = int_kind_of(*t);
     if (!k || *k == IntKind::Bool) return false;
-    const IntKind ity = promoted_ity(ti, *t);
-    if (!int_kind_fits_folder(ity, ti)) return false;
+    // [temp.arg.nontype]/2: the argument has the PARAMETER's type — its
+    // own, not the promoted one (T2 review N2: `template <short N>` makes
+    // `auto x = N;` a `short`).
+    if (!int_kind_fits_folder(*k, ti)) return false;
     lit.int_value = narrow_to_builtin(ti, lit.int_value, *t);
-    return stamp_int_literal_kind(lit, ity);
+    return stamp_int_literal_kind(lit, *k);
 }
 
 // w11-r3 — the same rule for an argument that is NOT an integer

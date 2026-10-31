@@ -1,0 +1,36 @@
+// #2300 T2 review B1 — [dcl.init.list]/7.4: an integral CONSTANT in a
+// braced initializer narrows only when its value does not survive the
+// conversion, and that value is the constant's own, typed by the ONE
+// literal rule ([lex.icon]/3) and computed in its promoted type: `-1u` is
+// 4294967295 (it fits `unsigned`), `0xFFFFFFFFFFFFFFFF` is a 64-bit
+// unsigned value (it fits `unsigned long long`). cpplet's narrowing pass
+// used to read a literal's payload as an int64 and negate it typeless, so
+// every declaration below was rejected (cpplet exit 1, g++ / clang 42).
+// The rejections the same rule must keep are in
+// narrowing_typed_constants_diagnosed. No header: compiled by clang++ and
+// g++ for both triples (tools/target-corpus-oracle.sh). Returns 42.
+#if defined(__x86_64__)
+#define T_UL64 unsigned long          // a 64-bit unsigned type
+#elif defined(__i386__)
+#define T_UL64 unsigned long long
+#else
+#error "target corpus: unknown triple"
+#endif
+
+int main() {
+    unsigned long long a{0xFFFFFFFFFFFFFFFF};
+    unsigned long long b{18446744073709551615ull};
+    T_UL64 c{0x8000000000000000};
+    unsigned d{-1u};
+    unsigned long e{-1ul};
+    unsigned f{0xFFFFFFFF};
+    long long g{-0x7FFFFFFFFFFFFFFF - 1};
+    if (a != 18446744073709551615ull) return 50;
+    if (b != a) return 51;
+    if (c != 9223372036854775808ull) return 52;
+    if (d != 4294967295u) return 53;
+    if (e + 1 != 0) return 54;
+    if (f != 4294967295u) return 55;
+    if (g >= 0) return 56;
+    return 42;
+}

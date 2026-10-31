@@ -44,3 +44,12 @@ bool list_conversion_provably_narrows(const Node& expression,
 // is left alone on purpose. Coverage is partial by construction, but a
 // diagnostic implies a genuinely ill-formed program.
 void validate_narrowing(SymbolTable& st, Diagnostics& diag, Node& root);
+
+// [lex.icon]/4 — an integer literal that no type of its candidate list
+// can represent is ill-formed when no extended integer type can (cpplet
+// has none, #2304): `9223372036854775808`, `18446744073709551615` (no
+// `u`), `2147483648z` on ILP32. One error per such literal, at its
+// position (T2 review N1; `semantics::integer_literal_kind_of` answers
+// nullopt for it, so it has no type anywhere else either). A user-defined
+// literal is a call and is not judged.
+void validate_integer_literals(SymbolTable& st, Diagnostics& diag, const Node& root);

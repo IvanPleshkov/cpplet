@@ -1,0 +1,27 @@
+// #2300 T2 review N2 — [temp.arg.nontype]/2: a non-type template argument
+// is a converted constant of the PARAMETER's type, so inside the instance
+// `N` of `template <short N>` is a `short` and `C` of `template <char C>` a
+// `char`, not their promoted `int`; arithmetic on them promotes as usual.
+// cpplet substituted a literal stamped with the PROMOTED type (the literal
+// encoding could not say `short` / `char`), so `auto x = N;` was 4 bytes.
+// (`auto x = N;` with an `int` / `unsigned` parameter keeps its own,
+// separate defect: decltype(x) is folded in the uninstantiated primary,
+// #2312 — so it is not pinned here.) No header: compiled by clang++ and
+// g++ for both triples (tools/target-corpus-oracle.sh). Returns 42; a
+// failing check returns its number (50 upward).
+template <short N> int s() { auto x = N; return sizeof(x); }
+template <char C> int c() { auto x = C; return sizeof(x); }
+template <short N> int sp() { auto x = N + 0; return sizeof(x); }
+template <unsigned short N> int us() { auto x = N; return sizeof(x) == sizeof(short) && x == 65535 ? 1 : 0; }
+template <signed char C> int sc() { auto x = C; return sizeof(x) == 1 && x < 0 ? 1 : 0; }
+template <wchar_t W> int w() { auto x = W; return sizeof(x); }
+
+int main() {
+    if (s<5>() != sizeof(short)) return 50;
+    if (c<65>() != 1) return 51;
+    if (sp<5>() != sizeof(int)) return 52;
+    if (us<65535>() != 1) return 53;
+    if (sc<-3>() != 1) return 54;
+    if (w<66>() != sizeof(wchar_t)) return 55;
+    return 42;
+}

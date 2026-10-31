@@ -1,0 +1,20 @@
+// #2300 T2 review N1 — [lex.icon]/4: an integer literal that no type of
+// its candidate list can represent is ill-formed unless an extended
+// integer type can, and cpplet has none (#2304). A decimal literal's list
+// is signed only (int, long, long long — with `l` / `ll` a suffix of it),
+// so 2^63 and 2^64 - 1 fit none of them. cpplet used to type them
+// `unsigned long` silently (exit 42); it now rejects each one. A hex
+// literal's list admits the unsigned types, so `0xFFFFFFFFFFFFFFFF` is an
+// `unsigned long` and accepted. (g++ gives such a decimal literal
+// `__int128` with a pedantic warning, clang `unsigned long long` with a
+// warning: both are extensions cpplet does not take — design §3.1.)
+
+int main() {
+    auto a = 9223372036854775808;
+    auto b = 18446744073709551615;
+    auto c = 9223372036854775808ll;
+    auto d = 18446744073709551615l;
+    auto e = 0xFFFFFFFFFFFFFFFF;
+    (void)a; (void)b; (void)c; (void)d; (void)e;
+    return 42;
+}

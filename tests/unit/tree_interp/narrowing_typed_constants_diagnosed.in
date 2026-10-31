@@ -1,0 +1,14 @@
+// #2300 T2 review B1 — the rejections the typed-constant narrowing rule
+// keeps ([dcl.init.list]/7.4), named by the constant's OWN type as g++ and
+// clang name it: `0x80000000` is an `unsigned int` ([lex.icon]/3, a hex
+// literal past INT_MAX), and so is `-0x80000000` (the negation of an
+// unsigned value is unsigned: 2147483648), which does not fit `int` —
+// g++ and clang reject it; cpplet accepted it while it negated the
+// payload as a plain int64. The accepted cases are in
+// target_t2_narrowing_constants. Three diagnostics, in source order.
+
+int a{0x80000000};
+int b{-0x80000000};
+unsigned c{-1};
+
+int main() { return 42; }

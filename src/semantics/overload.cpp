@@ -15247,10 +15247,12 @@ void resolve_udl(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagn
     // integer literal as the length argument; only its TYPE matters
     // to the picker (same trick as the postfix `operator++` dummy),
     // the real length is computed by the lowerer.
+    // [lex.ext]/5: the length is a `std::size_t` — the target's
+    // `size_type` (T2 review N3; it was `unsigned long long`).
     Node length_arg;
     if (lit.kind == NodeKind::StringLit) {
         length_arg.kind = NodeKind::IntegerLit;
-        length_arg.type_modifiers = kTypeModUnsigned | kTypeModLongLong;
+        semantics::stamp_int_literal_kind(length_arg, st.target_info().size_type);
         args.push_back(&length_arg);
     }
     PickResult pick = pick_best(functions, args, st, scope);

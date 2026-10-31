@@ -340,13 +340,9 @@ std::optional<IntKind> integer_literal_kind(std::uint64_t magnitude,
     for (int i = 0; i < n; ++i) {
         if (int_kind_holds_value(cands[i], bits, is_u64, ti)) return cands[i];
     }
-    // No candidate holds it: an extended integer type would ([lex.icon]/4),
-    // which cpplet does not model — the first unsigned counterpart that
-    // holds it (see the header).
-    for (int i = 0; i < n; ++i) {
-        const IntKind uk = target::unsigned_counterpart(cands[i]);
-        if (int_kind_holds_value(uk, bits, is_u64, ti)) return uk;
-    }
+    // No candidate holds it: [lex.icon]/4 — only an extended integer type
+    // could, and cpplet has none (#2304), so the literal has no type and
+    // the program is ill-formed (`validate_integer_literals` reports it).
     return std::nullopt;
 }
 
@@ -358,13 +354,14 @@ std::optional<IntKind> integer_literal_kind_of(const Node& lit,
     IntLiteralForm form;
     form.is_unsigned = (lit.type_modifiers & kTypeModUnsigned) != 0;
     if (lit.int_literal_form & kIntLitExactKind) {
-        // A synthesised literal: the suffix IS the type, whatever the
+        // A synthesised literal: its kind is stated exactly, whatever the
         // (possibly negative) value — `stamp_int_literal_kind`.
-        const bool ll = (lit.type_modifiers & kTypeModLongLong) != 0;
-        const bool l = (lit.type_modifiers & kTypeModLong) != 0;
-        if (ll) return form.is_unsigned ? IntKind::ULongLong : IntKind::LongLong;
-        if (l) return form.is_unsigned ? IntKind::ULong : IntKind::Long;
-        return form.is_unsigned ? IntKind::UInt : IntKind::Int;
+        const unsigned idx = static_cast<unsigned>(lit.int_literal_form)
+                             >> kIntLitKindShift;
+        if (idx >= 1 && idx <= target::kIntKindCount) {
+            return static_cast<IntKind>(idx - 1);
+        }
+        return std::nullopt;   // malformed stamp: no type, never a guess
     }
     form.non_decimal = (lit.int_literal_form & kIntLitNonDecimal) != 0;
     if (lit.int_literal_form & kIntLitSizeSuffix) {
@@ -379,21 +376,27 @@ std::optional<IntKind> integer_literal_kind_of(const Node& lit,
 }
 
 bool stamp_int_literal_kind(Node& lit, IntKind k) {
+    // The suffix that spells `k` where one does (so a dump and a re-read
+    // agree); a kind no suffix names — a character type, `short` — has
+    // none, and the stamped kind alone carries it (T2 review N2: an NTTP
+    // of type `short` / `char` substitutes a literal OF THAT TYPE, not of
+    // its promoted one).
     std::uint8_t m = 0;
     switch (k) {
-        case IntKind::Int:       break;
         case IntKind::UInt:      m = kTypeModUnsigned; break;
         case IntKind::Long:      m = kTypeModLong; break;
         case IntKind::ULong:     m = kTypeModLong | kTypeModUnsigned; break;
         case IntKind::LongLong:  m = kTypeModLongLong; break;
         case IntKind::ULongLong: m = kTypeModLongLong | kTypeModUnsigned; break;
-        default:
-            return false;
+        case IntKind::Bool:      return false;   // a BoolLit's, not a literal's
+        default:                 break;
     }
     lit.type_modifiers = static_cast<std::uint8_t>(
         (lit.type_modifiers
          & ~(kTypeModUnsigned | kTypeModLong | kTypeModLongLong)) | m);
-    lit.int_literal_form = kIntLitExactKind;   // the suffix alone decides
+    lit.int_literal_form = static_cast<std::uint8_t>(
+        kIntLitExactKind
+        | ((static_cast<unsigned>(k) + 1) << kIntLitKindShift));
     return true;
 }
 

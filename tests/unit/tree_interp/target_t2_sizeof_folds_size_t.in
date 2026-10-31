@@ -1,0 +1,28 @@
+// #2300 T2 review B2 — every `sizeof` / `sizeof...` the front end folds
+// to a literal is a `std::size_t` ([expr.sizeof]/1,6; the target's
+// `size_type`), so its arithmetic is unsigned: `sizeof...(Ts) - 3` with
+// one element wraps and is > 0, and so is `sizeof(T) - 5` in a concept.
+// cpplet folded both to a bare `int` literal (substitute.cpp's
+// `sizeof...(pack)`, constraint.cpp's `fold_sizeof_in_place`), so `n` was
+// 4 bytes, `w<int>()` false and `Big<int>` unsatisfied. No header:
+// compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check 50 upward.
+template <class T, class U> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+
+template <class... Ts> int g() {
+    auto n = sizeof...(Ts);
+    return sizeof(n);
+}
+template <class... Ts> bool w() { return sizeof...(Ts) - 3 > 0; }
+template <class T> concept Big = (sizeof(T) - 5 > 0);
+static_assert(Big<int>, "sizeof(int) - 5 is a huge size_t");
+template <class T> requires Big<T> int pick(T) { return 1; }
+template <class T> int pick(T) { return 2; }
+
+int main() {
+    if (g<int, char>() != sizeof(sizeof(int))) return 50;
+    if (!w<int>()) return 51;
+    if (pick(1) != 1) return 52;
+    return 42;
+}

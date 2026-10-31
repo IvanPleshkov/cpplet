@@ -1,0 +1,4 @@
+<unknown>:13:14: error: integer literal is too large to be represented in any of its allowed types ([lex.icon]/4: cpplet has no extended integer type)
+<unknown>:14:14: error: integer literal is too large to be represented in any of its allowed types ([lex.icon]/4: cpplet has no extended integer type)
+<unknown>:15:14: error: integer literal is too large to be represented in any of its allowed types ([lex.icon]/4: cpplet has no extended integer type)
+<unknown>:16:14: error: integer literal is too large to be represented in any of its allowed types ([lex.icon]/4: cpplet has no extended integer type)

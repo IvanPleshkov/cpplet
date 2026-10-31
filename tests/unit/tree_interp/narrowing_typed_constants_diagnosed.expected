@@ -1,0 +1,3 @@
+<unknown>:10:7: error: narrowing conversion from 'unsigned int' to 'int' in a braced initializer
+<unknown>:11:7: error: narrowing conversion from 'unsigned int' to 'int' in a braced initializer
+<unknown>:12:12: error: narrowing conversion from 'int' to 'unsigned int' in a braced initializer

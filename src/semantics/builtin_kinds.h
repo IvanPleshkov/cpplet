@@ -123,11 +123,13 @@ target::IntKind usual_arithmetic_int_kind(target::IntKind a, target::IntKind b,
 // signed type corresponding to `std::size_t` and `uz` `std::size_t`
 // itself), the base picks the decimal list or the binary / octal / hex
 // one (which also admits the unsigned types), and the value picks the
-// first candidate that holds it. A magnitude no candidate holds would
-// need an extended integer type ([lex.icon]/4), which cpplet does not
-// model: it gets the first UNSIGNED counterpart of a candidate that holds
-// it (g++'s "integer constant is so large that it is unsigned", and the
-// pre-T2 answer) — nullopt only when not even that exists.
+// first candidate that holds it. A magnitude no candidate holds has NO
+// type (nullopt): [lex.icon]/4 allows only an extended integer type
+// there, cpplet has none (#2304), so such a literal makes the program
+// ill-formed — `validate_integer_literals` (validate_narrowing.h)
+// reports it as an error. (g++ instead gives an unsuffixed decimal
+// `__int128` with a pedantic warning, clang `unsigned long long` with a
+// warning; cpplet takes neither extension — design §3.1.)
 enum class IntLiteralSize : std::uint8_t { None, Long, LongLong, Size };
 struct IntLiteralForm {
     bool is_unsigned = false;     // `u` / `U`
@@ -147,14 +149,14 @@ std::optional<target::IntKind> integer_literal_kind_of(
 
 // The IntegerLit encoding of an integral VALUE of kind `k`, for the
 // passes that synthesise one (the constant folder, an NTTP argument
-// stamped with its parameter's type): the suffix that names `k` (`u`,
-// `l`, `ul`, `ll`, `ull`, none for `int`) plus `kIntLitExactKind`, so
-// `integer_literal_kind_of` reads `k` back for every value — a negative
-// one included (a source literal's magnitude is negative only above
-// INT64_MAX, which the ladder reads as a 64-bit unsigned value).
-// False — the node untouched — for a kind no suffix names (narrower than
-// `int`, a character type, `bool`, a 128-bit kind): an integer literal
-// can never have such a type.
+// stamped with its parameter's type): `kIntLitExactKind` plus the kind
+// itself in `int_literal_form` (and the suffix that names it, where one
+// does), so `integer_literal_kind_of` reads `k` back for every value — a
+// negative one included (a source literal's magnitude is negative only
+// above INT64_MAX). Every integer kind can be stamped — `short`, `char`,
+// `wchar_t` included (a non-type argument has its PARAMETER's type,
+// [temp.arg.nontype]/2) — except `bool`, which is a BoolLit's (false,
+// the node untouched).
 bool stamp_int_literal_kind(Node& lit, target::IntKind k);
 
 // [lex.ccon] / [lex.string]: the type of a character literal, and of the

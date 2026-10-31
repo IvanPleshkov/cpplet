@@ -1,6 +1,7 @@
 #include "semantics/constraint.h"
 
 #include "parser/ast.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
@@ -2224,6 +2225,13 @@ void fold_sizeof_in_place(Node& n, const LayoutCtx& ctx, const target::TargetInf
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
     n.int_value = sz;
+    // [expr.sizeof]/6: a `std::size_t` — the target's `size_type`, stated
+    // exactly (T2 B2: the bare literal read as an `int`, so `sizeof(T) - 5
+    // > 0` was a signed compare). The node was a SizeofExpr / SizeofType:
+    // clear the payload a literal reads.
+    n.ud_suffix = {};
+    n.type_modifiers = 0;
+    semantics::stamp_int_literal_kind(n, ti.size_type);
 }
 
 // Substitute one atom, run the one-shot variable-template / value-

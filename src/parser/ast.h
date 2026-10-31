@@ -339,6 +339,9 @@ inline constexpr std::uint8_t kTypeModLongLong = 1 << 4;
 inline constexpr std::uint8_t kIntLitNonDecimal = 1 << 0;
 inline constexpr std::uint8_t kIntLitSizeSuffix = 1 << 1;
 inline constexpr std::uint8_t kIntLitExactKind  = 1 << 2;
+// With `kIntLitExactKind`, bits 3..7 hold the stamped `target::IntKind`
+// plus one (0 = none).
+inline constexpr unsigned kIntLitKindShift = 3;
 
 struct Node;
 using NodePtr = std::unique_ptr<Node>;
