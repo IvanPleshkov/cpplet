@@ -1054,7 +1054,7 @@ bool try_match_spec_list(SymbolTable& st,
             && target->children[0]
             && (target->children[0]->kind == NodeKind::SizeofExpr
                  || target->children[0]->kind == NodeKind::SizeofType)) {
-            NodePtr syn = semantics::size_t_type_node(*target, st.target());
+            NodePtr syn = semantics::size_t_type_node(*target, st.target_info());
             const Node* raw = syn.get();
             out.mapping_storage.push_back(std::move(syn));
             return raw;

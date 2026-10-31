@@ -35,7 +35,11 @@ public:
     SymbolTable(const SymbolTable&) = delete;
     SymbolTable& operator=(const SymbolTable&) = delete;
 
-    const target::TargetInfo& target() const { return target_.info; }
+    // Not `target()`: a member named like the namespace `target` is what
+    // cpplet's own qualified lookup still trips on (a nested-name-specifier
+    // `target::` inside the class finds the member function), and this TU
+    // is self-interpreted.
+    const target::TargetInfo& target_info() const { return target_.info; }
 
     // c6f4b — the pipeline's instance registry, READ-ONLY and
     // non-owning, for the one inference path that has no registry

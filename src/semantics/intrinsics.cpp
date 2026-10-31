@@ -2784,7 +2784,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (!t || t->kind != NodeKind::BuiltinType) return 0;
         if (const std::optional<target::IntKind> k = semantics::int_kind_of(*t)) {
             if (out_is_arithmetic) *out_is_arithmetic = true;
-            return semantics::int_is_signed(*k, st.target()) ? +1 : -1;
+            return semantics::int_is_signed(*k, st.target_info()) ? +1 : -1;
         }
         switch (t->keyword_id) {
             case KeywordId::Float:

@@ -61,7 +61,7 @@ must work (the harness runs many tests in one process, #906).
 `SymbolTable`.** It is constructed FROM the target (`SymbolTable
 st(target)` — no default constructor; the self-interp probes name
 `target::default_target()` themselves, as they already did for
-`lower_to_ir`) and exposes `st.target()`. The semantic rules of §3.1 take
+`lower_to_ir`) and exposes `st.target_info()`. The semantic rules of §3.1 take
 the `TargetInfo` as an explicit argument. What is NOT threaded is a
 handful of context-free entry points that have no `SymbolTable` and are
 called from everywhere — the constant folder (`try_fold_constant` and
