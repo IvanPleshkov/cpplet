@@ -23,18 +23,6 @@ namespace target {
 
 namespace {
 
-const char* float_spelling(FloatKind k) {
-    switch (k) {
-    case FloatKind::Float: return "float";
-    case FloatKind::Double: return "double";
-    case FloatKind::LongDouble: return "long double";
-    case FloatKind::Float16: return "_Float16";
-    case FloatKind::BFloat16: return "__bf16";
-    case FloatKind::Float128: return "__float128";
-    }
-    return "?";
-}
-
 // A format is identified by its significand digits (`*_MANT_DIG`) and
 // its minimum normal exponent (`*_MIN_EXP - 1`); the file recomputes
 // both by constexpr arithmetic in the type itself. 0 = no static check.
@@ -306,6 +294,20 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
                    + std::to_string(t.bitfield_policy == BitFieldPolicy::SysV ? int_size
                                                                               : 2 * int_size),
           "bitfield_policy");
+    // [dcl.enum]/7 — the underlying type of an enumeration with no fixed
+    // type (`EnumUnderlyingPolicy`), read with the `__underlying_type`
+    // builtin both oracles provide (no <type_traits> here).
+    out << "enum tgt_enum_nonneg { tgt_enum_nonneg_a = 1 };\n"
+           "enum tgt_enum_neg { tgt_enum_neg_a = -1, tgt_enum_neg_b = 1 };\n";
+    const bool unsigned_if_nonneg =
+        t.enum_underlying_policy == EnumUnderlyingPolicy::UnsignedIfNonNegative;
+    check(out, std::string("tgt_same<__underlying_type(tgt_enum_nonneg), ")
+                   + spelling(unsigned_if_nonneg ? IntKind::UInt : IntKind::Int)
+                   + ">::value",
+          "enum_underlying_policy");
+    check(out, std::string("tgt_same<__underlying_type(tgt_enum_neg), ")
+                   + spelling(IntKind::Int) + ">::value",
+          "enum_underlying_policy");
 }
 
 }  // namespace target

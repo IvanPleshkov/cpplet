@@ -77,6 +77,7 @@ void set_common_x86_linux(TargetInfo& t) {
     t.default_new_align = 16;
     t.max_atomic_inline_width = 64;  // 16-byte atomics need -mcx16
     t.bitfield_policy = BitFieldPolicy::SysV;
+    t.enum_underlying_policy = EnumUnderlyingPolicy::UnsignedIfNonNegative;
 }
 
 // LP64, glibc, x87 80-bit `long double` padded to 16.
@@ -252,6 +253,18 @@ const char* spelling(IntKind k) {
     case IntKind::ULongLong: return "unsigned long long";
     case IntKind::Int128: return "__int128";
     case IntKind::UInt128: return "unsigned __int128";
+    }
+    return "?";
+}
+
+const char* float_spelling(FloatKind k) {
+    switch (k) {
+    case FloatKind::Float: return "float";
+    case FloatKind::Double: return "double";
+    case FloatKind::LongDouble: return "long double";
+    case FloatKind::Float16: return "_Float16";
+    case FloatKind::BFloat16: return "__bf16";
+    case FloatKind::Float128: return "__float128";
     }
     return "?";
 }

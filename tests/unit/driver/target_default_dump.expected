@@ -238,3 +238,7 @@ static_assert(__atomic_always_lock_free(8, 0)); // fact:max_atomic_inline_width
 static_assert(!__atomic_always_lock_free(16, 0)); // fact:max_atomic_inline_width
 struct tgt_bitfield { char a; int b : 4; };
 static_assert(sizeof(tgt_bitfield) == 4); // fact:bitfield_policy
+enum tgt_enum_nonneg { tgt_enum_nonneg_a = 1 };
+enum tgt_enum_neg { tgt_enum_neg_a = -1, tgt_enum_neg_b = 1 };
+static_assert(tgt_same<__underlying_type(tgt_enum_nonneg), unsigned int>::value); // fact:enum_underlying_policy
+static_assert(tgt_same<__underlying_type(tgt_enum_neg), int>::value); // fact:enum_underlying_policy

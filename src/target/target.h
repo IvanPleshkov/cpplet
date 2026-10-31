@@ -88,6 +88,20 @@ constexpr std::size_t kAddressSpaceCount = 2;
 static_assert(kAddressSpaceCount == static_cast<std::size_t>(AddressSpace::Code) + 1,
               "the AddressSpace table is sized by kAddressSpaceCount");
 enum class BitFieldPolicy : std::uint8_t { SysV, Microsoft };
+// [dcl.enum]/7 leaves the underlying type of an enumeration with no fixed
+// type to the implementation, as long as it holds every enumerator. The
+// choice is an ABI fact (it is `sizeof` and `std::underlying_type` of the
+// enumeration), so a description names it, as it names `BitFieldPolicy`:
+//   * `UnsignedIfNonNegative` — GCC / Clang on every Itanium target: the
+//     first of `unsigned int`, `unsigned long`, `unsigned long long`
+//     holding every value when none is negative, else the first of
+//     `int`, `long`, `long long` (`enum { a = 1 }` is `unsigned int`,
+//     `enum { a = 1LL << 32 }` `unsigned long` on LP64, `unsigned long
+//     long` on ILP32 — g++, clang++, g++ -m32 and clang --target=i386).
+// Its integral PROMOTION is not a target choice: [conv.prom]/3 promotes
+// by the enumeration's value range (`semantics::unfixed_enum_promoted_
+// kind`), so `enum { a = 1 }` promotes to `int` everywhere (#2314).
+enum class EnumUnderlyingPolicy : std::uint8_t { UnsignedIfNonNegative };
 
 // Where `predefine_macros` sends the macros. The preprocessor implements
 // it (src/preprocessor/); `name` is the macro name, followed directly by a
@@ -195,6 +209,8 @@ struct TargetInfo {
     std::uint16_t record_field_align(IntKind k) const { return int_field_align[index(k)]; }
     std::uint16_t record_field_align(FloatKind k) const { return float_field_align[index(k)]; }
     BitFieldPolicy bitfield_policy = BitFieldPolicy::SysV;
+    EnumUnderlyingPolicy enum_underlying_policy =
+        EnumUnderlyingPolicy::UnsignedIfNonNegative;
 
     // Publish the description as the predefined macros of a GCC/Clang
     // compatible preprocessor (design §3.2; predefine_macros.cpp): the
@@ -262,6 +278,11 @@ IntKind signed_counterpart(IntKind k);
 // table: `predefine_macros` spells `__*_TYPE__` with it and
 // `--dump-target` its typedef identities.
 const char* spelling(IntKind k);
+// The same for a floating kind (`long double`, `__float128`). A separate
+// name, not an overload of `spelling`: an overload set on the argument
+// type meets #2302 under self-interpretation. The IR's diagnostics and
+// `typeid` spell a type's kind with these two (T3).
+const char* float_spelling(FloatKind k);
 
 // `--dump-target`: the description AS C++ — a self-contained file of
 // `static_assert`s over every fact, which `clang++ --target=<triple>` and
