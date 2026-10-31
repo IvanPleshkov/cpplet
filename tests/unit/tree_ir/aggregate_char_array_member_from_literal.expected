@@ -1,9 +1,9 @@
 (Module
   (Class S
-    (Field d (Array (Int 8 signed) 4))
+    (Field d (Array (Int char) 4))
     (Methods ~S))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct S))
     (Body
       (Block

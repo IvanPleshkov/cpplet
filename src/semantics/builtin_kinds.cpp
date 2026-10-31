@@ -420,10 +420,10 @@ std::optional<FloatKind> floating_literal_kind_of(const Node& lit) {
     return FloatKind::Double;
 }
 
-std::optional<IntKind> unfixed_enum_underlying_kind(std::int64_t lo,
-                                                    std::int64_t hi,
-                                                    bool hi_is_u64,
-                                                    const TargetInfo& ti) {
+std::optional<IntKind> unfixed_enum_promoted_kind(std::int64_t lo,
+                                                  std::int64_t hi,
+                                                  bool hi_is_u64,
+                                                  const TargetInfo& ti) {
     for (IntKind k : kPromotionLadder) {
         if (int_kind_holds_value(k, lo, false, ti)
             && int_kind_holds_value(k, hi, hi_is_u64, ti)) {
@@ -431,6 +431,91 @@ std::optional<IntKind> unfixed_enum_underlying_kind(std::int64_t lo,
         }
     }
     return std::nullopt;
+}
+
+std::optional<IntKind> unfixed_enum_underlying_kind(std::int64_t lo,
+                                                    std::int64_t hi,
+                                                    bool hi_is_u64,
+                                                    const TargetInfo& ti) {
+    switch (ti.enum_underlying_policy) {
+        case target::EnumUnderlyingPolicy::UnsignedIfNonNegative: {
+            static constexpr IntKind kUnsigned[] = {
+                IntKind::UInt, IntKind::ULong, IntKind::ULongLong};
+            static constexpr IntKind kSigned[] = {
+                IntKind::Int, IntKind::Long, IntKind::LongLong};
+            const bool non_negative = hi_is_u64 ? lo >= 0 : (lo >= 0 && hi >= 0);
+            const IntKind* first = non_negative ? kUnsigned : kSigned;
+            for (int i = 0; i < 3; ++i) {
+                if (int_kind_holds_value(first[i], lo, false, ti)
+                    && int_kind_holds_value(first[i], hi, hi_is_u64, ti)) {
+                    return first[i];
+                }
+            }
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+namespace {
+
+// [conv.rank]/2 for two floating kinds on the target: -1 / 0 / +1 as `a`
+// ranks below / equal to / above `b`, 2 when the ranks are unordered.
+// The three standard kinds rank float < double < long double whatever
+// their formats (2.1); an extended kind ranks against any kind by the
+// inclusion of the two formats' value sets (2.2-2.4), which for binary
+// formats is the inclusion of significand digits and exponent range.
+// The standard kinds' order (2.1); -1 for an extended kind.
+int standard_floating_rank(FloatKind k) {
+    switch (k) {
+        case FloatKind::Float:      return 0;
+        case FloatKind::Double:     return 1;
+        case FloatKind::LongDouble: return 2;
+        default:                    return -1;
+    }
+}
+
+bool is_standard_floating(FloatKind k) { return standard_floating_rank(k) >= 0; }
+
+bool format_values_within(target::FloatFormat a, target::FloatFormat b) {
+    if (a == b) return true;
+    const target::FormatParams pa = target::format_params(a);
+    const target::FormatParams pb = target::format_params(b);
+    if (pa.mant_dig == 0 || pb.mant_dig == 0) return false;
+    return pa.mant_dig <= pb.mant_dig && pa.max_exp <= pb.max_exp
+           && pa.min_exp >= pb.min_exp;
+}
+
+int compare_floating_rank(FloatKind a, FloatKind b, const TargetInfo& ti) {
+    if (a == b) return 0;
+    if (is_standard_floating(a) && is_standard_floating(b)) {
+        return standard_floating_rank(a) < standard_floating_rank(b) ? -1 : 1;
+    }
+    const target::FloatFormat fa = ti.float_format(a), fb = ti.float_format(b);
+    const bool a_in_b = format_values_within(fa, fb);
+    const bool b_in_a = format_values_within(fb, fa);
+    if (a_in_b && b_in_a) {
+        // The same set of values: an extended kind has the rank of the
+        // standard one ([conv.rank]/2.3; double's when several match).
+        return 0;
+    }
+    if (a_in_b) return -1;
+    if (b_in_a) return 1;
+    return 2;
+}
+
+}  // namespace
+
+std::optional<FloatKind> usual_arithmetic_float_kind(FloatKind a, FloatKind b,
+                                                     const TargetInfo& ti) {
+    const int c = compare_floating_rank(a, b, ti);
+    if (c == 2) return std::nullopt;
+    if (c < 0) return b;
+    if (c > 0) return a;
+    if (a == b) return a;
+    // Equal rank: the greater subrank, which is the extended kind's
+    // ([conv.rank]/2.5).
+    return is_standard_floating(a) ? b : a;
 }
 
 NodePtr size_t_type_node(const Node& loc, const TargetInfo& ti) {

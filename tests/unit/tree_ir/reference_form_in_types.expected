@@ -1,35 +1,35 @@
 (Module
   (Class P
-    (Field a (Int 32 signed))
-    (Field b (Int 32 signed))
+    (Field a (Int int))
+    (Field b (Int int))
     (Methods ~P))
   (Function take_lref
-    (Returns (Int 32 signed))
-    (Param x (Reference (Int 32 signed)))
+    (Returns (Int int))
+    (Param x (Reference (Int int)))
     (Body
       (Block
         (Return
           (LValueToRValue
             (VarRef x))))))
   (Function take_rref
-    (Returns (Int 32 signed))
-    (Param x (RvalueReference (Int 32 signed)))
+    (Returns (Int int))
+    (Param x (RvalueReference (Int int)))
     (Body
       (Block
         (Return
           (LValueToRValue
             (VarRef x))))))
   (Function give_lref
-    (Returns (Reference (Int 32 signed)))
-    (Param x (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
+    (Param x (Reference (Int int)))
     (Body
       (Block
         (Return
           (UnaryOp AddrOf
             (VarRef x))))))
   (Function give_rref
-    (Returns (RvalueReference (Int 32 signed)))
-    (Param x (RvalueReference (Int 32 signed)))
+    (Returns (RvalueReference (Int int)))
+    (Param x (RvalueReference (Int int)))
     (Body
       (Block
         (Return
@@ -44,15 +44,15 @@
             (IntConst 1)
             (IntConst 2))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local v (Int 32 signed))
-    (Local l (Reference (Int 32 signed)))
-    (Local r (RvalueReference (Int 32 signed)))
-    (Local __tmp_0 (Int 32 signed))
+    (Returns (Int int))
+    (Local v (Int int))
+    (Local l (Reference (Int int)))
+    (Local r (RvalueReference (Int int)))
+    (Local __tmp_0 (Int int))
     (Local d (RvalueReference (Struct P)))
     (Local __tmp_1 (Struct P))
-    (Local __tmp_2 (Int 32 signed))
-    (Local __tmp_3 (Int 32 signed))
+    (Local __tmp_2 (Int int))
+    (Local __tmp_3 (Int int))
     (Body
       (Block
         (VarDecl v

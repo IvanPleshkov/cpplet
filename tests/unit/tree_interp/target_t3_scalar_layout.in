@@ -1,0 +1,73 @@
+// #2300 T3 target corpus — the IR's `sizeof` / `alignof` of SCALARS and
+// pointers come from the module's target (`type_byte_size` /
+// `type_byte_align` ask `TargetInfo::int_rep` / `float_rep` /
+// `pointer_rep` by kind), and the class layout built on them: before T3
+// the IR sized an integer by `(bits + 7) / 8` and aligned every scalar to
+// its own size, a pointer and a vptr at a spelled 8 — LP64 facts. The
+// i386 expectations (4-byte pointers and `long`, `long long` and `double`
+// aligned to 4, a 12-byte `long double`) are checked by the oracles only
+// until cpplet can compile for i386 (the `compilation_supports` gate,
+// design §7). Every expectation is a `static_assert` the oracles check
+// for both triples AND a run-time check cpplet's IR answers on x86_64
+// (`sizeof` in an expression folds in the lowering). Compiled by clang++
+// and g++ for both triples (tools/target-corpus-oracle.sh). Returns 42;
+// a failing check its number (50 upward).
+#if defined(__x86_64__)
+#define PTR 8
+#define LONG 8
+#define LL_ALIGN 8
+#define DBL_ALIGN 8
+#define LD_SIZE 16
+#define LD_ALIGN 16
+#elif defined(__i386__)
+#define PTR 4
+#define LONG 4
+#define LL_ALIGN 4
+#define DBL_ALIGN 4
+#define LD_SIZE 12
+#define LD_ALIGN 4
+#else
+#error "target corpus: unknown triple"
+#endif
+
+struct CLL { char c; long long v; };
+struct CD { char c; double v; };
+struct CLD { char c; long double v; };
+struct CP { char c; void* p; };
+struct Dyn { virtual ~Dyn() {} char c; };
+struct MP { int x; };
+// Spelled through an alias: `sizeof(int MP::*)` is left unparsed by
+// cpplet's parser (a separate defect, reported with T3).
+using MPI = int MP::*;
+
+static_assert(sizeof(long) == LONG, "");
+static_assert(sizeof(void*) == PTR, "");
+static_assert(alignof(long long) == LL_ALIGN, "");
+static_assert(sizeof(long double) == LD_SIZE, "");
+static_assert(sizeof(CLL) == 8 + LL_ALIGN, "");
+static_assert(sizeof(CD) == 8 + DBL_ALIGN, "");
+static_assert(sizeof(CLD) == LD_ALIGN + LD_SIZE, "");
+static_assert(sizeof(CP) == 2 * PTR, "");
+static_assert(sizeof(Dyn) == 2 * PTR, "");
+static_assert(sizeof(MPI) == PTR, "");          // Itanium: a ptrdiff_t
+
+int main() {
+    if (sizeof(long) != LONG) return 50;
+    if (sizeof(void*) != PTR) return 51;
+    if (sizeof(int*) != PTR) return 52;
+    if (alignof(long long) != LL_ALIGN) return 53;
+    if (alignof(double) != DBL_ALIGN) return 54;
+    if (sizeof(long double) != LD_SIZE) return 55;
+    if (alignof(long double) != LD_ALIGN) return 56;
+    if (sizeof(CLL) != 8 + LL_ALIGN) return 57;
+    if (sizeof(CD) != 8 + DBL_ALIGN) return 58;
+    if (sizeof(CLD) != LD_ALIGN + LD_SIZE) return 59;
+    if (sizeof(CP) != 2 * PTR) return 60;
+    if (sizeof(Dyn) != 2 * PTR) return 61;
+    if (sizeof(MPI) != PTR) return 62;
+    long double arr[3];
+    if (sizeof(arr) != 3 * LD_SIZE) return 63;
+    CLD s{};
+    if ((char*)&s.v - (char*)&s != LD_ALIGN) return 64;
+    return 42;
+}

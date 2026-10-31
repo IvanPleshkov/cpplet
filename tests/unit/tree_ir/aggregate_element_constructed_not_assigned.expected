@@ -1,15 +1,15 @@
 (Module
   (Class T
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods T T operator= ~T))
   (Class Box
     (Field t (Struct T))
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods Box Box operator= operator= ~Box))
   (Function T::T
     (Returns (Void))
     (Param this (Pointer (Struct T)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -60,7 +60,7 @@
     (Body
       (Block)))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local x (Struct Box))
     (Local __tmp_0 (Struct T))
     (Local __tmp_1 (Struct T))

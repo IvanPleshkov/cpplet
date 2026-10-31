@@ -19,7 +19,7 @@
         (Return
           (NullPtrConst null)))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local np (Pointer (Void)))
     (Local inl (Pointer (Void)))
     (Local h (Struct Holder))

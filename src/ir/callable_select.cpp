@@ -1,5 +1,7 @@
 #include "ir/callable_select.h"
 
+#include "ir/arith_conv.h"
+
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
@@ -461,7 +463,8 @@ bool ctor_param_takes_pointer_as_bool(TypePtr param_t) {
     return param_t && param_t->kind == TypeKind::Bool;
 }
 
-static bool has_converting_ctor(Class* cls, const TypePtr& at) {
+static bool has_converting_ctor(const ::target::TargetInfo& ti, Class* cls,
+                                const TypePtr& at) {
     if (!cls || !at || g_udc_probe_depth > 0) return false;
     TypePtr probe = at;
     switch (probe->kind) {
@@ -482,7 +485,7 @@ static bool has_converting_ctor(Class* cls, const TypePtr& at) {
     // crowning an outer ctor on the strength of one only to have
     // `convert_arg_via_ctor` refuse it later would leave the argument
     // raw. Keep the mirror exact.
-    Function* c = pick_constructor_by_types(cls, {probe}, /*allow_udc=*/false,
+    Function* c = pick_constructor_by_types(ti, cls, {probe}, /*allow_udc=*/false,
                                             /*allow_explicit=*/false);
     --g_udc_probe_depth;
     if (!c || !ctor_has_runtime_body(c)) return false;
@@ -585,16 +588,15 @@ static bool scalar_type_kind(const TypePtr& t) {
                  || t->kind == TypeKind::Pointer);
 }
 
-// Destination IDENTITY (interned types; `Int` by width AND sign, a
-// pointer by its pointee's identity) — `contextual_convert`'s
-// `same_destination`, plus pointers.
+// Destination IDENTITY (interned types; `Int` by KIND — #2300 T3: `long`
+// and `long long` are two destinations on every target — a bit-field's
+// width not counted, a pointer by its pointee's identity) —
+// `contextual_convert`'s `same_destination`, plus pointers.
 static bool same_scalar_destination(const TypePtr& a, const TypePtr& b) {
     if (a == b) return true;
     if (!a || !b || a->kind != b->kind) return false;
-    if (a->kind == TypeKind::Int) {
-        return a->int_.bits == b->int_.bits && a->int_.sgn == b->int_.sgn;
-    }
-    if (a->kind == TypeKind::Float) return a->float_.bits == b->float_.bits;
+    if (a->kind == TypeKind::Int) return same_int_kind_identity(a, b);
+    if (a->kind == TypeKind::Float) return a->float_.kind == b->float_.kind;
     if (a->kind == TypeKind::Bool) return true;
     if (a->kind == TypeKind::Pointer) {
         return a->pointee && b->pointee
@@ -603,23 +605,28 @@ static bool same_scalar_destination(const TypePtr& a, const TypePtr& b) {
     return false;
 }
 
-int second_standard_conversion_rank(const TypePtr& from, const TypePtr& to) {
+int second_standard_conversion_rank(const ::target::TargetInfo& ti,
+                                    const TypePtr& from, const TypePtr& to) {
     if (!scalar_type_kind(from) || !scalar_type_kind(to)) return 0;
     if (same_scalar_destination(from, to)) return kScalarConvExact;
     const bool fa = from->kind != TypeKind::Pointer;
     const bool ta = to->kind != TypeKind::Pointer;
     if (fa && ta) {
-        // [conv.prom]: an integer type narrower than `int` (and `bool`)
-        // to `int`; [conv.fpprom]: `float` to `double`.
-        if (to->kind == TypeKind::Int && to->int_.bits == 32
-            && to->int_.sgn) {
-            if (from->kind == TypeKind::Bool) return kScalarConvPromotion;
-            if (from->kind == TypeKind::Int && from->int_.bits < 32) {
-                return kScalarConvPromotion;
-            }
+        // [conv.prom]: an integer type to ITS promoted type — the ONE
+        // rule (arith_conv.h `promoted_int_kind_of` → semantics'
+        // `promoted_int_kind` / `promoted_bit_field_kind`, an unfixed
+        // enumeration by its range) on the module's target, never "a
+        // width below 32 to a 32-bit int" (#2300 T3); [conv.fpprom]:
+        // `float` to `double`.
+        if (to->kind == TypeKind::Int && !to->int_.field_bits
+            && !to->int_.has_enum_promotion) {
+            const std::optional<::target::IntKind> p =
+                promoted_int_kind_of(ti, from);
+            if (p && *p == to->int_.kind) return kScalarConvPromotion;
         }
         if (from->kind == TypeKind::Float && to->kind == TypeKind::Float
-            && from->float_.bits == 32 && to->float_.bits == 64) {
+            && from->float_.kind == ::target::FloatKind::Float
+            && to->float_.kind == ::target::FloatKind::Double) {
             return kScalarConvPromotion;
         }
         return kScalarConvConversion;
@@ -687,11 +694,12 @@ std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls) {
     return out;
 }
 
-ScalarConversionPick pick_scalar_conversion(const Class* cls,
+ScalarConversionPick pick_scalar_conversion(const ::target::TargetInfo& ti,
+                                            const Class* cls,
                                             const TypePtr& dst,
                                             bool allow_explicit,
                                             bool src_const) {
-    ScalarConversionQuery q;
+    ScalarConversionQuery q(ti);
     q.cls = cls;
     q.dst = dst;
     q.allow_explicit = allow_explicit;
@@ -776,7 +784,7 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
         if (yt->kind == TypeKind::Reference && yt->pointee) {
             yt = yt->pointee;
         }
-        int r = second_standard_conversion_rank(yt, dst);
+        int r = second_standard_conversion_rank(q.ti, yt, dst);
         if (r <= 0) return;
         if (r == kScalarConvExact
             && std::find(q.not_exact.begin(), q.not_exact.end(), m)
@@ -980,7 +988,7 @@ bool class_is_base_of(const Class* base, const Class* derived) {
 // index `param_idx` (skipping the synth `this`). Higher = better.
 // Returns -1 to reject (param's type is known and incompatible).
 // Scales documented at [P7].
-int ctor_param_score(const Function& ctor,
+int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
                      std::size_t param_idx,
                      const TypePtr& arg_type,
                      bool allow_udc,
@@ -1130,7 +1138,7 @@ int ctor_param_score(const Function& ctor,
         // through the parameter class's converting ctor
         // (`istringstream(const string&)` called with a `const
         // char*`). Rank it below every direct match.
-        if (allow_udc && has_converting_ctor(pt->class_def, at)) {
+        if (allow_udc && has_converting_ctor(ti, pt->class_def, at)) {
             return 0;
         }
         return -1;
@@ -1196,7 +1204,7 @@ int ctor_param_score(const Function& ctor,
         // `operator long` the emitter cannot call.
         if (!allow_udc) return -1;
         const ScalarConversionPick p = pick_scalar_conversion(
-            at->class_def, pt, /*allow_explicit=*/false, arg_is_const);
+            ti, at->class_def, pt, /*allow_explicit=*/false, arg_is_const);
         if (p.fn) return p.rank - 1;
         if (!p.ambiguous
             && class_declares_conversion_template(at->class_def)) {
@@ -1304,12 +1312,13 @@ int ctor_param_score(const Function& ctor,
         // widening conversion). Without this both score 60 and
         // `pick_constructor_by_types` bails as ambiguous, leaving
         // the var-decl on the bare-init fallback. CB-115.
+        // #2300 T3 — "exact" is the KIND (`long` and `long long` are two
+        // types on every target, so a `long long` arg prefers the
+        // `const long long&` ctor), a bit-field's width not counted.
         const bool exact_width =
-            (pt->kind == TypeKind::Int
-             && pt->int_.bits == at->int_.bits
-             && pt->int_.sgn == at->int_.sgn)
+            (pt->kind == TypeKind::Int && same_int_kind_identity(pt, at))
             || (pt->kind == TypeKind::Float
-                && pt->float_.bits == at->float_.bits);
+                && pt->float_.kind == at->float_.kind);
         if (exact_width) {
             // Within the exact-width band the existing CB-88
             // tiebreak still applies: prefer the `&&` form when a
@@ -1351,7 +1360,7 @@ int ctor_param_score(const Function& ctor,
 // Type-aware ctor pick. Filters by arg count (with the
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
-Function* pick_constructor_by_types(Class* cls,
+Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                             const std::vector<TypePtr>& arg_types,
                             bool allow_udc, bool allow_explicit,
                             const std::vector<bool>* arg_is_null,
@@ -1417,7 +1426,7 @@ Function* pick_constructor_by_types(Class* cls,
             }
             const bool is_const_arg =
                 arg_is_const && i < arg_is_const->size() && (*arg_is_const)[i];
-            int s = ctor_param_score(*m, i, arg_types[i], allow_udc,
+            int s = ctor_param_score(ti, *m, i, arg_types[i], allow_udc,
                                      is_null_arg, is_const_arg);
             if (s < 0) { reject = true; break; }
             // refbind S5 — a reference parameter [dcl.init.ref]/5
@@ -1953,10 +1962,7 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
         if (a->kind == TypeKind::Struct) {
             return a->class_def == b->class_def;
         }
-        if (a->kind == TypeKind::Int) {
-            return a->int_.bits == b->int_.bits
-                   && a->int_.sgn == b->int_.sgn;
-        }
+        if (a->kind == TypeKind::Int) return same_int_kind_identity(a, b);
         if (a->kind == TypeKind::Pointer
             || a->kind == TypeKind::Reference) {
             return a->pointee == b->pointee;

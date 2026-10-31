@@ -21,7 +21,8 @@ const char* ir_kind_name(IrKind k);
 //
 // Format conventions:
 //   - Every node opens with `(KindName ...)`. Children indent by 2.
-//   - Types print as `(Int 32 signed)`, `(Pointer (Int 32 signed))`,
+//   - Types print as `(Int int)`, `(Pointer (Int unsigned long))`,
+//     `(Float long double)` — the KIND, never a width (#2300 T3),
 //     `(Struct ClassName)`, etc.
 //   - Expression nodes don't carry their type by default — keeps
 //     dumps compact. Add a flag later if needed.

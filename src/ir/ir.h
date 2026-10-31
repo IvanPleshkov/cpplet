@@ -23,8 +23,10 @@ struct Scope;
 // one; the IR layer reads it through that pointer and owns none.
 namespace target {
 struct Target;
+struct TargetInfo;
 enum class IntKind : std::uint8_t;
 enum class FloatKind : std::uint8_t;
+enum class FloatFormat : std::uint8_t;
 }
 
 namespace ir {
@@ -56,8 +58,8 @@ using TypePtr = const Type*;
 enum class TypeKind {
     Void,
     Bool,
-    Int,        // arbitrary-width integer (bits + signedness)
-    Float,      // arbitrary-width float  (bits)
+    Int,        // an integer type, identified by its `target::IntKind`
+    Float,      // a floating type, identified by its `target::FloatKind`
     Pointer,
     Reference,  // C++ reference — same payload as Pointer, distinct kind
     Array,      // T[N]
@@ -100,8 +102,38 @@ struct Type {
     // type is the single source of truth.
     bool ref_is_rvalue = false;
 
-    struct IntPayload   { std::uint8_t bits; bool sgn; };
-    struct FloatPayload { std::uint8_t bits; };
+    // #2300 T3 (docs/design/target-abi.md §5) — an integer or floating
+    // type is identified by its KIND, never by a width: `long` and `long
+    // long`, `int` and `wchar_t`, `char` / `signed char` / `unsigned
+    // char`, `char16_t` and `unsigned short` are distinct `TypePtr`s on
+    // every target. Width, signedness, size, alignment and format are
+    // facts of the MODULE's target (`Module::target`), asked through
+    // `int_value_bits` / `int_value_signed` / `float_format_of` below.
+    // IR identity is target-independent; IR contents (folded sizes,
+    // layouts) belong to the module's target.
+    //
+    // Two decorations of an integer kind, each part of the identity and
+    // each a SOURCE fact, not a target one:
+    //   * `field_bits` — [class.bit]: the type of a bit-field member of
+    //     `kind` declared narrower than `kind` itself (`unsigned x : 3`),
+    //     0 for every other integer. A store truncates to it, a read
+    //     extracts exactly those bits, and [conv.prom]/5 promotes by it
+    //     (`semantics::promoted_bit_field_kind`).
+    //   * `enum_promotion` — [conv.prom]/3: an unscoped enumeration
+    //     WITHOUT a fixed underlying type is stored in `kind` (the
+    //     target ABI's choice, `semantics::unfixed_enum_underlying_kind`)
+    //     but promotes by its VALUE RANGE
+    //     (`semantics::unfixed_enum_promoted_kind`) — `enum { a = 1 }`
+    //     is stored in `unsigned int` and promotes to `int` (#2314).
+    //     Stamped (`has_enum_promotion`) only when the two kinds differ;
+    //     otherwise the enumeration is its storage kind, as before.
+    struct IntPayload {
+        ::target::IntKind kind;
+        std::uint8_t field_bits;
+        bool has_enum_promotion;
+        ::target::IntKind enum_promotion;
+    };
+    struct FloatPayload { ::target::FloatKind kind; };
     struct ArrayPayload { TypePtr elem; std::uint32_t size; };
     union {
         IntPayload   int_;          // Int
@@ -126,7 +158,7 @@ struct Type {
 
     // Default ctor: a Void type. TypeArena uses this as a starting
     // point then patches the kind / payload.
-    Type() : int_{0, false} {}
+    Type() : int_{} {}
 };
 
 // Canonical type pool. Each accessor returns the canonical pointer
@@ -139,8 +171,27 @@ class TypeArena {
 public:
     TypePtr void_t();
     TypePtr bool_t();
-    TypePtr int_t(std::uint8_t bits, bool sgn);
-    TypePtr float_t(std::uint8_t bits);
+    // #2300 T3 — the integer / floating type of a KIND. `int_t(Bool)` is
+    // the IR's own `Bool` type, so every `target::IntKind` has an answer
+    // and a caller never special-cases `bool`. There is no width-keyed
+    // constructor: a width is a target fact, never an identity.
+    TypePtr int_t(::target::IntKind k);
+    TypePtr float_t(::target::FloatKind k);
+    // [class.bit] — the type of a bit-field of `bits` bits declared with
+    // integer kind `k` (`IntPayload::field_bits`); `bits` must be
+    // non-zero and narrower than the kind on the module's target (the
+    // caller asks — `Lowerer::narrow_to_bit_field`).
+    TypePtr bit_field_t(::target::IntKind k, std::uint8_t bits);
+    // The same for a bit-field of ENUMERATION type: [conv.prom]/5 last
+    // sentence — it promotes as its enumeration does (`promoted`, the
+    // enumeration's own promotion), not by its width.
+    TypePtr enum_bit_field_t(::target::IntKind k, std::uint8_t bits,
+                             ::target::IntKind promoted);
+    // [conv.prom]/3 — an unscoped enumeration without a fixed type stored
+    // in `storage` that promotes to `promoted` (`IntPayload::
+    // enum_promotion`). `storage == promoted` is just `int_t(storage)`.
+    TypePtr unfixed_enum_t(::target::IntKind storage,
+                           ::target::IntKind promoted);
     TypePtr pointer_to(TypePtr pointee);
     // `rk` is deliberately NOT defaulted: every site that builds a
     // reference type must state which form it means. That is the only
@@ -484,13 +535,60 @@ static_assert(std::is_nothrow_move_constructible<Value>::value,
 // pointer stepping and `sizeof` must agree (#645). Every consumer —
 // the lowerer's folds and the interpreter's byte anchors — asks these
 // three functions and nothing else.
-std::int64_t type_byte_size(TypePtr t);
-std::int64_t type_byte_align(TypePtr t);
-std::int64_t field_byte_offset(const Class* cls, std::size_t index);
+//
+// #2300 T3 — every scalar and pointer size / alignment is the MODULE's
+// target's (`ti`: `TargetInfo::int_rep` / `float_rep` / `pointer_rep`),
+// never spelled here. The class-layout ALGORITHM is still the one LP64
+// Itanium-style engine in lower_type.cpp; it moves into
+// `ItaniumCXXABI::layout` in T4 (design §5). A class's cached layout
+// belongs to the target of the module that owns the class.
+std::int64_t type_byte_size(const ::target::TargetInfo& ti, TypePtr t);
+std::int64_t type_byte_align(const ::target::TargetInfo& ti, TypePtr t);
+std::int64_t field_byte_offset(const ::target::TargetInfo& ti,
+                               const Class* cls, std::size_t index);
 // Compute (and cache on the Class) every class's layout up front, so
 // the interpreter — which may run guest threads — only ever READS the
 // cache. Called once at the end of lowering.
-void precompute_class_layouts(const std::vector<std::unique_ptr<Class>>& classes);
+void precompute_class_layouts(const ::target::TargetInfo& ti,
+                              const std::vector<std::unique_ptr<Class>>& classes);
+
+// #2300 T3 — the target facts of an IR scalar type, asked by KIND of the
+// module's target (`Module::target.info`). The only readers of a width,
+// signedness or format anywhere in the IR and the executor.
+//
+// `int_value_bits`: the VALUE bits of an `Int` type — the bit-field's
+// own width when it is one, else the kind's `width_bits`. `int_value_
+// signed`: the kind's signedness (plain `char` and `wchar_t` are the
+// target's). Both answer 1 / false for `Bool`, and 0 / false for every
+// non-integer type.
+unsigned int_value_bits(const ::target::TargetInfo& ti, TypePtr t);
+bool int_value_signed(const ::target::TargetInfo& ti, TypePtr t);
+// Do two integer (or `Bool`) types have the same REPRESENTATION — the
+// same value bits and signedness? A representation question (does a
+// conversion between them change the bits?), never an identity one:
+// `long` and `long long` have one representation on LP64 and are two
+// types everywhere.
+bool same_int_rep(const ::target::TargetInfo& ti, TypePtr a, TypePtr b);
+// The format of a `Float` type's kind on the target.
+::target::FloatFormat float_format_of(const ::target::TargetInfo& ti,
+                                      TypePtr t);
+// Is `t` a `Float` type whose target format is IEEE single precision?
+// The executor carries every floating value as a host `double` until T5
+// (design §6) and rounds to single precision exactly where such a type
+// is the destination (#1834).
+bool is_single_precision(const ::target::TargetInfo& ti, TypePtr t);
+// Kind IDENTITY of two integer types, ignoring the bit-field width: the
+// type of an expression that reads a bit-field `unsigned x : 3` is
+// `unsigned int` ([class.bit]/1 — the width is not part of the C++
+// type), so overload ranking and destination identity compare this.
+// An unfixed enumeration's promotion decoration IS compared: an
+// enumeration is not its storage type.
+bool same_int_kind_identity(TypePtr a, TypePtr b);
+// The C++ spelling of a scalar type's kind (`unsigned long`, `long
+// double`) — `target::spelling` / `target::float_spelling`; "bool" for
+// `Bool`; nullptr for every other type. Diagnostics and `typeid` spell
+// the kind, so two distinct types never print alike.
+const char* scalar_kind_spelling(TypePtr t);
 
 // =============================================================================
 // IR nodes — tree of expressions / statements inside a Function body
@@ -1807,25 +1905,13 @@ struct Module {
     // target-abi.md §2, §5): IR identity is target-independent, IR
     // contents (folded sizes, layouts) belong to this target. Bound at
     // construction (`lower_to_ir` takes it), so never absent; registry
-    // storage, never owned. No consumer reads it yet (T0); the backend
-    // will (T5/T7).
+    // storage, never owned. Since T3 every width, signedness, format,
+    // size and alignment of an IR scalar type is asked of it (the IR
+    // type is a KIND); the executor reads it the same way.
     const ::target::Target& target;
     TypeArena types;
 };
 
-// T2 (#2300) — the IR scalar type of a target kind. The ONE bridge from a
-// `target::IntKind` (semantics' mapping of the AST type, builtin_kinds.h)
-// to today's width-keyed IR integer type: width and signedness are asked
-// of the MODULE's target, never spelled. IR identity is still `Int{bits,
-// sgn}` — T3 makes the kind the identity (`long` and `long long` one
-// `TypePtr` on LP64, #2292) and turns this into `types.int_t(k)`. `bool`
-// is the IR's own `Bool`. `float_type_of_kind` is the IR's ONE floating
-// table: the IR keys a floating type by a bit count that is NOT the
-// target's value width (`long double` is `Float(128)` whatever its format
-// — the IR identity T3 replaces by the kind); every lowering of a
-// floating builtin or literal goes through it.
-TypePtr int_type_of_kind(Module& m, ::target::IntKind k);
-TypePtr float_type_of_kind(Module& m, ::target::FloatKind k);
 
 // #951 — the ONE spelling of an IR coordinate: `file:line:col` when
 // the node knows its TU and the module knows that TU's path, plain

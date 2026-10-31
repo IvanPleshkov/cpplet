@@ -1,9 +1,9 @@
 (Module
   (Class c::T
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~T))
   (Function probe
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param t (Reference (Struct c::T)))
     (Body
       (Block
@@ -14,9 +14,9 @@
                 (VarRef t)))
             (IntConst 100))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local t (Struct c::T))
-    (Local r (Int 32 signed))
+    (Local r (Int int))
     (Body
       (Block
         (Block

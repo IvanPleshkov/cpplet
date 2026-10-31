@@ -1,10 +1,10 @@
 (Module
   (Class Inner
-    (Field b (Pointer (Int 32 signed)))
-    (Field e (Pointer (Int 32 signed)))
+    (Field b (Pointer (Int int)))
+    (Field e (Pointer (Int int)))
     (Methods begin end ~Inner))
   (Class Elem
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Field vals (Struct Inner))
     (Methods ~Elem))
   (Class It
@@ -15,7 +15,7 @@
     (Field last (Pointer (Struct Elem)))
     (Methods begin end ~Cont))
   (Function Inner::begin
-    (Returns (Pointer (Int 32 signed)))
+    (Returns (Pointer (Int int)))
     (Param this (Pointer (Struct Inner)))
     (Body
       (Block
@@ -25,7 +25,7 @@
               (UnaryOp Deref
                 (VarRef this))))))))
   (Function Inner::end
-    (Returns (Pointer (Int 32 signed)))
+    (Returns (Pointer (Int int)))
     (Param this (Pointer (Struct Inner)))
     (Body
       (Block
@@ -94,23 +94,23 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local a (Array (Int 32 signed) 2))
+    (Returns (Int int))
+    (Local a (Array (Int int) 2))
     (Local elems (Array (Struct Elem) 1))
     (Local c (Struct Cont))
-    (Local sum (Int 32 signed))
+    (Local sum (Int int))
     (Local __range_1 (Reference (Struct Cont)))
     (Local __it_1 (Struct It))
     (Local __end_1 (Struct It))
     (Local __sb_0 (Reference (Struct Elem)))
-    (Local k (Reference (Int 32 signed)))
+    (Local k (Reference (Int int)))
     (Local vals (Reference (Struct Inner)))
     (Local __range_2 (Reference (Struct Inner)))
-    (Local __it_2 (Pointer (Int 32 signed)))
-    (Local __end_2 (Pointer (Int 32 signed)))
-    (Local y (Int 32 signed))
-    (Local __ca_1 (Pointer (Int 32 signed)))
-    (Local __cr_2 (Int 32 signed))
+    (Local __it_2 (Pointer (Int int)))
+    (Local __end_2 (Pointer (Int int)))
+    (Local y (Int int))
+    (Local __ca_1 (Pointer (Int int)))
+    (Local __cr_2 (Int int))
     (Body
       (Block
         (Block

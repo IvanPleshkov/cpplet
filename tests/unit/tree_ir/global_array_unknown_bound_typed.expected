@@ -1,8 +1,8 @@
 (Module
   (Function label_at
-    (Returns (Pointer (Int 8 unsigned)))
-    (Param c (Int 64 unsigned))
-    (Local label (Pointer (Int 8 unsigned)))
+    (Returns (Pointer (Int unsigned char)))
+    (Param c (Int unsigned long))
+    (Local label (Pointer (Int unsigned char)))
     (Body
       (Block
         (VarDecl label
@@ -15,8 +15,8 @@
           (LValueToRValue
             (VarRef label))))))
   (Function first_of
-    (Returns (Int 8 unsigned))
-    (Param c (Int 64 unsigned))
+    (Returns (Int unsigned char))
+    (Param c (Int unsigned long))
     (Body
       (Block
         (Return
@@ -26,10 +26,10 @@
               (LValueToRValue
                 (VarRef c))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return
           (IntConst 0)))))
-  (GlobalVar kBlob (Array (Int 8 unsigned) 0))
+  (GlobalVar kBlob (Array (Int unsigned char) 0))
   (Entry main))

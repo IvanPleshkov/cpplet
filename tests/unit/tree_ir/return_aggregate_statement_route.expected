@@ -1,6 +1,6 @@
 (Module
   (Class M
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods M M ~M))
   (Class R
     (Field a (Struct M))
@@ -21,7 +21,7 @@
   (Function M::M
     (Returns (Void))
     (Param this (Pointer (Struct M)))
-    (Param v (Int 32 signed))
+    (Param v (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block

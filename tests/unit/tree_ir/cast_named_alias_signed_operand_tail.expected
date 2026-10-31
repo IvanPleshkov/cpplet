@@ -1,8 +1,8 @@
 (Module
   (Function narrow
-    (Returns (Int 32 signed))
-    (Param x (Int 32 signed))
-    (Param y (Int 32 signed))
+    (Returns (Int int))
+    (Param x (Int int))
+    (Param y (Int int))
     (Body
       (Block
         (Return
@@ -14,10 +14,10 @@
             (LValueToRValue
               (VarRef y)))))))
   (Function value
-    (Returns (Int 32 signed))
-    (Param a (Int 32 signed))
-    (Param x (Int 32 signed))
-    (Param y (Int 32 signed))
+    (Returns (Int int))
+    (Param a (Int int))
+    (Param x (Int int))
+    (Param y (Int int))
     (Body
       (Block
         (Return
@@ -30,7 +30,7 @@
               (LValueToRValue
                 (VarRef y))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return

@@ -261,17 +261,17 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
         }
         return false;
     };
-    // Destination IDENTITY, stricter than `same_scalar_type`: that one
-    // ignores `IntPayload::sgn`, so `operator int` and `operator
-    // unsigned` would read as one destination and the pick below would
-    // silently take whichever came first. Two destinations is the
-    // ambiguity the standard rejects, and it has to be SEEN to be said.
+    // Destination IDENTITY: `operator int` and `operator unsigned` (and,
+    // since #2300 T3, `operator long` and `operator long long`) are two
+    // destinations, and the pick below must not silently take whichever
+    // came first. Two destinations is the ambiguity the standard
+    // rejects, and it has to be SEEN to be said.
     auto same_destination = [](const TypePtr& a, const TypePtr& b) {
         if (a == b) return true;               // types are interned
         if (!a || !b || a->kind != b->kind) return false;
-        if (a->kind == TypeKind::Int) {
-            return a->int_.bits == b->int_.bits && a->int_.sgn == b->int_.sgn;
-        }
+        // #2300 T3 — by KIND: `operator long` and `operator long long`
+        // are two destinations on every target.
+        if (a->kind == TypeKind::Int) return same_int_kind_identity(a, b);
         return false;
     };
     // [over.match.conv] admits an EXPLICIT conversion function only for
@@ -315,7 +315,7 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
     // Round 3 of #1150 — the key is the DESTINATION TYPE, never the
     // function's NAME. cpplet spells every integral conversion operator
     // `operator int` (`--dump-tree-ir` prints `B::operator int (Returns
-    // (Int 64 signed))` for an `operator long`), so a name key falsely
+    // (Int long))` for an `operator long`), so a name key falsely
     // hid a base's `operator long` behind a derived `operator int` and
     // the promised "two DISTINCT destinations = ambiguous" Placeholder
     // silently became a wrong index (review r9: `a[d]` returned 12,

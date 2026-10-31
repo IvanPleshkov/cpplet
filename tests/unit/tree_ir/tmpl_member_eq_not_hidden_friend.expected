@@ -1,9 +1,9 @@
 (Module
   (Class Box<int>
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods operator== ~Box<int>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct Box<int>))
     (Local b (Struct Box<int>))
     (Local same (Bool))
@@ -70,7 +70,7 @@
   (Function operator==
     (Returns (Bool))
     (Param a (Reference (Struct Box<int>)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Body
       (Block
         (Return

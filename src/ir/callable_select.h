@@ -378,7 +378,7 @@ void count_ctor_templates_by_explicitness(const Class* cls,
 // glvalue (`ast_receiver_is_const`): the UDC tier asks
 // `pick_scalar_conversion` with it, the SAME constness the emitter
 // (`apply_user_conversion`) asks with — unknown reads non-const.
-int ctor_param_score(const Function& ctor, std::size_t param_idx,
+int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor, std::size_t param_idx,
                      const TypePtr& arg_type, bool allow_udc = false,
                      bool arg_is_null_constant = false,
                      bool arg_is_const = false);
@@ -474,6 +474,10 @@ struct ScalarConversionPick {
 // an enum (`long` vs `long long`, `E` vs `int`): ranked as a
 // conversion, never as exact.
 struct ScalarConversionQuery {
+    // #2300 T3 — the module's target: the promotion rank is the ONE
+    // [conv.prom] rule over kinds, which asks it for widths.
+    const ::target::TargetInfo& ti;
+    explicit ScalarConversionQuery(const ::target::TargetInfo& t) : ti(t) {}
     const Class* cls = nullptr;
     TypePtr dst;
     bool allow_explicit = false;
@@ -482,9 +486,11 @@ struct ScalarConversionQuery {
     std::vector<Function*> template_specs;
     std::vector<const Function*> not_exact;
 };
-int second_standard_conversion_rank(const TypePtr& from, const TypePtr& to);
+int second_standard_conversion_rank(const ::target::TargetInfo& ti,
+                                    const TypePtr& from, const TypePtr& to);
 ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q);
-ScalarConversionPick pick_scalar_conversion(const Class* cls,
+ScalarConversionPick pick_scalar_conversion(const ::target::TargetInfo& ti,
+                                            const Class* cls,
                                             const TypePtr& dst,
                                             bool allow_explicit,
                                             bool src_const);
@@ -518,7 +524,7 @@ bool class_is_base_of(const Class* base, const Class* derived);
 // braced-init-list argument (0 for any other argument, and for `{}`):
 // a list of two or more elements rejects a scalar / pointer parameter
 // ([over.ics.list]/10). Omitted, or shorter, means "not a list".
-Function* pick_constructor_by_types(Class* cls,
+Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                     const std::vector<TypePtr>& arg_types,
                                     bool allow_udc = false,
                                     bool allow_explicit = true,

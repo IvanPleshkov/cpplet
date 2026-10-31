@@ -1,20 +1,20 @@
 (Module
   (Function f no-body
-    (Returns (Int 32 signed))
-    (Param  (Int 32 signed)))
+    (Returns (Int int))
+    (Param  (Int int)))
   (Function f no-body
-    (Returns (Float 64))
-    (Param  (Float 64)))
+    (Returns (Float double))
+    (Param  (Float double)))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return
           (Call h<int, int>
             (IntConst 1))))))
   (Function h<int, int>
-    (Returns (Int 32 signed))
-    (Param a (Int 32 signed))
+    (Returns (Int int))
+    (Param a (Int int))
     (Body
       (Block
         (Return

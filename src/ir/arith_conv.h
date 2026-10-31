@@ -1,76 +1,96 @@
 #pragma once
 
-// The usual arithmetic conversions ([expr.arith.conv]) in ONE place.
+// The integral promotions ([conv.prom]) and the usual arithmetic
+// conversions ([expr.arith.conv]) over IR TYPES, for the two consumers
+// that must agree about them (#637): lowering, which TYPES every
+// arithmetic node with its common type, and the executor, which WRAPS the
+// result to that type's width and decides signed vs unsigned comparison
+// and division from it.
 //
-// Two consumers used to disagree about them (#637):
-//   - lowering typed every binary arithmetic node with its LEFT operand's
-//     type, so `int + long long` came out `int` and the interpreter then
-//     wrapped the sum to 32 bits — silent truncation, no diagnostic;
-//   - the interpreter already computed a proper common type, but only used
-//     it to decide signed-vs-unsigned comparison/division, not the width
-//     the result wraps to (that came from lowering's result type).
-//
-// Both now share the rank model below. Conversion rank is modelled by
-// width, which is exact for the fundamental integer types cpplet builds.
+// #2300 T3 — not a copy of the rules. An IR integer type is a KIND
+// (ir.h `IntPayload`), so every function here maps the IR type to its
+// kind and asks THE semantics rule (src/semantics/builtin_kinds.h:
+// `promoted_int_kind`, `promoted_bit_field_kind`,
+// `usual_arithmetic_int_kind`, `usual_arithmetic_float_kind`) with the
+// MODULE's target. What the IR adds is only what its types carry beyond
+// the kind: a bit-field's own width ([conv.prom]/5) and an unfixed
+// enumeration's range promotion ([conv.prom]/3, #2314). The old
+// width-modelled copy ("bits < 32 → int32", "rank modelled by width") is
+// gone; with it went #2321 (an `unsigned long : 33` bit-field computed at
+// 33 bits, because "a width ≥ 32 keeps its own shape").
 
 #include <cstdint>
+#include <optional>
 
 #include "ir/ir.h"
+#include "semantics/builtin_kinds.h"
+#include "target/target.h"
 
 namespace ir {
 
-// Width and signedness an integer operand/result has *after* the integer
-// promotions ([conv.prom]): everything narrower than `int` — bool, the char
-// types and short, signed or not — promotes to a 32-bit signed `int`, since
-// `int` represents all of their values. Wider types keep their own shape.
-// A non-integer (or missing) type is treated as the full 64-bit payload.
-inline void promoted_int_shape(const Type* t, unsigned& bits, bool& sgn) {
-    bits = 64;
-    sgn = true;
-    if (t && t->kind == TypeKind::Bool) {
-        bits = 32;
-        return;
+// The kind a prvalue of IR type `t` has after the integral promotions:
+//   * an unfixed enumeration decorated with its [conv.prom]/3 promotion
+//     (or a bit-field of enumeration type, /5 last sentence) — that kind;
+//   * a bit-field — [conv.prom]/5 by its width (`int` if `int` holds
+//     every value of the field, else `unsigned int` if that does), and a
+//     field too wide for either promotes as its declared kind does,
+//     which leaves it unchanged;
+//   * `bool` and every other integer kind — [conv.prom]/1-2, /6.
+// Nullopt for a non-integer (or missing) type.
+inline std::optional<::target::IntKind> promoted_int_kind_of(
+        const ::target::TargetInfo& ti, TypePtr t) {
+    if (!t) return std::nullopt;
+    if (t->kind == TypeKind::Bool) {
+        return semantics::promoted_int_kind(::target::IntKind::Bool, ti);
     }
-    if (t && t->kind == TypeKind::Int) {
-        bits = t->int_.bits ? t->int_.bits : 64;
-        sgn = t->int_.sgn;
+    if (t->kind != TypeKind::Int) return std::nullopt;
+    if (t->int_.has_enum_promotion) return t->int_.enum_promotion;
+    if (t->int_.field_bits) {
+        if (const std::optional<::target::IntKind> k =
+                semantics::promoted_bit_field_kind(t->int_.kind,
+                                                   t->int_.field_bits, ti)) {
+            return k;
+        }
     }
-    if (bits < 32) {                   // integer promotion: -> `int`
-        bits = 32;
-        sgn = true;
-    }
+    return semantics::promoted_int_kind(t->int_.kind, ti);
 }
 
-// Width and signedness of the *common type* of two integer operands under the
-// usual arithmetic conversions ([expr.arith.conv]/1.5). Both operands promote
-// first, so anything narrower than `int` is already a signed 32-bit `int` by
-// the time we get here; only then does signedness matter.
-//
-// This is what decides whether a comparison or a division is signed — NOT
-// "either operand is unsigned" (#245). That old heuristic got two shapes
-// wrong: a promoted narrow unsigned operand (`unsigned char(0) > int(-1)` is
-// a *signed* compare, so true), and a lower-rank unsigned operand meeting a
-// wider signed one (`unsigned int(1) > (long long)-1` is signed, so true).
-inline void common_int_shape(const Type* lt, const Type* rt,
-                             unsigned& bits, bool& sgn) {
-    unsigned lb = 0, rb = 0;
-    bool ls = true, rs = true;
-    promoted_int_shape(lt, lb, ls);
-    promoted_int_shape(rt, rb, rs);
-    if (ls == rs) {                    // same signedness: the higher rank wins
-        bits = lb > rb ? lb : rb;
-        sgn = ls;
-        return;
-    }
-    const unsigned ub = ls ? rb : lb;  // width of the unsigned operand
-    const unsigned sb = ls ? lb : rb;  // width of the signed operand
-    // Unsigned rank >= signed rank -> the unsigned type wins. Otherwise the
-    // signed type is strictly wider and represents every value of the
-    // unsigned one, so it wins. (The standard's third case — the unsigned
-    // counterpart of the signed type — needs a same-width-but-higher-rank
-    // pair, which cannot arise once rank is modelled by width.)
-    bits = ub >= sb ? ub : sb;
-    sgn = ub < sb;
+// [expr.arith.conv]/1.5: the common kind of two integer operands (each
+// promoted first). Nullopt when either is not an integer type.
+inline std::optional<::target::IntKind> common_int_kind_of(
+        const ::target::TargetInfo& ti, TypePtr lt, TypePtr rt) {
+    const std::optional<::target::IntKind> a = promoted_int_kind_of(ti, lt);
+    const std::optional<::target::IntKind> b = promoted_int_kind_of(ti, rt);
+    if (!a || !b) return std::nullopt;
+    return semantics::usual_arithmetic_int_kind(*a, *b, ti);
+}
+
+// The executor's view of the two answers above: the VALUE width and
+// signedness of the promoted / common kind on the target, which is what
+// it wraps a result to and what decides a signed or unsigned comparison
+// (#245). An operand the executor holds WITHOUT an integer type is its
+// 64-bit signed carrier (`Value`'s `int64_t` payload); it takes part as
+// `long long`, the kind of that carrier on every description, until T5
+// replaces the carrier (design §6).
+inline ::target::IntKind executor_int_kind(const ::target::TargetInfo& ti,
+                                           TypePtr t) {
+    const std::optional<::target::IntKind> k = promoted_int_kind_of(ti, t);
+    return k ? *k : ::target::IntKind::LongLong;
+}
+
+inline void promoted_int_shape(const ::target::TargetInfo& ti, TypePtr t,
+                               unsigned& bits, bool& sgn) {
+    const ::target::IntKind k = executor_int_kind(ti, t);
+    bits = ti.int_rep(k).width_bits;
+    sgn = ti.is_signed(k);
+}
+
+inline void common_int_shape(const ::target::TargetInfo& ti, TypePtr lt,
+                             TypePtr rt, unsigned& bits, bool& sgn) {
+    const ::target::IntKind k = semantics::usual_arithmetic_int_kind(
+        executor_int_kind(ti, lt), executor_int_kind(ti, rt), ti);
+    bits = ti.int_rep(k).width_bits;
+    sgn = ti.is_signed(k);
 }
 
 // Does `t` participate in the usual arithmetic conversions at all?
@@ -80,27 +100,40 @@ inline bool is_arith_type(const Type* t) {
                  || t->kind == TypeKind::Float);
 }
 
+// The IR type of an integer prvalue of type `t` after the integral
+// promotions (`promoted_int_kind_of`); `t` itself for anything else.
+inline TypePtr promoted_int_type(TypeArena& types,
+                                 const ::target::TargetInfo& ti, TypePtr t) {
+    const std::optional<::target::IntKind> k = promoted_int_kind_of(ti, t);
+    return k ? types.int_t(*k) : t;
+}
+
 // The common type of a binary arithmetic expression's two operands — i.e.
 // the type of the expression itself. Returns `lt` unchanged whenever the
 // conversions do not apply (a missing type, or an operand that is not a
 // fundamental arithmetic type: pointer, struct, function...), which keeps
 // the pointer-arithmetic and class-operator paths on their own rules.
-inline TypePtr usual_arith_type(TypeArena& types, TypePtr lt, TypePtr rt) {
+inline TypePtr usual_arith_type(TypeArena& types,
+                                const ::target::TargetInfo& ti,
+                                TypePtr lt, TypePtr rt) {
     if (!lt || !rt) return lt ? lt : rt;
     if (!is_arith_type(lt) || !is_arith_type(rt)) return lt;
-    // [expr.arith.conv]/1.3: if either operand is floating-point, the
-    // common type is the one with the greater rank (width).
+    // [expr.arith.conv]/1.3-1.4: a floating operand decides; of two, the
+    // one of greater conversion rank (the ONE rule). Two kinds whose
+    // ranks are unordered make the expression ill-formed — semantics'
+    // business; the IR keeps the left operand's type rather than guess.
     const bool lf = lt->kind == TypeKind::Float;
     const bool rf = rt->kind == TypeKind::Float;
     if (lf || rf) {
         if (!rf) return lt;
         if (!lf) return rt;
-        return lt->float_.bits >= rt->float_.bits ? lt : rt;
+        const std::optional<::target::FloatKind> k =
+            semantics::usual_arithmetic_float_kind(lt->float_.kind,
+                                                   rt->float_.kind, ti);
+        return k ? types.float_t(*k) : lt;
     }
-    unsigned bits = 0;
-    bool sgn = true;
-    common_int_shape(lt, rt, bits, sgn);
-    return types.int_t(static_cast<std::uint8_t>(bits), sgn);
+    const std::optional<::target::IntKind> k = common_int_kind_of(ti, lt, rt);
+    return k ? types.int_t(*k) : lt;
 }
 
 }  // namespace ir

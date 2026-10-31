@@ -682,7 +682,19 @@ FoldedValue fold_enumerator(const target::TargetInfo& ti, const Declaration& ed,
         ut = ut->children[0].get();
     }
     if (!ut || ut->kind != NodeKind::BuiltinType) return v;
-    return int_of(ti, narrow_to_builtin(ti, v.int_val, *ut), promoted_ity(ti, *ut));
+    // The value is the underlying type's; its TYPE in an expression is
+    // the enumeration's promotion — by the value RANGE for one with no
+    // fixed type ([conv.prom]/3: `enum { a = 1 }` is stored in `unsigned
+    // int` and promotes to `int`, #2314), the fixed type's promotion
+    // otherwise (/4). A scoped enumeration does not promote; it keeps the
+    // underlying type's reading, as before.
+    NodePtr promo_storage;
+    const Node* pt = enum_promotion_type(*decl, promo_storage, ti);
+    while (pt && pt->kind == NodeKind::QualifiedType && !pt->children.empty()) {
+        pt = pt->children[0].get();
+    }
+    if (!pt || pt->kind != NodeKind::BuiltinType) pt = ut;
+    return int_of(ti, narrow_to_builtin(ti, v.int_val, *ut), promoted_ity(ti, *pt));
 }
 
 // The Declaration behind a name that denotes an ENUMERATOR, or null.
@@ -1336,53 +1348,30 @@ std::optional<std::int64_t> enumerator_value(const Declaration& d, const target:
     return v.int_val;
 }
 
-const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
-                                 const target::TargetInfo& ti) {
-    if (ed.kind != NodeKind::EnumDecl) return nullptr;
-    const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
-    if (parts.base) return parts.base;   // [dcl.enum]/5: the fixed type
-    auto builtin = [&](bool is_unsigned, std::uint8_t width_mod) {
-        auto t = std::make_unique<Node>();
-        t->kind = NodeKind::BuiltinType;
-        t->keyword_id = KeywordId::Int;
-        t->start_loc = ed.start_loc;
-        t->end_loc = ed.end_loc;
-        t->type_modifiers = static_cast<std::uint8_t>(
-            width_mod | (is_unsigned ? kTypeModUnsigned : 0));
-        storage = std::move(t);
-        return storage.get();
-    };
-    // [dcl.enum]/5: a SCOPED enum with no enum-base has the fixed
-    // underlying type `int`.
-    if (ed.keyword_id == KeywordId::Class
-        || ed.keyword_id == KeywordId::Struct) {
-        return builtin(false, 0);
-    }
-    // No fixed type: [dcl.enum]/7 leaves the type implementation-
-    // defined but it must represent every enumerator value, and
-    // [conv.prom]/3 promotes to the FIRST of int, unsigned int, long,
-    // unsigned long, long long, unsigned long long that represents all
-    // the values of the enumeration — the choice clang also makes for
-    // the storage, so one answer serves both. Testing the enumerator
-    // min / max against each type's range is the same test as the
-    // [dcl.enum]/8 value range: every candidate's range is a full
-    // bit-width range. A value that does not fold is NOT guessed.
-    // The values come from the ONE enumerator fold (`enumerator_value`
-    // reads the same list), so an initialiser naming a sibling
-    // (`B = A | 1`) or a constant (`C = kBase + 1`) counts here too.
+namespace {
+
+// The least and greatest enumerator values of an enumeration with no
+// fixed type, folded by the ONE enumerator fold (`enumerator_value`
+// reads the same list), so an initialiser naming a sibling (`B = A | 1`)
+// or a constant (`C = kBase + 1`) counts here too. A value that does not
+// fold is NOT guessed (false). An empty list: [dcl.enum]/8 — values as
+// if a single enumerator 0 (lo = hi = 0). #1842 — a value is read in ITS
+// type: an `unsigned long long` value above INT64_MAX (`~0ull`) is its
+// bit pattern (`hi_is_u64`), not a negative number.
+bool unfixed_enum_bounds(const Node& ed, const target::TargetInfo& ti,
+                         std::int64_t& lo, std::int64_t& hi,
+                         bool& hi_is_u64) {
     const std::vector<const Node*> es = enumerators_of(ed);
     const std::vector<FoldedValue> vals =
         folded_enumerator_list(ti, ed, es, EnumLeg::Any);
-    if (vals.size() != es.size()) return nullptr;   // a re-entry
-    std::int64_t lo = 0, hi = 0;
+    if (vals.size() != es.size()) return false;   // a re-entry
+    lo = 0;
+    hi = 0;
     bool any = false;
-    // #1842 — the value is read in ITS type: an `unsigned long long`
-    // value above INT64_MAX (`~0ull`, `0xFFFFFFFFFFFFFFFF`) is stored as
-    // its bit pattern, so it is not a negative number.
     bool above_i64 = false;
     std::uint64_t hi_u64 = 0;
     for (std::size_t k = 0; k < es.size(); ++k) {
-        if (vals[k].kind != FoldedValue::Int) return nullptr;
+        if (vals[k].kind != FoldedValue::Int) return false;
         if (is_u64_pattern(ti, vals[k])) {
             const std::uint64_t u = static_cast<std::uint64_t>(vals[k].int_val);
             if (!above_i64 || u > hi_u64) hi_u64 = u;
@@ -1394,14 +1383,53 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
         if (!any || v > hi) hi = v;
         any = true;
     }
-    // An empty enumerator list: [dcl.enum]/8 — values as if a single
-    // enumerator 0 (lo = hi = 0). The ONE [dcl.enum]/7 rule asks the
-    // target's widths: `long` on LP64, `long long` on ILP32, for a value
-    // past `unsigned int`.
-    const std::optional<IntKind> k = unfixed_enum_underlying_kind(
-        lo, above_i64 ? static_cast<std::int64_t>(hi_u64) : hi, above_i64,
-        ti);
+    if (above_i64) hi = static_cast<std::int64_t>(hi_u64);
+    hi_is_u64 = above_i64;
+    return true;
+}
+
+// [dcl.enum]/5: a SCOPED enum with no enum-base has the fixed
+// underlying type `int`.
+bool is_scoped_enum(const Node& ed) {
+    return ed.keyword_id == KeywordId::Class
+           || ed.keyword_id == KeywordId::Struct;
+}
+
+}  // namespace
+
+const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
+                                 const target::TargetInfo& ti) {
+    if (ed.kind != NodeKind::EnumDecl) return nullptr;
+    const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
+    if (parts.base) return parts.base;   // [dcl.enum]/5: the fixed type
+    if (is_scoped_enum(ed)) {
+        storage = int_kind_type_node(IntKind::Int, ed);
+        return storage.get();
+    }
+    // No fixed type: [dcl.enum]/7 leaves the type implementation-
+    // defined but it must represent every enumerator value — the target
+    // ABI's choice (`unfixed_enum_underlying_kind`, #2314).
+    std::int64_t lo = 0, hi = 0;
+    bool hi_is_u64 = false;
+    if (!unfixed_enum_bounds(ed, ti, lo, hi, hi_is_u64)) return nullptr;
+    const std::optional<IntKind> k =
+        unfixed_enum_underlying_kind(lo, hi, hi_is_u64, ti);
     if (!k) return nullptr;   // no type holds them all: refuse, never guess
+    storage = int_kind_type_node(*k, ed);
+    return storage.get();
+}
+
+const Node* enum_promotion_type(const Node& ed, NodePtr& storage,
+                                const target::TargetInfo& ti) {
+    if (ed.kind != NodeKind::EnumDecl || is_scoped_enum(ed)) return nullptr;
+    const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
+    if (parts.base) return parts.base;   // [conv.prom]/4
+    std::int64_t lo = 0, hi = 0;
+    bool hi_is_u64 = false;
+    if (!unfixed_enum_bounds(ed, ti, lo, hi, hi_is_u64)) return nullptr;
+    const std::optional<IntKind> k =
+        unfixed_enum_promoted_kind(lo, hi, hi_is_u64, ti);
+    if (!k) return nullptr;
     storage = int_kind_type_node(*k, ed);
     return storage.get();
 }
@@ -2217,7 +2245,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
             auto n = std::make_unique<ir::IrNode>();
             n->kind = ir::IrKind::IntConst;
             n->int_value = expr.int_value;
-            n->type = ir::int_type_of_kind(m, *k);
+            n->type = m.types.int_t(*k);
             n->start_loc = expr.start_loc;
             return n;
         }

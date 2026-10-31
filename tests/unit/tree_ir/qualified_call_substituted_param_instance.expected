@@ -1,6 +1,6 @@
 (Module
   (Class Dur<int>
-    (Field r (Int 32 signed))
+    (Field r (Int int))
     (Methods mn ~Dur<int>))
   (Class Zoned<Dur<int>>
     (Methods get ~Zoned<Dur<int>>))
@@ -8,7 +8,7 @@
     (Field d (Struct Dur<int>))
     (Methods lo z rp ~TP<int, Dur<int>>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local z (Struct Zoned<Dur<int>>))
     (Local __tmp_0 (Struct Dur<int>))
     (Body
@@ -48,14 +48,14 @@
         (Return
           (Call mn)))))
   (Function TP<int, Dur<int>>::z
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return
           (LValueToRValue
             (GlobalRef Dur<int>::zero))))))
   (Function TP<int, Dur<int>>::rp
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return
@@ -81,6 +81,6 @@
               (FieldAccess TP<int, Dur<int>>.d
                 (UnaryOp Deref
                   (VarRef this)))))))))
-  (GlobalVar Dur<int>::zero (Int 32 signed)
+  (GlobalVar Dur<int>::zero (Int int)
     (IntConst 7))
   (Entry main))

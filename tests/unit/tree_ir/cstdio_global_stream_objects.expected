@@ -1,16 +1,16 @@
 (Module
   (Class max_align_t
-    (Field __max_align_storage (Array (Int 8 unsigned) 32))
+    (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Class fpos_t
-    (Field __pos (Int 64 signed))
-    (Field __state_count (Int 32 signed))
-    (Field __state_value (Int 32 unsigned))
+    (Field __pos (Int long))
+    (Field __state_count (Int int))
+    (Field __state_value (Int unsigned int))
     (Methods ~fpos_t))
   (Function operator|= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -28,9 +28,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator| constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -43,9 +43,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator&= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -63,9 +63,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator& constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -78,9 +78,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator^= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -98,9 +98,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator^ constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -113,8 +113,8 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator~ constexpr
-    (Returns (Int 8 unsigned))
-    (Param b (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
     (Body
       (Block
         (Return
@@ -125,30 +125,30 @@
                   (VarRef b)))))))))
   (Function fopen
     (Returns (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function freopen
     (Returns (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fclose
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fflush
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
@@ -157,242 +157,242 @@
   (Function setbuf
     (Returns (Void))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function setvbuf
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Int 32 signed))
-    (Param  (Int 64 unsigned))
+    (Param  (Pointer (Int char)))
+    (Param  (Int int))
+    (Param  (Int unsigned long))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fread
-    (Returns (Int 64 unsigned))
+    (Returns (Int unsigned long))
     (Param  (Pointer (Void)))
-    (Param  (Int 64 unsigned))
-    (Param  (Int 64 unsigned))
+    (Param  (Int unsigned long))
+    (Param  (Int unsigned long))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fwrite
-    (Returns (Int 64 unsigned))
+    (Returns (Int unsigned long))
     (Param  (Pointer (Void)))
-    (Param  (Int 64 unsigned))
-    (Param  (Int 64 unsigned))
+    (Param  (Int unsigned long))
+    (Param  (Int unsigned long))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fgetc
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function getc
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fgets
-    (Returns (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Int 32 signed))
+    (Returns (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Param  (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fputc
-    (Returns (Int 32 signed))
-    (Param  (Int 32 signed))
+    (Returns (Int int))
+    (Param  (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function putc
-    (Returns (Int 32 signed))
-    (Param  (Int 32 signed))
+    (Returns (Int int))
+    (Param  (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fputs
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function getchar
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function putchar
-    (Returns (Int 32 signed))
-    (Param  (Int 32 signed))
+    (Returns (Int int))
+    (Param  (Int int))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function puts
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function ungetc
-    (Returns (Int 32 signed))
-    (Param  (Int 32 signed))
+    (Returns (Int int))
+    (Param  (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function scanf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fscanf
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function sscanf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function vscanf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function vfscanf
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function vsscanf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function printf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fprintf
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function sprintf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function snprintf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Int 64 unsigned))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Int unsigned long))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function vprintf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function vfprintf
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function vsprintf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function vsnprintf
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Int 64 unsigned))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Int unsigned long))
+    (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function ftell
-    (Returns (Int 64 signed))
+    (Returns (Int long))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fgetpos
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Param  (Pointer (Struct fpos_t)))
     (Body
@@ -400,16 +400,16 @@
         (Throw
           (IntConst 0)))))
   (Function fseek
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Int 64 signed))
-    (Param  (Int 32 signed))
+    (Param  (Int long))
+    (Param  (Int int))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fsetpos
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Param  (Pointer (Struct fpos_t)))
     (Body
@@ -431,14 +431,14 @@
         (Throw
           (IntConst 0)))))
   (Function feof
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function ferror
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param  (Pointer (Void)))
     (Body
       (Block
@@ -446,22 +446,22 @@
           (IntConst 0)))))
   (Function perror
     (Returns (Void))
-    (Param  (Pointer (Int 8 signed)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function remove
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function rename
-    (Returns (Int 32 signed))
-    (Param  (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
@@ -473,14 +473,14 @@
         (Throw
           (IntConst 0)))))
   (Function tmpnam
-    (Returns (Pointer (Int 8 signed)))
-    (Param  (Pointer (Int 8 signed)))
+    (Returns (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function f
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (ExprStmt
@@ -491,7 +491,7 @@
         (Return
           (IntConst 0)))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return

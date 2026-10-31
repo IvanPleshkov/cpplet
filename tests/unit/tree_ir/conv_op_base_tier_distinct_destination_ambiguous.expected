@@ -10,22 +10,22 @@
     (Body
       (Block)))
   (Function B::operator long int
-    (Returns (Int 64 signed))
+    (Returns (Int long))
     (Param this (Pointer (Struct B)))
     (Body
       (Block
         (Return
           (IntConst 1)))))
   (Function D::operator int
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct D)))
     (Body
       (Block
         (Return
           (IntConst 2)))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local a (Array (Int 32 signed) 3))
+    (Returns (Int int))
+    (Local a (Array (Int int) 3))
     (Local d (Struct D))
     (Body
       (Block

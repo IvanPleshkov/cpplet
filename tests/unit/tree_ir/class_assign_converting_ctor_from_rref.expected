@@ -1,11 +1,11 @@
 (Module
   (Class S
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods S ~S))
   (Function S::S
     (Returns (Void))
     (Param this (Pointer (Struct S)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -17,10 +17,10 @@
             (LValueToRValue
               (VarRef x)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local s (Struct S))
-    (Local m (Int 32 signed))
-    (Local r (RvalueReference (Int 32 signed)))
+    (Local m (Int int))
+    (Local r (RvalueReference (Int int)))
     (Local __tmp_0 (Struct S))
     (Body
       (Block

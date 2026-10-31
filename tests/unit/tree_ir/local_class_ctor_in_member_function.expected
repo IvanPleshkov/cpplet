@@ -2,10 +2,10 @@
   (Class Outer
     (Methods run ~Outer))
   (Class Outer::run()::G
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods G ~G))
   (Function Outer::run
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Outer)))
     (Local g (Struct Outer::run()::G))
     (Body
@@ -30,7 +30,7 @@
   (Function Outer::run()::G::G
     (Returns (Void))
     (Param this (Pointer (Struct Outer::run()::G)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -44,7 +44,7 @@
                 (VarRef x))
               (IntConst 2)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local o (Struct Outer))
     (Body
       (Block

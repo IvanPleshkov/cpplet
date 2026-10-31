@@ -1036,7 +1036,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             sub->children.push_back(tmp_ref());
             auto idx = make_node(IrKind::IntConst, *elems[e]);
             idx->int_value = static_cast<std::int64_t>(e);
-            idx->type = module_->types.int_t(32, true);
+            idx->type = module_->types.int_t(::target::IntKind::Int);
             sub->children.push_back(std::move(idx));
             auto asg = make_node(IrKind::Assign, *elems[e]);
             asg->type = elem;
@@ -2199,13 +2199,15 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
         // program that ran before traps (w6-r2 review, probe pr; #1830). A
         // pointer relabelled keeps its Value*, as it always did.
         || (to_bool && kind_is(from, TypeKind::Pointer))
+        // A REPRESENTATION change (#2300 T3: value bits / signedness on
+        // the module's target); a same-representation pair is the
+        // relabel below, which gives the result the destination kind.
         || (to_int && from_int
-            && (from->int_.bits != target->int_.bits
-                || from->int_.sgn != target->int_.sgn))
-        // #1834 — fp -> fp of another width: `float(d)` rounds to
+            && !same_int_rep(module_->target.info, from, target))
+        // #1834 — fp -> fp of another kind: `float(d)` rounds to
         // single precision at the backend's Convert (a relabel kept
         // every bit of the double).
-        || (to_fp && from_fp && from->float_.bits != target->float_.bits);
+        || (to_fp && from_fp && from->float_.kind != target->float_.kind);
     if (needs_convert) {
         auto cv = make_node(IrKind::Convert, n);
         cv->type = target;
@@ -5255,7 +5257,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         veto = &veto_store;
     }
     Function* ctor = callable_select::pick_constructor_by_types(
-        class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
+        module_->target.info, class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
         allow_explicit, &null_args, /*arg_brace_elems=*/nullptr,
         /*arg_is_const=*/nullptr, veto);
     // #1944 — a better-matching constructor TEMPLATE beats it
@@ -5297,7 +5299,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // would score an `explicit C(nullptr_t)` -1 and find nothing to
         // report for `f(nullptr)` at a `C` parameter.
         blocked_explicit = callable_select::pick_constructor_by_types(
-            class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
+        module_->target.info, class_t->class_def, {pick_probe_t}, /*allow_udc=*/false,
             /*allow_explicit=*/true, &null_args, /*arg_brace_elems=*/nullptr,
             /*arg_is_const=*/nullptr, veto);
         if (blocked_explicit && !blocked_explicit->is_explicit) {

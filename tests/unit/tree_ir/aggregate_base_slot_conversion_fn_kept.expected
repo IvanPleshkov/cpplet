@@ -1,7 +1,7 @@
 (Module
   (Class Base
-    (Field a (Int 32 signed))
-    (Field b (Int 32 signed))
+    (Field a (Int int))
+    (Field b (Int int))
     (Methods ~Base))
   (Class C
     (Methods operator Base ~C))
@@ -9,7 +9,7 @@
     (Methods operator int ~I))
   (Class D
     (Field Base (Struct Base))
-    (Field c (Int 32 signed))
+    (Field c (Int int))
     (Methods ~Base ~D))
   (Function C::operator Base
     (Returns (Struct Base))
@@ -21,14 +21,14 @@
             (IntConst 1)
             (IntConst 2))))))
   (Function I::operator int
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct I)))
     (Body
       (Block
         (Return
           (IntConst 7)))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local q (Struct C))
     (Local d1 (Struct D))
     (Local r (Struct I))

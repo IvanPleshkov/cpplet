@@ -1,21 +1,21 @@
 (Module
   (Function f
     (Returns (Void))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block)))
   (Function f
     (Returns (Void))
-    (Param  (Float 64))
+    (Param  (Float double))
     (Body
       (Block)))
   (Function main
-    (Returns (Int 32 signed))
-    (Local a (Int 32 signed))
-    (Local b (Int 32 signed))
-    (Local n (Int 32 signed))
+    (Returns (Int int))
+    (Local a (Int int))
+    (Local b (Int int))
+    (Local n (Int int))
     (Local r ?)
-    (Local y (Int 32 signed))
+    (Local y (Int int))
     (Local g ?)
     (Body
       (Block
@@ -24,9 +24,9 @@
         (VarDecl a
           (IntConst 5))
         (ExprStmt
-          (Placeholder "member-call on non-class type: (Int 32 signed).foo" @24:5))
+          (Placeholder "member-call on non-class type: (Int int).foo" @24:5))
         (VarDecl b
-          (Placeholder "member-access on non-class type: (Int 32 signed).n" @27:13))
+          (Placeholder "member-access on non-class type: (Int int).n" @27:13))
         (ExprStmt
           (Placeholder "subscript: base has no type: a.foo(...)" @31:5))
         (Placeholder "unsupported statement kind: AsmStmt" @34:5)

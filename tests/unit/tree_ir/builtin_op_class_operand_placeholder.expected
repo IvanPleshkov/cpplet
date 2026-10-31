@@ -1,9 +1,9 @@
 (Module
   (Class P
-    (Field a (Int 32 signed))
+    (Field a (Int int))
     (Methods ~P))
   (Function eq
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param x (Struct P))
     (Param y (Struct P))
     (Body
@@ -11,8 +11,8 @@
         (Return
           (Placeholder "builtin binary operator on a class operand: P x" @10:27)))))
   (Function add_assign
-    (Returns (Int 32 signed))
-    (Param n (Int 32 signed))
+    (Returns (Int int))
+    (Param n (Int int))
     (Param t (Struct P))
     (Body
       (Block

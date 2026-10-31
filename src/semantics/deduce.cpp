@@ -640,12 +640,13 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
 // so before this every `K + 2` over an enumerator came back UNTYPED —
 // and with it the `auto` return of any function or lambda returning one
 // (#1606: `[] { return K + z; }` inside a class, template or not). The
-// promoted type is the enum's underlying type as `enum_underlying_type`
-// (fold_constants.h) answers it — the SAME answer the IR stores the
-// enum as (lower_type.cpp): the written enum-base (an alias base peeled
-// by `peel_arith_operand_type`, so `: u64` is `unsigned long long` and
-// `: short` then promotes to `int` in the ladder), or for no fixed type
-// the first of int / unsigned / long holding every value; an enum whose
+// type it promotes from is `enum_promotion_type`'s (fold_constants.h) —
+// the SAME answer the IR's enumeration type promotes by (its
+// `enum_promotion` decoration, #2300 T3): the written enum-base (an alias
+// base peeled by `peel_arith_operand_type`, so `: u64` is `unsigned long
+// long` and `: short` then promotes to `int` in the ladder), or for no
+// fixed type the first of int / unsigned / long holding every value of
+// the range — not the storage type, which is the ABI's (#2314); an enum whose
 // values do not fold stays UNTYPED (loud), never a guessed `int`. The
 // operand EXPRESSION is read too: a name pinned to an enumerator names
 // its EnumDecl even where the inferred type is missing (before #1648 an
@@ -691,8 +692,12 @@ void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
         || ed->keyword_id == KeywordId::Struct) {
         return;
     }
+    // [conv.prom]/3-4 — the type the enumeration promotes FROM: by its
+    // value range when it has no fixed type (NOT its storage type, which
+    // is the ABI's — `enum { a = 1 }` is stored in `unsigned int` and
+    // promotes to `int`, #2314), its fixed type otherwise.
     NodePtr storage;
-    const Node* under = semantics::enum_underlying_type(*ed, storage, ti);
+    const Node* under = semantics::enum_promotion_type(*ed, storage, ti);
     if (!under) return;   // values do not fold: no guess, the ladder declines
     NodePtr u = deep_copy(*under);
     peel_arith_operand_type(u, loc_src, ti);

@@ -1,10 +1,10 @@
 (Module
   (Class Big
-    (Field b (Array (Int 8 signed) 200))
+    (Field b (Array (Int char) 200))
     (Methods ~Big))
   (Function keep
-    (Returns (Int 32 signed))
-    (Param x (Int 32 signed))
+    (Returns (Int int))
+    (Param x (Int int))
     (Body
       (Block
         (If
@@ -22,7 +22,7 @@
             (Return
               (IntConst 0)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (ExprStmt
@@ -39,7 +39,7 @@
           (IntConst 42)))))
   (Function pick<int>
     (Returns (Void))
-    (Param v (Int 32 signed))
+    (Param v (Int int))
     (Body
       (Block
         (Block
@@ -52,6 +52,6 @@
     (Param this (Pointer (Struct Big)))
     (Body
       (Block)))
-  (GlobalVar g_ (Int 32 signed)
+  (GlobalVar g_ (Int int)
     (IntConst 0))
   (Entry main))

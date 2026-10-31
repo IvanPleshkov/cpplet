@@ -1,11 +1,11 @@
 (Module
   (Class S
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods S S S ~S))
   (Function S::S
     (Returns (Void))
     (Param this (Pointer (Struct S)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -184,7 +184,7 @@
           (Catch
             (Block))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return

@@ -1,11 +1,11 @@
 (Module
   (Class N
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~N))
   (Class rr<N>
     (Methods ~rr<N>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct N))
     (Local cr (Reference (Struct N)))
     (Body

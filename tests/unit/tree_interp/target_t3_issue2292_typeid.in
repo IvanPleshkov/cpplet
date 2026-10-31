@@ -1,0 +1,38 @@
+// #2292 (T3, #2300) — [expr.typeid]: distinct types have distinct
+// `type_info` objects. The IR identified an integer type by its width and
+// signedness alone, so on LP64 `long` / `long long`, `int` / `wchar_t`,
+// `char` / `signed char`, `char16_t` / `unsigned short`, `char8_t` /
+// `unsigned char` and `char32_t` / `unsigned int` were ONE IR type each,
+// and `typeid` (which spells its `type_info` from the IR type) answered
+// equal for every pair. T3 makes the KIND the IR identity, so each pair is
+// two types on every target — no expectation here depends on the triple.
+// Also the expression forms (`typeid(1L)`, a variable, a pointer to it,
+// a reference to it — [expr.typeid]/5 strips the reference) and
+// `name()` telling the pair apart. Compiled by clang++ and g++ for both
+// triples (tools/target-corpus-oracle.sh). Returns 42; a failing check
+// its number (50 upward).
+#include <typeinfo>
+
+int main() {
+    if (typeid(long) == typeid(long long)) return 50;
+    if (typeid(int) == typeid(wchar_t)) return 51;
+    if (typeid(char) == typeid(signed char)) return 52;
+    if (typeid(char) == typeid(unsigned char)) return 53;
+    if (typeid(char16_t) == typeid(unsigned short)) return 54;
+    if (typeid(char8_t) == typeid(unsigned char)) return 55;
+    if (typeid(char32_t) == typeid(unsigned int)) return 56;
+    if (typeid(unsigned long) == typeid(unsigned long long)) return 57;
+    if (typeid(1L) != typeid(long)) return 58;
+    if (typeid(1LL) != typeid(long long)) return 59;
+    long l = 0;
+    long long ll = 0;
+    if (typeid(l) == typeid(ll)) return 60;
+    if (typeid(&l) == typeid(&ll)) return 61;
+    long& rl = l;
+    if (typeid(rl) != typeid(long)) return 62;
+    if (typeid(L'a') != typeid(wchar_t)) return 63;
+    if (typeid(u'a') != typeid(char16_t)) return 64;
+    // Two distinct types, two distinct names.
+    if (typeid(long).name() == typeid(long long).name()) return 65;
+    return 42;
+}

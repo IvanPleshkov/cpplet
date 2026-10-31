@@ -1,34 +1,34 @@
 (Module
   (Class Val
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~Val))
   (Class Owner
     (Methods ~Owner))
   (Class Owner
-    (Field secret (Int 32 signed))
+    (Field secret (Int int))
     (Methods run ~Owner))
   (Function probe no-body-extern
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))
   (Function probe no-body
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))
   (Function other no-body-extern
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))
   (Function other no-body
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param lo (Reference (Struct Owner)))
     (Param operand (Reference (Struct Val))))
   (Function Owner::run
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Owner)))
     (Param n (Reference (Struct Val)))
-    (Local ph (Int 32 signed))
-    (Local qh (Int 32 signed))
+    (Local ph (Int int))
+    (Local qh (Int int))
     (Body
       (Block
         (Block

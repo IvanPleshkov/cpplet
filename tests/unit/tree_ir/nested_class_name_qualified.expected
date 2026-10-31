@@ -1,17 +1,17 @@
 (Module
   (Class Ctx
-    (Field a (Int 32 signed))
+    (Field a (Int int))
     (Methods ~Ctx))
   (Class ns::Ctx
-    (Field b (Int 32 signed))
+    (Field b (Int int))
     (Methods ~Ctx))
   (Class ns::W
     (Methods ~W))
   (Class ns::W::Ctx
-    (Field c (Int 32 signed))
+    (Field c (Int int))
     (Methods ~Ctx))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local g (Struct Ctx))
     (Local n (Struct ns::Ctx))
     (Local w (Struct ns::W::Ctx))

@@ -1,8 +1,8 @@
 (Module
   (Function add
-    (Returns (Int 32 signed))
-    (Param a (Int 32 signed))
-    (Param b (Int 32 signed))
+    (Returns (Int int))
+    (Param a (Int int))
+    (Param b (Int int))
     (Body
       (Block
         (Return
@@ -12,8 +12,8 @@
             (LValueToRValue
               (VarRef b)))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local r (Int 32 signed))
+    (Returns (Int int))
+    (Local r (Int int))
     (Body
       (Block
         (VarDecl r

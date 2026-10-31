@@ -2,10 +2,10 @@
   (Class __lambda_0
     (Methods operator() ~__lambda_0))
   (Class f()::L
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods ~L))
   (Function __lambda_0::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_0)))
     (Param l (Reference (Struct f()::L)))
     (Body
@@ -15,7 +15,7 @@
             (FieldAccess f()::L.k
               (VarRef l)))))))
   (Function f
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local g (Struct __lambda_0))
     (Local x (Struct f()::L))
     (Body
@@ -46,7 +46,7 @@
               (UnaryOp AddrOf
                 (VarRef g))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return

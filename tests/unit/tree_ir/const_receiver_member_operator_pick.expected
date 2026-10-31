@@ -1,13 +1,13 @@
 (Module
   (Class Box
-    (Field v (Int 32 signed))
-    (Field nc (Int 32 signed))
+    (Field v (Int int))
+    (Field nc (Int int))
     (Methods operator* operator* ~Box))
   (Class Wrap
     (Field b (Struct Box))
     (Methods q ~Wrap))
   (Function Box::operator*
-    (Returns (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
     (Param this (Pointer (Struct Box)))
     (Body
       (Block
@@ -17,7 +17,7 @@
               (UnaryOp Deref
                 (VarRef this))))))))
   (Function Box::operator*
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Box)))
     (Body
       (Block
@@ -27,7 +27,7 @@
               (UnaryOp Deref
                 (VarRef this))))))))
   (Function Wrap::q
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Wrap)))
     (Body
       (Block
@@ -38,7 +38,7 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local w (Struct Wrap))
     (Body
       (Block

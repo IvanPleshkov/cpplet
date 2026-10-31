@@ -1,10 +1,10 @@
 (Module
   (Class F
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~F))
   (Class H
     (Field f (Struct F))
-    (Field n (Int 32 signed))
+    (Field n (Int int))
     (Methods H H ~H))
   (Function F::~F
     (Returns (Void))
@@ -14,7 +14,7 @@
   (Function H::H
     (Returns (Void))
     (Param this (Pointer (Struct H)))
-    (Param k (Int 32 signed))
+    (Param k (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -79,7 +79,7 @@
                         (VarRef this))))))
               (Throw)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct H))
     (Local b (Struct H))
     (Body

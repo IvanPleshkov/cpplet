@@ -1,2 +1,2 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "no conversion from (Int 64 signed) to (Struct nofun<1>)" (at 22:45)
+cpplet: cps-interp: expression kind not yet supported: Placeholder "no conversion from (Int long) to (Struct nofun<1>)" (at 22:45)
   #0 main called from <entry>

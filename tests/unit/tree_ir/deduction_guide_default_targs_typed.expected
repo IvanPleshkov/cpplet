@@ -1,9 +1,9 @@
 (Module
   (Class IntIter
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~IntIter))
   (Class Set<int, Cmp<int>, Alo<int>>
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Field c (Struct Cmp<int>))
     (Field a (Struct Alo<int>))
     (Methods ~Set<int, Cmp<int>, Alo<int>> Set<int, Cmp<int>, Alo<int>>))
@@ -12,13 +12,13 @@
   (Class Alo<int>
     (Methods take ~Alo<int>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local lo (Struct IntIter))
     (Local hi (Struct IntIter))
     (Local s (Struct Set<int, Cmp<int>, Alo<int>>))
-    (Local cell (Int 32 signed))
-    (Local __tmp_0 (Int 32 signed))
-    (Local __tmp_1 (Int 32 signed))
+    (Local cell (Int int))
+    (Local __tmp_0 (Int int))
+    (Local __tmp_1 (Int int))
     (Body
       (Block
         (Block
@@ -90,8 +90,8 @@
   (Function Cmp<int>::operator()
     (Returns (Bool))
     (Param this (Pointer (Struct Cmp<int>)))
-    (Param x (Reference (Int 32 signed)))
-    (Param y (Reference (Int 32 signed)))
+    (Param x (Reference (Int int)))
+    (Param y (Reference (Int int)))
     (Body
       (Block
         (Return
@@ -101,9 +101,9 @@
             (LValueToRValue
               (VarRef y)))))))
   (Function Alo<int>::take
-    (Returns (Pointer (Int 32 signed)))
+    (Returns (Pointer (Int int)))
     (Param this (Pointer (Struct Alo<int>)))
-    (Param p (Pointer (Int 32 signed)))
+    (Param p (Pointer (Int int)))
     (Body
       (Block
         (Return

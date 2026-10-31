@@ -1466,7 +1466,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 }
                 auto make_zero = [&]() {
                     auto zero = make_node(IrKind::IntConst, n);
-                    zero->type = module_->types.int_t(32, true);
+                    zero->type = module_->types.int_t(::target::IntKind::Int);
                     zero->int_value = 0;
                     return zero;
                 };
@@ -2116,7 +2116,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             // with E1's `float` rounded the RHS before the operation.
             if (!integral_only && (rhs_t->kind == TypeKind::Float
                                    || elem_t->kind == TypeKind::Float)) {
-                op_t = usual_arith_type(module_->types, elem_t, rhs_t);
+                op_t = usual_arith_type(module_->types, module_->target.info, elem_t, rhs_t);
             }
         }
 
@@ -2216,10 +2216,16 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             // E1 need no conversion; a floating-point result is narrowed by
             // the cross-category Convert below.
             IrNodePtr result = std::move(op);
-            if (elem_t->kind == TypeKind::Int && elem_t->int_.bits
-                && elem_t->int_.bits < 32 && op_t
+            // "Narrower than its promotion" is a representation
+            // question of the ONE promotion rule on the target (#2300
+            // T3), never "below 32 bits".
+            if (elem_t->kind == TypeKind::Int && op_t
                 && (op_t->kind == TypeKind::Int
-                    || op_t->kind == TypeKind::Bool)) {
+                    || op_t->kind == TypeKind::Bool)
+                && !same_int_rep(module_->target.info, elem_t,
+                                 promoted_int_type(module_->types,
+                                                   module_->target.info,
+                                                   elem_t))) {
                 auto cv = make_node(IrKind::Convert, n);
                 cv->type = elem_t;
                 cv->children.push_back(std::move(result));
@@ -2619,7 +2625,9 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 return;
             auto zero = make_node(IrKind::IntConst, n);
             zero->int_value = 0;
-            zero->type = module_->types.int_t(64, true);
+            // The null data member pointer: the member-pointer carrier
+            // (lower_type.cpp's MemberPointerType arm, `ptrdiff_t`).
+            zero->type = module_->types.int_t(module_->target.info.ptrdiff_type);
             lit = std::move(zero);
         };
         null_to_zero_index(lhs_lo, rhs_lo, *n.children[1]);
@@ -2722,7 +2730,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         case BinOp::Add:
             // `p + i` or `i + p` → pointer; otherwise the common type.
             out->type = l_ptr ? lt : (r_ptr ? rt
-                                            : usual_arith_type(module_->types,
+                                            : usual_arith_type(module_->types, module_->target.info,
                                                                lt, rt));
             break;
         case BinOp::Sub:
@@ -2730,12 +2738,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             // ([expr.add]/5), the target's `ptrdiff_type` (#2290: it
             // was a 32-bit `int`).
             if (l_ptr && r_ptr) {
-                out->type = int_type_of_kind(*module_,
-                                             module_->target.info.ptrdiff_type);
+                out->type = module_->types.int_t(module_->target.info.ptrdiff_type);
             } else if (l_ptr) {
                 out->type = lt;
             } else {
-                out->type = usual_arith_type(module_->types, lt, rt);
+                out->type = usual_arith_type(module_->types, module_->target.info, lt, rt);
             }
             break;
         case BinOp::BitShl:
@@ -2746,11 +2753,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             // enclosing arithmetic op wrapping to this type, a signed/
             // unsigned comparison reading it — seeing a narrower and
             // possibly unsigned type than the expression really has.
-            const bool sub_int = lt
-                && (lt->kind == TypeKind::Bool
-                    || (lt->kind == TypeKind::Int && lt->int_.bits
-                        && lt->int_.bits < 32));
-            out->type = sub_int ? module_->types.int_t(32, true) : lt;
+            // The promotion is the ONE rule (arith_conv.h → semantics'
+            // [conv.prom]); a bit-field and an unfixed enumeration
+            // promote by their own width / range (#2321, #2314).
+            out->type = promoted_int_type(module_->types,
+                                          module_->target.info, lt);
             break;
         }
         default:
@@ -2759,7 +2766,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             // operand's type — is the type of the expression. Handing `lt`
             // through made `int(90000) + 4049955000LL` an `int` expression,
             // which the interpreter then wrapped to 32 bits (#637).
-            out->type = usual_arith_type(module_->types, lt, rt);
+            out->type = usual_arith_type(module_->types, module_->target.info, lt, rt);
             break;
     }
     return out;
@@ -2800,7 +2807,10 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
                 // Value*-payload null, which `to_int` also flattens
                 // to 0, so the two spellings agree.
                 out->int_value = static_cast<std::int64_t>(path[0]) + 1;
-                out->type = module_->types.int_t(64, true);
+                // The member-pointer carrier (lower_type.cpp's
+                // MemberPointerType arm): the target's `ptrdiff_t`.
+                out->type =
+                    module_->types.int_t(module_->target.info.ptrdiff_type);
                 return out;
             }
         }
@@ -2921,18 +2931,16 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         IrNodePtr operand = to_rvalue(get_operand());
         if (operand && operand->type
             && operand->type->kind != TypeKind::Struct) {
-            // [conv.prom]: bool and any integer narrower than `int`
-            // promote to `int`, so `+c` on a `char` is an `int`
-            // expression. Wider ints, floats and pointers keep their
-            // own type.
-            const Type& t = *operand->type;
-            const bool sub_int =
-                t.kind == TypeKind::Bool
-                || (t.kind == TypeKind::Int && t.int_.bits
-                     && t.int_.bits < 32);
-            if (sub_int) {
+            // [conv.prom]: `+e` is the PROMOTED operand — `+c` on a
+            // `char` is an `int`, `+b` of an `unsigned : 3` bit-field an
+            // `int`, `+a` of an `enum { a = 1 }` an `int` (its range,
+            // #2314) — by the ONE rule (arith_conv.h). Floats, pointers
+            // and an already-promoted integer keep their own type.
+            const TypePtr promoted = promoted_int_type(
+                module_->types, module_->target.info, operand->type);
+            if (promoted != operand->type) {
                 auto cv = make_node(IrKind::Convert, n);
-                cv->type = module_->types.int_t(32, true);
+                cv->type = promoted;
                 cv->children.push_back(std::move(operand));
                 return cv;
             }
@@ -3050,11 +3058,11 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         && operand_t->pointee)
         operand_t = operand_t->pointee;
     if ((op == UnOp::Neg || op == UnOp::BitNot) && operand_t
-        && (operand_t->kind == TypeKind::Bool
-            || (operand_t->kind == TypeKind::Int
-                && operand_t->int_.bits < 32))) {
+        && promoted_int_type(module_->types, module_->target.info, operand_t)
+               != operand_t) {
         auto cv = make_node(IrKind::Convert, n);
-        cv->type = usual_arith_type(module_->types, operand_t, operand_t);
+        cv->type = promoted_int_type(module_->types, module_->target.info,
+                                     operand_t);
         cv->children.push_back(std::move(operand));
         operand = std::move(cv);
         operand_t = operand->type;

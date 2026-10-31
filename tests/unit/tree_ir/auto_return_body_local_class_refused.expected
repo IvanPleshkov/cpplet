@@ -1,17 +1,17 @@
 (Module
   (Class S
-    (Field c (Int 8 signed))
+    (Field c (Int char))
     (Methods get ~S))
   (Class Outer
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods get ~Outer))
   (Class g<int>()::S
-    (Field a (Int 32 signed))
-    (Field b (Int 32 signed))
-    (Field c (Int 32 signed))
+    (Field a (Int int))
+    (Field b (Int int))
+    (Field c (Int int))
     (Methods get ~S))
   (Function S::get
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct S)))
     (Body
       (Block
@@ -22,7 +22,7 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function Outer::get
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Outer)))
     (Body
       (Block
@@ -32,7 +32,7 @@
               (UnaryOp Deref
                 (VarRef this))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local __tmp_0 (Struct Outer))
     (Body
       (Block
@@ -52,7 +52,7 @@
                   (VarRef __tmp_0)))))))))
   (Function h<int>
     (Returns (Struct Outer))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local out (Struct Outer))
     (Body
       (Block

@@ -2,7 +2,7 @@
   (Class Traits<short int>
     (Methods eof not_eof ~Traits<short int>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return
@@ -14,7 +14,7 @@
             (IntConst 42)
             (IntConst 50))))))
   (Function Traits<short int>::eof
-    (Returns (Int 16 unsigned))
+    (Returns (Int unsigned short))
     (Body
       (Block
         (Return
@@ -22,8 +22,8 @@
             (UnaryOp Neg
               (IntConst 1)))))))
   (Function Traits<short int>::not_eof
-    (Returns (Int 16 unsigned))
-    (Param c (Int 16 unsigned))
+    (Returns (Int unsigned short))
+    (Param c (Int unsigned short))
     (Body
       (Block
         (Return

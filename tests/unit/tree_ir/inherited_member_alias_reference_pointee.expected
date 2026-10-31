@@ -21,10 +21,10 @@
   (Class pack<unsigned int>
     (Methods ~pack<unsigned int>))
   (Function main
-    (Returns (Int 32 signed))
-    (Local a (Int 32 signed))
-    (Local b (Int 64 signed))
-    (Local c (Int 32 unsigned))
+    (Returns (Int int))
+    (Local a (Int int))
+    (Local b (Int long))
+    (Local c (Int unsigned int))
     (Body
       (Block
         (VarDecl a
@@ -48,24 +48,24 @@
         (Return
           (IntConst 0)))))
   (Function at<0, int, long int, unsigned int>
-    (Returns (Reference (Int 32 signed)))
-    (Param t (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
+    (Param t (Reference (Int int)))
     (Body
       (Block
         (Return
           (UnaryOp AddrOf
             (VarRef t))))))
   (Function at<1, int, long int, unsigned int>
-    (Returns (Reference (Int 64 signed)))
-    (Param t (Reference (Int 64 signed)))
+    (Returns (Reference (Int long)))
+    (Param t (Reference (Int long)))
     (Body
       (Block
         (Return
           (UnaryOp AddrOf
             (VarRef t))))))
   (Function at<2, int, long int, unsigned int>
-    (Returns (Reference (Int 32 unsigned)))
-    (Param t (Reference (Int 32 unsigned)))
+    (Returns (Reference (Int unsigned int)))
+    (Param t (Reference (Int unsigned int)))
     (Body
       (Block
         (Return

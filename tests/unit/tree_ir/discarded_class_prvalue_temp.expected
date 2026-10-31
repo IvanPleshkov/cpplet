@@ -1,14 +1,14 @@
 (Module
   (Class H
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods H H ~H))
   (Class Plain
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods ~Plain))
   (Function H::H
     (Returns (Void))
     (Param this (Pointer (Struct H)))
-    (Param v (Int 32 signed))
+    (Param v (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -41,7 +41,7 @@
       (Block)))
   (Function heavy
     (Returns (Struct H))
-    (Param k (Int 32 signed))
+    (Param k (Int int))
     (Local __tmp_0 (Struct H))
     (Body
       (Block
@@ -57,7 +57,7 @@
                   (VarRef __tmp_0)))))))))
   (Function plain
     (Returns (Struct Plain))
-    (Param k (Int 32 signed))
+    (Param k (Int int))
     (Body
       (Block
         (Return

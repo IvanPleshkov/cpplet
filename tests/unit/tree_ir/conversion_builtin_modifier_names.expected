@@ -2,32 +2,32 @@
   (Class S
     (Methods operator int operator unsigned long int operator short int ~S))
   (Function S::operator int
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct S)))
     (Body
       (Block
         (Return
           (IntConst 7)))))
   (Function S::operator unsigned long int
-    (Returns (Int 64 unsigned))
+    (Returns (Int unsigned long))
     (Param this (Pointer (Struct S)))
     (Body
       (Block
         (Return
           (IntConst 42)))))
   (Function S::operator short int
-    (Returns (Int 16 signed))
+    (Returns (Int short))
     (Param this (Pointer (Struct S)))
     (Body
       (Block
         (Return
           (IntConst 3)))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local s (Struct S))
-    (Local u (Int 64 unsigned))
-    (Local i (Int 32 signed))
-    (Local sh (Int 16 signed))
+    (Local u (Int unsigned long))
+    (Local i (Int int))
+    (Local sh (Int short))
     (Body
       (Block
         (VarDecl s)

@@ -1,6 +1,6 @@
 (Module
   (Class Stub
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods operator<=> operator< operator<= operator> operator>= ~Stub))
   (Function sink
     (Returns (Void))
@@ -32,8 +32,8 @@
             (GlobalRef log_)
             (IntConst 3))))))
   (Function picks
-    (Returns (Int 32 signed))
-    (Param x (Int 32 signed))
+    (Returns (Int int))
+    (Param x (Int int))
     (Body
       (Block
         (Return
@@ -114,7 +114,7 @@
                 (VarRef __rhs)))
             (IntConst 0))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local s (Struct Stub))
     (Body
       (Block
@@ -147,6 +147,6 @@
     (Param this (Pointer (Struct Stub)))
     (Body
       (Block)))
-  (GlobalVar log_ (Int 32 signed)
+  (GlobalVar log_ (Int int)
     (IntConst 0))
   (Entry main))

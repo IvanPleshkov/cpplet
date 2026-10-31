@@ -1,0 +1,35 @@
+// #2289 (T3, #2300) — the IR identity half: a floating IR type was keyed
+// by a bit count (`Float(32)`, `Float(64)`, `Float(128)`), and `typeid`
+// spelled every non-32-bit one "double", so `typeid(double) ==
+// typeid(long double)` held and `1.0L` read as a double. T3 keys the
+// floating IR type by its KIND (`float`, `double`, `long double`), whose
+// format and size are the module's target's. Also the literal forms (T2
+// typed them; their identity is checked here) and a constructor pair the
+// IR's own re-pick ranks by the kind. Compiled by clang++ and g++ for both
+// triples (tools/target-corpus-oracle.sh). Returns 42; a failing check
+// its number (50 upward).
+#include <typeinfo>
+
+struct D {
+    int k;
+    D(const double&) : k(1) {}
+    D(const long double&) : k(2) {}
+};
+
+int main() {
+    if (typeid(double) == typeid(long double)) return 50;
+    if (typeid(float) == typeid(double)) return 51;
+    if (typeid(1.0L) != typeid(long double)) return 52;
+    if (typeid(1.0f) != typeid(float)) return 53;
+    if (typeid(1.0) == typeid(1.0L)) return 54;
+    long double ld = 2.5L;
+    if (typeid(ld) != typeid(long double)) return 55;
+    if (typeid(ld + 1.0) != typeid(long double)) return 56;   // usual arith
+    if (typeid(1.0f + 1.0) != typeid(double)) return 57;
+    D a(ld);
+    if (a.k != 2) return 58;
+    D b(1.0);
+    if (b.k != 1) return 59;
+    if (typeid(double).name() == typeid(long double).name()) return 60;
+    return 42;
+}

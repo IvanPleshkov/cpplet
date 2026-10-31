@@ -3,12 +3,12 @@
     (Methods ~used<int>))
   (Class value_type
     (Field view_iface<value_type> (Struct view_iface<value_type>))
-    (Field v_ (Int 32 signed))
+    (Field v_ (Int int))
     (Methods derived first ~view_iface<value_type> value_type value ~value_type))
   (Class view_iface<value_type>
     (Methods derived first ~view_iface<value_type>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct value_type))
     (Body
       (Block
@@ -31,7 +31,7 @@
   (Function value_type::value_type
     (Returns (Void))
     (Param this (Pointer (Struct value_type)))
-    (Param v (Int 32 signed))
+    (Param v (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -54,7 +54,7 @@
                         (VarRef this))))))
               (Throw)))))))
   (Function value_type::value
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct value_type)))
     (Body
       (Block
@@ -74,7 +74,7 @@
               (LValueToRValue
                 (VarRef this))))))))
   (Function view_iface<value_type>::first
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct view_iface<value_type>)))
     (Body
       (Block

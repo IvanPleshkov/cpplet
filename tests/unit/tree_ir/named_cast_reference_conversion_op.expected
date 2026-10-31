@@ -1,16 +1,16 @@
 (Module
   (Class W
-    (Field p (Pointer (Int 32 signed)))
+    (Field p (Pointer (Int int)))
     (Methods operator int& ~W))
   (Class B
-    (Field b (Int 32 signed))
+    (Field b (Int int))
     (Methods ~B))
   (Class D
     (Field B (Struct B))
-    (Field d (Int 32 signed))
+    (Field d (Int int))
     (Methods ~B ~D))
   (Function W::operator int&
-    (Returns (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
     (Param this (Pointer (Struct W)))
     (Body
       (Block
@@ -22,7 +22,7 @@
                   (UnaryOp Deref
                     (VarRef this))))))))))
   (Function conv
-    (Returns (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
     (Param w (Reference (Struct W)))
     (Body
       (Block

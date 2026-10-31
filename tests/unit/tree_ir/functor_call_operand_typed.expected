@@ -2,13 +2,13 @@
   (Class __lambda_0
     (Methods operator() ~__lambda_0))
   (Class __lambda_1
-    (Field seen (Reference (Int 32 signed)))
+    (Field seen (Reference (Int int)))
     (Methods operator() __lambda_1 operator= operator= ~__lambda_1))
   (Function __lambda_0::operator()
     (Returns (Bool))
     (Param this (Pointer (Struct __lambda_0)))
-    (Param id (Int 32 signed))
-    (Local __tmp_0 (Int 32 signed))
+    (Param id (Int int))
+    (Local __tmp_0 (Int int))
     (Body
       (Block
         (Block
@@ -33,7 +33,7 @@
   (Function __lambda_1::operator()
     (Returns (Void))
     (Param this (Pointer (Struct __lambda_1)))
-    (Param v (Int 32 signed))
+    (Param v (Int int))
     (Body
       (Block
         (ExprStmt
@@ -44,12 +44,12 @@
             (LValueToRValue
               (VarRef v)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local only_p (Struct __lambda_0))
-    (Local seen (Int 32 signed))
+    (Local seen (Int int))
     (Local noisy (Struct __lambda_1))
     (Local past (Bool))
-    (Local id (Int 32 signed))
+    (Local id (Int int))
     (Body
       (Block
         (VarDecl only_p
@@ -112,7 +112,7 @@
   (Function invoke<__lambda_0, PId>
     (Returns (Bool))
     (Param f (Reference (Struct __lambda_0)))
-    (Param a (Reference (Int 32 signed)))
+    (Param a (Reference (Int int)))
     (Body
       (Block
         (Return

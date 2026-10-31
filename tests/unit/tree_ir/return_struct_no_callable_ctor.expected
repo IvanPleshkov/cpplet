@@ -1,10 +1,10 @@
 (Module
   (Class S
-    (Field a (Int 32 signed))
-    (Field b (Int 32 signed))
+    (Field a (Int int))
+    (Field b (Int int))
     (Methods S S S ~S))
   (Class C
-    (Field a (Int 32 signed))
+    (Field a (Int int))
     (Methods C C ~C))
   (Function S::S
     (Returns (Void))
@@ -83,7 +83,7 @@
             (LValueToRValue
               (VarRef __tmp_0)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local s (Struct S))
     (Local c (Struct C))
     (Local __tmp_0 (Struct S))

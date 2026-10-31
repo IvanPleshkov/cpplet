@@ -60,10 +60,10 @@ TypePtr Lowerer::const_int_type(std::int64_t value) {
                                       target::IntKind::LongLong};
     for (target::IntKind k : ladder) {
         if (semantics::int_kind_holds_value(k, value, false, module_->target.info)) {
-            return int_type_of_kind(*module_, k);
+            return module_->types.int_t(k);
         }
     }
-    return int_type_of_kind(*module_, target::IntKind::LongLong);
+    return module_->types.int_t(target::IntKind::LongLong);
 }
 
 // The IR type of an integer / floating / character literal: the ONE
@@ -74,12 +74,12 @@ TypePtr Lowerer::literal_type(const Node& lit) {
         case NodeKind::IntegerLit: {
             const std::optional<target::IntKind> k =
                 semantics::integer_literal_kind_of(lit, module_->target.info);
-            return k ? int_type_of_kind(*module_, *k) : nullptr;
+            return k ? module_->types.int_t(*k) : nullptr;
         }
         case NodeKind::FloatLit: {
             const std::optional<target::FloatKind> k =
                 semantics::floating_literal_kind_of(lit);
-            return k ? float_type_of_kind(*module_, *k) : nullptr;
+            return k ? module_->types.float_t(*k) : nullptr;
         }
         case NodeKind::CharLit:
         case NodeKind::StringLit:
@@ -90,13 +90,14 @@ TypePtr Lowerer::literal_type(const Node& lit) {
 }
 
 TypePtr Lowerer::character_literal_type(const Node& lit) {
-    return int_type_of_kind(*module_, semantics::character_literal_kind_of(lit));
+    return module_->types.int_t(semantics::character_literal_kind_of(lit));
 }
 
 // The IR type of an ENUMERATOR used as a value. The IR has no enum
-// kind, so an enumerator is an IntConst typed as its enum's STORAGE
-// (`semantics::enum_underlying_type` — the one answer lower_type's
-// enum arm and deduce.cpp's [conv.prom] promotion also read): `UA` of
+// kind, so an enumerator is an IntConst typed as its enum's IR type
+// (`enum_ir_type`: the STORAGE kind, decorated with the [conv.prom]/3
+// promotion where the two differ — the one answer lower_type's enum
+// arm also reads, #2314): `UA` of
 // `enum UL : unsigned long` is an `unsigned long`, so `sizeof(UA + 1)`
 // is 8 and `UA * 2` stays unsigned; `enum : u64 { K = 5 }` makes `K` a
 // u64. A storage NARROWER than int is kept too ([dcl.enum]/5: after
@@ -108,12 +109,9 @@ TypePtr Lowerer::character_literal_type(const Node& lit) {
 // enumerator's `semantics::enumerator_value`.
 TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
     TypePtr fit = const_int_type(value);
-    if (!d.enum_decl_node) return fit;
-    NodePtr storage;
-    const Node* under =
-        semantics::enum_underlying_type(*d.enum_decl_node, storage, module_->target.info);
-    if (!under) return fit;
-    TypePtr ut = lower_type(*under);
+    if (!d.enum_decl_node || d.enum_decl_node->kind != NodeKind::EnumDecl)
+        return fit;
+    TypePtr ut = enum_ir_type(*d.enum_decl_node);
     if (!ut || ut->kind != TypeKind::Int) return fit;
     return ut;
 }
@@ -329,9 +327,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // how many lex bytes to fold into each cell. Reuse
             // `field_index` (an existing uint32_t scratch slot
             // on IrNode) for the bit-width; the materialiser
-            // checks the pointee's `int_.bits` first when set
-            // and falls back to this when the type lookup
-            // misses (defensive).
+            // reads the pointee kind's storage size on the module's
+            // target first and falls back to this when the type
+            // lookup misses (defensive).
             out->field_index = static_cast<std::uint32_t>(char_bits);
             (void)char_is_signed;
             TypePtr char_t = character_literal_type(n);
@@ -790,12 +788,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             if ((target_is_fp && inner_is_int)
                 || (target_is_int && inner_is_fp)
-                // #1834 — fp -> fp of another width
+                // #1834 — fp -> fp of another kind
                 // (`static_cast<float>(d)`, `(float)d`): the Convert
                 // is where the backend rounds to single precision.
                 || (target_is_fp && inner_is_fp
-                    && inner->type->float_.bits
-                           != target_type->float_.bits)
+                    && inner->type->float_.kind
+                           != target_type->float_.kind)
                 || (target_is_int_strict && inner_is_bool_strict)
                 || (target_is_bool_strict && inner_is_int_strict)) {
                 // Bool ↔ Int crossings need the Convert too —
@@ -817,11 +815,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // unsigned" idiom for bytes ≥ 0x80) — without the
             // Convert, the cast was a no-op type-restamp and the
             // comparison ran with the signed-char int64 payload.
+            // A REPRESENTATION question (#2300 T3): the value bits and
+            // signedness on the target. Two kinds of one representation
+            // (`(long long)l` on LP64) need no Convert — the cast
+            // restamps the operand with the destination type below, so
+            // its identity is the destination's either way.
             if (target_type->kind == TypeKind::Int
                 && inner->type
                 && inner->type->kind == TypeKind::Int
-                && (inner->type->int_.bits != target_type->int_.bits
-                    || inner->type->int_.sgn != target_type->int_.sgn)) {
+                && !same_int_rep(module_->target.info, inner->type,
+                                 target_type)) {
                 auto cv = make_node(IrKind::Convert, n);
                 cv->type = target_type;
                 cv->children.push_back(std::move(inner));
@@ -1061,7 +1064,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // to build and the IntConst stays.
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = n.int_value;
-            out->type = module_->types.int_t(32, true);
+            out->type = module_->types.int_t(::target::IntKind::Int);
             if (TypePtr info_t = reflection_info_type()) {
                 // On success `out` IS the construction; on a refusal
                 // it is left the IntConst it was.
@@ -2025,7 +2028,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // round-trips.
                 if (tt != et && is_arith_type(tt) && is_arith_type(et)) {
                     const TypePtr common =
-                        usual_arith_type(module_->types, tt, et);
+                        usual_arith_type(module_->types,
+                                         module_->target.info, tt, et);
                     out->type = common;
                     then_e = promote_integral_if_needed(
                         common, std::move(then_e), n);
@@ -2230,7 +2234,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // rejected an incomplete or unsized operand.
                 TypePtr at = operand_type;
                 while (at && at->kind == TypeKind::Reference) at = at->pointee;
-                bytes = type_byte_align(at);
+                bytes = type_byte_align(module_->target.info, at);
                 if (bytes <= 0)
                     return placeholder(n, "alignof: type alignment unknown");
             }
@@ -3005,7 +3009,7 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         if (auto v = eval_int_constexpr(init, vars, active_calls)) {
             auto out = make_node(IrKind::IntConst, loc_src);
             out->int_value = *v;
-            out->type = module_->types.int_t(32, true);
+            out->type = module_->types.int_t(::target::IntKind::Int);
             return out;
         }
     }
@@ -3958,30 +3962,12 @@ void spell_runtime_type(TypePtr t, std::string& out) {
     switch (t->kind) {
         case TypeKind::Void:  out += "void"; return;
         case TypeKind::Bool:  out += "bool"; return;
-        case TypeKind::Int: {
-            const int bits = t->int_.bits;
-            const bool sgn = t->int_.sgn;
-            if (sgn) {
-                switch (bits) {
-                    case 8:  out += "char";  return;
-                    case 16: out += "short"; return;
-                    case 32: out += "int";   return;
-                    case 64: out += "long";  return;
-                }
-            } else {
-                switch (bits) {
-                    case 8:  out += "unsigned char";  return;
-                    case 16: out += "unsigned short"; return;
-                    case 32: out += "unsigned int";   return;
-                    case 64: out += "unsigned long";  return;
-                }
-            }
-            out += (sgn ? "int" : "uint");
-            out += std::to_string(bits);
-            return;
-        }
+        // #2300 T3 — the KIND, the IR type's identity (#2292: `long` and
+        // `long long`, `int` and `wchar_t`, `char` and `signed char`
+        // used to spell alike, so their `type_info` cells were one).
+        case TypeKind::Int:
         case TypeKind::Float:
-            out += (t->float_.bits == 32 ? "float" : "double");
+            out += scalar_kind_spelling(t);
             return;
         case TypeKind::Pointer:
             spell_runtime_type(t->pointee, out);

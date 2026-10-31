@@ -1,10 +1,10 @@
 (Module
   (Class max_align_t
-    (Field __max_align_storage (Array (Int 8 unsigned) 32))
+    (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Class U
-    (Field tag (Int 32 signed))
-    (Field n (Int 32 signed))
+    (Field tag (Int int))
+    (Field n (Int int))
     (Methods U U ~U))
   (Class HasBrace
     (Field m_ (Struct U))
@@ -19,13 +19,13 @@
     (Field m_ (Struct U))
     (Methods ~HasEqInt))
   (Class initializer_list<int>
-    (Field begin_ (Pointer (Int 32 signed)))
-    (Field size_ (Int 64 unsigned))
+    (Field begin_ (Pointer (Int int)))
+    (Field size_ (Int unsigned long))
     (Methods initializer_list<int> size begin end initializer_list<int> ~initializer_list<int>))
   (Function operator|= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -43,9 +43,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator| constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -58,9 +58,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator&= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -78,9 +78,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator& constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -93,9 +93,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator^= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -113,9 +113,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator^ constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -128,8 +128,8 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator~ constexpr
-    (Returns (Int 8 unsigned))
-    (Param b (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
     (Body
       (Block
         (Return
@@ -141,7 +141,7 @@
   (Function U::U
     (Returns (Void))
     (Param this (Pointer (Struct U)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -205,7 +205,7 @@
                         (VarRef this))))))
               (Throw)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct HasBrace))
     (Local b (Struct HasEqList))
     (Local c (Struct HasMemInit))
@@ -275,7 +275,7 @@
               (UnaryOp AddrOf
                 (VarRef a))))))))
   (Function initializer_list<int>::size constexpr
-    (Returns (Int 64 unsigned))
+    (Returns (Int unsigned long))
     (Param this (Pointer (Struct initializer_list<int>)))
     (Body
       (Block

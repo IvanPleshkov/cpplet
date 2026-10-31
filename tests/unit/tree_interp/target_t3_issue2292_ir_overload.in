@@ -1,0 +1,50 @@
+// #2292 (T3, #2300) — IR-side overload ranking. The lowering re-picks a
+// constructor by the IR types of its arguments (callable_select.cpp), and
+// with an IR integer type keyed by width and signedness `V(const long&)`
+// and `V(const long long&)` scored a `long long` argument alike: the first
+// declared won, or copy-initialisation reported "no viable constructor".
+// The same for `int` / `wchar_t` and `char` / `signed char`. T3 makes the
+// KIND the IR identity, so the exact-match tie-break and the promotion
+// rank (the ONE [conv.prom] rule) are answered by kind. No expectation
+// depends on the triple. Compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check its
+// number (50 upward).
+struct V { int k; V(const long&) : k(1) {} V(const long long&) : k(2) {} };
+struct W { int k; W(long) : k(1) {} W(long long) : k(2) {} };
+struct X { int k; X(const int&) : k(1) {} X(const wchar_t&) : k(2) {} };
+struct Y { int k; Y(const char&) : k(1) {} Y(const signed char&) : k(2) {} };
+// [conv.prom]: `short` -> `int` is a promotion, `short` -> `long` a
+// conversion; `unsigned short` promotes to `int` on both triples.
+struct P { int k; P(int) : k(1) {} P(long) : k(2) {} };
+struct Q { int k; Q(int) : k(1) {} Q(unsigned) : k(2) {} };
+// [conv.fpprom]: `float` -> `double` is a promotion.
+struct F { int k; F(double) : k(1) {} F(long double) : k(2) {} };
+
+int main() {
+    long long ll = 3;
+    V v(ll);
+    if (v.k != 2) return 50;
+    V v2(4L);
+    if (v2.k != 1) return 51;
+    W w(ll);
+    if (w.k != 2) return 52;
+    X x(L'a');
+    if (x.k != 2) return 53;
+    signed char sc = 1;
+    Y y(sc);
+    if (y.k != 2) return 54;
+    V v3 = ll;
+    if (v3.k != 2) return 55;
+    V v4{ll};
+    if (v4.k != 2) return 56;
+    short s = 1;
+    P p(s);
+    if (p.k != 1) return 57;
+    unsigned short us = 1;
+    Q q(us);
+    if (q.k != 1) return 58;
+    float f = 1.0f;
+    F g(f);
+    if (g.k != 1) return 59;
+    return 42;
+}

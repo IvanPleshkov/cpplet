@@ -4,6 +4,7 @@
 #include <unordered_set>
 
 #include "ir/lower_internal.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/value_category.h"
@@ -28,12 +29,13 @@
 
 namespace ir {
 
-// #785 — THE layout model: Itanium-style for the 64-bit host the
-// interpreter emulates. Every scalar is aligned to its own size
-// (char 1, short 2, int 4, long / long long / pointer / double 8,
-// long double 16); an array has its element's alignment; a class's
-// fields sit at offsets rounded up to their alignment and its size is
-// rounded up to its alignment (an empty class is 1 byte).
+// #785 — THE layout model: Itanium-style. Every scalar has the size and
+// alignment of its kind on the MODULE's target (#2300 T3: `ti`, asked of
+// `TargetInfo`, never spelled here); an array has its element's
+// alignment; a class's fields sit at offsets rounded up to their
+// alignment and its size is rounded up to its alignment (an empty class
+// is 1 byte). The algorithm itself moves into `ItaniumCXXABI::layout` in
+// T4 (docs/design/target-abi.md §5).
 //
 // Free functions rather than `Lowerer` members (they read nothing but
 // the type) because the interpreter needs the very same numbers to
@@ -58,7 +60,7 @@ std::int64_t align_up(std::int64_t v, std::int64_t a) {
     return a > 1 ? (v + a - 1) / a * a : v;
 }
 
-SizeAlign type_layout(TypePtr t);
+SizeAlign type_layout(const ::target::TargetInfo& ti, TypePtr t);
 
 bool class_is_dynamic(const Class* cls) {
     return !cls->vtable.empty() || !cls->virtual_subobjects.empty();
@@ -81,13 +83,13 @@ const Class* base_slot_class(const Class* cls, std::size_t i) {
 
 // The size and alignment a data member occupies: its type's, raised by
 // the member's own `alignas`.
-SizeAlign field_layout(const Field& f) {
-    SizeAlign l = type_layout(f.type);
+SizeAlign field_layout(const ::target::TargetInfo& ti, const Field& f) {
+    SizeAlign l = type_layout(ti, f.type);
     if (l.size >= 0 && f.align_req > l.align) l.align = f.align_req;
     return l;
 }
 
-const Class::Layout& class_layout(const Class* cls);
+const Class::Layout& class_layout(const ::target::TargetInfo& ti, const Class* cls);
 
 // [intro.object]/9 — the EMPTY-class subobjects a component brings
 // (this class itself when empty, and every one reachable through its
@@ -98,17 +100,17 @@ const Class::Layout& class_layout(const Class* cls);
 // `max_empty_nv`); the subobjects themselves are enumerated on
 // demand, windowed to the offsets a conflict can reach — the same
 // bound clang's EmptySubobjectMap keeps.
-std::int64_t type_max_empty(TypePtr t) {
+std::int64_t type_max_empty(const ::target::TargetInfo& ti, TypePtr t) {
     if (!t) return -1;
     if (t->kind == TypeKind::Struct && t->class_def) {
-        const Class::Layout& l = class_layout(t->class_def);
+        const Class::Layout& l = class_layout(ti, t->class_def);
         return l.valid && l.size >= 0 ? l.max_empty : -1;
     }
     if (t->kind != TypeKind::Array || !t->array.elem || t->array.size <= 0)
         return -1;
-    const std::int64_t em = type_max_empty(t->array.elem);
+    const std::int64_t em = type_max_empty(ti, t->array.elem);
     if (em < 0) return -1;
-    const SizeAlign e = type_layout(t->array.elem);
+    const SizeAlign e = type_layout(ti, t->array.elem);
     if (e.size <= 0) return -1;
     return (static_cast<std::int64_t>(t->array.size) - 1) * e.size + em;
 }
@@ -120,13 +122,13 @@ constexpr std::int64_t kNoBound = INT64_MAX;
 // false to stop the walk, which then returns false. `nv`: the class
 // as a BASE subobject (no virtual bases).
 template <class F>
-bool walk_type_empties(TypePtr t, std::int64_t base, std::int64_t lo,
+bool walk_type_empties(const ::target::TargetInfo& ti, TypePtr t, std::int64_t base, std::int64_t lo,
                        std::int64_t hi, F& emit);
 
 template <class F>
-bool walk_class_empties(const Class* cls, bool nv, std::int64_t base,
+bool walk_class_empties(const ::target::TargetInfo& ti, const Class* cls, bool nv, std::int64_t base,
                         std::int64_t lo, std::int64_t hi, F& emit) {
-    const Class::Layout& L = class_layout(cls);
+    const Class::Layout& L = class_layout(ti, cls);
     if (!L.valid || L.size < 0) return true;
     const std::int64_t m = nv ? L.max_empty_nv : L.max_empty;
     if (m < 0 || base > hi || base + m < lo) return true;
@@ -138,32 +140,32 @@ bool walk_class_empties(const Class* cls, bool nv, std::int64_t base,
         const std::int64_t at = base + L.offsets[i];
         if (i < nvb) {
             const Class* v = nv ? nullptr : base_slot_class(cls, i);
-            if (v && !walk_class_empties(v, true, at, lo, hi, emit))
+            if (v && !walk_class_empties(ti, v, true, at, lo, hi, emit))
                 return false;
             continue;
         }
         if (const Class* b = base_slot_class(cls, i)) {
-            if (!walk_class_empties(b, true, at, lo, hi, emit)) return false;
+            if (!walk_class_empties(ti, b, true, at, lo, hi, emit)) return false;
             continue;
         }
         if (cls->fields[i].bit_width >= 0) continue;
-        if (!walk_type_empties(cls->fields[i].type, at, lo, hi, emit))
+        if (!walk_type_empties(ti, cls->fields[i].type, at, lo, hi, emit))
             return false;
     }
     return true;
 }
 
 template <class F>
-bool walk_type_empties(TypePtr t, std::int64_t base, std::int64_t lo,
+bool walk_type_empties(const ::target::TargetInfo& ti, TypePtr t, std::int64_t base, std::int64_t lo,
                        std::int64_t hi, F& emit) {
     if (!t || base > hi) return true;
     if (t->kind == TypeKind::Struct && t->class_def)
-        return walk_class_empties(t->class_def, false, base, lo, hi, emit);
+        return walk_class_empties(ti, t->class_def, false, base, lo, hi, emit);
     if (t->kind != TypeKind::Array || !t->array.elem || t->array.size <= 0)
         return true;
-    const std::int64_t em = type_max_empty(t->array.elem);
+    const std::int64_t em = type_max_empty(ti, t->array.elem);
     if (em < 0) return true;
-    const SizeAlign e = type_layout(t->array.elem);
+    const SizeAlign e = type_layout(ti, t->array.elem);
     if (e.size <= 0) return true;
     // Element k's empty subobjects lie in [base + k*e, base + k*e + em]:
     // only the elements whose span meets [lo, hi] are visited.
@@ -172,7 +174,7 @@ bool walk_type_empties(TypePtr t, std::int64_t base, std::int64_t lo,
     std::int64_t k1 = static_cast<std::int64_t>(t->array.size) - 1;
     if ((hi - base) / e.size < k1) k1 = (hi - base) / e.size;
     for (std::int64_t k = k0; k <= k1; ++k) {
-        if (!walk_type_empties(t->array.elem, base + k * e.size, lo, hi, emit))
+        if (!walk_type_empties(ti, t->array.elem, base + k * e.size, lo, hi, emit))
             return false;
     }
     return true;
@@ -190,15 +192,15 @@ struct EmptyComp {
 };
 
 template <class F>
-bool walk_comp_empties(const EmptyComp& c, std::int64_t base,
+bool walk_comp_empties(const ::target::TargetInfo& ti, const EmptyComp& c, std::int64_t base,
                        std::int64_t lo, std::int64_t hi, F& emit) {
-    if (c.base) return walk_class_empties(c.base, true, base, lo, hi, emit);
-    if (!c.owner) return walk_type_empties(c.type, base, lo, hi, emit);
+    if (c.base) return walk_class_empties(ti, c.base, true, base, lo, hi, emit);
+    if (!c.owner) return walk_type_empties(ti, c.type, base, lo, hi, emit);
     const Class* o = c.owner;
     for (std::size_t j = c.first; j < o->fields.size(); ++j) {
         if (j >= o->field_union_rep.size() || o->field_union_rep[j] != c.rep
             || o->fields[j].bit_width >= 0) continue;
-        if (!walk_type_empties(o->fields[j].type, base, lo, hi, emit))
+        if (!walk_type_empties(ti, o->fields[j].type, base, lo, hi, emit))
             return false;
     }
     return true;
@@ -218,7 +220,7 @@ struct EmptyKeyHash {
     }
 };
 
-const Class::Layout& class_layout(const Class* cls) {
+const Class::Layout& class_layout(const ::target::TargetInfo& ti, const Class* cls) {
     Class::Layout& L = cls->layout;
     const bool dynamic = class_is_dynamic(cls);
     if (L.valid && L.nfields == cls->fields.size() && L.dynamic == dynamic)
@@ -264,7 +266,7 @@ const Class::Layout& class_layout(const Class* cls) {
     std::int64_t probe0 = -1;
     for (std::size_t i = 0; i < n; ++i) {
         if (const Class* b = base_slot_class(cls, i)) {
-            const Class::Layout& bl = class_layout(b);
+            const Class::Layout& bl = class_layout(ti, b);
             if (bl.valid && bl.empty && bl.max_empty_nv > probe0)
                 probe0 = bl.max_empty_nv;
             continue;
@@ -275,7 +277,7 @@ const Class::Layout& class_layout(const Class* cls) {
         if (f.bit_width >= 0 || !f.no_unique_address || !f.type
             || f.type->kind != TypeKind::Struct || !f.type->class_def
             || f.type->class_def == cls) continue;
-        const Class::Layout& ml = class_layout(f.type->class_def);
+        const Class::Layout& ml = class_layout(ti, f.type->class_def);
         if (ml.valid && ml.empty && ml.max_empty > probe0)
             probe0 = ml.max_empty;
     }
@@ -284,7 +286,7 @@ const Class::Layout& class_layout(const Class* cls) {
         auto miss = [&](const Class* k, std::int64_t o) {
             return placed.count(EmptyKey{k, o}) == 0;
         };
-        return walk_comp_empties(c, at, at, max_placed, miss);
+        return walk_comp_empties(ti, c, at, at, max_placed, miss);
     };
     // `d_after`: dsize (bytes) once the component is placed.
     auto record = [&](const EmptyComp& c, std::int64_t at,
@@ -295,11 +297,11 @@ const Class::Layout& class_layout(const Class* cls) {
             return true;
         };
         if (d_after <= probe0 + 1) {
-            walk_comp_empties(c, at, at, kNoBound, add);
+            walk_comp_empties(ti, c, at, at, kNoBound, add);
             return;
         }
-        if (probe0 >= at) walk_comp_empties(c, at, at, probe0, add);
-        walk_comp_empties(c, at, std::max(at, d_after), kNoBound, add);
+        if (probe0 >= at) walk_comp_empties(ti, c, at, at, probe0, add);
+        walk_comp_empties(ti, c, at, std::max(at, d_after), kNoBound, add);
     };
     auto raise_extent = [&](std::int64_t end_bytes) {
         if (end_bytes * 8 > extent) extent = end_bytes * 8;
@@ -345,7 +347,8 @@ const Class::Layout& class_layout(const Class* cls) {
     };
     // The primary base (Itanium C++ ABI 2.4 II): the first non-virtual
     // dynamic base shares the class's vptr and goes first; without one
-    // a dynamic class starts with its own 8-byte vptr.
+    // a dynamic class starts with its own vptr — a data pointer of the
+    // target (#2300 T3; its placement is the Itanium rule, T4's).
     std::size_t primary = n;
     if (dynamic) {
         for (std::size_t i = nvb; i < n; ++i) {
@@ -354,7 +357,7 @@ const Class::Layout& class_layout(const Class* cls) {
         }
         if (primary < n) {
             const Class::Layout& bl =
-                class_layout(cls->fields[primary].type->class_def);
+                class_layout(ti, cls->fields[primary].type->class_def);
             if (bl.nvsize < 0) ok = false;
             else {
                 place_bytes(primary, {bl.nvsize, bl.nvalign});
@@ -362,9 +365,11 @@ const Class::Layout& class_layout(const Class* cls) {
                        off[primary], (pos + 7) / 8);
             }
         } else {
-            pos = 64;
-            extent = 64;
-            align = 8;
+            const ::target::ScalarRep vp =
+                ti.pointer_rep(::target::AddressSpace::Data);
+            pos = static_cast<std::int64_t>(vp.size) * 8;
+            extent = pos;
+            align = vp.align;
         }
     }
     for (std::size_t i = nvb; ok && i < n; ++i) {
@@ -379,7 +384,7 @@ const Class::Layout& class_layout(const Class* cls) {
             continue;
         }
         if (const Class* b = base_slot_class(cls, i)) {
-            const Class::Layout& bl = class_layout(b);
+            const Class::Layout& bl = class_layout(ti, b);
             if (bl.nvsize < 0) { ok = false; break; }
             // [intro.object]/8 — an empty base subobject occupies no
             // storage of its own (the empty-base optimization).
@@ -397,7 +402,7 @@ const Class::Layout& class_layout(const Class* cls) {
             for (std::size_t j = i; j < n; ++j) {
                 if (j >= cls->field_union_rep.size()
                     || cls->field_union_rep[j] != rep) continue;
-                const SizeAlign m = field_layout(cls->fields[j]);
+                const SizeAlign m = field_layout(ti, cls->fields[j]);
                 if (m.size < 0) { ok = false; break; }
                 if (m.size > g.size) g.size = m.size;
                 if (m.align > g.align) g.align = m.align;
@@ -419,7 +424,7 @@ const Class::Layout& class_layout(const Class* cls) {
             // straddle a unit boundary; width 0 closes the unit. An
             // unnamed one pads without raising the class's alignment.
             const SizeAlign u =
-                type_layout(f.bit_unit ? f.bit_unit : f.type);
+                type_layout(ti, f.bit_unit ? f.bit_unit : f.type);
             if (u.size <= 0) { ok = false; break; }
             const std::int64_t unit = u.align * 8;
             const std::int64_t w = f.bit_width;
@@ -431,7 +436,7 @@ const Class::Layout& class_layout(const Class* cls) {
             if (!f.bit_unnamed && w > 0 && u.align > align) align = u.align;
             continue;
         }
-        const SizeAlign l = field_layout(f);
+        const SizeAlign l = field_layout(ti, f);
         if (l.size < 0) { ok = false; break; }
         EmptyComp subs;
         subs.type = f.type;
@@ -442,7 +447,7 @@ const Class::Layout& class_layout(const Class* cls) {
         // the next member (a POD's dsize is its full size: no reuse).
         if (f.no_unique_address && f.type && f.type->kind == TypeKind::Struct
             && f.type->class_def && f.type->class_def != cls) {
-            const Class::Layout& ml = class_layout(f.type->class_def);
+            const Class::Layout& ml = class_layout(ti, f.type->class_def);
             if (ml.empty) {
                 place_empty(i, subs, l.size, l.align);
                 continue;
@@ -478,7 +483,7 @@ const Class::Layout& class_layout(const Class* cls) {
     for (std::size_t k = 0; ok && k < nvb; ++k) {
         const Class* v = base_slot_class(cls, k);
         if (!v) { ok = false; break; }
-        const Class::Layout& vl = class_layout(v);
+        const Class::Layout& vl = class_layout(ti, v);
         if (vl.nvsize < 0) { ok = false; break; }
         if (vl.empty) {
             place_empty(k, EmptyComp{v}, vl.size, vl.nvalign);
@@ -508,10 +513,10 @@ const Class::Layout& class_layout(const Class* cls) {
         if (L.offsets[i] < 0) continue;
         std::int64_t m = -1;
         if (const Class* b = base_slot_class(cls, i)) {
-            const Class::Layout& bl = class_layout(b);
+            const Class::Layout& bl = class_layout(ti, b);
             if (bl.valid) m = bl.max_empty_nv;
         } else if (i >= nvb && cls->fields[i].bit_width < 0) {
-            m = type_max_empty(cls->fields[i].type);
+            m = type_max_empty(ti, cls->fields[i].type);
         }
         if (m < 0) continue;
         std::int64_t& into = i < nvb ? max_all : max_nv;
@@ -524,58 +529,83 @@ const Class::Layout& class_layout(const Class* cls) {
     return L;
 }
 
-SizeAlign type_layout(TypePtr t) {
+SizeAlign type_layout(const ::target::TargetInfo& ti, TypePtr t) {
     if (!t) return {};
     switch (t->kind) {
         case TypeKind::Void:      return {};
-        case TypeKind::Bool:      return {1, 1};
+        // #2300 T3 — every scalar is the TARGET's: an integer or floating
+        // kind's `sizeof` / `alignof` (`int_rep` / `float_rep` — x87
+        // `long double` is 16/16 on x86_64 and 12/4 on i386), a pointer's
+        // the data address space's. A bit-field's type answers its
+        // DECLARED kind's (the allocation unit, #785); `bool` is the
+        // `Bool` kind's.
+        case TypeKind::Bool: {
+            const ::target::ScalarRep r = ti.int_rep(::target::IntKind::Bool);
+            return {r.size, r.align};
+        }
         case TypeKind::Int: {
-            const std::int64_t s = (t->int_.bits + 7) / 8;
-            return {s, s};
+            const ::target::ScalarRep r = ti.int_rep(t->int_.kind);
+            if (r.size == 0) return {};     // the kind does not exist here
+            return {r.size, r.align};
         }
         case TypeKind::Float: {
-            const std::int64_t s = (t->float_.bits + 7) / 8;
-            return {s, s > 16 ? 16 : s};
+            const ::target::ScalarRep r = ti.float_rep(t->float_.kind);
+            if (r.size == 0) return {};
+            return {r.size, r.align};
         }
         case TypeKind::Pointer:
-        case TypeKind::Reference: return {8, 8};
+        case TypeKind::Reference: {
+            const ::target::ScalarRep r =
+                ti.pointer_rep(::target::AddressSpace::Data);
+            return {r.size, r.align};
+        }
         case TypeKind::Array: {
             if (!t->array.elem) return {};
-            const SizeAlign e = type_layout(t->array.elem);
+            const SizeAlign e = type_layout(ti, t->array.elem);
             if (e.size < 0) return {};
             return {e.size * static_cast<std::int64_t>(t->array.size),
                     e.align};
         }
         case TypeKind::Struct: {
             if (!t->class_def) return {};
-            const Class::Layout& l = class_layout(t->class_def);
+            const Class::Layout& l = class_layout(ti, t->class_def);
             return {l.size, l.align};
         }
-        case TypeKind::Function:  return {8, 8};  // fn-ptr-sized
+        case TypeKind::Function: {            // fn-ptr-sized
+            const ::target::ScalarRep r =
+                ti.pointer_rep(::target::AddressSpace::Code);
+            return {r.size, r.align};
+        }
     }
     return {};
 }
 
 }  // namespace
 
-std::int64_t type_byte_size(TypePtr t) { return type_layout(t).size; }
+std::int64_t type_byte_size(const ::target::TargetInfo& ti, TypePtr t) {
+    return type_layout(ti, t).size;
+}
 
-std::int64_t type_byte_align(TypePtr t) { return type_layout(t).align; }
+std::int64_t type_byte_align(const ::target::TargetInfo& ti, TypePtr t) {
+    return type_layout(ti, t).align;
+}
 
 // Byte offset of `cls->fields[index]` in the class's own layout. A
 // base subobject occupies one `fields` entry of its own struct type,
 // so this answers bases and own members alike. -1 when the layout up
 // to that field is unknown.
-std::int64_t field_byte_offset(const Class* cls, std::size_t index) {
+std::int64_t field_byte_offset(const ::target::TargetInfo& ti,
+                               const Class* cls, std::size_t index) {
     if (!cls || index >= cls->fields.size()) return -1;
-    const Class::Layout& l = class_layout(cls);
+    const Class::Layout& l = class_layout(ti, cls);
     return index < l.offsets.size() ? l.offsets[index] : -1;
 }
 
 void precompute_class_layouts(
+        const ::target::TargetInfo& ti,
         const std::vector<std::unique_ptr<Class>>& classes) {
     for (const auto& c : classes) {
-        if (c) (void)class_layout(c.get());
+        if (c) (void)class_layout(ti, c.get());
     }
 }
 
@@ -605,6 +635,23 @@ static const std::vector<Declaration*>* class_member_type_hit(
 
 namespace detail {
 
+TypePtr Lowerer::enum_ir_type(const Node& ed) {
+    NodePtr storage;
+    const Node* under =
+        semantics::enum_underlying_type(ed, storage, module_->target.info);
+    if (!under) return nullptr;
+    TypePtr ut = lower_type(*under);
+    if (!ut || ut->kind != TypeKind::Int) return ut;
+    if (ast_helpers::enum_decl_parts(ed).base) return ut;   // fixed: /4
+    NodePtr promo_storage;
+    const Node* pn =
+        semantics::enum_promotion_type(ed, promo_storage, module_->target.info);
+    if (!pn) return ut;   // scoped: no promotion
+    const std::optional<target::IntKind> pk = semantics::int_kind_of(*pn);
+    if (!pk) return ut;
+    return module_->types.unfixed_enum_t(ut->int_.kind, *pk);
+}
+
 std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
     // [expr.sizeof]/2: "When applied to a reference type, the result
     // is the size of the referenced type." That is NOT the layout
@@ -628,7 +675,7 @@ std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
         }
         if (!has_body) return -1;
     }
-    return type_byte_size(t);
+    return type_byte_size(module_->target.info, t);
 }
 
 void Lowerer::mark_lower_type_cache_eligible(const Node& n) {
@@ -832,26 +879,27 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
     auto& a = module_->types;
     switch (t.kind) {
         case NodeKind::BuiltinType: {
-            // T2 (#2300) — the ONE mapping (`semantics::int_kind_of` /
-            // `float_kind_of`) and the module's target: no keyword ->
-            // width table here. An integer kind's width and signedness
-            // are the target's (`long` is 64 bits on LP64, 32 on ILP32;
-            // plain `char` and `wchar_t` are signed on x86); a floating
-            // kind is the IR's one floating table (`float_type_of_kind`).
+            // T2/T3 (#2300) — the ONE mapping (`semantics::int_kind_of` /
+            // `float_kind_of`): the IR type IS the kind (`long` and `long
+            // long` are two types on every target); its width and
+            // signedness are the module target's, asked where needed.
+            // `std::float32_t` / `std::float64_t` answer the kind whose
+            // format they have (`float_kind_of`'s representation reading):
+            // the IR has no identity of their own for them yet, so they
+            // share `float` / `double`'s type (design §5, T3 note).
             if (const std::optional<target::IntKind> k =
                     semantics::int_kind_of(t)) {
-                return int_type_of_kind(*module_, *k);
+                return module_->types.int_t(*k);
             }
             if (const std::optional<target::FloatKind> f =
                     semantics::float_kind_of(t, module_->target.info)) {
-                return float_type_of_kind(*module_, *f);
+                return module_->types.float_t(*f);
             }
             switch (t.keyword_id) {
                 case KeywordId::Void:    return a.void_t();
                 // `_Float32` / `_Float64` on a target whose `float` /
-                // `double` lacks their format (none described yet).
-                case KeywordId::Float32: return a.float_t(32);
-                case KeywordId::Float64: return a.float_t(64);
+                // `double` lacks their format (none described yet): no
+                // kind has that format, so no IR type — never a guess.
                 // #1314 — `std::nullptr_t`, i.e. `decltype(nullptr)`.
                 // The semantic side denotes it with the
                 // `BuiltinType(Nullptr)` sentinel (deduce.cpp's
@@ -929,14 +977,18 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             //    uses, with the implicit `this` parameter spelled out
             //    first so `lower_call_args`' indirect param-type walk
             //    lines up with the `Function*` a `FuncAddr` yields;
-            //  * pointer to DATA member → a plain 64-bit +1-biased
-            //    index into the owning class's flattened field vector
-            //    (`0` is the null member pointer), which is what
-            //    `IrKind::MemberPtrAccess` consumes.
+            //  * pointer to DATA member → a +1-biased index into the
+            //    owning class's flattened field vector (`0` is the
+            //    null member pointer), which is what
+            //    `IrKind::MemberPtrAccess` consumes. Carried in the
+            //    target's `ptrdiff_t` kind — the Itanium representation
+            //    of a data member pointer (an offset), so `sizeof` is
+            //    the target's; the encoding itself moves to the ABI in
+            //    T4/T7 (design §4, §6).
             if (t.children.size() < 2) return nullptr;
             const Node& pointee = *t.children[0];
             if (pointee.kind != NodeKind::FunctionType) {
-                return a.int_t(64, true);
+                return a.int_t(module_->target.info.ptrdiff_type);
             }
             TypePtr fn_t = lower_type(pointee);
             if (!fn_t || fn_t->kind != TypeKind::Function) return nullptr;
@@ -2316,17 +2368,15 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // alias chase — the old loop here skipped every
                     // NameRef as if it were the enum's NAME and stored
                     // `enum A64 : u64` as int32), or for no fixed type
-                    // the first of int / unsigned / long holding every
-                    // enumerator value. deduce.cpp's [conv.prom]
-                    // promotion asks the same helper. When the values
-                    // do not fold there is no answer, and the IR keeps
-                    // its pre-existing `int` storage (CB-132).
-                    NodePtr storage;
-                    if (const Node* under = semantics::enum_underlying_type(
-                            *edecl->ast_node, storage, module_->target.info)) {
-                        if (TypePtr ut = lower_type(*under)) return ut;
-                    }
-                    return int_type_of_kind(*module_, target::IntKind::Int);
+                    // the target ABI's choice — decorated with the
+                    // [conv.prom]/3 range promotion where the two
+                    // differ (`enum_ir_type`, #2314); deduce.cpp's
+                    // promotion asks the same semantics helpers. When
+                    // the values do not fold there is no answer, and
+                    // the IR keeps its pre-existing `int` storage
+                    // (CB-132).
+                    if (TypePtr ut = enum_ir_type(*edecl->ast_node)) return ut;
+                    return module_->types.int_t(target::IntKind::Int);
                 }
             }
             const Declaration* d = resolve_class_decl(t);

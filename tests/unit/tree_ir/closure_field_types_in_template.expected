@@ -1,11 +1,11 @@
 (Module
   (Class T
-    (Field p (Int 32 signed))
+    (Field p (Int int))
     (Methods ~T))
   (Class W<int>
     (Methods run ~W<int>))
   (Class Ctx
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods ~Ctx))
   (Class __lambda_2_0
     (Field c (Struct Ctx))
@@ -20,7 +20,7 @@
     (Field u (Reference (Struct T)))
     (Methods operator() __lambda_1_3 operator= operator= ~__lambda_1_3))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct T))
     (Local w (Struct W<int>))
     (Body
@@ -56,9 +56,9 @@
               (UnaryOp AddrOf
                 (VarRef a))))))))
   (Function W<int>::run
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct W<int>)))
-    (Param seed (Int 32 signed))
+    (Param seed (Int int))
     (Local c (Struct Ctx))
     (Local f (Struct __lambda_2_0))
     (Local g (Struct __lambda_3_1))
@@ -102,7 +102,7 @@
               (UnaryOp AddrOf
                 (VarRef c))))))))
   (Function __lambda_2_0::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_2_0)))
     (Body
       (Block
@@ -113,7 +113,7 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function __lambda_3_1::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_3_1)))
     (Body
       (Block
@@ -124,7 +124,7 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function by_val<T>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param u (Reference (Struct T)))
     (Local f (Struct __lambda_0_2))
     (Body
@@ -143,7 +143,7 @@
               (UnaryOp AddrOf
                 (VarRef f))))))))
   (Function __lambda_0_2::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_0_2)))
     (Body
       (Block
@@ -154,7 +154,7 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function by_ref<T>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param u (Reference (Struct T)))
     (Local f (Struct __lambda_1_3))
     (Body
@@ -173,7 +173,7 @@
               (UnaryOp AddrOf
                 (VarRef f))))))))
   (Function __lambda_1_3::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_1_3)))
     (Body
       (Block

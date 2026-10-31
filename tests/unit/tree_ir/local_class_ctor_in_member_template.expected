@@ -2,10 +2,10 @@
   (Class C
     (Methods C::memtpl<int> ~C))
   (Class C::memtpl<int>()::G
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods G ~G))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local c (Struct C))
     (Body
       (Block
@@ -25,7 +25,7 @@
               (UnaryOp AddrOf
                 (VarRef c))))))))
   (Function C::memtpl<int>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct C)))
     (Local g (Struct C::memtpl<int>()::G))
     (Body
@@ -50,7 +50,7 @@
   (Function C::memtpl<int>()::G::G
     (Returns (Void))
     (Param this (Pointer (Struct C::memtpl<int>()::G)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block

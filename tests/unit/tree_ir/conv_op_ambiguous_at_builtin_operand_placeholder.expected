@@ -1,6 +1,6 @@
 (Module
   (Class D
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~D operator int operator unsigned int))
   (Function D::~D
     (Returns (Void))
@@ -8,7 +8,7 @@
     (Body
       (Block)))
   (Function D::operator int
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct D)))
     (Body
       (Block
@@ -18,7 +18,7 @@
               (UnaryOp Deref
                 (VarRef this))))))))
   (Function D::operator unsigned int
-    (Returns (Int 32 unsigned))
+    (Returns (Int unsigned int))
     (Param this (Pointer (Struct D)))
     (Body
       (Block
@@ -29,8 +29,8 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local a (Array (Int 32 signed) 3))
+    (Returns (Int int))
+    (Local a (Array (Int int) 3))
     (Local d (Struct D))
     (Body
       (Block

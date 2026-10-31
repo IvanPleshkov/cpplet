@@ -747,9 +747,10 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                             // binding point (assignment, var init,
                             // parameter, return) already masks/sign-
                             // extends an integer to its destination
-                            // type's width, and `promoted_int_shape`
-                            // gives the sub-`int` bit-field the [conv.
-                            // prom]/5 promotion to `int` in arithmetic.
+                            // type's width, and the ONE promotion rule
+                            // (arith_conv.h `promoted_int_kind_of`)
+                            // gives it the [conv.prom]/5 promotion by
+                            // its width in arithmetic.
                             // Unnamed bit-fields (`unsigned : 3;`) keep
                             // a whole slot as padding: children[1] is
                             // the width, not a name, so nothing can
@@ -774,7 +775,10 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                                 }
                             }
                             if (named && width) {
-                                f.type = narrow_to_bit_field(f.type, *width);
+                                f.type = narrow_to_bit_field(
+                                    f.type, *width,
+                                    m->children.empty() ? nullptr
+                                                        : m->children[0].get());
                             }
                         }
                         cls->nv_field_union_rep.push_back(union_rep());
@@ -1149,7 +1153,7 @@ std::int64_t Lowerer::alignas_value(const Node& paren) {
                      || d->kind == DeclKind::TypeAlias));
     std::int64_t v = 0;
     if (names_type) {
-        v = type_byte_align(lower_type(a));
+        v = type_byte_align(module_->target.info, lower_type(a));
     } else if (a.kind == NodeKind::SizeofType
                || a.kind == NodeKind::SizeofExpr) {
         IrNodePtr e = lower_expr(a);
@@ -1175,7 +1179,8 @@ std::int64_t Lowerer::bit_field_width(const Node& width) {
     return -1;
 }
 
-TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width) {
+TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width,
+                                     const Node* declared_ast) {
     // Only integers carry a width worth narrowing: `bool f : 1;` is
     // already a one-bit cell, and a non-fundamental declared type is
     // not a legal bit-field type in the first place. A width the
@@ -1185,11 +1190,28 @@ TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width) {
     // truncate.
     if (!declared || declared->kind != TypeKind::Int) return declared;
     const std::int64_t bits = bit_field_width(width);
-    const std::uint8_t declared_bits =
-        declared->int_.bits ? declared->int_.bits : 64;
-    if (bits <= 0 || bits >= declared_bits) return declared;
-    return module_->types.int_t(static_cast<std::uint8_t>(bits),
-                                declared->int_.sgn);
+    // #2300 T3 — the declared kind's width is the TARGET's; the field's
+    // own width is the bit-field type's decoration (ir.h `field_bits`),
+    // so the field keeps its declared KIND (#2321: an `unsigned long :
+    // 33` operand is an `unsigned long` in arithmetic, [conv.prom]/5).
+    const unsigned declared_bits = int_value_bits(module_->target.info, declared);
+    if (bits <= 0 || static_cast<std::uint64_t>(bits) >= declared_bits)
+        return declared;
+    const std::uint8_t fb = static_cast<std::uint8_t>(bits);
+    // [conv.prom]/5 last sentence: a bit-field of ENUMERATION type
+    // promotes as its enumeration does — its range promotion when the IR
+    // type carries one, else its underlying type's promotion (/4).
+    if (declared->int_.has_enum_promotion) {
+        return module_->types.enum_bit_field_t(declared->int_.kind, fb,
+                                               declared->int_.enum_promotion);
+    }
+    if (declared_ast && enum_named_by(*declared_ast)) {
+        return module_->types.enum_bit_field_t(
+            declared->int_.kind, fb,
+            semantics::promoted_int_kind(declared->int_.kind,
+                                         module_->target.info));
+    }
+    return module_->types.bit_field_t(declared->int_.kind, fb);
 }
 
 const Node* Lowerer::find_classbody(const Node& cd) {
@@ -4824,7 +4846,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 for (std::uint32_t d : dims) {
                     total *= static_cast<std::size_t>(d);
                 }
-                TypePtr idx_t = module_->types.int_t(32, true);
+                TypePtr idx_t = module_->types.int_t(::target::IntKind::Int);
                 TypePtr elem_ptr = module_->types.pointer_to(elem);
                 auto elem_addr = [&](Variable* obj,
                                      std::size_t flat) -> IrNodePtr {
@@ -5502,7 +5524,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     stmt->children.push_back(std::move(call));
                     blk->children.push_back(std::move(stmt));
                 };
-                TypePtr idx_t = module_->types.int_t(32, true);
+                TypePtr idx_t = module_->types.int_t(::target::IntKind::Int);
                 if (total <= kArrayMemberUnrollLimit) {
                     for (std::size_t f = 0; f < total; ++f) {
                         std::vector<std::size_t> ix(dims.size());
@@ -7004,7 +7026,7 @@ IrNodePtr Lowerer::emit_member_array_dtor_calls(Variable* this_var,
     if (total == 0 || total > kArrayMemberUnrollLimit) return nullptr;
 
     auto seq = make_node(IrKind::Block, *src);
-    TypePtr idx_t = module_->types.int_t(32, true);
+    TypePtr idx_t = module_->types.int_t(::target::IntKind::Int);
     // Flat index `f` -> the nested `Subscript` chain for that element.
     auto elem_lvalue = [&](std::size_t flat) {
         return [this, src, cls, field_idx, this_var, &dims, idx_t,

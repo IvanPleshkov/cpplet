@@ -1,14 +1,14 @@
 (Module
   (Class B
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods B B ~B operator=))
   (Class Base
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods Base Base ~Base operator=))
   (Class D
     (Field Base (Struct Base))
     (Field b (Struct B))
-    (Field w (Int 32 signed))
+    (Field w (Int int))
     (Methods Base Base ~Base operator= D D D operator= operator= ~D))
   (Function B::B
     (Returns (Void))
@@ -46,7 +46,7 @@
     (Returns (Reference (Struct B)))
     (Param this (Pointer (Struct B)))
     (Param o (Struct B))
-    (Local t (Int 32 signed))
+    (Local t (Int int))
     (Body
       (Block
         (VarDecl t
@@ -125,7 +125,7 @@
               (LValueToRValue
                 (VarRef this))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct D))
     (Local c (Struct D))
     (Body

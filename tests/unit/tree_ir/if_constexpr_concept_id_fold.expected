@@ -4,14 +4,14 @@
   (Class B
     (Methods f ~B))
   (Function B::f
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct B)))
     (Body
       (Block
         (Return
           (IntConst 40)))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct A))
     (Local b (Struct B))
     (Body
@@ -36,7 +36,7 @@
               (UnaryOp AddrOf
                 (VarRef a))))))))
   (Function g<A>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param a (Reference (Struct A)))
     (Body
       (Block
@@ -44,7 +44,7 @@
           (Return
             (IntConst 1))))))
   (Function g<B>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param a (Reference (Struct B)))
     (Body
       (Block

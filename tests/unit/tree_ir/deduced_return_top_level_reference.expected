@@ -1,10 +1,10 @@
 (Module
   (Class H
-    (Field b (Array (Int 8 signed) 4))
+    (Field b (Array (Int char) 4))
     (Methods ~H))
   (Function first_nested_uninferable
-    (Returns (Pointer (Int 32 signed)))
-    (Param n (Int 32 signed))
+    (Returns (Pointer (Int int)))
+    (Param n (Int int))
     (Body
       (Block
         (While
@@ -30,9 +30,9 @@
               (GlobalRef arr)
               (IntConst 0)))))))
   (Function alias_and_target
-    (Returns (Int 32 signed))
-    (Param n (Int 32 signed))
-    (Local m (Int 32 signed))
+    (Returns (Int int))
+    (Param n (Int int))
+    (Local m (Int int))
     (Body
       (Block
         (VarDecl m
@@ -45,7 +45,7 @@
           (LValueToRValue
             (VarRef n))))))
   (Function unfolded_if_constexpr
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (If
@@ -58,8 +58,8 @@
         (Return
           (IntConst 18)))))
   (Function probe
-    (Returns (Int 32 signed))
-    (Param n (Int 32 signed))
+    (Returns (Int int))
+    (Param n (Int int))
     (Body
       (Block
         (Return
@@ -80,7 +80,7 @@
     (Param this (Pointer (Struct H)))
     (Body
       (Block)))
-  (GlobalVar arr (Array (Int 32 signed) 3)
+  (GlobalVar arr (Array (Int int) 3)
     (Construct ?
       (IntConst 1)
       (IntConst 2)

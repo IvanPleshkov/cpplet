@@ -1,9 +1,9 @@
 (Module
   (Class M
-    (Field p (Pointer (Int 32 signed)))
+    (Field p (Pointer (Int int)))
     (Methods M M operator= M ~M))
   (Class Holder<int>
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods Holder<int> Holder<int> get unused_member ~Holder<int>))
   (Class Holder<M>
     (Field v (Struct M))
@@ -50,7 +50,7 @@
               (VarRef o))
             (NullPtrConst null))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct Holder<int>))
     (Local b (Struct Holder<int>))
     (Local m (Struct Holder<M>))
@@ -120,7 +120,7 @@
               (FieldAccess Holder<int>.v
                 (VarRef o))))))))
   (Function Holder<int>::get
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Holder<int>)))
     (Body
       (Block

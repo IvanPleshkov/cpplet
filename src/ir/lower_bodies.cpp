@@ -1129,7 +1129,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         for (std::uint32_t d : dims) {
             total *= static_cast<std::size_t>(d);
         }
-        TypePtr idx_t = module_->types.int_t(32, true);
+        TypePtr idx_t = module_->types.int_t(::target::IntKind::Int);
         TypePtr elem_ptr = module_->types.pointer_to(elem);
         for (std::size_t f = 0; f < total; ++f) {
             auto this_ref = make_node(IrKind::VarRef, mem_init_list);
@@ -1411,7 +1411,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 subscript->children.push_back(build_field_lvalue());
                 auto idx_const = make_node(IrKind::IntConst, *c);
                 idx_const->int_value = static_cast<std::int64_t>(k);
-                idx_const->type = module_->types.int_t(32, true);
+                idx_const->type = module_->types.int_t(::target::IntKind::Int);
                 subscript->children.push_back(std::move(idx_const));
                 emit_array_assigns(*block, *elem_ast, std::move(subscript),
                                    elem_type, *c);

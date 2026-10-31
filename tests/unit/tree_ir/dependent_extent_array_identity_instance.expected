@@ -1,9 +1,9 @@
 (Module
   (Class Arr<int, 3>
-    (Field e (Array (Int 32 signed) 3))
+    (Field e (Array (Int int) 3))
     (Methods operator[] size ~Arr<int, 3>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct Arr<int, 3>))
     (Body
       (Block
@@ -33,9 +33,9 @@
               (UnaryOp AddrOf
                 (VarRef a))))))))
   (Function Arr<int, 3>::operator[]
-    (Returns (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
     (Param this (Pointer (Struct Arr<int, 3>)))
-    (Param i (Int 64 unsigned))
+    (Param i (Int unsigned long))
     (Body
       (Block
         (Return

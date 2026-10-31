@@ -915,7 +915,7 @@ public:
         }
         // #785 — fill every class's layout cache now, so the backend
         // (which may run guest threads) only reads it.
-        precompute_class_layouts(module_->classes);
+        precompute_class_layouts(module_->target.info, module_->classes);
         // docs/design/on-use-units.md — the explicit origin flags, read
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();
@@ -1037,7 +1037,8 @@ private:
     // type narrowed to the declared width, so the existing
     // narrow-on-store rule truncates writes and reads come back with
     // exactly the field's bits.
-    TypePtr narrow_to_bit_field(TypePtr declared, const Node& width);
+    TypePtr narrow_to_bit_field(TypePtr declared, const Node& width,
+                                const Node* declared_ast);
     // The width as a constant; -1 when unreachable (#785 layout).
     std::int64_t bit_field_width(const Node& width);
     // #785 — the alignment an `alignas(…)` argument (the ParenExpr /
@@ -1539,6 +1540,15 @@ private:
     TypePtr reflection_info_type();
     // An enumerator value's IR type (its enum's storage; lower_expr.cpp).
     TypePtr enumerator_type(const Declaration& d, std::int64_t value);
+    // #2300 T3 / #2314 — the IR type of an enumeration (`ed` its
+    // EnumDecl): its STORAGE kind (`semantics::enum_underlying_type`, the
+    // target ABI's choice for one with no fixed type), decorated with its
+    // [conv.prom]/3 promotion (`semantics::enum_promotion_type`, by the
+    // value range) when the two differ (`TypeArena::unfixed_enum_t`), so
+    // the ONE promotion rule (arith_conv.h) promotes an `enum { a = 1 }`
+    // operand to `int` though it is stored in `unsigned int`. Null when
+    // the values do not fold (the caller keeps its own fallback).
+    TypePtr enum_ir_type(const Node& ed);
     // T2 (#2300) — the IR types of literals and of the target's library
     // typedefs, each through the ONE semantics rule on the module's
     // target (lower_expr.cpp): `const_int_type` the first signed kind of
@@ -1552,7 +1562,7 @@ private:
     TypePtr literal_type(const Node& lit);
     TypePtr character_literal_type(const Node& lit);
     TypePtr size_t_ir_type() {
-        return int_type_of_kind(*module_, module_->target.info.size_type);
+        return module_->types.int_t(module_->target.info.size_type);
     }
     TypePtr lower_type_impl(const Node& t);
     // The IR type of a DECLARATOR whose type node is an `ArrayType`
@@ -4039,7 +4049,7 @@ private:
         const bool expr_is_bool  = expr->type->kind == TypeKind::Bool;
         const bool expr_is_int   = expr->type->kind == TypeKind::Int;
         const bool expr_is_float = expr->type->kind == TypeKind::Float;
-        // #1834 — a floating conversion to ANOTHER width ([conv.double]:
+        // #1834 — a floating conversion to ANOTHER kind ([conv.double]:
         // `float f = d;`, `float m = 0.1;`, `new float(0.1)`) changes the
         // value too: every floating payload is a host double, and the
         // backend's Convert to a 32-bit Float is where it is rounded to
@@ -4047,7 +4057,7 @@ private:
         // own, so this is its one producer, as for int <-> fp.
         const bool fp_width =
             target_is_float && expr_is_float
-            && target_t->float_.bits != expr->type->float_.bits;
+            && target_t->float_.kind != expr->type->float_.kind;
         const bool cross =
             (target_is_int   && (expr_is_bool || expr_is_float))
             || (target_is_bool  && (expr_is_int  || expr_is_float))
@@ -4160,7 +4170,7 @@ private:
         auto zero = std::make_unique<IrNode>();
         zero->kind = IrKind::IntConst;
         zero->int_value = 0;
-        zero->type = module_->types.int_t(32, true);
+        zero->type = module_->types.int_t(target::IntKind::Int);
         zero->start_loc = loc;
         zero->tu_index = tu;
         zero->ast_back = src;
@@ -4195,7 +4205,8 @@ private:
     // #1696 — is `expr` a string literal (still in its decayed
     // `StringConst : Pointer(charT)` form) that a reference to ARRAY
     // binds as the lvalue array it is ([lex.string]/10)?
-    static bool string_literal_binds_as_array(const IrNode* expr,
+    static bool string_literal_binds_as_array(const target::TargetInfo& ti,
+                                              const IrNode* expr,
                                               const TypePtr& ref_type) {
         if (!expr || expr->kind != IrKind::StringConst) return false;
         if (!ref_type || ref_type->kind != TypeKind::Reference
@@ -4204,7 +4215,10 @@ private:
         if (!expr->type || expr->type->kind != TypeKind::Pointer
             || !expr->type->pointee
             || expr->type->pointee->kind != TypeKind::Int) return false;
-        const std::size_t eb = expr->type->pointee->int_.bits / 8;
+        // The literal's payload holds one code unit per element of the
+        // character kind's storage size on the target (the lexer's
+        // encoding, D12, agrees with both x86 descriptions).
+        const std::size_t eb = ti.int_rep(expr->type->pointee->int_.kind).size;
         return eb > 0 && expr->text.size() % eb == 0;
     }
 
@@ -4216,7 +4230,8 @@ private:
     // One-sided: only a difference of category (bool / integer /
     // floating) or of width counts; a signedness-only difference
     // (same representation) keeps the direct binding.
-    static bool arithmetic_lvalue_needs_temporary(TypePtr lv,
+    static bool arithmetic_lvalue_needs_temporary(const target::TargetInfo& ti,
+                                                  TypePtr lv,
                                                   const TypePtr& ref_type) {
         if (!lv || !ref_type || ref_type->kind != TypeKind::Reference
             || !ref_type->pointee) return false;
@@ -4231,8 +4246,13 @@ private:
         };
         if (!arith(lv) || !arith(to)) return false;
         if (lv->kind != to->kind) return true;
-        if (lv->kind == TypeKind::Int) return lv->int_.bits != to->int_.bits;
-        if (lv->kind == TypeKind::Float) return lv->float_.bits != to->float_.bits;
+        // A REPRESENTATION question (the one-sided rule above): the value
+        // bits on the target, never the identity of the two kinds.
+        if (lv->kind == TypeKind::Int)
+            return int_value_bits(ti, lv) != int_value_bits(ti, to);
+        if (lv->kind == TypeKind::Float)
+            return ti.float_format(lv->float_.kind)
+                   != ti.float_format(to->float_.kind);
         return false;
     }
 
@@ -4256,7 +4276,8 @@ private:
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);
         if (is_lv && how == RefBind::Initialise
-            && arithmetic_lvalue_needs_temporary(expr->type, ref_type)) {
+            && arithmetic_lvalue_needs_temporary(module_->target.info,
+                                                 expr->type, ref_type)) {
             IrNodePtr rv = promote_integral_if_needed(
                 ref_type->pointee, to_rvalue(std::move(expr)), src);
             // An integer of another WIDTH is converted here too: the
@@ -4265,7 +4286,9 @@ private:
             // = int_300;` must read 44, not 300).
             if (rv && rv->type && rv->type->kind == TypeKind::Int
                 && ref_type->pointee->kind == TypeKind::Int
-                && rv->type->int_.bits != ref_type->pointee->int_.bits) {
+                && int_value_bits(module_->target.info, rv->type)
+                       != int_value_bits(module_->target.info,
+                                         ref_type->pointee)) {
                 auto cv = make_node(IrKind::Convert, src);
                 cv->type = ref_type->pointee;
                 cv->children.push_back(std::move(rv));
@@ -4297,11 +4320,14 @@ private:
         // object holding the literal's cells — and bind its address
         // like any other lvalue. A reference to a non-array (`const
         // char* const&`) still binds a materialised pointer.
-        if (string_literal_binds_as_array(expr.get(), ref_type)) {
+        if (string_literal_binds_as_array(module_->target.info, expr.get(),
+                                          ref_type)) {
             const TypePtr char_t = expr->type->pointee;
+            const std::size_t unit =
+                module_->target.info.int_rep(char_t->int_.kind).size;
             expr->type = module_->types.array_of(
                 char_t, static_cast<std::uint32_t>(
-                            expr->text.size() / (char_t->int_.bits / 8) + 1));
+                            expr->text.size() / unit + 1));
             auto addr = make_node(IrKind::UnaryOp, src);
             addr->un_op = UnOp::AddrOf;
             addr->type = ref_type;
@@ -4339,7 +4365,9 @@ private:
             // #1696 — `c ? "ab" : "cd"`: two literals of ONE array
             // type make an lvalue ternary ([expr.cond]/4); each arm
             // binds its own array object.
-            if (string_literal_binds_as_array(arm, ref_type)) return true;
+            if (string_literal_binds_as_array(module_->target.info, arm,
+                                              ref_type))
+                return true;
             return arm && arm->kind == IrKind::Construct && arm->var_ref;
         };
         if (expr->kind == IrKind::Ternary
@@ -4532,17 +4560,23 @@ private:
         return true;
     }
 
-    // Do two scalar types name the same conversion destination?
+    // Do two scalar types name the same conversion destination? An
+    // IDENTITY question (#2300 T3): two integer types by their kind
+    // (`operator long` and `operator long long` are two destinations on
+    // every target), two floating types by theirs.
     static bool same_scalar_type(const TypePtr& a, const TypePtr& b) {
         if (!a || !b || a->kind != b->kind) return false;
-        if (a->kind == TypeKind::Int && a->int_.bits != b->int_.bits) {
+        if (a->kind == TypeKind::Int && !same_int_kind_identity(a, b)) {
+            return false;
+        }
+        if (a->kind == TypeKind::Float && a->float_.kind != b->float_.kind) {
             return false;
         }
         if (a->kind == TypeKind::Pointer) {
             if (!a->pointee || !b->pointee) return false;
             if (a->pointee->kind != b->pointee->kind) return false;
             if (a->pointee->kind == TypeKind::Int
-                && a->pointee->int_.bits != b->pointee->int_.bits) {
+                && !same_int_kind_identity(a->pointee, b->pointee)) {
                 return false;
             }
         }
@@ -4865,7 +4899,7 @@ private:
             Class* cls, const TypePtr& dst, bool allow_explicit,
             bool src_const, int src_category, const Node* dst_decl,
             const Node& src) {
-        callable_select::ScalarConversionQuery q;
+        callable_select::ScalarConversionQuery q(module_->target.info);
         q.cls = cls;
         q.dst = dst;
         q.allow_explicit = allow_explicit;
@@ -4877,7 +4911,7 @@ private:
                  callable_select::conversion_functions_in_hierarchy(cls)) {
                 if (m->return_type->kind == TypeKind::Reference) continue;
                 if (callable_select::second_standard_conversion_rank(
-                        m->return_type, dst)
+                        module_->target.info, m->return_type, dst)
                         == callable_select::kScalarConvExact
                     && !conversion_yields_exactly(m, dst, dst_bt)) {
                     q.not_exact.push_back(m);

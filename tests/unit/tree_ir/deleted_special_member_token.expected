@@ -1,16 +1,16 @@
 (Module
   (Class Del
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods Del Del ~Del))
   (Class Mv
     (Field d (Struct Del))
-    (Field w (Int 32 signed))
+    (Field w (Int int))
     (Methods Mv Mv ~Mv))
   (Class Dflt
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods Dflt Dflt ~Dflt))
   (Class Impl
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods Impl ~Impl))
   (Function Del::Del
     (Returns (Void))
@@ -88,7 +88,7 @@
                 (VarRef this)))
             (IntConst 4))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct Del))
     (Local b (Struct Mv))
     (Local c (Struct Dflt))

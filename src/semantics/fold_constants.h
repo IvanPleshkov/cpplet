@@ -140,15 +140,31 @@ void reset_fold_constants_process_state();
 // an enum with a fixed underlying type (returned AS WRITTEN — an alias
 // `: u64` / `: std::size_t` is reduced by the caller's own type reader,
 // the same hop every other type reader takes); `int` for a scoped enum
-// with no enum-base; otherwise the first of int / unsigned / long that
-// holds every enumerator value, synthesised into `storage`. Null when
-// `ed` is not an EnumDecl or an enumerator value does not fold (the
-// caller must not guess). The ONE answer to "what integral type is
-// this enum": the IR's storage (lower_type.cpp) and the deduction
-// side's promotion (deduce.cpp) both ask it. The slot layout is read
+// with no enum-base; otherwise the type the target ABI stores it in
+// (`semantics::unfixed_enum_underlying_kind`: `unsigned int` for `enum {
+// a = 1 }`, #2314), synthesised into `storage`. Null when `ed` is not an
+// EnumDecl or an enumerator value does not fold (the caller must not
+// guess). The ONE answer to "what integral type is this enum" —
+// `sizeof`, `std::underlying_type`, the IR's storage (lower_type.cpp).
+// NOT the promotion: see `enum_promotion_type`. The slot layout is read
 // through `ast_helpers::enum_decl_parts`.
 const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
                                  const target::TargetInfo& ti);
+
+
+// [conv.prom]/3-4 — the type an UNSCOPED enumeration's prvalue is
+// promoted from: for one with no fixed type, the [conv.prom]/3 type
+// itself — the first of int, unsigned int, long, … holding every value
+// of its range (`semantics::unfixed_enum_promoted_kind`, synthesised
+// into `storage`), which is NOT its storage type when its values are all
+// non-negative (`enum { a = 1 }` is stored in `unsigned int` and
+// promotes to `int`, #2314); for one with a fixed type, that type AS
+// WRITTEN (/4: the caller's ordinary promotion then applies to it).
+// Null for a scoped enumeration (it does not promote), a non-EnumDecl,
+// and values that do not fold. The ONE answer every promotion reader asks:
+// deduce.cpp's operand typing, overload.cpp's ranking, the folder.
+const Node* enum_promotion_type(const Node& ed, NodePtr& storage,
+                                const target::TargetInfo& ti);
 
 // `__underlying_type(E)` — std/type_traits' `underlying_type<T>::type`
 // ([meta.trans.other]). The parser keeps it as the type-shaped

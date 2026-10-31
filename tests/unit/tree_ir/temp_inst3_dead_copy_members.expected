@@ -1,6 +1,6 @@
 (Module
   (Class M
-    (Field p (Pointer (Int 32 signed)))
+    (Field p (Pointer (Int int)))
     (Methods M M operator= M operator= ~M))
   (Class Box<M>
     (Field v (Struct M))
@@ -71,8 +71,8 @@
               (LValueToRValue
                 (VarRef this))))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local x (Int 32 signed))
+    (Returns (Int int))
+    (Local x (Int int))
     (Local m (Struct M))
     (Local b (Struct Box<M>))
     (Body

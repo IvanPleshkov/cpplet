@@ -1,15 +1,15 @@
 (Module
   (Class N1::T
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods ~T))
   (Class N2::T
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods ~T))
   (Class A
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods ~A))
   (Class B
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods ~B))
   (Function two_classes
     (Body
@@ -33,8 +33,8 @@
         (Return
           (FloatConst 1.5)))))
   (Function int_vs_ref
-    (Param r (Reference (Int 32 signed)))
-    (Param v (Int 32 signed))
+    (Param r (Reference (Int int)))
+    (Param v (Int int))
     (Body
       (Block
         (Return
@@ -44,9 +44,9 @@
           (LValueToRValue
             (VarRef v))))))
   (Function alias_agrees
-    (Returns (Int 32 signed))
-    (Param a (Int 32 signed))
-    (Param b (Int 32 signed))
+    (Returns (Int int))
+    (Param a (Int int))
+    (Param b (Int int))
     (Body
       (Block
         (Return

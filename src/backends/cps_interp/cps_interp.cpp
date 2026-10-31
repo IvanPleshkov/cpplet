@@ -1,6 +1,7 @@
 #include "backends/cps_interp/cps_interp.h"
 
 #include "runtime/runtime_host.h"
+#include "target/target.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -123,20 +124,11 @@ std::string render_type(const Type& t) {
     switch (t.kind) {
         case TypeKind::Void:  return "void";
         case TypeKind::Bool:  return "bool";
-        case TypeKind::Int: {
-            std::string base;
-            switch (t.int_.bits) {
-                case 8:  base = "char"; break;
-                case 16: base = "short"; break;
-                case 32: base = "int"; break;
-                case 64: base = "long long"; break;
-                default: base = "int" + std::to_string(t.int_.bits); break;
-            }
-            if (!t.int_.sgn && t.int_.bits != 8) return "unsigned " + base;
-            return base;
-        }
+        // #2300 T3 — a scalar renders its KIND (`long` and `long long`
+        // never print alike; #2292).
+        case TypeKind::Int:
         case TypeKind::Float:
-            return t.float_.bits == 64 ? "double" : "float";
+            return scalar_kind_spelling(&t);
         case TypeKind::Pointer:
             return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "*";
         case TypeKind::Reference:
@@ -1417,6 +1409,12 @@ private:
     const SymbolTable* symbols_ = nullptr;
 
     // ---- helpers ----
+    // #2300 T3 — the target every width, signedness and floating format
+    // of an IR scalar type is asked of: the MODULE's (design §2, §6 — the
+    // executor has no ABI of its own). Format-dispatched arithmetic is T5;
+    // until then the facts read here only decide what the int64 / host
+    // double carrier is wrapped or rounded to.
+    const ::target::TargetInfo& tinfo() const { return module_->target.info; }
     Value* var_slot(const Variable* v) {
         // `thread_local T x;` — per-thread stable cell on this
         // Machine. Checked BEFORE `is_static` because at function
@@ -1827,7 +1825,7 @@ private:
             const TypePtr st = v.type;
             if (t->kind == TypeKind::Int && st && st->kind == TypeKind::Float) {
                 if (auto* d = std::get_if<double>(&v.payload)) {
-                    if (st->float_.bits == 32) {
+                    if (is_single_precision(tinfo(), st)) {
                         float f = static_cast<float>(*d); std::uint32_t b = 0;
                         std::memcpy(&b, &f, sizeof(b));
                         out.payload = static_cast<std::int64_t>(b);
@@ -1841,7 +1839,7 @@ private:
             } else if (t->kind == TypeKind::Float && st
                        && st->kind == TypeKind::Int) {
                 if (auto* i = std::get_if<std::int64_t>(&v.payload)) {
-                    if (t->float_.bits == 32) {
+                    if (is_single_precision(tinfo(), t)) {
                         std::uint32_t b = static_cast<std::uint32_t>(*i);
                         float f = 0; std::memcpy(&f, &b, sizeof(b));
                         out.payload = static_cast<double>(f);
@@ -1864,7 +1862,7 @@ private:
             // is where the value is rounded to single precision; without
             // it `double(float(0.1)) == 0.1` held. `double` and
             // `long double` keep the host double as they always did.
-            if (t->float_.bits == 32)
+            if (is_single_precision(tinfo(), t))
                 d = static_cast<double>(static_cast<float>(d));
             out.payload = d;
             return out;
@@ -1882,11 +1880,13 @@ private:
             if (auto* p = std::get_if<Value*>(&v.payload))
                 i = static_cast<std::int64_t>(
                     reinterpret_cast<std::uintptr_t>(*p));
-            const std::uint8_t bits = t->int_.bits ? t->int_.bits : 64;
-            if (bits < 64) {
+            // The destination's value bits on the target (a bit-field's
+            // own width), wrapped in the 64-bit carrier until T5.
+            const unsigned bits = int_value_bits(tinfo(), t);
+            if (bits > 0 && bits < 64) {
                 const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
                 std::uint64_t u = static_cast<std::uint64_t>(i) & mask;
-                if (t->int_.sgn) {
+                if (int_value_signed(tinfo(), t)) {
                     const std::uint64_t sign = std::uint64_t{1} << (bits - 1);
                     if (u & sign) u |= ~mask;
                 }
@@ -1940,7 +1940,7 @@ private:
                 || std::holds_alternative<bool>(v.payload)
                 || std::holds_alternative<double>(v.payload)))
             return convert(v, t);
-        if (t && t->kind == TypeKind::Float && t->float_.bits == 32
+        if (is_single_precision(tinfo(), t)
             && std::holds_alternative<double>(v.payload))
             return convert(v, t);
         return v;
@@ -2744,10 +2744,13 @@ private:
     // The literal's code units plus the NUL, one `char_t` cell each.
     template <class Cells>
     void string_const_cells(const IrNode& n, TypePtr char_t, Cells& out) {
-        int elem_bits = 8;
-        if (char_t && char_t->kind == TypeKind::Int) elem_bits = char_t->int_.bits;
-        else if (n.field_index > 0) elem_bits = static_cast<int>(n.field_index);
-        const std::size_t eb = static_cast<std::size_t>(elem_bits / 8);
+        // One payload code unit per element of the character kind's
+        // storage size on the target (the lexer's encoding, D12).
+        std::size_t eb = 1;
+        if (char_t && char_t->kind == TypeKind::Int)
+            eb = tinfo().int_rep(char_t->int_.kind).size;
+        else if (n.field_index > 0)
+            eb = static_cast<std::size_t>(n.field_index / 8);
         if (eb == 0 || eb > 8) boom("StringConst: invalid element width");
         const std::size_t count = n.text.size() / eb;
         out.reserve(count + 1);
@@ -4253,7 +4256,7 @@ private:
                         const Type* at = base_pl.slot->type;
                         const std::int64_t es =
                             (at && at->kind == TypeKind::Array)
-                                ? type_byte_size(at->array.elem) : -1;
+                                ? type_byte_size(tinfo(), at->array.elem) : -1;
                         if (es > 0) {
                             reg_place_.root = anchor_root(base_pl);
                             reg_place_.off = anchor_off(base_pl) + idx * es;
@@ -4266,7 +4269,7 @@ private:
                         // buffer into unrelated interpreter state.
                         check_ptr_bounds(reg_, *tgt, idx, "Subscript", fail);
                         reg_place_ = place_at(*tgt + idx, reg_);
-                        const std::int64_t es = ptr_elem_bytes(reg_.type);
+                        const std::int64_t es = ptr_elem_bytes(tinfo(), reg_.type);
                         if (reg_place_.root && es > 0) reg_place_.off += idx * es;
                         else reg_place_ = Place{*tgt + idx, nullptr, 0};
                     }
@@ -4544,7 +4547,7 @@ private:
                     break;
                 }
                 case Ctrl::KBinComb:
-                    reg_ = apply_bin_op(c.binop, c.held, reg_, c.type, fail);
+                    reg_ = apply_bin_op(tinfo(), c.binop, c.held, reg_, c.type, fail);
                     break;
                 case Ctrl::KAndRhs:
                     if (!to_bool(reg_)) reg_ = bool_val(false, c.type);
@@ -4555,7 +4558,7 @@ private:
                     else { push(conv_bool(c.type)); push(ev(c.node)); }
                     break;
                 case Ctrl::KUnaryVal:
-                    reg_ = apply_unary_op(c.unop, reg_, c.type, fail);
+                    reg_ = apply_unary_op(tinfo(), c.unop, reg_, c.type, fail);
                     break;
                 case Ctrl::KIncDec:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "increment/decrement");
@@ -5291,7 +5294,7 @@ private:
             // bytes; the slot's own anchor advances with it. Unknown
             // element size drops the anchor rather than leaving a stale
             // offset behind (see `carry_ptr` in interp_ops.cpp).
-            const std::int64_t es = ptr_elem_bytes(p.slot->type);
+            const std::int64_t es = ptr_elem_bytes(tinfo(), p.slot->type);
             const std::int64_t off_before = p.slot->obj_off();
             Value* const root_before = p.slot->obj_root();
             if (root_before && es > 0)
@@ -5409,15 +5412,15 @@ private:
         // descend several base subobjects) accumulates the
         // same way the direct path does.
         const Place parent_pl = reg_place_;
-        auto sub_place = [](const Place& base, std::size_t idx,
-                            Value* cell) {
+        auto sub_place = [this](const Place& base, std::size_t idx,
+                                Value* cell) {
             Place out{cell, nullptr, 0};
             Class* bc = (base.slot && base.slot->type
                          && base.slot->type->kind
                                 == TypeKind::Struct)
                             ? base.slot->type->class_def
                             : nullptr;
-            const std::int64_t fo = field_byte_offset(bc, idx);
+            const std::int64_t fo = field_byte_offset(tinfo(), bc, idx);
             if (fo >= 0) {
                 out.root = anchor_root(base);
                 out.off = anchor_off(base) + fo;

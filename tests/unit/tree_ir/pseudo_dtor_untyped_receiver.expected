@@ -1,6 +1,6 @@
 (Module
   (Class Box
-    (Field p (Pointer (Int 32 signed)))
+    (Field p (Pointer (Int int)))
     (Methods ~Box))
   (Class Bad<Box>
     (Methods ~Bad<Box>))
@@ -11,14 +11,14 @@
       (Block)))
   (Function scalar_pseudo_dtor
     (Returns (Void))
-    (Param q (Pointer (Int 32 signed)))
+    (Param q (Pointer (Int int)))
     (Body
       (Block
         (Block)
         (ExprStmt
           (IntConst 0)))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local h (Struct Box))
     (Body
       (Block

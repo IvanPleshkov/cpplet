@@ -11,10 +11,10 @@
   (Class Q<int>::G<char>
     (Methods g ~G<char>))
   (Function h no-body
-    (Returns (Int 32 signed))
-    (Param  (Int 32 signed)))
+    (Returns (Int int))
+    (Param  (Int int)))
   (Function B::v virtual
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct B))))
   (Function B::B
     (Returns (Void))
@@ -26,7 +26,7 @@
     (Param  (Reference (Struct B)))
     (Local __most_derived (Bool)))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local pf (Struct F))
     (Local qg (Struct Q<int>::G<char>))
     (Body
@@ -51,14 +51,14 @@
               (UnaryOp AddrOf
                 (VarRef pf))))))))
   (Function F::g
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct F)))
     (Body
       (Block
         (Return
           (IntConst 42)))))
   (Function Q<int>::G<char>::g no-body-called
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Q<int>::G<char>))))
   (Function B::~B
     (Returns (Void))

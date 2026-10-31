@@ -1,8 +1,8 @@
 (Module
   (Function main
-    (Returns (Int 32 signed))
-    (Local x (Int 32 signed))
-    (Local i (Int 32 signed))
+    (Returns (Int int))
+    (Local x (Int int))
+    (Local i (Int int))
     (Body
       (Block
         (VarDecl x

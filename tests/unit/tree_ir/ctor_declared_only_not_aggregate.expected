@@ -1,23 +1,23 @@
 (Module
   (Class P
-    (Field b (Int 32 signed))
-    (Field a (Int 32 signed))
+    (Field b (Int int))
+    (Field a (Int int))
     (Methods P ~P))
   (Class D
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods D ~D))
   (Function P::P no-body
     (Returns (Void))
     (Param this (Pointer (Struct P)))
-    (Param x (Int 32 signed))
-    (Param y (Int 32 signed))
+    (Param x (Int int))
+    (Param y (Int int))
     (Local __most_derived (Bool)))
   (Function D::D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
     (Local __most_derived (Bool)))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local p (Struct P))
     (Local d (Struct D))
     (Body

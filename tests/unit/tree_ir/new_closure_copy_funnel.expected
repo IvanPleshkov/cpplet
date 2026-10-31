@@ -6,13 +6,13 @@
     (Field d (Struct DtorOnly))
     (Methods operator() __lambda_1 operator= operator= ~__lambda_1))
   (Class Copyable
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods Copyable Copyable ~Copyable))
   (Class DtorOnly
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods DtorOnly ~DtorOnly))
   (Function __lambda_0::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_0)))
     (Body
       (Block
@@ -23,7 +23,7 @@
                 (UnaryOp Deref
                   (VarRef this)))))))))
   (Function __lambda_1::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_1)))
     (Body
       (Block
@@ -36,7 +36,7 @@
   (Function Copyable::Copyable
     (Returns (Void))
     (Param this (Pointer (Struct Copyable)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -70,7 +70,7 @@
   (Function DtorOnly::DtorOnly
     (Returns (Void))
     (Param this (Pointer (Struct DtorOnly)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -87,7 +87,7 @@
     (Body
       (Block)))
   (Function heap_copy_ctor
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local d (Struct Copyable))
     (Local c (Struct __lambda_0))
     (Local __tmp_0 (Struct Copyable))
@@ -130,7 +130,7 @@
               (UnaryOp AddrOf
                 (VarRef d))))))))
   (Function heap_implicit_copy
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local d (Struct DtorOnly))
     (Local c (Struct __lambda_1))
     (Local __tmp_0 (Struct DtorOnly))

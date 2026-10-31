@@ -2,13 +2,13 @@
   (Class ir::__lambda_0
     (Methods operator() ~__lambda_0))
   (Class ir::T
-    (Field kind (Int 32 signed))
+    (Field kind (Int int))
     (Field pointee (Pointer (Struct ir::T)))
     (Methods ~T))
   (Class ir::L
     (Methods run ~L))
   (Function ir::__lambda_0::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct ir::__lambda_0)))
     (Param t (Pointer (Struct ir::T)))
     (Body
@@ -43,11 +43,11 @@
                     (VarRef t)))))
             (IntConst 1))))))
   (Function ir::L::run
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct ir::L)))
     (Param a (Pointer (Struct ir::T)))
     (Local peeled (Struct ir::__lambda_0))
-    (Local lk (Int 32 signed))
+    (Local lk (Int int))
     (Body
       (Block
         (VarDecl peeled
@@ -72,7 +72,7 @@
               (UnaryOp AddrOf
                 (VarRef peeled))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local i (Struct ir::T))
     (Local l (Struct ir::L))
     (Body

@@ -1298,7 +1298,8 @@ Function* Lowerer::pick_constructor(Class* cls, std::size_t arg_count) {
 
 Function* Lowerer::pick_constructor(Class* cls,
                             const std::vector<TypePtr>& arg_types) {
-    return callable_select::pick_constructor_by_types(cls, arg_types);
+    return callable_select::pick_constructor_by_types(
+        module_->target.info, cls, arg_types);
 }
 
 // #1731 — the same pick, told which arguments are braced-init-lists
@@ -1321,7 +1322,7 @@ Function* Lowerer::pick_constructor(Class* cls,
                             const std::vector<const Node*>& arg_asts) {
     const std::vector<std::size_t> elems = brace_elem_counts(arg_asts);
     return callable_select::pick_constructor_by_types(
-        cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
+        module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
         /*arg_is_null=*/nullptr,
         elems.size() == arg_types.size() ? &elems : nullptr);
 }
@@ -1332,7 +1333,7 @@ Function* Lowerer::pick_constructor_via_conversion(
     std::vector<bool> is_const;
     if (arg_asts) is_const = arg_constness(*arg_asts);
     return callable_select::pick_constructor_by_types(
-        cls, arg_types, /*allow_udc=*/true, /*allow_explicit=*/true,
+        module_->target.info, cls, arg_types, /*allow_udc=*/true, /*allow_explicit=*/true,
         /*arg_is_null=*/nullptr, /*arg_brace_elems=*/nullptr,
         is_const.size() == arg_types.size() ? &is_const : nullptr);
 }
@@ -1626,7 +1627,7 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
     {
         auto idx = make_node(IrKind::IntConst, loc_ast);
         idx->int_value = static_cast<std::int64_t>(k);
-        idx->type = module_->types.int_t(32, true);
+        idx->type = module_->types.int_t(::target::IntKind::Int);
         subs->children.push_back(std::move(idx));
     }
     if (elem_ast.kind == NodeKind::InitList
@@ -1751,7 +1752,7 @@ void Lowerer::emit_il_field_fill(IrNode& container, Variable* il_var,
         vr->type = arr_type;
         auto idx0 = make_node(IrKind::IntConst, loc_ast);
         idx0->int_value = 0;
-        idx0->type = module_->types.int_t(32, true);
+        idx0->type = module_->types.int_t(::target::IntKind::Int);
         auto subs = make_node(IrKind::Subscript, loc_ast);
         subs->type = f.elem_type;
         subs->children.push_back(std::move(vr));
@@ -1923,7 +1924,7 @@ IrNodePtr Lowerer::build_global_il_object(
     vr->type = arr_type;
     auto idx0 = make_node(IrKind::IntConst, init_list);
     idx0->int_value = 0;
-    idx0->type = module_->types.int_t(32, true);
+    idx0->type = module_->types.int_t(::target::IntKind::Int);
     auto subs = make_node(IrKind::Subscript, init_list);
     subs->type = elem;
     subs->children.push_back(std::move(vr));
@@ -2140,7 +2141,7 @@ IrNodePtr Lowerer::build_const_il_iter(const Node& init_list, bool at_end) {
     vr->type = arr->type;
     auto idx0 = make_node(IrKind::IntConst, init_list);
     idx0->int_value = 0;
-    idx0->type = module_->types.int_t(32, true);
+    idx0->type = module_->types.int_t(::target::IntKind::Int);
     auto subs = make_node(IrKind::Subscript, init_list);
     subs->type = elem;
     subs->children.push_back(std::move(vr));
@@ -2155,7 +2156,7 @@ IrNodePtr Lowerer::build_const_il_iter(const Node& init_list, bool at_end) {
     // real `initializer_list::end()` computes from its two fields.
     auto n_const = make_node(IrKind::IntConst, init_list);
     n_const->int_value = static_cast<std::int64_t>(n);
-    n_const->type = module_->types.int_t(64, true);
+    n_const->type = module_->types.int_t(module_->target.info.size_type);
     auto sum = make_node(IrKind::BinaryOp, init_list);
     sum->bin_op = BinOp::Add;
     sum->type = addr->type;
@@ -2858,16 +2859,14 @@ const Node* Lowerer::declared_scalar_builtin(const Node* n,
 }
 
 // The IR type stays the authority: a node that does not lower to
-// exactly `dst` (kind, width, sign) is not this destination.
+// exactly `dst` (its KIND, #2300 T3) is not this destination.
 bool Lowerer::lowers_exactly_to(const Node& type_node, const TypePtr& dst) {
     TypePtr t = lower_type(type_node);
     if (!t || !dst || t->kind != dst->kind) return false;
-    if (t->kind == TypeKind::Int
-        && (t->int_.bits != dst->int_.bits
-            || t->int_.sgn != dst->int_.sgn)) {
+    if (t->kind == TypeKind::Int && !same_int_kind_identity(t, dst)) {
         return false;
     }
-    if (t->kind == TypeKind::Float && t->float_.bits != dst->float_.bits) {
+    if (t->kind == TypeKind::Float && t->float_.kind != dst->float_.kind) {
         return false;
     }
     return true;
@@ -2905,13 +2904,10 @@ bool Lowerer::conversion_yields_exactly(const Function* m,
     switch (rt->kind) {
         case TypeKind::Bool: break;
         case TypeKind::Int:
-            if (rt->int_.bits != dst->int_.bits
-                || rt->int_.sgn != dst->int_.sgn) {
-                return false;
-            }
+            if (!same_int_kind_identity(rt, dst)) return false;
             break;
         case TypeKind::Float:
-            if (rt->float_.bits != dst->float_.bits) return false;
+            if (rt->float_.kind != dst->float_.kind) return false;
             break;
         default:
             // Pointers: the width-and-pointee match it always was.
@@ -2941,17 +2937,15 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
     // long>` to false); an ENUM destination names the enum itself
     // (T = E, as clang deduces). Without a node (#2124 r4 — a route
     // that reaches none; the indirect calls reach one through
-    // `indirect_callee_param_decl`), T is the pre-r3 reading of the IR
-    // type: `bool`, `char` / `unsigned char`, `short`, `int`, `long`,
-    // `float`, `double`, `long double`, with the destination's sign.
-    // Where ONE fundamental type lowers to that IR type it is exact;
-    // where several share it (`long` / `long long`, `char` / `signed
-    // char`, `int` / `wchar_t`, `unsigned` / `char32_t`, …) it names
-    // the commonest and stays #2131's residue — the identity is not in
-    // the IR type, and refusing here rejected valid programs the
-    // prefix ran right (round 3's REJECT: every indirect call at an
-    // `int` / `long` parameter). Built only once a conversion template
-    // is found below.
+    // `indirect_callee_param_decl`), T is the IR type's KIND spelled
+    // back by THE mapping's inverse (`semantics::int_kind_type_node` /
+    // `float_kind_type_node`) — exact for every fundamental type since
+    // #2300 T3 made the kind the IR identity (`long` / `long long`,
+    // `char` / `signed char`, `int` / `wchar_t` used to share one IR
+    // type here, which named the commonest — #2131's residue, gone). An
+    // unfixed enumeration's IR type spells its storage kind (the IR
+    // has no enum identity). Built only once a conversion template is
+    // found below.
     auto make_target = [&]() -> NodePtr {
         if (dst_bt) {
             NodePtr t = deep_copy(*dst_bt);
@@ -2977,45 +2971,25 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
             t->end_loc = loc_src.end_loc;
             return t;
         }
-        NodePtr target = std::make_unique<Node>();
-        target->kind = NodeKind::BuiltinType;
-        target->start_loc = loc_src.start_loc;
-        target->end_loc = loc_src.end_loc;
         switch (dst->kind) {
-            case TypeKind::Bool: target->keyword_id = KeywordId::Bool; break;
+            case TypeKind::Bool:
+                return semantics::int_kind_type_node(::target::IntKind::Bool,
+                                                     loc_src);
             case TypeKind::Int:
-                switch (dst->int_.bits) {
-                    case 8:  target->keyword_id = KeywordId::Char; break;
-                    case 16:
-                        target->keyword_id = KeywordId::Int;
-                        target->type_modifiers |= kTypeModShort;
-                        break;
-                    case 32: target->keyword_id = KeywordId::Int; break;
-                    case 64:
-                        target->keyword_id = KeywordId::Int;
-                        target->type_modifiers |= kTypeModLong;
-                        break;
-                    default: return nullptr;
-                }
-                if (!dst->int_.sgn) {
-                    target->type_modifiers |= kTypeModUnsigned;
-                }
-                break;
+                return semantics::int_kind_type_node(dst->int_.kind, loc_src);
             case TypeKind::Float:
-                switch (dst->float_.bits) {
-                    case 32: target->keyword_id = KeywordId::Float; break;
-                    case 64: target->keyword_id = KeywordId::Double; break;
-                    case 128:
-                        target->keyword_id = KeywordId::Double;
-                        target->type_modifiers |= kTypeModLong;
-                        break;
-                    default: return nullptr;
-                }
-                break;
-            case TypeKind::Void: target->keyword_id = KeywordId::Void; break;
+                return semantics::float_kind_type_node(dst->float_.kind,
+                                                       loc_src);
+            case TypeKind::Void: {
+                NodePtr v = std::make_unique<Node>();
+                v->kind = NodeKind::BuiltinType;
+                v->keyword_id = KeywordId::Void;
+                v->start_loc = loc_src.start_loc;
+                v->end_loc = loc_src.end_loc;
+                return v;
+            }
             default: return nullptr;
         }
-        return target;
     };
     // H5 r1 — a POINTER destination `U*` deduces against a template
     // whose conversion-type-id is `P*` ([temp.deduct.conv]/1: P = `T*`,
@@ -4109,7 +4083,7 @@ Function* Lowerer::prefer_better_ctor_template(
             const bool null_i = arg_is_null && i < arg_is_null->size()
                 && (*arg_is_null)[i];
             const int s = callable_select::ctor_param_score(
-                f, i, arg_types[i], /*allow_udc=*/false, null_i);
+                module_->target.info, f, i, arg_types[i], /*allow_udc=*/false, null_i);
             if (s < 0) return -1;
             if (veto && veto->refuses(f, i)) return -1;
             if (per) per->push_back(s);
@@ -4279,7 +4253,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         veto = &veto_store;
     }
     out.ctor = callable_select::pick_constructor_by_types(
-        cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
+        module_->target.info, cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
         brace_elems, /*arg_is_const=*/nullptr, veto);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
@@ -4304,7 +4278,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // scores an `explicit C(nullptr_t)` -1 and finds nothing to
         // report for `C c = nullptr;`.
         out.blocked_explicit = callable_select::pick_constructor_by_types(
-            cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
+        module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
             &arg_is_null, brace_elems, /*arg_is_const=*/nullptr, veto);
         if (out.blocked_explicit && !out.blocked_explicit->is_explicit) {
             out.blocked_explicit = nullptr;
@@ -4398,7 +4372,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // a user-defined conversion feeding an `explicit` ctor is no
         // more reachable from copy-initialisation than a direct match.
         out.ctor = callable_select::pick_constructor_by_types(
-            cls, arg_types, /*allow_udc=*/true, allow_explicit,
+        module_->target.info, cls, arg_types, /*allow_udc=*/true, allow_explicit,
             &arg_is_null, brace_elems, arg_is_const, veto);
         out.needs_conversion = out.ctor != nullptr;
     } else if (!out.ctor) {
@@ -4412,7 +4386,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // (`apply_user_conversion`'s class arm) is the caller's, and
         // this selector cannot tell whether it yields X.
         Function* two_udc = callable_select::pick_constructor_by_types(
-            cls, arg_types, /*allow_udc=*/true, allow_explicit,
+        module_->target.info, cls, arg_types, /*allow_udc=*/true, allow_explicit,
             &arg_is_null, brace_elems, arg_is_const, veto);
         TypePtr u = arg_types[0];
         if (u->kind == TypeKind::Reference) u = u->pointee;
@@ -5488,7 +5462,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             {
                 auto idx_const = make_node(IrKind::IntConst, *elem);
                 idx_const->int_value = static_cast<std::int64_t>(k);
-                idx_const->type = module_->types.int_t(32, true);
+                idx_const->type = module_->types.int_t(::target::IntKind::Int);
                 subscript->children.push_back(std::move(idx_const));
             }
             // #1013 — declaration half of the same gap: `Pair pr{c,
@@ -5729,7 +5703,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 subs->children.push_back(clone_lvalue_ir(*fa, *el));
                 auto idx_const = make_node(IrKind::IntConst, *el);
                 idx_const->int_value = static_cast<std::int64_t>(kk);
-                idx_const->type = module_->types.int_t(32, true);
+                idx_const->type = module_->types.int_t(::target::IntKind::Int);
                 subs->children.push_back(std::move(idx_const));
                 // #1205 — an array-of-arrays member whose element is
                 // a string literal: `struct S { char n[2][4]; };

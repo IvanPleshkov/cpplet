@@ -1,0 +1,58 @@
+// #2321 (T3, #2300) — [conv.prom]/5: a bit-field promotes by its WIDTH to
+// `int` (or `unsigned int`) only when one of them holds every value of the
+// field; a wider field is not promoted and keeps its declared type. The
+// IR typed a bit-field as an integer of the field's width and had its own
+// width-modelled promotion ("below 32 bits -> int, else keep the shape"),
+// so `b.ul33 - 2` with `ul33 == 1` was computed at 33 bits
+// (0x1FFFFFFFF) instead of in `unsigned long` (2^64 - 1, -1 as `long
+// long`). T3 keeps the declared KIND in the bit-field's IR type and asks
+// the ONE semantics rule (`promoted_bit_field_kind`). The 33-bit field is
+// `unsigned long long` here so the expectation holds on both triples
+// (`unsigned long` is 32 bits on i386, where `: 33` would be ill-formed).
+// Also the narrow forms, which DO promote, and a bit-field of enumeration
+// type, which promotes as its enumeration does (/5 last sentence).
+// Compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check its
+// number (50 upward).
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+enum EU : unsigned { eu_a = 1 };
+
+struct B {
+    unsigned long long u33 : 33;
+    unsigned u3 : 3;
+    unsigned u31 : 31;
+    unsigned u32 : 32;
+    long long s40 : 40;
+    EU e : 2;
+};
+
+int main() {
+    B b{};
+    b.u33 = 1;
+    long long m = b.u33 - 2;                       // the issue's repro
+    if (m != -1) return 50;
+    static_assert(same<decltype(b.u33 - 2), unsigned long long>::value, "");
+    if (b.u33 - 2 < 1) return 51;                  // unsigned: huge
+    b.u3 = 1;
+    if (b.u3 - 2 >= 0) return 52;                  // promotes to int
+    static_assert(same<decltype(b.u3 - 2), int>::value, "");
+    b.u31 = 1;
+    if (b.u31 - 2 >= 0) return 53;                 // 31 bits: still int
+    b.u32 = 1;
+    if (b.u32 - 2 < 1) return 54;                  // 32 bits: unsigned int
+    static_assert(same<decltype(b.u32 - 2), unsigned>::value, "");
+    b.s40 = -1;
+    if (b.s40 * 4 != -4) return 55;
+    b.u33 = 0x1FFFFFFFFull;                        // the field's max
+    if (b.u33 + 1 != 0x200000000ull) return 56;    // computed at 64 bits
+    unsigned long long w = b.u33 << 4;
+    if (w != 0x1FFFFFFFF0ull) return 57;
+    if (sizeof(+b.u3) != sizeof(int)) return 58;
+    // A bit-field of an `unsigned`-based enumeration promotes as `EU`
+    // does: to `unsigned int`, not by its 2-bit width.
+    b.e = eu_a;
+    if (b.e - 2 < 1) return 59;
+    return 42;
+}

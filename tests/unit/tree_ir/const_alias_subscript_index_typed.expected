@@ -1,14 +1,14 @@
 (Module
   (Class Cell
-    (Field a (Int 32 signed))
+    (Field a (Int int))
     (Methods ~Cell))
   (Class Vec<Cell>
     (Field buf (Array (Struct Cell) 8))
     (Methods operator[] ~Vec<Cell>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local arr (Struct Vec<Cell>))
-    (Local k (Int 8 unsigned))
+    (Local k (Int unsigned char))
     (Local v (Reference (Struct Cell)))
     (Body
       (Block
@@ -46,7 +46,7 @@
   (Function Vec<Cell>::operator[]
     (Returns (Reference (Struct Cell)))
     (Param this (Pointer (Struct Vec<Cell>)))
-    (Param i (Int 64 unsigned))
+    (Param i (Int unsigned long))
     (Body
       (Block
         (Return

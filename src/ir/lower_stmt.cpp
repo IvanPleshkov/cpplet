@@ -457,9 +457,7 @@ IrNodePtr Lowerer::contextual_to_integral(IrNodePtr subj, const Node& src) {
             continue;
         }
         if (!only) { only = rt; continue; }
-        if (!same_scalar_type(only, rt)
-            || (only->kind == TypeKind::Int
-                && only->int_.sgn != rt->int_.sgn)) {
+        if (!same_scalar_type(only, rt)) {
             // H5 r2 — [conv]/5: two DISTINCT integral destinations
             // (now that a base's functions are candidates too: a
             // derived `operator int` beside a base `operator long`) is
@@ -2958,7 +2956,7 @@ void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,
         subscript->children.push_back(clone_lvalue_ir(base_lvalue, src));
         auto idx = make_node(IrKind::IntConst, src);
         idx->int_value = static_cast<std::int64_t>(k);
-        idx->type = module_->types.int_t(32, true);
+        idx->type = module_->types.int_t(::target::IntKind::Int);
         subscript->children.push_back(std::move(idx));
         if (elem->kind == TypeKind::Array) {
             emit_array_dtor_calls(seq, *subscript, elem, src, owner,
@@ -3474,7 +3472,7 @@ void Lowerer::emit_string_lit_array_init(IrNode& block, const Node& lit,
         subscript->children.push_back(clone_lvalue_ir(lvalue, src));
         auto idx_const = make_node(IrKind::IntConst, src);
         idx_const->int_value = static_cast<std::int64_t>(k);
-        idx_const->type = module_->types.int_t(32, true);
+        idx_const->type = module_->types.int_t(::target::IntKind::Int);
         subscript->children.push_back(std::move(idx_const));
         auto ch = make_node(IrKind::IntConst, src);
         ch->int_value = cells[k];
@@ -3573,7 +3571,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
             subscript->children.push_back(build_prefix());
             auto idx = make_node(IrKind::IntConst, src);
             idx->int_value = static_cast<std::int64_t>(j);
-            idx->type = module_->types.int_t(32, true);
+            idx->type = module_->types.int_t(::target::IntKind::Int);
             subscript->children.push_back(std::move(idx));
             emit_array_assigns(block, *sub_ast,
                                 std::move(subscript), inner_type, src);
@@ -3741,7 +3739,7 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         subscript->children.push_back(clone_lvalue_ir(base_lvalue, src));
         auto idx = make_node(IrKind::IntConst, src);
         idx->int_value = static_cast<std::int64_t>(k);
-        idx->type = module_->types.int_t(32, true);
+        idx->type = module_->types.int_t(::target::IntKind::Int);
         subscript->children.push_back(std::move(idx));
         if (elem->kind == TypeKind::Array) {
             any |= emit_array_default_ctors(block, *subscript, elem, 0, src,
@@ -4301,6 +4299,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     // there any scalar conversion function at all".
                     const callable_select::ScalarConversionPick sp =
                         callable_select::pick_scalar_conversion(
+                            module_->target.info,
                             converting_src, module_->types.bool_t(),
                             /*allow_explicit=*/true, /*src_const=*/false);
                     scalar_converting = sp.fn || sp.ambiguous
@@ -4429,7 +4428,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             {
                 auto idx_const = make_node(IrKind::IntConst, n);
                 idx_const->int_value = static_cast<std::int64_t>(k);
-                idx_const->type = module_->types.int_t(32, true);
+                idx_const->type = module_->types.int_t(::target::IntKind::Int);
                 subscript->children.push_back(std::move(idx_const));
             }
             emit_array_assigns(*block, *elem_ast,
@@ -5416,7 +5415,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             sub->type = elem_type;
             sub->children.push_back(std::move(sb_ref));
             auto idx = make_node(IrKind::IntConst, n);
-            idx->type = module_->types.int_t(32, true);
+            idx->type = module_->types.int_t(::target::IntKind::Int);
             idx->int_value = static_cast<std::int64_t>(bind_idx);
             sub->children.push_back(std::move(idx));
             element = std::move(sub);

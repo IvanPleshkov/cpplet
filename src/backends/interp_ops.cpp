@@ -53,10 +53,11 @@ static std::int64_t narrow_bits(std::int64_t raw, unsigned bits, bool sgn) {
 // never narrower than `int`, so a sub-int result type (which arises whenever
 // lowering hands the operand type straight through as the result type) is
 // promoted to 32-bit signed rather than truncated below it.
-static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
+static std::int64_t narrow_int(const ::target::TargetInfo& ti,
+                               std::int64_t raw, const Type* t) {
     unsigned bits = 0;
     bool sgn = true;
-    promoted_int_shape(t, bits, sgn);
+    promoted_int_shape(ti, t, bits, sgn);
     return narrow_bits(raw, bits, sgn);
 }
 
@@ -89,7 +90,7 @@ void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
 // Byte size of what a pointer/reference type points at; -1 when it
 // isn't a pointer or the pointee has no computable layout (`void*`,
 // an incomplete class).
-std::int64_t ptr_elem_bytes(TypePtr t) {
+std::int64_t ptr_elem_bytes(const ::target::TargetInfo& ti, TypePtr t) {
     if (!t) return -1;
     if (t->kind != TypeKind::Pointer && t->kind != TypeKind::Reference)
         return -1;
@@ -101,7 +102,7 @@ std::int64_t ptr_elem_bytes(TypePtr t) {
     // pointer width instead of `sizeof(T)`.
     if (pointee && pointee->kind == TypeKind::Reference)
         pointee = pointee->pointee;
-    return type_byte_size(pointee);
+    return type_byte_size(ti, pointee);
 }
 
 // `q = p ± k` — what the fresh `q` inherits from `p`.
@@ -117,10 +118,11 @@ std::int64_t ptr_elem_bytes(TypePtr t) {
 //
 // #2048 — both in ONE `set_ptr_meta` (one intern: no intermediate
 // `{base, count, null}` record enters the never-freed table).
-static void carry_ptr(Value& out, const Value& from, std::int64_t k) {
+static void carry_ptr(const ::target::TargetInfo& ti, Value& out,
+                      const Value& from, std::int64_t k) {
     if (from.ptr_meta_id() == 0) return;   // nothing to carry
     const PtrMeta meta = ptr_meta_at(from.ptr_meta_id());
-    const std::int64_t elem = ptr_elem_bytes(from.type);
+    const std::int64_t elem = ptr_elem_bytes(ti, from.type);
     if (!meta.obj_root || elem <= 0) {     // stays unanchored
         out.set_ptr_meta(meta.prov_base, meta.prov_count, nullptr, 0);
         return;
@@ -141,20 +143,21 @@ static void carry_ptr(Value& out, const Value& from, std::int64_t k) {
 // object we can answer in bytes and divide by the real element size,
 // which is what makes `(char*)&s.c - (char*)&s` equal 8 and agree with
 // `sizeof(S)`. Otherwise the cell distance stays as the fallback.
-static std::int64_t ptr_diff(const Value& l, const Value& r) {
+static std::int64_t ptr_diff(const ::target::TargetInfo& ti, const Value& l,
+                             const Value& r) {
     Value* const lp = *std::get_if<Value*>(&l.payload);
     Value* const rp = *std::get_if<Value*>(&r.payload);
     Value* const lroot = l.obj_root();
     if (lroot && lroot == r.obj_root()) {
-        std::int64_t elem = ptr_elem_bytes(l.type);
-        if (elem <= 0) elem = ptr_elem_bytes(r.type);
+        std::int64_t elem = ptr_elem_bytes(ti, l.type);
+        if (elem <= 0) elem = ptr_elem_bytes(ti, r.type);
         if (elem > 0) return (l.obj_off() - r.obj_off()) / elem;
     }
     return lp - rp;
 }
 
-Value apply_bin_op(BinOp op, const Value& l, const Value& r,
-                   TypePtr result_type, const FailFn& fail) {
+Value apply_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
+                   const Value& r, TypePtr result_type, const FailFn& fail) {
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
     {
         auto* lfp = std::get_if<Function*>(&l.payload);
@@ -187,17 +190,17 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 check_ptr_bounds(l, *lp, k, "pointer arithmetic", fail);
-                out.payload = *lp + k; carry_ptr(out, l, k); return out;
+                out.payload = *lp + k; carry_ptr(ti, out, l, k); return out;
             }
             if (rp && !lp) {
                 const std::int64_t k = to_int(l);
                 check_ptr_bounds(r, *rp, k, "pointer arithmetic", fail);
-                out.payload = *rp + k; carry_ptr(out, r, k); return out;
+                out.payload = *rp + k; carry_ptr(ti, out, r, k); return out;
             }
             fail("cannot add two pointers"); return out;
         }
         if (op == BinOp::Sub) {
-            if (lp && rp) { out.payload = ptr_diff(l, r); return out; }
+            if (lp && rp) { out.payload = ptr_diff(ti, l, r); return out; }
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 // Negate through uint64: `p - INT64_MIN` would overflow
@@ -205,7 +208,7 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                 const std::int64_t step = static_cast<std::int64_t>(
                     0u - static_cast<std::uint64_t>(k));
                 check_ptr_bounds(l, *lp, step, "pointer arithmetic", fail);
-                out.payload = *lp - k; carry_ptr(out, l, step); return out;
+                out.payload = *lp - k; carry_ptr(ti, out, l, step); return out;
             }
             fail("invalid pointer subtraction"); return out;
         }
@@ -266,24 +269,24 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
     // type, then let that type decide signed vs. unsigned (#245).
     unsigned cbits = 0;
     bool csgn = true;
-    common_int_shape(l.type, r.type, cbits, csgn);
+    common_int_shape(ti, l.type, r.type, cbits, csgn);
     const std::int64_t lc = narrow_bits(li, cbits, csgn);
     const std::int64_t rc = narrow_bits(ri, cbits, csgn);
     const bool unsigned_cmp = !csgn;
     const std::uint64_t lu = static_cast<std::uint64_t>(lc);
     const std::uint64_t ru = static_cast<std::uint64_t>(rc);
     switch (op) {
-        case BinOp::Add: out.payload = narrow_int(li + ri, result_type); return out;
-        case BinOp::Sub: out.payload = narrow_int(li - ri, result_type); return out;
-        case BinOp::Mul: out.payload = narrow_int(li * ri, result_type); return out;
+        case BinOp::Add: out.payload = narrow_int(ti, li + ri, result_type); return out;
+        case BinOp::Sub: out.payload = narrow_int(ti, li - ri, result_type); return out;
+        case BinOp::Mul: out.payload = narrow_int(ti, li * ri, result_type); return out;
         case BinOp::Div:
             if (rc == 0) { fail("division by zero"); return out; }
-            out.payload = narrow_int(unsigned_cmp
+            out.payload = narrow_int(ti, unsigned_cmp
                 ? static_cast<std::int64_t>(lu / ru) : (lc / rc), result_type);
             return out;
         case BinOp::Mod:
             if (rc == 0) { fail("modulo by zero"); return out; }
-            out.payload = narrow_int(unsigned_cmp
+            out.payload = narrow_int(ti, unsigned_cmp
                 ? static_cast<std::int64_t>(lu % ru) : (lc % rc), result_type);
             return out;
         case BinOp::Lt: out.payload = unsigned_cmp ? (lu <  ru) : (lc <  rc); return out;
@@ -294,9 +297,9 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
         // true, because -1 converts to the unsigned common type.
         case BinOp::Eq: out.payload = (lc == rc); return out;
         case BinOp::Ne: out.payload = (lc != rc); return out;
-        case BinOp::BitAnd: out.payload = narrow_int(li & ri, result_type); return out;
-        case BinOp::BitOr:  out.payload = narrow_int(li | ri, result_type); return out;
-        case BinOp::BitXor: out.payload = narrow_int(li ^ ri, result_type); return out;
+        case BinOp::BitAnd: out.payload = narrow_int(ti, li & ri, result_type); return out;
+        case BinOp::BitOr:  out.payload = narrow_int(ti, li | ri, result_type); return out;
+        case BinOp::BitXor: out.payload = narrow_int(ti, li ^ ri, result_type); return out;
         case BinOp::BitShl:
         case BinOp::BitShr: {
             // [expr.shift]: both operands are promoted and the result has the
@@ -312,7 +315,7 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
             const Type* lhs_t = l.type ? l.type : result_type;
             unsigned bits = 0;
             bool sgn = true;
-            promoted_int_shape(lhs_t, bits, sgn);
+            promoted_int_shape(ti, lhs_t, bits, sgn);
             const std::uint64_t mask = (bits >= 64) ? ~std::uint64_t{0}
                 : ((std::uint64_t{1} << bits) - 1);
             const std::int64_t lhs_v = narrow_bits(li, bits, sgn);
@@ -333,8 +336,9 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
     }
 }
 
-Value apply_unary_op(UnOp op, const Value& operand,
-                     TypePtr result_type, const FailFn& fail) {
+Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
+                     const Value& operand, TypePtr result_type,
+                     const FailFn& fail) {
     Value v; v.type = result_type;
     switch (op) {
         case UnOp::Neg:
@@ -346,11 +350,12 @@ Value apply_unary_op(UnOp op, const Value& operand,
                 // negative payload that later widens to ULLONG_MAX.
                 const auto raw = std::uint64_t{0}
                     - static_cast<std::uint64_t>(to_int(operand));
-                v.payload = narrow_int(static_cast<std::int64_t>(raw), result_type);
+                v.payload = narrow_int(ti, static_cast<std::int64_t>(raw),
+                                       result_type);
             }
             return v;
         case UnOp::BitNot:
-            v.payload = narrow_int(~to_int(operand), result_type);
+            v.payload = narrow_int(ti, ~to_int(operand), result_type);
             return v;
         case UnOp::LogicalNot: v.payload = !to_bool(operand); return v;
         default: fail("apply_unary_op: not a value-operand unary op"); return v;

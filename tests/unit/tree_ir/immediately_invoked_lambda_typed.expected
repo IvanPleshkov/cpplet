@@ -4,8 +4,8 @@
   (Class __lambda_1
     (Methods operator() ~__lambda_1))
   (Class SV
-    (Field p (Pointer (Int 8 signed)))
-    (Field n (Int 32 signed))
+    (Field p (Pointer (Int char)))
+    (Field n (Int int))
     (Methods ~SV))
   (Function __lambda_0::operator()
     (Returns (Struct SV))
@@ -33,17 +33,17 @@
               (UnaryOp AddrOf
                 (VarRef s))))))))
   (Function __lambda_1::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_1)))
     (Body
       (Block
         (Return
           (IntConst 7)))))
   (Function probe
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local leaf (Struct SV))
     (Local __tmp_0 (Struct __lambda_0))
-    (Local k (Int 32 signed))
+    (Local k (Int int))
     (Local __tmp_1 (Struct __lambda_1))
     (Body
       (Block

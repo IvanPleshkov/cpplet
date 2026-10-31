@@ -4848,10 +4848,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // against a non-enumeration parameter: [conv.prom]/3-4 + [conv.integral]
     // / [conv.fpint] / [conv.bool]. The enum converts exactly as its
     // underlying type does, with the identity step read as a PROMOTION:
-    //  * no fixed underlying type — `enum_underlying_type` answers the
-    //    first of int / unsigned / long holding every value, which IS
-    //    the [conv.prom]/3 promoted type: to it a promotion, to any
-    //    other arithmetic type what that type's own conversion is;
+    //  * no fixed underlying type — `enum_promotion_type` answers the
+    //    first of int / unsigned / long holding every value of the
+    //    range, which IS the [conv.prom]/3 promoted type (not the
+    //    storage type, #2314): to it a promotion, to any other
+    //    arithmetic type what that type's own conversion is;
     //  * a fixed underlying type U (/4) — to U a promotion, to U's own
     //    promoted type (`unsigned char` → `int`) a promotion one tick
     //    worse ([over.ics.rank]/4.2: the conversion to U is better),
@@ -4872,7 +4873,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         && !enum_decl_of_type_node(&p, false, st,
                                    param_scope ? param_scope : scope)) {
         NodePtr storage;
-        const Node* u = semantics::enum_underlying_type(*ed->ast_node, storage, st.target_info());
+        const Node* u = semantics::enum_promotion_type(*ed->ast_node, storage, st.target_info());
         if (u) {
             const bool fixed =
                 ast_helpers::enum_decl_parts(*ed->ast_node).base != nullptr;

@@ -1,11 +1,11 @@
 (Module
   (Class max_align_t
-    (Field __max_align_storage (Array (Int 8 unsigned) 32))
+    (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Class aligned_storage
     (Methods ~aligned_storage))
   (Class aligned_storage::type
-    (Field data (Array (Int 8 unsigned) 0))
+    (Field data (Array (Int unsigned char) 0))
     (Methods ~type))
   (Class partial_ordering
     (Methods ~partial_ordering))
@@ -14,14 +14,14 @@
   (Class strong_ordering
     (Methods ~strong_ordering))
   (Class partial_ordering
-    (Field value (Int 8 signed))
+    (Field value (Int signed char))
     (Field is_ordered (Bool))
     (Methods partial_ordering ~partial_ordering))
   (Class weak_ordering
-    (Field value (Int 8 signed))
+    (Field value (Int signed char))
     (Methods weak_ordering operator partial_ordering ~weak_ordering))
   (Class strong_ordering
-    (Field value (Int 8 signed))
+    (Field value (Int signed char))
     (Methods strong_ordering operator partial_ordering operator weak_ordering ~strong_ordering))
   (Class compare_three_way
     (Methods ~compare_three_way))
@@ -44,7 +44,7 @@
   (Class suspend_always
     (Methods await_ready await_suspend await_resume ~suspend_always))
   (Class __CoroFrame_foo
-    (Field state (Int 32 signed))
+    (Field state (Int int))
     (Field promise (Struct promise_type))
     (Methods ~__CoroFrame_foo))
   (Class integral_constant<bool, true>
@@ -119,9 +119,9 @@
   (Class promise_type
     (Methods get_return_object initial_suspend final_suspend return_void unhandled_exception ~promise_type))
   (Function operator|= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -139,9 +139,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator| constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -154,9 +154,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator&= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -174,9 +174,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator& constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -189,9 +189,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator^= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -209,9 +209,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator^ constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -224,8 +224,8 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator~ constexpr
-    (Returns (Int 8 unsigned))
-    (Param b (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
     (Body
       (Block
         (Return
@@ -237,7 +237,7 @@
   (Function partial_ordering::partial_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct partial_ordering)))
-    (Param v (Int 8 signed))
+    (Param v (Int signed char))
     (Param o (Bool))
     (Local __most_derived (Bool))
     (Body
@@ -281,7 +281,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -297,7 +297,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -313,7 +313,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -329,7 +329,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -345,7 +345,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct partial_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -360,7 +360,7 @@
               (IntConst 0)))))))
   (Function operator< constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct partial_ordering))
     (Body
       (Block
@@ -376,7 +376,7 @@
               (IntConst 0)))))))
   (Function operator> constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct partial_ordering))
     (Body
       (Block
@@ -392,7 +392,7 @@
               (IntConst 0)))))))
   (Function operator<= constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct partial_ordering))
     (Body
       (Block
@@ -408,7 +408,7 @@
               (IntConst 0)))))))
   (Function operator>= constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct partial_ordering))
     (Body
       (Block
@@ -425,7 +425,7 @@
   (Function operator<=> constexpr
     (Returns (Struct partial_ordering))
     (Param v (Struct partial_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -433,7 +433,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct partial_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct partial_ordering))
     (Local __tmp_0 (Struct partial_ordering))
     (Body
@@ -458,7 +458,7 @@
   (Function weak_ordering::weak_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct weak_ordering)))
-    (Param v (Int 8 signed))
+    (Param v (Int signed char))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -538,7 +538,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -550,7 +550,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -562,7 +562,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -574,7 +574,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -586,7 +586,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -597,7 +597,7 @@
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct weak_ordering))
     (Body
       (Block
@@ -609,7 +609,7 @@
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct weak_ordering))
     (Body
       (Block
@@ -621,7 +621,7 @@
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct weak_ordering))
     (Body
       (Block
@@ -633,7 +633,7 @@
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct weak_ordering))
     (Body
       (Block
@@ -646,7 +646,7 @@
   (Function operator<=> constexpr
     (Returns (Struct weak_ordering))
     (Param v (Struct weak_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -654,7 +654,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct weak_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct weak_ordering))
     (Local __tmp_0 (Struct weak_ordering))
     (Body
@@ -676,7 +676,7 @@
   (Function strong_ordering::strong_ordering constexpr
     (Returns (Void))
     (Param this (Pointer (Struct strong_ordering)))
-    (Param v (Int 8 signed))
+    (Param v (Int signed char))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -784,7 +784,7 @@
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -796,7 +796,7 @@
   (Function operator< constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -808,7 +808,7 @@
   (Function operator> constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -820,7 +820,7 @@
   (Function operator<= constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -832,7 +832,7 @@
   (Function operator>= constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -843,7 +843,7 @@
             (IntConst 0))))))
   (Function operator< constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct strong_ordering))
     (Body
       (Block
@@ -855,7 +855,7 @@
             (IntConst 0))))))
   (Function operator> constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct strong_ordering))
     (Body
       (Block
@@ -867,7 +867,7 @@
             (IntConst 0))))))
   (Function operator<= constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct strong_ordering))
     (Body
       (Block
@@ -879,7 +879,7 @@
             (IntConst 0))))))
   (Function operator>= constexpr
     (Returns (Bool))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct strong_ordering))
     (Body
       (Block
@@ -892,7 +892,7 @@
   (Function operator<=> constexpr
     (Returns (Struct strong_ordering))
     (Param v (Struct strong_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Body
       (Block
         (Return
@@ -900,7 +900,7 @@
             (VarRef v))))))
   (Function operator<=> constexpr
     (Returns (Struct strong_ordering))
-    (Param  (Int 32 signed))
+    (Param  (Int int))
     (Param v (Struct strong_ordering))
     (Local __tmp_0 (Struct strong_ordering))
     (Body
@@ -1278,7 +1278,7 @@
               (UnaryOp AddrOf
                 (VarRef __ret))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return
@@ -1768,8 +1768,8 @@
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block)))
-  (GlobalVar Len (Int 64 unsigned))
-  (GlobalVar Len (Int 64 unsigned))
+  (GlobalVar Len (Int unsigned long))
+  (GlobalVar Len (Int unsigned long))
   (GlobalVar less (Struct partial_ordering)
     (Construct partial_ordering
       (UnaryOp Neg
@@ -1826,6 +1826,6 @@
     (BoolConst true))
   (GlobalVar integral_constant<bool, false>::value (Bool)
     (BoolConst false))
-  (GlobalVar integral_constant<unsigned long int, 0>::value (Int 64 unsigned)
+  (GlobalVar integral_constant<unsigned long int, 0>::value (Int unsigned long)
     (IntConst 0))
   (Entry main))

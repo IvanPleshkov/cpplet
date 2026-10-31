@@ -4,13 +4,13 @@
   (Class __lambda_0_1
     (Methods operator() ~__lambda_0_1))
   (Class Arg<int>
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods n ~Arg<int>))
   (Class Arg<char>
-    (Field k (Int 32 signed))
+    (Field k (Int int))
     (Methods n ~Arg<char>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Body
       (Block
         (Return
@@ -18,7 +18,7 @@
             (Call f<int>)
             (Call f<char>))))))
   (Function f<int>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local m (Struct __lambda_0_0))
     (Body
       (Block
@@ -34,7 +34,7 @@
               (UnaryOp AddrOf
                 (VarRef m))))))))
   (Function __lambda_0_0::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_0_0)))
     (Local z (Struct Arg<int>))
     (Body
@@ -50,7 +50,7 @@
               (UnaryOp AddrOf
                 (VarRef z))))))))
   (Function f<char>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local m (Struct __lambda_0_1))
     (Body
       (Block
@@ -66,7 +66,7 @@
               (UnaryOp AddrOf
                 (VarRef m))))))))
   (Function __lambda_0_1::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_0_1)))
     (Local z (Struct Arg<char>))
     (Body
@@ -82,7 +82,7 @@
               (UnaryOp AddrOf
                 (VarRef z))))))))
   (Function Arg<int>::n
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Arg<int>)))
     (Body
       (Block
@@ -92,7 +92,7 @@
               (UnaryOp Deref
                 (VarRef this))))))))
   (Function Arg<char>::n
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct Arg<char>)))
     (Body
       (Block

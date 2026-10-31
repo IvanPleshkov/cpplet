@@ -3,14 +3,14 @@
     (Field s (Reference (Struct V)))
     (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
   (Class V
-    (Field d (Pointer (Int 32 signed)))
+    (Field d (Pointer (Int int)))
     (Methods at ~V))
   (Function __lambda_0::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_0)))
-    (Param from (Int 32 signed))
-    (Param out (Reference (Int 32 signed)))
-    (Local q (Int 32 signed))
+    (Param from (Int int))
+    (Param out (Reference (Int int)))
+    (Local q (Int int))
     (Body
       (Block
         (For
@@ -48,9 +48,9 @@
         (Return
           (IntConst 0)))))
   (Function V::at
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct V)))
-    (Param i (Int 32 signed))
+    (Param i (Int int))
     (Body
       (Block
         (Return
@@ -63,12 +63,12 @@
               (LValueToRValue
                 (VarRef i))))))))
   (Function f
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param v (Reference (Struct V)))
     (Local s (Reference (Struct V)))
-    (Local r (Int 32 signed))
+    (Local r (Int int))
     (Local lb (Struct __lambda_0))
-    (Local q (Int 32 signed))
+    (Local q (Int int))
     (Body
       (Block
         (VarDecl s
@@ -109,10 +109,10 @@
           (LValueToRValue
             (VarRef r))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local buf (Array (Int 32 signed) 2))
+    (Returns (Int int))
+    (Local buf (Array (Int int) 2))
     (Local v (Struct V))
-    (Local r (Int 32 signed))
+    (Local r (Int int))
     (Body
       (Block
         (Block

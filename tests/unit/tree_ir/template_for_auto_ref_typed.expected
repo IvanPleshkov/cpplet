@@ -1,18 +1,18 @@
 (Module
   (Class n::P
-    (Field a (Int 32 signed))
-    (Field b (Int 32 signed))
+    (Field a (Int int))
+    (Field b (Int int))
     (Methods ~P))
   (Function f
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local p (Struct n::P))
     (Local __tfor_range_1 (Reference (Struct n::P)))
-    (Local x (Reference (Int 32 signed)))
-    (Local __ca_0 (Pointer (Int 32 signed)))
-    (Local __cr_1 (Int 32 signed))
-    (Local x (Reference (Int 32 signed)))
-    (Local __ca_2 (Pointer (Int 32 signed)))
-    (Local __cr_3 (Int 32 signed))
+    (Local x (Reference (Int int)))
+    (Local __ca_0 (Pointer (Int int)))
+    (Local __cr_1 (Int int))
+    (Local x (Reference (Int int)))
+    (Local __ca_2 (Pointer (Int int)))
+    (Local __cr_3 (Int int))
     (Body
       (Block
         (Block
@@ -97,7 +97,7 @@
               (UnaryOp AddrOf
                 (VarRef p))))))))
   (Function get<0>
-    (Returns (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
     (Param p (Reference (Struct n::P)))
     (Body
       (Block
@@ -113,7 +113,7 @@
               (FieldAccess n::P.b
                 (VarRef p))))))))
   (Function get<1>
-    (Returns (Reference (Int 32 signed)))
+    (Returns (Reference (Int int)))
     (Param p (Reference (Struct n::P)))
     (Body
       (Block

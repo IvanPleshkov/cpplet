@@ -1,6 +1,6 @@
 (Module
   (Class I
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~I operator int))
   (Function I::~I
     (Returns (Void))
@@ -8,7 +8,7 @@
     (Body
       (Block)))
   (Function I::operator int
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct I)))
     (Body
       (Block
@@ -19,7 +19,7 @@
                 (VarRef this))))))))
   (Function mk
     (Returns (Struct I))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local i (Struct I))
     (Body
       (Block
@@ -39,7 +39,7 @@
               (UnaryOp AddrOf
                 (VarRef i))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local i (Struct I))
     (Body
       (Block

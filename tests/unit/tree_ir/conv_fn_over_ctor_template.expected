@@ -2,10 +2,10 @@
   (Class Box
     (Methods ~Box))
   (Class Src
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods operator Box ~Src))
   (Class Box
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods Box ~Box))
   (Function Src::operator Box
     (Returns (Struct Box))
@@ -30,7 +30,7 @@
   (Function Box::Box
     (Returns (Void))
     (Param this (Pointer (Struct Box)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block

@@ -1,6 +1,6 @@
 (Module
   (Class S
-    (Field m (Int 32 signed))
+    (Field m (Int int))
     (Methods ~S))
   (Class Slots<S*>
     (Field d (Array (Pointer (Struct S)) 2))
@@ -18,7 +18,7 @@
             (UnaryOp Neg
               (IntConst 1)))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct S))
     (Local q (Pointer (Struct S)))
     (Local pp (Pointer (Pointer (Struct S))))
@@ -72,7 +72,7 @@
   (Function Slots<S*>::operator[]
     (Returns (Reference (Pointer (Struct S))))
     (Param this (Pointer (Struct Slots<S*>)))
-    (Param i (Int 32 signed))
+    (Param i (Int int))
     (Body
       (Block
         (Return

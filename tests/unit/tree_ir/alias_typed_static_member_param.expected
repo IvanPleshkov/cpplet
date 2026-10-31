@@ -1,6 +1,6 @@
 (Module
   (Class Cell
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~Cell))
   (Class Tr<char>
     (Methods not_eof to_char_type take_cell ~Tr<char>))
@@ -9,7 +9,7 @@
   (Class Tr<int>
     (Methods not_eof to_char_type take_cell ~Tr<int>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local k (Struct Cell))
     (Body
       (Block
@@ -72,8 +72,8 @@
               (UnaryOp AddrOf
                 (VarRef k))))))))
   (Function Tr<char>::not_eof
-    (Returns (Int 32 unsigned))
-    (Param c (Int 32 unsigned))
+    (Returns (Int unsigned int))
+    (Param c (Int unsigned int))
     (Body
       (Block
         (Return
@@ -86,8 +86,8 @@
             (LValueToRValue
               (VarRef c)))))))
   (Function Tr<char>::to_char_type
-    (Returns (Int 8 signed))
-    (Param c (Int 32 unsigned))
+    (Returns (Int char))
+    (Param c (Int unsigned int))
     (Body
       (Block
         (Return
@@ -95,7 +95,7 @@
             (LValueToRValue
               (VarRef c)))))))
   (Function Tr<char>::take_cell
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param k (Struct Cell))
     (Body
       (Block
@@ -106,8 +106,8 @@
                 (VarRef k)))
             (IntConst 1))))))
   (Function Tr<short int>::not_eof
-    (Returns (Int 32 signed))
-    (Param c (Int 32 signed))
+    (Returns (Int int))
+    (Param c (Int int))
     (Body
       (Block
         (Return
@@ -121,7 +121,7 @@
             (LValueToRValue
               (VarRef c)))))))
   (Function Tr<short int>::take_cell
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param k (Struct Cell))
     (Body
       (Block
@@ -130,8 +130,8 @@
             (FieldAccess Cell.v
               (VarRef k)))))))
   (Function Tr<int>::not_eof
-    (Returns (Int 32 signed))
-    (Param c (Int 32 signed))
+    (Returns (Int int))
+    (Param c (Int int))
     (Body
       (Block
         (Return

@@ -1,6 +1,6 @@
 (Module
   (Class Box
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~Box))
   (Class Arr
     (Field items (Array (Pointer (Struct Box)) 2))
@@ -8,7 +8,7 @@
   (Function Arr::operator[]
     (Returns (Reference (Pointer (Struct Box))))
     (Param this (Pointer (Struct Arr)))
-    (Param i (Int 32 signed))
+    (Param i (Int int))
     (Body
       (Block
         (Return
@@ -20,7 +20,7 @@
               (LValueToRValue
                 (VarRef i))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local b (Struct Box))
     (Local w (Struct Arr))
     (Body

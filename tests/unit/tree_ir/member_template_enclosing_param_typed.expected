@@ -1,12 +1,12 @@
 (Module
   (Class alloc<int>
-    (Field u (Int 32 signed))
+    (Field u (Int int))
     (Methods ~alloc<int>))
   (Class traits<alloc<int>>
     (Methods plain ~traits<alloc<int>>))
   (Function main
-    (Returns (Int 32 signed))
-    (Local i (Int 32 signed))
+    (Returns (Int int))
+    (Local i (Int int))
     (Local a (Struct alloc<int>))
     (Body
       (Block
@@ -46,7 +46,7 @@
   (Function traits<alloc<int>>::tmpl<int>
     (Returns (Void))
     (Param a (Reference (Struct alloc<int>)))
-    (Param p (Int 32 signed))
+    (Param p (Int int))
     (Body
       (Block
         (ExprStmt

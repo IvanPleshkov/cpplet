@@ -1,18 +1,18 @@
 (Module
   (Class max_align_t
-    (Field __max_align_storage (Array (Int 8 unsigned) 32))
+    (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Class D
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~D))
   (Class initializer_list<D>
     (Field begin_ (Pointer (Struct D)))
-    (Field size_ (Int 64 unsigned))
+    (Field size_ (Int unsigned long))
     (Methods initializer_list<D> size begin end initializer_list<D> ~initializer_list<D>))
   (Function operator|= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -30,9 +30,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator| constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -45,9 +45,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator&= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -65,9 +65,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator& constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -80,9 +80,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator^= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -100,9 +100,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator^ constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -115,8 +115,8 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator~ constexpr
-    (Returns (Int 8 unsigned))
-    (Param b (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
     (Body
       (Block
         (Return
@@ -131,20 +131,20 @@
     (Body
       (Block)))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct D))
     (Local b (Struct D))
     (Local il (Struct initializer_list<D>))
     (Local __il_arr (Array (Struct D) 2))
     (Local __tmp_0 (Struct D))
     (Local __tmp_1 (Struct D))
-    (Local s (Int 32 signed))
+    (Local s (Int int))
     (Local p (Pointer (Struct D)))
-    (Local __ca_2 (Pointer (Int 32 signed)))
-    (Local __cr_3 (Int 32 signed))
+    (Local __ca_2 (Pointer (Int int)))
+    (Local __cr_3 (Int int))
     (Local p (Pointer (Struct D)))
-    (Local __ca_4 (Pointer (Int 32 signed)))
-    (Local __cr_5 (Int 32 signed))
+    (Local __ca_4 (Pointer (Int int)))
+    (Local __cr_5 (Int int))
     (Body
       (Block
         (Block

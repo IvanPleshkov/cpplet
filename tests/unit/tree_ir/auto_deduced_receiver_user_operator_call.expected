@@ -1,6 +1,6 @@
 (Module
   (Class ns::V
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods ~V))
   (Class P
     (Field v (Struct ns::V))
@@ -23,7 +23,7 @@
               (FieldAccess ns::V.x
                 (VarRef b))))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local storage (Struct P))
     (Local p (Struct ns::Ptr<P>))
     (Local w (Struct ns::V))

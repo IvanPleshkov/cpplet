@@ -1,6 +1,6 @@
 (Module
   (Class V
-    (Field x (Int 32 signed))
+    (Field x (Int int))
     (Methods ~V))
   (Function getp
     (Returns (Pointer (Struct V)))
@@ -11,7 +11,7 @@
           (LValueToRValue
             (VarRef v))))))
   (Function probe
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param t (Pointer (Struct V)))
     (Local p (Pointer (Struct V)))
     (Body

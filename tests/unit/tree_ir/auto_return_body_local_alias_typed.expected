@@ -2,8 +2,8 @@
   (Class H
     (Methods ~H))
   (Function main
-    (Returns (Int 32 signed))
-    (Local v (Int 32 signed))
+    (Returns (Int int))
+    (Local v (Int int))
     (Body
       (Block
         (VarDecl v
@@ -27,9 +27,9 @@
             (Call n<int>
               (IntConst 5)))))))
   (Function f<int>
-    (Returns (Int 32 signed))
-    (Param x (Int 32 signed))
-    (Local out (Int 32 signed))
+    (Returns (Int int))
+    (Param x (Int int))
+    (Local out (Int int))
     (Body
       (Block
         (Block)
@@ -40,9 +40,9 @@
           (LValueToRValue
             (VarRef out))))))
   (Function g<int>
-    (Returns (Int 16 signed))
-    (Param x (Int 32 signed))
-    (Local out (Int 16 signed))
+    (Returns (Int short))
+    (Param x (Int int))
+    (Local out (Int short))
     (Body
       (Block
         (Block)
@@ -54,9 +54,9 @@
           (LValueToRValue
             (VarRef out))))))
   (Function h<int>
-    (Returns (Int 32 signed))
-    (Param x (Int 32 signed))
-    (Local out (Int 32 signed))
+    (Returns (Int int))
+    (Param x (Int int))
+    (Local out (Int int))
     (Body
       (Block
         (Block)
@@ -67,9 +67,9 @@
           (LValueToRValue
             (VarRef out))))))
   (Function k<int>
-    (Returns (Pointer (Int 32 signed)))
-    (Param p (Pointer (Int 32 signed)))
-    (Local out (Pointer (Int 32 signed)))
+    (Returns (Pointer (Int int)))
+    (Param p (Pointer (Int int)))
+    (Local out (Pointer (Int int)))
     (Body
       (Block
         (Block)
@@ -80,9 +80,9 @@
           (LValueToRValue
             (VarRef out))))))
   (Function n<int>
-    (Returns (Int 32 signed))
-    (Param x (Int 32 signed))
-    (Local out (Int 32 signed))
+    (Returns (Int int))
+    (Param x (Int int))
+    (Local out (Int int))
     (Body
       (Block
         (VarDecl out

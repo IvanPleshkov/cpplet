@@ -4,14 +4,14 @@
   (Class f()::S
     (Methods who ~S))
   (Function S::who
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct S)))
     (Body
       (Block
         (Return
           (IntConst 1)))))
   (Function f
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local s (Struct f()::S))
     (Body
       (Block
@@ -27,14 +27,14 @@
               (UnaryOp AddrOf
                 (VarRef s))))))))
   (Function f()::S::who
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct f()::S)))
     (Body
       (Block
         (Return
           (IntConst 2)))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local s (Struct S))
     (Body
       (Block

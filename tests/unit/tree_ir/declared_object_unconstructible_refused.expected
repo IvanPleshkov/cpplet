@@ -1,6 +1,6 @@
 (Module
   (Class MO
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods MO ~MO MO))
   (Class Box<MO>
     (Methods copy_it ~Box<MO>))
@@ -27,7 +27,7 @@
     (Param  (Reference (Struct MO)))
     (Local __most_derived (Bool)))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local b (Struct Box<MO>))
     (Body
       (Block

@@ -1,6 +1,6 @@
 (Module
   (Class Idx
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~Idx))
   (Function Idx::~Idx
     (Returns (Void))
@@ -8,8 +8,8 @@
     (Body
       (Block)))
   (Function main
-    (Returns (Int 32 signed))
-    (Local a (Array (Int 32 signed) 3))
+    (Returns (Int int))
+    (Local a (Array (Int int) 3))
     (Local i (Struct Idx))
     (Body
       (Block

@@ -1,6 +1,7 @@
 #include "ir/dump.h"
 
 #include "ir/ir.h"
+#include "target/target.h"
 
 #include "ir/callable_select.h"
 
@@ -147,12 +148,21 @@ void dump_type(std::ostream& out, const Type& t) {
         case TypeKind::Bool:
             out << "(Bool)";
             return;
+        // #2300 T3 — a scalar type prints its KIND, the IR's identity
+        // (`(Int long)`, `(Float long double)`), never a width: the dump
+        // reads the same for every target. A bit-field type adds its
+        // width (`(Int unsigned int : 3)`), an unfixed enumeration its
+        // [conv.prom]/3 promotion (`(Int unsigned int promotes int)`).
         case TypeKind::Int:
-            out << "(Int " << static_cast<int>(t.int_.bits)
-                << (t.int_.sgn ? " signed)" : " unsigned)");
+            out << "(Int " << ::target::spelling(t.int_.kind);
+            if (t.int_.field_bits)
+                out << " : " << static_cast<int>(t.int_.field_bits);
+            if (t.int_.has_enum_promotion)
+                out << " promotes " << ::target::spelling(t.int_.enum_promotion);
+            out << ')';
             return;
         case TypeKind::Float:
-            out << "(Float " << static_cast<int>(t.float_.bits) << ')';
+            out << "(Float " << ::target::float_spelling(t.float_.kind) << ')';
             return;
         case TypeKind::Pointer:
             out << "(Pointer ";

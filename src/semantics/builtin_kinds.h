@@ -174,13 +174,35 @@ std::optional<target::FloatKind> floating_literal_kind_of(const Node& lit);
 // [dcl.enum]/7 for an enumeration WITHOUT a fixed underlying type, given
 // the least and greatest enumerator values (`hi_is_u64`: `hi` is the bit
 // pattern of a value above INT64_MAX; an empty list passes 0, 0): the
-// first of int, unsigned int, long, unsigned long, long long, unsigned
-// long long that holds both — the same type [conv.prom]/3 promotes the
-// enumeration to, so one answer serves storage and promotion. Nullopt
-// when none does.
+// type the TARGET ABI stores it in (`TargetInfo::enum_underlying_policy`
+// — on every Itanium description the first of unsigned int, unsigned
+// long, unsigned long long holding every value when none is negative,
+// else the first of int, long, long long holding both; #2314). This is
+// `sizeof` and `std::underlying_type`; it is NOT the promotion, which
+// `unfixed_enum_promoted_kind` answers. Nullopt when no type holds them.
 std::optional<target::IntKind> unfixed_enum_underlying_kind(
     std::int64_t lo, std::int64_t hi, bool hi_is_u64,
     const target::TargetInfo& ti);
+
+// [conv.prom]/3 for the same enumeration: the first of int, unsigned int,
+// long, unsigned long, long long, unsigned long long that can represent
+// every value of its RANGE ([dcl.enum]/8) — a language rule, the same on
+// every ABI. Every ladder kind has a full-width range, so holding the
+// least and greatest enumerators is holding the range. `enum { a = 1 }`
+// promotes to `int` though it is stored in `unsigned int`. Nullopt when
+// none does.
+std::optional<target::IntKind> unfixed_enum_promoted_kind(
+    std::int64_t lo, std::int64_t hi, bool hi_is_u64,
+    const target::TargetInfo& ti);
+
+// [expr.arith.conv]/1.4 for two FLOATING kinds: the one of greater
+// floating-point conversion rank ([conv.rank]/2 — `float` < `double` <
+// `long double`; an extended kind ranks by its format's set of values
+// against each standard kind's, on the target), and of two of equal rank
+// the one of greater subrank (the extended one). Nullopt when the ranks
+// are unordered (`_Float16` and `__bf16`): the expression is ill-formed.
+std::optional<target::FloatKind> usual_arithmetic_float_kind(
+    target::FloatKind a, target::FloatKind b, const target::TargetInfo& ti);
 
 // The `std::size_t` / `std::ptrdiff_t` builtin of the target, as a fresh
 // node ([expr.sizeof]/6, [expr.add]/5): `sizeof`, `alignof`, `sizeof...`

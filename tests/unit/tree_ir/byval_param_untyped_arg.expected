@@ -1,6 +1,6 @@
 (Module
   (Class Box
-    (Field p (Pointer (Int 32 signed)))
+    (Field p (Pointer (Int int)))
     (Methods ~Box))
   (Class Bad<Box>
     (Methods ~Bad<Box>))
@@ -18,7 +18,7 @@
           (LValueToRValue
             (VarRef b))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local h (Struct Box))
     (Body
       (Block

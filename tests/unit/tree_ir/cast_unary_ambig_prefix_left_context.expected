@@ -1,13 +1,13 @@
 (Module
   (Function main
-    (Returns (Int 32 signed))
-    (Local a (Int 32 signed))
-    (Local n (Int 32 signed))
-    (Local v (Int 32 signed))
-    (Local q (Pointer (Int 32 signed)))
-    (Local r1 (Int 32 signed))
-    (Local r2 (Int 32 signed))
-    (Local r3 (Int 32 signed))
+    (Returns (Int int))
+    (Local a (Int int))
+    (Local n (Int int))
+    (Local v (Int int))
+    (Local q (Pointer (Int int)))
+    (Local r1 (Int int))
+    (Local r2 (Int int))
+    (Local r3 (Int int))
     (Body
       (Block
         (VarDecl a

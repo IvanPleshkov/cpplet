@@ -1,6 +1,6 @@
 (Module
   (Class Arr
-    (Field a (Array (Int 32 signed) 3))
+    (Field a (Array (Int int) 3))
     (Methods begin end ~Arr))
   (Class Type
     (Methods ~Type))
@@ -8,7 +8,7 @@
     (Field xs (Struct Arr))
     (Methods ~Type))
   (Function Arr::begin
-    (Returns (Pointer (Int 32 signed)))
+    (Returns (Pointer (Int int)))
     (Param this (Pointer (Struct Arr)))
     (Body
       (Block
@@ -20,7 +20,7 @@
                   (VarRef this)))
               (IntConst 0)))))))
   (Function Arr::end
-    (Returns (Pointer (Int 32 signed)))
+    (Returns (Pointer (Int int)))
     (Param this (Pointer (Struct Arr)))
     (Body
       (Block
@@ -34,15 +34,15 @@
                 (IntConst 0)))
             (IntConst 3))))))
   (Function total
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param t (Pointer (Struct Type)))
-    (Local n (Int 32 signed))
+    (Local n (Int int))
     (Local __range_1 (Reference (Struct Arr)))
-    (Local __it_1 (Pointer (Int 32 signed)))
-    (Local __end_1 (Pointer (Int 32 signed)))
-    (Local x (Reference (Int 32 signed)))
-    (Local __ca_0 (Pointer (Int 32 signed)))
-    (Local __cr_1 (Int 32 signed))
+    (Local __it_1 (Pointer (Int int)))
+    (Local __end_1 (Pointer (Int int)))
+    (Local x (Reference (Int int)))
+    (Local __ca_0 (Pointer (Int int)))
+    (Local __cr_1 (Int int))
     (Body
       (Block
         (VarDecl n

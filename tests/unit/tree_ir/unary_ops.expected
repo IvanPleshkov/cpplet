@@ -9,11 +9,11 @@
             (LValueToRValue
               (VarRef x)))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local x (Int 32 signed))
-    (Local y (Int 32 signed))
-    (Local z (Int 32 signed))
-    (Local neg (Int 32 signed))
+    (Returns (Int int))
+    (Local x (Int int))
+    (Local y (Int int))
+    (Local z (Int int))
+    (Local neg (Int int))
     (Local b (Bool))
     (Body
       (Block

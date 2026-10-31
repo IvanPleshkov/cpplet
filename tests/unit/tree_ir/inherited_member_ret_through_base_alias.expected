@@ -1,47 +1,47 @@
 (Module
   (Class Base<double>
-    (Field held (Array (Float 64) 2))
+    (Field held (Array (Float double) 2))
     (Methods operator[] at ~Base<double>))
   (Class V1<int>
     (Field Base<double> (Struct Base<double>))
-    (Field tag (Int 32 signed))
+    (Field tag (Int int))
     (Methods operator[] at ~Base<double> ~V1<int>))
   (Class V2<int>
     (Field Base<double> (Struct Base<double>))
-    (Field tag (Int 32 signed))
+    (Field tag (Int int))
     (Methods operator[] at ~Base<double> ~V2<int>))
   (Class V3<int>
     (Field Base<double> (Struct Base<double>))
-    (Field tag (Int 32 signed))
+    (Field tag (Int int))
     (Methods operator[] at ~Base<double> ~V3<int>))
   (Class V4<int>
     (Field Base<double> (Struct Base<double>))
-    (Field tag (Int 32 signed))
+    (Field tag (Int int))
     (Methods operator[] at ~Base<double> ~V4<int>))
   (Class V5<int>
     (Field Base<double> (Struct Base<double>))
-    (Field tag (Int 32 signed))
+    (Field tag (Int int))
     (Methods operator[] at ~Base<double> ~V5<int>))
   (Class V7<double>
     (Field Base<double> (Struct Base<double>))
-    (Field tag (Int 32 signed))
+    (Field tag (Int int))
     (Methods operator[] at ~Base<double> ~V7<double>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a1 (Struct V1<int>))
-    (Local r1 (Reference (Float 64)))
+    (Local r1 (Reference (Float double)))
     (Local a2 (Struct V2<int>))
-    (Local r2 (Reference (Float 64)))
+    (Local r2 (Reference (Float double)))
     (Local a3 (Struct V3<int>))
-    (Local r3 (Reference (Float 64)))
+    (Local r3 (Reference (Float double)))
     (Local a4 (Struct V4<int>))
-    (Local r4 (Reference (Float 64)))
+    (Local r4 (Reference (Float double)))
     (Local a5 (Struct V5<int>))
-    (Local r5 (Reference (Float 64)))
+    (Local r5 (Reference (Float double)))
     (Local a7 (Struct V7<double>))
-    (Local r7 (Reference (Float 64)))
+    (Local r7 (Reference (Float double)))
     (Local a8 (Struct V1<int>))
-    (Local r8 (Reference (Float 64)))
+    (Local r8 (Reference (Float double)))
     (Body
       (Block
         (VarDecl a1)
@@ -118,9 +118,9 @@
               (UnaryOp AddrOf
                 (VarRef a1))))))))
   (Function Base<double>::operator[]
-    (Returns (Reference (Float 64)))
+    (Returns (Reference (Float double)))
     (Param this (Pointer (Struct Base<double>)))
-    (Param i (Int 32 signed))
+    (Param i (Int int))
     (Body
       (Block
         (Return
@@ -132,9 +132,9 @@
               (LValueToRValue
                 (VarRef i))))))))
   (Function Base<double>::at
-    (Returns (Reference (Float 64)))
+    (Returns (Reference (Float double)))
     (Param this (Pointer (Struct Base<double>)))
-    (Param i (Int 32 signed))
+    (Param i (Int int))
     (Body
       (Block
         (Return

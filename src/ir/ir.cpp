@@ -40,50 +40,110 @@ TypePtr TypeArena::bool_t() {
     return fresh_type(owned_, TypeKind::Bool);
 }
 
-TypePtr TypeArena::int_t(std::uint8_t bits, bool sgn) {
-    for (const auto& t : owned_) {
-        if (t->kind == TypeKind::Int
-            && t->int_.bits == bits
-            && t->int_.sgn == sgn) {
+namespace {
+
+// The ONE interning of an integer type: a kind plus its two source
+// decorations (ir.h `IntPayload`).
+TypePtr intern_int(std::vector<std::unique_ptr<Type>>& owned,
+                   ::target::IntKind k, std::uint8_t field_bits,
+                   bool has_promo, ::target::IntKind promo) {
+    for (const auto& t : owned) {
+        if (t->kind == TypeKind::Int && t->int_.kind == k
+            && t->int_.field_bits == field_bits
+            && t->int_.has_enum_promotion == has_promo
+            && (!has_promo || t->int_.enum_promotion == promo)) {
             return t.get();
         }
     }
-    Type* t = fresh_type(owned_, TypeKind::Int);
-    t->int_.bits = bits;
-    t->int_.sgn = sgn;
+    Type* t = fresh_type(owned, TypeKind::Int);
+    t->int_.kind = k;
+    t->int_.field_bits = field_bits;
+    t->int_.has_enum_promotion = has_promo;
+    t->int_.enum_promotion = has_promo ? promo : k;
     return t;
 }
 
-TypePtr int_type_of_kind(Module& m, ::target::IntKind k) {
-    if (k == ::target::IntKind::Bool) return m.types.bool_t();
-    const ::target::TargetInfo& ti = m.target.info;
-    return m.types.int_t(static_cast<std::uint8_t>(ti.int_rep(k).width_bits),
-                         ti.is_signed(k));
+}  // namespace
+
+TypePtr TypeArena::int_t(::target::IntKind k) {
+    if (k == ::target::IntKind::Bool) return bool_t();
+    return intern_int(owned_, k, 0, false, k);
 }
 
-TypePtr float_type_of_kind(Module& m, ::target::FloatKind k) {
-    switch (k) {
-        case ::target::FloatKind::Float:      return m.types.float_t(32);
-        case ::target::FloatKind::Double:     return m.types.float_t(64);
-        case ::target::FloatKind::LongDouble: return m.types.float_t(128);
-        case ::target::FloatKind::Float16:    return m.types.float_t(16);
-        // `__bf16` is 16 bits like _Float16 (different layout, same IR
-        // carrier until T3/T5 key floats by kind and format).
-        case ::target::FloatKind::BFloat16:   return m.types.float_t(16);
-        case ::target::FloatKind::Float128:   return m.types.float_t(128);
-    }
-    return nullptr;
+TypePtr TypeArena::bit_field_t(::target::IntKind k, std::uint8_t bits) {
+    if (k == ::target::IntKind::Bool || bits == 0) return int_t(k);
+    return intern_int(owned_, k, bits, false, k);
 }
 
-TypePtr TypeArena::float_t(std::uint8_t bits) {
+TypePtr TypeArena::enum_bit_field_t(::target::IntKind k, std::uint8_t bits,
+                                    ::target::IntKind promoted) {
+    if (k == ::target::IntKind::Bool) return int_t(k);
+    return intern_int(owned_, k, bits, true, promoted);
+}
+
+TypePtr TypeArena::unfixed_enum_t(::target::IntKind storage,
+                                  ::target::IntKind promoted) {
+    if (storage == promoted) return int_t(storage);
+    return intern_int(owned_, storage, 0, true, promoted);
+}
+
+TypePtr TypeArena::float_t(::target::FloatKind k) {
     for (const auto& t : owned_) {
-        if (t->kind == TypeKind::Float && t->float_.bits == bits) {
+        if (t->kind == TypeKind::Float && t->float_.kind == k) {
             return t.get();
         }
     }
     Type* t = fresh_type(owned_, TypeKind::Float);
-    t->float_.bits = bits;
+    t->float_.kind = k;
     return t;
+}
+
+unsigned int_value_bits(const ::target::TargetInfo& ti, TypePtr t) {
+    if (!t) return 0;
+    if (t->kind == TypeKind::Bool) return 1;
+    if (t->kind != TypeKind::Int) return 0;
+    if (t->int_.field_bits) return t->int_.field_bits;
+    return ti.int_rep(t->int_.kind).width_bits;
+}
+
+bool int_value_signed(const ::target::TargetInfo& ti, TypePtr t) {
+    return t && t->kind == TypeKind::Int && ti.is_signed(t->int_.kind);
+}
+
+bool same_int_rep(const ::target::TargetInfo& ti, TypePtr a, TypePtr b) {
+    return int_value_bits(ti, a) == int_value_bits(ti, b)
+           && int_value_signed(ti, a) == int_value_signed(ti, b);
+}
+
+::target::FloatFormat float_format_of(const ::target::TargetInfo& ti,
+                                      TypePtr t) {
+    return ti.float_format(t->float_.kind);
+}
+
+bool is_single_precision(const ::target::TargetInfo& ti, TypePtr t) {
+    return t && t->kind == TypeKind::Float
+           && ti.float_format(t->float_.kind)
+                  == ::target::FloatFormat::IEEESingle;
+}
+
+bool same_int_kind_identity(TypePtr a, TypePtr b) {
+    if (a == b) return true;
+    if (!a || !b || a->kind != TypeKind::Int || b->kind != TypeKind::Int)
+        return false;
+    if (a->int_.kind != b->int_.kind) return false;
+    if (a->int_.has_enum_promotion != b->int_.has_enum_promotion)
+        return false;
+    return !a->int_.has_enum_promotion
+           || a->int_.enum_promotion == b->int_.enum_promotion;
+}
+
+const char* scalar_kind_spelling(TypePtr t) {
+    if (!t) return nullptr;
+    if (t->kind == TypeKind::Bool) return "bool";
+    if (t->kind == TypeKind::Int) return ::target::spelling(t->int_.kind);
+    if (t->kind == TypeKind::Float)
+        return ::target::float_spelling(t->float_.kind);
+    return nullptr;
 }
 
 TypePtr TypeArena::pointer_to(TypePtr pointee) {

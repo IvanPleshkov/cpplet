@@ -6,15 +6,15 @@
   (Class __lambda_2
     (Methods operator() ~__lambda_2))
   (Function __lambda_2::operator()
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_2)))
     (Body
       (Block
         (Return
           (IntConst 4)))))
   (Function triple
-    (Returns (Int 32 signed))
-    (Param x (Int 32 signed))
+    (Returns (Int int))
+    (Param x (Int int))
     (Body
       (Block
         (Return
@@ -23,10 +23,10 @@
               (VarRef x))
             (IntConst 3))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local run_it (Struct __lambda_0))
     (Local call_fp (Struct __lambda_1))
-    (Local tp (Pointer (Function (Int 32 signed) (Int 32 signed))))
+    (Local tp (Pointer (Function (Int int) (Int int))))
     (Local __tmp_0 (Struct __lambda_2))
     (Body
       (Block
@@ -66,7 +66,7 @@
               (UnaryOp AddrOf
                 (VarRef run_it))))))))
   (Function __lambda_0::operator()<__lambda_2>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_0)))
     (Param fn (RvalueReference (Struct __lambda_2)))
     (Body
@@ -78,10 +78,10 @@
                 (VarRef fn)))
             (IntConst 1))))))
   (Function __lambda_1::operator()<int(int)*&>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct __lambda_1)))
-    (Param fp (Reference (Pointer (Function (Int 32 signed) (Int 32 signed)))))
-    (Param x (Int 32 signed))
+    (Param fp (Reference (Pointer (Function (Int int) (Int int)))))
+    (Param x (Int int))
     (Body
       (Block
         (Return

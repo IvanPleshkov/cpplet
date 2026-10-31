@@ -1,0 +1,83 @@
+// #2314 (T3, #2300) — an enumeration with no fixed underlying type is
+// STORED in the type the target ABI chooses ([dcl.enum]/7) and PROMOTED
+// by its value range ([conv.prom]/3), and the two differ: g++ and clang
+// (every Itanium description) store an enumeration whose values are all
+// non-negative in the first of `unsigned int`, `unsigned long`, `unsigned
+// long long` that holds them, while it promotes to the first of `int`,
+// `unsigned int`, `long`, … that holds its range. So `enum { a = 1 }` is
+// an `unsigned int` for `std::underlying_type` and `sizeof`, and an `int`
+// in `a - 2`. cpplet took the promotion ladder for both. T3 makes
+// `semantics::unfixed_enum_underlying_kind` follow the target's
+// `EnumUnderlyingPolicy`, and the IR promotes an enumeration operand by
+// its range through the ONE rule (the IR type carries the promotion).
+// Expectations per triple (checked with g++, clang++, g++ -m32 and clang
+// --target=i386-unknown-linux-gnu): a value past `unsigned int` is stored
+// in `unsigned long` on LP64 and `unsigned long long` on ILP32, and
+// promotes to `long` / `long long`. Compiled by clang++ and g++ for both
+// triples (tools/target-corpus-oracle.sh). Returns 42; a failing
+// run-time check its number (50 upward).
+#include <type_traits>
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+#if defined(__x86_64__)
+#define T_WIDE long
+#define T_UWIDE unsigned long
+#elif defined(__i386__)
+#define T_WIDE long long
+#define T_UWIDE unsigned long long
+#else
+#error "target corpus: unknown triple"
+#endif
+
+enum A { a = 1 };
+enum B { b = 1LL << 32 };
+enum C { c = -1, c2 = 1 };
+enum D {};
+enum E { e = 0x80000000 };
+enum F { f = -1, f2 = 0x80000000 };
+enum G { g = 0xFFFFFFFFFFFFFFFFull };
+enum H { h = 0 };
+
+static_assert(same<std::underlying_type_t<A>, unsigned>::value, "A stored unsigned");
+static_assert(same<std::underlying_type_t<B>, T_UWIDE>::value, "B: wide unsigned");
+static_assert(same<std::underlying_type_t<C>, int>::value, "C: a negative value");
+static_assert(same<std::underlying_type_t<D>, unsigned>::value, "D: empty");
+static_assert(same<std::underlying_type_t<E>, unsigned>::value, "E");
+static_assert(same<std::underlying_type_t<F>, T_WIDE>::value, "F");
+static_assert(same<std::underlying_type_t<G>, T_UWIDE>::value, "G");
+static_assert(same<std::underlying_type_t<H>, unsigned>::value, "H");
+
+// [conv.prom]/3: by the range.
+static_assert(same<decltype(+a), int>::value, "A promotes to int");
+static_assert(same<decltype(+b), T_WIDE>::value, "B promotes signed");
+static_assert(same<decltype(+c), int>::value, "C");
+static_assert(same<decltype(+D{}), int>::value, "D");
+static_assert(same<decltype(+e), unsigned>::value, "E needs unsigned");
+static_assert(same<decltype(+f), T_WIDE>::value, "F");
+static_assert(same<decltype(+g), T_UWIDE>::value, "G");
+static_assert(same<decltype(a - 2), int>::value, "a - 2 is int");
+
+constexpr int kFolded = a - 2;      // the constant folder promotes too
+
+int f_int(int) { return 1; }
+int f_int(unsigned) { return 2; }
+
+int main() {
+    if (a - 2 >= 0) return 50;                  // int arithmetic: -1
+    if (kFolded != -1) return 51;
+    A va = a;
+    if (va - 2 >= 0) return 52;                 // a variable of type A
+    if (sizeof(A) != sizeof(unsigned)) return 53;
+    if (sizeof(+a) != sizeof(int)) return 54;
+    if (sizeof(B) != sizeof(T_UWIDE)) return 55;
+    if (b - (1LL << 33) >= 0) return 56;        // B promotes signed
+    if (e - 0x80000001u < 1) return 57;         // E: unsigned arithmetic
+    if (f_int(a) != 1) return 58;               // A -> int is a promotion
+    std::underlying_type_t<A> u = a;
+    if (u - 2 < 1) return 59;                   // the storage IS unsigned
+    if (-va != -1) return 60;
+    if ((a << 1) != 2) return 61;
+    return 42;
+}

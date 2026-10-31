@@ -1,12 +1,12 @@
 (Module
   (Class V<double>
-    (Field v (Float 64))
+    (Field v (Float double))
     (Methods V<double> operator+= operator<int> ~V<double>))
   (Class V<int>
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods V<int> operator+= ~V<int>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local a (Struct V<double>))
     (Local b (Struct V<int>))
     (Body
@@ -52,7 +52,7 @@
   (Function V<double>::V<double>
     (Returns (Void))
     (Param this (Pointer (Struct V<double>)))
-    (Param x (Float 64))
+    (Param x (Float double))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -66,7 +66,7 @@
   (Function V<int>::V<int>
     (Returns (Void))
     (Param this (Pointer (Struct V<int>)))
-    (Param x (Int 32 signed))
+    (Param x (Int int))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -81,8 +81,8 @@
     (Returns (Reference (Struct V<double>)))
     (Param this (Pointer (Struct V<double>)))
     (Param o (Reference (Struct V<int>)))
-    (Local __ca_0 (Pointer (Float 64)))
-    (Local __cr_1 (Int 32 signed))
+    (Local __ca_0 (Pointer (Float double)))
+    (Local __cr_1 (Int int))
     (Body
       (Block
         (ExprStmt

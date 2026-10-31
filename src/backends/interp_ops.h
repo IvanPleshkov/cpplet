@@ -29,8 +29,8 @@ std::int64_t to_int(const Value& v);
 // comparison, the floating-point path, and the integer path (with
 // signed/unsigned-aware division / comparison / shifts). `result_type`
 // is stamped onto the produced Value.
-Value apply_bin_op(BinOp op, const Value& l, const Value& r,
-                   TypePtr result_type, const FailFn& fail);
+Value apply_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
+                   const Value& r, TypePtr result_type, const FailFn& fail);
 
 // Issue #452 — reject a guest pointer computation that would leave the
 // block the pointer came from ([expr.add]/4). `carrier` is the pointer
@@ -51,13 +51,14 @@ void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
 // -1 when `t` isn't one or the pointee has no computable layout
 // (`void*`, an incomplete class). The step size for shifting a
 // pointer's `Value::obj_off()` anchor.
-std::int64_t ptr_elem_bytes(TypePtr t);
+std::int64_t ptr_elem_bytes(const ::target::TargetInfo& ti, TypePtr t);
 
 // Pure unary-op compute for the VALUE-operand operators (`-`, `!`, `~`,
 // unary `+`). Place-based unary ops (`++`/`--`/`&`/`*`) stay in each
 // backend's lvalue path since they need slot access.
-Value apply_unary_op(UnOp op, const Value& operand,
-                     TypePtr result_type, const FailFn& fail);
+Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
+                     const Value& operand, TypePtr result_type,
+                     const FailFn& fail);
 
 // C14 / P2741 — runtime dispatch for `std::meta` consteval predicates
 // when the AST fold path couldn't reduce the call (info stored in a

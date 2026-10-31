@@ -1,18 +1,18 @@
 (Module
   (Class Other
-    (Field q (Int 32 signed))
-    (Field r (Int 32 signed))
+    (Field q (Int int))
+    (Field r (Int int))
     (Methods ~Other))
   (Class Base
-    (Field a (Int 32 signed))
-    (Field b (Int 32 signed))
+    (Field a (Int int))
+    (Field b (Int int))
     (Methods ~Base))
   (Class D
     (Field Base (Struct Base))
-    (Field c (Int 32 signed))
+    (Field c (Int int))
     (Methods ~Base ~D))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local d (Struct D))
     (Body
       (Block

@@ -3,7 +3,7 @@
     (Field b (Reference (Struct Box<S>)))
     (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
   (Class S
-    (Field v (Int 32 signed))
+    (Field v (Int int))
     (Methods ~S))
   (Class Box<S>
     (Field t (Struct S))
@@ -22,7 +22,7 @@
                     (VarRef this)))))
             (IntConst 42))))))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local b (Struct Box<S>))
     (Body
       (Block

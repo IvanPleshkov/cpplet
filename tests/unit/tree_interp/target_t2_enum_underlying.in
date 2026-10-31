@@ -5,14 +5,14 @@
 // unsigned long long that holds every enumerator — by the TARGET's widths:
 // a value past `unsigned int` makes it `long` on LP64 and `long long` on
 // ILP32 (cpplet: semantics::unfixed_enum_underlying_kind, the ONE rule
-// storage and promotion share). An enumeration whose values are all
-// non-negative is pinned here only where cpplet and the oracles agree:
-// g++ and clang store such an enumeration in the first UNSIGNED type
-// that holds it (`enum { a = 1 }` is `unsigned int`, `enum { a = 1LL <<
-// 32 }` `unsigned long`) while cpplet takes the ladder in order (`int`,
-// `long`) — an oracle divergence reported with T2, independent of the
-// target. The PROMOTED type ([conv.prom]/3, from the enumeration's
-// // value range) is the same for both readings and is pinned for all.
+// storage and promotion shared, in T2). An enumeration whose values are
+// all non-negative is pinned here only where cpplet and the oracles
+// agreed in T2: g++ and clang store such an enumeration in the first
+// UNSIGNED type that holds it (`enum { a = 1 }` is `unsigned int`,
+// `enum { a = 1LL << 32 }` `unsigned long`) — since T3 cpplet does too
+// (#2314, the target's `EnumUnderlyingPolicy`; those cases are pinned
+// by target_t3_issue2314_enum). The PROMOTED type ([conv.prom]/3, from
+// the enumeration's value range) is pinned for all.
 // Checked by clang++ and g++ for both triples, with cpplet's std/ and the
 // real libstdc++ (tools/target-corpus-oracle.sh). Returns 42 when every
 // check held; a failing run-time check returns its number (50 upward).

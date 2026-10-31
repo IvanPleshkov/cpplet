@@ -1,11 +1,11 @@
 (Module
   (Class max_align_t
-    (Field __max_align_storage (Array (Int 8 unsigned) 32))
+    (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Function operator|= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -23,9 +23,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator| constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -38,9 +38,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator&= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -58,9 +58,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator& constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -73,9 +73,9 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator^= constexpr
-    (Returns (Reference (Int 8 unsigned)))
-    (Param l (Reference (Int 8 unsigned)))
-    (Param r (Int 8 unsigned))
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (ExprStmt
@@ -93,9 +93,9 @@
           (UnaryOp AddrOf
             (VarRef l))))))
   (Function operator^ constexpr
-    (Returns (Int 8 unsigned))
-    (Param l (Int 8 unsigned))
-    (Param r (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
     (Body
       (Block
         (Return
@@ -108,8 +108,8 @@
                 (LValueToRValue
                   (VarRef r)))))))))
   (Function operator~ constexpr
-    (Returns (Int 8 unsigned))
-    (Param b (Int 8 unsigned))
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
     (Body
       (Block
         (Return
@@ -119,19 +119,19 @@
                 (LValueToRValue
                   (VarRef b)))))))))
   (Function take
-    (Returns (Int 64 unsigned))
-    (Param n (Int 64 unsigned))
+    (Returns (Int unsigned long))
+    (Param n (Int unsigned long))
     (Body
       (Block
         (Return
           (LValueToRValue
             (VarRef n))))))
   (Function main
-    (Returns (Int 32 signed))
-    (Local n (Int 64 unsigned))
-    (Local m (Int 64 unsigned))
-    (Local d (Int 64 signed))
-    (Local q (Int 64 unsigned))
+    (Returns (Int int))
+    (Local n (Int unsigned long))
+    (Local m (Int unsigned long))
+    (Local d (Int long))
+    (Local q (Int unsigned long))
     (Body
       (Block
         (VarDecl n

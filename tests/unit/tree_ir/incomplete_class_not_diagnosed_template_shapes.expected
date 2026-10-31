@@ -2,14 +2,14 @@
   (Class ch::clk
     (Methods ~clk))
   (Class ch::time_point<ch::clk, int>
-    (Field d (Int 32 signed))
+    (Field d (Int int))
     (Methods ch::time_point<ch::clk, int> ~ch::time_point<ch::clk, int>))
   (Class W<int>
     (Methods ~W<int>))
   (Class In
     (Methods ~In))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local i (Struct In))
     (Local t (Struct ch::time_point<ch::clk, int>))
     (Body

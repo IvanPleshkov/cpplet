@@ -1,16 +1,16 @@
 (Module
   (Class Base
-    (Field a (Int 32 signed))
-    (Field b (Int 32 signed))
+    (Field a (Int int))
+    (Field b (Int int))
     (Methods ~Base))
   (Class D
     (Field Base (Struct Base))
-    (Field c (Int 32 signed))
+    (Field c (Int int))
     (Methods ~Base ~D))
   (Class C
     (Methods ~C operator T<int>))
   (Function main
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Local d (Struct D))
     (Local __tmp_0 (Struct C))
     (Body
@@ -74,7 +74,7 @@
     (Body
       (Block)))
   (Function C::operator T<int>
-    (Returns (Int 32 signed))
+    (Returns (Int int))
     (Param this (Pointer (Struct C)))
     (Body
       (Block
