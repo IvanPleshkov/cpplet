@@ -2773,38 +2773,24 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_bool_lit(is_np, call);
     }
     // [meta.unary.comp] — `is_signed_v<T> = is_arithmetic_v<T> &&
-    // T(-1) < T(0)`. For our purposes a BuiltinType is signed when
-    // it's a non-bool integer without the `unsigned` modifier, or a
-    // floating-point type. Everything else returns false. Cpplet
-    // doesn't model implementation-defined `char` signedness; we
-    // pick "signed char" for the plain `char` keyword.
+    // T(-1) < T(0)`. An integer kind (the ONE mapping, builtin_kinds.h)
+    // is signed when the TARGET says so (T2, #2300): plain `char` and
+    // `wchar_t` are implementation-defined, both signed on x86 — the
+    // table that stood here answered `wchar_t` unsigned. `bool` is an
+    // unsigned kind. `float` / `double` (and `long double`) are signed.
+    // Everything else returns 0 (not arithmetic).
     auto signedness_of = [&](const Node* t, bool* out_is_arithmetic) -> int {
         if (out_is_arithmetic) *out_is_arithmetic = false;
         if (!t || t->kind != NodeKind::BuiltinType) return 0;
-        const bool is_unsigned = (t->type_modifiers & kTypeModUnsigned) != 0;
+        if (const std::optional<target::IntKind> k = semantics::int_kind_of(*t)) {
+            if (out_is_arithmetic) *out_is_arithmetic = true;
+            return semantics::int_is_signed(*k, st.target()) ? +1 : -1;
+        }
         switch (t->keyword_id) {
-            case KeywordId::Char:
-            case KeywordId::Short:
-            case KeywordId::Int:
-            case KeywordId::Long: {
-                if (out_is_arithmetic) *out_is_arithmetic = true;
-                return is_unsigned ? -1 : +1;
-            }
             case KeywordId::Float:
             case KeywordId::Double: {
                 if (out_is_arithmetic) *out_is_arithmetic = true;
                 return +1;
-            }
-            case KeywordId::Bool: {
-                if (out_is_arithmetic) *out_is_arithmetic = true;
-                return -1;  // bool counts as unsigned for is_signed
-            }
-            case KeywordId::Char8T:
-            case KeywordId::Char16T:
-            case KeywordId::Char32T:
-            case KeywordId::WCharT: {
-                if (out_is_arithmetic) *out_is_arithmetic = true;
-                return -1;  // wide-char variants are unsigned
             }
             default:
                 return 0;
@@ -2994,26 +2980,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_bool_lit(types_equal(*lhs, *rhs), call);
     }
     if (name == "__is_integral") {
-        // [basic.fundamental] integer types: bool, char family, short,
-        // int, long, long long (signed + unsigned variants — all
-        // share BuiltinType + keyword + signedness modifier).
+        // [basic.fundamental] integer types: every kind the ONE mapping
+        // names (bool, the character types, short, int, long, long long,
+        // signed and unsigned).
         const Node* t = strip_cv(args.children[0].get());
-        bool ok = false;
-        if (t && t->kind == NodeKind::BuiltinType) {
-            switch (t->keyword_id) {
-                case KeywordId::Bool:
-                case KeywordId::Char:
-                case KeywordId::Char8T:
-                case KeywordId::Char16T:
-                case KeywordId::Char32T:
-                case KeywordId::WCharT:
-                case KeywordId::Short:
-                case KeywordId::Int:
-                case KeywordId::Long:
-                    ok = true; break;
-                default: break;
-            }
-        }
+        const bool ok = t && semantics::int_kind_of(*t).has_value();
         return make_bool_lit(ok, call);
     }
     if (name == "__is_floating_point") {

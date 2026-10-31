@@ -4,6 +4,7 @@
 #include "lexer/token.h"
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
@@ -27,58 +28,50 @@ DiagnosticLocation loc_of(const Node& n) {
     return loc;
 }
 
-// The fundamental arithmetic types this pass is willing to rank. Each
-// entry is a distinct C++ type, so "same enumerator" *is* "same type" —
-// which keeps `long` and `long long` (identical widths on the LP64 target
-// the interpreter models) from collapsing into one.
-//
-// `char8_t` / `char16_t` / `char32_t` / `wchar_t`, `long double` and the
-// extended floating types are deliberately absent: their promotion targets
-// do not follow the simple rules below, and mis-ranking a promotion would
-// turn a well-formed call into a false ambiguity report.
-enum class Arith {
-    Bool,
-    Char, SChar, UChar,
-    Short, UShort,
-    Int, UInt,
-    Long, ULong,
-    LongLong, ULongLong,
-    Float, Double,
+// The fundamental arithmetic types this pass is willing to rank: every
+// integer KIND (T2, #2300 — the ONE mapping, `semantics::int_kind_of`),
+// `float` and `double`. Each value is a distinct C++ type, so "same
+// value" *is* "same type" — which keeps `long` and `long long` (identical
+// widths on LP64) from collapsing into one. `long double` and the
+// extended floating types are deliberately absent: this pass ranks only
+// the conversions it mirrors exactly.
+struct Arith {
+    enum class Cat : std::uint8_t { Integer, Float, Double };
+    Cat cat = Cat::Integer;
+    target::IntKind ik = target::IntKind::Int;
+
+    static Arith integer(target::IntKind k) { return Arith{Cat::Integer, k}; }
+    static Arith floating() { return Arith{Cat::Float, target::IntKind::Int}; }
+    static Arith dbl() { return Arith{Cat::Double, target::IntKind::Int}; }
+    bool operator==(const Arith& o) const {
+        return cat == o.cat && (cat != Cat::Integer || ik == o.ik);
+    }
+    bool operator!=(const Arith& o) const { return !(*this == o); }
+    // A stable small integer per type (for `arith_signature`'s return).
+    int id() const {
+        return cat == Cat::Integer ? static_cast<int>(ik)
+                                   : static_cast<int>(target::kIntKindCount)
+                                         + static_cast<int>(cat);
+    }
 };
 
-bool is_floating(Arith a) { return a == Arith::Float || a == Arith::Double; }
+bool is_floating(Arith a) { return a.cat != Arith::Cat::Integer; }
 
-// `bool` is deliberately *not* unsigned here: `overload.cpp`'s
-// `is_unsigned_int` keys off the `unsigned` modifier bit, which `bool`
-// never carries, and this pass must agree with the picker it reports on.
+// The TARGET's signedness of the kind — what `overload.cpp`'s
+// `is_unsigned_int` answers, so this pass agrees with the picker it
+// reports on (`bool` is an unsigned kind there too).
 bool is_unsigned(Arith a) {
-    switch (a) {
-        case Arith::UChar:
-        case Arith::UShort:
-        case Arith::UInt:
-        case Arith::ULong:
-        case Arith::ULongLong:
-            return true;
-        default:
-            return false;
-    }
+    return !is_floating(a)
+        && !semantics::int_is_signed(a.ik, semantics::compilation_target());
 }
 
-// `arg -> param` is an integral promotion ([conv.prom]): everything
-// narrower than `int` promotes to plain (signed) `int`.
+// `arg -> param` is an integral promotion ([conv.prom]): `param` is the
+// ONE promotion rule's answer for `arg` — the same predicate
+// `overload.cpp`'s `is_integral_promotion` asks.
 bool integral_promotion(Arith src, Arith dst) {
-    if (dst != Arith::Int) return false;
-    switch (src) {
-        case Arith::Bool:
-        case Arith::Char:
-        case Arith::SChar:
-        case Arith::UChar:
-        case Arith::Short:
-        case Arith::UShort:
-            return true;
-        default:
-            return false;
-    }
+    if (is_floating(src) || is_floating(dst) || src == dst) return false;
+    return semantics::promoted_int_kind(src.ik, semantics::compilation_target())
+        == dst.ik;
 }
 
 // Conversion-sequence rank, mirroring `overload.cpp`'s ladder (exact 0,
@@ -96,9 +89,11 @@ constexpr int kSubBoolean     = 4;   // numeric -> `bool` ([over.ics.rank]/3.3)
 
 int ics_rank(Arith src, Arith dst) {
     if (src == dst) return kExact;
-    if (dst == Arith::Bool) return kConversion + kSubBoolean;
+    if (dst == Arith::integer(target::IntKind::Bool)) {
+        return kConversion + kSubBoolean;
+    }
     if (integral_promotion(src, dst)) return kPromotion;
-    if (src == Arith::Float && dst == Arith::Double) return kPromotion;
+    if (src == Arith::floating() && dst == Arith::dbl()) return kPromotion;
     if (!is_floating(src) && !is_floating(dst)) {
         return kConversion + (is_unsigned(src) == is_unsigned(dst)
                                   ? kSubSignSame : kSubSignChanges);
@@ -106,50 +101,25 @@ int ics_rank(Arith src, Arith dst) {
     return kConversion + kSubCrossFamily;
 }
 
-// A `BuiltinType` node reduced to an `Arith`, or "not one of ours".
-// An explicit `signed` on the `int` family is rejected rather than folded
-// into the plain type: `overload.cpp` compares modifier bits, so `signed
-// int` and `int` rank differently there, and this pass must not disagree.
+// A `BuiltinType` node reduced to an `Arith`, or "not one of ours":
+// through the ONE mapping for the integer kinds; `float` and `double`
+// (no modifier) for the floating ones.
 bool classify_arith(const Node* t, Arith& out) {
     if (!t || t->kind != NodeKind::BuiltinType) return false;
-    const std::uint8_t m = t->type_modifiers;
-    const bool uns = (m & kTypeModUnsigned) != 0;
-    const bool sgn = (m & kTypeModSigned) != 0;
-    const bool shrt = (m & kTypeModShort) != 0;
-    const bool lng = (m & kTypeModLong) != 0;
-    const bool llng = (m & kTypeModLongLong) != 0;
-    if (uns && sgn) return false;
-
-    switch (t->keyword_id) {
-        case KeywordId::Bool:
-            if (m != 0) return false;
-            out = Arith::Bool;
-            return true;
-        case KeywordId::Char:
-            if (shrt || lng || llng) return false;
-            out = uns ? Arith::UChar : (sgn ? Arith::SChar : Arith::Char);
-            return true;
-        case KeywordId::Int: {
-            if (sgn) return false;
-            if (shrt && (lng || llng)) return false;
-            if (lng && llng) return false;
-            if (shrt) out = uns ? Arith::UShort : Arith::Short;
-            else if (llng) out = uns ? Arith::ULongLong : Arith::LongLong;
-            else if (lng) out = uns ? Arith::ULong : Arith::Long;
-            else out = uns ? Arith::UInt : Arith::Int;
-            return true;
-        }
-        case KeywordId::Float:
-            if (m != 0) return false;
-            out = Arith::Float;
-            return true;
-        case KeywordId::Double:
-            if (m != 0) return false;   // `long double` is out of scope
-            out = Arith::Double;
-            return true;
-        default:
-            return false;
+    if (const std::optional<target::IntKind> k = semantics::int_kind_of(*t)) {
+        out = Arith::integer(*k);
+        return true;
     }
+    if (t->type_modifiers != 0) return false;   // `long double` is out of scope
+    if (t->keyword_id == KeywordId::Float) {
+        out = Arith::floating();
+        return true;
+    }
+    if (t->keyword_id == KeywordId::Double) {
+        out = Arith::dbl();
+        return true;
+    }
+    return false;
 }
 
 using ast_helpers::peel_parens;   // #1052 D1 — one definition
@@ -163,10 +133,6 @@ using ast_helpers::peel_parens;   // #1052 D1 — one definition
 // that is not `BuiltinType` alike.
 using ast_helpers::peel_cv;
 
-bool fits_int(std::int64_t v) {
-    return v >= -(std::int64_t{1} << 31) && v <= (std::int64_t{1} << 31) - 1;
-}
-
 // The type of an argument expression, when the pass can name it exactly.
 // Literals carry their suffix in `type_modifiers` / `keyword_id`; a plain
 // identifier must resolve to exactly one variable or parameter whose
@@ -176,40 +142,32 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st, Arith& out) {
     if (!e) return false;
     switch (e->kind) {
         case NodeKind::IntegerLit: {
-            if (!e->ud_suffix.empty()) return false;
-            const std::uint8_t m = e->type_modifiers;
-            const bool uns = (m & kTypeModUnsigned) != 0;
-            if (m & kTypeModLongLong) {
-                out = uns ? Arith::ULongLong : Arith::LongLong;
-            } else if (m & kTypeModLong) {
-                out = uns ? Arith::ULong : Arith::Long;
-            } else {
-                // A decimal literal too wide for `int` takes the next type
-                // that holds it ([lex.icon]) — a rule the picker does not
-                // model, so such a literal is simply not judged.
-                if (!fits_int(e->int_value)) return false;
-                out = uns ? Arith::UInt : Arith::Int;
-            }
+            // [lex.icon]/3 — the ONE literal-typing rule, which the
+            // picker (deduce.cpp's `infer_type`) asks too.
+            const std::optional<target::IntKind> k =
+                semantics::integer_literal_kind_of(
+                    *e, semantics::compilation_target());
+            if (!k) return false;
+            out = Arith::integer(*k);
             return true;
         }
         case NodeKind::FloatLit:
             if (!e->ud_suffix.empty()) return false;
             if (e->keyword_id == KeywordId::Float) {
-                out = Arith::Float;
+                out = Arith::floating();
                 return true;
             }
             if (e->keyword_id == KeywordId::Double && e->type_modifiers == 0) {
-                out = Arith::Double;
+                out = Arith::dbl();
                 return true;
             }
             return false;   // `long double`
         case NodeKind::CharLit:
             if (!e->ud_suffix.empty()) return false;
-            if (e->keyword_id != KeywordId::Char) return false;
-            out = Arith::Char;
+            out = Arith::integer(semantics::character_literal_kind_of(*e));
             return true;
         case NodeKind::BoolLit:
-            out = Arith::Bool;
+            out = Arith::integer(target::IntKind::Bool);
             return true;
         case NodeKind::NameRef: {
             if (e->text.empty()) return false;
@@ -488,7 +446,7 @@ bool arith_signature(const Node& fn, std::vector<Arith>& params, int& ret) {
     if (!body || body->kind != NodeKind::Block) return false;
     Arith a;
     if (classify_arith(rt, a)) {
-        ret = static_cast<int>(a);
+        ret = a.id();
     } else if (rt->kind == NodeKind::BuiltinType
                && rt->keyword_id == KeywordId::Void && rt->type_modifiers == 0) {
         ret = -1;

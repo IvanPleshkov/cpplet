@@ -1,6 +1,7 @@
 #include "ir/ir.h"
 
 #include "parser/ast.h"   // `Module::synth_ast_nodes` destroys `::Node`s
+#include "target/target.h"
 
 #include <cstdlib>
 #include <functional>
@@ -51,6 +52,27 @@ TypePtr TypeArena::int_t(std::uint8_t bits, bool sgn) {
     t->int_.bits = bits;
     t->int_.sgn = sgn;
     return t;
+}
+
+TypePtr int_type_of_kind(Module& m, ::target::IntKind k) {
+    if (k == ::target::IntKind::Bool) return m.types.bool_t();
+    const ::target::TargetInfo& ti = m.target.info;
+    return m.types.int_t(static_cast<std::uint8_t>(ti.int_rep(k).width_bits),
+                         ti.is_signed(k));
+}
+
+TypePtr float_type_of_kind(Module& m, ::target::FloatKind k) {
+    switch (k) {
+        case ::target::FloatKind::Float:      return m.types.float_t(32);
+        case ::target::FloatKind::Double:     return m.types.float_t(64);
+        case ::target::FloatKind::LongDouble: return m.types.float_t(128);
+        case ::target::FloatKind::Float16:    return m.types.float_t(16);
+        // `__bf16` is 16 bits like _Float16 (different layout, same IR
+        // carrier until T3/T5 key floats by kind and format).
+        case ::target::FloatKind::BFloat16:   return m.types.float_t(16);
+        case ::target::FloatKind::Float128:   return m.types.float_t(128);
+    }
+    return nullptr;
 }
 
 TypePtr TypeArena::float_t(std::uint8_t bits) {

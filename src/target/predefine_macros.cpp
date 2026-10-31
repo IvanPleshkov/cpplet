@@ -34,20 +34,6 @@ namespace {
 
 std::string str(long long v) { return std::to_string(v); }
 
-// The unsigned counterpart of a signed kind ([basic.fundamental]/2).
-IntKind unsigned_of(IntKind k) {
-    switch (k) {
-    case IntKind::Char:
-    case IntKind::SChar: return IntKind::UChar;
-    case IntKind::Short: return IntKind::UShort;
-    case IntKind::Int: return IntKind::UInt;
-    case IntKind::Long: return IntKind::ULong;
-    case IntKind::LongLong: return IntKind::ULongLong;
-    case IntKind::Int128: return IntKind::UInt128;
-    default: return k;
-    }
-}
-
 class Emitter {
 public:
     Emitter(const TargetInfo& t, MacroSink& sink) : t_(t), sink_(sink) {}
@@ -295,8 +281,8 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     em.type("SIG_ATOMIC", sig_atomic_type);
     // char16_t / char32_t have uint_least16_t / uint_least32_t as their
     // underlying types ([basic.fundamental]/9).
-    em.type("CHAR16", unsigned_of(int_least[1]));
-    em.type("CHAR32", unsigned_of(int_least[2]));
+    em.type("CHAR16", unsigned_counterpart(int_least[1]));
+    em.type("CHAR32", unsigned_counterpart(int_least[2]));
 
     em.limits("SCHAR", IntKind::SChar, false);
     em.limits("SHRT", IntKind::Short, false);
@@ -335,24 +321,24 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     for (int i = 0; i < 4; ++i) {
         const std::string bits = n[i];
         em.type("INT" + bits, int_exact[i]);
-        em.type("UINT" + bits, unsigned_of(int_exact[i]));
+        em.type("UINT" + bits, unsigned_counterpart(int_exact[i]));
         em.limits("INT" + bits, int_exact[i], false);
-        em.limits("UINT" + bits, unsigned_of(int_exact[i]), false);
+        em.limits("UINT" + bits, unsigned_counterpart(int_exact[i]), false);
         em.constant_macro("INT" + bits, int_least[i]);
-        em.constant_macro("UINT" + bits, unsigned_of(int_least[i]));
+        em.constant_macro("UINT" + bits, unsigned_counterpart(int_least[i]));
         em.fmt("INT" + bits, int_exact[i]);
-        em.fmt("UINT" + bits, unsigned_of(int_exact[i]));
+        em.fmt("UINT" + bits, unsigned_counterpart(int_exact[i]));
         const char* const families[2] = {"LEAST", "FAST"};
         for (int f = 0; f < 2; ++f) {
             const IntKind k = f == 0 ? int_least[i] : int_fast[i];
             const std::string stem = std::string("INT_") + families[f] + bits;
             em.type(stem, k);
-            em.type("U" + stem, unsigned_of(k));
+            em.type("U" + stem, unsigned_counterpart(k));
             em.limits(stem, k, false);
-            em.limits("U" + stem, unsigned_of(k), false);
+            em.limits("U" + stem, unsigned_counterpart(k), false);
             em.width_of(stem, k);
             em.fmt(stem, k);
-            em.fmt("U" + stem, unsigned_of(k));
+            em.fmt("U" + stem, unsigned_counterpart(k));
         }
     }
     em.constant_macro("INTMAX", intmax_type);

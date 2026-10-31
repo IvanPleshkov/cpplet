@@ -2726,9 +2726,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                                                lt, rt));
             break;
         case BinOp::Sub:
-            // `p - i` → pointer; `p - q` → ptrdiff (int).
+            // `p - i` → pointer; `p - q` → std::ptrdiff_t
+            // ([expr.add]/5), the target's `ptrdiff_type` (#2290: it
+            // was a 32-bit `int`).
             if (l_ptr && r_ptr) {
-                out->type = module_->types.int_t(32, true);
+                out->type = int_type_of_kind(*module_,
+                                             module_->target.info.ptrdiff_type);
             } else if (l_ptr) {
                 out->type = lt;
             } else {
@@ -4222,9 +4225,11 @@ IrNodePtr Lowerer::static_member_value_in_class(Class* cls,
             || !vd->children[2]) continue;
         const Node& init = *vd->children[2];
         if (init.kind == NodeKind::IntegerLit) {
+            TypePtr t = literal_type(init);
+            if (!t) continue;
             auto out = make_node(IrKind::IntConst, src);
             out->int_value = init.int_value;
-            out->type = module_->types.int_t(32, true);
+            out->type = t;
             return out;
         }
         if (init.kind == NodeKind::BoolLit) {
@@ -4234,9 +4239,11 @@ IrNodePtr Lowerer::static_member_value_in_class(Class* cls,
             return out;
         }
         if (init.kind == NodeKind::FloatLit) {
+            TypePtr t = literal_type(init);
+            if (!t) continue;
             auto out = make_node(IrKind::FloatConst, src);
             out->float_value = init.float_value;
-            out->type = module_->types.float_t(64);
+            out->type = t;
             return out;
         }
     }

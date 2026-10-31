@@ -832,64 +832,26 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
     auto& a = module_->types;
     switch (t.kind) {
         case NodeKind::BuiltinType: {
-            const bool is_unsigned =
-                (t.type_modifiers & kTypeModUnsigned) != 0;
-            const bool is_short =
-                (t.type_modifiers & kTypeModShort) != 0;
-            const bool is_long =
-                (t.type_modifiers & kTypeModLong) != 0;
-            const bool is_longlong =
-                (t.type_modifiers & kTypeModLongLong) != 0;
+            // T2 (#2300) — the ONE mapping (`semantics::int_kind_of` /
+            // `float_kind_of`) and the module's target: no keyword ->
+            // width table here. An integer kind's width and signedness
+            // are the target's (`long` is 64 bits on LP64, 32 on ILP32;
+            // plain `char` and `wchar_t` are signed on x86); a floating
+            // kind is the IR's one floating table (`float_type_of_kind`).
+            if (const std::optional<target::IntKind> k =
+                    semantics::int_kind_of(t)) {
+                return int_type_of_kind(*module_, *k);
+            }
+            if (const std::optional<target::FloatKind> f =
+                    semantics::float_kind_of(t, module_->target.info)) {
+                return float_type_of_kind(*module_, *f);
+            }
             switch (t.keyword_id) {
                 case KeywordId::Void:    return a.void_t();
-                case KeywordId::Bool:    return a.bool_t();
-                case KeywordId::Int: {
-                    // C++ integer width hierarchy: `short int`/`short`
-                    // is 16-bit, plain `int` is 32-bit, `long int`
-                    // and `long long int` are 64-bit. Plain `signed`/
-                    // `unsigned` defaults to 32-bit. Sign comes from
-                    // the explicit modifier (signed default).
-                    std::uint8_t bits = 32;
-                    if (is_short) bits = 16;
-                    else if (is_longlong || is_long) bits = 64;
-                    return a.int_t(bits, !is_unsigned);
-                }
-                case KeywordId::Short:
-                    return a.int_t(16, !is_unsigned);
-                case KeywordId::Long:
-                    return a.int_t(64, !is_unsigned);
-                case KeywordId::Char: {
-                    // `char` is implementation-defined signed/unsigned;
-                    // cpplet treats plain `char` as signed (matches the
-                    // common Linux/macOS x86_64 ABI). `unsigned char` /
-                    // `signed char` honor the modifier explicitly.
-                    const bool sgn =
-                        !is_unsigned;
-                    return a.int_t(8, sgn);
-                }
-                case KeywordId::Char8T:  return a.int_t(8, false);
-                case KeywordId::Char16T: return a.int_t(16, false);
-                case KeywordId::Char32T: return a.int_t(32, false);
-                case KeywordId::WCharT:  return a.int_t(32, true);
-                case KeywordId::Float: {
-                    // `long double` carries `KeywordId::Float` plus
-                    // kTypeModLong (cpplet's parser folds it that way),
-                    // mapped to 80-bit (x86) but we use 128 for cpplet.
-                    if (is_long) return a.float_t(128);
-                    return a.float_t(32);
-                }
-                case KeywordId::Double: {
-                    if (is_long) return a.float_t(128);
-                    return a.float_t(64);
-                }
-                // C++23 extended FP types — map to the natural bit
-                // width. `__bf16` is 16 bits like _Float16 (different
-                // layout but same IR carrier here).
-                case KeywordId::Float16:  return a.float_t(16);
-                case KeywordId::Float32:  return a.float_t(32);
-                case KeywordId::Float64:  return a.float_t(64);
-                case KeywordId::Float128: return a.float_t(128);
-                case KeywordId::BFloat16: return a.float_t(16);
+                // `_Float32` / `_Float64` on a target whose `float` /
+                // `double` lacks their format (none described yet).
+                case KeywordId::Float32: return a.float_t(32);
+                case KeywordId::Float64: return a.float_t(64);
                 // #1314 — `std::nullptr_t`, i.e. `decltype(nullptr)`.
                 // The semantic side denotes it with the
                 // `BuiltinType(Nullptr)` sentinel (deduce.cpp's
@@ -1089,7 +1051,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 && t.children[0]
                 && (t.children[0]->kind == NodeKind::SizeofExpr
                      || t.children[0]->kind == NodeKind::SizeofType)) {
-                return a.int_t(64, /*is_signed=*/false);
+                return size_t_ir_type();
             }
             // `decltype(true ? declval<T>() : declval<U>())` —
             // the canonical `common_type<T, U>::type` trait shape.
@@ -2364,7 +2326,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             *edecl->ast_node, storage)) {
                         if (TypePtr ut = lower_type(*under)) return ut;
                     }
-                    return a.int_t(32, true);
+                    return int_type_of_kind(*module_, target::IntKind::Int);
                 }
             }
             const Declaration* d = resolve_class_decl(t);
@@ -2719,19 +2681,16 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             cur = next;
                             peeled = next;
                         }
-                        // Decltype(sizeof(X)) → unsigned long.
+                        // Decltype(sizeof(X)) → the target's size_t.
                         if (peeled
                             && peeled->kind == NodeKind::DecltypeExpr
                             && !peeled->children.empty()
                             && peeled->children[0]
                             && (peeled->children[0]->kind == NodeKind::SizeofExpr
                                  || peeled->children[0]->kind == NodeKind::SizeofType)) {
-                            auto bt = std::make_unique<Node>();
-                            bt->kind = NodeKind::BuiltinType;
-                            bt->keyword_id = KeywordId::Int;
-                            bt->type_modifiers =
-                                kTypeModUnsigned | kTypeModLong;
-                            peeled_args->children.push_back(std::move(bt));
+                            peeled_args->children.push_back(
+                                semantics::size_t_type_node(
+                                    *peeled, module_->target.info));
                             any_peeled = true;
                             continue;
                         }

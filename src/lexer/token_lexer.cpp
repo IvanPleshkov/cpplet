@@ -157,6 +157,7 @@ std::optional<IntegerValue> parse_integer_literal(std::string_view lexeme) {
     if (overflow && ud_suffix.empty()) return std::nullopt;
     IntegerValue value;
     value.magnitude_overflow = overflow;
+    value.non_decimal = base != 10;
     value.magnitude = magnitude;
     value.is_unsigned = is_unsigned;
     if (has_size) {

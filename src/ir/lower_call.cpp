@@ -175,7 +175,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     sz->type = (!opnew->params.empty() && opnew->params[0]
                  && opnew->params[0]->type)
                    ? opnew->params[0]->type
-                   : module_->types.int_t(64, false);
+                   : size_t_ir_type();
     call->children.push_back(std::move(sz));
     auto place = make_node(IrKind::Convert, n);
     place->type = ptr_t;
@@ -4024,7 +4024,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 auto out = make_node(IrKind::IntConst, n);
                 out->int_value = static_cast<std::int64_t>(
                     obj_ast.children.size());
-                out->type = module_->types.int_t(64, false);
+                out->type = size_t_ir_type();
                 return out;
             }
             if (method_ast.text == "begin"
@@ -4046,7 +4046,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 out->int_value = (method_ast.text == "end")
                     ? static_cast<std::int64_t>(obj_ast.children.size())
                     : 0;
-                out->type = module_->types.int_t(64, false);
+                out->type = size_t_ir_type();
                 return out;
             }
         }

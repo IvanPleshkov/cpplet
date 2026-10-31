@@ -3,6 +3,7 @@
 #include "semantics/adl.h"
 #include "semantics/canonical_name.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/builtin_operand_conversion.h"
 #include "semantics/fold_constants.h"
 
@@ -82,7 +83,7 @@ NodePtr make_builtin(KeywordId kw, const Node& loc_src) {
 
 // `decltype(sizeof(...))` — the canonical underlying type of
 // `std::size_t` (`<cstddef>` defines `using size_t =
-// decltype(sizeof(0));`). cpplet folds `sizeof` to a 64-bit unsigned.
+// decltype(sizeof(0));`), the target's `size_type` (T2).
 bool is_sizeof_decltype(const Node& n) {
     return n.kind == NodeKind::DecltypeExpr
         && !n.children.empty() && n.children[0]
@@ -90,14 +91,14 @@ bool is_sizeof_decltype(const Node& n) {
             || n.children[0]->kind == NodeKind::SizeofType);
 }
 
-// cpplet's `size_t` spelled as a BuiltinType: `unsigned long`. Same
-// node shape overload.cpp's `size_t_builtin_node` uses, so the two
-// layers agree on what a `size_t`-typed expression converts like.
+// The target's `size_t` spelled as a BuiltinType (T2, #2300: the
+// `size_type` kind, `unsigned long` on LP64, `unsigned int` on ILP32) —
+// the ONE node `size_t_type_node` builds, which overload.cpp's
+// `size_t_builtin_node` builds too, so the two layers agree on what a
+// `size_t`-typed expression converts like.
 NodePtr make_size_t_builtin(const Node& loc_src) {
-    NodePtr n = make_builtin(KeywordId::Int, loc_src);
-    n->type_modifiers =
-        static_cast<std::uint8_t>(kTypeModUnsigned | kTypeModLong);
-    return n;
+    return semantics::size_t_type_node(loc_src,
+                                       semantics::compilation_target());
 }
 
 // #1049 A3 — the AS-REGISTERED receiver-key speller IS the engine.
@@ -488,7 +489,7 @@ void peel_arith_operand_type(NodePtr& t, const Node& loc_src) {
     // lvalue-to-rvalue conversion ([conv.lval]/2) drops the reference
     // and the TOP-LEVEL cv-qualifiers before [expr.arith.conv] runs,
     // so `const std::size_t k` is an `unsigned long` operand. Without
-    // this peel `arith_rank_of` saw a `QualifiedType` / `ReferenceType`
+    // this peel `arith_operand_kind` saw a `QualifiedType` / `ReferenceType`
     // node, answered -1, and the whole BinaryOp came back UNTYPED —
     // `v[i + k]` then ranked identically against both `operator[]`
     // overloads, `resolve_operator` pinned neither, and the enclosing
@@ -543,99 +544,67 @@ void reduce_arith_alias_template_ids(NodePtr& ty, SymbolTable& st,
 // ---- the [expr.arith.conv] ladder, shared by every operator that
 // ---- performs the usual arithmetic conversions
 //
-// Conversion RANK, modelled as an ordinal. Narrow integers (bool / char /
-// short) all score 3 alongside `int` because the integral promotions turn
-// them into `int` before the conversions run. -1 = not a fundamental
-// arithmetic type, i.e. the ladder does not apply.
+// T2 (#2300) — over KINDS: an operand type is read through the ONE
+// mapping (`int_kind_of` / `float_kind_of`, builtin_kinds.h) and the
+// integer half is the ONE [conv.prom] + [expr.arith.conv]/1.5 rule
+// (`promoted_int_kind`, `usual_arithmetic_int_kind`), whose "the signed
+// type can represent every value of the unsigned one" leg is the
+// target's WIDTH comparison — `long + unsigned int` is `long` on LP64 and
+// `unsigned long` on ILP32. Before T2 this was a keyword-ordinal ladder
+// that answered that leg as "the higher rank wins" (true on LP64 only)
+// and declined every character type (`L'a' + 1` was untyped).
 //
-// These three used to be lambdas inside `infer_type`'s BinaryOp / UnaryOp
+// These used to be lambdas inside `infer_type`'s BinaryOp / UnaryOp
 // case. They are at file scope since #898, when the CONDITIONAL operator
 // turned out to need the very same conversions on its two arms
-// ([expr.cond]/7) — one rank table, so a rank fixed here (e.g. #864's
-// unsigned bit) reaches every operator that uses it at once.
-int arith_rank_of(const Node& t) {
-    if (t.kind != NodeKind::BuiltinType) return -1;
-    switch (t.keyword_id) {
-        case KeywordId::Bool:
-        case KeywordId::Char:
-            return 3;   // promoted to int
-        case KeywordId::Short:
-            return 3;   // promoted to int
-        case KeywordId::Int: {
-            if (t.type_modifiers & kTypeModShort) return 3;
-            if (t.type_modifiers & kTypeModLongLong) return 5;
-            if (t.type_modifiers & kTypeModLong) return 4;
-            return 3;
+// ([expr.cond]/7) — one rule, so a fix here reaches every operator that
+// uses it at once.
+struct ArithOperandKind {
+    bool is_float = false;
+    target::IntKind ik = target::IntKind::Int;
+    target::FloatKind fk = target::FloatKind::Double;
+};
+
+// The arithmetic kind of a (peeled) operand type, or nullopt when the
+// ladder does not apply: not a BuiltinType, `void`, or a C++23 extended
+// floating type, whose ranks ([conv.rank]/2) this ladder does not model.
+std::optional<ArithOperandKind> arith_operand_kind(const Node& t) {
+    if (const std::optional<target::IntKind> k = semantics::int_kind_of(t)) {
+        ArithOperandKind a;
+        a.ik = *k;
+        return a;
+    }
+    if (t.kind == NodeKind::BuiltinType
+        && (t.keyword_id == KeywordId::Float
+            || t.keyword_id == KeywordId::Double)) {
+        if (const std::optional<target::FloatKind> f = semantics::float_kind_of(
+                t, semantics::compilation_target())) {
+            ArithOperandKind a;
+            a.is_float = true;
+            a.fk = *f;
+            return a;
         }
-        case KeywordId::Long:
-            return 4;
-        case KeywordId::Float:  return 6;
-        case KeywordId::Double:
-            return (t.type_modifiers & kTypeModLong) ? 8 : 7;
-        default: return -1;
+    }
+    return std::nullopt;
+}
+
+// [conv.rank]/2 for the three standard floating types.
+int floating_rank(target::FloatKind f) {
+    switch (f) {
+        case target::FloatKind::Float:      return 0;
+        case target::FloatKind::Double:     return 1;
+        case target::FloatKind::LongDouble: return 2;
+        default:                            return -1;
     }
 }
 
-// [expr.arith.conv]/1.5 — the UNSIGNED-ness of the winning operand
-// survives the ladder, but only for the types the integral promotions
-// leave alone: `unsigned int` and wider. `bool` / `char` / `short` promote
-// to SIGNED `int` (it represents every one of their values), so they never
-// contribute the bit. #864: the ladder only started answering for `size_t`
-// operands with the alias/decltype peel above, and dropping the bit there
-// would have made `i + 1` deduce `T = long` off a `size_t` — a WRONG type
-// where the old behaviour was merely no type at all.
-bool arith_stays_unsigned(const Node& t) {
-    if (t.kind != NodeKind::BuiltinType) return false;
-    if ((t.type_modifiers & kTypeModUnsigned) == 0) return false;
-    switch (t.keyword_id) {
-        case KeywordId::Int:
-            return (t.type_modifiers & kTypeModShort) == 0;
-        case KeywordId::Long:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// Spell the `BuiltinType` node for a rank `arith_rank_of` produced. A rank
-// the switch does not name hands back a copy of `fallback` — the caller's
-// own best guess at the type.
-NodePtr make_canonical_arith(int rank, const Node& src, const Node& fallback,
-                             bool is_unsigned) {
-    auto t = std::make_unique<Node>();
-    t->kind = NodeKind::BuiltinType;
-    t->start_loc = src.start_loc;
-    t->end_loc = src.end_loc;
-    const std::uint8_t uns =
-        is_unsigned ? kTypeModUnsigned : std::uint8_t{0};
-    switch (rank) {
-        case 3:
-            t->keyword_id = KeywordId::Int;
-            t->type_modifiers = uns;
-            return t;
-        case 4:
-            t->keyword_id = KeywordId::Int;
-            t->type_modifiers =
-                static_cast<std::uint8_t>(kTypeModLong | uns);
-            return t;
-        case 5:
-            t->keyword_id = KeywordId::Int;
-            t->type_modifiers =
-                static_cast<std::uint8_t>(kTypeModLongLong | uns);
-            return t;
-        case 6:
-            t->keyword_id = KeywordId::Float;
-            return t;
-        case 7:
-            t->keyword_id = KeywordId::Double;
-            return t;
-        case 8:
-            t->keyword_id = KeywordId::Double;
-            t->type_modifiers = kTypeModLong;
-            return t;
-        default:
-            return deep_copy(fallback);
-    }
+// The PROMOTED type of one arithmetic operand ([conv.prom] for an
+// integer kind; a floating one is unchanged), as a fresh node.
+NodePtr promoted_arith_type(const ArithOperandKind& a, const Node& loc_src) {
+    if (a.is_float) return semantics::float_kind_type_node(a.fk, loc_src);
+    return semantics::int_kind_type_node(
+        semantics::promoted_int_kind(a.ik, semantics::compilation_target()),
+        loc_src);
 }
 
 // The composite type of two operands under the usual arithmetic
@@ -645,22 +614,29 @@ NodePtr make_canonical_arith(int rank, const Node& src, const Node& fallback,
 // `l` / `r` must already have been through `peel_arith_operand_type`.
 NodePtr usual_arith_result_type(const Node& l, const Node& r,
                                 const Node& loc_src) {
-    const int lr = arith_rank_of(l);
-    const int rr = arith_rank_of(r);
-    if (lr < 0 || rr < 0) return nullptr;
-    int result_rank = lr > rr ? lr : rr;
-    // Only an operand AT the winning rank can contribute the unsigned
-    // bit: a wider SIGNED type represents every value of a narrower
-    // unsigned one, so `long + unsigned int` is `long`.
-    const bool uns = (lr == result_rank && arith_stays_unsigned(l))
-                     || (rr == result_rank && arith_stays_unsigned(r));
-    if (result_rank < 3) result_rank = 3;   // promote to int
-    return make_canonical_arith(result_rank, loc_src, lr > rr ? l : r, uns);
+    const std::optional<ArithOperandKind> a = arith_operand_kind(l);
+    const std::optional<ArithOperandKind> b = arith_operand_kind(r);
+    if (!a || !b) return nullptr;
+    if (a->is_float || b->is_float) {
+        // [expr.arith.conv]/1.2-1.4: the floating operand of greater
+        // rank; an integer operand converts to the floating one.
+        if (a->is_float && b->is_float) {
+            return semantics::float_kind_type_node(
+                floating_rank(a->fk) >= floating_rank(b->fk) ? a->fk : b->fk,
+                loc_src);
+        }
+        return semantics::float_kind_type_node(a->is_float ? a->fk : b->fk,
+                                               loc_src);
+    }
+    return semantics::int_kind_type_node(
+        semantics::usual_arithmetic_int_kind(a->ik, b->ik,
+                                             semantics::compilation_target()),
+        loc_src);
 }
 
 // [expr.arith.conv]/1 + [conv.prom]/3-4 — an operand of UNSCOPED
 // enumeration type undergoes the integral promotions before the usual
-// arithmetic conversions run. `arith_rank_of` knows only BuiltinTypes,
+// arithmetic conversions run. `arith_operand_kind` knows only BuiltinTypes,
 // so before this every `K + 2` over an enumerator came back UNTYPED —
 // and with it the `auto` return of any function or lambda returning one
 // (#1606: `[] { return K + z; }` inside a class, template or not). The
@@ -720,8 +696,56 @@ void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
     if (!under) return;   // values do not fold: no guess, the ladder declines
     NodePtr u = deep_copy(*under);
     peel_arith_operand_type(u, loc_src);
-    if (!u || arith_rank_of(*u) < 0) return;
+    if (!u || !arith_operand_kind(*u)) return;
     t = std::move(u);
+}
+
+// [conv.prom]/5 — an operand that NAMES a bit-field (`s.x`, `p->x`, an
+// implicit-`this` member `x`, cv / parens peeled by the caller) promotes
+// by its WIDTH, not by its declared type: to `int` if `int` holds every
+// value of the field, else `unsigned int` if that does, else not at all
+// (`promoted_bit_field_kind`, the ONE rule — T2, #2300). So `unsigned x :
+// 3` is an `int` in arithmetic, where its declared `unsigned` made the
+// ladder answer `unsigned` (g++: int). `t` is the operand's inferred,
+// already-peeled type; it is replaced only for an integer kind (a
+// bit-field of enumeration type promotes as its type does, /5 last
+// sentence) whose width folds. Every other operand is left alone.
+void promote_bit_field_operand(NodePtr& t, const Node& e, SymbolTable& st,
+                               const Scope* scope,
+                               const InstanceRegistry* registry) {
+    if (!t) return;
+    const Node* x = &e;
+    while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    if (!x) return;
+    const Declaration* d = nullptr;
+    if (x->kind == NodeKind::MemberAccess) {
+        d = member_access_field_decl(*x, st, scope, registry);
+    } else if (x->kind == NodeKind::NameRef) {
+        d = x->resolved_decl;
+    } else if (x->kind == NodeKind::QualifiedName && !x->children.empty()
+               && x->children.back()) {
+        d = x->resolved_decl ? x->resolved_decl
+                             : x->children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node
+        || d->ast_node->kind != NodeKind::BitFieldDecl) {
+        return;
+    }
+    const Node& bf = *d->ast_node;   // (Type, Name, Width)
+    if (bf.children.size() < 3 || !bf.children[1] || !bf.children[2]
+        || bf.children[1]->kind != NodeKind::NameRef) {
+        return;
+    }
+    const std::optional<std::int64_t> w = semantics::nttp_value(*bf.children[2]);
+    if (!w || *w <= 0) return;
+    const std::optional<target::IntKind> k = semantics::int_kind_of(*t);
+    if (!k) return;
+    if (const std::optional<target::IntKind> p = semantics::promoted_bit_field_kind(
+            *k, static_cast<unsigned>(*w), semantics::compilation_target())) {
+        t = semantics::int_kind_type_node(*p, e);
+    }
 }
 
 // For a Declaration that's a Variable / Parameter / Field, the AST
@@ -736,9 +760,13 @@ const Node* type_slot_of(const Declaration& d) {
     if (d.synthesized_type) return d.synthesized_type.get();
     if (!d.ast_node) return nullptr;
     const Node& n = *d.ast_node;
+    // A BIT-FIELD has its declared type too ([class.bit]/1, [expr.ref]:
+    // `s.x` of `unsigned x : 3` is an `unsigned int` lvalue) — its WIDTH
+    // only matters to the promotion (`promote_bit_field_operand`).
     if (n.kind == NodeKind::VarDecl
         || n.kind == NodeKind::ParamDecl
-        || n.kind == NodeKind::FieldDecl) {
+        || n.kind == NodeKind::FieldDecl
+        || n.kind == NodeKind::BitFieldDecl) {
         if (!n.children.empty()) return n.children[0].get();
     }
     return nullptr;
@@ -3388,30 +3416,19 @@ NodePtr infer_type(const Node& expr,
         case NodeKind::ThisExpr:
             return infer_this_type(expr, scope);
         case NodeKind::IntegerLit: {
-            // Honour the literal's lexed suffix so `0u`, `0ul`,
-            // `0ull` round-trip as their declared types. Template
-            // deduction reads this back to bind `T` correctly —
-            // without it `rotl(0x80000000u, 1)` deduces `T = int`
-            // and the shift goes through signed semantics.
-            NodePtr n = make_builtin(KeywordId::Int, expr);
-            n->type_modifiers = expr.type_modifiers;
-            // [lex.icon]: a value the 32-bit candidate can't hold
-            // takes the next type in the list — `5000000000u` is
-            // unsigned LONG, suffix notwithstanding. The IR side
-            // already widens (const_int_bits, lower_expr.cpp:55);
-            // without the same rule here `auto`/deduction typed the
-            // literal as a 32-bit unsigned, and the #245 width-honest
-            // compares then clamp its payload to 705032704.
-            if (!(n->type_modifiers & (kTypeModLong | kTypeModLongLong))) {
-                const std::int64_t v = expr.int_value;
-                const bool fits32 =
-                    (expr.type_modifiers & kTypeModUnsigned)
-                        ? (v >= 0 && v <= std::int64_t{4294967295})
-                        : (v >= std::int64_t{-2147483648}
-                           && v <= std::int64_t{2147483647});
-                if (!fits32) n->type_modifiers |= kTypeModLong;
-            }
-            return n;
+            // [lex.icon]/3 — the ONE literal-typing rule
+            // (builtin_kinds.h): the suffix, the base and the value on
+            // the compilation's target, so `0u`, `0ul`, `0ull` round-
+            // trip as their declared types, `5000000000u` is unsigned
+            // LONG on LP64 (`unsigned long long` on ILP32) and
+            // `0x80000000` is `unsigned int` (#2299). Template deduction
+            // reads this back to bind `T` — without the suffix
+            // `rotl(0x80000000u, 1)` deduced `T = int`.
+            const std::optional<target::IntKind> k =
+                semantics::integer_literal_kind_of(
+                    expr, semantics::compilation_target());
+            if (!k) return nullptr;
+            return semantics::int_kind_type_node(*k, expr);
         }
         case NodeKind::BoolLit:
             return make_builtin(KeywordId::Bool, expr);
@@ -3472,15 +3489,13 @@ NodePtr infer_type(const Node& expr,
             // `unsigned long`.
             return make_size_t_builtin(expr);
         case NodeKind::FloatLit: {
-            // Use the lexer-detected width: `3.14` → double, `3.14f` →
-            // float, `3.14L` → long double (encoded as
-            // BuiltinType=Double + kTypeModLong).
-            KeywordId prim = (expr.keyword_id == KeywordId::Float)
-                                ? KeywordId::Float
-                                : KeywordId::Double;
-            auto t = make_builtin(prim, expr);
-            t->type_modifiers = expr.type_modifiers;
-            return t;
+            // [lex.fcon]/1 — the ONE floating-literal rule
+            // (`floating_literal_kind_of`): `3.14` double, `3.14f`
+            // float, `3.14L` long double.
+            const std::optional<target::FloatKind> k =
+                semantics::floating_literal_kind_of(expr);
+            if (!k) return nullptr;
+            return semantics::float_kind_type_node(*k, expr);
         }
         case NodeKind::TemplateId: {
             // w73 — a template-id pinned to a FUNCTION template
@@ -4804,8 +4819,8 @@ NodePtr infer_type(const Node& expr,
             }
             // No resolved overload — apply the [expr.arith.conv]
             // usual-arithmetic-conversions ladder to BinaryOp /
-            // UnaryOp operands. The ladder itself (`arith_rank_of` /
-            // `arith_stays_unsigned` / `make_canonical_arith`, plus
+            // UnaryOp operands. The ladder itself (`arith_operand_kind` /
+            // `usual_arith_result_type` over the T2 kind rules, plus
             // the `peel_arith_operand_type` normaliser) lives at file
             // scope, because the CONDITIONAL operator performs the
             // very same conversions on its two arms ([expr.cond]/7)
@@ -5012,7 +5027,7 @@ NodePtr infer_type(const Node& expr,
                 // #902 — the same normaliser the BinaryOp ladder below
                 // runs on both its operands, and for the same reason:
                 // an alias chain hides the arithmetic type from
-                // `arith_rank_of`, which then answers -1 and the whole
+                // `arith_operand_kind`, which then answers -1 and the whole
                 // unary expression came back UNTYPED. `size_t` is the
                 // shape that matters — it bottoms out in
                 // `decltype(sizeof 0)` (#864) — so `+i` / `-i` / `~i`
@@ -5028,7 +5043,7 @@ NodePtr infer_type(const Node& expr,
                 // [conv.prom]/3-4 — the SAME promotion the BinaryOp arm
                 // asks (`promote_unscoped_enum_operand`), so `-A` / `~A`
                 // / `+A` is the enum's promoted type instead of untyped
-                // (`arith_rank_of` knows BuiltinTypes only). A scoped
+                // (`arith_operand_kind` knows BuiltinTypes only). A scoped
                 // enum keeps the null (its unary arithmetic is
                 // ill-formed); a user `operator-(E)` pinned on this
                 // node was answered above.
@@ -5038,13 +5053,13 @@ NodePtr infer_type(const Node& expr,
                     promote_unscoped_enum_operand(o, *expr.children[0], expr);
                 }
                 peel_arith_operand_type(o, expr);
-                int r = arith_rank_of(*o);
-                if (r < 0) return nullptr;
-                // Integer promotions apply to unary +/- / ~ on narrow
-                // ints; the result is at least `int`.
-                if (r < 3) r = 3;
-                return make_canonical_arith(r, expr, *o,
-                                            arith_stays_unsigned(*o));
+                promote_bit_field_operand(o, *expr.children[0], st, scope,
+                                          registry);
+                // [expr.unary.op]/7-/10: the promoted operand's type.
+                const std::optional<ArithOperandKind> ok =
+                    arith_operand_kind(*o);
+                if (!ok) return nullptr;
+                return promoted_arith_type(*ok, expr);
             }
             if (expr.kind == NodeKind::BinaryOp
                 && expr.children.size() == 2) {
@@ -5142,6 +5157,10 @@ NodePtr infer_type(const Node& expr,
                 // `unsigned long` in the same step — #864.
                 peel_arith_operand_type(l, expr);
                 peel_arith_operand_type(r, expr);
+                promote_bit_field_operand(l, *expr.children[0], st, scope,
+                                          registry);
+                promote_bit_field_operand(r, *expr.children[1], st, scope,
+                                          registry);
                 // c6f7 — and through an ALIAS-TEMPLATE spelling, as the
                 // conditional operator's arms already are (#1398's
                 // `reduce_alias_template_ids`, hoisted to one helper):
@@ -5223,7 +5242,7 @@ NodePtr infer_type(const Node& expr,
                 //   ptr + int      → ptr
                 //   int + ptr      → ptr
                 //   ptr - int      → ptr
-                //   ptr - ptr      → ptrdiff_t (modelled as `int` here)
+                //   ptr - ptr      → std::ptrdiff_t ([expr.add]/5)
                 // Arrays decay to pointers in this context per
                 // [conv.array]/1, so `arr + 0` and `arr - 0` produce a
                 // pointer to the array's element type. Without this
@@ -5250,14 +5269,11 @@ NodePtr infer_type(const Node& expr,
                     NodePtr lp = as_pointer(deep_copy(*l));
                     NodePtr rp = as_pointer(deep_copy(*r));
                     if (lp && rp) {
-                        // ptr - ptr → integer
+                        // ptr - ptr → std::ptrdiff_t, the target's
+                        // `ptrdiff_type` (#2290: it was `int`).
                         if (expr.punct_id == PunctuatorId::Minus) {
-                            auto it = std::make_unique<Node>();
-                            it->kind = NodeKind::BuiltinType;
-                            it->keyword_id = KeywordId::Int;
-                            it->start_loc = expr.start_loc;
-                            it->end_loc = expr.end_loc;
-                            return it;
+                            return semantics::ptrdiff_t_type_node(
+                                expr, semantics::compilation_target());
                         }
                         // ptr + ptr is ill-formed; fall through.
                     } else if (lp) {
@@ -5265,6 +5281,19 @@ NodePtr infer_type(const Node& expr,
                     } else if (rp && expr.punct_id == PunctuatorId::Plus) {
                         return rp;
                     }
+                }
+                // [expr.shift]/1: the type of the PROMOTED LEFT operand,
+                // not the operands' common type (`1 << 2L` is `int`).
+                if (expr.punct_id == PunctuatorId::LeftShift
+                    || expr.punct_id == PunctuatorId::RightShift) {
+                    const std::optional<ArithOperandKind> lk =
+                        arith_operand_kind(*l);
+                    const std::optional<ArithOperandKind> rk =
+                        arith_operand_kind(*r);
+                    if (!lk || !rk || lk->is_float || rk->is_float) {
+                        return nullptr;
+                    }
+                    return promoted_arith_type(*lk, expr);
                 }
                 return usual_arith_result_type(*l, *r, expr);
             }
@@ -6862,6 +6891,7 @@ NodePtr infer_type(const Node& expr,
                 if (!d || !d->ast_node) continue;
                 if (d->ast_node->kind == NodeKind::VarDecl
                     || d->ast_node->kind == NodeKind::FieldDecl
+                    || d->ast_node->kind == NodeKind::BitFieldDecl
                     || d->ast_node->kind == NodeKind::ParamDecl) {
                     fd = d;
                     break;
@@ -7547,11 +7577,8 @@ bool denotes_size_t(const Node& n) {
     const Node* u = unwrap_alias(&n);
     if (!u) return false;
     if (is_sizeof_decltype(*u)) return true;
-    return u->kind == NodeKind::BuiltinType
-        && u->keyword_id == KeywordId::Int
-        && (u->type_modifiers & kTypeModUnsigned) != 0
-        && (u->type_modifiers & kTypeModLong) != 0
-        && (u->type_modifiers & kTypeModLongLong) == 0;
+    const std::optional<target::IntKind> k = semantics::int_kind_of(*u);
+    return k && *k == semantics::compilation_target().size_type;
 }
 
 // Is `n` a builtin arithmetic type (integral or floating), reached

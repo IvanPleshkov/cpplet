@@ -1045,21 +1045,16 @@ bool try_match_spec_list(SymbolTable& st,
             }
         }
         // `decltype(sizeof(X))` / `decltype(sizeof X)` produces the
-        // `size_t` integer type, which cpplet treats as `unsigned
-        // long`. Synthesise the BuiltinType so the spec picker can
-        // match `numeric_limits<unsigned long>` against
+        // `size_t` integer type — the target's `size_type` (T2, #2300:
+        // `unsigned long` on LP64). Synthesise the BuiltinType so the
+        // spec picker can match `numeric_limits<unsigned long>` against
         // `numeric_limits<size_t>` end-to-end.
         if (target->kind == NodeKind::DecltypeExpr
             && !target->children.empty()
             && target->children[0]
             && (target->children[0]->kind == NodeKind::SizeofExpr
                  || target->children[0]->kind == NodeKind::SizeofType)) {
-            auto syn = std::make_unique<Node>();
-            syn->kind = NodeKind::BuiltinType;
-            syn->keyword_id = KeywordId::Int;
-            syn->type_modifiers = kTypeModUnsigned | kTypeModLong;
-            syn->start_loc = target->start_loc;
-            syn->end_loc = target->end_loc;
+            NodePtr syn = semantics::size_t_type_node(*target, st.target());
             const Node* raw = syn.get();
             out.mapping_storage.push_back(std::move(syn));
             return raw;

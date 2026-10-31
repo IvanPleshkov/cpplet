@@ -19,6 +19,7 @@ public:
         rep->text = c->text; // #2214: numeric UDL source spelling
         rep->literal_magnitude_overflow = c->literal_magnitude_overflow;
         rep->type_modifiers = c->type_modifiers;
+        rep->int_literal_form = c->int_literal_form;
         return {1, std::move(rep)};
     }
 };

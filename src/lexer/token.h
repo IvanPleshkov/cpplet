@@ -136,6 +136,7 @@ struct IntegerValue {
     std::uint64_t magnitude = 0;
     bool is_unsigned = false;        // U / u suffix present
     bool magnitude_overflow = false; // numeric UDL body exceeds uint64_t
+    bool non_decimal = false;        // 0x / 0b / leading-0 octal ([lex.icon]/3)
     Width width = Width::Int;        // L / LL / z suffix
     // User-defined-literal suffix per [lex.ext]. Empty when the literal has
     // no UDL suffix. The view points into the same buffer as the token

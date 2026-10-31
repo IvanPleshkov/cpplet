@@ -286,6 +286,7 @@ NodePtr wrap_token_as_node(const Token& token) {
             // picks `int`, shifts go signed, `rotl(0x80000000u, 1)`
             // returns 2 instead of 1).
             std::uint8_t mods = 0;
+            std::uint8_t form = 0;
             if (iv.is_unsigned) mods |= kTypeModUnsigned;
             switch (iv.width) {
                 case IntegerValue::Width::Long:
@@ -293,15 +294,15 @@ NodePtr wrap_token_as_node(const Token& token) {
                 case IntegerValue::Width::LongLong:
                     mods |= kTypeModLongLong; break;
                 case IntegerValue::Width::SizeT:
-                    // `z` / `Z` suffix: signed → ptrdiff_t (long),
-                    // unsigned → size_t (unsigned long). For the
-                    // 64-bit lp64 target cpplet models, both
-                    // collapse to a 64-bit slot — set kTypeModLong
-                    // to convey the width.
-                    mods |= kTypeModLong; break;
+                    // `z` / `Z` suffix: the `std::size_t` family, a
+                    // TARGET fact — carried as a flag, typed by
+                    // `semantics::integer_literal_kind_of` (T2, #2300).
+                    form |= kIntLitSizeSuffix; break;
                 default: break;
             }
+            if (iv.non_decimal) form |= kIntLitNonDecimal;
             node->type_modifiers = mods;
+            node->int_literal_form = form;
             break;
         }
         case TokenKind::Punctuator:

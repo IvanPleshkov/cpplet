@@ -1,4 +1,5 @@
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/overload.h"
 
 #include "diagnostics/diagnostics.h"
@@ -1515,46 +1516,28 @@ constexpr int kSubCvFnPtrDropNoexcept = 1;
 // `cref(const T&&)` sibling loses) and the cast case is #404's
 // (`static_cast<T&>(x)` must not pick `g(T&&)`).
 
-// True iff `t` is an integer-flavoured numeric builtin
-// (Bool / Char / Int / Short / Long / LongLong). Float / Double
-// return false. Used by the preserved-sign rank tie-break.
+// True iff `t` is an integer builtin: every kind the ONE mapping
+// (`semantics::int_kind_of`, builtin_kinds.h) names — bool, the character
+// types (`wchar_t`, `char8_t`, `char16_t`, `char32_t` included: T2,
+// #2300), short, int, long, long long. Float / Double return false. Used
+// by the preserved-sign rank tie-break.
 bool is_integer_builtin(const Node& t) {
-    if (t.kind != NodeKind::BuiltinType) return false;
-    switch (t.keyword_id) {
-        case KeywordId::Bool:
-        case KeywordId::Char:
-        case KeywordId::Int:
-            return true;
-        case KeywordId::Short:
-        case KeywordId::Long:
-            return true;
-        default:
-            return false;
-    }
+    return semantics::int_kind_of(t).has_value();
 }
 
-// True iff `t` is an unsigned-flavoured integer builtin. `char`
-// alone is implementation-defined; cpplet treats plain `char` as
-// signed (matches the common Linux/macOS x86_64 ABI). `signed`
-// modifier-only declarations register the Signed bit explicitly;
-// `unsigned` registers Unsigned.
+// True iff `t` is an unsigned integer builtin — the TARGET's signedness
+// of its kind, so plain `char` and `wchar_t` answer what the target says
+// (both signed on x86) instead of a table here.
 bool is_unsigned_int(const Node& t) {
-    if (!is_integer_builtin(t)) return false;
-    return (t.type_modifiers & kTypeModUnsigned) != 0;
+    const std::optional<target::IntKind> k = semantics::int_kind_of(t);
+    if (!k) return false;
+    return !semantics::int_is_signed(*k, semantics::compilation_target());
 }
 
 bool is_numeric_builtin(const Node& t) {
+    if (is_integer_builtin(t)) return true;
     if (t.kind != NodeKind::BuiltinType) return false;
-    switch (t.keyword_id) {
-        case KeywordId::Int:
-        case KeywordId::Bool:
-        case KeywordId::Char:
-        case KeywordId::Float:
-        case KeywordId::Double:
-            return true;
-        default:
-            return false;
-    }
+    return t.keyword_id == KeywordId::Float || t.keyword_id == KeywordId::Double;
 }
 
 bool is_bool_builtin(const Node& t) {
@@ -1568,31 +1551,21 @@ bool is_void_builtin(const Node& t) {
 }
 
 // True iff (arg → param) is an *integral promotion* under
-// [conv.prom] — the only widenings that rank as "promotion"
-// in the C++ standard. Specifically: bool / char / short
-// → plain `int` (no width modifier). Other widenings within
-// the integer family (e.g. int → long) are integral
-// *conversions*, not promotions.
+// [conv.prom] — the only widenings that rank as "promotion" in the C++
+// standard: `param` is the ONE promotion rule's answer for `arg`
+// (`semantics::promoted_int_kind`, T2 #2300) and `arg` is not already
+// promoted. So bool / char / short → `int`, `char32_t` → `unsigned int`,
+// `wchar_t` / `char16_t` → `int` on x86 — the first of int, unsigned
+// int, long, … that holds every value, by the TARGET's widths. Other
+// widenings within the integer family (int → long, char → unsigned int)
+// are integral *conversions* (#333: `f(int)` vs `f(unsigned)` on a char
+// argument must not tie).
 bool is_integral_promotion(const Node& arg, const Node& param) {
-    if (arg.kind != NodeKind::BuiltinType
-        || param.kind != NodeKind::BuiltinType) return false;
-    if (param.keyword_id != KeywordId::Int) return false;
-    if (param.type_modifiers & (kTypeModShort | kTypeModLong
-                                | kTypeModLongLong)) return false;
-    // [conv.prom]: the promotion target is plain (signed) `int` —
-    // `char -> unsigned int` is a CONVERSION, not a promotion.
-    // Without this, `f(int)` vs `f(unsigned)` on a char arg tied at
-    // promotion rank and source order picked the winner (#333).
-    if (param.type_modifiers & kTypeModUnsigned) return false;
-    switch (arg.keyword_id) {
-        case KeywordId::Bool: return true;
-        case KeywordId::Char: return true;       // signed/unsigned char both promote
-        case KeywordId::Int:
-            // `short int` promotes to plain `int`.
-            return (arg.type_modifiers & kTypeModShort) != 0;
-        default:
-            return false;
-    }
+    const std::optional<target::IntKind> a = semantics::int_kind_of(arg);
+    const std::optional<target::IntKind> p = semantics::int_kind_of(param);
+    if (!a || !p || *a == *p) return false;
+    return semantics::promoted_int_kind(*a, semantics::compilation_target())
+        == *p;
 }
 
 // True iff (arg → param) is a *floating promotion* under
@@ -2562,20 +2535,22 @@ const Declaration* resolve_qname_member(const Node& qname,
     return nullptr;
 }
 
-// Synthesise a `BuiltinType(unsigned long)` node so the peel chain
-// can terminate at `decltype(sizeof(...))` (the canonical
-// `std::size_t` typedef). Owned by the caller; the static lifetime
-// is fine for ranking purposes — `conversion_rank` only inspects
-// the kind / keyword payload.
+// The target's `std::size_t` as a `BuiltinType` node, so the peel chain
+// can terminate at `decltype(sizeof(...))` (the canonical `std::size_t`
+// typedef): the `size_type` kind (T2, #2300 — `unsigned long` on LP64,
+// `unsigned int` on ILP32), spelled by the ONE `int_kind_type_node`. The
+// node depends on the KIND only, so one static node per kind serves every
+// target; the static lifetime is fine for ranking purposes —
+// `conversion_rank` only inspects the kind / keyword payload.
 const Node* size_t_builtin_node() {
-    static Node node = []() {
-        Node n;
-        n.kind = NodeKind::BuiltinType;
-        n.keyword_id = KeywordId::Int;
-        n.type_modifiers = kTypeModUnsigned | kTypeModLong;
-        return n;
-    }();
-    return &node;
+    static NodePtr nodes[target::kIntKindCount];
+    const target::IntKind k = semantics::compilation_target().size_type;
+    NodePtr& slot = nodes[target::TargetInfo::index(k)];
+    if (!slot) {
+        Node loc;
+        slot = semantics::int_kind_type_node(k, loc);
+    }
+    return slot.get();
 }
 
 // Synthesise the `BuiltinType(Nullptr)` sentinel `infer_type` gives a

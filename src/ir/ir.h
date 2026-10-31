@@ -23,6 +23,8 @@ struct Scope;
 // one; the IR layer reads it through that pointer and owns none.
 namespace target {
 struct Target;
+enum class IntKind : std::uint8_t;
+enum class FloatKind : std::uint8_t;
 }
 
 namespace ir {
@@ -1810,6 +1812,20 @@ struct Module {
     const ::target::Target& target;
     TypeArena types;
 };
+
+// T2 (#2300) — the IR scalar type of a target kind. The ONE bridge from a
+// `target::IntKind` (semantics' mapping of the AST type, builtin_kinds.h)
+// to today's width-keyed IR integer type: width and signedness are asked
+// of the MODULE's target, never spelled. IR identity is still `Int{bits,
+// sgn}` — T3 makes the kind the identity (`long` and `long long` one
+// `TypePtr` on LP64, #2292) and turns this into `types.int_t(k)`. `bool`
+// is the IR's own `Bool`. `float_type_of_kind` is the IR's ONE floating
+// table: the IR keys a floating type by a bit count that is NOT the
+// target's value width (`long double` is `Float(128)` whatever its format
+// — the IR identity T3 replaces by the kind); every lowering of a
+// floating builtin or literal goes through it.
+TypePtr int_type_of_kind(Module& m, ::target::IntKind k);
+TypePtr float_type_of_kind(Module& m, ::target::FloatKind k);
 
 // #951 — the ONE spelling of an IR coordinate: `file:line:col` when
 // the node knows its TU and the module knows that TU's path, plain

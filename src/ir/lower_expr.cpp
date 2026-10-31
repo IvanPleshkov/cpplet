@@ -52,13 +52,45 @@ bool Lowerer::type_spec_has_reference(const Node& t) {
 // a 3-billion constant typed int32 wraps to a negative number the
 // moment it takes part in arithmetic (`1 + 3000000000` came back as
 // -1294967295 — issue #442).
-static std::uint8_t const_int_bits(std::int64_t value, bool is_unsigned) {
-    if (is_unsigned) {
-        return (static_cast<std::uint64_t>(value)
-                 <= std::uint64_t{0xFFFFFFFF}) ? 32 : 64;
+//
+// T2 (#2300) — over kinds on the module's target: the first SIGNED kind
+// of int, long, long long that holds the value, by width.
+TypePtr Lowerer::const_int_type(std::int64_t value) {
+    const target::IntKind ladder[] = {target::IntKind::Int, target::IntKind::Long,
+                                      target::IntKind::LongLong};
+    for (target::IntKind k : ladder) {
+        if (semantics::int_kind_holds_value(k, value, false, module_->target.info)) {
+            return int_type_of_kind(*module_, k);
+        }
     }
-    return (value >= -std::int64_t{2147483648}
-             && value <= std::int64_t{2147483647}) ? 32 : 64;
+    return int_type_of_kind(*module_, target::IntKind::LongLong);
+}
+
+// The IR type of an integer / floating / character literal: the ONE
+// semantics rule for each ([lex.icon]/3, [lex.fcon]/1, [lex.ccon]) on the
+// module's target. Null for a user-defined literal (a call).
+TypePtr Lowerer::literal_type(const Node& lit) {
+    switch (lit.kind) {
+        case NodeKind::IntegerLit: {
+            const std::optional<target::IntKind> k =
+                semantics::integer_literal_kind_of(lit, module_->target.info);
+            return k ? int_type_of_kind(*module_, *k) : nullptr;
+        }
+        case NodeKind::FloatLit: {
+            const std::optional<target::FloatKind> k =
+                semantics::floating_literal_kind_of(lit);
+            return k ? float_type_of_kind(*module_, *k) : nullptr;
+        }
+        case NodeKind::CharLit:
+        case NodeKind::StringLit:
+            return character_literal_type(lit);
+        default:
+            return nullptr;
+    }
+}
+
+TypePtr Lowerer::character_literal_type(const Node& lit) {
+    return int_type_of_kind(*module_, semantics::character_literal_kind_of(lit));
 }
 
 // The IR type of an ENUMERATOR used as a value. The IR has no enum
@@ -75,7 +107,7 @@ static std::uint8_t const_int_bits(std::int64_t value, bool is_unsigned) {
 // that do not fold) keeps the width-fit int (#442). `value` is the
 // enumerator's `semantics::enumerator_value`.
 TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
-    TypePtr fit = module_->types.int_t(const_int_bits(value, false), true);
+    TypePtr fit = const_int_type(value);
     if (!d.enum_decl_node) return fit;
     NodePtr storage;
     const Node* under =
@@ -228,20 +260,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::IntegerLit: {
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = n.int_value;
-            // Honour the lexed suffix: `0u` is unsigned int, `0l`
-            // is long, `0ll` is long long. Without this the IR
-            // hard-typed every literal as signed int32, so
+            // [lex.icon]/3 — the ONE rule (`literal_type`): the suffix,
+            // the base and the value on the module's target. Without the
+            // suffix the IR hard-typed every literal as signed int32, so
             // `0x10u << 28` came back as 0x1'0000'0000 instead of
-            // wrapping to 0.
-            const bool is_unsigned =
-                (n.type_modifiers & kTypeModUnsigned) != 0;
-            std::uint8_t bits = 32;
-            if (n.type_modifiers & kTypeModLongLong) bits = 64;
-            else if (n.type_modifiers & kTypeModLong) bits = 64;
-            // A value the suffix-implied 32-bit type can't hold
-            // takes the next candidate type instead of truncating.
-            if (bits == 32) bits = const_int_bits(n.int_value, is_unsigned);
-            out->type = module_->types.int_t(bits, !is_unsigned);
+            // wrapping to 0; without the base `0x80000000` was a `long`
+            // (#2299).
+            out->type = literal_type(n);
+            if (!out->type) return placeholder(n, "integer literal: no type");
             return out;
         }
         case NodeKind::BoolLit: {
@@ -256,7 +282,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::FloatLit: {
             auto out = make_node(IrKind::FloatConst, n);
             out->float_value = n.float_value;
-            out->type = module_->types.float_t(64);
+            // [lex.fcon]/1 — `1.0f` is a float, `1.0L` a long double
+            // (#2289: every floating literal was Float(64)).
+            out->type = literal_type(n);
+            if (!out->type) return placeholder(n, "floating literal: no type");
             return out;
         }
         case NodeKind::CharLit: {
@@ -266,11 +295,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             if (!value) return placeholder(n, "unsupported character literal");
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = *value;
-            int lit_bits = 8;
-            bool lit_signed = true;
-            char_lit_element_shape(n, lit_bits, lit_signed);
-            out->type = module_->types.int_t(
-                static_cast<std::uint8_t>(lit_bits), lit_signed);
+            out->type = character_literal_type(n);
             return out;
         }
         case NodeKind::NullPtrLit: {
@@ -308,7 +333,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // and falls back to this when the type lookup
             // misses (defensive).
             out->field_index = static_cast<std::uint32_t>(char_bits);
-            TypePtr char_t = module_->types.int_t(char_bits, char_is_signed);
+            (void)char_is_signed;
+            TypePtr char_t = character_literal_type(n);
             out->type = module_->types.pointer_to(char_t);
             return out;
         }
@@ -2153,12 +2179,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // happen (#618). Build the array type here rather
                     // than letting `lower_expr` hand back the decayed
                     // `const char*`, which measured the pointer.
-                    int lit_bits = 8;
-                    bool lit_signed = true;
-                    char_lit_element_shape(op, lit_bits, lit_signed);
                     operand_type = module_->types.array_of(
-                        module_->types.int_t(
-                            static_cast<std::uint8_t>(lit_bits), lit_signed),
+                        character_literal_type(op),
                         static_cast<std::uint32_t>(
                             string_lit_units(op) + 1));
                 } else {
@@ -2214,10 +2236,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = bytes;
-            // `sizeof` yields `std::size_t` ([expr.sizeof]/6).
-            // cpplet's tree-interp folds size_t as 64-bit
-            // unsigned; we use that for the result.
-            out->type = module_->types.int_t(64, false);
+            // `sizeof` yields `std::size_t` ([expr.sizeof]/6): the
+            // target's `size_type` (T2).
+            out->type = size_t_ir_type();
             return out;
         }
         case NodeKind::InitList: {
@@ -2875,9 +2896,13 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         return fold_constexpr_init(*init.children[0], loc_src, depth + 1);
     }
     if (init.kind == NodeKind::IntegerLit) {
+        // The literal's own type ([lex.icon]/3, `literal_type`) — it was
+        // `int` whatever the suffix and value.
+        TypePtr t = literal_type(init);
+        if (!t) return nullptr;
         auto out = make_node(IrKind::IntConst, loc_src);
         out->int_value = init.int_value;
-        out->type = module_->types.int_t(32, true);
+        out->type = t;
         return out;
     }
     if (init.kind == NodeKind::CharLit) {
@@ -2886,10 +2911,7 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         if (!value) return nullptr;
         auto out = make_node(IrKind::IntConst, loc_src);
         out->int_value = *value;
-        int bits = 8;
-        bool sgn = true;
-        char_lit_element_shape(init, bits, sgn);
-        out->type = module_->types.int_t(static_cast<std::uint8_t>(bits), sgn);
+        out->type = character_literal_type(init);
         return out;
     }
     if (init.kind == NodeKind::BoolLit) {
@@ -2899,9 +2921,11 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         return out;
     }
     if (init.kind == NodeKind::FloatLit) {
+        TypePtr t = literal_type(init);
+        if (!t) return nullptr;
         auto out = make_node(IrKind::FloatConst, loc_src);
         out->float_value = init.float_value;
-        out->type = module_->types.float_t(64);
+        out->type = t;
         return out;
     }
     if (init.kind == NodeKind::UnaryOp
@@ -3813,9 +3837,11 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             current_scope_ = saved_scope;
             if (folded) return folded;
             if (init->kind == NodeKind::IntegerLit) {
+                TypePtr t = literal_type(*init);
+                if (!t) return nullptr;
                 auto out = make_node(IrKind::IntConst, n);
                 out->int_value = init->int_value;
-                out->type = module_->types.int_t(32, true);
+                out->type = t;
                 return out;
             }
             if (init->kind == NodeKind::BoolLit) {
@@ -3826,9 +3852,11 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                 return out;
             }
             if (init->kind == NodeKind::FloatLit) {
+                TypePtr t = literal_type(*init);
+                if (!t) return nullptr;
                 auto out = make_node(IrKind::FloatConst, n);
                 out->float_value = init->float_value;
-                out->type = module_->types.float_t(64);
+                out->type = t;
                 return out;
             }
         }

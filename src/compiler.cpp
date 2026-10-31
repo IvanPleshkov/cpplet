@@ -941,7 +941,7 @@ int Compiler::run_pipeline(Stage stop) {
     };
 
     NodePtr root;
-    SymbolTable st;
+    SymbolTable st(*target_);
     InstanceRegistry registry;
     // c6f4b — read-only view for the key hook's `decltype` reduction
     // (see `SymbolTable::instance_registry`). `st` is declared first

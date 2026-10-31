@@ -1,7 +1,9 @@
 #pragma once
 
+#include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/scope.h"
+#include "target/target.h"
 
 #include <iosfwd>
 #include <memory>
@@ -21,7 +23,19 @@ struct ObjectCallRequestQueue;
 
 class SymbolTable {
 public:
-    SymbolTable();
+    // T2 (#2300) — a SymbolTable is the semantics compilation context, so
+    // it is built FROM the compilation's target (no default: an embedder
+    // names `target::default_target()` itself, as it does for
+    // `lower_to_ir`). For its whole lifetime it installs the target as
+    // `semantics::compilation_target()` (builtin_kinds.h), which the
+    // context-free helpers — the constant folder, the key speller, the
+    // AST `sizeof` — read. Neither copyable nor movable: the binding is
+    // tied to this object.
+    explicit SymbolTable(const target::Target& t);
+    SymbolTable(const SymbolTable&) = delete;
+    SymbolTable& operator=(const SymbolTable&) = delete;
+
+    const target::TargetInfo& target() const { return target_.info; }
 
     // c6f4b — the pipeline's instance registry, READ-ONLY and
     // non-owning, for the one inference path that has no registry
@@ -302,6 +316,8 @@ public:
     }
 
 private:
+    const target::Target& target_;
+    semantics::CompilationTargetScope target_scope_;
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;
     Scope* root_ = nullptr;

@@ -8,7 +8,8 @@
 #include <unordered_set>
 #include <vector>
 
-SymbolTable::SymbolTable() {
+SymbolTable::SymbolTable(const target::Target& t)
+    : target_(t), target_scope_(t.info) {
     auto root = std::make_unique<Scope>();
     root->kind = ScopeKind::Global;
     root_ = root.get();

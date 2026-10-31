@@ -207,6 +207,31 @@ FormatParams format_params(FloatFormat f) {
     return {};
 }
 
+IntKind unsigned_counterpart(IntKind k) {
+    switch (k) {
+    case IntKind::Char:
+    case IntKind::SChar: return IntKind::UChar;
+    case IntKind::Short: return IntKind::UShort;
+    case IntKind::Int: return IntKind::UInt;
+    case IntKind::Long: return IntKind::ULong;
+    case IntKind::LongLong: return IntKind::ULongLong;
+    case IntKind::Int128: return IntKind::UInt128;
+    default: return k;
+    }
+}
+
+IntKind signed_counterpart(IntKind k) {
+    switch (k) {
+    case IntKind::UChar: return IntKind::SChar;
+    case IntKind::UShort: return IntKind::Short;
+    case IntKind::UInt: return IntKind::Int;
+    case IntKind::ULong: return IntKind::Long;
+    case IntKind::ULongLong: return IntKind::LongLong;
+    case IntKind::UInt128: return IntKind::Int128;
+    default: return k;
+    }
+}
+
 const char* spelling(IntKind k) {
     switch (k) {
     case IntKind::Bool: return "bool";

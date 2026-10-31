@@ -138,7 +138,7 @@ int main() {
     if (!root) return 52;                       // 52: the parser returned no tree
     if (root->children.size() < 2) return 53;   // 53: fewer than 2 top-level decls
 
-    SymbolTable st;
+    SymbolTable st(target::default_target());
     build_scopes(st, *root);
     resolve_ambiguous(st, *root);
     mark_dependent_names(st, *root);

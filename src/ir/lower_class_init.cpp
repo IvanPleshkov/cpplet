@@ -2751,29 +2751,18 @@ Function* Lowerer::instantiate_member_template_late(
 // targets only; everything else keeps the old (no-op) answer.
 // #2124 r3 — declared in lower_internal.h.
 int Lowerer::builtin_scalar_identity(const Node& t) {
+    // T2 (#2300) — the identity IS the kind: the ONE mapping
+    // (`semantics::int_kind_of`) for the integer kinds, then `float`,
+    // `double`, `long double` after them. 0 = not a builtin scalar.
+    if (const std::optional<target::IntKind> k = semantics::int_kind_of(t)) {
+        return 1 + static_cast<int>(*k);
+    }
     if (t.kind != NodeKind::BuiltinType) return 0;
-    const auto m = t.type_modifiers;
-    const bool u = (m & kTypeModUnsigned) != 0;
-    const bool sg = (m & kTypeModSigned) != 0;
-    const bool sh = (m & kTypeModShort) != 0;
-    const bool lg = (m & kTypeModLong) != 0;
-    const bool ll = (m & kTypeModLongLong) != 0;
+    const int base = 1 + static_cast<int>(target::kIntKindCount);
+    const bool lg = (t.type_modifiers & kTypeModLong) != 0;
     switch (t.keyword_id) {
-        case KeywordId::Bool:    return 1;
-        case KeywordId::Char:    return u ? 4 : sg ? 3 : 2;
-        case KeywordId::Char8T:  return 5;
-        case KeywordId::Char16T: return 6;
-        case KeywordId::Char32T: return 7;
-        case KeywordId::WCharT:  return 8;
-        case KeywordId::Short:   return u ? 10 : 9;
-        case KeywordId::Long:    return ll ? (u ? 18 : 17) : (u ? 16 : 15);
-        case KeywordId::Int:
-            if (sh) return u ? 10 : 9;
-            if (ll) return u ? 18 : 17;
-            if (lg) return u ? 16 : 15;
-            return u ? 12 : 11;
-        case KeywordId::Float:   return lg ? 21 : 19;
-        case KeywordId::Double:  return lg ? 21 : 20;
+        case KeywordId::Float:   return lg ? base + 2 : base;
+        case KeywordId::Double:  return lg ? base + 2 : base + 1;
         default:                 return 0;
     }
 }

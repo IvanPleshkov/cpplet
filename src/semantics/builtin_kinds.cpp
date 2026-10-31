@@ -1,0 +1,489 @@
+#include "semantics/builtin_kinds.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace semantics {
+
+using target::FloatKind;
+using target::IntKind;
+using target::TargetInfo;
+
+namespace {
+
+// The binding `CompilationTargetScope` installs. A plain process-wide
+// static, not `thread_local`: cpplet compiles on one thread (the same
+// rule as canonical_name.h's guards), and the scopes nest.
+const TargetInfo* g_compilation_target = nullptr;
+
+}  // namespace
+
+const TargetInfo& compilation_target() {
+    if (!g_compilation_target) {
+        std::fprintf(stderr,
+                     "internal error: a target question was asked with no "
+                     "SymbolTable alive (semantics::compilation_target)\n");
+        std::abort();
+    }
+    return *g_compilation_target;
+}
+
+CompilationTargetScope::CompilationTargetScope(const TargetInfo& t)
+    : previous_(g_compilation_target) {
+    g_compilation_target = &t;
+}
+
+CompilationTargetScope::~CompilationTargetScope() {
+    g_compilation_target = previous_;
+}
+
+// ---- the mapping ---------------------------------------------------------
+
+std::optional<IntKind> int_kind_of(const Node& t) {
+    if (t.kind != NodeKind::BuiltinType) return std::nullopt;
+    const std::uint8_t m = t.type_modifiers;
+    const bool uns = (m & kTypeModUnsigned) != 0;
+    const bool sgn = (m & kTypeModSigned) != 0;
+    const bool shrt = (m & kTypeModShort) != 0;
+    const bool lng = (m & kTypeModLong) != 0;
+    const bool llng = (m & kTypeModLongLong) != 0;
+    switch (t.keyword_id) {
+        case KeywordId::Bool:    return IntKind::Bool;
+        case KeywordId::Char:
+            if (uns) return IntKind::UChar;
+            return sgn ? IntKind::SChar : IntKind::Char;
+        case KeywordId::Char8T:  return IntKind::Char8;
+        case KeywordId::Char16T: return IntKind::Char16;
+        case KeywordId::Char32T: return IntKind::Char32;
+        case KeywordId::WCharT:  return IntKind::WChar;
+        case KeywordId::Short:
+            return uns ? IntKind::UShort : IntKind::Short;
+        case KeywordId::Long:
+            if (llng) return uns ? IntKind::ULongLong : IntKind::LongLong;
+            return uns ? IntKind::ULong : IntKind::Long;
+        case KeywordId::Unsigned:
+        case KeywordId::Signed:
+        case KeywordId::Int: {
+            const bool u = uns || t.keyword_id == KeywordId::Unsigned;
+            if (shrt) return u ? IntKind::UShort : IntKind::Short;
+            if (llng) return u ? IntKind::ULongLong : IntKind::LongLong;
+            if (lng) return u ? IntKind::ULong : IntKind::Long;
+            return u ? IntKind::UInt : IntKind::Int;
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
+std::optional<FloatKind> float_kind_of(const Node& t, const TargetInfo& ti) {
+    if (t.kind != NodeKind::BuiltinType) return std::nullopt;
+    const bool lng = (t.type_modifiers & kTypeModLong) != 0;
+    switch (t.keyword_id) {
+        case KeywordId::Float:
+            return lng ? FloatKind::LongDouble : FloatKind::Float;
+        case KeywordId::Double:
+            return lng ? FloatKind::LongDouble : FloatKind::Double;
+        case KeywordId::Float16:  return FloatKind::Float16;
+        case KeywordId::BFloat16: return FloatKind::BFloat16;
+        case KeywordId::Float128: return FloatKind::Float128;
+        case KeywordId::Float32:
+            if (ti.float_format(FloatKind::Float)
+                == target::FloatFormat::IEEESingle) {
+                return FloatKind::Float;
+            }
+            return std::nullopt;
+        case KeywordId::Float64:
+            if (ti.float_format(FloatKind::Double)
+                == target::FloatFormat::IEEEDouble) {
+                return FloatKind::Double;
+            }
+            return std::nullopt;
+        default:
+            return std::nullopt;
+    }
+}
+
+NodePtr int_kind_type_node(IntKind k, const Node& loc) {
+    auto t = std::make_unique<Node>();
+    t->kind = NodeKind::BuiltinType;
+    t->start_loc = loc.start_loc;
+    t->end_loc = loc.end_loc;
+    t->keyword_id = KeywordId::Int;
+    std::uint8_t m = 0;
+    switch (k) {
+        case IntKind::Bool:   t->keyword_id = KeywordId::Bool; break;
+        case IntKind::Char:   t->keyword_id = KeywordId::Char; break;
+        case IntKind::SChar:
+            t->keyword_id = KeywordId::Char; m = kTypeModSigned; break;
+        case IntKind::UChar:
+            t->keyword_id = KeywordId::Char; m = kTypeModUnsigned; break;
+        case IntKind::WChar:  t->keyword_id = KeywordId::WCharT; break;
+        case IntKind::Char8:  t->keyword_id = KeywordId::Char8T; break;
+        case IntKind::Char16: t->keyword_id = KeywordId::Char16T; break;
+        case IntKind::Char32: t->keyword_id = KeywordId::Char32T; break;
+        case IntKind::Short:  m = kTypeModShort; break;
+        case IntKind::UShort: m = kTypeModShort | kTypeModUnsigned; break;
+        case IntKind::Int:    break;
+        case IntKind::UInt:   m = kTypeModUnsigned; break;
+        case IntKind::Long:   m = kTypeModLong; break;
+        case IntKind::ULong:  m = kTypeModLong | kTypeModUnsigned; break;
+        case IntKind::LongLong:  m = kTypeModLongLong; break;
+        case IntKind::ULongLong: m = kTypeModLongLong | kTypeModUnsigned; break;
+        // No AST spelling of `__int128` exists yet (#2304); no consumer
+        // asks for one — the closest honest answer is the widest
+        // standard kind, never reached while the front end cannot name
+        // the type.
+        case IntKind::Int128:    m = kTypeModLongLong; break;
+        case IntKind::UInt128:   m = kTypeModLongLong | kTypeModUnsigned; break;
+    }
+    t->type_modifiers = m;
+    return t;
+}
+
+NodePtr float_kind_type_node(FloatKind k, const Node& loc) {
+    auto t = std::make_unique<Node>();
+    t->kind = NodeKind::BuiltinType;
+    t->start_loc = loc.start_loc;
+    t->end_loc = loc.end_loc;
+    switch (k) {
+        case FloatKind::Float:    t->keyword_id = KeywordId::Float; break;
+        case FloatKind::Double:   t->keyword_id = KeywordId::Double; break;
+        case FloatKind::LongDouble:
+            t->keyword_id = KeywordId::Double;
+            t->type_modifiers = kTypeModLong;
+            break;
+        case FloatKind::Float16:  t->keyword_id = KeywordId::Float16; break;
+        case FloatKind::BFloat16: t->keyword_id = KeywordId::BFloat16; break;
+        case FloatKind::Float128: t->keyword_id = KeywordId::Float128; break;
+    }
+    return t;
+}
+
+// ---- kind algebra --------------------------------------------------------
+
+int integer_conversion_rank(IntKind k) {
+    // [conv.rank]/1: bool < char = signed char = unsigned char < short <
+    // int < long < long long < (extended); char8_t / char16_t / char32_t
+    // / wchar_t rank as their underlying types (1.8) — `unsigned char`,
+    // `uint_least16_t`, `uint_least32_t` and the target's choice for
+    // `wchar_t` — which the rules below never need: every one of them
+    // promotes first, and the comparison rules run on promoted kinds.
+    switch (k) {
+        case IntKind::Bool:      return 0;
+        case IntKind::Char:
+        case IntKind::SChar:
+        case IntKind::UChar:
+        case IntKind::Char8:     return 1;
+        case IntKind::Char16:
+        case IntKind::Short:
+        case IntKind::UShort:    return 2;
+        case IntKind::Char32:
+        case IntKind::WChar:
+        case IntKind::Int:
+        case IntKind::UInt:      return 3;
+        case IntKind::Long:
+        case IntKind::ULong:     return 4;
+        case IntKind::LongLong:
+        case IntKind::ULongLong: return 5;
+        case IntKind::Int128:
+        case IntKind::UInt128:   return 6;
+    }
+    return 0;
+}
+
+// ---- target facts by kind ------------------------------------------------
+
+unsigned int_width(IntKind k, const TargetInfo& ti) {
+    return ti.int_rep(k).width_bits;
+}
+
+bool int_is_signed(IntKind k, const TargetInfo& ti) {
+    return ti.is_signed(k);
+}
+
+bool int_kind_holds_all_of(IntKind to, IntKind from, const TargetInfo& ti) {
+    const unsigned wt = int_width(to, ti), wf = int_width(from, ti);
+    const bool st = int_is_signed(to, ti), sf = int_is_signed(from, ti);
+    if (wt == 0 || wf == 0) return false;   // a kind the target lacks
+    if (st == sf) return wt >= wf;
+    if (sf) return false;                   // signed into unsigned
+    return wt > wf;                         // unsigned into signed: a spare bit
+}
+
+bool int_kind_holds_value(IntKind k, std::int64_t bits, bool is_u64,
+                          const TargetInfo& ti) {
+    const unsigned w = int_width(k, ti);
+    const bool s = int_is_signed(k, ti);
+    if (w == 0) return false;
+    if (!is_u64 && bits < 0) {
+        if (!s) return false;
+        if (w >= 64) return true;
+        return bits >= -(std::int64_t{1} << (w - 1));
+    }
+    const std::uint64_t u = static_cast<std::uint64_t>(bits);
+    if (s) {
+        if (w > 64) return true;
+        return u <= (std::uint64_t{1} << (w - 1)) - 1;
+    }
+    if (w >= 64) return true;
+    return u <= (std::uint64_t{1} << w) - 1;
+}
+
+std::int64_t convert_to_int_kind(std::int64_t v, IntKind k,
+                                 const TargetInfo& ti) {
+    if (k == IntKind::Bool) return v != 0 ? 1 : 0;
+    const unsigned w = int_width(k, ti);
+    if (w == 0 || w >= 64) return v;
+    const std::uint64_t mask = (std::uint64_t{1} << w) - 1;
+    std::uint64_t raw = static_cast<std::uint64_t>(v) & mask;
+    if (int_is_signed(k, ti) && (raw & (std::uint64_t{1} << (w - 1))) != 0) {
+        raw |= ~mask;
+    }
+    return static_cast<std::int64_t>(raw);
+}
+
+bool int_kind_fits_folder(IntKind k, const TargetInfo& ti) {
+    const unsigned w = int_width(k, ti);
+    return w != 0 && w <= 64;
+}
+
+// ---- the §3.1 rules ------------------------------------------------------
+
+namespace {
+
+// The [conv.prom]/2 / [dcl.enum]/7 / [conv.prom]/3 ladder: int, unsigned
+// int, long, unsigned long, long long, unsigned long long.
+constexpr IntKind kPromotionLadder[] = {
+    IntKind::Int, IntKind::UInt, IntKind::Long, IntKind::ULong,
+    IntKind::LongLong, IntKind::ULongLong,
+};
+
+}  // namespace
+
+IntKind promoted_int_kind(IntKind k, const TargetInfo& ti) {
+    switch (k) {
+        case IntKind::Bool:
+            return IntKind::Int;   // [conv.prom]/6
+        case IntKind::WChar:
+        case IntKind::Char8:
+        case IntKind::Char16:
+        case IntKind::Char32:
+            // [conv.prom]/2: the first type of the ladder that holds
+            // every value of the type.
+            for (IntKind c : kPromotionLadder) {
+                if (int_kind_holds_all_of(c, k, ti)) return c;
+            }
+            return k;
+        default:
+            break;
+    }
+    // [conv.prom]/1: below int's rank.
+    if (integer_conversion_rank(k) < integer_conversion_rank(IntKind::Int)) {
+        return int_kind_holds_all_of(IntKind::Int, k, ti) ? IntKind::Int
+                                                          : IntKind::UInt;
+    }
+    return k;
+}
+
+std::optional<IntKind> promoted_bit_field_kind(IntKind k, unsigned width,
+                                               const TargetInfo& ti) {
+    if (width == 0) return std::nullopt;
+    const bool s = int_is_signed(k, ti);
+    // A signed field of `width` bits holds [-2^(w-1), 2^(w-1)); an
+    // unsigned one [0, 2^w).
+    const unsigned need_signed = s ? width : width + 1;   // bits int needs
+    if (need_signed <= int_width(IntKind::Int, ti)) return IntKind::Int;
+    if (!s && width <= int_width(IntKind::UInt, ti)) return IntKind::UInt;
+    return std::nullopt;
+}
+
+IntKind usual_arithmetic_int_kind(IntKind a, IntKind b, const TargetInfo& ti) {
+    a = promoted_int_kind(a, ti);
+    b = promoted_int_kind(b, ti);
+    if (a == b) return a;                                    // 1.5.1
+    const bool sa = int_is_signed(a, ti), sb = int_is_signed(b, ti);
+    const int ra = integer_conversion_rank(a), rb = integer_conversion_rank(b);
+    if (sa == sb) return ra >= rb ? a : b;                   // 1.5.2
+    const IntKind u = sa ? b : a, s = sa ? a : b;
+    if (integer_conversion_rank(u) >= integer_conversion_rank(s)) return u;  // 1.5.3
+    if (int_kind_holds_all_of(s, u, ti)) return s;           // 1.5.4
+    return target::unsigned_counterpart(s);                  // 1.5.5
+}
+
+std::optional<IntKind> integer_literal_kind(std::uint64_t magnitude,
+                                            IntLiteralForm form,
+                                            const TargetInfo& ti) {
+    // [lex.icon]/3, Table 8. At most six candidates.
+    IntKind cands[6];
+    int n = 0;
+    auto add = [&](IntKind k) { cands[n++] = k; };
+    const bool dec = !form.non_decimal;
+    const bool u = form.is_unsigned;
+    switch (form.size) {
+        case IntLiteralSize::None:
+            if (u) {
+                add(IntKind::UInt); add(IntKind::ULong); add(IntKind::ULongLong);
+            } else if (dec) {
+                add(IntKind::Int); add(IntKind::Long); add(IntKind::LongLong);
+            } else {
+                for (IntKind k : kPromotionLadder) add(k);
+            }
+            break;
+        case IntLiteralSize::Long:
+            if (u) {
+                add(IntKind::ULong); add(IntKind::ULongLong);
+            } else if (dec) {
+                add(IntKind::Long); add(IntKind::LongLong);
+            } else {
+                add(IntKind::Long); add(IntKind::ULong);
+                add(IntKind::LongLong); add(IntKind::ULongLong);
+            }
+            break;
+        case IntLiteralSize::LongLong:
+            if (u) {
+                add(IntKind::ULongLong);
+            } else if (dec) {
+                add(IntKind::LongLong);
+            } else {
+                add(IntKind::LongLong); add(IntKind::ULongLong);
+            }
+            break;
+        case IntLiteralSize::Size: {
+            // `z`: the signed integer type corresponding to std::size_t;
+            // `uz`: std::size_t.
+            const IntKind sz = ti.size_type;
+            const IntKind ssz = target::signed_counterpart(sz);
+            if (u) {
+                add(sz);
+            } else if (dec) {
+                add(ssz);
+            } else {
+                add(ssz); add(sz);
+            }
+            break;
+        }
+    }
+    const std::int64_t bits = static_cast<std::int64_t>(magnitude);
+    const bool is_u64 = bits < 0;
+    for (int i = 0; i < n; ++i) {
+        if (int_kind_holds_value(cands[i], bits, is_u64, ti)) return cands[i];
+    }
+    // No candidate holds it: an extended integer type would ([lex.icon]/4),
+    // which cpplet does not model — the first unsigned counterpart that
+    // holds it (see the header).
+    for (int i = 0; i < n; ++i) {
+        const IntKind uk = target::unsigned_counterpart(cands[i]);
+        if (int_kind_holds_value(uk, bits, is_u64, ti)) return uk;
+    }
+    return std::nullopt;
+}
+
+std::optional<IntKind> integer_literal_kind_of(const Node& lit,
+                                               const TargetInfo& ti) {
+    if (lit.kind != NodeKind::IntegerLit || !lit.ud_suffix.empty()) {
+        return std::nullopt;
+    }
+    IntLiteralForm form;
+    form.is_unsigned = (lit.type_modifiers & kTypeModUnsigned) != 0;
+    form.non_decimal = (lit.int_literal_form & kIntLitNonDecimal) != 0;
+    if (lit.int_literal_form & kIntLitSizeSuffix) {
+        form.size = IntLiteralSize::Size;
+    } else if (lit.type_modifiers & kTypeModLongLong) {
+        form.size = IntLiteralSize::LongLong;
+    } else if (lit.type_modifiers & kTypeModLong) {
+        form.size = IntLiteralSize::Long;
+    }
+    return integer_literal_kind(static_cast<std::uint64_t>(lit.int_value),
+                                form, ti);
+}
+
+bool stamp_int_literal_kind(Node& lit, IntKind k) {
+    std::uint8_t m = 0;
+    switch (k) {
+        case IntKind::Int:       break;
+        case IntKind::UInt:      m = kTypeModUnsigned; break;
+        case IntKind::Long:      m = kTypeModLong; break;
+        case IntKind::ULong:     m = kTypeModLong | kTypeModUnsigned; break;
+        case IntKind::LongLong:  m = kTypeModLongLong; break;
+        case IntKind::ULongLong: m = kTypeModLongLong | kTypeModUnsigned; break;
+        default:
+            return false;
+    }
+    lit.type_modifiers = static_cast<std::uint8_t>(
+        (lit.type_modifiers
+         & ~(kTypeModUnsigned | kTypeModLong | kTypeModLongLong)) | m);
+    lit.int_literal_form = 0;   // decimal, no `z`: the suffix alone decides
+    return true;
+}
+
+IntKind character_literal_kind_of(const Node& lit) {
+    switch (lit.keyword_id) {
+        case KeywordId::WCharT:  return IntKind::WChar;
+        case KeywordId::Char8T:  return IntKind::Char8;
+        case KeywordId::Char16T: return IntKind::Char16;
+        case KeywordId::Char32T: return IntKind::Char32;
+        default:                 return IntKind::Char;
+    }
+}
+
+std::optional<FloatKind> floating_literal_kind_of(const Node& lit) {
+    if (lit.kind != NodeKind::FloatLit || !lit.ud_suffix.empty()) {
+        return std::nullopt;
+    }
+    // ast.cpp: `f` is keyword Float, `l` is Double + Long, none Double.
+    if (lit.keyword_id == KeywordId::Float) return FloatKind::Float;
+    if (lit.type_modifiers & kTypeModLong) return FloatKind::LongDouble;
+    return FloatKind::Double;
+}
+
+std::optional<IntKind> unfixed_enum_underlying_kind(std::int64_t lo,
+                                                    std::int64_t hi,
+                                                    bool hi_is_u64,
+                                                    const TargetInfo& ti) {
+    for (IntKind k : kPromotionLadder) {
+        if (int_kind_holds_value(k, lo, false, ti)
+            && int_kind_holds_value(k, hi, hi_is_u64, ti)) {
+            return k;
+        }
+    }
+    return std::nullopt;
+}
+
+NodePtr size_t_type_node(const Node& loc, const TargetInfo& ti) {
+    return int_kind_type_node(ti.size_type, loc);
+}
+
+NodePtr ptrdiff_t_type_node(const Node& loc, const TargetInfo& ti) {
+    return int_kind_type_node(ti.ptrdiff_type, loc);
+}
+
+std::int64_t builtin_sizeof(const Node& t, const TargetInfo& ti) {
+    switch (t.kind) {
+        case NodeKind::QualifiedType:
+            // cv-qualifiers do not change the size.
+        case NodeKind::ReferenceType:
+            // [expr.sizeof]/2 — `sizeof` of a reference is the size of the
+            // REFERENCED type, not the pointer slot a reference occupies
+            // in a class layout (#586); the IR's `sizeof` peels the same.
+            return t.children.empty() || !t.children[0]
+                       ? -1
+                       : builtin_sizeof(*t.children[0], ti);
+        case NodeKind::PointerType:
+            return ti.pointer_rep(target::AddressSpace::Data).size;
+        case NodeKind::BuiltinType:
+            break;
+        default:
+            return -1;
+    }
+    if (const std::optional<IntKind> k = int_kind_of(t)) {
+        const std::uint16_t sz = ti.int_rep(*k).size;
+        return sz ? sz : -1;
+    }
+    if (const std::optional<FloatKind> f = float_kind_of(t, ti)) {
+        const std::uint16_t sz = ti.float_rep(*f).size;
+        return sz ? sz : -1;
+    }
+    return -1;
+}
+
+}  // namespace semantics

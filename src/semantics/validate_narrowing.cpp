@@ -4,6 +4,7 @@
 #include "lexer/token.h"
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
@@ -27,75 +28,40 @@ DiagnosticLocation loc_of(const Node& n) {
 
 // A fundamental arithmetic type reduced to the three properties
 // [dcl.init.list]/7 actually asks about: floating vs integral, the
-// value range, and signedness. `bits` for a floating type is its
-// precision rank, not a range — the two are never compared to each
-// other numerically across the is_float boundary.
+// value range, and signedness. `bits` is an integer kind's WIDTH and a
+// floating kind's PRECISION (significand digits) — the two are never
+// compared to each other numerically across the is_float boundary.
 struct Scalar {
     bool is_float = false;
     int bits = 0;
     bool is_unsigned = false;
 };
 
-// Widths are the platform the interpreter models (LP64): `long` and
-// `long long` are both 64-bit, `wchar_t` is signed 32-bit, plain `char`
-// is signed. `long double` is ranked above `double` so that
-// `double -> long double` is never reported.
+// T2 (#2300) — through the ONE mapping (`int_kind_of` / `float_kind_of`,
+// builtin_kinds.h) and the compilation's target: widths, signedness
+// (plain `char`, `wchar_t`) and floating precisions are the target's,
+// never this pass's own table. Only `float`, `double` and `long double`
+// are judged among the floating types: the C++23 extended ones rank by
+// [conv.rank]/2's own rules, which this one-sided pass does not model.
 bool classify_builtin(const Node* t, Scalar& out) {
     if (!t || t->kind != NodeKind::BuiltinType) return false;
-    const std::uint8_t m = t->type_modifiers;
-    const bool mod_unsigned = (m & kTypeModUnsigned) != 0;
-    const bool mod_signed = (m & kTypeModSigned) != 0;
-    const bool mod_short = (m & kTypeModShort) != 0;
-    const bool mod_long = (m & kTypeModLong) != 0;
-    const bool mod_long_long = (m & kTypeModLongLong) != 0;
-
-    switch (t->keyword_id) {
-        case KeywordId::Bool:
-            if (m != 0) return false;
-            out = Scalar{false, 1, true};
-            return true;
-        case KeywordId::Char:
-            if (mod_short || mod_long || mod_long_long) return false;
-            out = Scalar{false, 8, mod_unsigned};
-            return true;
-        case KeywordId::Char8T:
-            if (m != 0) return false;
-            out = Scalar{false, 8, true};
-            return true;
-        case KeywordId::Char16T:
-            if (m != 0) return false;
-            out = Scalar{false, 16, true};
-            return true;
-        case KeywordId::Char32T:
-            if (m != 0) return false;
-            out = Scalar{false, 32, true};
-            return true;
-        case KeywordId::WCharT:
-            if (m != 0) return false;
-            out = Scalar{false, 32, false};
-            return true;
-        // `short` / `long` / `unsigned` written without `int` still fold
-        // to keyword_id Int with the modifier bits set.
-        case KeywordId::Int: {
-            int bits = 32;
-            if (mod_short) bits = 16;
-            else if (mod_long || mod_long_long) bits = 64;
-            out = Scalar{false, bits, mod_unsigned};
-            return true;
-        }
-        case KeywordId::Float:
-            if (m != 0) return false;
-            out = Scalar{true, 32, false};
-            return true;
-        case KeywordId::Double:
-            if (mod_short || mod_unsigned || mod_signed) return false;
-            out = Scalar{true, mod_long ? 128 : 64, false};
-            return true;
-        default:
-            // void, auto, the C++23 extended float types, and anything
-            // that is not a fundamental arithmetic type: stay silent.
-            return false;
+    const target::TargetInfo& ti = semantics::compilation_target();
+    if (const std::optional<target::IntKind> k = semantics::int_kind_of(*t)) {
+        const unsigned w = semantics::int_width(*k, ti);
+        if (w == 0) return false;
+        out = Scalar{false, static_cast<int>(w),
+                     !semantics::int_is_signed(*k, ti)};
+        return true;
     }
+    if (t->keyword_id != KeywordId::Float && t->keyword_id != KeywordId::Double) {
+        return false;
+    }
+    const std::optional<target::FloatKind> f = semantics::float_kind_of(*t, ti);
+    if (!f) return false;
+    const int digits = target::format_params(ti.float_format(*f)).mant_dig;
+    if (digits <= 0) return false;   // a format with no binary parameters
+    out = Scalar{true, digits, false};
+    return true;
 }
 
 // Best-effort spelling of a BuiltinType, for diagnostic text only.
@@ -371,18 +337,17 @@ bool list_conversion_provably_narrows(const Node& expression,
             // nttp_value stores an unsigned 64-bit constant's bits in
             // int64_t. A negative payload then denotes a positive value
             // above INT64_MAX, not a negative source expression.
-            const bool high_unsigned = src.is_unsigned && src.bits == 64
+            const bool high_unsigned = src.is_unsigned && src.bits >= 64
                                        && *value < 0;
             if (!dst.is_float) {
-                if (high_unsigned) return !(dst.is_unsigned && dst.bits == 64);
+                if (high_unsigned) return !(dst.is_unsigned && dst.bits >= 64);
                 return !constant_fits(*value, dst);
             }
-            // Binary32 / binary64 represent an integer exactly when
-            // its significant bits fit the significand. Avoid a host
-            // float round trip (and any overflowing integer conversion).
-            const int precision = dst.bits == 32 ? 24
-                                  : dst.bits == 64 ? 53 : 0;
-            if (!precision) return false;  // long double model unknown
+            // A binary floating format represents an integer exactly
+            // when its significant bits fit the significand (`dst.bits`,
+            // the target format's digits). Avoid a host float round
+            // trip (and any overflowing integer conversion).
+            const int precision = dst.bits;
             std::uint64_t magnitude = static_cast<std::uint64_t>(*value);
             if (!src.is_unsigned && *value < 0) magnitude = 0 - magnitude;
             if (!magnitude) return false;

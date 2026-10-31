@@ -35,21 +35,6 @@ const char* float_spelling(FloatKind k) {
     return "?";
 }
 
-// The unsigned counterpart of a signed standard kind ([basic.fundamental]/2);
-// the unsigned typedefs of <stdint.h> name it ([cstdint.syn]/3).
-IntKind unsigned_of(IntKind k) {
-    switch (k) {
-    case IntKind::Char:
-    case IntKind::SChar: return IntKind::UChar;
-    case IntKind::Short: return IntKind::UShort;
-    case IntKind::Int: return IntKind::UInt;
-    case IntKind::Long: return IntKind::ULong;
-    case IntKind::LongLong: return IntKind::ULongLong;
-    case IntKind::Int128: return IntKind::UInt128;
-    default: return k;
-    }
-}
-
 // A format is identified by its significand digits (`*_MANT_DIG`) and
 // its minimum normal exponent (`*_MIN_EXP - 1`); the file recomputes
 // both by constexpr arithmetic in the type itself. 0 = no static check.
@@ -291,12 +276,12 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
     for (int i = 0; i < 4; ++i) {
         const std::string n = bits[i];
         same(out, "int" + n + "_t", t.int_exact[i], "int" + n + "_t");
-        same(out, "uint" + n + "_t", unsigned_of(t.int_exact[i]), "uint" + n + "_t");
+        same(out, "uint" + n + "_t", unsigned_counterpart(t.int_exact[i]), "uint" + n + "_t");
         same(out, "int_least" + n + "_t", t.int_least[i], "int_least" + n + "_t");
-        same(out, "uint_least" + n + "_t", unsigned_of(t.int_least[i]),
+        same(out, "uint_least" + n + "_t", unsigned_counterpart(t.int_least[i]),
              "uint_least" + n + "_t");
         same(out, "int_fast" + n + "_t", t.int_fast[i], "int_fast" + n + "_t");
-        same(out, "uint_fast" + n + "_t", unsigned_of(t.int_fast[i]),
+        same(out, "uint_fast" + n + "_t", unsigned_counterpart(t.int_fast[i]),
              "uint_fast" + n + "_t");
     }
 

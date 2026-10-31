@@ -4,6 +4,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
@@ -40,50 +41,46 @@ namespace {
 // nothing else consumes it, so it never folds to a literal itself.
 //
 // #1839 — an `Int` carries its TYPE after the integral promotions
-// ([conv.prom]): one of the four widths / signednesses an integral
-// prvalue can have once promoted on this LP64 target (`int`, `unsigned
-// int`, a 64-bit signed `long` / `long long`, a 64-bit unsigned
-// `unsigned long` / `unsigned long long` / `size_t`). `int_val` holds
-// the value NORMALISED to that type: an `I32` value sign-extended, a
-// `U32` value zero-extended, a `U64` value as its bit pattern (so
-// `~0ull` is stored as -1 and READ as 2^64-1 — never compare two
-// `int_val`s without `common_type`). The usual arithmetic conversions
-// ([expr.arith.conv]) pick the operation's type, so `~0u > 1u` is
-// true, `-1 < 1u` false and `0u - 1u` wraps at 32 bits. `I64` is also
-// the default of a value whose source type was never recorded, which
-// is exactly the pre-#1839 signed-int64 model.
-enum class IntTy : std::uint8_t { I32, U32, I64, U64 };
+// ([conv.prom]): an integer kind an integral prvalue can have once
+// promoted (`int`, `unsigned int`, `long`, … — T2, #2300: a
+// `target::IntKind`, its width and signedness asked of the compilation's
+// target, never assumed). `int_val` holds the value NORMALISED to that
+// kind: sign-extended for a signed kind, zero-extended otherwise, a value
+// of a 64-bit unsigned kind as its bit pattern (so `~0ull` is stored as
+// -1 and READ as 2^64-1 — never compare two `int_val`s without
+// `common_type`). The usual arithmetic conversions ([expr.arith.conv])
+// pick the operation's type, so `~0u > 1u` is true, `-1 < 1u` false and
+// `0u - 1u` wraps at the width of `unsigned int`. A kind wider than the
+// folder's `int64_t` (`__int128`) is never folded (`int_of` answers no
+// value).
+using target::IntKind;
+
+const target::TargetInfo& tgt() { return compilation_target(); }
 
 struct FoldedValue {
     enum Kind { None, Int, Bool, Ordering };
     Kind kind = None;
     std::int64_t int_val = 0;
     bool bool_val = false;
-    IntTy ity = IntTy::I64;
+    IntKind ity = IntKind::Int;
 };
 
-constexpr bool ity_unsigned(IntTy t) {
-    return t == IntTy::U32 || t == IntTy::U64;
-}
-constexpr unsigned ity_bits(IntTy t) {
-    return (t == IntTy::I32 || t == IntTy::U32) ? 32 : 64;
+bool ity_unsigned(IntKind t) { return !int_is_signed(t, tgt()); }
+unsigned ity_bits(IntKind t) { return int_width(t, tgt()); }
+
+// A value of a 64-bit unsigned kind above INT64_MAX, stored as its bits.
+bool is_u64_pattern(const FoldedValue& v) {
+    return v.kind == FoldedValue::Int && ity_unsigned(v.ity)
+        && ity_bits(v.ity) >= 64 && v.int_val < 0;
 }
 
 // `v` converted to `t` ([conv.integral]/3: modulo 2^N).
-std::int64_t normalise_to(std::int64_t v, IntTy t) {
-    switch (t) {
-        case IntTy::I32:
-            return static_cast<std::int64_t>(static_cast<std::int32_t>(
-                static_cast<std::uint32_t>(static_cast<std::uint64_t>(v))));
-        case IntTy::U32:
-            return static_cast<std::int64_t>(
-                static_cast<std::uint32_t>(static_cast<std::uint64_t>(v)));
-        default:
-            return v;
-    }
+std::int64_t normalise_to(std::int64_t v, IntKind t) {
+    return convert_to_int_kind(v, t, tgt());
 }
 
-FoldedValue int_of(std::int64_t v, IntTy t) {
+FoldedValue int_of(std::int64_t v, IntKind t) {
+    if (!int_kind_fits_folder(t, tgt())) return {};
     FoldedValue r;
     r.kind = FoldedValue::Int;
     r.int_val = normalise_to(v, t);
@@ -91,24 +88,16 @@ FoldedValue int_of(std::int64_t v, IntTy t) {
     return r;
 }
 
-// [expr.arith.conv]/1.5 over two PROMOTED operand types: the same
-// signedness takes the wider; an unsigned operand of rank >= the
-// signed one's wins; otherwise the signed (wider) type holds every
-// value of the unsigned one (`long` vs `unsigned int`).
-IntTy common_type(IntTy a, IntTy b) {
-    if (a == b) return a;
-    const bool ua = ity_unsigned(a), ub = ity_unsigned(b);
-    const unsigned wa = ity_bits(a), wb = ity_bits(b);
-    if (ua == ub) return wa >= wb ? a : b;
-    const IntTy u = ua ? a : b, s = ua ? b : a;
-    return ity_bits(u) >= ity_bits(s) ? u : s;
+// [expr.arith.conv]/1.5 — the ONE rule (builtin_kinds.h).
+IntKind common_type(IntKind a, IntKind b) {
+    return usual_arithmetic_int_kind(a, b, tgt());
 }
 
 // A bool used as an integer promotes to `int` ([conv.prom]/6).
-FoldedValue bool_as_int(bool b) { return int_of(b ? 1 : 0, IntTy::I32); }
+FoldedValue bool_as_int(bool b) { return int_of(b ? 1 : 0, IntKind::Int); }
 
 // Defined next to the cast leg below.
-IntTy promoted_ity(const Node& t);
+IntKind promoted_ity(const Node& t);
 std::int64_t narrow_to_builtin(std::int64_t v, const Node& t);
 
 // Which enumerators the NAME leg folds. The KEY spelling
@@ -266,7 +255,7 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
         // width is undefined, so no value.
         if (expr.punct_id == PunctuatorId::LeftShift
             || expr.punct_id == PunctuatorId::RightShift) {
-            const IntTy t = l.ity;
+            const IntKind t = l.ity;
             const bool bad_count =
                 ity_unsigned(r.ity)
                     ? static_cast<std::uint64_t>(r.int_val) >= ity_bits(t)
@@ -286,7 +275,7 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
         // type ([expr.arith.conv]); the operation is done modulo 2^N
         // (exact for an unsigned type; for a signed one a well-formed
         // constant expression never overflows).
-        const IntTy t = common_type(l.ity, r.ity);
+        const IntKind t = common_type(l.ity, r.ity);
         const std::int64_t li = normalise_to(l.int_val, t);
         const std::int64_t ri = normalise_to(r.int_val, t);
         const std::uint64_t lu = static_cast<std::uint64_t>(li);
@@ -386,11 +375,10 @@ FoldedValue eval_char_literal(const Node& lit) {
     if (!lit.ud_suffix.empty()) return {};
     const auto value = ast_literals::character_value(lit);
     if (!value) return {};
-    // [conv.prom]/2 on this target: char32_t promotes to unsigned int,
-    // every other character type to int.
-    const IntTy ct = lit.keyword_id == KeywordId::Char32T ? IntTy::U32
-                                                        : IntTy::I32;
-    return int_of(*value, ct);
+    // The literal's type ([lex.ccon]: its encoding prefix), promoted
+    // ([conv.prom]/1-2 — the folder carries promoted types only).
+    return int_of(*value,
+                  promoted_int_kind(character_literal_kind_of(lit), tgt()));
 }
 
 const Node* enumerator_init(const Node& e) {
@@ -445,33 +433,36 @@ std::vector<FoldedValue> fold_enumerator_list(
             v = eval(*init, depth + 1, ctx);
             if (v.kind == FoldedValue::Bool) v = bool_as_int(v.bool_val);
         } else if (k == 0) {
-            v = int_of(0, IntTy::I32);
+            v = int_of(0, IntKind::Int);
         } else if (vals[k - 1].kind == FoldedValue::Int) {
             // #1839 — [dcl.enum]/5: the predecessor's type, unless the
-            // incremented value does not fit it (then a wider type that
-            // does); no successor of the widest type's maximum.
+            // incremented value does not fit it (then the first signed
+            // kind of int, long, long long that holds it — by WIDTH); no
+            // successor of a 64-bit maximum.
             const FoldedValue& p = vals[k - 1];
-            switch (p.ity) {
-                case IntTy::I32:
-                    v = p.int_val == 2147483647LL
-                            ? int_of(p.int_val + 1, IntTy::I64)
-                            : int_of(p.int_val + 1, IntTy::I32);
-                    break;
-                case IntTy::U32:
-                    v = p.int_val == 4294967295LL
-                            ? int_of(p.int_val + 1, IntTy::I64)
-                            : int_of(p.int_val + 1, IntTy::U32);
-                    break;
-                case IntTy::I64:
-                    if (p.int_val == std::numeric_limits<std::int64_t>::max()) {
-                        break;
+            const bool pu64 = is_u64_pattern(p);
+            if (pu64 ? p.int_val == -1
+                     : p.int_val == std::numeric_limits<std::int64_t>::max()) {
+                // 2^64 - 1 has no successor; INT64_MAX has one only in a
+                // 64-bit unsigned kind (stored as its bit pattern).
+                if (!pu64 && ity_unsigned(p.ity) && ity_bits(p.ity) >= 64) {
+                    v = int_of(std::numeric_limits<std::int64_t>::min(), p.ity);
+                }
+            } else {
+                const std::int64_t next = static_cast<std::int64_t>(
+                    static_cast<std::uint64_t>(p.int_val) + 1);
+                if (int_kind_holds_value(p.ity, next, pu64, tgt())) {
+                    v = int_of(next, p.ity);
+                } else {
+                    const IntKind wider[] = {IntKind::Int, IntKind::Long,
+                                             IntKind::LongLong};
+                    for (IntKind w : wider) {
+                        if (int_kind_holds_value(w, next, pu64, tgt())) {
+                            v = int_of(next, w);
+                            break;
+                        }
                     }
-                    v = int_of(p.int_val + 1, IntTy::I64);
-                    break;
-                case IntTy::U64:
-                    if (p.int_val == -1) break;   // 2^64 - 1
-                    v = int_of(p.int_val + 1, IntTy::U64);
-                    break;
+                }
             }
         }
         if (v.kind != FoldedValue::Int) v = {};
@@ -710,84 +701,29 @@ const Node* integral_object_type(const Node& name) {
         t = t->children[0].get();
     }
     if (!t || t->kind != NodeKind::BuiltinType) return nullptr;
-    switch (t->keyword_id) {
-        case KeywordId::Bool:
-        case KeywordId::Char:
-        case KeywordId::Char8T:
-        case KeywordId::Char16T:
-        case KeywordId::Char32T:
-        case KeywordId::WCharT:
-        case KeywordId::Short:
-        case KeywordId::Int:
-        case KeywordId::Long:
-            return t;
-        default:
-            return nullptr;   // float/double/void/auto: not an NTTP value
-    }
+    // An integer kind (the ONE mapping); float/double/void/auto are not
+    // an NTTP value.
+    return int_kind_of(*t) ? t : nullptr;
 }
 
 // Narrow `v` to the width and signedness of a builtin integral type, so
-// `static constexpr unsigned char k = 300;` folds to 44 and not to 300.
-// Mirrors canonical_name.cpp's `nttp_narrow` — the two must agree,
-// because this fold's literal is what that speller later keys on.
+// `static constexpr unsigned char k = 300;` folds to 44 and not to 300 —
+// the ONE conversion (`convert_to_int_kind`), which the key speller's
+// cast leg asks too, so this fold's literal and that key agree.
 std::int64_t narrow_to_builtin(std::int64_t v, const Node& t) {
-    if (t.keyword_id == KeywordId::Bool) return v != 0 ? 1 : 0;
-    const std::int64_t width = sizeof_of_type_ast(t);
-    if (width <= 0 || width >= 8) return v;
-    bool is_signed = true;
-    if ((t.type_modifiers & kTypeModUnsigned) != 0) {
-        is_signed = false;
-    } else {
-        switch (t.keyword_id) {
-            case KeywordId::Char8T:
-            case KeywordId::Char16T:
-            case KeywordId::Char32T:
-                is_signed = false;
-                break;
-            default:
-                break;
-        }
-    }
-    const unsigned bits = static_cast<unsigned>(width) * 8;
-    const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
-    std::uint64_t raw = static_cast<std::uint64_t>(v) & mask;
-    if (is_signed && (raw & (std::uint64_t{1} << (bits - 1))) != 0) {
-        raw |= ~mask;
-    }
-    return static_cast<std::int64_t>(raw);
+    const std::optional<IntKind> k = int_kind_of(t);
+    if (!k) return v;
+    return convert_to_int_kind(v, *k, tgt());
 }
 
 // #1839 — the type a value of builtin integral type `t` has after the
-// integral promotions ([conv.prom]): narrower than `int` (bool, char,
-// short, char8_t, char16_t) is `int`; a 32-bit type keeps its
-// signedness (`char32_t` is unsigned); a 64-bit one likewise.
-IntTy promoted_ity(const Node& t) {
-    if (t.keyword_id == KeywordId::Bool) return IntTy::I32;
-    const std::int64_t width = sizeof_of_type_ast(t);
-    const bool uns = (t.type_modifiers & kTypeModUnsigned) != 0
-        || t.keyword_id == KeywordId::Char32T;
-    if (width >= 8) return uns ? IntTy::U64 : IntTy::I64;
-    if (width == 4) return uns ? IntTy::U32 : IntTy::I32;
-    return IntTy::I32;
-}
-
-// #1839 — the type of an integer literal ([lex.icon]/3): the suffix
-// names the first candidate, the value picks the first that holds it.
-// Mirrors the IR's reading (lower_expr.cpp `const_int_bits`) so the
-// folded value and the run-time one agree; the lexer does not keep the
-// literal's BASE, so an unsuffixed hex / octal literal above INT_MAX is
-// typed `long` (a decimal literal's list) rather than `unsigned int`.
-// A magnitude above INT64_MAX is stored wrapped negative (ast.cpp):
-// only an unsigned 64-bit type holds it.
-IntTy literal_ity(const Node& lit) {
-    const bool uns = (lit.type_modifiers & kTypeModUnsigned) != 0;
-    const bool wide =
-        (lit.type_modifiers & (kTypeModLong | kTypeModLongLong)) != 0;
-    const std::int64_t v = lit.int_value;
-    if (v < 0) return IntTy::U64;
-    if (uns) return (wide || v > 4294967295LL) ? IntTy::U64 : IntTy::U32;
-    if (wide || v > 2147483647LL) return IntTy::I64;
-    return IntTy::I32;
+// integral promotions ([conv.prom], `promoted_int_kind`). A node that
+// names no integer kind reads `int` (the callers ask only after checking
+// the type is integral).
+IntKind promoted_ity(const Node& t) {
+    const std::optional<IntKind> k = int_kind_of(t);
+    if (!k) return IntKind::Int;
+    return promoted_int_kind(*k, tgt());
 }
 
 // The conversion of an integral / bool constant to the builtin type
@@ -807,19 +743,9 @@ FoldedValue cast_to_builtin(const Node* t, const FoldedValue& v) {
     if (t->keyword_id == KeywordId::Bool) {
         return {FoldedValue::Bool, 0, raw != 0};
     }
-    switch (t->keyword_id) {
-        case KeywordId::Char:
-        case KeywordId::Char8T:
-        case KeywordId::Char16T:
-        case KeywordId::Char32T:
-        case KeywordId::WCharT:
-        case KeywordId::Short:
-        case KeywordId::Int:
-        case KeywordId::Long:
-            break;
-        default:
-            return {};   // float/double/void/auto: not an NTTP value
-    }
+    // An integer kind (the ONE mapping); float/double/void/auto are not
+    // an NTTP value.
+    if (!int_kind_of(*t)) return {};
     return int_of(narrow_to_builtin(raw, *t), promoted_ity(*t));
 }
 
@@ -952,7 +878,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (expr.children.size() != 1 || !expr.children[0]) return {};
             const std::int64_t sz = sizeof_of_type_ast(*expr.children[0]);
             if (sz < 0) return {};
-            return int_of(sz, IntTy::U64);   // std::size_t
+            return int_of(sz, tgt().size_type);   // [expr.sizeof]/6
         }
         case NodeKind::NamedCast:
         case NodeKind::CastExpr: {
@@ -1013,13 +939,18 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return {};
             }
             if (args.children.empty()) {
-                return cast_to_builtin(callee, int_of(0, IntTy::I32));
+                return cast_to_builtin(callee, int_of(0, IntKind::Int));
             }
             if (args.children.size() != 1 || !args.children[0]) return {};
             return cast_to_builtin(callee, eval(*args.children[0], depth, ctx));
         }
-        case NodeKind::IntegerLit:
-            return int_of(expr.int_value, literal_ity(expr));
+        case NodeKind::IntegerLit: {
+            // [lex.icon]/3 — the ONE literal-typing rule. A user-defined
+            // literal is a CALL ([lex.ext]/2), never its spelled value.
+            const std::optional<IntKind> k = integer_literal_kind_of(expr, tgt());
+            if (!k) return {};
+            return int_of(expr.int_value, *k);
+        }
         case NodeKind::CharLit:
             return eval_char_literal(expr);
         case NodeKind::BoolLit:
@@ -1072,7 +1003,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // 4294967295). This retires #1683 r2's decline of every
                 // operand not provably signed: the folder now has the
                 // unsigned model it lacked.
-                const IntTy t = common_type(a.ity, b.ity);
+                const IntKind t = common_type(a.ity, b.ity);
                 const std::int64_t x = normalise_to(a.int_val, t);
                 const std::int64_t y = normalise_to(b.int_val, t);
                 int ord = 0;
@@ -1129,7 +1060,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
 }
 
 NodePtr make_int_lit(std::int64_t v, const Node& src,
-                     IntTy t = IntTy::I32) {
+                     IntKind t = IntKind::Int) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::IntegerLit;
     n->int_value = v;
@@ -1140,8 +1071,8 @@ NodePtr make_int_lit(std::int64_t v, const Node& src,
     // stamped too — round 1 left it off because it hung std/chrono;
     // the hang was specialize.cpp's argument reduction re-folding a
     // suffixed literal into an identical one (fixed there).
-    if (ity_unsigned(t)) n->type_modifiers |= kTypeModUnsigned;
-    if (ity_bits(t) == 64) n->type_modifiers |= kTypeModLong;
+    // T2: the suffix that names exactly `t` (`stamp_int_literal_kind`).
+    stamp_int_literal_kind(*n, t);
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
     return n;
@@ -1160,46 +1091,7 @@ NodePtr make_bool_lit(bool v, const Node& src) {
 }  // namespace
 
 std::int64_t sizeof_of_type_ast(const Node& t) {
-    switch (t.kind) {
-        case NodeKind::QualifiedType:
-            return t.children.empty() ? -1
-                                       : sizeof_of_type_ast(*t.children[0]);
-        case NodeKind::ReferenceType:
-            // [expr.sizeof]/2 — `sizeof` of a reference is the size of
-            // the REFERENCED type, not the pointer slot a reference
-            // occupies in a class layout (#586). Mirrors the peel in
-            // the IR's `Lowerer::sizeof_of_type`; the two must agree.
-            return t.children.empty() ? -1
-                                      : sizeof_of_type_ast(*t.children[0]);
-        case NodeKind::PointerType:
-            return 8;
-        case NodeKind::BuiltinType:
-            break;
-        default:
-            return -1;
-    }
-    const bool is_short = (t.type_modifiers & kTypeModShort) != 0;
-    const bool is_long = (t.type_modifiers
-                          & (kTypeModLong | kTypeModLongLong)) != 0;
-    switch (t.keyword_id) {
-        case KeywordId::Bool:     return 1;
-        case KeywordId::Char:     return 1;
-        case KeywordId::Char8T:   return 1;
-        case KeywordId::Char16T:  return 2;
-        case KeywordId::Char32T:  return 4;
-        case KeywordId::WCharT:   return 4;
-        case KeywordId::Short:    return 2;
-        case KeywordId::Int:      return is_short ? 2 : (is_long ? 8 : 4);
-        case KeywordId::Long:     return 8;
-        case KeywordId::Float:    return is_long ? 16 : 4;
-        case KeywordId::Double:   return is_long ? 16 : 8;
-        case KeywordId::Float16:  return 2;
-        case KeywordId::BFloat16: return 2;
-        case KeywordId::Float32:  return 4;
-        case KeywordId::Float64:  return 8;
-        case KeywordId::Float128: return 16;
-        default:                  return -1;
-    }
+    return builtin_sizeof(t, tgt());
 }
 
 NodePtr try_fold_constant(const Node& expr) {
@@ -1285,22 +1177,11 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg) {
             return NttpLiteralType{
                 2, static_cast<std::uint32_t>(arg.keyword_id)};
         case NodeKind::IntegerLit: {
-            if (!arg.ud_suffix.empty() || arg.int_value < 0) {
-                return std::nullopt;
-            }
-            const std::uint8_t mods = arg.type_modifiers
-                & (kTypeModUnsigned | kTypeModLong | kTypeModLongLong);
-            // Only where the suffix alone decides the type: an
-            // unsuffixed literal past `int` (or a `u` one past
-            // `unsigned`) takes the next candidate type, which also
-            // depends on its base — not modelled, so not answered.
-            if ((mods & (kTypeModLong | kTypeModLongLong)) == 0) {
-                const std::int64_t cap = (mods & kTypeModUnsigned)
-                    ? std::int64_t{std::numeric_limits<std::uint32_t>::max()}
-                    : std::int64_t{std::numeric_limits<std::int32_t>::max()};
-                if (arg.int_value > cap) return std::nullopt;
-            }
-            return NttpLiteralType{3, mods};
+            // [lex.icon]/3 — the ONE literal-typing rule (T2: the base and
+            // the `z` suffix are kept, so the type is always certain).
+            const std::optional<IntKind> k = integer_literal_kind_of(arg, tgt());
+            if (!k) return std::nullopt;
+            return NttpLiteralType{3, static_cast<std::uint32_t>(*k)};
         }
         case NodeKind::UnaryOp:
             // `-1`: the operand's type (an integer literal is already
@@ -1338,7 +1219,7 @@ NodePtr fold_template_arg(const Node& arg) {
 // converted constant expression OF THE PARAMETER'S TYPE. Substitution
 // copies the argument node as written (`S<2147483647>` for
 // `template<long N>`), and a literal is typed by its suffix and value
-// (`literal_ity`), so without this stamp the substituted `N` read as an
+// (`integer_literal_kind_of`), so without this stamp the substituted `N` read as an
 // `int` and `N + 1` wrapped. The parameter type is peeled through cv
 // and pinned aliases (`std::size_t`, `intmax_t`); a non-integral or
 // unresolvable type leaves the literal as it is. The key speller reads
@@ -1367,26 +1248,14 @@ bool stamp_literal_as_type(Node& lit, const Node& type) {
     if (lit.kind != NodeKind::IntegerLit) return false;
     const Node* t = nttp_param_builtin(type);
     if (!t) return false;
-    switch (t->keyword_id) {
-        case KeywordId::Char:
-        case KeywordId::Char8T:
-        case KeywordId::Char16T:
-        case KeywordId::Char32T:
-        case KeywordId::WCharT:
-        case KeywordId::Short:
-        case KeywordId::Int:
-        case KeywordId::Long:
-            break;
-        default:
-            return false;   // bool / floating / auto: not stamped
-    }
-    const IntTy ity = promoted_ity(*t);
+    // An integer kind other than bool (bool / floating / auto: not
+    // stamped).
+    const std::optional<IntKind> k = int_kind_of(*t);
+    if (!k || *k == IntKind::Bool) return false;
+    const IntKind ity = promoted_ity(*t);
+    if (!int_kind_fits_folder(ity, tgt())) return false;
     lit.int_value = narrow_to_builtin(lit.int_value, *t);
-    lit.type_modifiers &= static_cast<std::uint8_t>(
-        ~(kTypeModUnsigned | kTypeModLong | kTypeModLongLong));
-    if (ity_unsigned(ity)) lit.type_modifiers |= kTypeModUnsigned;
-    if (ity_bits(ity) == 64) lit.type_modifiers |= kTypeModLong;
-    return true;
+    return stamp_int_literal_kind(lit, ity);
 }
 
 // w11-r3 — the same rule for an argument that is NOT an integer
@@ -1402,10 +1271,18 @@ NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type) {
     if (arg.kind == NodeKind::IntegerLit) return nullptr;
     const Node* t = nttp_param_builtin(type);
     if (!t) return nullptr;
-    if (t->keyword_id != KeywordId::Int && t->keyword_id != KeywordId::Long)
-        return nullptr;
-    if ((t->type_modifiers & kTypeModShort) != 0) return nullptr;
-    if (sizeof_of_type_ast(*t) < 4) return nullptr;
+    // The kinds an IntegerLit carries exactly (`stamp_int_literal_kind`):
+    // int, long, long long and their unsigned forms.
+    const std::optional<IntKind> k = int_kind_of(*t);
+    if (!k) return nullptr;
+    switch (*k) {
+        case IntKind::Int: case IntKind::UInt:
+        case IntKind::Long: case IntKind::ULong:
+        case IntKind::LongLong: case IntKind::ULongLong:
+            break;
+        default:
+            return nullptr;
+    }
     EvalCtx ctx;
     ctx.leg = EnumLeg::Any;
     const FoldedValue v = eval(arg, 0, ctx);
@@ -1472,13 +1349,16 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     if (vals.size() != es.size()) return nullptr;   // a re-entry
     std::int64_t lo = 0, hi = 0;
     bool any = false;
-    bool above_i64 = false;   // a value in (INT64_MAX, UINT64_MAX]
+    // #1842 — the value is read in ITS type: an `unsigned long long`
+    // value above INT64_MAX (`~0ull`, `0xFFFFFFFFFFFFFFFF`) is stored as
+    // its bit pattern, so it is not a negative number.
+    bool above_i64 = false;
+    std::uint64_t hi_u64 = 0;
     for (std::size_t k = 0; k < es.size(); ++k) {
         if (vals[k].kind != FoldedValue::Int) return nullptr;
-        // #1842 — the value is read in ITS type: an `unsigned long
-        // long` value above INT64_MAX (`~0ull`, `0xFFFFFFFFFFFFFFFF`) is
-        // stored as its bit pattern, so it is not a negative number.
-        if (vals[k].ity == IntTy::U64 && vals[k].int_val < 0) {
+        if (is_u64_pattern(vals[k])) {
+            const std::uint64_t u = static_cast<std::uint64_t>(vals[k].int_val);
+            if (!above_i64 || u > hi_u64) hi_u64 = u;
             above_i64 = true;
             continue;
         }
@@ -1487,21 +1367,16 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
         if (!any || v > hi) hi = v;
         any = true;
     }
-    if (above_i64) {
-        // Only `unsigned long` holds it, and only with no negative value
-        // beside it (no type holds both): refuse rather than guess.
-        if (any && lo < 0) return nullptr;
-        return builtin(true, kTypeModLong);
-    }
     // An empty enumerator list: [dcl.enum]/8 — values as if a single
-    // enumerator 0; `int` holds it.
-    constexpr std::int64_t kI32Min = -2147483647LL - 1;
-    constexpr std::int64_t kI32Max = 2147483647LL;
-    constexpr std::int64_t kU32Max = 4294967295LL;
-    if (lo >= kI32Min && hi <= kI32Max) return builtin(false, 0);
-    if (lo >= 0 && hi <= kU32Max) return builtin(true, 0);
-    // `long` is 64-bit here (sizeof_of_type): every int64 value fits.
-    return builtin(false, kTypeModLong);
+    // enumerator 0 (lo = hi = 0). The ONE [dcl.enum]/7 rule asks the
+    // target's widths: `long` on LP64, `long long` on ILP32, for a value
+    // past `unsigned int`.
+    const std::optional<IntKind> k = unfixed_enum_underlying_kind(
+        lo, above_i64 ? static_cast<std::int64_t>(hi_u64) : hi, above_i64,
+        tgt());
+    if (!k) return nullptr;   // no type holds them all: refuse, never guess
+    storage = int_kind_type_node(*k, ed);
+    return storage.get();
 }
 
 const Node* underlying_type_intrinsic_arg(const Node& n) {
@@ -2301,10 +2176,15 @@ const Node* constant_var_initializer(const Node& name) {
 ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
     switch (expr.kind) {
         case NodeKind::IntegerLit: {
+            // [lex.icon]/3 — the ONE literal-typing rule, on the module's
+            // target; a user-defined literal is a call, not folded here.
+            const std::optional<IntKind> k =
+                integer_literal_kind_of(expr, m.target.info);
+            if (!k) return nullptr;
             auto n = std::make_unique<ir::IrNode>();
             n->kind = ir::IrKind::IntConst;
             n->int_value = expr.int_value;
-            n->type = m.types.int_t(32, true);
+            n->type = ir::int_type_of_kind(m, *k);
             n->start_loc = expr.start_loc;
             return n;
         }

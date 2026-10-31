@@ -21,6 +21,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "target/target.h"
 
 // The source this probe hand-builds a token stream for (31 tokens):
 //
@@ -119,7 +120,7 @@ int main() {
     if (!root) return 52;                       // 52: the parser returned no tree
     if (root->children.size() < 3) return 53;   // 53: fewer than 3 top-level decls
 
-    SymbolTable st;
+    SymbolTable st(target::default_target());
     build_scopes(st, *root);
     const Scope& g = st.root();
 

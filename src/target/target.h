@@ -248,6 +248,16 @@ std::vector<std::string> canonical_triples();
 // a `Compiler` without naming one (the harness, the self-interp probes).
 const Target& default_target();
 
+// The unsigned / signed counterpart of a standard or extended integer
+// kind ([basic.fundamental]/2-3; `char` and `signed char` both map to
+// `unsigned char`, and `unsigned char` back to `signed char`); every other
+// kind (bool, the character types, a kind that already is the answer) is
+// returned unchanged. Kind algebra, the same on every target: the
+// unsigned typedefs of <stdint.h> name it ([cstdint.syn]/3), and
+// semantics' [expr.arith.conv]/1.5.5 and `z` literal rules ask it.
+IntKind unsigned_counterpart(IntKind k);
+IntKind signed_counterpart(IntKind k);
+
 // The C++ spelling of a kind (`unsigned long`, `__int128`). The ONE
 // table: `predefine_macros` spells `__*_TYPE__` with it and
 // `--dump-target` its typedef identities.

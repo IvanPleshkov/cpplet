@@ -134,7 +134,7 @@ int main() {
     if (!root) return 52;                       // 52: the parser returned no tree
     if (root->children.size() < 2) return 53;   // 53: fewer than 2 top-level decls
 
-    SymbolTable st;
+    SymbolTable st(target::default_target());
     build_scopes(st, *root);
     const Scope& gsc = st.root();
     const std::vector<Declaration*>* fs = gsc.find_direct("f");

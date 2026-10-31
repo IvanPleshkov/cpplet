@@ -14,6 +14,7 @@
 #include "ir/require_typed.h"
 #include "ir/use_units.h"
 #include "parser/ast.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/builtin_operand_conversion.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
@@ -301,12 +302,16 @@ std::string spell_ast_expr(const Node& n);
 // "<untyped>".
 std::string spell_ir_type_for_reason(TypePtr t);
 
-// Element width/signedness of a character or string literal, taken
-// from the source-level encoding prefix the lexer stashed on
-// `keyword_id` (`wrap_token_as_node`). Bare `'a'` / `"a"` and the
-// `u8` forms are byte-sized, `u` is 2 bytes, `L` / `U` are 4.
-// Shared by the literal lowering, `sizeof` and the string-literal
-// array-extent deduction so all three agree (#607 / #618).
+// The code-unit width/signedness of the lexer's PAYLOAD for a character
+// or string literal (phase 5's little-endian encoding, D12 of the
+// target-ABI inventory), taken from the source-level encoding prefix the
+// lexer stashed on `keyword_id` (`wrap_token_as_node`). Bare `'a'` /
+// `"a"` and the `u8` forms are byte-sized, `u` is 2 bytes, `L` / `U` are
+// 4. Shared by the payload decoders (`string_lit_units`,
+// `string_lit_array_cells`, the StringConst materialiser) so all agree
+// (#607 / #618). The literal's TYPE is NOT read from here (T2, #2300):
+// it is `semantics::character_literal_kind_of` on the module's target
+// (`Lowerer::character_literal_type`).
 inline void char_lit_element_shape(const Node& n, int& bits, bool& sgn) {
     switch (n.keyword_id) {
         case KeywordId::WCharT:  bits = 32; sgn = true;  break;
@@ -1534,6 +1539,21 @@ private:
     TypePtr reflection_info_type();
     // An enumerator value's IR type (its enum's storage; lower_expr.cpp).
     TypePtr enumerator_type(const Declaration& d, std::int64_t value);
+    // T2 (#2300) — the IR types of literals and of the target's library
+    // typedefs, each through the ONE semantics rule on the module's
+    // target (lower_expr.cpp): `const_int_type` the first signed kind of
+    // int / long / long long holding a value (an enumerator whose
+    // underlying type does not fold); `literal_type` an IntegerLit /
+    // FloatLit / CharLit / StringLit element ([lex.icon]/3, [lex.fcon]/1,
+    // [lex.ccon]; null for a user-defined literal);
+    // `character_literal_type` a character literal / string element;
+    // `size_t_ir_type` `std::size_t` ([expr.sizeof]/6).
+    TypePtr const_int_type(std::int64_t value);
+    TypePtr literal_type(const Node& lit);
+    TypePtr character_literal_type(const Node& lit);
+    TypePtr size_t_ir_type() {
+        return int_type_of_kind(*module_, module_->target.info.size_type);
+    }
     TypePtr lower_type_impl(const Node& t);
     // The IR type of a DECLARATOR whose type node is an `ArrayType`
     // with NO bound child — `int a[] = {…}`, `char s[] = "hi"`,

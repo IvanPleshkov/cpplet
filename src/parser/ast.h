@@ -323,6 +323,16 @@ inline constexpr std::uint8_t kTypeModShort    = 1 << 2;
 inline constexpr std::uint8_t kTypeModLong     = 1 << 3;
 inline constexpr std::uint8_t kTypeModLongLong = 1 << 4;
 
+// Bit flags of `IntegerLit::int_literal_form` — the two facts of an
+// integer literal's spelling that [lex.icon]/3 needs besides the `u` /
+// `l` / `ll` suffix (those ride in `type_modifiers` as on a BuiltinType):
+// a binary / octal / hexadecimal BASE takes the candidate list that
+// admits the unsigned types (`0x80000000` is `unsigned int`, #2299), and
+// the C++23 `z` suffix names the `std::size_t` family, a target fact.
+// Read only through `semantics::integer_literal_kind_of`.
+inline constexpr std::uint8_t kIntLitNonDecimal = 1 << 0;
+inline constexpr std::uint8_t kIntLitSizeSuffix = 1 << 1;
+
 struct Node;
 using NodePtr = std::unique_ptr<Node>;
 
@@ -927,6 +937,8 @@ struct NodePayload {
     // #2214: numeric UDL spelling is valid for raw/pack protocols even when
     // its integer value exceeds uint64_t; the cooked protocol must reject it.
     bool literal_magnitude_overflow = false;
+    // T2 (#2300) — `kIntLit*` above, on `TokenIntLit` / `IntegerLit`.
+    std::uint8_t int_literal_form = 0;
     // Slice-2 marker: set on a `NameRef` (or other simple leaf) when the
     // resolver determines it refers to a template parameter — i.e. its
     // meaning depends on later substitution. Future substitution pass
