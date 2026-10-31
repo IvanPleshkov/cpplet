@@ -326,7 +326,7 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     const Node& params = *td.children[0];
     if (params.kind != NodeKind::TemplateParamList) return false;
 
-    SubstitutionResult sub = substitute(args, outer_mapping, outer_packs);
+    SubstitutionResult sub = substitute(args, outer_mapping, outer_packs, st.target_info());
     if (!sub.ok || !sub.tree) return false;
     // Nested alias spellings survive substitution verbatim
     // (`const remove_reference_t<int&>&`); reduce them so the
@@ -378,7 +378,7 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
             const Node* defv = p ? ast_helpers::template_param_default(*p)
                                  : nullptr;
             if (pn.empty() || !defv) break;
-            SubstitutionResult sd = substitute(*defv, inner_out);
+            SubstitutionResult sd = substitute(*defv, inner_out, st.target_info());
             if (!sd.ok || !sd.tree) break;
             storage.push_back(std::move(sd.tree));
             inner_out[pn] = storage.back().get();
@@ -457,7 +457,7 @@ NormalForm normalize(const Node& expr,
     if (depth > kSubsumptionDepthLimit) {
         // Give up — treat as opaque atom to avoid runaway expansion
         // on pathological / recursive concept references.
-        SubstitutionResult sub = substitute(expr, mapping, packs);
+        SubstitutionResult sub = substitute(expr, mapping, packs, st.target_info());
         NodePtr atom = (sub.ok && sub.tree) ? std::move(sub.tree)
                                               : deep_copy(expr);
         return atomic_form(expr, std::move(atom), in_concept);
@@ -507,7 +507,7 @@ NormalForm normalize(const Node& expr,
     }
     // Atomic: substitute (or copy verbatim on failure) and emit a
     // singleton clause.
-    SubstitutionResult sub = substitute(expr, mapping, packs);
+    SubstitutionResult sub = substitute(expr, mapping, packs, st.target_info());
     NodePtr atom = (sub.ok && sub.tree) ? std::move(sub.tree)
                                           : deep_copy(expr);
     return atomic_form(expr, std::move(atom), in_concept);
@@ -644,7 +644,7 @@ Scope* synthesise_req_param_scope(const Node& re,
     auto add_param = [&](const Node& type_n, const Node& name_n,
                           const Node* ast_node) {
         if (name_n.kind != NodeKind::NameRef) return;
-        SubstitutionResult sub = substitute(type_n, mapping, pack_mapping);
+        SubstitutionResult sub = substitute(type_n, mapping, pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return;
         Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
                                                 get_synth(), ast_node);
@@ -719,7 +719,7 @@ bool check_compound_result_type(const Node& expr,
                                   const SubstitutionMap& mapping,
                                   const SubstitutionPackMap& pack_mapping,
                                   SymbolTable& st, const Scope* scope) {
-    SubstitutionResult sub_expr = substitute(expr, mapping, pack_mapping);
+    SubstitutionResult sub_expr = substitute(expr, mapping, pack_mapping, st.target_info());
     if (!sub_expr.ok || !sub_expr.tree) return true;
     NodePtr ty = infer_type(*sub_expr.tree, st, scope);
     if (!ty) return true;
@@ -1313,7 +1313,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 ? nullptr : peel_ref_cv(b->children[0].get());
                             if (!pe) return kUnknown;
                             if (pe->kind == NodeKind::BuiltinType
-                                && semantics::sizeof_of_type_ast(*pe) <= 0) {
+                                && semantics::sizeof_of_type_ast(*pe, st.target_info()) <= 0) {
                                 return kUnknown;            // void*
                             }
                             if (pe->kind == NodeKind::FunctionType) {
@@ -1331,7 +1331,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                             default:
                                 break;
                         }
-                        return semantics::sizeof_of_type_ast(*b) > 0 ? kIntegral : kUnknown;
+                        return semantics::sizeof_of_type_ast(*b, st.target_info()) > 0 ? kIntegral : kUnknown;
                     };
                     NodePtr lt = infer_type(*e.children[0], st, eval_scope);
                     NodePtr rt = lt ? infer_type(*e.children[1], st, eval_scope)
@@ -1621,7 +1621,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     };
 
     auto check_substitute_ok = [&](const Node& expr) -> bool {
-        SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return false;
         return well_formed(*sub.tree);
     };
@@ -1647,7 +1647,7 @@ ConstraintResult eval_requires_expr(const Node& re,
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 const Node& type_expr = *next->children[0];
                 SubstitutionResult sub = substitute(type_expr, mapping,
-                                                      pack_mapping);
+                                                      pack_mapping, st.target_info());
                 if (!sub.ok || !sub.tree
                     || !is_type_shaped(sub.tree->kind)) {
                     return {false, next};
@@ -1849,7 +1849,7 @@ struct LayoutCtx {
 };
 
 ClassLayout layout_of_member_type(const Node& t, int depth,
-                                  const LayoutCtx& ctx);
+                                  const LayoutCtx& ctx, const target::TargetInfo& ti);
 
 // #1909 review — true when `n`, or any TemplateId nested in it, is a
 // specialization of a class template with a PLACEHOLDER non-type
@@ -1903,7 +1903,7 @@ const Declaration* layout_class_decl(const Node& t, const LayoutCtx& ctx) {
 }
 
 ClassLayout layout_of_simple_class(const Node& t, int depth,
-                                   const LayoutCtx& ctx) {
+                                   const LayoutCtx& ctx, const target::TargetInfo& ti) {
     if (depth > 8) return {};
     const Declaration* d = layout_class_decl(t, ctx);
     if (!d || d->kind != DeclKind::Type || d->is_template
@@ -1962,7 +1962,7 @@ ClassLayout layout_of_simple_class(const Node& t, int depth,
                     return {};
                 }
                 const ClassLayout ml = layout_of_member_type(
-                    *m->children[0], depth + 1, mctx);
+                    *m->children[0], depth + 1, mctx, ti);
                 if (ml.size < 0) return {};
                 add_member(ml);
                 continue;
@@ -2010,7 +2010,7 @@ ClassLayout layout_of_simple_class(const Node& t, int depth,
 }
 
 ClassLayout layout_of_member_type(const Node& t, int depth,
-                                  const LayoutCtx& ctx) {
+                                  const LayoutCtx& ctx, const target::TargetInfo& ti) {
     switch (t.kind) {
         case NodeKind::ReferenceType:   // a reference member is a pointer slot
         case NodeKind::PointerType:
@@ -2018,7 +2018,7 @@ ClassLayout layout_of_member_type(const Node& t, int depth,
         case NodeKind::QualifiedType:
             return t.children.empty() || !t.children[0]
                 ? ClassLayout{}
-                : layout_of_member_type(*t.children[0], depth, ctx);
+                : layout_of_member_type(*t.children[0], depth, ctx, ti);
         case NodeKind::ArrayType: {
             if (t.children.size() < 2 || !t.children[0] || !t.children[1]
                 || t.children[1]->kind != NodeKind::IntegerLit
@@ -2026,17 +2026,17 @@ ClassLayout layout_of_member_type(const Node& t, int depth,
                 return {};
             }
             const ClassLayout e =
-                layout_of_member_type(*t.children[0], depth, ctx);
+                layout_of_member_type(*t.children[0], depth, ctx, ti);
             if (e.size < 0) return {};
             return {e.size * t.children[1]->int_value, e.align};
         }
         case NodeKind::BuiltinType: {
-            const std::int64_t sz = sizeof_of_type_ast(t);
+            const std::int64_t sz = sizeof_of_type_ast(t, ti);
             if (sz <= 0) return {};
             return {sz, sz > 16 ? 16 : sz};
         }
         default:
-            return layout_of_simple_class(t, depth, ctx);
+            return layout_of_simple_class(t, depth, ctx, ti);
     }
 }
 
@@ -2048,7 +2048,7 @@ ClassLayout layout_of_member_type(const Node& t, int depth,
 // open). What is left — a class, an array of classes, a class template
 // specialization — is the member walk's own question; a reference is a
 // pointer slot only as a MEMBER, which the peel keeps out of it.
-std::int64_t sizeof_of_simple_class(const Node& t, const LayoutCtx& ctx) {
+std::int64_t sizeof_of_simple_class(const Node& t, const LayoutCtx& ctx, const target::TargetInfo& ti) {
     const Node* p = &t;
     for (int hop = 0; p && hop < 8; ++hop) {
         if (p->kind != NodeKind::ReferenceType
@@ -2058,7 +2058,7 @@ std::int64_t sizeof_of_simple_class(const Node& t, const LayoutCtx& ctx) {
         p = p->children.empty() ? nullptr : p->children[0].get();
     }
     if (!p) return -1;
-    return layout_of_member_type(*p, 0, ctx).size;
+    return layout_of_member_type(*p, 0, ctx, ti).size;
 }
 
 // Rewrite every `sizeof(<builtin-type-shape>)` inside an already
@@ -2128,7 +2128,7 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
                                  : nullptr;
             if (!defv) return nullptr;
             // A default may name an earlier parameter.
-            SubstitutionResult sd = substitute(*defv, mapping);
+            SubstitutionResult sd = substitute(*defv, mapping, st.target_info());
             if (!sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
                 return nullptr;
             }
@@ -2176,7 +2176,7 @@ NodePtr static_member_constant(const Node& qn, SymbolTable& st,
     const bool const_object = type && type->kind == NodeKind::QualifiedType
                               && value_category::is_const_qualified_type(type);
     if (!d->is_constexpr && !const_object) return nullptr;
-    SubstitutionResult si = substitute(*var->children[2], mapping);
+    SubstitutionResult si = substitute(*var->children[2], mapping, st.target_info());
     if (!si.ok || !si.tree || tree_has_dependent_name_ref(*si.tree)) {
         return nullptr;
     }
@@ -2210,16 +2210,16 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
     return changed;
 }
 
-void fold_sizeof_in_place(Node& n, const LayoutCtx& ctx) {
+void fold_sizeof_in_place(Node& n, const LayoutCtx& ctx, const target::TargetInfo& ti) {
     for (auto& c : n.children) {
-        if (c) fold_sizeof_in_place(*c, ctx);
+        if (c) fold_sizeof_in_place(*c, ctx, ti);
     }
     if (n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType) {
         return;
     }
     if (n.children.size() != 1 || !n.children[0]) return;
-    std::int64_t sz = sizeof_of_type_ast(*n.children[0]);
-    if (sz < 0) sz = sizeof_of_simple_class(*n.children[0], ctx);
+    std::int64_t sz = sizeof_of_type_ast(*n.children[0], ti);
+    if (sz < 0) sz = sizeof_of_simple_class(*n.children[0], ctx, ti);
     if (sz < 0) return;
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
@@ -2248,7 +2248,7 @@ bool fold_atom_verdict(const Node& expr,
                         SymbolTable& st, const Scope* scope,
                         bool chain_qname,
                         ConstraintResult& out) {
-    SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+    SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
     if (!sub.ok || !sub.tree) return false;
     // Wrap in a synthetic ExprStmt so `fold_variable_templates`'
     // child-walk has a parent to rewrite into; the helper mutates
@@ -2613,7 +2613,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // BoolLit, that's the answer; otherwise leave the default in
     // place so unsupported shapes don't accidentally claim "false".
     if (expr.kind == NodeKind::CallExpr) {
-        SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         if (sub.ok && sub.tree && sub.tree->kind == NodeKind::CallExpr) {
             // A `reduce_member_alias_args_all(*sub.tree, st)` used to
             // run here (#494 concepts cluster); RETIRED in C-5 with the
@@ -2638,13 +2638,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // is the same kind of atom once substituted.
     if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp
         || expr.kind == NodeKind::NameRef) {
-        SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         if (sub.ok && sub.tree) {
-            fold_sizeof_in_place(*sub.tree, LayoutCtx{&st, scope});
-            NodePtr folded = semantics::try_fold_constant(*sub.tree);
+            fold_sizeof_in_place(*sub.tree, LayoutCtx{&st, scope}, st.target_info());
+            NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {
-                folded = semantics::try_fold_constant(*sub.tree);
+                folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             }
             if (!folded && (sub.tree->kind == NodeKind::BoolLit
                             || sub.tree->kind == NodeKind::IntegerLit)) {

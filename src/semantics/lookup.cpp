@@ -46,8 +46,9 @@ bool is_value_param_decl(const Declaration& d) {
 // path uses. Pre-extraction this was a 90-line duplicate of the
 // instantiator's `spell`; keeping them in sync by hand drifted
 // (BuiltinType modifier ordering, NameRef alias peeling).
-bool spell_type_canonical(const Node& n, std::string& out) {
-    return canonical::spell(n, out);
+bool spell_type_canonical(const Node& n, std::string& out,
+                          const target::TargetInfo& ti) {
+    return canonical::spell(n, out, ti);
 }
 
 // Scratch storage for one `walk_chain` call. The union/dtor-filtered
@@ -158,11 +159,12 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 // OWN `resolved_decl` wins over its leaf's) are no longer data:
 // A9e retired `Fallback` and `FillHead`, and the engine now gives
 // EVERY preset this copy's two answers.
-bool spell_type_canonical_with_defaults(const Node& n, std::string& out) {
+bool spell_type_canonical_with_defaults(const Node& n, std::string& out,
+                                        const target::TargetInfo& ti) {
     // ENTRY `Pos::Arg`: the copy's non-TemplateId leg was
     // `spell_type_canonical(n, out)` = `canonical::spell(n, out)`,
     // whose position is `Pos::Arg` (A4 round 2 entry-position audit).
-    return canonical::spell(n, canonical::lookup_fill(), out,
+    return canonical::spell(n, canonical::lookup_fill(ti), out,
                             canonical::Pos::Arg);
 }
 
@@ -185,7 +187,9 @@ Scope* alias_target_scope(const Declaration* d) {
 }
 
 Scope* alias_target_scope_hop(const Declaration* d, int hops) {
-    if (!d || !d->ast_node) return nullptr;
+    if (!d || !d->ast_node || !d->owning_scope) return nullptr;
+    // The alias's own table names the target its key is spelled for.
+    const target::TargetInfo& ti = target_of(*d->owning_scope);
     const Node& a = *d->ast_node;
     const Node* target = nullptr;
     if (a.kind == NodeKind::UsingAliasDecl && a.children.size() >= 2) {
@@ -320,8 +324,9 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
         // every arg alike.
         const Node& leaf =
             canonical::template_id_head_leaf(*target->children[0]);
-        auto spell_one = [](const Node& n, std::string& o) {
-            return spell_type_canonical(n, o);
+        auto spell_one = [](const Node& n, std::string& o,
+                            const target::TargetInfo& ti) {
+            return spell_type_canonical(n, o, ti);
         };
         std::string canon;
         {
@@ -329,7 +334,7 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
                 leaf,
                 target->children.size() >= 2 ? target->children[1].get()
                                              : nullptr,
-                spell_one, spell_one, canon);
+                spell_one, spell_one, canon, ti);
             if (ok) {
                 auto enter_instance = [](Scope* s) -> Scope* {
                     Scope* body =
@@ -395,14 +400,15 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
                         std::string with_defaults;
                         if (ok2) {
                             auto spell_filled =
-                                [](const Node& n, std::string& o) {
+                                [](const Node& n, std::string& o,
+                                   const target::TargetInfo& ti) {
                                     return
                                         spell_type_canonical_with_defaults(
-                                            n, o);
+                                            n, o, ti);
                                 };
                             ok2 = canonical::spell_template_id(
                                 leaf, filled, spell_one, spell_filled,
-                                with_defaults);
+                                with_defaults, ti);
                             if (ok2) {
                                 if (with_defaults != canon) {
                                     if (const auto* bucket =
@@ -537,7 +543,10 @@ static Scope* written_template_id_instance_scope(const Node& written,
     }
     if (leaf.empty() || leaf != primary->name) return nullptr;
     std::string spelled;
-    if (!spell_type_canonical_with_defaults(written, spelled)) return nullptr;
+    if (!spell_type_canonical_with_defaults(written, spelled,
+                                            target_of(*primary->owning_scope))) {
+        return nullptr;
+    }
     const auto* bucket = primary->owning_scope->find_direct(spelled);
     if (!bucket) return nullptr;
     for (Declaration* inst : *bucket) {

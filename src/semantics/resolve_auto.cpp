@@ -843,12 +843,12 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
 // escape hatches refused so that two UNSPELLABLE types never collapse
 // into one. It is only ever consulted after `types_equal` has said no,
 // so it can add agreement, never remove it.
-bool same_deduced_type(const Node& a, const Node& b) {
+bool same_deduced_type(const Node& a, const Node& b, const target::TargetInfo& ti) {
     if (types_equal(a, b)) return true;
     std::string sa;
-    if (!canonical::spell(a, sa) || sa.empty()) return false;
+    if (!canonical::spell(a, sa, ti) || sa.empty()) return false;
     std::string sb;
-    if (!canonical::spell(b, sb) || sb.empty()) return false;
+    if (!canonical::spell(b, sb, ti) || sb.empty()) return false;
     if (sa != sb) return false;
     if (sa.find("<expr>") != std::string::npos) return false;
     if (sa.find(canonical::kAliasDepthExceeded) != std::string::npos) {
@@ -1264,7 +1264,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
             return false;
         }
         reduce_inferred_alias_ids(other, st);
-        if (!same_deduced_type(*inferred, *other)) return false;
+        if (!same_deduced_type(*inferred, *other, st.target_info())) return false;
     }
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {

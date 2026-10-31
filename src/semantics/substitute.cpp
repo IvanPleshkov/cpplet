@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/fold_constants.h"
 #include "semantics/scope.h"
 
@@ -82,6 +83,7 @@ NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
              const SubstitutionPackMap& pack_mapping,
              const InjectedClassNameMap& injected,
+             const target::TargetInfo& ti,
              bool in_template_id_head,
              bool parent_is_type_shape,
              bool& ok);
@@ -116,6 +118,7 @@ std::vector<NodePtr> expand_pack(
     const SubstitutionMap& mapping,
     const SubstitutionPackMap& pack_mapping,
     const InjectedClassNameMap& injected,
+             const target::TargetInfo& ti,
     bool& ok) {
     std::vector<NodePtr> out;
     if (expansion.children.empty()) return out;
@@ -137,7 +140,7 @@ std::vector<NodePtr> expand_pack(
         kept->start_loc = expansion.start_loc;
         kept->end_loc = expansion.end_loc;
         kept->children.push_back(walk(pattern, mapping, pack_mapping,
-                                       injected, /*in_template_id_head=*/false,
+                                       injected, ti, /*in_template_id_head=*/false,
                                        /*parent_is_type_shape=*/false, ok));
         out.push_back(std::move(kept));
         return out;
@@ -181,7 +184,7 @@ std::vector<NodePtr> expand_pack(
             const auto& pack = pack_mapping.find(pn)->second;
             per_iter[pn] = pack[i];
         }
-        out.push_back(walk(pattern, per_iter, pack_mapping, injected,
+        out.push_back(walk(pattern, per_iter, pack_mapping, injected, ti,
                             /*in_template_id_head=*/false,
                             /*parent_is_type_shape=*/false, ok));
     }
@@ -192,6 +195,7 @@ NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
              const SubstitutionPackMap& pack_mapping,
              const InjectedClassNameMap& injected,
+             const target::TargetInfo& ti,
              bool in_template_id_head,
              bool parent_is_type_shape,
              bool& ok);
@@ -264,6 +268,7 @@ NodePtr try_unroll_template_for_pack(
         const SubstitutionMap& mapping,
         const SubstitutionPackMap& pack_mapping,
         const InjectedClassNameMap& injected,
+             const target::TargetInfo& ti,
         bool& ok) {
     if (tfor.kind != NodeKind::TemplateForStmt) return nullptr;
     if (tfor.children.size() != 4) return nullptr;
@@ -292,7 +297,7 @@ NodePtr try_unroll_template_for_pack(
         // Step 2: run the regular substitute walk so template
         // params / other packs still resolve.
         NodePtr substituted = walk(*replaced, mapping, pack_mapping,
-                                     injected, /*in_template_id_head=*/false,
+                                     injected, ti, /*in_template_id_head=*/false,
                                      /*parent_is_type_shape=*/false, ok);
         auto iter_block = std::make_unique<Node>();
         iter_block->kind = NodeKind::Block;
@@ -314,6 +319,7 @@ NodePtr walk(const Node& subtree,
              const SubstitutionMap& mapping,
              const SubstitutionPackMap& pack_mapping,
              const InjectedClassNameMap& injected,
+             const target::TargetInfo& ti,
              bool in_template_id_head,
              bool parent_is_type_shape,
              bool& ok) {
@@ -322,7 +328,7 @@ NodePtr walk(const Node& subtree,
     if (subtree.kind == NodeKind::TemplateForStmt) {
         if (NodePtr unrolled =
                 try_unroll_template_for_pack(subtree, mapping,
-                                              pack_mapping, injected, ok)) {
+                                              pack_mapping, injected, ti, ok)) {
             return unrolled;
         }
     }
@@ -622,7 +628,7 @@ NodePtr walk(const Node& subtree,
                 }
                 if (names.empty()) {
                     pl->children.push_back(walk(*pc, mapping, pack_mapping,
-                                                injected, false, false, ok));
+                                                injected, ti, false, false, ok));
                     continue;
                 }
                 Node expansion;
@@ -631,12 +637,12 @@ NodePtr walk(const Node& subtree,
                 expansion.end_loc = pc->end_loc;
                 expansion.children.push_back(deep_copy(*pattern));
                 for (auto& e : expand_pack(expansion, mapping, pack_mapping,
-                                           injected, ok)) {
+                                           injected, ti, ok)) {
                     if (e && e->kind == NodeKind::PackExpansion) {
                         // Unequal pack lengths — keep the pattern
                         // shape for the lowerer to report.
                         pl->children.push_back(walk(*pc, mapping,
-                                                    pack_mapping, injected,
+                                                    pack_mapping, injected, ti,
                                                     false, false, ok));
                         break;
                     }
@@ -654,7 +660,7 @@ NodePtr walk(const Node& subtree,
         // PackExpansion children expand in place: replace one
         // PackExpansion slot with N substituted pattern copies.
         if (c.kind == NodeKind::PackExpansion) {
-            auto expanded = expand_pack(c, mapping, pack_mapping, injected, ok);
+            auto expanded = expand_pack(c, mapping, pack_mapping, injected, ti, ok);
             for (auto& e : expanded) out->children.push_back(std::move(e));
             continue;
         }
@@ -684,7 +690,7 @@ NodePtr walk(const Node& subtree,
             || (subtree.kind == NodeKind::VarDecl
                 && subtree.is_out_of_line_static_def && i == 2);
         bool& child_ok = deferred_slot ? body_ok : ok;
-        out->children.push_back(walk(c, mapping, pack_mapping, injected,
+        out->children.push_back(walk(c, mapping, pack_mapping, injected, ti,
                                       child_in_id_head,
                                       child_parent_is_type_shape,
                                       child_ok));
@@ -709,7 +715,7 @@ NodePtr walk(const Node& subtree,
                 && arg->kind != NodeKind::ParenExpr) {
                 continue;
             }
-            if (NodePtr folded = semantics::fold_template_arg(*arg);
+            if (NodePtr folded = semantics::fold_template_arg(*arg, ti);
                 folded && folded->kind == NodeKind::IntegerLit) {
                 arg = std::move(folded);
             }
@@ -755,6 +761,10 @@ NodePtr walk(const Node& subtree,
             auto lit = std::make_unique<Node>();
             lit->kind = NodeKind::IntegerLit;
             lit->int_value = static_cast<std::int64_t>(it->second.size());
+            // [expr.sizeof]/6 (via [temp.variadic]): a `std::size_t` —
+            // the target's `size_type`, stated exactly (T2 B2; it was
+            // an `int` literal).
+            semantics::stamp_int_literal_kind(*lit, ti.size_type);
             lit->start_loc = out->start_loc;
             lit->end_loc = out->end_loc;
             return lit;
@@ -783,7 +793,7 @@ NodePtr walk(const Node& subtree,
                 n = out->children[1]->int_value;
                 n_ok = true;
             } else if (NodePtr folded =
-                            semantics::try_fold_constant(*out->children[1]);
+                            semantics::try_fold_constant(*out->children[1], ti);
                        folded && folded->kind == NodeKind::IntegerLit) {
                 n = folded->int_value;
                 n_ok = true;
@@ -937,7 +947,7 @@ NodePtr walk(const Node& subtree,
                         }
                         expanded.push_back(
                             walk(*pack_side, per_iter, pack_mapping,
-                                  injected,
+                                  injected, ti,
                                   /*in_template_id_head=*/false,
                                   /*parent_is_type_shape=*/false, ok));
                     }
@@ -983,7 +993,7 @@ NodePtr walk(const Node& subtree,
     // key ever carries the intrinsic past the substitution that gave
     // it its enum (fold_constants.h).
     if (const Node* arg = semantics::underlying_type_intrinsic_arg(*out)) {
-        if (NodePtr u = semantics::underlying_type_for(*arg)) return u;
+        if (NodePtr u = semantics::underlying_type_for(*arg, ti)) return u;
     }
 
     // SFINAE detector: a QualifiedName's qualifier slots must contain
@@ -1030,24 +1040,27 @@ NodePtr walk(const Node& subtree,
 }  // namespace
 
 SubstitutionResult substitute(const Node& subtree,
-                               const SubstitutionMap& mapping) {
-    return substitute(subtree, mapping, SubstitutionPackMap{});
-}
-
-SubstitutionResult substitute(const Node& subtree,
                                const SubstitutionMap& mapping,
-                               const SubstitutionPackMap& pack_mapping) {
-    return substitute(subtree, mapping, pack_mapping,
-                       InjectedClassNameMap{});
+                               const target::TargetInfo& ti) {
+    return substitute(subtree, mapping, SubstitutionPackMap{}, ti);
 }
 
 SubstitutionResult substitute(const Node& subtree,
                                const SubstitutionMap& mapping,
                                const SubstitutionPackMap& pack_mapping,
-                               const InjectedClassNameMap& injected) {
+                               const target::TargetInfo& ti) {
+    return substitute(subtree, mapping, pack_mapping,
+                       InjectedClassNameMap{}, ti);
+}
+
+SubstitutionResult substitute(const Node& subtree,
+                               const SubstitutionMap& mapping,
+                               const SubstitutionPackMap& pack_mapping,
+                               const InjectedClassNameMap& injected,
+                               const target::TargetInfo& ti) {
     SubstitutionResult result;
     result.ok = true;
-    result.tree = walk(subtree, mapping, pack_mapping, injected,
+    result.tree = walk(subtree, mapping, pack_mapping, injected, ti,
                         /*in_template_id_head=*/false,
                         /*parent_is_type_shape=*/false, result.ok);
     return result;

@@ -134,12 +134,12 @@ bool spell_with_st(const Node& n, std::string& out, SymbolTable& st,
     auto hook = make_alias_reduce_hook(st);
     const std::size_t pre = out.size();
     if (NodePtr reduced = hook(n)) {
-        if (canonical::spell(*reduced, out) && out.size() > pre) {
+        if (canonical::spell(*reduced, out, st.target_info()) && out.size() > pre) {
             return true;
         }
         out.resize(pre);
     }
-    if (canonical::spell(n, out)) return true;
+    if (canonical::spell(n, out, st.target_info())) return true;
     out.resize(pre);
     std::string desc(node_kind_name(n.kind));
     desc += " at ";
@@ -876,7 +876,7 @@ void reduce_type_operand_slot(NodePtr& slot, SymbolTable& st) {
         && slot->kind != NodeKind::QualifiedName) {
         return;
     }
-    semantics::fold_template_arg_constants(*slot);
+    semantics::fold_template_arg_constants(*slot, st.target_info());
     if (!value_args_all_literal(*slot)) return;
     NodePtr rep;
     if (slot->kind == NodeKind::TemplateId && args_are_concrete(*slot)) {
@@ -1478,7 +1478,7 @@ void fold_decltypes_in_class_scope(NodePtr& slot, SymbolTable& st,
             };
             std::string probe;
             if (!has_auto(*ty) && !has_dependent(*ty)
-                && canonical::spell(*ty, probe) && !probe.empty()) {
+                && canonical::spell(*ty, probe, st.target_info()) && !probe.empty()) {
                 ty->start_loc = n.start_loc;
                 ty->end_loc = n.end_loc;
                 slot = std::move(ty);
@@ -1556,7 +1556,7 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
                 continue;
             }
             SubstitutionResult bs =
-                substitute(*m->children[0], mapping, pack_mapping);
+                substitute(*m->children[0], mapping, pack_mapping, st.target_info());
             if (!bs.ok || !bs.tree) continue;
             auto qn = std::make_unique<Node>();
             qn->kind = NodeKind::QualifiedName;
@@ -1594,7 +1594,7 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
         if (plain_body) {
             r.tree = deep_copy(t);
         } else {
-            r = substitute(t, mapping, pack_mapping);
+            r = substitute(t, mapping, pack_mapping, st.target_info());
             if (!r.ok || !r.tree) return r;
         }
         fold_decltypes_in_class_scope(r.tree, st,
@@ -1926,7 +1926,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             // reduction, then fold what the reduction substituted.
             folded_arg_list = deep_copy(*arg_list);
             reduce_typename_member_aliases(*folded_arg_list, st);
-            semantics::fold_template_arg_constants(*folded_arg_list);
+            semantics::fold_template_arg_constants(*folded_arg_list, st.target_info());
             arg_list = folded_arg_list.get();
         }
         for (const auto& c : arg_list->children) {
@@ -1977,7 +1977,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             list_copy->children.push_back(a ? deep_copy(*a) : nullptr);
         }
         probe.children.push_back(std::move(list_copy));
-        completed_head = complete_defaulted_template_args(probe);
+        completed_head = complete_defaulted_template_args(probe, st.target_info());
         if (completed_head && completed_head->children.size() >= 2
             && completed_head->children[1]
             && completed_head->children[1]->children.size()
@@ -2056,7 +2056,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         if (!td && primary) td = primary->template_decl_node;
         if (td && td->kind == NodeKind::TemplateDecl && !td->children.empty()) {
             stamp_nttp_arguments({td->children[0].get()}, mapping,
-                                 mapping_storage, &pack_mapping);
+                                 mapping_storage, st.target_info(), &pack_mapping);
         }
     }
     return reduce_member_in_class_body(qname, leaf, body_decl,
@@ -2180,7 +2180,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // caller's `owned_defaults`. A failed substitution is a
             // failed mapping on this path.
             NodePtr filled =
-                fill_default_arg(*defv, out, &out_packs, template_id);
+                fill_default_arg(*defv, out, &out_packs, template_id, st.target_info());
             if (!filled) return false;
             // Reduce any `typename TID::member` shapes the default
             // spelling carried in. Sibling-referencing defaults like
@@ -3107,7 +3107,7 @@ void scan_for_requests(const Node& n,
                         SubstitutionPackMap pack_map;
                         if (build_mapping(tdecl, n, mapping, pack_map, st)) {
                             SubstitutionResult sub =
-                                substitute(body, mapping, pack_map);
+                                substitute(body, mapping, pack_map, st.target_info());
                             if (sub.ok && sub.tree && expanded_storage) {
                                 // #2171 (N1) — the request is keyed by
                                 // the VALUES the pick chooses by.
@@ -3463,7 +3463,7 @@ NodePtr fold_substituted_default(NodePtr arg, SymbolTable& st,
     // is the VALUE under the argument, not the argument's spelling.
     semantics::fold_intrinsics(*arg, st);
     semantics::fold_variable_templates_in(*arg, sources, &st);
-    semantics::fold_template_arg_constants(*arg);
+    semantics::fold_template_arg_constants(*arg, st.target_info());
     if (spell_with_st(*arg, probe, st)) return arg;
     // Still nothing — the argument's own TOP-LEVEL node is what needs
     // replacing (a bare var-template reference standing as the whole
@@ -3481,7 +3481,7 @@ NodePtr fold_substituted_default(NodePtr arg, SymbolTable& st,
     wrapper.children.push_back(deep_copy(*arg));
     semantics::fold_intrinsics(wrapper, st);
     semantics::fold_variable_templates_in(wrapper, sources, &st);
-    semantics::fold_template_arg_constants(wrapper);
+    semantics::fold_template_arg_constants(wrapper, st.target_info());
     if (!wrapper.children.empty()
         && spell_with_st(*wrapper.children[0], probe, st)) {
         return std::move(wrapper.children[0]);
@@ -3570,7 +3570,7 @@ bool nttp_param_type_is_placeholder(const Node& t) {
     return false;
 }
 
-bool nttp_arg_needs_value_fold(const Node& a) {
+bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
     switch (a.kind) {
         case NodeKind::QualifiedName:
         case NodeKind::TemplateId:
@@ -3588,7 +3588,7 @@ bool nttp_arg_needs_value_fold(const Node& a) {
             return false;
     }
     if (!args_are_concrete(a)) return false;
-    return semantics::fold_template_arg(a) == nullptr;
+    return semantics::fold_template_arg(a, ti) == nullptr;
 }
 
 void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
@@ -3608,7 +3608,7 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
         // #2171 — the one slot / argument test (instantiate.h).
-        if (!a || !nttp_arg_wants_evaluation(*a, *params, i)) continue;
+        if (!a || !nttp_arg_wants_evaluation(*a, *params, i, st.target_info())) continue;
         Node wrapper;
         wrapper.kind = NodeKind::TemplateArgList;
         wrapper.start_loc = a->start_loc;
@@ -3626,7 +3626,7 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
         for (;;) {
             semantics::fold_intrinsics(wrapper, st);
             semantics::fold_variable_templates_in(wrapper, sources, &st);
-            semantics::fold_template_arg_constants(wrapper);
+            semantics::fold_template_arg_constants(wrapper, st.target_info());
             if (wrapper.children.size() != 1 || !wrapper.children[0]
                 || semantics::is_template_arg_literal(
                        *wrapper.children[0])) {
@@ -3799,7 +3799,7 @@ NodePtr synth_template_id(const Node& template_decl,
                     st);
             } else {
                 SubstitutionResult sub =
-                    substitute(*unnamed_default, mapping, empty_packs);
+                    substitute(*unnamed_default, mapping, empty_packs, st.target_info());
                 if (sub.ok) sub_tree = std::move(sub.tree);
             }
             if (!sub_tree) return nullptr;
@@ -3821,7 +3821,7 @@ NodePtr synth_template_id(const Node& template_decl,
 
 // #2171 — see instantiate.h.
 bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
-                               std::size_t index) {
+                               std::size_t index, const target::TargetInfo& ti) {
     if (params.kind != NodeKind::TemplateParamList
         || params.children.empty()) {
         return false;
@@ -3835,7 +3835,7 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
         && nttp_param_type_is_placeholder(*p->children[0])) {
         return false;
     }
-    return nttp_arg_needs_value_fold(arg);
+    return nttp_arg_needs_value_fold(arg, ti);
 }
 
 // w11-r2 — [temp.arg.nontype]/2: the value a non-type parameter stands
@@ -3861,21 +3861,22 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
 // from `mapping`), so `(Ns + ... + 0xFFFFFFFFu)` over a `unsigned long`
 // pack does not wrap at 32 bits.
 namespace {
-NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type) {
+NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type, const target::TargetInfo& ti) {
     if (arg.kind == NodeKind::IntegerLit) {
         NodePtr lit = deep_copy(arg);
-        if (!semantics::stamp_literal_as_type(*lit, type)) return nullptr;
+        if (!semantics::stamp_literal_as_type(*lit, type, ti)) return nullptr;
         return lit;
     }
     // w11-r3: a CharLit / BoolLit / enumerator / constexpr argument
     // folds to its value first, then is stamped.
-    return semantics::fold_nttp_argument_as_type(arg, type);
+    return semantics::fold_nttp_argument_as_type(arg, type, ti);
 }
 }  // namespace
 
 void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
                           SubstitutionMap& mapping,
                           std::vector<NodePtr>& storage,
+                          const target::TargetInfo& ti,
                           SubstitutionPackMap* packs) {
     std::unordered_set<std::string_view> seen;
     for (const Node* params : param_lists) {
@@ -3903,7 +3904,7 @@ void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
             if (!type) continue;
             auto it = mapping.find(nm);
             if (it != mapping.end() && it->second) {
-                NodePtr lit = stamp_one_nttp_argument(*it->second, *type);
+                NodePtr lit = stamp_one_nttp_argument(*it->second, *type, ti);
                 if (!lit) continue;
                 storage.push_back(std::move(lit));
                 it->second = storage.back().get();
@@ -3914,7 +3915,7 @@ void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
             if (pit == packs->end()) continue;
             for (const Node*& elem : pit->second) {
                 if (!elem) continue;
-                NodePtr lit = stamp_one_nttp_argument(*elem, *type);
+                NodePtr lit = stamp_one_nttp_argument(*elem, *type, ti);
                 if (!lit) continue;
                 storage.push_back(std::move(lit));
                 elem = storage.back().get();
@@ -4525,7 +4526,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
             walk(*root);
         }
     } cleaner{tid_owned_raw};
-    SubstitutionResult sub = substitute(*ad.children[1], mapping, pack_map);
+    SubstitutionResult sub = substitute(*ad.children[1], mapping, pack_map, st.target_info());
     if (!sub.ok || !sub.tree) return nullptr;
     if (d->owning_scope) {
         bind_zero_arg_calls_at_definition(*sub.tree, d->owning_scope, st);
@@ -5113,7 +5114,7 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
     // otherwise the key would degrade to `<expr>` anyway and we would
     // have paid for the inference for nothing.
     std::string probe;
-    if (!canonical::spell(*ty, probe) || probe.empty()) return nullptr;
+    if (!canonical::spell(*ty, probe, st.target_info()) || probe.empty()) return nullptr;
     return ty;
 }
 
@@ -5261,7 +5262,7 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
     }
     if (!tree_is_fully_reduced(*tid_owned, &st)) return nullptr;
     std::string probe;
-    if (!canonical::spell(*tid_owned, probe) || probe.empty()) return nullptr;
+    if (!canonical::spell(*tid_owned, probe, st.target_info()) || probe.empty()) return nullptr;
     return tid_owned;
 }
 
@@ -6627,7 +6628,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             nameref_storage.push_back(std::move(nr));
         }
         pack_map[pack_init_field_name] = field_refs;
-        SubstitutionResult sr = substitute(*op_body, empty_map, pack_map);
+        SubstitutionResult sr = substitute(*op_body, empty_map, pack_map, st.target_info());
         if (sr.ok && sr.tree) {
             op_body = std::move(sr.tree);
         }
@@ -7327,14 +7328,14 @@ bool mapping_is_identity(const SubstitutionMap& mapping,
 //    visit_basic. A TYPE argument's identity IS the type; only a NON-TYPE
 //    argument must be a VALUE ([temp.type]/1) — the same rule (b)
 //    enforces one function down, so both now live in one loop.
-bool arg_has_no_identity(const Node& v) {
+bool arg_has_no_identity(const Node& v, const target::TargetInfo& ti) {
     // A bare NAME always has an identity — its own spelling — even when
     // the resolver could not pin it and `canonical::spell` declines it.
     if (v.kind == NodeKind::NameRef || v.kind == NodeKind::QualifiedName) {
         return false;
     }
     std::string probe;
-    if (canonical::spell(v, probe)) return false;
+    if (canonical::spell(v, probe, ti)) return false;
     return !args_are_concrete_at(v, /*unresolved_is_concrete=*/false);
 }
 
@@ -7733,7 +7734,7 @@ Instance* materialize_one(const Node& template_decl,
                     // type is spelled as — `basic_fixed_string<class
                     // CharT, size_t N>`'s `N` is an ALIAS, not a
                     // BuiltinType, and it is the #991 decoy.
-                    if (arg_has_no_identity(v)) {
+                    if (arg_has_no_identity(v, st.target_info())) {
                         // SILENT, unlike rule (b) below: this request was
                         // raised off a PRIMARY that the scan should never
                         // have treated as concrete, and the program that
@@ -7785,7 +7786,7 @@ Instance* materialize_one(const Node& template_decl,
                 if (!per_instance) continue;
                 bad_param.assign(p->children[1]->text);
                 std::string spelled;
-                if (!canonical::spell(v, spelled)) spelled = "<unspellable>";
+                if (!canonical::spell(v, spelled, st.target_info())) spelled = "<unspellable>";
                 bad_arg = std::move(spelled);
                 break;
             }
@@ -8491,7 +8492,7 @@ Instance* materialize_one(const Node& template_decl,
                 if (per_method.size() > effective_pack_mapping.size()) {
                     SubstitutionResult pre =
                         substitute(*member, effective_mapping,
-                                    per_method);
+                                    per_method, st.target_info());
                     if (pre.ok && pre.tree) {
                         member = std::move(pre.tree);
                     }
@@ -8709,12 +8710,12 @@ Instance* materialize_one(const Node& template_decl,
             add_list(outer_class_inst->specialization_of->template_decl_node);
         }
         stamp_nttp_arguments(param_lists, effective_mapping,
-                             mapping_reduced_storage, &combined_pack);
+                             mapping_reduced_storage, st.target_info(), &combined_pack);
     }
 
     SubstitutionResult sub_result =
         substitute(*local_body, effective_mapping, combined_pack,
-                    injected);
+                    injected, st.target_info());
     // Canonicalise the substituted body's template arguments: a
     // `typename Trait<A>::type` argument is now
     // `typename Trait<int>::type`, which must reduce to `int` before
@@ -9113,7 +9114,7 @@ Instance* materialize_one(const Node& template_decl,
     // silently runs the first's body. [temp.type]/1: the identity of
     // a non-type argument is its VALUE, and the name is only a
     // stand-in for it. ONE folder serves both sides.
-    semantics::fold_template_arg_constants(*inst->tree);
+    semantics::fold_template_arg_constants(*inst->tree, st.target_info());
 
     // C++20 pack-capture lambdas — per-instance closure synthesis.
     // The original closure class lives at root with no fields (we

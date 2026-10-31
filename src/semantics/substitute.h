@@ -1,5 +1,7 @@
 #pragma once
 
+#include "target/target.h"
+
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -101,7 +103,8 @@ struct SubstitutionResult {
 // SFINAE detection (slice 6): the walker flips `ok = false` when a
 // substitution produces an ill-formed `QualifiedName`. The full tree
 // is still returned so consumers can inspect the failure shape.
-SubstitutionResult substitute(const Node& subtree, const SubstitutionMap& mapping);
+SubstitutionResult substitute(const Node& subtree, const SubstitutionMap& mapping,
+                               const target::TargetInfo& ti);
 
 // Pack-aware overload. `pack_mapping` provides bindings for any
 // parameter-pack names referenced via `PackExpansion(NameRef)` in
@@ -111,7 +114,8 @@ SubstitutionResult substitute(const Node& subtree, const SubstitutionMap& mappin
 // before. The two maps don't share keys.
 SubstitutionResult substitute(const Node& subtree,
                                 const SubstitutionMap& mapping,
-                                const SubstitutionPackMap& pack_mapping);
+                                const SubstitutionPackMap& pack_mapping,
+                                const target::TargetInfo& ti);
 
 // Injected-class-name-aware overload. When `injected` is non-
 // empty, the walker also replaces bare NameRef references whose
@@ -125,4 +129,5 @@ SubstitutionResult substitute(const Node& subtree,
 SubstitutionResult substitute(const Node& subtree,
                                 const SubstitutionMap& mapping,
                                 const SubstitutionPackMap& pack_mapping,
-                                const InjectedClassNameMap& injected);
+                                const InjectedClassNameMap& injected,
+                                const target::TargetInfo& ti);

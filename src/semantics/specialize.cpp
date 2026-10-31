@@ -640,7 +640,7 @@ std::size_t completable_param_count(
 // a default stops the completion, exactly as `completed_spec_args`
 // stops its top-level one.
 bool fill_short_arg_lists_rec(
-    Node& n, const std::unordered_set<std::string_view>* opaque,
+    Node& n, const std::unordered_set<std::string_view>* opaque, const target::TargetInfo& ti,
     int depth = 0);
 
 // c6f1p round 5 — a filled default is an argument like any written
@@ -657,7 +657,7 @@ constexpr int kMaxDefaultTailDepth = 32;
 
 bool fill_short_arg_list(Node& tid,
                          const std::unordered_set<std::string_view>* opaque,
-                         int depth) {
+                         int depth, const target::TargetInfo& ti) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
         || !tid.children[0] || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
@@ -701,11 +701,11 @@ bool fill_short_arg_list(Node& tid,
         if (!foreign.empty() && mentions_any_name(*defv, foreign)) {
             return false;
         }
-        NodePtr filled = fill_default_arg(*defv, bindings, nullptr, tid);
+        NodePtr filled = fill_default_arg(*defv, bindings, nullptr, tid, ti);
         if (!filled) return false;
         if (has_short_arg_list(*filled)) {
             if (depth >= kMaxDefaultTailDepth) return false;
-            fill_short_arg_lists_rec(*filled, opaque, depth + 1);
+            fill_short_arg_lists_rec(*filled, opaque, ti, depth + 1);
         }
         if (const Node* pn =
                 ast_helpers::template_param_name_node(*params[i])) {
@@ -719,12 +719,12 @@ bool fill_short_arg_list(Node& tid,
 
 bool fill_short_arg_lists_rec(
     Node& n, const std::unordered_set<std::string_view>* opaque,
-    int depth) {
+    const target::TargetInfo& ti, int depth) {
     bool changed = false;
     for (auto& c : n.children) {
-        if (c && fill_short_arg_lists_rec(*c, opaque, depth)) changed = true;
+        if (c && fill_short_arg_lists_rec(*c, opaque, ti, depth)) changed = true;
     }
-    if (fill_short_arg_list(n, opaque, depth)) changed = true;
+    if (fill_short_arg_list(n, opaque, depth, ti)) changed = true;
     return changed;
 }
 
@@ -757,12 +757,12 @@ bool has_short_arg_list(const Node& n) {
 // see `fill_short_arg_list` (null for a requested ARGUMENT, the
 // spec's type parameters for a PATTERN).
 NodePtr fill_defaulted_args(
-    const Node& arg,
+    const Node& arg, const target::TargetInfo& ti,
     const std::unordered_set<std::string_view>* opaque = nullptr) {
     if (!has_short_arg_list(arg)) return nullptr;
     NodePtr copy = deep_copy(arg);
     if (!copy) return nullptr;
-    if (!fill_short_arg_lists_rec(*copy, opaque)) return nullptr;
+    if (!fill_short_arg_lists_rec(*copy, opaque, ti)) return nullptr;
     return copy;
 }
 
@@ -879,12 +879,12 @@ std::vector<const Node*> completed_spec_args(const Declaration& primary,
 // `completed_spec_args`'s own) when nothing nested was completable.
 std::vector<const Node*> completed_spec_patterns(
         const Declaration& primary, const Declaration& spec,
-        std::size_t limit, std::vector<NodePtr>& storage) {
+        std::size_t limit, std::vector<NodePtr>& storage, const target::TargetInfo& ti) {
     std::vector<const Node*> args = completed_spec_args(primary, spec, limit);
     const std::unordered_set<std::string_view> opaque = spec_type_params(spec);
     for (const Node*& a : args) {
         if (!a || a->kind == NodeKind::PackExpansion) continue;
-        if (NodePtr filled = fill_defaulted_args(*a, &opaque)) {
+        if (NodePtr filled = fill_defaulted_args(*a, ti, &opaque)) {
             a = filled.get();
             storage.push_back(std::move(filled));
         }
@@ -910,7 +910,7 @@ std::vector<const Node*> ordering_patterns(
         const Declaration& primary, const Declaration& spec,
         std::size_t limit, std::vector<NodePtr>& storage,
         std::deque<std::string>& names,
-        std::unordered_set<std::string_view>& tp_out) {
+        std::unordered_set<std::string_view>& tp_out, const target::TargetInfo& ti) {
     std::vector<const Node*> args = completed_spec_args(primary, spec, limit);
     std::unordered_map<std::string_view, std::string_view> renamed;
     for (std::string_view n : spec_type_params(spec)) {
@@ -934,7 +934,7 @@ std::vector<const Node*> ordering_patterns(
         if (!copy) continue;  // a non-null node always copies
         rename(*copy);
         if (copy->kind != NodeKind::PackExpansion) {
-            fill_short_arg_lists_rec(*copy, nullptr);
+            fill_short_arg_lists_rec(*copy, nullptr, ti);
         }
         a = copy.get();
         storage.push_back(std::move(copy));
@@ -1188,7 +1188,7 @@ bool try_match_spec_list(SymbolTable& st,
         }
         const bool bare_literal = semantics::is_template_arg_literal(a);
         if (!bare_literal) {
-            if (NodePtr folded = semantics::try_fold_constant(a)) {
+            if (NodePtr folded = semantics::try_fold_constant(a, st.target_info())) {
                 const Node* raw = folded.get();
                 out.mapping_storage.push_back(std::move(folded));
                 return raw;
@@ -1206,7 +1206,7 @@ bool try_match_spec_list(SymbolTable& st,
         }
         // c6f1p — and the reverse: complete an argument written short
         // from its template's defaults. See `fill_defaulted_args`.
-        if (NodePtr filled = fill_defaulted_args(a)) {
+        if (NodePtr filled = fill_defaulted_args(a, st.target_info())) {
             const Node* raw = filled.get();
             out.mapping_storage.push_back(std::move(filled));
             return raw;
@@ -1248,20 +1248,20 @@ bool try_match_spec_list(SymbolTable& st,
             cur_param ? semantics::nttp_identity_of_param(*cur_param)
                       : semantics::NttpIdentity::Structural;
         if (ident == semantics::NttpIdentity::Value) {
-            if (const auto pv = semantics::nttp_value(pattern)) {
-                if (const auto av = semantics::nttp_value(arg)) {
+            if (const auto pv = semantics::nttp_value(pattern, st.target_info())) {
+                if (const auto av = semantics::nttp_value(arg, st.target_info())) {
                     value_decided = true;
                     return *pv == *av;
                 }
             }
         } else if (ident == semantics::NttpIdentity::TypedValue) {
-            const auto pt = semantics::nttp_literal_type(pattern);
-            const auto at = semantics::nttp_literal_type(arg);
+            const auto pt = semantics::nttp_literal_type(pattern, st.target_info());
+            const auto at = semantics::nttp_literal_type(arg, st.target_info());
             if (pt && at) {
                 value_decided = true;
                 if (!(*pt == *at)) return false;
-                const auto pv = semantics::nttp_value(pattern);
-                const auto av = semantics::nttp_value(arg);
+                const auto pv = semantics::nttp_value(pattern, st.target_info());
+                const auto av = semantics::nttp_value(arg, st.target_info());
                 if (pv && av) return *pv == *av;
                 value_decided = false;
             }
@@ -1272,9 +1272,9 @@ bool try_match_spec_list(SymbolTable& st,
             // identity (H3 root 1 — `same_canonical_type`, the one
             // predicate for "two spellings, one type": `S<const AI*>`
             // is `S<const int*>` with `using AI = int;`).
-            if (types_equal_with_identity(pattern, arg)) return true;
+            if (types_equal_with_identity(pattern, arg, st.target_info())) return true;
             if (same_decl(pattern, arg)) return true;
-            return same_canonical_type(pattern, arg);
+            return same_canonical_type(pattern, arg, st.target_info());
         }
         // `deduce_pattern_public` writes into `out.spec_mapping` /
         // `out.spec_pack_mapping` as it goes, so a FAILED attempt can
@@ -1286,7 +1286,7 @@ bool try_match_spec_list(SymbolTable& st,
         SubstitutionPackMap saved_pack = out.spec_pack_mapping;
         if (deduce_pattern_public(pattern, arg, spec_tp,
                                    out.spec_mapping,
-                                   out.mapping_storage,
+                                   out.mapping_storage, st.target_info(),
                                    /*strict_partial_spec=*/true,
                                    &out.spec_pack_mapping)) {
             return true;
@@ -1724,7 +1724,7 @@ bool try_match_spec_list(SymbolTable& st,
                 };
                 const Node* bound = peel_all(it->second);
                 const Node* given = peel_all(&arg);
-                if (bound && given && types_equal_with_identity(*bound, *given)) {
+                if (bound && given && types_equal_with_identity(*bound, *given, st.target_info())) {
                     return true;
                 }
             }
@@ -1774,7 +1774,7 @@ bool try_match_spec_list(SymbolTable& st,
                 // happen (explicit specs have no template params, so
                 // PackExpansion's pack ref would dangle). Require
                 // literal type-eq nonetheless.
-                if (!types_equal_with_identity(elem_pattern, *requested_args[i])) {
+                if (!types_equal_with_identity(elem_pattern, *requested_args[i], st.target_info())) {
                     return false;
                 }
             } else {
@@ -1807,7 +1807,7 @@ bool try_match_spec_list(SymbolTable& st,
                                                 *requested_args[i],
                                                 spec_tp,
                                                 elem_map,
-                                                out.mapping_storage,
+                                                out.mapping_storage, st.target_info(),
                                                 /*strict_partial_spec=*/true)) {
                         return false;
                     }
@@ -1971,7 +1971,7 @@ bool try_match_spec(SymbolTable& st,
     }
     std::vector<NodePtr> storage;
     const std::vector<const Node*> full = completed_spec_patterns(
-        primary, spec, requested_args.size(), storage);
+        primary, spec, requested_args.size(), storage, st.target_info());
     if (storage.empty()) return false;
     SpecMatch retry;
     if (!try_match_spec_list(st, spec, full, requested_args, retry,
@@ -1986,13 +1986,13 @@ bool try_match_spec(SymbolTable& st,
 }  // namespace
 
 // #1618 — see specialize.h.
-NodePtr complete_defaulted_template_args(const Node& arg) {
-    return fill_defaulted_args(arg, nullptr);
+NodePtr complete_defaulted_template_args(const Node& arg, const target::TargetInfo& ti) {
+    return fill_defaulted_args(arg, ti, nullptr);
 }
 
 NodePtr complete_defaulted_template_args(
-    const Node& pattern, const std::unordered_set<std::string_view>* opaque) {
-    return fill_defaulted_args(pattern, opaque);
+    const Node& pattern, const std::unordered_set<std::string_view>* opaque, const target::TargetInfo& ti) {
+    return fill_defaulted_args(pattern, ti, opaque);
 }
 
 // c6-r2 — see specialize.h.
@@ -2004,13 +2004,13 @@ const Declaration* class_template_primary(const Node& head) {
 // their declared types into its body ([temp.arg.nontype]/2), exactly as
 // the primary's do (`stamp_nttp_arguments`, instantiate.cpp): `N` of
 // `template<long N> struct P<N, int>` bound to `2147483647` is a `long`.
-static void stamp_spec_nttp_arguments(SpecMatch& m) {
+static void stamp_spec_nttp_arguments(SpecMatch& m, const target::TargetInfo& ti) {
     const Node* td = m.spec ? m.spec->template_decl_node : nullptr;
     if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()) {
         return;
     }
     stamp_nttp_arguments({td->children[0].get()}, m.spec_mapping,
-                         m.mapping_storage, &m.spec_pack_mapping);
+                         m.mapping_storage, ti, &m.spec_pack_mapping);
 }
 
 namespace semantics {
@@ -2096,7 +2096,7 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
         for (const auto& a : spec.specialization_args->children) {
             if (!a || a->kind == NodeKind::PackExpansion) continue;
             SubstitutionResult sub =
-                substitute(*a, m.spec_mapping, m.spec_pack_mapping);
+                substitute(*a, m.spec_mapping, m.spec_pack_mapping, st.target_info());
             // `ok == false` marks a non-name qualifier; the oracle
             // decides it (see `used_template_default_prunes`).
             if (!sub.tree || tree_has_dependent_name_ref(*sub.tree)) {
@@ -2170,7 +2170,7 @@ SpecMatch select_specialization(SymbolTable& st,
         out.spec_mapping = std::move(matches.front().match.spec_mapping);
         out.spec_pack_mapping = std::move(matches.front().match.spec_pack_mapping);
         out.mapping_storage = std::move(matches.front().match.mapping_storage);
-        stamp_spec_nttp_arguments(out);
+        stamp_spec_nttp_arguments(out, st.target_info());
         return out;
     }
 
@@ -2193,7 +2193,7 @@ SpecMatch select_specialization(SymbolTable& st,
         spec_args_cache[i] =
             ordering_patterns(primary, *matches[i].spec,
                               requested_args.size(), pattern_storage,
-                              renamed_params, spec_tp_cache[i]);
+                              renamed_params, spec_tp_cache[i], st.target_info());
     }
 
     std::size_t winner = SIZE_MAX;
@@ -2202,7 +2202,7 @@ SpecMatch select_specialization(SymbolTable& st,
         for (std::size_t j = 0; j < matches.size(); ++j) {
             if (i == j) continue;
             if (!patterns_more_specialized(spec_args_cache[i], spec_tp_cache[i],
-                                            spec_args_cache[j], spec_tp_cache[j])) {
+                                            spec_args_cache[j], spec_tp_cache[j], st.target_info())) {
                 dominates_all = false;
                 break;
             }
@@ -2226,7 +2226,7 @@ SpecMatch select_specialization(SymbolTable& st,
     out.spec_mapping = std::move(matches[winner].match.spec_mapping);
     out.spec_pack_mapping = std::move(matches[winner].match.spec_pack_mapping);
     out.mapping_storage = std::move(matches[winner].match.mapping_storage);
-    stamp_spec_nttp_arguments(out);
+    stamp_spec_nttp_arguments(out, st.target_info());
     return out;
 }
 

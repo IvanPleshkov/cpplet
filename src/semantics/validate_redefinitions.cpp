@@ -212,13 +212,13 @@ std::string_view class_head_name(const Node& class_decl) {
 // twice is therefore off limits to the template tier of the arity
 // check. #530.
 void collect_multiply_declared_classes(
-        const Node& n, std::unordered_map<std::string_view, int>& counts) {
+        const Node& n, std::unordered_map<std::string_view, int>& counts, const target::TargetInfo& ti) {
     if (n.kind == NodeKind::ClassDecl) {
         const std::string_view name = class_head_name(n);
         if (!name.empty()) ++counts[name];
     }
     for (const auto& c : n.children) {
-        if (c) collect_multiply_declared_classes(*c, counts);
+        if (c) collect_multiply_declared_classes(*c, counts, ti);
     }
 }
 
@@ -286,7 +286,7 @@ struct Checker {
                     || !enum_values_are_literal(*d->enum_decl_node)) {
                     return r;
                 }
-                const std::optional<std::int64_t> v = semantics::enumerator_value(*d);
+                const std::optional<std::int64_t> v = semantics::enumerator_value(*d, st.target_info());
                 if (!v) return r;
                 r.value = *v;
                 r.known = true;
@@ -831,6 +831,6 @@ void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
         diag.error(loc, "redefinition of default template argument");
     }
     Checker ck{st, diag, {}};
-    collect_multiply_declared_classes(root, ck.class_head_counts);
+    collect_multiply_declared_classes(root, ck.class_head_counts, st.target_info());
     ck.walk(root, &st.root(), /*in_template=*/false);
 }

@@ -20,38 +20,14 @@
 //   * `promoted_int_kind` ([conv.prom]), `usual_arithmetic_int_kind`
 //     ([expr.arith.conv]/1.5), `integer_literal_kind` ([lex.icon]/3) and
 //     `unfixed_enum_underlying_kind` ([dcl.enum]/7) are the ONE copy of
-//     each rule. They take the `TargetInfo` explicitly; only their
-//     context-free callers (the constant folder, the key speller) read it
-//     through `compilation_target()`.
+//     each rule. Every one takes the `TargetInfo` explicitly — there is
+//     no process-wide target (design §2): a caller passes the one its
+//     context holds (`SymbolTable::target_info()`, the folder's
+//     `EvalCtx`, the key speller's `Contract`, the IR `Module`).
 //
 // No overload sets on argument type: an overload set meets #2302 under
 // self-interpretation (the sweep compiles this TU with cpplet).
 namespace semantics {
-
-// The target of the running compilation — the semantic passes' view of
-// the `Target` `Compiler` owns. Installed by `SymbolTable` for its whole
-// lifetime (a SymbolTable IS the semantics compilation context, and is
-// built from the target: `SymbolTable st(target)`), so every pass, the
-// lowering and the context-free helpers below see the same description,
-// and two compilations of different targets in one process (the linked
-// harness runs many) each see their own. Reading it with no SymbolTable
-// alive is an internal error (a loud abort), never a default target: a
-// silently assumed LP64 answer is exactly the leak T2 removes.
-const target::TargetInfo& compilation_target();
-
-// RAII — what `SymbolTable` holds. Nests (the previous binding is
-// restored), so a SymbolTable built while another is alive — a probe, a
-// nested compilation — shadows it for its lifetime and no longer.
-class CompilationTargetScope {
-public:
-    explicit CompilationTargetScope(const target::TargetInfo& t);
-    ~CompilationTargetScope();
-    CompilationTargetScope(const CompilationTargetScope&) = delete;
-    CompilationTargetScope& operator=(const CompilationTargetScope&) = delete;
-
-private:
-    const target::TargetInfo* previous_;
-};
 
 // ---- the mapping ---------------------------------------------------------
 

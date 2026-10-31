@@ -60,7 +60,7 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
         if (sz.kind == NodeKind::IntegerLit) {
             return static_cast<int>(sz.int_value);
         }
-        if (NodePtr folded = semantics::try_fold_constant(sz);
+        if (NodePtr folded = semantics::try_fold_constant(sz, st.target_info());
             folded && folded->kind == NodeKind::IntegerLit) {
             return static_cast<int>(folded->int_value);
         }
@@ -182,7 +182,7 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
                         }
                         if (v) {
                             if (NodePtr folded =
-                                    semantics::try_fold_constant(*v);
+                                    semantics::try_fold_constant(*v, st.target_info());
                                 folded
                                 && folded->kind == NodeKind::IntegerLit) {
                                 return static_cast<int>(folded->int_value);
@@ -215,7 +215,7 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
 // PackExpansion (e.g. `f(pack)...`) are out of MVP scope.
 void rewrite_uses(Node& parent,
                    std::string_view pack_name,
-                   const std::vector<std::string_view>& synth_names) {
+                   const std::vector<std::string_view>& synth_names, const target::TargetInfo& ti) {
     for (std::size_t i = 0; i < parent.children.size();) {
         if (!parent.children[i]) { ++i; continue; }
         Node& c = *parent.children[i];
@@ -255,7 +255,7 @@ void rewrite_uses(Node& parent,
                 n = c.children[1]->int_value;
                 n_ok = true;
             } else if (NodePtr folded =
-                            semantics::try_fold_constant(*c.children[1]);
+                            semantics::try_fold_constant(*c.children[1], ti);
                        folded && folded->kind == NodeKind::IntegerLit) {
                 n = folded->int_value;
                 n_ok = true;
@@ -279,7 +279,7 @@ void rewrite_uses(Node& parent,
             ++i;
             continue;
         }
-        rewrite_uses(c, pack_name, synth_names);
+        rewrite_uses(c, pack_name, synth_names, ti);
         ++i;
     }
 }
@@ -291,7 +291,7 @@ void rewrite_uses(Node& parent,
 // clear its synthesized_type / ast_node so any stragglers fail
 // loudly rather than silently using the wrong type.
 void drop_pack_decl(Scope* parent_scope, std::string_view name,
-                     const Node& sbd_ast) {
+                     const Node& sbd_ast, const target::TargetInfo& ti) {
     if (!parent_scope) return;
     const auto* hit = parent_scope->find_direct(name);
     if (!hit) return;
@@ -396,14 +396,14 @@ struct Walker {
         // Clear the pack name's original Declaration so leftover
         // uses surface as a hard error (rather than silently
         // referencing an empty Declaration).
-        drop_pack_decl(current, pack_name, sbd);
+        drop_pack_decl(current, pack_name, sbd, st.target_info());
 
         // Rewrite uses of the pack in the parent's subsequent
         // children. (The SBD itself doesn't reference its own
         // pack outside the bracket, so we can safely skip [0, sbd_idx].)
         for (std::size_t k = sbd_idx + 1; k < parent.children.size(); ++k) {
             if (parent.children[k]) {
-                rewrite_uses(*parent.children[k], pack_name, synth_names);
+                rewrite_uses(*parent.children[k], pack_name, synth_names, st.target_info());
             }
         }
     }

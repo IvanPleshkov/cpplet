@@ -1344,7 +1344,7 @@ int Compiler::run_pipeline(Stage stop) {
         // specializations against the arg nodes — the symbolic form always
         // fell through to the primary (#494).
         STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
-        STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_));
+        STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_, st.target_info()));
         STEP("fold_variable_templates", semantics::fold_variable_templates(*root, &st));
         // CB-213: rebind `Declaration::constraint_expr` raw pointers that may
         // now reference freed Nodes after fold rewrites.
@@ -1358,7 +1358,7 @@ int Compiler::run_pipeline(Stage stop) {
         STEP("mark_dependent_names#tfor", mark_dependent_names(st, *root));
         STEP("apply_ctad", semantics::apply_ctad(st, *root));
         STEP("fold_intrinsics#tfor", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
-        STEP("fold_template_arg_constants", semantics::fold_template_arg_constants(*root));
+        STEP("fold_template_arg_constants", semantics::fold_template_arg_constants(*root, st.target_info()));
         STEP("instantiate_all", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
         if (full_pipeline) {
             // Re-fold intrinsics on the instance bodies — pre-instantiate
@@ -1386,7 +1386,7 @@ int Compiler::run_pipeline(Stage stop) {
         // into the resolve chain and lowering.
         STEP("evaluate_if_constexpr",
              semantics::evaluate_if_constexpr_with_instances(*root, registry,
-                                                             &st));
+                                                             st));
     }
 
     // ---- CHAIN: auto deduction + overload resolution (iterate to fixpoint) --
@@ -1506,7 +1506,7 @@ int Compiler::run_pipeline(Stage stop) {
             // untyped. The one-shot `evaluate_if_constexpr` pass above
             // ran before this loop, so late instances never got it.
             timed(("evaluate_if_constexpr#chain" + suffix).c_str(), [&] {
-                semantics::evaluate_if_constexpr_with_instances(*root, registry, &st);
+                semantics::evaluate_if_constexpr_with_instances(*root, registry, st);
             });
             bool ro_progress = false;
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
@@ -1646,7 +1646,7 @@ int Compiler::run_pipeline(Stage stop) {
     // the lowerer share one evaluator (`evaluate_concept_id_to_bool`)
     // and now also one input.
     STEP("evaluate_if_constexpr#final",
-         semantics::evaluate_if_constexpr_with_instances(*root, registry, &st));
+         semantics::evaluate_if_constexpr_with_instances(*root, registry, st));
 
     // #2182: auto reference deduction can reveal const qualification only
     // after PRE. Recheck the root's existing diagnostic ownership after the
@@ -1698,7 +1698,7 @@ int Compiler::run_pipeline(Stage stop) {
     });
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, &st); });
+        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st); });
         timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
         timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });

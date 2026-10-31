@@ -4,6 +4,7 @@
 #include "semantics/canonical_name.h"
 #include "semantics/instantiate.h"
 #include "semantics/overload.h"
+#include "semantics/symbol_table.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -140,32 +141,36 @@ void emit(const InstanceRegistry& reg, const Frame& frame,
 
     g_reporting = true;
     std::vector<Alt> alts;
-    if (frame.node) {
+    // The frame's own table names the target the keys are spelled for
+    // (#2300 T2: there is no process-wide one); a frame without a node
+    // has nothing to re-spell.
+    if (frame.node && frame.st) {
+        const target::TargetInfo& ti = frame.st->target_info();
         std::string t;
         // The engine — the REGISTRY KEY contract (peel any alias),
         // with and without the CB-212 alias-reduce hook that the
         // registration path itself uses.
         t.clear();
-        add_alt(alts, reg, "engine spell", canonical::spell(*frame.node, t), t);
+        add_alt(alts, reg, "engine spell", canonical::spell(*frame.node, t, ti), t);
         // The SCOPE-WALK contract at both `allow_ns_prefix` values —
         // the axis #989, #1040 and #1043 each drifted on — plus its
         // defaults-completing retry (#731).
         t.clear();
         add_alt(alts, reg, "scope-walk ns=0",
-                spell_scope_walk(*frame.node, false, t), t);
+                spell_scope_walk(*frame.node, false, t, ti), t);
         t.clear();
         add_alt(alts, reg, "scope-walk ns=1",
-                spell_scope_walk(*frame.node, true, t), t);
+                spell_scope_walk(*frame.node, true, t, ti), t);
         t.clear();
         add_alt(alts, reg, "scope-walk fill-defaults",
-                spell_receiver_key_fill_defaults(*frame.node, t), t);
+                spell_receiver_key_fill_defaults(*frame.node, t, ti), t);
         // The AS-REGISTERED contract (#405): no alias peeling at all.
         t.clear();
         add_alt(alts, reg, "as-registered",
-                spell_as_registered(*frame.node, false, t), t);
+                spell_as_registered(*frame.node, false, t, ti), t);
         t.clear();
         add_alt(alts, reg, "as-registered strip",
-                spell_as_registered(*frame.node, true, t), t);
+                spell_as_registered(*frame.node, true, t, ti), t);
     }
     g_reporting = false;
 

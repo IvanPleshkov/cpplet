@@ -9,34 +9,6 @@ using target::FloatKind;
 using target::IntKind;
 using target::TargetInfo;
 
-namespace {
-
-// The binding `CompilationTargetScope` installs. A plain process-wide
-// static, not `thread_local`: cpplet compiles on one thread (the same
-// rule as canonical_name.h's guards), and the scopes nest.
-const TargetInfo* g_compilation_target = nullptr;
-
-}  // namespace
-
-const TargetInfo& compilation_target() {
-    if (!g_compilation_target) {
-        std::fprintf(stderr,
-                     "internal error: a target question was asked with no "
-                     "SymbolTable alive (semantics::compilation_target)\n");
-        std::abort();
-    }
-    return *g_compilation_target;
-}
-
-CompilationTargetScope::CompilationTargetScope(const TargetInfo& t)
-    : previous_(g_compilation_target) {
-    g_compilation_target = &t;
-}
-
-CompilationTargetScope::~CompilationTargetScope() {
-    g_compilation_target = previous_;
-}
-
 // ---- the mapping ---------------------------------------------------------
 
 std::optional<IntKind> int_kind_of(const Node& t) {

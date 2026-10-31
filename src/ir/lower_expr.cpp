@@ -111,7 +111,7 @@ TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
     if (!d.enum_decl_node) return fit;
     NodePtr storage;
     const Node* under =
-        semantics::enum_underlying_type(*d.enum_decl_node, storage);
+        semantics::enum_underlying_type(*d.enum_decl_node, storage, module_->target.info);
     if (!under) return fit;
     TypePtr ut = lower_type(*under);
     if (!ut || ut->kind != TypeKind::Int) return fit;
@@ -2327,7 +2327,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 for (std::size_t k = 0; k < args.children.size(); ++k) {
                     if (k) mangled.append(", ");
                     if (!args.children[k]
-                        || !canonical::spell(*args.children[k], mangled)) {
+                        || !canonical::spell(*args.children[k], mangled, module_->target.info)) {
                         ok = false; break;
                     }
                 }
@@ -2516,7 +2516,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
     // outermost level outside any call frame: inside one, a name may be
     // a parameter bound in `vars`, which the folder does not see.
     if (depth == 0 && vars.empty()) {
-        if (NodePtr f = semantics::try_fold_constant(expr)) {
+        if (NodePtr f = semantics::try_fold_constant(expr, module_->target.info)) {
             if (f->kind == NodeKind::IntegerLit) {
                 return static_cast<std::int64_t>(f->int_value);
             }
@@ -2616,7 +2616,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
                 // stays unfolded, as before.
                 if (expr.resolved_decl
                     && expr.resolved_decl->kind == DeclKind::Function) {
-                    if (NodePtr f = semantics::try_fold_constant(expr)) {
+                    if (NodePtr f = semantics::try_fold_constant(expr, module_->target.info)) {
                         if (f->kind == NodeKind::IntegerLit) {
                             return static_cast<std::int64_t>(f->int_value);
                         }
@@ -2705,7 +2705,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             // `E::Cap`. CB-239.
             if (expr.resolved_decl
                 && expr.resolved_decl->kind == DeclKind::Enumerator) {
-                return semantics::enumerator_value(*expr.resolved_decl);
+                return semantics::enumerator_value(*expr.resolved_decl, module_->target.info);
             }
             // Bound to a Variable that is usable in a constant
             // expression (a `constexpr` one, or a `const` one — see
@@ -2749,7 +2749,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             // CB-87: `E::A` where E is an enum class. The value is
             // the one enumerator fold's (n1).
             if (d->kind == DeclKind::Enumerator) {
-                return semantics::enumerator_value(*d);
+                return semantics::enumerator_value(*d, module_->target.info);
             }
             if (!decl_usable_in_constant_expr(*d)) return std::nullopt;
             const Node& vd = *d->ast_node;
@@ -3095,7 +3095,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             // No value (an initialiser that does not fold) is loud —
             // never the 0 the old scope-build field read (#1607).
             const std::optional<std::int64_t> v =
-                semantics::enumerator_value(*d);
+                semantics::enumerator_value(*d, module_->target.info);
             if (!v) return placeholder(n, "enumerator: value does not fold");
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = *v;
@@ -3777,7 +3777,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     }
     if (!d) return placeholder(n, "qualified-name: unresolved");
     if (d->kind == DeclKind::Enumerator) {
-        const std::optional<std::int64_t> v = semantics::enumerator_value(*d);
+        const std::optional<std::int64_t> v = semantics::enumerator_value(*d, module_->target.info);
         if (!v) return placeholder(n, "enumerator: value does not fold");
         auto out = make_node(IrKind::IntConst, n);
         out->int_value = *v;

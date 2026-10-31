@@ -2489,7 +2489,7 @@ Function* Lowerer::instantiate_member_template_late(
             st_, input_path_, reg_, &diag_, pre_inst_entries,
             /*final_pass=*/false);
         semantics::evaluate_if_constexpr_in_registry_tail(
-            reg_, &st_, pre_inst_entries);
+            reg_, st_, pre_inst_entries);
         resolve_overloads_in_new_instances(st_, reg_, diag_,
                                             walked_upto);
         // #1606 R1 — the third completion step the phase-time path
@@ -2538,7 +2538,7 @@ Function* Lowerer::instantiate_member_template_late(
             st_, input_path_, reg_, &diag_, pre_inst_entries,
             /*final_pass=*/true);
         semantics::evaluate_if_constexpr_in_registry_tail(
-            reg_, &st_, pre_inst_entries);
+            reg_, st_, pre_inst_entries);
     }
     if (!converged) {
         DiagnosticLocation eloc;
@@ -3782,7 +3782,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             if (i == j) continue;
             // B2 — only the parameters this call has arguments for
             // take part ([temp.deduct.partial]/3.1).
-            if (!is_more_specialized(*viable[i], *viable[j], call_arity)) {
+            if (!is_more_specialized(*viable[i], *viable[j], module_->target.info, call_arity)) {
                 dominates_all = false;
                 break;
             }
@@ -4141,7 +4141,7 @@ Function* Lowerer::prefer_better_ctor_template(
     if (!allow_explicit) {
         std::size_t explicit_n = 0, plain_n = 0;
         callable_select::count_ctor_templates_by_explicitness(
-            cls, explicit_n, plain_n);
+            cls, explicit_n, plain_n, module_->target.info);
         if (explicit_n > 0) return crowned;
     }
     Function* tf = try_instantiate_ctor_template(

@@ -1960,7 +1960,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             for (std::size_t k = 0; k < args.children.size(); ++k) {
                 if (k) mangled.append(", ");
                 if (!args.children[k]
-                    || !canonical::spell(*args.children[k], mangled)) {
+                    || !canonical::spell(*args.children[k], mangled, module_->target.info)) {
                     ok = false; break;
                 }
             }

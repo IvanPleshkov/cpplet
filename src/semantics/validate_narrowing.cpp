@@ -43,9 +43,8 @@ struct Scalar {
 // never this pass's own table. Only `float`, `double` and `long double`
 // are judged among the floating types: the C++23 extended ones rank by
 // [conv.rank]/2's own rules, which this one-sided pass does not model.
-bool classify_builtin(const Node* t, Scalar& out) {
+bool classify_builtin(const Node* t, Scalar& out, const target::TargetInfo& ti) {
     if (!t || t->kind != NodeKind::BuiltinType) return false;
-    const target::TargetInfo& ti = semantics::compilation_target();
     if (const std::optional<target::IntKind> k = semantics::int_kind_of(*t)) {
         const unsigned w = semantics::int_width(*k, ti);
         if (w == 0) return false;
@@ -203,7 +202,7 @@ bool nonconstant_scalar_source(const Node* e, Scope* from,
             var->owning_scope ? var->owning_scope : from,
             alias_context->instance_registry());
     }
-    if (!classify_builtin(t, out)) return false;
+    if (!classify_builtin(t, out, st.target_info())) return false;
     type_node = t;
     return true;
 }
@@ -229,7 +228,7 @@ void check_var_decl(const Node& n, Scope* current, const SymbolTable& st,
     if (n.children.size() < 3) return;
     const Node* type_n = n.children[0].get();
     Scalar dst;
-    if (!classify_builtin(type_n, dst)) return;
+    if (!classify_builtin(type_n, dst, st.target_info())) return;
     const Node* elem = sole_braced_element(n.children[2].get());
     if (!elem) return;
 
@@ -301,14 +300,14 @@ bool list_conversion_provably_narrows(const Node& expression,
     const Node* from = core_type(&source_type);
     const Node* to = core_type(&target_type);
     Scalar dst;
-    if (!classify_builtin(to, dst)) return false;
+    if (!classify_builtin(to, dst, st.target_info())) return false;
     if (to->keyword_id == KeywordId::Bool && from
         && (from->kind == NodeKind::PointerType
             || from->kind == NodeKind::MemberPointerType)) {
         return true;
     }
     Scalar src;
-    if (!classify_builtin(from, src)) return false;
+    if (!classify_builtin(from, src, st.target_info())) return false;
     if (src.is_float && !dst.is_float) return true;
     if (!src.is_float && !dst.is_float && integer_range_covers(src, dst)) {
         return false;
@@ -333,7 +332,7 @@ bool list_conversion_provably_narrows(const Node& expression,
         }
     }
     if (!src.is_float && expr) {
-        if (auto value = semantics::nttp_value(*expr)) {
+        if (auto value = semantics::nttp_value(*expr, st.target_info())) {
             // nttp_value stores an unsigned 64-bit constant's bits in
             // int64_t. A negative payload then denotes a positive value
             // above INT64_MAX, not a negative source expression.

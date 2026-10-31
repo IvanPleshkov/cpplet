@@ -9,9 +9,10 @@
 #include <vector>
 
 SymbolTable::SymbolTable(const target::Target& t)
-    : target_(t), target_scope_(t.info) {
+    : target_(t) {
     auto root = std::make_unique<Scope>();
     root->kind = ScopeKind::Global;
+    root->target_info = &t.info;
     root_ = root.get();
     scopes_.push_back(std::move(root));
 }
@@ -20,6 +21,7 @@ Scope* SymbolTable::make_scope(ScopeKind kind, Scope* parent, const Node* ast_no
     auto s = std::make_unique<Scope>();
     s->kind = kind;
     s->parent = parent;
+    s->target_info = &target_.info;
     s->ast_node = ast_node;
     Scope* raw = s.get();
     if (parent) {

@@ -60,17 +60,17 @@ bool is_floating(Arith a) { return a.cat != Arith::Cat::Integer; }
 // The TARGET's signedness of the kind — what `overload.cpp`'s
 // `is_unsigned_int` answers, so this pass agrees with the picker it
 // reports on (`bool` is an unsigned kind there too).
-bool is_unsigned(Arith a) {
+bool is_unsigned(Arith a, const target::TargetInfo& ti) {
     return !is_floating(a)
-        && !semantics::int_is_signed(a.ik, semantics::compilation_target());
+        && !semantics::int_is_signed(a.ik, ti);
 }
 
 // `arg -> param` is an integral promotion ([conv.prom]): `param` is the
 // ONE promotion rule's answer for `arg` — the same predicate
 // `overload.cpp`'s `is_integral_promotion` asks.
-bool integral_promotion(Arith src, Arith dst) {
+bool integral_promotion(Arith src, Arith dst, const target::TargetInfo& ti) {
     if (is_floating(src) || is_floating(dst) || src == dst) return false;
-    return semantics::promoted_int_kind(src.ik, semantics::compilation_target())
+    return semantics::promoted_int_kind(src.ik, ti)
         == dst.ik;
 }
 
@@ -87,15 +87,15 @@ constexpr int kSubSignChanges = 1;   // `int -> unsigned`
 constexpr int kSubCrossFamily = 2;   // `int -> float`
 constexpr int kSubBoolean     = 4;   // numeric -> `bool` ([over.ics.rank]/3.3)
 
-int ics_rank(Arith src, Arith dst) {
+int ics_rank(Arith src, Arith dst, const target::TargetInfo& ti) {
     if (src == dst) return kExact;
     if (dst == Arith::integer(target::IntKind::Bool)) {
         return kConversion + kSubBoolean;
     }
-    if (integral_promotion(src, dst)) return kPromotion;
+    if (integral_promotion(src, dst, ti)) return kPromotion;
     if (src == Arith::floating() && dst == Arith::dbl()) return kPromotion;
     if (!is_floating(src) && !is_floating(dst)) {
-        return kConversion + (is_unsigned(src) == is_unsigned(dst)
+        return kConversion + (is_unsigned(src, ti) == is_unsigned(dst, ti)
                                   ? kSubSignSame : kSubSignChanges);
     }
     return kConversion + kSubCrossFamily;
@@ -146,7 +146,7 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st, Arith& out) {
             // picker (deduce.cpp's `infer_type`) asks too.
             const std::optional<target::IntKind> k =
                 semantics::integer_literal_kind_of(
-                    *e, semantics::compilation_target());
+                    *e, st.target_info());
             if (!k) return false;
             out = Arith::integer(*k);
             return true;
@@ -276,7 +276,7 @@ bool judgeable_function(const Declaration* d) {
 // been the one that ordered the call.
 void judge(const Node& where, std::string_view name,
            const std::vector<Arith>& args,
-           const std::vector<const Declaration*>& decls, Diagnostics& diag) {
+           const std::vector<const Declaration*>& decls, Diagnostics& diag, const target::TargetInfo& ti) {
     std::vector<Candidate> cands;
     for (const Declaration* d : decls) {
         const Node* n = d->ast_node;
@@ -308,7 +308,7 @@ void judge(const Node& where, std::string_view name,
         }
         if (duplicate) continue;
         for (std::size_t i = 0; i < args.size(); ++i) {
-            cand.ranks.push_back(ics_rank(args[i], cand.params[i]));
+            cand.ranks.push_back(ics_rank(args[i], cand.params[i], ti));
         }
         cands.push_back(std::move(cand));
     }
@@ -389,7 +389,7 @@ void check_member_call(const Node& access, const Node& arglist, Scope* s,
         if (d->is_const_method != (*found)[0]->is_const_method) return;
         decls.push_back(d);
     }
-    judge(*member, member->text, args, decls, diag);
+    judge(*member, member->text, args, decls, diag, st.target_info());
 }
 
 void check_call(const Node& call, Scope* s, SymbolTable& st,
@@ -429,7 +429,7 @@ void check_call(const Node& call, Scope* s, SymbolTable& st,
         }
         decls.push_back(d);
     }
-    judge(*callee, callee->text, args, decls, diag);
+    judge(*callee, callee->text, args, decls, diag, st.target_info());
 }
 
 // The signature of a plain function DEFINITION when every parameter and

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "parser/ast.h"
+#include "target/target.h"
 
 #include <cstdint>
 #include <optional>
@@ -29,7 +30,7 @@ namespace semantics {
 //   * The returned node carries the source location of `expr` so
 //     diagnostics that name the folded position still point at the
 //     original spelling.
-NodePtr try_fold_constant(const Node& expr);
+NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti);
 
 // True for an argument that is ALREADY a literal (IntegerLit / BoolLit /
 // CharLit / FloatLit): there is nothing to fold, and replacing it with
@@ -47,7 +48,8 @@ bool is_template_arg_literal(const Node& arg);
 // question ([temp.type]/1.3: two non-type arguments are the same when
 // their values are), never a key spelling — `try_fold_constant` is the
 // key's folder and keeps a namespace-scope enumerator as written (#1040).
-std::optional<std::int64_t> nttp_value(const Node& arg);
+std::optional<std::int64_t> nttp_value(const Node& arg,
+                                       const target::TargetInfo& ti);
 
 // #2058 (round 2, F1) — [temp.type]/1.3: two non-type arguments are the
 // same when they have the same TYPE and the same value. For a parameter
@@ -74,7 +76,8 @@ struct NttpLiteralType {
         return category == o.category && detail == o.detail;
     }
 };
-std::optional<NttpLiteralType> nttp_literal_type(const Node& arg);
+std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
+                                                 const target::TargetInfo& ti);
 
 // #2204 — normalize fixed-type NTTP values before any specialization
 // pick: nonliteral arguments of an int-or-wider fixed integral parameter
@@ -85,7 +88,7 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg);
 // IntegerLit 0 / 1, an IntegerLit 0 / 1 for a `bool` parameter the
 // BoolLit — so `K<false>` and `K<0>` spell ONE registry key. Also done
 // by `fold_template_arg_constants` for each template-id it visits.
-void normalize_fixed_nttp_args_in(Node& n);
+void normalize_fixed_nttp_args_in(Node& n, const target::TargetInfo& ti);
 
 // The ONE rewrite every site that REPLACES a template-argument node
 // with its folded value goes through: null for an argument that is
@@ -93,21 +96,23 @@ void normalize_fixed_nttp_args_in(Node& n);
 // A folded non-literal argument is still an `int` / `bool` literal
 // whatever the parameter's declared type — a named, pre-existing hole
 // (`fw<'a' + 1>`, `fw<(char)97>` for `template<char C>`).
-NodePtr fold_template_arg(const Node& arg);
+NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti);
 
 // w11-r2 — stamp an IntegerLit that stands for a substituted non-type
 // template argument with its PARAMETER's type ([temp.arg.nontype]/2):
 // `type` peeled through cv and pinned aliases to an integral builtin,
 // the value narrowed to it, the `u` / `l` bits set to its promoted
 // type. False (literal untouched) for any other shape.
-bool stamp_literal_as_type(Node& lit, const Node& type);
+bool stamp_literal_as_type(Node& lit, const Node& type,
+                           const target::TargetInfo& ti);
 
 // w11-r3 — the rule above for a NON-IntegerLit argument (CharLit,
 // BoolLit, enumerator, constexpr name, folded expression): a fresh
 // IntegerLit of the parameter's type, for an int / long / long long
 // parameter only; null when the argument does not fold or the
 // parameter is narrower (the argument is then kept as written).
-NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type);
+NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type,
+                                   const target::TargetInfo& ti);
 
 // The VALUE of an enumerator ([dcl.enum]/2) — the ONE answer every
 // reader asks (the lowerer's IntConst, its constexpr evaluator, the
@@ -121,7 +126,8 @@ NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type);
 // unknown), never read 0: `Declaration` has no stored value since n1,
 // because the scope-build fold ran BEFORE substitution and read
 // `enum { K = sizeof(T) }` as 0 in every instance (#1607).
-std::optional<std::int64_t> enumerator_value(const Declaration& d);
+std::optional<std::int64_t> enumerator_value(const Declaration& d,
+                                             const target::TargetInfo& ti);
 
 // n1-r2 — the enumerator fold memoises each fully folded list per
 // EnumDecl node (fold_constants.cpp `enum_list_memo`); a multi-input
@@ -141,7 +147,8 @@ void reset_fold_constants_process_state();
 // this enum": the IR's storage (lower_type.cpp) and the deduction
 // side's promotion (deduce.cpp) both ask it. The slot layout is read
 // through `ast_helpers::enum_decl_parts`.
-const Node* enum_underlying_type(const Node& ed, NodePtr& storage);
+const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
+                                 const target::TargetInfo& ti);
 
 // `__underlying_type(E)` — std/type_traits' `underlying_type<T>::type`
 // ([meta.trans.other]). The parser keeps it as the type-shaped
@@ -156,7 +163,7 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage);
 // `fold_intrinsics` (root + every instance) and by `substitute` as it
 // produces a concrete argument.
 const Node* underlying_type_intrinsic_arg(const Node& n);
-NodePtr underlying_type_for(const Node& type);
+NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti);
 
 // C++20 conditional `explicit(cond)`: `arg` is the parenthesised
 // condition node the parser parks right after the `explicit` keyword
@@ -168,7 +175,7 @@ NodePtr underlying_type_for(const Node& type);
 // `Function::is_explicit` (lower_collect.cpp `collect_mods`) must
 // read the condition through this one helper — a disagreement makes
 // the AST and the IR pick different overload sets (#665).
-bool explicit_condition_is_false(const Node& arg);
+bool explicit_condition_is_false(const Node& arg, const target::TargetInfo& ti);
 
 // Byte size of a type-shape AST node, or -1 when the layout isn't
 // computable from the AST alone (class types, unpeeled aliases,
@@ -177,18 +184,19 @@ bool explicit_condition_is_false(const Node& arg);
 // `sizeof` that ends up in a canonical template-instance key and the
 // `sizeof` the interpreter later evaluates in that instance's body
 // have to see the same number.
-std::int64_t sizeof_of_type_ast(const Node& t);
+std::int64_t sizeof_of_type_ast(const Node& t, const target::TargetInfo& ti);
 
 // Walks the AST and replaces each non-literal TemplateArgList entry
 // with its folded literal form when foldable. Run BEFORE
 // `instantiate_all` so the canonical-name builder sees
 // `Buf<3+4>` as `Buf<7>` and the template machinery binds
 // concrete-int values to NTTPs.
-void fold_template_arg_constants(Node& root);
+void fold_template_arg_constants(Node& root, const target::TargetInfo& ti);
 
 // Diagnose proven volatile reads in concrete value template arguments before
 // variable-template folding can replace the enclosing expression.
-void validate_volatile_template_args(const Node& root, Diagnostics& diag);
+void validate_volatile_template_args(const Node& root, Diagnostics& diag,
+                                     const target::TargetInfo& ti);
 
 // B5 (noexcept operator) — replace every `noexcept(expr)` expression
 // with `BoolLit true`. cpplet doesn't model runtime throwing, so the
@@ -222,7 +230,7 @@ void fold_noexcept_operator(Node& root);
 // uninstantiated pattern) and every shape whose satisfaction is not
 // definitively computable here are left intact. Passing `st ==
 // nullptr` keeps the literals-only behaviour.
-void evaluate_if_constexpr(Node& root, SymbolTable* st = nullptr);
+void evaluate_if_constexpr(Node& root, SymbolTable& st);
 
 // #1701 — [stmt.if]/2: in an instantiated template the discarded
 // substatement is NOT instantiated. The registry walk of
@@ -234,7 +242,7 @@ void evaluate_if_constexpr(Node& root, SymbolTable* st = nullptr);
 // tree, exactly the conditions that are constant expressions already
 // (the substituted `1 < 1`) -- never a concept-id verdict, which
 // stays with the full pass above -- so the walk never sees the arm.
-void evaluate_if_constexpr_literal_conditions(Node& tree, SymbolTable* st);
+void evaluate_if_constexpr_literal_conditions(Node& tree, SymbolTable& st);
 
 // Same, plus every instance body in `registry`. Instance trees live
 // in the registry, NOT under the root AST, so the root-only walk
@@ -246,12 +254,12 @@ void evaluate_if_constexpr_literal_conditions(Node& tree, SymbolTable* st);
 // intrinsic fold that turns `__is_same(int, int)` into a literal.
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
-                                          SymbolTable* st = nullptr);
+                                          SymbolTable& st);
 
 // #2124 — the instance half of the above, restricted to the registry
 // entries at index >= `from`.
 void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
-                                            SymbolTable* st,
+                                            SymbolTable& st,
                                             std::size_t from);
 
 // Phase N v2.5 — second-wave NTTP folding that uses a fully-built

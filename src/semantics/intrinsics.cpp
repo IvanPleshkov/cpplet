@@ -1366,14 +1366,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 // Constant-expression operand (e.g. from a P3394
                 // `[[=N+1]]` annotation) — fold through the const
                 // engine before bailing.
-                if (auto folded = try_fold_constant(op)) {
+                if (auto folded = try_fold_constant(op, st.target_info())) {
                     return folded;
                 }
             }
             // Arg itself is a non-literal expr (constexpr arithmetic
             // chain that the user wrote directly as `extract`'s arg
             // bypassing `reflect_constant`). Try folding.
-            if (auto folded = try_fold_constant(a0)) {
+            if (auto folded = try_fold_constant(a0, st.target_info())) {
                 return folded;
             }
         }
@@ -1407,7 +1407,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // post-instantiation `enforce_consteval_calls` running
             // later, even constexpr function results that survive
             // to this point reach `reflect_constant`.
-            if (auto folded = try_fold_constant(arg)) {
+            if (auto folded = try_fold_constant(arg, st.target_info())) {
                 if (folded->kind == NodeKind::IntegerLit
                     || folded->kind == NodeKind::BoolLit
                     || folded->kind == NodeKind::FloatLit
@@ -2970,11 +2970,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // structural compare, so an alias spelling and its target,
         // or one class reached through two paths, are one type here
         // as they are for the ranker.
-        NodePtr lhs_c = complete_defaulted_template_args(*lhs);
-        NodePtr rhs_c = complete_defaulted_template_args(*rhs);
+        NodePtr lhs_c = complete_defaulted_template_args(*lhs, st.target_info());
+        NodePtr rhs_c = complete_defaulted_template_args(*rhs, st.target_info());
         const Node& lhs_n = lhs_c ? *lhs_c : *lhs;
         const Node& rhs_n = rhs_c ? *rhs_c : *rhs;
-        if (types_equal(lhs_n, rhs_n) || same_canonical_type(lhs_n, rhs_n)) {
+        if (types_equal(lhs_n, rhs_n) || same_canonical_type(lhs_n, rhs_n, st.target_info())) {
             return make_bool_lit(true, call);
         }
         return make_bool_lit(types_equal(*lhs, *rhs), call);
@@ -3628,7 +3628,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                                       /*require_nothrow=*/false,
                                       /*copy_init=*/true);
         };
-        if (types_equal(*from, *to) || same_canonical_type(*from, *to)) {
+        if (types_equal(*from, *to) || same_canonical_type(*from, *to, st.target_info())) {
             if (by_value_class_init && class_shaped(to)) {
                 const ClassFlavour tcf = classify(*to, st, scope);
                 if (tcf.kind != ClassFlavour::Enum) {
@@ -4032,7 +4032,7 @@ void walk(Node& node, SymbolTable& st,
         // underlying type (fold_constants.h `underlying_type_for`);
         // a dependent argument is left for the instance walk.
         if (const Node* arg = underlying_type_intrinsic_arg(*child)) {
-            if (NodePtr u = underlying_type_for(*arg)) {
+            if (NodePtr u = underlying_type_for(*arg, st.target_info())) {
                 node.children[i] = std::move(u);
                 continue;
             }

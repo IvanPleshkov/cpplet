@@ -24,6 +24,8 @@
 //    #989, #1024, #1027, #1040 and #1043 each cost a bisection for
 //    want of exactly this line.
 
+#include "target/target.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -121,8 +123,10 @@ void note_unspellable(std::string_view partial, const char* where);
 // anonymous-namespace originals stay private and the two spelling
 // CONTRACTS stay separate (CLAUDE.md landmine).
 bool spell_scope_walk(const Node& n, bool allow_ns_prefix,
-                      std::string& out);          // overload.cpp
+                      std::string& out,
+                      const target::TargetInfo& ti);   // overload.cpp
 bool spell_as_registered(const Node& n, bool strip_defaults,
-                         std::string& out);       // deduce.cpp
+                         std::string& out,
+                         const target::TargetInfo& ti);   // deduce.cpp
 
 }  // namespace keydbg

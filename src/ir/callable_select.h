@@ -247,6 +247,7 @@
 
 #include "ir/ir.h"
 #include "parser/ast.h"
+#include "target/target.h"
 
 #include <cstddef>
 #include <optional>
@@ -355,7 +356,7 @@ bool ctor_templates_provably_unguarded(const Class* cls);
 // the class body, where the specifier is written, can.
 void count_ctor_templates_by_explicitness(const Class* cls,
                                           std::size_t& explicit_n,
-                                          std::size_t& plain_n);
+                                          std::size_t& plain_n, const target::TargetInfo& ti);
 
 // Site 3 — per-arg compatibility score against a ctor's user param
 // at `param_idx` (skipping the synth `this`). Higher = better;

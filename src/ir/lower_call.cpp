@@ -4383,7 +4383,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             for (std::size_t k = 0; k < args.children.size(); ++k) {
                 if (k) mangled.append(", ");
                 if (!args.children[k]
-                    || !canonical::spell(*args.children[k], mangled)) {
+                    || !canonical::spell(*args.children[k], mangled, module_->target.info)) {
                     ok = false; break;
                 }
             }
@@ -4846,14 +4846,14 @@ static bool ctor_signature_is_copy_or_move(const Function& f,
 // today's behaviour instead of refusing a program the non-explicit one
 // makes well-formed. Mirrors `class_declares_ctor_template`'s walk
 // (callable_select.cpp) shape for shape.
-static bool every_ctor_template_is_explicit(const Class* cls) {
+static bool every_ctor_template_is_explicit(const Class* cls, const target::TargetInfo& ti) {
     std::size_t explicit_n = 0, plain_n = 0;
     callable_select::count_ctor_templates_by_explicitness(cls, explicit_n,
-                                                          plain_n);
+                                                          plain_n, ti);
     return explicit_n > 0 && plain_n == 0;
 }
 
-static bool ctor_decl_is_explicit(const Function* f) {
+static bool ctor_decl_is_explicit(const Function* f, const target::TargetInfo& ti) {
     if (!f) return false;
     if (f->is_explicit) return true;
     const Node* d = f->ast_back;
@@ -4866,7 +4866,7 @@ static bool ctor_decl_is_explicit(const Function* f) {
             if (m->keyword_id != KeywordId::Explicit) continue;
             if (k + 1 < c->children.size() && c->children[k + 1]
                 && semantics::explicit_condition_is_false(
-                       *c->children[k + 1])) {
+                       *c->children[k + 1], ti)) {
                 continue;
             }
             return true;
@@ -5450,8 +5450,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             // this whole function exists to prevent.
             bool explicit_tmpl_refused = false;
             if (ctor && !allow_explicit
-                && (ctor_decl_is_explicit(ctor)
-                    || every_ctor_template_is_explicit(class_t->class_def))) {
+                && (ctor_decl_is_explicit(ctor, module_->target.info)
+                    || every_ctor_template_is_explicit(class_t->class_def, module_->target.info))) {
                 if (!blocked_explicit) blocked_explicit = ctor;
                 ctor = nullptr;
                 explicit_tmpl_refused = true;

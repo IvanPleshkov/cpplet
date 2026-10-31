@@ -1433,7 +1433,7 @@ Lowerer::DeclMods Lowerer::collect_mods(const Node& dml) {
                 m.is_explicit = true;
                 if (k + 1 < dml.children.size() && dml.children[k + 1]
                     && semantics::explicit_condition_is_false(
-                           *dml.children[k + 1])) {
+                           *dml.children[k + 1], module_->target.info)) {
                     m.is_explicit = false;
                 }
                 break;

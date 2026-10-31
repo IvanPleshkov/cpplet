@@ -46,10 +46,11 @@
 inline NodePtr fill_default_arg(const Node& default_node,
                                 const SubstitutionMap& bindings,
                                 const SubstitutionPackMap* pack_bindings,
-                                const Node& loc_from) {
+                                const Node& loc_from,
+                                const target::TargetInfo& ti) {
     SubstitutionResult sub =
-        pack_bindings ? substitute(default_node, bindings, *pack_bindings)
-                      : substitute(default_node, bindings);
+        pack_bindings ? substitute(default_node, bindings, *pack_bindings, ti)
+                      : substitute(default_node, bindings, ti);
     if (!sub.ok || !sub.tree) return nullptr;
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;

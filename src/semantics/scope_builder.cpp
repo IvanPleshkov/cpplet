@@ -1995,7 +1995,7 @@ using ast_helpers::alias_target_of;
 // (`complete_defaulted_template_args`) before the structural compare.
 // One-sided: anything it cannot pin keeps the second Declaration.
 bool alias_targets_equal_modulo_defaults(const Node& a, const Node& b,
-                                         const Scope* from) {
+                                         const Scope* from, const target::TargetInfo& ti) {
     if (a.kind != NodeKind::TemplateId || b.kind != NodeKind::TemplateId
         || a.children.size() < 2 || b.children.size() < 2 || !a.children[0]
         || !b.children[0] || !a.children[1] || !b.children[1]
@@ -2025,7 +2025,7 @@ bool alias_targets_equal_modulo_defaults(const Node& a, const Node& b,
         NodePtr c = deep_copy(t);
         if (!c) return nullptr;
         c->children[0]->resolved_decl = const_cast<Declaration*>(tmpl);
-        NodePtr filled = complete_defaulted_template_args(*c);
+        NodePtr filled = complete_defaulted_template_args(*c, ti);
         return filled ? std::move(filled) : std::move(c);
     };
     NodePtr ca = complete(a);
@@ -3216,7 +3216,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     if (k + 2 < node.children.size()
                         && node.children[k + 1]
                         && semantics::explicit_condition_is_false(
-                               *node.children[k + 1])) {
+                               *node.children[k + 1], st.target_info())) {
                         explicit_disabled = true;
                     }
                     break;
@@ -3611,7 +3611,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         // merge_program's cross-TU Opaque dedup.
                         if (alias_decls_equivalent(*prev->ast_node, node)
                             || alias_targets_equal_modulo_defaults(
-                                   *prev_target, *target, current)) {
+                                   *prev_target, *target, current, st.target_info())) {
                             // #1779 — this TU declares the name too.
                             st.note_tu_declares(current, nm, &node);
                             return;

@@ -459,7 +459,7 @@ bool deduce_template_args(const Node& template_decl,
 // went unused. SIZE_MAX (the default) = not a call — [over.over]
 // address-of, a deduction from a target type — and orders on the
 // whole parameter list.
-bool is_more_specialized(const Node& a, const Node& b,
+bool is_more_specialized(const Node& a, const Node& b, const target::TargetInfo& ti,
                          std::size_t call_args = SIZE_MAX);
 
 // refbind S2 — true iff partial ordering PROVES the pair unordered:
@@ -469,7 +469,7 @@ bool is_more_specialized(const Node& a, const Node& b,
 // `f(const U&)` called with one argument). "Neither deduces from the
 // other" (a shape the deducer cannot read) is NOT this answer. Same
 // `call_args` contract as `is_more_specialized`.
-bool partial_order_equivalent(const Node& a, const Node& b,
+bool partial_order_equivalent(const Node& a, const Node& b, const target::TargetInfo& ti,
                               std::size_t call_args = SIZE_MAX);
 
 // Class-template partial-ordering ([temp.class.order]). Same
@@ -485,7 +485,7 @@ bool patterns_more_specialized(
     const std::vector<const Node*>& a_args,
     const std::unordered_set<std::string_view>& a_type_params,
     const std::vector<const Node*>& b_args,
-    const std::unordered_set<std::string_view>& b_type_params);
+    const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti);
 
 // c6-r2 (#1657) — the template-parameter list the template-template-
 // parameter arm of `deduce_pattern` reads a ttp's OWN parameter list
@@ -521,6 +521,6 @@ bool deduce_pattern_public(
     const Node& arg,
     const std::unordered_set<std::string_view>& type_param_names,
     SubstitutionMap& out_mapping,
-    std::vector<NodePtr>& owned_storage,
+    std::vector<NodePtr>& owned_storage, const target::TargetInfo& ti,
     bool strict_partial_spec = false,
     SubstitutionPackMap* out_pack_mapping = nullptr);

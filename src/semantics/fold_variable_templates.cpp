@@ -327,7 +327,7 @@ std::string_view class_decl_name(const Node& class_decl) {
 void pad_requested_with_primary_defaults(
         std::vector<const Node*>& requested,
         const Node* primary_tdecl,
-        std::vector<NodePtr>& storage);
+        std::vector<NodePtr>& storage, const target::TargetInfo& ti);
 
 // #2033 — true when an argument in a NON-TYPE parameter's position of
 // `primary_tdecl` is not a VALUE yet: not a literal, and not something
@@ -343,7 +343,7 @@ void pad_requested_with_primary_defaults(
 bool nttp_arg_not_yet_a_value(
         const Node& primary_tdecl,
         const std::vector<const Node*>& requested,
-        const std::function<bool(const Node&)>& fold_pending) {
+        const std::function<bool(const Node&)>& fold_pending, const target::TargetInfo& ti) {
     if (primary_tdecl.kind != NodeKind::TemplateDecl
         || primary_tdecl.children.empty() || !primary_tdecl.children[0]
         || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
@@ -363,7 +363,7 @@ bool nttp_arg_not_yet_a_value(
             || a->kind == NodeKind::NullPtrLit) {
             continue;
         }
-        if (semantics::fold_template_arg(*a)) continue;
+        if (semantics::fold_template_arg(*a, ti)) continue;
         // Only an argument a LATER fold of this pipeline will turn into
         // a value (a var-template reference, an intrinsic call) is
         // "undecided". Anything else (a local constexpr name, a static
@@ -379,7 +379,7 @@ bool nttp_arg_not_yet_a_value(
 void pad_requested_with_primary_defaults(
         std::vector<const Node*>& requested,
         const Node* primary_tdecl,
-        std::vector<NodePtr>& storage) {
+        std::vector<NodePtr>& storage, const target::TargetInfo& ti) {
     if (!primary_tdecl
         || primary_tdecl->kind != NodeKind::TemplateDecl
         || primary_tdecl->children.empty()
@@ -399,7 +399,7 @@ void pad_requested_with_primary_defaults(
     // stop the padding, which is why every `void_t` detection trait
     // matched the primary.
     SubstitutionMap bound;
-    std::size_t ti = 0;
+    std::size_t tpos = 0;
     for (const auto& pp : tpl.children) {
         if (!pp) continue;
         if (pp->kind != NodeKind::TemplateTypeParam
@@ -409,30 +409,30 @@ void pad_requested_with_primary_defaults(
         // [name, default] / [name] / [default] — the ONE shape rule.
         const Node* name = ast_helpers::template_param_name_node(*pp);
         const Node* def = ast_helpers::template_param_default(*pp);
-        if (ti < requested.size()) {
-            if (name && requested[ti]) bound[name->text] = requested[ti];
+        if (tpos < requested.size()) {
+            if (name && requested[tpos]) bound[name->text] = requested[tpos];
         } else {
             if (!def) break;
             const Node* value = def;
             if (!bound.empty()) {
                 SubstitutionResult sub =
-                    substitute(*def, bound, SubstitutionPackMap{});
+                    substitute(*def, bound, SubstitutionPackMap{}, ti);
                 if (sub.ok && sub.tree) {
-                    if (NodePtr folded = semantics::fold_template_arg(*sub.tree)) {
+                    if (NodePtr folded = semantics::fold_template_arg(*sub.tree, ti)) {
                         storage.push_back(std::move(folded));
                     } else {
                         storage.push_back(std::move(sub.tree));
                     }
                     value = storage.back().get();
                 }
-            } else if (NodePtr folded = semantics::fold_template_arg(*def)) {
+            } else if (NodePtr folded = semantics::fold_template_arg(*def, ti)) {
                 storage.push_back(std::move(folded));
                 value = storage.back().get();
             }
             requested.push_back(value);
             if (name) bound[name->text] = value;
         }
-        ++ti;
+        ++tpos;
     }
 }
 
@@ -478,6 +478,12 @@ std::string_view class_decl_base_template_name(
 // and type aliases (`using name = ...;`) that map to a TemplateId so
 // `alias::value` can re-target onto the underlying class template.
 struct TargetMaps {
+    // T2 (#2300) — the target every fold this pass runs is computed on
+    // (the folder's `EvalCtx`, `substitute`, the NTTP stamps): the
+    // compilation's, from the SymbolTable the pass was given. Required —
+    // a maps object is only built from one.
+    explicit TargetMaps(const target::TargetInfo& t) : ti(&t) {}
+    const target::TargetInfo* ti;
     std::unordered_map<std::string_view, const Node*> var_templates;
     // Namespace-qualified spellings for the entries above, keyed by the
     // same bare name. `var_templates` is first-wins, so `a::V` and
@@ -1161,7 +1167,7 @@ void evaluate_arg_copies(
         rewrite(holder, maps, depth + 1, std::string());
         maps.cur_inline_depth = depth;
         fold_intrinsics(holder, *maps.st);
-        fold_template_arg_constants(holder);
+        fold_template_arg_constants(holder, *maps.ti);
         --maps.evaluating_pick_args;
         if (!outermost || round + 1 >= kMaxEvalRounds
             || maps.bound_cuts == round_cuts
@@ -1187,7 +1193,7 @@ void evaluate_arg_copies(
 // question than this pass's `not_yet_a_value`, which keeps the primary
 // for a call or a member it never inlines.
 bool some_nttp_arg_wants_evaluation(const Node& primary_tdecl,
-                                    const std::vector<const Node*>& req) {
+                                    const std::vector<const Node*>& req, const target::TargetInfo& ti) {
     if (primary_tdecl.kind != NodeKind::TemplateDecl
         || primary_tdecl.children.empty() || !primary_tdecl.children[0]
         || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
@@ -1195,7 +1201,7 @@ bool some_nttp_arg_wants_evaluation(const Node& primary_tdecl,
     }
     const Node& params = *primary_tdecl.children[0];
     for (std::size_t i = 0; i < req.size(); ++i) {
-        if (req[i] && nttp_arg_wants_evaluation(*req[i], params, i)) {
+        if (req[i] && nttp_arg_wants_evaluation(*req[i], params, i, ti)) {
             return true;
         }
     }
@@ -1219,13 +1225,13 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (!primary) return FoldSpecPick::Primary;
     std::vector<const Node*> requested;
     for (const auto& c : args.children) requested.push_back(c.get());
-    pad_requested_with_primary_defaults(requested, &primary_tdecl, pad_storage);
+    pad_requested_with_primary_defaults(requested, &primary_tdecl, pad_storage, *maps.ti);
     spec_match = select_specialization(*maps.st, *primary, requested);
     if (spec_match.spec && spec_match.spec->ast_node) return FoldSpecPick::Spec;
     auto not_yet_a_value = [&](const std::vector<const Node*>& req) {
         return nttp_arg_not_yet_a_value(
             primary_tdecl, req,
-            [&](const Node& x) { return arg_has_pending_fold(x, maps); });
+            [&](const Node& x) { return arg_has_pending_fold(x, maps); }, *maps.ti);
     };
     // #2058 (round 3, G2) — a CUT request's answer: the one this pass
     // gave before #2058 evaluated arguments — undecided only for an
@@ -1238,7 +1244,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                    [&](const Node& x) {
                        return arg_has_pending_fold(
                            x, maps, /*class_member_reads=*/false);
-                   })
+                   }, *maps.ti)
                    ? FoldSpecPick::Undecided
                    : FoldSpecPick::Primary;
     };
@@ -1249,7 +1255,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (!not_yet_a_value(requested)) {
         if (decided) {
             *decided = !some_nttp_arg_wants_evaluation(primary_tdecl,
-                                                       requested);
+                                                       requested, *maps.ti);
         }
         return FoldSpecPick::Primary;
     }
@@ -1333,7 +1339,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                                           ? TargetMaps::Settled::Undecided
                                           : TargetMaps::Settled::Primary;
     if (decided && !undecided && maps.bound_cuts == cuts_before) {
-        *decided = !some_nttp_arg_wants_evaluation(primary_tdecl, evaluated);
+        *decided = !some_nttp_arg_wants_evaluation(primary_tdecl, evaluated, *maps.ti);
     }
     return undecided ? FoldSpecPick::Undecided : FoldSpecPick::Primary;
 }
@@ -1414,7 +1420,7 @@ bool has_unpinned_decltype_call(const Node& n);  // defined below
 // so the caller supplies the home: `out_owned` must outlive the
 // `substitute(body, out)` call it feeds. A caller that passes none keeps
 // the as-written binding (correct whenever no default is dependent).
-bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
+bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out, const target::TargetInfo& ti,
                     SubstitutionPackMap* out_packs = nullptr,
                     std::vector<NodePtr>* out_owned = nullptr) {
     if (tdecl.children.size() < 2) return false;
@@ -1490,7 +1496,7 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
             if (out_owned && any_dependent_name_ref(*default_node)) {
                 if (NodePtr filled = fill_default_arg(*default_node, out,
                                                       nullptr,
-                                                      *default_node)) {
+                                                      *default_node, ti)) {
                     out_owned->push_back(std::move(filled));
                     bound = out_owned->back().get();
                 }
@@ -1523,7 +1529,7 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out,
     }
     // w11-r2 — the inlined body sees each non-type parameter typed as
     // declared ([temp.arg.nontype]/2); only a caller that owns storage.
-    if (out_owned) stamp_nttp_arguments({&params}, out, *out_owned, out_packs);
+    if (out_owned) stamp_nttp_arguments({&params}, out, *out_owned, ti, out_packs);
     return true;
 }
 
@@ -1824,7 +1830,7 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                                  const Node& head,
                                  const SubstitutionMap& mapping,
                                  const SubstitutionPackMap& pack_map,
-                                 int limit, ShadowSet& shadow) {
+                                 int limit, ShadowSet& shadow, const target::TargetInfo& ti) {
     // A nested class: every member name hides the outer one inside it.
     if (n.kind == NodeKind::ClassBody) {
         for (const auto& m : n.children) {
@@ -1895,7 +1901,7 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                 if (ait != names.aliases.end()
                     && ait->second.ordinal < limit) {
                     SubstitutionResult sa =
-                        substitute(*ait->second.target, mapping, pack_map);
+                        substitute(*ait->second.target, mapping, pack_map, ti);
                     if (sa.ok && sa.tree) {
                         // The target may itself name EARLIER members
                         // (`using c = a;`, `using b = C<a>;`), judged
@@ -1906,7 +1912,7 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                         ShadowSet none;
                         requalify_class_scope_names(
                             *holder, names, head, mapping, pack_map,
-                            ait->second.ordinal, none);
+                            ait->second.ordinal, none, ti);
                         NodePtr rep = std::move(holder->children[0]);
                         rep->start_loc = slot->start_loc;
                         rep->end_loc = slot->end_loc;
@@ -1944,10 +1950,10 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
         if (opens_scope(*slot) || scoped_enumerator) {
             ShadowSet inner = shadow;
             requalify_class_scope_names(*slot, names, head, mapping, pack_map,
-                                        limit, inner);
+                                        limit, inner, ti);
         } else {
             requalify_class_scope_names(*slot, names, head, mapping, pack_map,
-                                        limit, shadow);
+                                        limit, shadow, ti);
         }
     }
     shadow.insert(shadow.end(), deferred.begin(), deferred.end());
@@ -1957,14 +1963,14 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
 NodePtr requalify_lifted_initializer(NodePtr tree, const Node& cd,
                                      const Node* init, const Node& head,
                                      const SubstitutionMap& mapping,
-                                     const SubstitutionPackMap& pack_map) {
+                                     const SubstitutionPackMap& pack_map, const target::TargetInfo& ti) {
     const ClassScopeNames names = class_scope_names(cd, init);
     if (names.aliases.empty() && names.members.empty()) return tree;
     auto holder = std::make_unique<Node>();
     holder->children.push_back(std::move(tree));
     ShadowSet shadow;
     requalify_class_scope_names(*holder, names, head, mapping, pack_map,
-                                std::numeric_limits<int>::max(), shadow);
+                                std::numeric_limits<int>::max(), shadow, ti);
     return std::move(holder->children[0]);
 }
 
@@ -2007,7 +2013,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             // must not wrap as an `int`.
             if (nm == "integral_constant" && args.children.size() == 2
                 && args.children[0]) {
-                stamp_literal_as_type(*copy, *args.children[0]);
+                stamp_literal_as_type(*copy, *args.children[0], *maps.ti);
             }
             copy->start_loc = loc_from.start_loc;
             copy->end_loc = loc_from.end_loc;
@@ -2159,21 +2165,21 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             // from the primary template using the request head to
             // pick up tail-arg → pack bindings.
             SubstitutionMap throwaway;
-            build_mapping(*primary_tdecl, head, throwaway, &pack_map,
+            build_mapping(*primary_tdecl, head, throwaway, *maps.ti, &pack_map,
                           &owned_defaults);
         }
     } else {
-        if (!build_mapping(*primary_tdecl, head, mapping, &pack_map,
+        if (!build_mapping(*primary_tdecl, head, mapping, *maps.ti, &pack_map,
                            &owned_defaults)) {
             return nullptr;
         }
     }
-    SubstitutionResult sub = substitute(*expr, mapping, pack_map);
+    SubstitutionResult sub = substitute(*expr, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     if (is_member_initializer_of(*cd, expr)) {
         sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
                                                 expr, head, mapping,
-                                                pack_map);
+                                                pack_map, *maps.ti);
     }
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
@@ -2359,7 +2365,7 @@ NodePtr try_inline_class_member(
         // spec body's pack.)
         mapping = std::move(spec_match.spec_mapping);
         pack_map = std::move(spec_match.spec_pack_mapping);
-    } else if (!build_mapping(*mapping_tdecl, head, mapping, &pack_map,
+    } else if (!build_mapping(*mapping_tdecl, head, mapping, *maps.ti, &pack_map,
                               &owned_defaults)) {
         return nullptr;
     }
@@ -2384,21 +2390,21 @@ NodePtr try_inline_class_member(
                  && any_dependent_name_ref(*outer_tid.children[1]))) {
             SubstitutionMap outer_map;
             SubstitutionPackMap outer_pack;
-            if (build_mapping(*oit->second, outer_tid, outer_map,
+            if (build_mapping(*oit->second, outer_tid, outer_map, *maps.ti,
                               &outer_pack, &owned_defaults)) {
                 for (const auto& kv : outer_map) mapping.insert(kv);
                 for (const auto& kv : outer_pack) pack_map.insert(kv);
             }
         }
     }
-    SubstitutionResult sub = substitute(*init, mapping, pack_map);
+    SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     // In-class names — CB-43's `struct radd { using type = rat<…>;
     // static constexpr int num = type::num; };` and #2028–#2030's
     // sibling statics / member aliases: the ONE rewrite shared with
     // `inline_value_alias_expr`.
     sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd, init,
-                                            head, mapping, pack_map);
+                                            head, mapping, pack_map, *maps.ti);
     sub.tree->start_loc = qname.start_loc;
     sub.tree->end_loc = qname.end_loc;
     // Post-substitute literal-init unwrap. `static constexpr T name
@@ -2612,12 +2618,12 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
         mapping = std::move(spec_match.spec_mapping);
         pack_mapping = std::move(spec_match.spec_pack_mapping);
     } else {
-        if (!build_mapping(*primary_tdecl, head, mapping, nullptr,
+        if (!build_mapping(*primary_tdecl, head, mapping, *maps.ti, nullptr,
                            &owned_defaults)) {
             return nullptr;
         }
     }
-    SubstitutionResult sub = substitute(*target, mapping, pack_mapping);
+    SubstitutionResult sub = substitute(*target, mapping, pack_mapping, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
@@ -2833,11 +2839,11 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
     // #1341 — home for a substituted DEPENDENT default arg; the
     // mapping below borrows from it, so it must outlive `substitute`.
     std::vector<NodePtr> owned_defaults;
-    if (!build_mapping(*tdecl, tid, mapping, &pack_map_target,
+    if (!build_mapping(*tdecl, tid, mapping, *maps.ti, &pack_map_target,
                        &owned_defaults)) {
         return nullptr;
     }
-    SubstitutionResult sub = substitute(*target, mapping, pack_map_target);
+    SubstitutionResult sub = substitute(*target, mapping, pack_map_target, *maps.ti);
     if (!sub.ok || !sub.tree) {
         return nullptr;
     }
@@ -2969,7 +2975,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         if (copy && copy->children.size() >= 2 && copy->children[1]) {
             for (auto& a : copy->children[1]->children) {
                 if (!a) continue;
-                if (NodePtr lit = fold_template_arg(*a)) {
+                if (NodePtr lit = fold_template_arg(*a, *maps.ti)) {
                     a = std::move(lit);
                     any_folded = true;
                 }
@@ -3015,11 +3021,11 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         // yield an empty mapping; their body is concrete.)
         mapping = std::move(spec_match.spec_mapping);
         pack_map = std::move(spec_match.spec_pack_mapping);
-    } else if (!build_mapping(*primary_tdecl, *use_tid, mapping, &pack_map,
+    } else if (!build_mapping(*primary_tdecl, *use_tid, mapping, *maps.ti, &pack_map,
                               &owned_defaults)) {
         return nullptr;
     }
-    SubstitutionResult sub = substitute(*init, mapping, pack_map);
+    SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     NodePtr replacement = std::move(sub.tree);
     // CB-197: for class-typed var templates initialised with an
@@ -3034,7 +3040,7 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         && body_vd->children.size() >= 1
         && body_vd->children[0]) {
         SubstitutionResult ty_sub =
-            substitute(*body_vd->children[0], mapping, pack_map);
+            substitute(*body_vd->children[0], mapping, pack_map, *maps.ti);
         if (ty_sub.ok && ty_sub.tree) {
             auto wrap = std::make_unique<Node>();
             wrap->kind = NodeKind::CallExpr;
@@ -3316,7 +3322,7 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // #2171 — this pass evaluates its own picks (#2058):
     // `pick_specialization_evaluating_args` stays off inside it.
     NttpArgEvaluationGuard own_evaluation;
-    TargetMaps maps;
+    TargetMaps maps(st->target_info());
     maps.st = st;
     collect_type_aliases(root, maps);
     collect_templates(root, maps);
@@ -3339,7 +3345,7 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // #2058 (round 2, N1) — before any pick compares two template-ids
     // (`same<K<false>, K<0>>`), each spells its non-type arguments as the
     // parameter's type does.
-    normalize_fixed_nttp_args_in(root);
+    normalize_fixed_nttp_args_in(root, st->target_info());
     rewrite(root, maps);
 }
 
@@ -3377,10 +3383,10 @@ void fold_variable_templates_in(Node& subtree,
                                  const std::vector<const Node*>& decl_sources,
                                  SymbolTable* st) {
     NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
-    TargetMaps maps;
+    TargetMaps maps(st->target_info());
     maps.st = st;
     if (!collect_maps_from(decl_sources, maps)) return;
-    normalize_fixed_nttp_args_in(subtree);   // #2058 N1 — see above
+    normalize_fixed_nttp_args_in(subtree, st->target_info());   // #2058 N1 — see above
     rewrite(subtree, maps);
 }
 
@@ -3427,7 +3433,7 @@ bool pick_specialization_evaluating_args(
     bool wants = false;
     for (std::size_t i = 0; i < requested.size() && !wants; ++i) {
         if (!requested[i]) return false;
-        wants = nttp_arg_wants_evaluation(*requested[i], params, i);
+        wants = nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info());
     }
     if (!wants) return false;
     // #2172 — from here on a false answer is "undecided" unless the
@@ -3451,7 +3457,7 @@ bool pick_specialization_evaluating_args(
     auto it = memo.find(key);
     if (it == memo.end()) {
         EvaluatedPick ep;
-        TargetMaps maps;
+        TargetMaps maps(st.target_info());
         maps.st = &st;
         if (collect_maps_from({tu_root}, maps)) {
             Node holder;
@@ -3459,7 +3465,7 @@ bool pick_specialization_evaluating_args(
             for (const Node* r : requested) {
                 holder.children.push_back(deep_copy(*r));
             }
-            normalize_fixed_nttp_args_in(holder);   // #2058 N1
+            normalize_fixed_nttp_args_in(holder, st.target_info());   // #2058 N1
             SpecMatch m;
             std::vector<NodePtr> pad;
             bool decided = false;
@@ -3541,7 +3547,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
     bool wants = false;
     for (std::size_t i = 0; i < args.children.size() && !wants; ++i) {
         if (!args.children[i]) return false;
-        wants = nttp_arg_wants_evaluation(*args.children[i], params, i);
+        wants = nttp_arg_wants_evaluation(*args.children[i], params, i, st.target_info());
     }
     if (!wants) return false;
     std::vector<const Node*> requested;
@@ -3554,7 +3560,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
     auto it = memo.find(key);
     if (it == memo.end()) {
         std::vector<NodePtr> values(requested.size());
-        TargetMaps maps;
+        TargetMaps maps(st.target_info());
         maps.st = &st;
         if (collect_maps_from({&tu_root}, maps)) {
             Node holder;
@@ -3562,7 +3568,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
             for (const Node* r : requested) {
                 holder.children.push_back(deep_copy(*r));
             }
-            normalize_fixed_nttp_args_in(holder);   // #2058 N1
+            normalize_fixed_nttp_args_in(holder, st.target_info());   // #2058 N1
             const long untrusted_before = maps.untrusted_reads;
             const long cut_picks_before = maps.cut_picks;
             evaluate_arg_copies(
@@ -3572,7 +3578,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
                         *tdecl, req,
                         [&](const Node& x) {
                             return arg_has_pending_fold(x, maps);
-                        });
+                        }, st.target_info());
                 });
             // The pick's trust rule: a value computed on an unread head
             // or after a pick answered on a cut is a guess — no value.
@@ -3581,7 +3587,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
                 && holder.children.size() == requested.size()) {
                 for (std::size_t i = 0; i < requested.size(); ++i) {
                     if (holder.children[i]
-                        && nttp_arg_wants_evaluation(*requested[i], params, i)
+                        && nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info())
                         && is_template_arg_literal(*holder.children[i])) {
                         values[i] = std::move(holder.children[i]);
                     }
@@ -3596,7 +3602,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
         args.children[i] = deep_copy(*it->second[i]);
         changed = true;
     }
-    if (changed) normalize_fixed_nttp_args_in(tid);
+    if (changed) normalize_fixed_nttp_args_in(tid, st.target_info());
     return changed;
 }
 

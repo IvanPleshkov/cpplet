@@ -1,5 +1,17 @@
 #include "semantics/scope.h"
 
+#include <cstdio>
+#include <cstdlib>
+
+const target::TargetInfo& target_of(const Scope& s) {
+    if (!s.target_info) {
+        std::fprintf(stderr, "internal error: a scope with no target "
+                             "(made outside a SymbolTable)\n");
+        std::abort();
+    }
+    return *s.target_info;
+}
+
 const std::vector<Declaration*>* Scope::find_direct(std::string_view name) const {
     auto it = by_name.find(name);
     if (it != by_name.end()) return &it->second;

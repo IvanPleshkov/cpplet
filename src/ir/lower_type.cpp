@@ -678,7 +678,7 @@ TypePtr Lowerer::member_alias_through_bases(const Node& spec_class_decl,
     TypePtr found = nullptr;
     for (const Node* b : bases) {
         if (b->children.empty() || !b->children[0]) continue;
-        SubstitutionResult sr = substitute(*b->children[0], mapping, packs);
+        SubstitutionResult sr = substitute(*b->children[0], mapping, packs, module_->target.info);
         if (!sr.ok || !sr.tree) continue;
         // The base must name a class TEMPLATE for the leaf to be
         // reachable through the same arm: a plain NameRef base has no
@@ -1503,7 +1503,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                         own_leaf_found = true;
                                         SubstitutionResult sr =
                                             substitute(*target,
-                                                        sm.spec_mapping);
+                                                        sm.spec_mapping, module_->target.info);
                                         if (sr.ok && sr.tree) {
                                             if (TypePtr peeled = lower_type(*sr.tree)) {
                                                 return peeled;
@@ -1693,7 +1693,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                                     == NodeKind::NameRef
                                             && m->children[0]->text == leaf) {
                                             SubstitutionResult sr =
-                                                substitute(*m->children[1], mapping);
+                                                substitute(*m->children[1], mapping, module_->target.info);
                                             if (sr.ok && sr.tree) {
                                                 if (TypePtr peeled = lower_type(*sr.tree)) {
                                                     return peeled;
@@ -1708,7 +1708,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                                     == NodeKind::NameRef
                                             && m->children[1]->text == leaf) {
                                             SubstitutionResult sr =
-                                                substitute(*m->children[0], mapping);
+                                                substitute(*m->children[0], mapping, module_->target.info);
                                             if (sr.ok && sr.tree) {
                                                 if (TypePtr peeled = lower_type(*sr.tree)) {
                                                     return peeled;
@@ -2323,7 +2323,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // its pre-existing `int` storage (CB-132).
                     NodePtr storage;
                     if (const Node* under = semantics::enum_underlying_type(
-                            *edecl->ast_node, storage)) {
+                            *edecl->ast_node, storage, module_->target.info)) {
                         if (TypePtr ut = lower_type(*under)) return ut;
                     }
                     return int_type_of_kind(*module_, target::IntKind::Int);
@@ -2827,7 +2827,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             }
                         }
                         SubstitutionResult sr = substitute(
-                            *ad.children[1], mapping, pack_mapping);
+                            *ad.children[1], mapping, pack_mapping, module_->target.info);
                         // c6f4b r2 (R4a-b) — this is the THIRD
                         // alias-template expander (beside
                         // `try_reduce_alias_template_id` and
@@ -3014,7 +3014,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 SubstitutionPackMap empty_packs;
                                 SubstitutionResult sub =
                                     substitute(*ad.children[1],
-                                                mapping, empty_packs);
+                                                mapping, empty_packs, module_->target.info);
                                 if (sub.ok && sub.tree) {
                                     return lower_type(*sub.tree);
                                 }
@@ -3124,7 +3124,7 @@ bool Lowerer::canonicalize_template_id_with_defaults(const Node& tid,
     // had no non-TemplateId leg (it
     // returned false), and both call sites pass a TemplateId (A4
     // round 2 entry-position audit).
-    return canonical::spell(tid, canonical::ir_fill(), out,
+    return canonical::spell(tid, canonical::ir_fill(module_->target.info), out,
                             canonical::Pos::Head);
 }
 
@@ -3227,12 +3227,12 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
     auto hook = alias_reduce_hook(st_);
     const std::size_t pre = out.size();
     if (NodePtr reduced = hook(a)) {
-        if (canonical::spell(*reduced, out) && out.size() > pre) {
+        if (canonical::spell(*reduced, out, module_->target.info) && out.size() > pre) {
             return true;
         }
         out.resize(pre);
     }
-    return canonical::spell(a, out);
+    return canonical::spell(a, out, module_->target.info);
 }
 
 // #1049 A4 — CB-167's strip-defaults canonical is the shared engine
@@ -3256,7 +3256,7 @@ bool Lowerer::spell_arg_strip_filled(const Node& a, std::string& out) {
     // ENTRY `Pos::Arg`: the copy's non-TemplateId leg was
     // `canonical::spell(a, out)`, i.e. `Pos::Arg`, and this half only
     // ever sees ARG nodes (A4 round 2 entry-position audit).
-    return canonical::spell(a, canonical::ir_strip(), out,
+    return canonical::spell(a, canonical::ir_strip(module_->target.info), out,
                             canonical::Pos::Arg);
 }
 
@@ -3265,7 +3265,7 @@ bool Lowerer::canonicalize_template_id_strip_filled(const Node& tid,
     // ENTRY `Pos::Head`, REQUIRED: `Path::LeafHead` truncates the
     // key's own head by testing `pos == Pos::Head` (A4 round 2
     // entry-position audit).
-    return canonical::spell(tid, canonical::ir_strip(), out,
+    return canonical::spell(tid, canonical::ir_strip(module_->target.info), out,
                             canonical::Pos::Head);
 }
 

@@ -590,7 +590,7 @@ NodePtr try_apply_guide(SymbolTable& st,
         if (!arg_type) return nullptr;
         owned.push_back(std::move(arg_type));
         if (!deduce_pattern_public(*gparam, *owned.back(),
-                                     param_names, mapping, owned,
+                                     param_names, mapping, owned, st.target_info(),
                                      /*strict_partial_spec=*/false)) {
             return nullptr;
         }
@@ -635,13 +635,13 @@ NodePtr try_apply_guide(SymbolTable& st,
             continue;
         }
         SubstitutionResult ds = substitute(*tp->children[def_idx],
-                                             mapping, pack_mapping);
+                                             mapping, pack_mapping, st.target_info());
         if (!ds.ok || !ds.tree) return nullptr;
         owned.push_back(std::move(ds.tree));
         mapping[nm->text] = owned.back().get();
     }
 
-    SubstitutionResult sr = substitute(result_tid, mapping, pack_mapping);
+    SubstitutionResult sr = substitute(result_tid, mapping, pack_mapping, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
     // [temp.deduct]/8 — a substitution failure in the guide's signature
     // removes it from the candidate set SILENTLY. std/vector leans on
@@ -900,7 +900,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                         owned.push_back(std::move(il_arg_type));
                         if (deduce_pattern_public(pt, *owned.back(),
                                                      param_names, mapping,
-                                                     owned,
+                                                     owned, st.target_info(),
                                                      /*strict_partial_spec=*/false)) {
                             ok = true;
                         }
@@ -990,7 +990,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 if (!arg_type) { ok = false; break; }
                 owned.push_back(std::move(arg_type));
                 if (!deduce_pattern_public(param_type, *owned.back(),
-                                              param_names, mapping, owned,
+                                              param_names, mapping, owned, st.target_info(),
                                               /*strict_partial_spec=*/false)) {
                     ok = false;
                     break;
@@ -1108,7 +1108,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 raw_args->children.push_back(std::move(nr));
             }
         }
-        SubstitutionResult sr = substitute(*raw_args, mapping, pack_mapping);
+        SubstitutionResult sr = substitute(*raw_args, mapping, pack_mapping, st.target_info());
         if (!sr.ok || !sr.tree) continue;
 
         auto head = std::make_unique<Node>();
@@ -1283,7 +1283,7 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
         if (!arg_type) return nullptr;
         owned.push_back(std::move(arg_type));
         if (!deduce_pattern_public(*ft, *owned.back(),
-                                     param_names, mapping, owned,
+                                     param_names, mapping, owned, st.target_info(),
                                      /*strict_partial_spec=*/false)) {
             return nullptr;
         }
@@ -1306,7 +1306,7 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
         nr->is_dependent = true;
         raw_args->children.push_back(std::move(nr));
     }
-    SubstitutionResult sr = substitute(*raw_args, mapping);
+    SubstitutionResult sr = substitute(*raw_args, mapping, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
 
     auto head = std::make_unique<Node>();

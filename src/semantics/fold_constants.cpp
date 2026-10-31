@@ -55,8 +55,6 @@ namespace {
 // value).
 using target::IntKind;
 
-const target::TargetInfo& tgt() { return compilation_target(); }
-
 struct FoldedValue {
     enum Kind { None, Int, Bool, Ordering };
     Kind kind = None;
@@ -65,40 +63,46 @@ struct FoldedValue {
     IntKind ity = IntKind::Int;
 };
 
-bool ity_unsigned(IntKind t) { return !int_is_signed(t, tgt()); }
-unsigned ity_bits(IntKind t) { return int_width(t, tgt()); }
+bool ity_unsigned(const target::TargetInfo& ti, IntKind t) { return !int_is_signed(t, ti); }
+unsigned ity_bits(const target::TargetInfo& ti, IntKind t) { return int_width(t, ti); }
 
 // A value of a 64-bit unsigned kind above INT64_MAX, stored as its bits.
-bool is_u64_pattern(const FoldedValue& v) {
-    return v.kind == FoldedValue::Int && ity_unsigned(v.ity)
-        && ity_bits(v.ity) >= 64 && v.int_val < 0;
+bool is_u64_pattern(const target::TargetInfo& ti, const FoldedValue& v) {
+    return v.kind == FoldedValue::Int && ity_unsigned(ti, v.ity)
+        && ity_bits(ti, v.ity) >= 64 && v.int_val < 0;
 }
 
 // `v` converted to `t` ([conv.integral]/3: modulo 2^N).
-std::int64_t normalise_to(std::int64_t v, IntKind t) {
-    return convert_to_int_kind(v, t, tgt());
+std::int64_t normalise_to(const target::TargetInfo& ti, std::int64_t v, IntKind t) {
+    return convert_to_int_kind(v, t, ti);
 }
 
-FoldedValue int_of(std::int64_t v, IntKind t) {
-    if (!int_kind_fits_folder(t, tgt())) return {};
+FoldedValue int_of(const target::TargetInfo& ti, std::int64_t v, IntKind t) {
+    if (!int_kind_fits_folder(t, ti)) return {};
     FoldedValue r;
     r.kind = FoldedValue::Int;
-    r.int_val = normalise_to(v, t);
+    r.int_val = normalise_to(ti, v, t);
     r.ity = t;
     return r;
 }
 
 // [expr.arith.conv]/1.5 — the ONE rule (builtin_kinds.h).
-IntKind common_type(IntKind a, IntKind b) {
-    return usual_arithmetic_int_kind(a, b, tgt());
+IntKind common_type(const target::TargetInfo& ti, IntKind a, IntKind b) {
+    return usual_arithmetic_int_kind(a, b, ti);
 }
 
 // A bool used as an integer promotes to `int` ([conv.prom]/6).
-FoldedValue bool_as_int(bool b) { return int_of(b ? 1 : 0, IntKind::Int); }
+FoldedValue bool_as_int(bool b) {
+    FoldedValue r;
+    r.kind = FoldedValue::Int;
+    r.int_val = b ? 1 : 0;
+    r.ity = IntKind::Int;   // `int` exists on every target
+    return r;
+}
 
 // Defined next to the cast leg below.
-IntKind promoted_ity(const Node& t);
-std::int64_t narrow_to_builtin(std::int64_t v, const Node& t);
+IntKind promoted_ity(const target::TargetInfo& ti, const Node& t);
+std::int64_t narrow_to_builtin(const target::TargetInfo& ti, std::int64_t v, const Node& t);
 
 // Which enumerators the NAME leg folds. The KEY spelling
 // (`try_fold_constant`, run on template arguments) folds only an
@@ -119,6 +123,11 @@ enum class EnumLeg : std::uint8_t { PerInstanceOnly, Any };
 // copy's sibling is pinned to the PRIMARY's twin, whose `sizeof(T)`
 // does not fold).
 struct EvalCtx {
+    // T2 (#2300) — the target every width / signedness / promotion
+    // question of this fold is asked of. Required: there is no default
+    // target, so a context can only be built FROM one.
+    explicit EvalCtx(const target::TargetInfo& t) : ti(&t) {}
+    const target::TargetInfo* ti;
     EnumLeg leg = EnumLeg::PerInstanceOnly;
     const std::vector<const Node*>* siblings = nullptr;
     const std::vector<FoldedValue>* sibling_vals = nullptr;
@@ -135,7 +144,7 @@ struct EvalCtx {
 // `depth` guards the #1186 constant-variable splice below against a
 // resolution cycle (`constexpr int a = b; constexpr int b = a;`); every
 // other leg passes it through untouched.
-FoldedValue eval(const Node& expr, int depth = 0, const EvalCtx& ctx = {});
+FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
 
 // Defined further down (next to the backend fold, which is its other
 // caller): the initializer of the constant object a name denotes, or
@@ -147,7 +156,7 @@ const Node* constant_var_initializer(const Node& name);
 // Ordering, read from its defining declaration's initializer (`less{-1}`
 // / `unordered{0, false}`), never a hard-coded value. None when the
 // class, the constant or a foldable initializer is missing.
-FoldedValue category_constant(const Scope* root, std::string_view category,
+FoldedValue category_constant(const target::TargetInfo& ti, const Scope* root, std::string_view category,
                               std::string_view name) {
     auto member = [](const Scope* s, std::string_view nm,
                      DeclKind want) -> const Declaration* {
@@ -174,11 +183,11 @@ FoldedValue category_constant(const Scope* root, std::string_view category,
         || !init.children[0]) {
         return {};
     }
-    const FoldedValue v = eval(*init.children[0]);
+    const FoldedValue v = eval(*init.children[0], 0, EvalCtx(ti));
     if (v.kind != FoldedValue::Int) return {};
     bool ordered = true;
     if (init.children.size() > 1 && init.children[1]) {
-        const FoldedValue o = eval(*init.children[1]);
+        const FoldedValue o = eval(*init.children[1], 0, EvalCtx(ti));
         if (o.kind != FoldedValue::Bool) return {};
         ordered = o.bool_val;
     }
@@ -215,7 +224,7 @@ FoldedValue compare_category_with_zero(PunctuatorId op,
     }
 }
 
-FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
+FoldedValue eval_binary(const target::TargetInfo& ti, const Node& expr, const FoldedValue& l,
                           const FoldedValue& r) {
     // #1683 — `c OP 0` / `0 OP c` for a category value `c`. The other
     // operand must be the literal-zero constant; any other value has
@@ -245,7 +254,7 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
                     expr.punct_id == PunctuatorId::LogicalAnd ? (lb && rb)
                                                               : (lb || rb)};
         }
-        return eval_binary(
+        return eval_binary(ti, 
             expr, l.kind == FoldedValue::Bool ? bool_as_int(l.bool_val) : l,
             r.kind == FoldedValue::Bool ? bool_as_int(r.bool_val) : r);
     }
@@ -257,32 +266,32 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
             || expr.punct_id == PunctuatorId::RightShift) {
             const IntKind t = l.ity;
             const bool bad_count =
-                ity_unsigned(r.ity)
-                    ? static_cast<std::uint64_t>(r.int_val) >= ity_bits(t)
-                    : (r.int_val < 0 || r.int_val >= ity_bits(t));
+                ity_unsigned(ti, r.ity)
+                    ? static_cast<std::uint64_t>(r.int_val) >= ity_bits(ti, t)
+                    : (r.int_val < 0 || r.int_val >= ity_bits(ti, t));
             if (bad_count) return {};
             const unsigned n = static_cast<unsigned>(r.int_val);
             const std::uint64_t lu = static_cast<std::uint64_t>(l.int_val);
             if (expr.punct_id == PunctuatorId::LeftShift) {
-                return int_of(static_cast<std::int64_t>(lu << n), t);
+                return int_of(ti, static_cast<std::int64_t>(lu << n), t);
             }
-            if (ity_unsigned(t)) {
-                return int_of(static_cast<std::int64_t>(lu >> n), t);
+            if (ity_unsigned(ti, t)) {
+                return int_of(ti, static_cast<std::int64_t>(lu >> n), t);
             }
-            return int_of(l.int_val >> n, t);
+            return int_of(ti, l.int_val >> n, t);
         }
         // Every other operator: both operands converted to the common
         // type ([expr.arith.conv]); the operation is done modulo 2^N
         // (exact for an unsigned type; for a signed one a well-formed
         // constant expression never overflows).
-        const IntKind t = common_type(l.ity, r.ity);
-        const std::int64_t li = normalise_to(l.int_val, t);
-        const std::int64_t ri = normalise_to(r.int_val, t);
+        const IntKind t = common_type(ti, l.ity, r.ity);
+        const std::int64_t li = normalise_to(ti, l.int_val, t);
+        const std::int64_t ri = normalise_to(ti, r.int_val, t);
         const std::uint64_t lu = static_cast<std::uint64_t>(li);
         const std::uint64_t ru = static_cast<std::uint64_t>(ri);
-        const bool uns = ity_unsigned(t);
+        const bool uns = ity_unsigned(ti, t);
         auto wrap = [&](std::uint64_t v) {
-            return int_of(static_cast<std::int64_t>(v), t);
+            return int_of(ti, static_cast<std::int64_t>(v), t);
         };
         const int ord = uns ? (lu < ru ? -1 : (lu > ru ? 1 : 0))
                             : (li < ri ? -1 : (li > ri ? 1 : 0));
@@ -297,12 +306,12 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
                     && ri == -1) {
                     return {};
                 }
-                return int_of(li / ri, t);
+                return int_of(ti, li / ri, t);
             case PunctuatorId::Percent:
                 if (ri == 0) return {};
                 if (uns) return wrap(lu % ru);
-                if (ri == -1) return int_of(0, t);
-                return int_of(li % ri, t);
+                if (ri == -1) return int_of(ti, 0, t);
+                return int_of(ti, li % ri, t);
             case PunctuatorId::Less:
                 return {FoldedValue::Bool, 0, ord < 0};
             case PunctuatorId::LessEqual:
@@ -339,7 +348,7 @@ FoldedValue eval_binary(const Node& expr, const FoldedValue& l,
     return {};
 }
 
-FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
+FoldedValue eval_unary(const target::TargetInfo& ti, const Node& expr, const FoldedValue& o) {
     if (o.kind == FoldedValue::Int) {
         // #1839 — in the operand's (promoted) type: `-1u` and `~0u` are
         // 4294967295, not -1.
@@ -348,9 +357,9 @@ FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
             case PunctuatorId::Plus:
                 return o;
             case PunctuatorId::Minus:
-                return int_of(static_cast<std::int64_t>(0 - u), o.ity);
+                return int_of(ti, static_cast<std::int64_t>(0 - u), o.ity);
             case PunctuatorId::Tilde:
-                return int_of(static_cast<std::int64_t>(~u), o.ity);
+                return int_of(ti, static_cast<std::int64_t>(~u), o.ity);
             case PunctuatorId::LogicalNot:
                 return {FoldedValue::Bool, 0, o.int_val == 0};
             default:
@@ -371,14 +380,14 @@ FoldedValue eval_unary(const Node& expr, const FoldedValue& o) {
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
 
 // Use the same code-unit value as runtime lowering and registry keys.
-FoldedValue eval_char_literal(const Node& lit) {
+FoldedValue eval_char_literal(const target::TargetInfo& ti, const Node& lit) {
     if (!lit.ud_suffix.empty()) return {};
     const auto value = ast_literals::character_value(lit);
     if (!value) return {};
     // The literal's type ([lex.ccon]: its encoding prefix), promoted
     // ([conv.prom]/1-2 — the folder carries promoted types only).
-    return int_of(*value,
-                  promoted_int_kind(character_literal_kind_of(lit), tgt()));
+    return int_of(ti, *value,
+                  promoted_int_kind(character_literal_kind_of(lit), ti));
 }
 
 const Node* enumerator_init(const Node& e) {
@@ -414,7 +423,7 @@ std::vector<const Node*> enumerators_of(const Node& ed) {
 // entry that folded to an integer there is taken as is (a folded
 // integer never changes afterwards — see `folded_enumerator_list`),
 // so only the entries that did not fold are evaluated again.
-std::vector<FoldedValue> fold_enumerator_list(
+std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti, 
     const std::vector<const Node*>& es, std::size_t count, int depth,
     EnumLeg leg, const std::vector<FoldedValue>* prior = nullptr) {
     std::vector<FoldedValue> vals;
@@ -425,7 +434,7 @@ std::vector<FoldedValue> fold_enumerator_list(
             && (*prior)[k].kind == FoldedValue::Int) {
             v = (*prior)[k];
         } else if (const Node* init = enumerator_init(*es[k])) {
-            EvalCtx ctx;
+            EvalCtx ctx(ti);
             ctx.leg = leg;
             ctx.siblings = &es;
             ctx.sibling_vals = &vals;
@@ -433,32 +442,32 @@ std::vector<FoldedValue> fold_enumerator_list(
             v = eval(*init, depth + 1, ctx);
             if (v.kind == FoldedValue::Bool) v = bool_as_int(v.bool_val);
         } else if (k == 0) {
-            v = int_of(0, IntKind::Int);
+            v = int_of(ti, 0, IntKind::Int);
         } else if (vals[k - 1].kind == FoldedValue::Int) {
             // #1839 — [dcl.enum]/5: the predecessor's type, unless the
             // incremented value does not fit it (then the first signed
             // kind of int, long, long long that holds it — by WIDTH); no
             // successor of a 64-bit maximum.
             const FoldedValue& p = vals[k - 1];
-            const bool pu64 = is_u64_pattern(p);
+            const bool pu64 = is_u64_pattern(ti, p);
             if (pu64 ? p.int_val == -1
                      : p.int_val == std::numeric_limits<std::int64_t>::max()) {
                 // 2^64 - 1 has no successor; INT64_MAX has one only in a
                 // 64-bit unsigned kind (stored as its bit pattern).
-                if (!pu64 && ity_unsigned(p.ity) && ity_bits(p.ity) >= 64) {
-                    v = int_of(std::numeric_limits<std::int64_t>::min(), p.ity);
+                if (!pu64 && ity_unsigned(ti, p.ity) && ity_bits(ti, p.ity) >= 64) {
+                    v = int_of(ti, std::numeric_limits<std::int64_t>::min(), p.ity);
                 }
             } else {
                 const std::int64_t next = static_cast<std::int64_t>(
                     static_cast<std::uint64_t>(p.int_val) + 1);
-                if (int_kind_holds_value(p.ity, next, pu64, tgt())) {
-                    v = int_of(next, p.ity);
+                if (int_kind_holds_value(p.ity, next, pu64, ti)) {
+                    v = int_of(ti, next, p.ity);
                 } else {
                     const IntKind wider[] = {IntKind::Int, IntKind::Long,
                                              IntKind::LongLong};
                     for (IntKind w : wider) {
-                        if (int_kind_holds_value(w, next, pu64, tgt())) {
-                            v = int_of(next, w);
+                        if (int_kind_holds_value(w, next, pu64, ti)) {
+                            v = int_of(ti, next, w);
                             break;
                         }
                     }
@@ -509,10 +518,18 @@ struct EnumListMemo {
     bool in_progress = false;
     bool complete = false;
 };
+// The folded values depend on the target (widths, promoted types), so
+// the memo belongs to ONE target: asked for another, it starts over.
+std::unordered_map<NodeKey, EnumListMemo, NodeKeyHash> g_enum_list_memo[2];
+const target::TargetInfo* g_enum_list_memo_target = nullptr;
 std::unordered_map<NodeKey, EnumListMemo, NodeKeyHash>&
-enum_list_memo(EnumLeg leg) {
-    static std::unordered_map<NodeKey, EnumListMemo, NodeKeyHash> memo[2];
-    return memo[leg == EnumLeg::Any ? 1 : 0];
+enum_list_memo(const target::TargetInfo& ti, EnumLeg leg) {
+    if (g_enum_list_memo_target != &ti) {
+        g_enum_list_memo[0].clear();
+        g_enum_list_memo[1].clear();
+        g_enum_list_memo_target = &ti;
+    }
+    return g_enum_list_memo[leg == EnumLeg::Any ? 1 : 0];
 }
 // The outermost-read counter and the nesting of list folds under it
 // (0 = no list fold running: the next one is an outermost read).
@@ -521,9 +538,9 @@ int g_enum_list_nesting = 0;
 
 // The folded values of every enumerator of `decl` (`es` = its
 // enumerators), through the memo above; empty on a re-entry.
-std::vector<FoldedValue> folded_enumerator_list(
+std::vector<FoldedValue> folded_enumerator_list(const target::TargetInfo& ti, 
     const Node& decl, const std::vector<const Node*>& es, EnumLeg leg) {
-    auto& memo = enum_list_memo(leg);
+    auto& memo = enum_list_memo(ti, leg);
     const NodeKey key(&decl);
     std::vector<FoldedValue> prior;
     {
@@ -549,7 +566,7 @@ std::vector<FoldedValue> folded_enumerator_list(
     std::vector<FoldedValue> vals;
     {
         Nest nest;
-        vals = fold_enumerator_list(es, es.size(), 0, leg,
+        vals = fold_enumerator_list(ti, es, es.size(), 0, leg,
                                     prior.empty() ? nullptr : &prior);
     }
     bool complete = true;
@@ -564,10 +581,10 @@ std::vector<FoldedValue> folded_enumerator_list(
     return vals;
 }
 
-FoldedValue folded_enumerator_at(const Node& decl,
+FoldedValue folded_enumerator_at(const target::TargetInfo& ti, const Node& decl,
                                  const std::vector<const Node*>& es,
                                  std::size_t idx, EnumLeg leg) {
-    auto& memo = enum_list_memo(leg);
+    auto& memo = enum_list_memo(ti, leg);
     auto it = memo.find(NodeKey(&decl));
     if (it != memo.end() && !it->second.in_progress
         && idx < it->second.vals.size()
@@ -575,12 +592,12 @@ FoldedValue folded_enumerator_at(const Node& decl,
         return it->second.vals[idx];   // an integer entry is final
     }
     const std::vector<FoldedValue> vals =
-        folded_enumerator_list(decl, es, leg);
+        folded_enumerator_list(ti, decl, es, leg);
     return idx < vals.size() ? vals[idx] : FoldedValue{};
 }
 
 // The value of enumerator `en` of EnumDecl `decl`, or None.
-FoldedValue fold_enumerator_in(const Node& decl, const Node& en, int depth,
+FoldedValue fold_enumerator_in(const target::TargetInfo& ti, const Node& decl, const Node& en, int depth,
                                EnumLeg leg) {
     const std::vector<const Node*> es = enumerators_of(decl);
     std::size_t idx = es.size();
@@ -593,14 +610,14 @@ FoldedValue fold_enumerator_in(const Node& decl, const Node& en, int depth,
         // initialiser can answer, and guessing would fabricate a value.
         const Node* init = enumerator_init(en);
         if (!init) return {};
-        EvalCtx ctx;
+        EvalCtx ctx(ti);
         ctx.leg = leg;
         const FoldedValue v = eval(*init, depth + 1, ctx);
         if (v.kind == FoldedValue::Int) return v;
         if (v.kind == FoldedValue::Bool) return bool_as_int(v.bool_val);
         return {};
     }
-    return folded_enumerator_at(decl, es, idx, leg);
+    return folded_enumerator_at(ti, decl, es, idx, leg);
 }
 
 // C-4 rule (b), review note N1. The value of an enumerator IN THIS
@@ -612,7 +629,7 @@ FoldedValue fold_enumerator_in(const Node& decl, const Node& en, int depth,
 // literal `materialize_one`'s refusal can never catch. When any link of
 // the chain cannot fold, this returns nothing and the loud refusal
 // fires instead.
-FoldedValue fold_enumerator(const Declaration& ed, int depth, EnumLeg leg) {
+FoldedValue fold_enumerator(const target::TargetInfo& ti, const Declaration& ed, int depth, EnumLeg leg) {
     const Node* en = ed.ast_node;
     const Node* decl = ed.enum_decl_node;
     if (!en || en->kind != NodeKind::Enumerator || !decl) return {};
@@ -634,7 +651,7 @@ FoldedValue fold_enumerator(const Declaration& ed, int depth, EnumLeg leg) {
             return {};
         }
     }
-    const FoldedValue v = fold_enumerator_in(*decl, *en, depth, leg);
+    const FoldedValue v = fold_enumerator_in(ti, *decl, *en, depth, leg);
     if (v.kind != FoldedValue::Int) return v;
     // #1842 — after the closing brace an enumerator has the ENUM's type
     // ([dcl.enum]/5), which converts to its underlying type and
@@ -652,7 +669,7 @@ FoldedValue fold_enumerator(const Declaration& ed, int depth, EnumLeg leg) {
         || decl->keyword_id == KeywordId::Class
         || decl->keyword_id == KeywordId::Struct;
     if (!fixed) {
-        const auto& memo = enum_list_memo(EnumLeg::Any);
+        const auto& memo = enum_list_memo(ti, EnumLeg::Any);
         const auto it = memo.find(NodeKey(decl));
         if (it != memo.end()
             && (it->second.in_progress || !it->second.complete)) {
@@ -660,12 +677,12 @@ FoldedValue fold_enumerator(const Declaration& ed, int depth, EnumLeg leg) {
         }
     }
     NodePtr storage;
-    const Node* ut = enum_underlying_type(*decl, storage);
+    const Node* ut = enum_underlying_type(*decl, storage, ti);
     while (ut && ut->kind == NodeKind::QualifiedType && !ut->children.empty()) {
         ut = ut->children[0].get();
     }
     if (!ut || ut->kind != NodeKind::BuiltinType) return v;
-    return int_of(narrow_to_builtin(v.int_val, *ut), promoted_ity(*ut));
+    return int_of(ti, narrow_to_builtin(ti, v.int_val, *ut), promoted_ity(ti, *ut));
 }
 
 // The Declaration behind a name that denotes an ENUMERATOR, or null.
@@ -710,20 +727,20 @@ const Node* integral_object_type(const Node& name) {
 // `static constexpr unsigned char k = 300;` folds to 44 and not to 300 —
 // the ONE conversion (`convert_to_int_kind`), which the key speller's
 // cast leg asks too, so this fold's literal and that key agree.
-std::int64_t narrow_to_builtin(std::int64_t v, const Node& t) {
+std::int64_t narrow_to_builtin(const target::TargetInfo& ti, std::int64_t v, const Node& t) {
     const std::optional<IntKind> k = int_kind_of(t);
     if (!k) return v;
-    return convert_to_int_kind(v, *k, tgt());
+    return convert_to_int_kind(v, *k, ti);
 }
 
 // #1839 — the type a value of builtin integral type `t` has after the
 // integral promotions ([conv.prom], `promoted_int_kind`). A node that
 // names no integer kind reads `int` (the callers ask only after checking
 // the type is integral).
-IntKind promoted_ity(const Node& t) {
+IntKind promoted_ity(const target::TargetInfo& ti, const Node& t) {
     const std::optional<IntKind> k = int_kind_of(t);
     if (!k) return IntKind::Int;
-    return promoted_int_kind(*k, tgt());
+    return promoted_int_kind(*k, ti);
 }
 
 // The conversion of an integral / bool constant to the builtin type
@@ -731,7 +748,7 @@ IntKind promoted_ity(const Node& t) {
 // or functional cast yields; `t` peeled through cv wrappers. No value
 // for a non-integral target (float / double / void / auto) or a
 // non-integral operand.
-FoldedValue cast_to_builtin(const Node* t, const FoldedValue& v) {
+FoldedValue cast_to_builtin(const target::TargetInfo& ti, const Node* t, const FoldedValue& v) {
     while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
         t = t->children[0].get();
     }
@@ -746,7 +763,7 @@ FoldedValue cast_to_builtin(const Node* t, const FoldedValue& v) {
     // An integer kind (the ONE mapping); float/double/void/auto are not
     // an NTTP value.
     if (!int_kind_of(*t)) return {};
-    return int_of(narrow_to_builtin(raw, *t), promoted_ity(*t));
+    return int_of(ti, narrow_to_builtin(ti, raw, *t), promoted_ity(ti, *t));
 }
 
 // #2058 — the EnumDecl a cast's target type names (cv peeled; a name
@@ -772,6 +789,7 @@ const Node* enum_decl_of_type(const Node* t) {
 constexpr int kMaxNameFoldDepth = 32;
 
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
+    const target::TargetInfo& ti = *ctx.ti;
     switch (expr.kind) {
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
@@ -839,13 +857,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // ONE `Arr<0>`, which is the collision, not the fix).
                 // Only an enumerator with no explicit initialiser
                 // (the implicit 0/previous+1 form) reads the field.
-                return fold_enumerator(*ed, depth, ctx.leg);
+                return fold_enumerator(ti, *ed, depth, ctx.leg);
             }
             const Node* type = integral_object_type(expr);
             if (!type) return {};
             const Node* init = constant_var_initializer(expr);
             if (!init) return {};
-            EvalCtx fresh;
+            EvalCtx fresh(ti);
             fresh.leg = ctx.leg;
             const FoldedValue v = eval(*init, depth + 1, fresh);
             if (type->keyword_id == KeywordId::Bool) {
@@ -857,11 +875,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             // #1839 — the object's declared type, promoted.
             if (v.kind == FoldedValue::Int) {
-                return int_of(narrow_to_builtin(v.int_val, *type),
-                              promoted_ity(*type));
+                return int_of(ti, narrow_to_builtin(ti, v.int_val, *type),
+                              promoted_ity(ti, *type));
             }
             if (v.kind == FoldedValue::Bool) {
-                return int_of(v.bool_val ? 1 : 0, promoted_ity(*type));
+                return int_of(ti, v.bool_val ? 1 : 0, promoted_ity(ti, *type));
             }
             return {};
         }
@@ -876,9 +894,9 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // (a class, an unpeeled alias, a still-dependent name)
             // answers -1 and does not fold.
             if (expr.children.size() != 1 || !expr.children[0]) return {};
-            const std::int64_t sz = sizeof_of_type_ast(*expr.children[0]);
+            const std::int64_t sz = sizeof_of_type_ast(*expr.children[0], ti);
             if (sz < 0) return {};
-            return int_of(sz, tgt().size_type);   // [expr.sizeof]/6
+            return int_of(ti, sz, ti.size_type);   // [expr.sizeof]/6
         }
         case NodeKind::NamedCast:
         case NodeKind::CastExpr: {
@@ -903,7 +921,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return {};
             }
             const FoldedValue operand = eval(*expr.children[1], depth, ctx);
-            const FoldedValue r = cast_to_builtin(expr.children[0].get(),
+            const FoldedValue r = cast_to_builtin(ti, expr.children[0].get(),
                                                   operand);
             if (r.kind != FoldedValue::None || ctx.leg != EnumLeg::Any) {
                 return r;
@@ -915,8 +933,8 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // namespace-scope enumerator (#1040 — see `EnumLeg`).
             if (const Node* ed = enum_decl_of_type(expr.children[0].get())) {
                 NodePtr storage;
-                if (const Node* ut = enum_underlying_type(*ed, storage)) {
-                    return cast_to_builtin(ut, operand);
+                if (const Node* ut = enum_underlying_type(*ed, storage, ti)) {
+                    return cast_to_builtin(ti, ut, operand);
                 }
             }
             return r;
@@ -939,20 +957,20 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return {};
             }
             if (args.children.empty()) {
-                return cast_to_builtin(callee, int_of(0, IntKind::Int));
+                return cast_to_builtin(ti, callee, int_of(ti, 0, IntKind::Int));
             }
             if (args.children.size() != 1 || !args.children[0]) return {};
-            return cast_to_builtin(callee, eval(*args.children[0], depth, ctx));
+            return cast_to_builtin(ti, callee, eval(*args.children[0], depth, ctx));
         }
         case NodeKind::IntegerLit: {
             // [lex.icon]/3 — the ONE literal-typing rule. A user-defined
             // literal is a CALL ([lex.ext]/2), never its spelled value.
-            const std::optional<IntKind> k = integer_literal_kind_of(expr, tgt());
+            const std::optional<IntKind> k = integer_literal_kind_of(expr, ti);
             if (!k) return {};
-            return int_of(expr.int_value, *k);
+            return int_of(ti, expr.int_value, *k);
         }
         case NodeKind::CharLit:
-            return eval_char_literal(expr);
+            return eval_char_literal(ti, expr);
         case NodeKind::BoolLit:
             return {FoldedValue::Bool, 0,
                     expr.keyword_id == KeywordId::True};
@@ -1003,26 +1021,26 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // 4294967295). This retires #1683 r2's decline of every
                 // operand not provably signed: the folder now has the
                 // unsigned model it lacked.
-                const IntKind t = common_type(a.ity, b.ity);
-                const std::int64_t x = normalise_to(a.int_val, t);
-                const std::int64_t y = normalise_to(b.int_val, t);
+                const IntKind t = common_type(ti, a.ity, b.ity);
+                const std::int64_t x = normalise_to(ti, a.int_val, t);
+                const std::int64_t y = normalise_to(ti, b.int_val, t);
                 int ord = 0;
-                if (ity_unsigned(t)) {
+                if (ity_unsigned(ti, t)) {
                     const auto ux = static_cast<std::uint64_t>(x);
                     const auto uy = static_cast<std::uint64_t>(y);
                     ord = ux < uy ? -1 : (ux > uy ? 1 : 0);
                 } else {
                     ord = x < y ? -1 : (x > y ? 1 : 0);
                 }
-                return category_constant(
+                return category_constant(ti, 
                     sub.root, "strong_ordering",
                     ord < 0 ? "less" : (ord > 0 ? "greater" : "equal"));
             }
-            return eval_binary(expr, l, r);
+            return eval_binary(ti, expr, l, r);
         }
         case NodeKind::UnaryOp:
             if (expr.children.empty()) return {};
-            return eval_unary(expr, eval(*expr.children[0], depth, ctx));
+            return eval_unary(ti, expr, eval(*expr.children[0], depth, ctx));
         case NodeKind::TernaryExpr: {
             // Only the SELECTED branch is evaluated, per [expr.const].
             // That is load-bearing rather than an optimisation: the
@@ -1049,7 +1067,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 const FoldedValue o =
                     eval(*expr.children[taken ? 2 : 1], depth + 1, ctx);
                 if (o.kind == FoldedValue::Int) {
-                    return int_of(v.int_val, common_type(v.ity, o.ity));
+                    return int_of(ti, v.int_val, common_type(ti, v.ity, o.ity));
                 }
             }
             return v;
@@ -1059,7 +1077,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
     }
 }
 
-NodePtr make_int_lit(std::int64_t v, const Node& src,
+NodePtr make_int_lit(const target::TargetInfo& ti, std::int64_t v, const Node& src,
                      IntKind t = IntKind::Int) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::IntegerLit;
@@ -1090,21 +1108,21 @@ NodePtr make_bool_lit(bool v, const Node& src) {
 
 }  // namespace
 
-std::int64_t sizeof_of_type_ast(const Node& t) {
-    return builtin_sizeof(t, tgt());
+std::int64_t sizeof_of_type_ast(const Node& t, const target::TargetInfo& ti) {
+    return builtin_sizeof(t, ti);
 }
 
-NodePtr try_fold_constant(const Node& expr) {
-    const FoldedValue v = eval(expr);
+NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti) {
+    const FoldedValue v = eval(expr, 0, EvalCtx(ti));
     if (v.kind == FoldedValue::Int) {
-        return make_int_lit(v.int_val, expr, v.ity);
+        return make_int_lit(ti, v.int_val, expr, v.ity);
     }
     if (v.kind == FoldedValue::Bool) return make_bool_lit(v.bool_val, expr);
     return nullptr;
 }
 
-std::optional<std::int64_t> nttp_value(const Node& arg) {
-    EvalCtx ctx;
+std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo& ti) {
+    EvalCtx ctx(ti);
     ctx.leg = EnumLeg::Any;
     const FoldedValue v = eval(arg, 0, ctx);
     if (v.kind == FoldedValue::Int) return v.int_val;
@@ -1167,7 +1185,8 @@ NttpIdentity nttp_identity_of_param(const Node& param) {
     return NttpIdentity::Structural;
 }
 
-std::optional<NttpLiteralType> nttp_literal_type(const Node& arg) {
+std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
+                                                 const target::TargetInfo& ti) {
     switch (arg.kind) {
         case NodeKind::BoolLit:
             return NttpLiteralType{1, 0};
@@ -1179,7 +1198,7 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg) {
         case NodeKind::IntegerLit: {
             // [lex.icon]/3 — the ONE literal-typing rule (T2: the base and
             // the `z` suffix are kept, so the type is always certain).
-            const std::optional<IntKind> k = integer_literal_kind_of(arg, tgt());
+            const std::optional<IntKind> k = integer_literal_kind_of(arg, ti);
             if (!k) return std::nullopt;
             return NttpLiteralType{3, static_cast<std::uint32_t>(*k)};
         }
@@ -1190,12 +1209,12 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg) {
                  || arg.punct_id == PunctuatorId::Plus)
                 && !arg.children.empty() && arg.children[0]
                 && arg.children[0]->kind == NodeKind::IntegerLit) {
-                return nttp_literal_type(*arg.children[0]);
+                return nttp_literal_type(*arg.children[0], ti);
             }
             return std::nullopt;
         case NodeKind::ParenExpr:
             if (!arg.children.empty() && arg.children[0]) {
-                return nttp_literal_type(*arg.children[0]);
+                return nttp_literal_type(*arg.children[0], ti);
             }
             return std::nullopt;
         default:
@@ -1210,9 +1229,9 @@ bool is_template_arg_literal(const Node& arg) {
         || arg.kind == NodeKind::FloatLit;
 }
 
-NodePtr fold_template_arg(const Node& arg) {
+NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti) {
     if (is_template_arg_literal(arg)) return nullptr;
-    return try_fold_constant(arg);
+    return try_fold_constant(arg, ti);
 }
 
 // w11-r2 — [temp.arg.nontype]/2: a non-type template argument is a
@@ -1244,7 +1263,7 @@ const Node* nttp_param_builtin(const Node& type) {
 }
 }  // namespace
 
-bool stamp_literal_as_type(Node& lit, const Node& type) {
+bool stamp_literal_as_type(Node& lit, const Node& type, const target::TargetInfo& ti) {
     if (lit.kind != NodeKind::IntegerLit) return false;
     const Node* t = nttp_param_builtin(type);
     if (!t) return false;
@@ -1252,9 +1271,9 @@ bool stamp_literal_as_type(Node& lit, const Node& type) {
     // stamped).
     const std::optional<IntKind> k = int_kind_of(*t);
     if (!k || *k == IntKind::Bool) return false;
-    const IntKind ity = promoted_ity(*t);
-    if (!int_kind_fits_folder(ity, tgt())) return false;
-    lit.int_value = narrow_to_builtin(lit.int_value, *t);
+    const IntKind ity = promoted_ity(ti, *t);
+    if (!int_kind_fits_folder(ity, ti)) return false;
+    lit.int_value = narrow_to_builtin(ti, lit.int_value, *t);
     return stamp_int_literal_kind(lit, ity);
 }
 
@@ -1267,7 +1286,8 @@ bool stamp_literal_as_type(Node& lit, const Node& type) {
 // argument as written — an IntegerLit would re-type `C` as `int` and
 // `pick(C)` would pick `pick(int)` (see `is_template_arg_literal`). An
 // argument the folder cannot fold is left as it is (null).
-NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type) {
+NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type,
+                                   const target::TargetInfo& ti) {
     if (arg.kind == NodeKind::IntegerLit) return nullptr;
     const Node* t = nttp_param_builtin(type);
     if (!t) return nullptr;
@@ -1283,34 +1303,36 @@ NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type) {
         default:
             return nullptr;
     }
-    EvalCtx ctx;
+    EvalCtx ctx(ti);
     ctx.leg = EnumLeg::Any;
     const FoldedValue v = eval(arg, 0, ctx);
     NodePtr lit;
     if (v.kind == FoldedValue::Int) {
-        lit = make_int_lit(v.int_val, arg, v.ity);
+        lit = make_int_lit(ti, v.int_val, arg, v.ity);
     } else if (v.kind == FoldedValue::Bool) {
-        lit = make_int_lit(v.bool_val ? 1 : 0, arg);
+        lit = make_int_lit(ti, v.bool_val ? 1 : 0, arg);
     } else {
         return nullptr;
     }
-    if (!stamp_literal_as_type(*lit, *t)) return nullptr;
+    if (!stamp_literal_as_type(*lit, *t, ti)) return nullptr;
     return lit;
 }
 
 void reset_fold_constants_process_state() {
-    enum_list_memo(EnumLeg::PerInstanceOnly).clear();
-    enum_list_memo(EnumLeg::Any).clear();
+    g_enum_list_memo[0].clear();
+    g_enum_list_memo[1].clear();
+    g_enum_list_memo_target = nullptr;
 }
 
-std::optional<std::int64_t> enumerator_value(const Declaration& d) {
+std::optional<std::int64_t> enumerator_value(const Declaration& d, const target::TargetInfo& ti) {
     if (d.kind != DeclKind::Enumerator) return std::nullopt;
-    const FoldedValue v = fold_enumerator(d, 0, EnumLeg::Any);
+    const FoldedValue v = fold_enumerator(ti, d, 0, EnumLeg::Any);
     if (v.kind != FoldedValue::Int) return std::nullopt;
     return v.int_val;
 }
 
-const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
+const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
+                                 const target::TargetInfo& ti) {
     if (ed.kind != NodeKind::EnumDecl) return nullptr;
     const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
     if (parts.base) return parts.base;   // [dcl.enum]/5: the fixed type
@@ -1345,7 +1367,7 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     // (`B = A | 1`) or a constant (`C = kBase + 1`) counts here too.
     const std::vector<const Node*> es = enumerators_of(ed);
     const std::vector<FoldedValue> vals =
-        folded_enumerator_list(ed, es, EnumLeg::Any);
+        folded_enumerator_list(ti, ed, es, EnumLeg::Any);
     if (vals.size() != es.size()) return nullptr;   // a re-entry
     std::int64_t lo = 0, hi = 0;
     bool any = false;
@@ -1356,7 +1378,7 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     std::uint64_t hi_u64 = 0;
     for (std::size_t k = 0; k < es.size(); ++k) {
         if (vals[k].kind != FoldedValue::Int) return nullptr;
-        if (is_u64_pattern(vals[k])) {
+        if (is_u64_pattern(ti, vals[k])) {
             const std::uint64_t u = static_cast<std::uint64_t>(vals[k].int_val);
             if (!above_i64 || u > hi_u64) hi_u64 = u;
             above_i64 = true;
@@ -1373,7 +1395,7 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage) {
     // past `unsigned int`.
     const std::optional<IntKind> k = unfixed_enum_underlying_kind(
         lo, above_i64 ? static_cast<std::int64_t>(hi_u64) : hi, above_i64,
-        tgt());
+        ti);
     if (!k) return nullptr;   // no type holds them all: refuse, never guess
     storage = int_kind_type_node(*k, ed);
     return storage.get();
@@ -1394,7 +1416,7 @@ const Node* underlying_type_intrinsic_arg(const Node& n) {
     return args->children[0].get();
 }
 
-NodePtr underlying_type_for(const Node& type) {
+NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti) {
     // The enumeration the node names: `const E` / `volatile E` peel to
     // E (cv is not part of the underlying type), and a pinned alias of
     // an enum (`using XA = XE;`, `typedef BigE BA;`) to its target —
@@ -1422,7 +1444,7 @@ NodePtr underlying_type_for(const Node& type) {
         return nullptr;
     }
     NodePtr storage;
-    const Node* u = enum_underlying_type(*d->ast_node, storage);
+    const Node* u = enum_underlying_type(*d->ast_node, storage, ti);
     if (!u) return nullptr;
     NodePtr out = storage ? std::move(storage) : deep_copy(*u);
     out->start_loc = type.start_loc;
@@ -1430,7 +1452,7 @@ NodePtr underlying_type_for(const Node& type) {
     return out;
 }
 
-bool explicit_condition_is_false(const Node& arg) {
+bool explicit_condition_is_false(const Node& arg, const target::TargetInfo& ti) {
     // The parser parks the C++20 `explicit(cond)` condition right
     // after the keyword, either lifted to a ParenExpr or still raw as
     // a single-child ParenGroup (decl_modifier.cpp).
@@ -1448,7 +1470,7 @@ bool explicit_condition_is_false(const Node& arg) {
     // comparisons). A condition that doesn't fold — e.g. one over a
     // template parameter that is still dependent, or a function call
     // needing the backend — stays conservatively explicit.
-    if (auto folded = try_fold_constant(*inner)) {
+    if (auto folded = try_fold_constant(*inner, ti)) {
         if (folded->kind == NodeKind::BoolLit) {
             return folded->keyword_id == KeywordId::False;
         }
@@ -1666,7 +1688,7 @@ namespace {
 // typedef / alias peeled — `nttp_param_builtin`), only positions before
 // any pack; an `auto` parameter keeps `true` and `1` apart (they are
 // different arguments there).
-void normalize_fixed_nttp_args(Node& tid) {
+void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
     if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
         return;
@@ -1708,7 +1730,7 @@ void normalize_fixed_nttp_args(Node& tid) {
         // instantiation; never fold a reference / auto argument this way.
         // Literal arguments retain the existing conversion rules below.
         if (!is_template_arg_literal(a)) {
-            if (NodePtr folded = fold_nttp_argument_as_type(a, *p->children[0])) {
+            if (NodePtr folded = fold_nttp_argument_as_type(a, *p->children[0], ti)) {
                 args.children[i] = std::move(folded);
                 continue;
             }
@@ -1737,37 +1759,37 @@ void normalize_fixed_nttp_args(Node& tid) {
         }
         if (a.kind != NodeKind::BoolLit) continue;
         const bool on = a.keyword_id == KeywordId::True || a.int_value != 0;
-        NodePtr lit = make_int_lit(on ? 1 : 0, a);
-        stamp_literal_as_type(*lit, *p->children[0]);
+        NodePtr lit = make_int_lit(ti, on ? 1 : 0, a);
+        stamp_literal_as_type(*lit, *p->children[0], ti);
         args.children[i] = std::move(lit);
     }
 }
 }  // namespace
 
-void normalize_fixed_nttp_args_in(Node& n) {
-    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(n);
+void normalize_fixed_nttp_args_in(Node& n, const target::TargetInfo& ti) {
+    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(ti, n);
     for (auto& c : n.children) {
-        if (c) normalize_fixed_nttp_args_in(*c);
+        if (c) normalize_fixed_nttp_args_in(*c, ti);
     }
 }
 
-void fold_template_arg_constants(Node& n) {
+void fold_template_arg_constants(Node& n, const target::TargetInfo& ti) {
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
-            if (auto folded = fold_template_arg(arg)) {
+            if (auto folded = fold_template_arg(arg, ti)) {
                 n.children[i] = std::move(folded);
             }
         }
     }
     for (auto& c : n.children) {
-        if (c) fold_template_arg_constants(*c);
+        if (c) fold_template_arg_constants(*c, ti);
     }
     // #2058 N1 — AFTER the arguments are folded (post-order): `Raw<(bool)7>`
     // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
     // same pass, so no request ever sees the intermediate spelling (a
     // request filed between two passes would key a second instance).
-    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(n);
+    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(ti, n);
 }
 
 namespace {
@@ -1904,13 +1926,13 @@ void unbind_scopes_rec(Node& n, SymbolTable& st) {
 thread_local bool g_if_constexpr_literals_only = false;
 
 bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
-                                 const Scope* scope) {
+                                 const Scope* scope, const target::TargetInfo& ti) {
     Node& c = *slot;
     if (c.kind != NodeKind::IfStmt
         || c.keyword_id != KeywordId::Constexpr) return false;
     if (c.children.size() < 2) return false;
     bool taken = false;
-    if (NodePtr folded = try_fold_constant(*c.children[0])) {
+    if (NodePtr folded = try_fold_constant(*c.children[0], ti)) {
         if (folded->kind == NodeKind::BoolLit) {
             taken = (folded->keyword_id == KeywordId::True);
         } else if (folded->kind == NodeKind::IntegerLit) {
@@ -1949,7 +1971,7 @@ bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
 }
 
 void evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
-                                const Scope* scope) {
+                                const Scope* scope, const target::TargetInfo& ti) {
     const Scope* here = scope;
     if (st) {
         if (Scope* s = st->scope_for(&n)) here = s;
@@ -1962,46 +1984,52 @@ void evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
     // children — so the loop always terminates.
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         while (n.children[i]
-               && rewrite_if_constexpr_child(n.children[i], st, here)) {
+               && rewrite_if_constexpr_child(n.children[i], st, here, ti)) {
         }
     }
     for (auto& c : n.children) {
-        if (c) evaluate_if_constexpr_rec(*c, st, here);
+        if (c) evaluate_if_constexpr_rec(*c, st, here, ti);
     }
 }
 
 }  // namespace
 
-void evaluate_if_constexpr(Node& n, SymbolTable* st) {
+void evaluate_if_constexpr(Node& n, SymbolTable& st_ref) {
+    SymbolTable* st = &st_ref;
+    const target::TargetInfo& ti = st_ref.target_info();
     // Root tree: start at the global scope. This mirrors the lowerer,
     // which for a root-tree FuncDef gets a real `scope_for(&fn_ast)`
     // and refines from there; the walk below refines the same way at
     // every node that carries a binding.
     const Scope* start = nullptr;
     if (st) start = &st->root();
-    evaluate_if_constexpr_rec(n, st, start);
+    evaluate_if_constexpr_rec(n, st, start, ti);
 }
 
 void evaluate_if_constexpr_literal_conditions(Node& tree,
-                                              SymbolTable* st) {
+                                              SymbolTable& st_ref) {
+    SymbolTable* st = &st_ref;
+    const target::TargetInfo& ti = st_ref.target_info();
     struct LiteralsOnly {
         bool prev = g_if_constexpr_literals_only;
         LiteralsOnly() { g_if_constexpr_literals_only = true; }
         ~LiteralsOnly() { g_if_constexpr_literals_only = prev; }
     } literals_only;
-    evaluate_if_constexpr_rec(tree, st, nullptr);
+    evaluate_if_constexpr_rec(tree, st, nullptr, ti);
 }
 
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
-                                          SymbolTable* st) {
+                                          SymbolTable& st) {
     evaluate_if_constexpr(root, st);
     evaluate_if_constexpr_in_registry_tail(registry, st, 0);
 }
 
 void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
-                                            SymbolTable* st,
+                                            SymbolTable& st_ref,
                                             std::size_t from) {
+    SymbolTable* st = &st_ref;
+    const target::TargetInfo& ti = st_ref.target_info();
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         // Pruned instances are ill-formed by construction and are kept
@@ -2026,7 +2054,7 @@ void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
         // on a miss. Nothing is lost: every concept-id that matters
         // here reaches its Declaration through the head pin or the
         // spelled-path `lookup()`, neither of which needs a scope.
-        evaluate_if_constexpr_rec(*inst->tree, st, nullptr);
+        evaluate_if_constexpr_rec(*inst->tree, st, nullptr, ti);
     }
 }
 
@@ -2299,9 +2327,9 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
     }
 }
 
-NodePtr value_to_literal(const ir::Value& v, const Node& src) {
+NodePtr value_to_literal(const ir::Value& v, const Node& src, const target::TargetInfo& ti) {
     if (auto* i = std::get_if<std::int64_t>(&v.payload)) {
-        return make_int_lit(*i, src);
+        return make_int_lit(ti, *i, src);
     }
     if (auto* b = std::get_if<bool>(&v.payload)) {
         return make_bool_lit(*b, src);
@@ -2364,7 +2392,7 @@ const Node* non_constant_call_in(const Node& expr, ir::Module& m, int depth) {
 // A one-sided proof of an evaluated volatile lvalue-to-rvalue conversion.
 // Only scalar value contexts recurse. In particular, sizeof/decltype,
 // address-taking, reference binding and unknown call signatures do not.
-const Node* volatile_read_in(const Node& expr, int depth = 0) {
+const Node* volatile_read_in(const Node& expr, const target::TargetInfo& ti, int depth = 0) {
     if (depth >= kMaxFoldDepth || expr.is_dependent) return nullptr;
     if (expr.resolved_decl && expr.resolved_decl->kind == DeclKind::Function)
         return nullptr;
@@ -2373,44 +2401,44 @@ const Node* volatile_read_in(const Node& expr, int depth = 0) {
         if (!type) return nullptr;
         if (volatile_object_type(type)) return &expr;
         const Node* init = constant_var_initializer(expr);
-        return init ? volatile_read_in(*init, depth + 1) : nullptr;
+        return init ? volatile_read_in(*init, ti, depth + 1) : nullptr;
     }
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1)
-        return volatile_read_in(*expr.children[0], depth + 1);
+        return volatile_read_in(*expr.children[0], ti, depth + 1);
     if (expr.kind == NodeKind::UnaryOp && expr.children.size() == 1) {
         if (!builtin_value_operand(expr)) return nullptr;
         if (expr.punct_id == PunctuatorId::Plus
             || expr.punct_id == PunctuatorId::Minus
             || expr.punct_id == PunctuatorId::Tilde
             || expr.punct_id == PunctuatorId::LogicalNot)
-            return volatile_read_in(*expr.children[0], depth + 1);
+            return volatile_read_in(*expr.children[0], ti, depth + 1);
         return nullptr;
     }
     if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2) {
         if (!builtin_value_operand(expr)) return nullptr;
-        if (const Node* bad = volatile_read_in(*expr.children[0], depth + 1))
+        if (const Node* bad = volatile_read_in(*expr.children[0], ti, depth + 1))
             return bad;
         if (expr.punct_id == PunctuatorId::LogicalAnd
             || expr.punct_id == PunctuatorId::LogicalOr) {
-            const auto lhs = nttp_value(*expr.children[0]);
+            const auto lhs = nttp_value(*expr.children[0], ti);
             if (!lhs || (expr.punct_id == PunctuatorId::LogicalAnd && !*lhs)
                 || (expr.punct_id == PunctuatorId::LogicalOr && *lhs))
                 return nullptr;
         }
-        return volatile_read_in(*expr.children[1], depth + 1);
+        return volatile_read_in(*expr.children[1], ti, depth + 1);
     }
     if (expr.kind == NodeKind::TernaryExpr && expr.children.size() == 3) {
         if (!builtin_value_operand(expr)) return nullptr;
-        if (const Node* bad = volatile_read_in(*expr.children[0], depth + 1))
+        if (const Node* bad = volatile_read_in(*expr.children[0], ti, depth + 1))
             return bad;
-        const auto condition = nttp_value(*expr.children[0]);
+        const auto condition = nttp_value(*expr.children[0], ti);
         return condition ? volatile_read_in(
-            *expr.children[*condition ? 1 : 2], depth + 1) : nullptr;
+            *expr.children[*condition ? 1 : 2], ti, depth + 1) : nullptr;
     }
     return nullptr;
 }
 
-void validate_volatile_nttp_args(const Node& tid, Diagnostics& diag) {
+void validate_volatile_nttp_args(const Node& tid, Diagnostics& diag, const target::TargetInfo& ti) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
         || !tid.children[0] || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) return;
@@ -2437,7 +2465,7 @@ void validate_volatile_nttp_args(const Node& tid, Diagnostics& diag) {
         const Node* type = nttp_param_builtin(*param->children[0]);
         if (nttp_identity_of_param(*param) != NttpIdentity::Value
             && !(type && type->keyword_id == KeywordId::Auto)) continue;
-        if (const Node* bad = volatile_read_in(*args.children[i])) {
+        if (const Node* bad = volatile_read_in(*args.children[i], ti)) {
             diag.error(loc_of_node(*bad),
                 "template argument is not a constant expression:"
                 " read of a volatile-qualified object");
@@ -2451,7 +2479,7 @@ NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
     if (!ir_expr) return nullptr;
     try {
         ir::Value v = backend.evaluate_expr(*ir_expr);
-        return value_to_literal(v, expr);
+        return value_to_literal(v, expr, m.target.info);
     } catch (const std::exception&) {
         // Evaluation hit a Placeholder, undefined function, etc.
         // Leave the arg unfolded — caller falls back to the original
@@ -2462,14 +2490,15 @@ NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
 
 }  // namespace
 
-void validate_volatile_template_args(const Node& n, Diagnostics& diag) {
+void validate_volatile_template_args(const Node& n, Diagnostics& diag,
+                                     const target::TargetInfo& ti) {
     // Dependent bodies and substitution requirements own their diagnostics;
     // eagerly copied member ASTs are not evidence that a body is instantiated.
     if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr)
         return;
-    validate_volatile_nttp_args(n, diag);
+    validate_volatile_nttp_args(n, diag, ti);
     for (const auto& child : n.children) {
-        if (child) validate_volatile_template_args(*child, diag);
+        if (child) validate_volatile_template_args(*child, diag, ti);
     }
 }
 
@@ -2483,7 +2512,7 @@ bool fold_template_arg_constants_with_backend(Node& n,
             Node& arg = *n.children[i];
             if (is_template_arg_literal(arg)) continue;
             // Cheap path first — pure-literal arithmetic.
-            if (auto folded = fold_template_arg(arg)) {
+            if (auto folded = fold_template_arg(arg, module.target.info)) {
                 n.children[i] = std::move(folded);
                 changed = true;
                 continue;

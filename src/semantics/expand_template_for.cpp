@@ -189,7 +189,7 @@ int tfor_infer_arity(const Node& src_type, SymbolTable& st,
         if (sz.kind == NodeKind::IntegerLit) {
             return static_cast<int>(sz.int_value);
         }
-        if (NodePtr folded = try_fold_constant(sz);
+        if (NodePtr folded = try_fold_constant(sz, st.target_info());
             folded && folded->kind == NodeKind::IntegerLit) {
             return static_cast<int>(folded->int_value);
         }
@@ -290,7 +290,7 @@ int tfor_infer_arity(const Node& src_type, SymbolTable& st,
             return static_cast<int>(v->int_value);
         }
         if (v) {
-            if (NodePtr folded = try_fold_constant(*v);
+            if (NodePtr folded = try_fold_constant(*v, st.target_info());
                 folded && folded->kind == NodeKind::IntegerLit) {
                 return static_cast<int>(folded->int_value);
             }

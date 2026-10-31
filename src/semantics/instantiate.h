@@ -329,7 +329,7 @@ bool template_arg_is_default_filled(const Node& arg);
 // pick (fold_variable_templates.h), the same test #2033's instance-body
 // fold applies before it evaluates an argument.
 bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
-                               std::size_t index);
+                               std::size_t index, const target::TargetInfo& ti);
 
 // Drive instantiation across an entire (resolved + dependent-name-
 // marked) AST. Walks `root`, finds every `TemplateId` whose head
@@ -499,7 +499,7 @@ void print_instances(const InstanceRegistry& registry, std::ostream& out);
 // element of a non-type PACK argument is rebound the same way.
 void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
                           SubstitutionMap& mapping,
-                          std::vector<NodePtr>& storage,
+                          std::vector<NodePtr>& storage, const target::TargetInfo& ti,
                           SubstitutionPackMap* packs = nullptr);
 
 bool request_key_is_dependent(const SubstitutionMap& mapping,

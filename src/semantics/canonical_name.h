@@ -1,6 +1,7 @@
 #pragma once
 
 #include "parser/ast.h"
+#include "target/target.h"
 
 #include <cstdint>
 #include <deque>
@@ -253,6 +254,12 @@ struct Contract {
     // "positions × contracts" table row "TemplateId HEAD"). A head
     // that is not a NameRef chain takes `fallback`.
     bool head_verbatim = false;
+
+    // T2 (#2300) — the target a non-type argument's VALUE is computed on
+    // (`sizeof(long)`, `(char)300` in a key). Set by every preset below,
+    // which all take it: there is no default target and no process-wide
+    // one, so a key is always spelled for the compilation that asks.
+    const target::TargetInfo* target_info = nullptr;
 };
 
 // The three contracts that exist for a reason. `registry_key()` is
@@ -269,9 +276,10 @@ struct Contract {
 // (`Contract::Path`) and whether the default-filled args
 // `build_mapping` appended are stripped back off. `Defaults::Fill`
 // is still unimplemented and still refused (A4).
-Contract registry_key();
-Contract scope_walk_path();
-Contract as_registered(Contract::Path path = Contract::Path::Leaf,
+Contract registry_key(const target::TargetInfo& ti);
+Contract scope_walk_path(const target::TargetInfo& ti);
+Contract as_registered(const target::TargetInfo& ti,
+                       Contract::Path path = Contract::Path::Leaf,
                        bool strip_defaults = false);
 
 // #1049 A4 — the four default-arg contracts, one preset each. They
@@ -284,14 +292,14 @@ Contract as_registered(Contract::Path path = Contract::Path::Leaf,
 // scope-walk contract plus the CB-135 receiver-key retry policy
 // (`Path::LeafHead`: the receiver's own head is keyed bare, nested
 // heads keep their path).
-Contract scope_walk_fill();
-Contract scope_walk_strip();
+Contract scope_walk_fill(const target::TargetInfo& ti);
+Contract scope_walk_strip(const target::TargetInfo& ti);
 
 // `lookup_fill()` is lookup.cpp's `spell_type_canonical_with_defaults`
 // — the registry key with a verbatim leaf head, filling at EVERY
 // depth, falling back to the plain spelling when the head has no
 // resolved primary (CB-T4.5, `chrono::seconds`).
-Contract lookup_fill();
+Contract lookup_fill(const target::TargetInfo& ti);
 
 // `ir_fill(hook)` / `ir_strip()` are ir/lower_type.cpp's
 // `canonicalize_template_id_with_defaults` and the
@@ -300,8 +308,8 @@ Contract lookup_fill();
 // TOP level only and routes its args through the CB-212 hook, while
 // `ir_strip` strips everything BELOW the top and keeps every
 // top-level arg.
-Contract ir_fill();
-Contract ir_strip();
+Contract ir_fill(const target::TargetInfo& ti);
+Contract ir_strip(const target::TargetInfo& ti);
 
 // #1049 A — the ONE spelling entry point. `pos` is the position the
 // node occupies in the CALLER's context; the recursion threads it from
@@ -344,7 +352,7 @@ bool spell(const Node& n, const Contract& c, std::string& out,
 // unsubstituted class-template body (`using value_type = T`).
 //
 // Bounded depth-4 chase mirrors `lower_type`'s alias-chase loop.
-bool spell(const Node& n, std::string& out);
+bool spell(const Node& n, std::string& out, const target::TargetInfo& ti);
 
 // CB-212: same as `spell`, but applies `pre_arg` to each
 // TemplateId arg before spelling. Used by callers that want
@@ -871,13 +879,15 @@ bool spell_head_ns_prefix(const Node& head, std::string& out);
 // and nothing is allocated (the frame sits on the hot `walk_chain`
 // lookup path). Should a future contract need captured state, this
 // is where a `function_ref` would go.
-using SpellRef = bool (*)(const Node& n, std::string& out);
+using SpellRef = bool (*)(const Node& n, std::string& out,
+                          const target::TargetInfo& ti);
 
 // A head speller that appends the node's own text verbatim — what
 // `resolver.cpp` and `overload.cpp`'s qualified-head legs do (they
 // have already required the leaf to be a NameRef and deliberately
 // do NOT re-spell it, so no alias peel or #657 prefix applies).
-bool spell_head_verbatim(const Node& n, std::string& out);
+bool spell_head_verbatim(const Node& n, std::string& out,
+                         const target::TargetInfo& ti);
 
 // The bare head leaf of a TemplateId head: the last component when
 // the head is a QualifiedName, the head itself otherwise. The
@@ -893,12 +903,12 @@ const Node& template_id_head_leaf(const Node& head);
 bool spell_template_id(const Node& head_leaf,
                        const std::vector<const Node*>& args,
                        SpellRef spell_head, SpellRef spell_arg,
-                       std::string& out);
+                       std::string& out, const target::TargetInfo& ti);
 
 // Convenience overload taking the TemplateId's TemplateArgList node
 // (null = no args).
 bool spell_template_id(const Node& head_leaf, const Node* arg_list,
                        SpellRef spell_head, SpellRef spell_arg,
-                       std::string& out);
+                       std::string& out, const target::TargetInfo& ti);
 
 }  // namespace canonical

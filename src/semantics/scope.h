@@ -1,5 +1,6 @@
 #pragma once
 
+#include "target/target.h"
 #include "semantics/module_id.h"
 
 #include <cstdint>
@@ -76,6 +77,13 @@ enum class ScopeKind {
 struct Scope {
     ScopeKind kind = ScopeKind::Global;
     Scope* parent = nullptr;
+    // T2 (#2300) — the target of the SymbolTable this scope belongs to,
+    // stamped by `SymbolTable` at creation (never null for a scope the
+    // table made). Code that holds only a Declaration or a Scope — the
+    // lookup walk, the instance-scope speller — asks the target through
+    // it (`target_of`): the table, not a process-wide binding, is the
+    // context. A region copy keeps it (one table, one target).
+    const target::TargetInfo* target_info = nullptr;
     const Node* ast_node = nullptr;        // back-pointer (NamespaceDecl, FuncDef, ...)
     std::vector<Scope*> children;          // sub-scopes
 
@@ -207,6 +215,11 @@ struct Scope {
         std::string_view name) const;
 };
 
+// The target a scope's table compiles for (`Scope::target_info`). A
+// scope no SymbolTable made has none — an internal error, never a
+// default target.
+const target::TargetInfo& target_of(const Scope& s);
+
 // The LINK half of the Scope copy contract — the twin of
 // `remap_declaration_links` (declaration.h). `SymbolTable::clone_scope`
 // copies the WHOLE struct (every flag, the module, the TU stamp) and
@@ -224,7 +237,7 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             == 240,
+                             == 248,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif

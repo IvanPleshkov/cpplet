@@ -155,13 +155,13 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // `same_type_by_structure`): wrappers compared level by level, aliases
 // peeled at every position, named leaves by declaration identity. It
 // only ever confirms.
-bool same_canonical_type(const Node& a, const Node& b);
+bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo& ti);
 
 // Structural equality with #1454's declaration-identity veto: unlike
 // types_equal, this refuses identical trees pinned to provably different
 // types. Unresolved/unspellable shapes retain the structural answer.
 // Shared by conversion ranking and repeated partial-spec bindings (#2209).
-bool types_equal_with_identity(const Node& a, const Node& b);
+bool types_equal_with_identity(const Node& a, const Node& b, const target::TargetInfo& ti);
 
 
 // H3 root 1 — true when `n` names a class / enum, or a class-template-
@@ -400,7 +400,7 @@ bool can_assign_type(const Node& target_type,
 // form the instantiator registers instances under. Only consulted
 // after the as-written spellings missed.
 bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
-                                      std::string& out);
+                                      std::string& out, const target::TargetInfo& ti);
 
 // #2150 — `signature_type_prunes` on a type with nothing left to
 // substitute: true when it is provably ill-formed (one-sided).
@@ -460,7 +460,7 @@ const char* braced_argument_initialization_error(
 // redeclarations, respecting point of declaration. Declines genuine overloads,
 // templates, member functions and unknown identity. Does not mutate the AST.
 const Declaration* single_ordinary_function(
-    const std::vector<const Declaration*>& candidates, const Node& use);
+    const std::vector<const Declaration*>& candidates, const Node& use, const target::TargetInfo& ti);
 
 // #2217/#2214: numeric UDL protocol failures share the candidate classifier.
 // Unresolved candidate types keep the result unknown. Lowering reports failures with

@@ -3911,7 +3911,7 @@ const std::string* Lowerer::undefined_template_member_head(const Node& type_node
         return nullptr;
     }
     auto& slot = undefined_template_spellings_[tid];
-    if (slot.empty() && !canonical::spell(*tid, slot)) {
+    if (slot.empty() && !canonical::spell(*tid, slot, module_->target.info)) {
         slot.assign(name.data(), name.size());
         slot += "<...>";
     }

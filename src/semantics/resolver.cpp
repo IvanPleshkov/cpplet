@@ -20,8 +20,8 @@ namespace {
 // issue #405 retired the hand-rolled mini-copy that used to live
 // here (it had no alias-peel, so `numeric_limits<int64_t>` keyed as
 // `int64_t` while the registry keyed `long long`).
-bool spell_canonical(const Node& n, std::string& out) {
-    return canonical::spell(n, out);
+bool spell_canonical(const Node& n, std::string& out, const target::TargetInfo& ti) {
+    return canonical::spell(n, out, ti);
 }
 
 // Extract the path (single name or qualified parts) from a leaf that may
@@ -1065,7 +1065,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 if (head.kind == NodeKind::NameRef) {
                     // Unqualified TemplateId head — spell the whole
                     // node as one path entry.
-                    if (!spell_canonical(*c, leaf_spell)) {
+                    if (!spell_canonical(*c, leaf_spell, st.target_info())) {
                         ok = false; break;
                     }
                     req.path.push_back(st.intern(leaf_spell));
@@ -1098,10 +1098,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                             c->children.size() >= 2 ? c->children[1].get()
                                                     : nullptr,
                             canonical::spell_head_verbatim,
-                            [](const Node& n, std::string& o) {
-                                return spell_canonical(n, o);
+                            [](const Node& n, std::string& o, const target::TargetInfo& ti) {
+                                return spell_canonical(n, o, ti);
                             },
-                            leaf_spell)) {
+                            leaf_spell, st.target_info())) {
                         ok = false; break;
                     }
                     req.path.push_back(st.intern(leaf_spell));

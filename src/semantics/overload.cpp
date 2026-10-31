@@ -175,6 +175,9 @@ std::unordered_map<std::uint64_t, SerialKeyEntry>* serial_key_memo() {
 
 class StructuralTypeIdentity {
 public:
+    // T2 (#2300) — the [temp.arg]/9 default completion this walk asks
+    // spells keys, so it runs for one target.
+    explicit StructuralTypeIdentity(const target::TargetInfo& ti) : ti_(ti) {}
     bool same(const Node& a, const Node& b) {
         return cmp(a, 0, b, 0, 0);
     }
@@ -189,6 +192,7 @@ public:
     }
 
 private:
+    const target::TargetInfo& ti_;
     // Trees handed over by the environment's reductions live for the
     // question (and only for it).
     std::vector<NodePtr> keep_;
@@ -603,8 +607,8 @@ private:
         }
         // [temp.arg]/9 — `C<long>` IS `C<long, int>` for a defaulted
         // second parameter: the ONE completer, on copies.
-        NodePtr ca = complete_defaulted_template_args(a);
-        NodePtr cb = complete_defaulted_template_args(b);
+        NodePtr ca = complete_defaulted_template_args(a, ti_);
+        NodePtr cb = complete_defaulted_template_args(b, ti_);
         if (!ca && !cb) return false;
         const Node& xa = ca ? *ca : a;
         const Node& xb = cb ? *cb : b;
@@ -859,7 +863,8 @@ private:
 // that were all decided (#2172: a pick over an argument that is not a
 // value yet reads the primary as a GUESS — `cond_t<sm<T>::value, long,
 // X>` "is" `long` for every T — and a guess never makes two types one).
-bool same_type_by_structure(const Node& a, const Node& b) {
+bool same_type_by_structure(const Node& a, const Node& b,
+                            const target::TargetInfo& ti) {
     if (!StructuralTypeIdentity::both_type_shapes(a, b)) return false;
     // The O(1) half, no reduction and no memo: when NEITHER top can be
     // rewritten by a reduction, the walk's first step compares these two
@@ -882,14 +887,14 @@ bool same_type_by_structure(const Node& a, const Node& b) {
         }
     }
     const long undecided_before = undecided_alias_pick_count();
-    StructuralTypeIdentity id;
+    StructuralTypeIdentity id(ti);
     const bool same = id.same(a, b);
     return same && !id.undecided() && !id.gave_up()
            && undecided_alias_pick_count() == undecided_before;
 }
 
 
-bool same_named_spelling(const Node& a, const Node& b);
+bool same_named_spelling(const Node& a, const Node& b, const target::TargetInfo& ti);
 
 }  // namespace
 
@@ -913,26 +918,26 @@ bool type_names_class_directly(const Node& n) {
                || d->ast_node->kind == NodeKind::EnumDecl);
 }
 
-bool same_canonical_type(const Node& a, const Node& b) {
+bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo& ti) {
     auto named_type_shape = [](const Node& n) {
         return n.kind == NodeKind::NameRef
                || n.kind == NodeKind::QualifiedName
                || n.kind == NodeKind::TemplateId;
     };
     if (named_type_shape(a) && named_type_shape(b)
-        && same_named_spelling(a, b)) {
+        && same_named_spelling(a, b, ti)) {
         return true;
     }
-    return same_type_by_structure(a, b);
+    return same_type_by_structure(a, b, ti);
 }
 
 namespace {
 // The prefix's answer for two NAMED shapes (#1385 / #2128 above).
-bool same_named_spelling(const Node& a, const Node& b) {
+bool same_named_spelling(const Node& a, const Node& b, const target::TargetInfo& ti) {
     std::string sa;
-    if (!canonical::spell(a, sa) || sa.empty()) return false;
+    if (!canonical::spell(a, sa, ti) || sa.empty()) return false;
     std::string sb;
-    if (!canonical::spell(b, sb) || sb.empty()) return false;
+    if (!canonical::spell(b, sb, ti) || sb.empty()) return false;
     if (sa != sb) {
         const std::size_t ha = sa.find('<');
         const std::size_t hb = sb.find('<');
@@ -940,13 +945,13 @@ bool same_named_spelling(const Node& a, const Node& b) {
             || sa.compare(0, ha, sb, 0, hb) != 0) {
             return false;
         }
-        NodePtr ca = complete_defaulted_template_args(a);
-        NodePtr cb = complete_defaulted_template_args(b);
+        NodePtr ca = complete_defaulted_template_args(a, ti);
+        NodePtr cb = complete_defaulted_template_args(b, ti);
         if (!ca && !cb) return false;
         sa.clear();
         sb.clear();
-        if (!canonical::spell(ca ? *ca : a, sa) || sa.empty()) return false;
-        if (!canonical::spell(cb ? *cb : b, sb) || sb.empty()) return false;
+        if (!canonical::spell(ca ? *ca : a, sa, ti) || sa.empty()) return false;
+        if (!canonical::spell(cb ? *cb : b, sb, ti) || sb.empty()) return false;
         if (sa != sb) return false;
     }
     if (sa.find("<expr>") != std::string::npos) return false;
@@ -1043,7 +1048,7 @@ thread_local int g_verdict_mute_depth = 0;
 // A path component (a top-level component, a TemplateId HEAD, a
 // QualifiedName piece) stays bare — those name a Declaration the
 // scope walk looks up by its own unqualified name.
-bool spell_tid_canonical(const Node& n, std::string& out,
+bool spell_tid_canonical(const Node& n, std::string& out, const target::TargetInfo& ti,
                           bool allow_owner_prefix = true,
                           bool allow_ns_prefix = false);
 
@@ -1073,17 +1078,17 @@ bool spell_tid_canonical(const Node& n, std::string& out,
 // `template_arg_is_default_filled` predicate: the flag OR the
 // instantiator's live pointer-set); A9e retired that datum onto the
 // `is_default_filled_arg` flag on a byte-identical capture A/B.
-bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out) {
+bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out, const target::TargetInfo& ti) {
     // ENTRY `Pos::Head`: the copy's non-TemplateId leg was
     // `spell_tid_canonical(n, out, owner=true, ns=!top)` and `top` is
     // true at entry, so `ns=false` — `Pos::Head`. (A4 round 2 audited
     // all six wrappers' entry positions; the strip sibling below was
     // the one that was wrong.)
-    return canonical::spell(n, canonical::scope_walk_fill(), out,
+    return canonical::spell(n, canonical::scope_walk_fill(ti), out,
                             canonical::Pos::Head);
 }
 
-bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
+bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out, const target::TargetInfo& ti) {
     // ENTRY POSITION `Pos::Arg`, not `Pos::Head` (A4 round 2). The copy
     // this replaced spelled its non-TemplateId / non-QualifiedName leg
     // at `allow_ns_prefix=true` and said so with the issue number
@@ -1096,7 +1101,7 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
     // (run/local/1049rv-l.in). `scope_walk_strip` is `Path::Full`, so
     // `Head` ≡ `PathFirst` for the TemplateId head and nothing else
     // moves.
-    return canonical::spell(n, canonical::scope_walk_strip(), out,
+    return canonical::spell(n, canonical::scope_walk_strip(ti), out,
                             canonical::Pos::Arg);
 }
 
@@ -1129,13 +1134,14 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
 // QualifiedName component (`Pos::PathRest` — bare). No caller asks
 // for namespace-without-owner, which has no position.
 bool spell_tid_canonical(const Node& n, std::string& out,
+                          const target::TargetInfo& ti,
                           bool allow_owner_prefix,
                           bool allow_ns_prefix) {
     using canonical::Pos;
     const Pos pos = allow_ns_prefix    ? Pos::Arg
                   : allow_owner_prefix ? Pos::Head
                                        : Pos::PathRest;
-    return canonical::spell(n, canonical::scope_walk_path(), out, pos);
+    return canonical::spell(n, canonical::scope_walk_path(ti), out, pos);
 }
 
 std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
@@ -1178,7 +1184,7 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
                 const Node& head = *c->children[0];
                 std::string buf;
                 if (head.kind == NodeKind::NameRef) {
-                    if (!spell_tid_canonical(*c, buf)) return {};
+                    if (!spell_tid_canonical(*c, buf, st.target_info())) return {};
                     parts.push_back(st.intern(buf));
                 } else if (head.kind == NodeKind::QualifiedName) {
                     if (head.children.empty()) return {};
@@ -1222,12 +1228,12 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
                             c->children.size() >= 2 ? c->children[1].get()
                                                     : nullptr,
                             canonical::spell_head_verbatim,
-                            [](const Node& n, std::string& o) {
+                            [](const Node& n, std::string& o, const target::TargetInfo& ti) {
                                 return spell_tid_canonical(
-                                    n, o, /*allow_owner_prefix=*/true,
+                                    n, o, ti, /*allow_owner_prefix=*/true,
                                     /*allow_ns_prefix=*/false);
                             },
-                            buf)) {
+                            buf, st.target_info())) {
                         return {};
                     }
                     parts.push_back(st.intern(buf));
@@ -1528,10 +1534,10 @@ bool is_integer_builtin(const Node& t) {
 // True iff `t` is an unsigned integer builtin — the TARGET's signedness
 // of its kind, so plain `char` and `wchar_t` answer what the target says
 // (both signed on x86) instead of a table here.
-bool is_unsigned_int(const Node& t) {
+bool is_unsigned_int(const Node& t, const target::TargetInfo& ti) {
     const std::optional<target::IntKind> k = semantics::int_kind_of(t);
     if (!k) return false;
-    return !semantics::int_is_signed(*k, semantics::compilation_target());
+    return !semantics::int_is_signed(*k, ti);
 }
 
 bool is_numeric_builtin(const Node& t) {
@@ -1560,11 +1566,11 @@ bool is_void_builtin(const Node& t) {
 // widenings within the integer family (int → long, char → unsigned int)
 // are integral *conversions* (#333: `f(int)` vs `f(unsigned)` on a char
 // argument must not tie).
-bool is_integral_promotion(const Node& arg, const Node& param) {
+bool is_integral_promotion(const Node& arg, const Node& param, const target::TargetInfo& ti) {
     const std::optional<target::IntKind> a = semantics::int_kind_of(arg);
     const std::optional<target::IntKind> p = semantics::int_kind_of(param);
     if (!a || !p || *a == *p) return false;
-    return semantics::promoted_int_kind(*a, semantics::compilation_target())
+    return semantics::promoted_int_kind(*a, ti)
         == *p;
 }
 
@@ -1949,7 +1955,7 @@ const Declaration* resolve_class_decl(const Node& t,
 // PRIMARY template's owning scope under its canonical spelling, so it
 // needs this separate route. Same resolution `resolve_qname_member`
 // performs for the head of a `Cls<args>::member` chain.
-const Declaration* resolve_templateid_instance(const Node& tid) {
+const Declaration* resolve_templateid_instance(const Node& tid, const target::TargetInfo& ti) {
     if (tid.kind != NodeKind::TemplateId) return nullptr;
     if (tid.children.empty() || !tid.children[0]) return nullptr;
     const Node& tmpl_name = *tid.children[0];
@@ -1971,7 +1977,7 @@ const Declaration* resolve_templateid_instance(const Node& tid) {
         return nullptr;
     };
     std::string canonical;
-    if (spell_tid_canonical(tid, canonical)) {
+    if (spell_tid_canonical(tid, canonical, ti)) {
         if (const Declaration* inst = find_instance(canonical)) return inst;
     }
     // #856 — a QUALIFIED template-id (`std::function<int(int)>`) spells
@@ -2001,7 +2007,7 @@ const Declaration* resolve_templateid_instance(const Node& tid) {
             bare.children.push_back(deep_copy(*tid.children[1]));
         }
         std::string bare_canon;
-        if (spell_tid_canonical(bare, bare_canon)) {
+        if (spell_tid_canonical(bare, bare_canon, ti)) {
             return find_instance(bare_canon);
         }
     }
@@ -2287,7 +2293,7 @@ int user_defined_conversion(const Node& arg_type,
             src = &strip_const(*next);
         }
         const Declaration* cls = src->kind == NodeKind::TemplateId
-            ? resolve_templateid_instance(*src)
+            ? resolve_templateid_instance(*src, st.target_info())
             : nullptr;
         if (cls && cls->kind == DeclKind::Type && cls->introduced_scope
             && class_converts_to_by_name(*cls->introduced_scope,
@@ -2312,7 +2318,7 @@ int user_defined_conversion(const Node& arg_type,
         || target_node.kind == NodeKind::TemplateId) {
         const Declaration* target_cls =
             target_node.kind == NodeKind::TemplateId
-                ? resolve_templateid_instance(target_node)
+                ? resolve_templateid_instance(target_node, st.target_info())
                 : resolve_class_decl(target_node, st, scope);
         if (target_cls && target_cls->introduced_scope
             && target_cls->kind == DeclKind::Type
@@ -2447,7 +2453,7 @@ const Declaration* resolve_qname_member(const Node& qname,
             }
         };
         std::string canonical;
-        if (!spell_tid_canonical(head_last, canonical)) return nullptr;
+        if (!spell_tid_canonical(head_last, canonical, st.target_info())) return nullptr;
         take_instance(canonical);
         // The instantiator keys an instance in its primary's own
         // scope under the template's BARE name (`C<int>`), so a head
@@ -2472,7 +2478,7 @@ const Declaration* resolve_qname_member(const Node& qname,
                 bare.children.push_back(deep_copy(*head_last.children[1]));
             }
             std::string bare_canon;
-            if (spell_tid_canonical(bare, bare_canon)) {
+            if (spell_tid_canonical(bare, bare_canon, st.target_info())) {
                 take_instance(bare_canon);
             }
         }
@@ -2493,7 +2499,7 @@ const Declaration* resolve_qname_member(const Node& qname,
         // `take_instance`'s bucket is filed (the #535 case included).
         if (!head_decl) {
             std::string filled;
-            if (spell_tid_canonical_fill_defaults(head_last, filled)
+            if (spell_tid_canonical_fill_defaults(head_last, filled, st.target_info())
                 && filled != canonical) {
                 take_instance(filled);
             }
@@ -2542,9 +2548,9 @@ const Declaration* resolve_qname_member(const Node& qname,
 // node depends on the KIND only, so one static node per kind serves every
 // target; the static lifetime is fine for ranking purposes —
 // `conversion_rank` only inspects the kind / keyword payload.
-const Node* size_t_builtin_node() {
+const Node* size_t_builtin_node(const target::TargetInfo& ti) {
     static NodePtr nodes[target::kIntKindCount];
-    const target::IntKind k = semantics::compilation_target().size_type;
+    const target::IntKind k = ti.size_type;
     NodePtr& slot = nodes[target::TargetInfo::index(k)];
     if (!slot) {
         Node loc;
@@ -2581,7 +2587,7 @@ const Node* alias_target_type(const Node& n,
         && !n.children.empty()
         && n.children[0]
         && n.children[0]->kind == NodeKind::SizeofExpr) {
-        return size_t_builtin_node();
+        return size_t_builtin_node(st.target_info());
     }
     // #1303 — the same terminator for `using nullptr_t =
     // decltype(nullptr)` (std/cstddef:17, and every hand-rolled
@@ -2774,7 +2780,7 @@ bool same_pinned_type(const Node& a, const Node& b) {
 // construction here, so the only thing that can separate them is a
 // PIN, and `pins_disagree` is the cheap question that says whether it
 // is worth spelling at all.
-bool provably_different_canonical_type(const Node& a, const Node& b);
+bool provably_different_canonical_type(const Node& a, const Node& b, const target::TargetInfo& ti);
 
 bool pins_disagree(const Node& a, const Node& b) {
     if (a.resolved_decl != b.resolved_decl) {
@@ -2794,7 +2800,7 @@ bool pins_disagree(const Node& a, const Node& b) {
 // "These two nodes are structurally equal — is that equality real?"
 // Answers false only when the canonical speller PROVES two types;
 // anything it cannot establish keeps the historical acceptance.
-bool structural_equality_is_type_identity(const Node& a, const Node& b) {
+bool structural_equality_is_type_identity(const Node& a, const Node& b, const target::TargetInfo& ti) {
     if (!pins_disagree(a, b)) return true;
     // The caller has already established that the two nodes are
     // structurally IDENTICAL, so `provably_different_canonical_type`'s
@@ -2808,9 +2814,9 @@ bool structural_equality_is_type_identity(const Node& a, const Node& b) {
     // a node the speller declines (an unstamped ReferenceType, #1227)
     // and its two escape hatches included.
     std::string sa;
-    if (!canonical::spell(a, sa) || sa.empty()) return true;
+    if (!canonical::spell(a, sa, ti) || sa.empty()) return true;
     std::string sb;
-    if (!canonical::spell(b, sb) || sb.empty()) return true;
+    if (!canonical::spell(b, sb, ti) || sb.empty()) return true;
     auto unspellable = [](const std::string& s) {
         return s.find("<expr>") != std::string::npos
                || s.find(canonical::kAliasDepthExceeded) != std::string::npos;
@@ -2870,7 +2876,7 @@ bool derives_from_spelled_base(const Declaration* derived, const Node& target,
     for (const Node* bs : specs) {
         if (bs->children.empty() || !bs->children[0]) continue;
         const Node& base_t = *bs->children[0];
-        if (same_canonical_type(base_t, target)) return true;
+        if (same_canonical_type(base_t, target, st.target_info())) return true;
         const Declaration* bd =
             class_decl_of_type(base_t, st, derived->owning_scope);
         if (bd && derives_from_spelled_base(bd, target, st, depth + 1, seen)) {
@@ -3065,7 +3071,7 @@ const Declaration* class_of(const Node& t, SymbolTable& st,
         if (!x) return nullptr;
     }
     const Declaration* d = x->kind == NodeKind::TemplateId
-        ? resolve_templateid_instance(*x)
+        ? resolve_templateid_instance(*x, st.target_info())
         : resolve_class_decl(*x, st, scope);
     if (!d || d->kind != DeclKind::Type || !d->introduced_scope) {
         return nullptr;
@@ -3290,8 +3296,8 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
         const Node* x = peel_ref_and_cv(&arg_type);
         const Node* y = peel_ref_and_cv(&pointee);
         if (x && y
-            && (types_equal_with_identity(*x, *y) || same_pinned_type(*x, *y)
-                || same_canonical_type(*x, *y))) {
+            && (types_equal_with_identity(*x, *y, st.target_info()) || same_pinned_type(*x, *y)
+                || same_canonical_type(*x, *y, st.target_info()))) {
             return Rel::Compatible;   // the cv direction is the guard's
         }
         // refbind S3 — a class referent that is a BASE of the
@@ -3679,12 +3685,12 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // #1454 — structural equality is not type identity when the
         // two spellings pin to different classes (same leaf name, two
         // namespaces).
-        if (types_equal_with_identity(arg_type, param_type)) {
+        if (types_equal_with_identity(arg_type, param_type, st.target_info())) {
             return kRankExact;
         }
         if (same_pinned_type(arg_type, param_type)) return kRankExact;
         // #1385 — one type, two spellings (see `same_canonical_type`).
-        if (same_canonical_type(arg_type, param_type)) return kRankExact;
+        if (same_canonical_type(arg_type, param_type, st.target_info())) return kRankExact;
     }
     if (const Node* ra = reduce_structural_alias(arg_type)) {
         return conversion_rank(*ra, param_type, st, scope, param_scope,
@@ -3751,14 +3757,14 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     const Node& a = strip_top_cv_all(arg_type);
     const Node& p = strip_top_cv_all(param_type);
     if ((&a != &arg_type || &p != &param_type)
-        && ((types_equal_with_identity(a, p))   // #1454
+        && ((types_equal_with_identity(a, p, st.target_info()))   // #1454
             || same_pinned_type(a, p)
             // #1385 — one type, two spellings (see
             // `same_canonical_type`). The qualification DIRECTION is
             // enforced by the reference branch's [dcl.init.ref]/5
             // guard, which `is_concrete_referent` now answers for a
             // concrete class-template specialisation too.
-            || same_canonical_type(a, p))) {
+            || same_canonical_type(a, p, st.target_info()))) {
         return kRankCvAdjust;
     }
     // Side-channel alias peel — runs only when the surface
@@ -3772,11 +3778,11 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // returns a strictly different node kind / canonical
     // spelling than the input.
     static thread_local int peel_depth = 0;
-    auto progressed = [](const Node& before, const Node& after) {
+    auto progressed = [&st](const Node& before, const Node& after) {
         if (before.kind != after.kind) return true;
         std::string s1, s2;
-        spell_tid_canonical(before, s1);
-        spell_tid_canonical(after, s2);
+        spell_tid_canonical(before, s1, st.target_info());
+        spell_tid_canonical(after, s2, st.target_info());
         return s1 != s2;
     };
     if (peel_depth < 6) {
@@ -3956,7 +3962,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
             (void)st;
             SubstitutionResult sr =
-                substitute(*ad.children[1], mapping, pack_mapping);
+                substitute(*ad.children[1], mapping, pack_mapping, st.target_info());
             return (sr.ok && sr.tree) ? std::move(sr.tree) : nullptr;
         };
         // Alias-template TemplateId expansion: if either side is a
@@ -4032,8 +4038,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 return false;
             }
             std::string sx, sy;
-            if (!spell_tid_canonical_arg_strip_filled(x, sx)
-                || !spell_tid_canonical_arg_strip_filled(y, sy)) {
+            if (!spell_tid_canonical_arg_strip_filled(x, sx, st.target_info())
+                || !spell_tid_canonical_arg_strip_filled(y, sy, st.target_info())) {
                 return false;
             }
             return sx != sy;
@@ -4181,7 +4187,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         const bool pins_veto =
             pin_a && pin_p && pin_a->ast_node && pin_p->ast_node
             && pin_a->ast_node != pin_p->ast_node
-            && provably_different_canonical_type(a, p);
+            && provably_different_canonical_type(a, p, st.target_info());
         // CB-81 fallback: when one side is a `QualifiedName` whose
         // path contains a `TemplateId` component
         // (`outer<int>::iter`), `resolve_class_decl` can't walk it
@@ -4525,7 +4531,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                         ast_helpers::template_param_default(pp);
                     if (!default_node) return false;
                     SubstitutionResult sr =
-                        substitute(*default_node, mapping);
+                        substitute(*default_node, mapping, st.target_info());
                     if (!sr.ok || !sr.tree) return false;
                     if (!types_equal(*sr.tree, *long_arg)) {
                         storage.push_back(std::move(sr.tree));
@@ -4697,7 +4703,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 };
                 const Node& au = strip_top_cv(a_pointee);
                 const Node& pu = strip_top_cv(p_pointee);
-                if ((types_equal_with_identity(au, pu))
+                if ((types_equal_with_identity(au, pu, st.target_info()))
                     || same_pinned_type(au, pu)) {
                     // [over.ics.rank]/3.2.5: of two such adjustments
                     // the one adding a proper subset of the other's
@@ -4866,7 +4872,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         && !enum_decl_of_type_node(&p, false, st,
                                    param_scope ? param_scope : scope)) {
         NodePtr storage;
-        const Node* u = semantics::enum_underlying_type(*ed->ast_node, storage);
+        const Node* u = semantics::enum_underlying_type(*ed->ast_node, storage, st.target_info());
         if (u) {
             const bool fixed =
                 ast_helpers::enum_decl_parts(*ed->ast_node).base != nullptr;
@@ -4884,7 +4890,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         }
     }
     if (is_numeric_builtin(a) && is_numeric_builtin(p)) {
-        if (is_integral_promotion(a, p) || is_floating_promotion(a, p)) {
+        if (is_integral_promotion(a, p, st.target_info()) || is_floating_promotion(a, p)) {
             return kRankPromotion;
         }
         // Sub-rank within `kRankConversion`:
@@ -4900,8 +4906,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         const bool a_int = is_integer_builtin(a);
         const bool p_int = is_integer_builtin(p);
         if (a_int && p_int) {
-            const bool a_unsigned = is_unsigned_int(a);
-            const bool p_unsigned = is_unsigned_int(p);
+            const bool a_unsigned = is_unsigned_int(a, st.target_info());
+            const bool p_unsigned = is_unsigned_int(p, st.target_info());
             const int sub = (a_unsigned == p_unsigned)
                 ? kSubConvSignPreserving
                 : kSubConvSignChanging;
@@ -5583,7 +5589,7 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
         if (!value) return nullptr;
         m[name->text] = value;
     }
-    SubstitutionResult sub = substitute(*wrapped->children[1], m, pm);
+    SubstitutionResult sub = substitute(*wrapped->children[1], m, pm, st.target_info());
     if (!sub.ok || !sub.tree) return nullptr;
     return std::move(sub.tree);
 }
@@ -5873,7 +5879,7 @@ bool qualified_member_provably_missing(const Node& qn,
         // build: a specialisation supplying `leaf` → present; the
         // primary (or a specialisation lacking it) → missing. Anything
         // the pick cannot be asked → keep.
-        SubstitutionResult sub_tid = substitute(tid, mapping, pack_mapping);
+        SubstitutionResult sub_tid = substitute(tid, mapping, pack_mapping, st.target_info());
         bool askable = sub_tid.ok && sub_tid.tree
             && !tree_has_dependent_name_ref(*sub_tid.tree)
             && sub_tid.tree->children.size() >= 2 && sub_tid.tree->children[1]
@@ -6026,7 +6032,7 @@ bool signature_type_prunes(const Node& t,
             // it cannot introspect.
             if (t.children.size() != 1 || !t.children[0]) return false;
             SubstitutionResult sub =
-                substitute(*t.children[0], mapping, pack_mapping);
+                substitute(*t.children[0], mapping, pack_mapping, st.target_info());
             if (!sub.ok || !sub.tree) return true;
             // The operand may name the function's own parameters
             // (`decltype(t.m)`); hand the oracle the substituted
@@ -6036,7 +6042,7 @@ bool signature_type_prunes(const Node& t,
             // and a VIABLE arm is dropped.
             SubstitutionResult subbed_params;
             if (param_list) {
-                subbed_params = substitute(*param_list, mapping, pack_mapping);
+                subbed_params = substitute(*param_list, mapping, pack_mapping, st.target_info());
             }
             return !expression_well_formed(
                 *sub.tree, st, scope,
@@ -6049,7 +6055,7 @@ bool signature_type_prunes(const Node& t,
             // Substitute the deduced arguments in, unfold the alias
             // one step, and probe what it names. Everything already
             // substituted: the recursive probe gets an empty mapping.
-            SubstitutionResult sub = substitute(t, mapping, pack_mapping);
+            SubstitutionResult sub = substitute(t, mapping, pack_mapping, st.target_info());
             if (!sub.tree) return false;
             // H2 (#1763) — a template-id whose ARGUMENT is a provably
             // ill-formed type names nothing: [temp.alias]/2 + CWG1558,
@@ -6182,7 +6188,7 @@ bool used_template_default_prunes(const Node& template_decl,
             used = explicit_template_args->children[this_index].get();
             if (!used || used->kind == NodeKind::PackExpansion) continue;
         }
-        SubstitutionResult sd = substitute(*used, mapping, pack_mapping);
+        SubstitutionResult sd = substitute(*used, mapping, pack_mapping, st.target_info());
         // H2 (#1573) — `ok == false` is substitute()'s own "a qualifier
         // slot holds a non-name" mark (`char::nope`); it still returns
         // the tree, and the probe below decides what that shape means
@@ -6546,13 +6552,13 @@ int rank_template_candidate(const Declaration& cand,
         && ret_type->children.size() == 1
         && ret_type->children[0]) {
         SubstitutionResult sub = substitute(*ret_type->children[0],
-                                             out_mapping, out_pack_mapping);
+                                             out_mapping, out_pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return kRankIncompat;
         // The decltype may name the function's own parameters
         // (`-> decltype(t.mem(), int())`); substitute the parameter
         // list too so the oracle can type them.
         SubstitutionResult subbed_params =
-            substitute(param_list, out_mapping, out_pack_mapping);
+            substitute(param_list, out_mapping, out_pack_mapping, st.target_info());
         // #2240 — judged from the template's own scope: access in a
         // trailing `decltype` is part of substitution, a SFINAE failure.
         if (!expression_well_formed(*sub.tree, st, scope,
@@ -6628,7 +6634,7 @@ int rank_template_candidate(const Declaration& cand,
             return kRankIncompat;
         }
 
-        SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping);
+        SubstitutionResult sub = substitute(pattern, out_mapping, out_pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return kRankIncompat;
         // #1846 — the substituted parameter type is the type the
         // instance will have ([temp.deduct]/7): `typename tr<int*>::type`
@@ -6824,7 +6830,7 @@ int rank_template_candidate(const Declaration& cand,
             signature.kind = NodeKind::FunctionType;
             signature.children.push_back(deep_copy(param_list));
             SubstitutionResult expanded = substitute(signature, out_mapping,
-                                                      out_pack_mapping);
+                                                      out_pack_mapping, st.target_info());
             std::vector<const Node*> params;
             if (expanded.ok && expanded.tree
                 && !expanded.tree->children.empty()
@@ -7093,7 +7099,7 @@ std::vector<const Declaration*> drop_templates(
 // against the call args (each takes a `Wrap&`), so without
 // filtering the spec set becomes ambiguous and pick_best returns
 // nothing.
-bool spec_args_match(const Declaration& spec, const Node& explicit_args) {
+bool spec_args_match(const Declaration& spec, const Node& explicit_args, const target::TargetInfo& ti) {
     if (!spec.specialization_args) return false;
     const Node& spec_args = *spec.specialization_args;
     if (spec_args.kind != NodeKind::TemplateArgList) return false;
@@ -7110,7 +7116,7 @@ bool spec_args_match(const Declaration& spec, const Node& explicit_args) {
     // differ, so every other spec keeps its historical answer.
     for (std::size_t i = 0; i < spec_args.children.size(); ++i) {
         if (!types_equal_with_identity(*spec_args.children[i],
-                                       *explicit_args.children[i])) {
+                                       *explicit_args.children[i], ti)) {
             return false;
         }
     }
@@ -7254,7 +7260,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         // landed on the pointer-form spec when both were
         // materialised under the same canonical name).
         if (explicit_template_args && d->is_specialization
-            && !spec_args_match(*d, *explicit_template_args)) {
+            && !spec_args_match(*d, *explicit_template_args, st.target_info())) {
             continue;
         }
         // #2235 — a template-id callee names only TEMPLATES: a plain
@@ -7690,7 +7696,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             for (std::size_t t : templates) {
                 const Node* td_t = survivors[t].decl->template_decl_node;
                 if (!td_t || td_t == prim_td) continue;
-                if (is_more_specialized(*td_t, *prim_td,
+                if (is_more_specialized(*td_t, *prim_td, st.target_info(),
                                         static_cast<std::size_t>(n_args))) {
                     return true;
                 }
@@ -7714,7 +7720,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             // Partial-ordering tie-break ([temp.func.order]): pick the
             // unique most-specialised template. Iterate looking for an
             // index `i` such that for every other index `j`,
-            // `is_more_specialized(template_i, template_j)` holds.
+            // `is_more_specialized(template_i, template_j, st.target_info())` holds.
             // If exactly one such index exists → winner. Otherwise
             // truly ambiguous; leave unresolved.
             std::size_t winner = SIZE_MAX;
@@ -7730,7 +7736,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                     // `n_args` excludes the object of a member call.
                     if (!td_b
                         || !is_more_specialized(
-                               *td_a, *td_b,
+                               *td_a, *td_b, st.target_info(),
                                static_cast<std::size_t>(n_args))) {
                         dominates_all_others = false;
                         break;
@@ -7801,7 +7807,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                     if (b <= a) continue;
                     const Node* td_b = survivors[b].decl->template_decl_node;
                     if (!td_b || !partial_order_equivalent(
-                                     *da->template_decl_node, *td_b,
+                                     *da->template_decl_node, *td_b, st.target_info(),
                                      static_cast<std::size_t>(n_args))) {
                         proved_tie = false;
                         break;
@@ -8057,7 +8063,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         NodePtr substituted;
         if (pick.template_decl) {
             SubstitutionResult sub = substitute(*pt, pick.template_mapping,
-                                                pick.template_pack_mapping);
+                                                pick.template_pack_mapping, st.target_info());
             if (!sub.ok || !sub.tree) return unknown;
             substituted = std::move(sub.tree);
             pt = substituted.get();
@@ -8095,7 +8101,7 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     NodePtr substituted;
     if (param && pick.template_decl) {
         SubstitutionResult sub = substitute(*param, pick.template_mapping,
-                                            pick.template_pack_mapping);
+                                            pick.template_pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) { result.known = false; return result; }
         substituted = std::move(sub.tree);
         reduce_inferred_alias_ids(substituted, st);
@@ -8843,9 +8849,9 @@ bool adl_allowed(const LookupResult& ordinary) {
 // that refusal is treated as "not decidable" and abandons the whole
 // verdict, so a `?` can only ever appear in a CANDIDATE's parameter
 // list.
-std::string spell_for_verdict(const Node& t) {
+std::string spell_for_verdict(const Node& t, const target::TargetInfo& ti) {
     std::string out;
-    if (canonical::spell(t, out) && !out.empty()) return out;
+    if (canonical::spell(t, out, ti) && !out.empty()) return out;
     return "?";
 }
 
@@ -8875,14 +8881,14 @@ std::string callee_spelling(const Node& callee) {
 // #1394 — one candidate rendered as `name(param, param)`, capped by
 // the caller so a 40-strong overload set cannot produce a 40-line
 // diagnostic.
-std::string candidate_spelling(const Declaration& d) {
+std::string candidate_spelling(const Declaration& d, const target::TargetInfo& ti) {
     std::string out(d.name);
     out += '(';
     const int pc = param_count(d);
     for (int i = 0; i < pc; ++i) {
         if (i) out += ", ";
         const Node* pt = param_type_at(d, i);
-        out += pt ? spell_for_verdict(*pt) : std::string("?");
+        out += pt ? spell_for_verdict(*pt, ti) : std::string("?");
     }
     out += ')';
     return out;
@@ -8927,7 +8933,7 @@ RefCvShape peel_ref_cv(const Node& t) {
 // alias at any depth, and qualifies an owner class (#657) and a
 // namespace (#989), which is exactly what separates `Holder<int>` from
 // `n::Holder<int>` and `Box<A::Inner>` from `Box<B::Inner>`).
-bool provably_different_canonical_type(const Node& a, const Node& b) {
+bool provably_different_canonical_type(const Node& a, const Node& b, const target::TargetInfo& ti) {
     auto named_type_shape = [](const Node& n) {
         return n.kind == NodeKind::NameRef
                || n.kind == NodeKind::QualifiedName
@@ -8935,9 +8941,9 @@ bool provably_different_canonical_type(const Node& a, const Node& b) {
     };
     if (!named_type_shape(a) || !named_type_shape(b)) return false;
     std::string sa;
-    if (!canonical::spell(a, sa) || sa.empty()) return false;
+    if (!canonical::spell(a, sa, ti) || sa.empty()) return false;
     std::string sb;
-    if (!canonical::spell(b, sb) || sb.empty()) return false;
+    if (!canonical::spell(b, sb, ti) || sb.empty()) return false;
     auto unspellable = [](const std::string& s) {
         return s.find("<expr>") != std::string::npos
                || s.find(canonical::kAliasDepthExceeded) != std::string::npos;
@@ -8954,7 +8960,7 @@ bool provably_different_canonical_type(const Node& a, const Node& b) {
 const Declaration* class_decl_of_type(const Node& t, SymbolTable& st,
                                       const Scope* scope) {
     if (t.kind == NodeKind::TemplateId) {
-        if (const Declaration* inst = resolve_templateid_instance(t)) return inst;
+        if (const Declaration* inst = resolve_templateid_instance(t, st.target_info())) return inst;
         if (!t.children.empty() && t.children[0]) {
             const Node& head = *t.children[0];
             if (head.resolved_decl) return head.resolved_decl;
@@ -9022,7 +9028,7 @@ bool param_provably_cannot_bind(const Node& param_type, const Node& arg_type,
         // temporary may be materialised for a non-const `X&`.
         return true;
     }
-    if (!provably_different_canonical_type(*p.core, *a.core)) return false;
+    if (!provably_different_canonical_type(*p.core, *a.core, st.target_info())) return false;
     const Declaration* acls = class_decl_of_type(*a.core, st, scope);
     if (!acls) return false;
     return class_binds_only_its_own_type(acls);
@@ -9383,12 +9389,12 @@ bool verdict_adl_set_may_be_incomplete(const std::vector<NodePtr>& types) {
 bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
                               const Declaration& cand, SymbolTable& st,
                               const Scope* scope, std::string& why) {
-    const std::string ps = spell_for_verdict(pt);
+    const std::string ps = spell_for_verdict(pt, st.target_info());
     // An expression has no reference type ([expr.type]/1): the reason
     // names the argument's type without the one the ranker may carry.
     const std::string as = spell_for_verdict(
         at.kind == NodeKind::ReferenceType && !at.children.empty()
-            && at.children[0] ? *at.children[0] : at);
+            && at.children[0] ? *at.children[0] : at, st.target_info());
     if (ps == "?" || as == "?") return false;
     // The #1394 proof reads class-template specialisations by their
     // canonical spelling, which an instance body's half-substituted
@@ -9531,7 +9537,7 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
         }
         if (!rc || rc->kind == NodeKind::PointerType) return false;
         if (!no_udc()) return false;
-        std::string rs = spell_for_verdict(referent);
+        std::string rs = spell_for_verdict(referent, st.target_info());
         if (rs == "?") return false;
         why = "no implicit conversion from '" + as + "' to '" + rs + "'";
         return true;
@@ -9606,7 +9612,7 @@ std::string verdict_candidate_list(
 // same refusals `note_unviable_call` has always made.
 bool verdict_arg_list(const std::vector<const Node*>& args,
                       const std::vector<NodePtr>& arg_types,
-                      std::string& out) {
+                      std::string& out, const target::TargetInfo& ti) {
     if (arg_types.size() != args.size()) return false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (!args[i]) return false;
@@ -9615,7 +9621,7 @@ bool verdict_arg_list(const std::vector<const Node*>& args,
         if (tree_has_dependent_name_ref(*args[i])) return false;
         if (tree_has_dependent_name_ref(*t)) return false;
         std::string s;
-        if (!canonical::spell(*t, s) || s.empty()) return false;
+        if (!canonical::spell(*t, s, ti) || s.empty()) return false;
         if (i) out += ", ";
         out += s;
     }
@@ -9630,7 +9636,7 @@ bool verdict_arg_list(const std::vector<const Node*>& args,
 // beaten. Recorded like an unviable call, so it reports only when the
 // resolve fixpoint has converged and only for TU-root code.
 void note_undecided_using(const Scope* class_scope, std::string_view name,
-                          const Node& at) {
+                          const Node& at, const target::TargetInfo& ti) {
     if (!g_record_unviable || g_template_body_depth || g_requirement_depth
         || !class_scope) {
         return;
@@ -9727,7 +9733,7 @@ bool explicit_args_exceed_every_candidate(
 // default-argument lambda, a lambda inside a generic lambda) may bring
 // in an associated namespace's wider overload at instantiation.
 bool adl_set_complete(const Node& callee, const std::vector<NodePtr>& arg_types,
-                      std::size_t n_args) {
+                      std::size_t n_args, const target::TargetInfo& ti) {
     const Node* head = &callee;
     if (head->kind == NodeKind::TemplateId && !head->children.empty()
         && head->children[0]) {
@@ -9774,7 +9780,7 @@ bool adl_set_complete(const Node& callee, const std::vector<NodePtr>& arg_types,
     for (const NodePtr& t : arg_types) {
         if (!t || tree_has_dependent_name_ref(*t) || !pinned(*t)) return false;
         std::string spelled;
-        if (!canonical::spell(*t, spelled) || spelled.empty()) return false;
+        if (!canonical::spell(*t, spelled, ti) || spelled.empty()) return false;
     }
     return true;
 }
@@ -9787,11 +9793,11 @@ void note_excess_explicit_args(Node& callee,
                                const Node* tpl_args,
                                const PickProbe& probe,
                                std::size_t n_args,
-                               bool member_call) {
+                               bool member_call, const target::TargetInfo& ti) {
     if (g_template_body_depth || g_requirement_depth || g_verdict_mute_depth
         || probe.undecided || probe.viable) return;
     if (tree_has_dependent_name_ref(callee)) return;
-    if (!member_call && !adl_set_complete(callee, probe.arg_types, n_args)) {
+    if (!member_call && !adl_set_complete(callee, probe.arg_types, n_args, ti)) {
         return;
     }
     std::size_t widest = 0;
@@ -9908,12 +9914,12 @@ void note_unviable_call(Node& callee,
                                           scope, why)) {
             return;
         }
-        proven.emplace_back(candidate_spelling(*d), std::move(why));
+        proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
     }
 
     // No type, still dependent, or no canonical identity: silence.
     std::string arg_list;
-    if (!verdict_arg_list(args, probe.arg_types, arg_list)) return;
+    if (!verdict_arg_list(args, probe.arg_types, arg_list, st.target_info())) return;
 
     std::string msg = "no matching function for call to '"
                       + callee_spelling(callee) + "' with argument types ("
@@ -9964,10 +9970,10 @@ void note_unviable_member_call(Node& method, std::string_view name,
                                                  st, scope, why)) {
             return;
         }
-        proven.emplace_back(candidate_spelling(*d), std::move(why));
+        proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
     }
     std::string arg_list;
-    if (!verdict_arg_list(args, probe.arg_types, arg_list)) return;
+    if (!verdict_arg_list(args, probe.arg_types, arg_list, st.target_info())) return;
     record_or_stamp_unviable(method, method,
         "no matching member function for call to '"
         + std::string(name) + "' on " + verdict_object_spelling(object)
@@ -10076,7 +10082,7 @@ void note_unviable_assignment(const Node& op_node,
                                                  why)) {
             return;
         }
-        proven.emplace_back(candidate_spelling(*d), std::move(why));
+        proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
     }
     if (!user_copy) {
         // The implicitly-declared copy / move assignment operators are
@@ -10104,7 +10110,7 @@ void note_unviable_assignment(const Node& op_node,
                 e = e->children[0].get();
             }
             if (e->kind == NodeKind::InitList) return;
-            why = "no implicit conversion from '" + spell_for_verdict(*rt)
+            why = "no implicit conversion from '" + spell_for_verdict(*rt, st.target_info())
                   + "' to '" + std::string(cls->name) + "'";
         }
         const std::string cn(cls->name);
@@ -10113,12 +10119,12 @@ void note_unviable_assignment(const Node& op_node,
     }
     if (proven.empty()) return;
     std::string arg_list;
-    if (!verdict_arg_list(rhs, rhs_t, arg_list)) return;
+    if (!verdict_arg_list(rhs, rhs_t, arg_list, st.target_info())) return;
     UnviableCall rec;
     rec.loc.line = static_cast<std::uint32_t>(op_node.start_loc.line);
     rec.loc.column = static_cast<std::uint32_t>(op_node.start_loc.column);
     rec.message = "no viable 'operator=' for assignment to an object of type '"
-        + spell_for_verdict(*lhs_t) + "' from argument type (" + arg_list
+        + spell_for_verdict(*lhs_t, st.target_info()) + "' from argument type (" + arg_list
         + "); candidates: " + verdict_candidate_list(proven);
     g_unviable_calls.push_back(std::move(rec));
 }
@@ -10222,7 +10228,7 @@ void note_unviable_operator(const Node& op_node,
                                                      scope, why)) {
                 return;
             }
-            proven.emplace_back(candidate_spelling(*d), std::move(why));
+            proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
         }
     }
     // The non-member candidates.
@@ -10235,11 +10241,11 @@ void note_unviable_operator(const Node& op_node,
         if (!candidate_provably_nonviable(*d, args, types, st, scope, why)) {
             return;
         }
-        proven.emplace_back(candidate_spelling(*d), std::move(why));
+        proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
     }
     if (proven.empty()) return;
     std::string arg_list;
-    if (!verdict_arg_list(args, types, arg_list)) return;
+    if (!verdict_arg_list(args, types, arg_list, st.target_info())) return;
     UnviableCall rec;
     rec.loc.line = static_cast<std::uint32_t>(op_node.start_loc.line);
     rec.loc.column = static_cast<std::uint32_t>(op_node.start_loc.column);
@@ -10301,7 +10307,7 @@ static const Instance* find_receiver_tid_instance(
     // MISS (a filed key always closes its `>`), but it charged a
     // map lookup and reported a bogus `asked=` under
     // CPPLET_DBG_KEYS.
-    const bool spelled = spell_tid_canonical(base, instance_canon);
+    const bool spelled = spell_tid_canonical(base, instance_canon, st.target_info());
     if (!spelled) keydbg::note_unspellable(instance_canon, "member-call receiver");
     keydbg::Context kctx(&base, &st, what);
     const Instance* inst = nullptr;
@@ -10323,7 +10329,7 @@ static const Instance* find_receiver_tid_instance(
             bare.children.push_back(deep_copy(*base.children[1]));
         }
         std::string bare_canon;
-        if (spell_tid_canonical(bare, bare_canon)
+        if (spell_tid_canonical(bare, bare_canon, st.target_info())
             && !bare_canon.empty()) {
             inst = registry.find(bare_canon);
         }
@@ -10592,7 +10598,7 @@ static bool collect_call_operators_of_type(
     std::vector<Declaration*> own_ops;
     class_own_member_set(class_scope, std::string_view("operator()"),
                          own_ops);
-    note_undecided_using(class_scope, std::string_view("operator()"), *t);
+    note_undecided_using(class_scope, std::string_view("operator()"), *t, st.target_info());
     // #2133 — [class.member.lookup]/5: a class that declares no
     // `operator()` has its bases' merged set, by the walk member access
     // runs (a declaring base contributes ITS own set, so `G<T> : D<T>`
@@ -10686,13 +10692,13 @@ static const Declaration* outer_class_instance_of_type(
                 bare_head,
                 rt->children.size() >= 2 ? rt->children[1].get()
                                          : nullptr,
-                [](const Node& n, std::string& o) {
-                    return spell_tid_canonical(n, o);
+                [](const Node& n, std::string& o, const target::TargetInfo& ti) {
+                    return spell_tid_canonical(n, o, ti);
                 },
-                [](const Node& n, std::string& o) {
-                    return spell_tid_canonical_arg_strip_filled(n, o);
+                [](const Node& n, std::string& o, const target::TargetInfo& ti) {
+                    return spell_tid_canonical_arg_strip_filled(n, o, ti);
                 },
-                outer_canon)) {
+                outer_canon, st.target_info())) {
             return nullptr;
         }
     } else {
@@ -10706,7 +10712,7 @@ static const Declaration* outer_class_instance_of_type(
         // `equal_to<void>`) — see
         // spell_tid_canonical_fill_defaults.
         std::string filled;
-        if (spell_tid_canonical_fill_defaults(*rt, filled)) {
+        if (spell_tid_canonical_fill_defaults(*rt, filled, st.target_info())) {
             spec = registry.find(filled);
         }
     }
@@ -10973,7 +10979,7 @@ void resolve_callee(SymbolTable& st,
         // different call than the one being judged.
         note_nondeduced_braced_call(callee, args_v, probe);
         note_excess_explicit_args(callee, functions, tpl_args, probe,
-                                  args_v.size(), /*member_call=*/false);
+                                  args_v.size(), /*member_call=*/false, st.target_info());
         note_unviable_call(callee, args_v, functions, probe, st, scope);
     }
 }
@@ -11667,7 +11673,7 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
                 *st, scope, st->instance_registry()) : nullptr;
             const Node* bc = bt ? peel_object_type_alias(&strip_cv_ref(*bt),
                 *st, scope, st->instance_registry()) : nullptr;
-            if (!ac || !bc || !same_canonical_type(*ac, *bc)) return RecvCat::Unknown;
+            if (!ac || !bc || !same_canonical_type(*ac, *bc, st->target_info())) return RecvCat::Unknown;
             return a == RecvCat::LValue && b == RecvCat::LValue
                 ? RecvCat::LValue : RecvCat::RValue;
         }
@@ -12244,7 +12250,7 @@ void resolve_member_call(SymbolTable& st,
     std::vector<Declaration*> own_set;
     class_own_member_set(class_scope, lookup_name, own_set);
     if (!is_dtor_call) {
-        note_undecided_using(class_scope, lookup_name, *method_name_node);
+        note_undecided_using(class_scope, lookup_name, *method_name_node, st.target_info());
     }
     // [class.member.lookup]/5 — the class declares nothing of that
     // name: the set is the bases' merged set, by the SAME walk
@@ -12447,7 +12453,7 @@ void resolve_member_call(SymbolTable& st,
         note_nondeduced_braced_call(method, args_v, member_probe);
         note_excess_explicit_args(method, member_fns,
                                   member_explicit_targs, member_probe,
-                                  args_v.size(), /*member_call=*/true);
+                                  args_v.size(), /*member_call=*/true, st.target_info());
     }
     // #2218: preserve a proven refusal in instance trees as well. The
     // lowerer owns reachability for eagerly instantiated unused bodies.
@@ -12558,7 +12564,7 @@ void resolve_member_call(SymbolTable& st,
         // peel any leading `ns::` prefix off the head NameRef when
         // the qualified spelling misses.
         std::string outer_canon;
-        const bool spelled = spell_tid_canonical(base, outer_canon);
+        const bool spelled = spell_tid_canonical(base, outer_canon, st.target_info());
         if (!spelled) keydbg::note_unspellable(outer_canon, "member-template outer");
         keydbg::Context kctx(&base, &st, "scope-walk (member-template outer)");
         const Instance* spec = nullptr;
@@ -12569,7 +12575,7 @@ void resolve_member_call(SymbolTable& st,
             // Same defaults-completed retry as the callable-object
             // path (searcher/#125 root cause).
             std::string filled;
-            if (spell_tid_canonical_fill_defaults(base, filled)) {
+            if (spell_tid_canonical_fill_defaults(base, filled, st.target_info())) {
                 spec = registry.find(filled);
             }
         }
@@ -12596,7 +12602,7 @@ void resolve_member_call(SymbolTable& st,
                 bare.children.push_back(deep_copy(*base.children[1]));
             }
             std::string bare_canon;
-            if (spell_tid_canonical(bare, bare_canon)
+            if (spell_tid_canonical(bare, bare_canon, st.target_info())
                 && !bare_canon.empty()) {
                 spec = registry.find(bare_canon);
             }
@@ -13126,7 +13132,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         }
         if (n.kind == NodeKind::TemplateId) {
             std::string canon;
-            if (!spell_tid_canonical(n, canon)) return false;
+            if (!spell_tid_canonical(n, canon, st.target_info())) return false;
             owned_canonical.push_back(std::move(canon));
             class_path.push_back(st.intern(owned_canonical.back()));
             return true;
@@ -13374,7 +13380,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                     // `d[1]` bound the derived `operator[](double)`.
                     std::vector<Declaration*> own;
                     class_own_member_set(cs, name, own);
-                    note_undecided_using(cs, name, *args[0]);
+                    note_undecided_using(cs, name, *args[0], st.target_info());
                     for (const Declaration* d : own) {
                         if (d->kind != DeclKind::Function) continue;
                         if (d->ast_node
@@ -13403,7 +13409,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         && probe->children[0]
         && class_d->owning_scope) {
         std::string canon;
-        if (spell_tid_canonical(*probe, canon)) {
+        if (spell_tid_canonical(*probe, canon, st.target_info())) {
             if (const auto* bucket =
                     class_d->owning_scope->find_direct(canon)) {
                 for (Declaration* inst : *bucket) {
@@ -13440,7 +13446,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                         bare.children.push_back(deep_copy(*probe->children[1]));
                     }
                     std::string bare_canon;
-                    if (spell_tid_canonical(bare, bare_canon)) {
+                    if (spell_tid_canonical(bare, bare_canon, st.target_info())) {
                         inst = registry->find(bare_canon);
                     }
                 }
@@ -15018,7 +15024,7 @@ NumericLiteralProtocol numeric_literal_protocol_impl(const Declaration& d,
         ch->kind = NodeKind::BuiltinType;
         ch->keyword_id = KeywordId::Char;
         raw_element.children.push_back(std::move(ch));
-        return same_canonical_type(*type->children[0], raw_element)
+        return same_canonical_type(*type->children[0], raw_element, st.target_info())
             ? NumericLiteralProtocol::Raw : NumericLiteralProtocol::Unknown;
     }
     if (type->kind != NodeKind::BuiltinType || type->keyword_id == KeywordId::Auto)
@@ -15034,13 +15040,13 @@ NumericLiteralProtocol numeric_literal_protocol_impl(const Declaration& d,
 
 // Signature comparison is separate: a redeclaration also owes the same
 // actual owner, return type, and exception/deletion contract.
-bool same_literal_function_identity(const Declaration& a, const Declaration& b) {
+bool same_literal_function_identity(const Declaration& a, const Declaration& b, const target::TargetInfo& ti) {
     return a.owning_scope && a.owning_scope == b.owning_scope
         && a.name == b.name && a.is_noexcept == b.is_noexcept && a.is_deleted == b.is_deleted
         && !a.constraint_expr && !b.constraint_expr
         && a.ast_node && !a.ast_node->children.empty() && a.ast_node->children[0]
         && b.ast_node && !b.ast_node->children.empty() && b.ast_node->children[0]
-        && same_canonical_type(*a.ast_node->children[0], *b.ast_node->children[0]);
+        && same_canonical_type(*a.ast_node->children[0], *b.ast_node->children[0], ti);
 }
 
 std::vector<const Declaration*> numeric_literal_functions(const LookupResult& found,
@@ -15062,7 +15068,7 @@ std::vector<const Declaration*> numeric_literal_functions(const LookupResult& fo
             if (body->owning_scope != forward->owning_scope
                 || body->kind != DeclKind::Function || !function_has_body(body)
                 || body->is_template != forward->is_template
-                || !same_literal_function_identity(*forward, *body)) continue;
+                || !same_literal_function_identity(*forward, *body, st.target_info())) continue;
             bool same = protocol == NumericLiteralProtocol::Raw
                 ? numeric_literal_protocol_impl(*body, lit, st, scope) == protocol
                 : function_param_lists_equal(forward, body);
@@ -15082,7 +15088,7 @@ std::vector<const Declaration*> numeric_literal_functions(const LookupResult& fo
         if (!function_has_body(d)) continue;
         for (const Declaration* earlier : raw) {
             if (earlier->ast_node->tu_order && earlier->ast_node->tu_order < lit.tu_order
-                && same_literal_function_identity(*d, *earlier)) {
+                && same_literal_function_identity(*d, *earlier, st.target_info())) {
                 raw_definitions.insert(d->ast_node);
                 break;
             }
@@ -15113,7 +15119,7 @@ NumericLiteralCandidates numeric_literal_candidates(
                 // a forward declaration and its array/pointer-spelled body.
                 const Declaration** prior = nullptr;
                 for (auto& r : result.raw) {
-                    if (same_literal_function_identity(*d, *r)) {
+                    if (same_literal_function_identity(*d, *r, st.target_info())) {
                         prior = &r;
                         break;
                     }
@@ -15326,7 +15332,7 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
     }
     const Declaration* cls_decl =
         type_n->kind == NodeKind::TemplateId
-            ? resolve_templateid_instance(*type_n)
+            ? resolve_templateid_instance(*type_n, st.target_info())
             : resolve_class_decl(*type_n, st, scope);
     if (!cls_decl || cls_decl->kind != DeclKind::Type
         || !cls_decl->ast_node
@@ -15352,7 +15358,7 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
             if (bare) {
                 const Declaration* arg_cls =
                     bare->kind == NodeKind::TemplateId
-                        ? resolve_templateid_instance(*bare)
+                        ? resolve_templateid_instance(*bare, st.target_info())
                         : resolve_class_decl(*bare, st, scope);
                 if (arg_cls == cls_decl) return;
             }
@@ -15485,7 +15491,7 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
             if (bound && bound->kind != NodeKind::ReferenceType) {
                 const Declaration* bound_cls =
                     bound->kind == NodeKind::TemplateId
-                        ? resolve_templateid_instance(*bound)
+                        ? resolve_templateid_instance(*bound, st.target_info())
                         : resolve_class_decl(*bound, st, scope);
                 if (bound_cls == cls_decl) continue;
             }
@@ -15913,7 +15919,7 @@ bool same_type(const Node& a_in, const Node& b_in, SymbolTable& st) {
     }
     if (types_equal(*a, *b)) return true;
     std::string sa, sb;
-    return canonical::spell(*a, sa) && canonical::spell(*b, sb) && sa == sb;
+    return canonical::spell(*a, sa, st.target_info()) && canonical::spell(*b, sb, st.target_info()) && sa == sb;
 }
 
 bool signature_is(const Node& fd, const Node& target_ft, SymbolTable& st) {
@@ -16022,7 +16028,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
     auto deduce_one = [&](const Node& pattern, const Node& arg) -> bool {
         // An explicitly bound parameter is compared, not deduced.
         SubstitutionMap local = mapping;
-        if (!deduce_pattern_public(pattern, arg, names, local, storage,
+        if (!deduce_pattern_public(pattern, arg, names, local, storage, st.target_info(),
                                    /*strict_partial_spec=*/false,
                                    /*out_pack_mapping=*/nullptr)) {
             return false;
@@ -16051,7 +16057,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
                 if (!pack_names.count(k)) elem[k] = v;
             }
             if (!deduce_pattern_public(*pack_pattern, *tp[i], names, elem,
-                                       storage, false, nullptr)) {
+                                       storage, st.target_info(), false, nullptr)) {
                 return nullptr;
             }
             const std::size_t idx = i - fp.size();
@@ -16105,7 +16111,7 @@ const Declaration* deduce_from_target(const Declaration& cand,
         if (p->children.size() <= def_idx || !p->children[def_idx]) {
             return nullptr;
         }
-        SubstitutionResult sr = substitute(*p->children[def_idx], mapping);
+        SubstitutionResult sr = substitute(*p->children[def_idx], mapping, st.target_info());
         if (!sr.ok || !sr.tree) return nullptr;
         storage.push_back(std::move(sr.tree));
         mapping[nm] = storage.back().get();
@@ -16189,7 +16195,7 @@ bool pin_single_non_template_function(SymbolTable& st, Node& operand,
     apply_global_qualifier(st, *name, req);
     LookupResult res = lookup(st, req);
     if (res.is_ambiguous || res.candidates.size() < 2) return false;
-    const Declaration* function = single_ordinary_function(res.candidates, *name);
+    const Declaration* function = single_ordinary_function(res.candidates, *name, st.target_info());
     if (!function || name->resolved_decl == function) return false;
     name->resolved_decl = function;
     if (name->kind == NodeKind::QualifiedName && !name->children.empty())
@@ -16346,7 +16352,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
             for (std::size_t j = 0; j < specs.size() && best; ++j) {
                 if (i == j) continue;
                 if (!is_more_specialized(*spec_tpl[i]->template_decl_node,
-                                         *spec_tpl[j]->template_decl_node)) {
+                                         *spec_tpl[j]->template_decl_node, st.target_info())) {
                     best = false;
                 }
             }
@@ -17798,7 +17804,7 @@ bool return_needs_deduction(const Node& n) {
 // `h("x")` → `const char*`) — the substitution instantiation performs,
 // on the return type alone. Nothing when a deduction is still needed
 // afterwards (an `auto` / `decltype` return, a pack binding).
-UnevaluatedPick unevaluated_pick_of(const PickResult& pick) {
+UnevaluatedPick unevaluated_pick_of(const PickResult& pick, const target::TargetInfo& ti) {
     UnevaluatedPick up;
     up.is_template = pick.template_decl != nullptr;
     up.decl = up.is_template ? pick.template_decl : pick.concrete;
@@ -17822,7 +17828,7 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick) {
         || pick.template_mapping.empty()) {
         return up;
     }
-    SubstitutionResult sr = substitute(*ret, pick.template_mapping);
+    SubstitutionResult sr = substitute(*ret, pick.template_mapping, ti);
     if (!sr.ok || !sr.tree || return_needs_deduction(*sr.tree)) return up;
     up.owned_return = std::move(sr.tree);
     up.return_type = up.owned_return.get();
@@ -17863,7 +17869,7 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
                                 explicit_template_args_of(callee),
                                 nullptr, &probe);
-    return unevaluated_pick_of(pick);
+    return unevaluated_pick_of(pick, st.target_info());
 }
 
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
@@ -17907,7 +17913,7 @@ UnevaluatedPick pick_unevaluated_among(
     PickResult pick = pick_best(all, args_v, st, scope, nullptr, nullptr,
                                 &probe, object_known ? &object : nullptr);
     if (pick.template_decl || pick.concrete) {
-        return unevaluated_pick_of(pick);
+        return unevaluated_pick_of(pick, st.target_info());
     }
     return {};
 }
@@ -18117,7 +18123,7 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
         arg_types.push_back(a ? infer_operand_type(*a, st, scope, nullptr)
                               : nullptr);
     }
-    return adl_set_complete(callee, arg_types, cc.args_v.size());
+    return adl_set_complete(callee, arg_types, cc.args_v.size(), st.target_info());
 }
 
 // #2150 — the DECIDED half of "this call has no type": the call
@@ -18371,7 +18377,7 @@ const Declaration* call_operator_for_object_call(
     SubstitutionPackMap pack_mapping = pick.template_pack_mapping;
     for (auto& [name, node] : mapping) {
         if (!node) continue;
-        if (NodePtr c = complete_defaulted_template_args(*node)) {
+        if (NodePtr c = complete_defaulted_template_args(*node, st.target_info())) {
             completed.push_back(std::move(c));
             node = completed.back().get();
         }
@@ -18379,7 +18385,7 @@ const Declaration* call_operator_for_object_call(
     for (auto& [name, elems] : pack_mapping) {
         for (auto& e : elems) {
             if (!e) continue;
-            if (NodePtr c = complete_defaulted_template_args(*e)) {
+            if (NodePtr c = complete_defaulted_template_args(*e, st.target_info())) {
                 completed.push_back(std::move(c));
                 e = completed.back().get();
             }
@@ -18451,7 +18457,7 @@ void defer_object_call_request(SymbolTable& st,
         key += '|';
         key += name;
         key += '=';
-        if (!canonical::spell(*node, key)) return;
+        if (!canonical::spell(*node, key, st.target_info())) return;
     }
     for (const auto& [name, elems] : packs) {
         key += '|';
@@ -18460,7 +18466,7 @@ void defer_object_call_request(SymbolTable& st,
         for (const Node* e : elems) {
             if (!e) return;
             key += ',';
-            if (!canonical::spell(*e, key)) return;
+            if (!canonical::spell(*e, key, st.target_info())) return;
         }
     }
     auto& q = st.object_call_requests();
@@ -18743,7 +18749,7 @@ static void resolve_one_instance_tree(SymbolTable& st,
     // #1701 — the discarded arm of an `if constexpr` whose condition
     // is already a constant is removed BEFORE the walk can pick (and
     // instantiate) through it ([stmt.if]/2).
-    semantics::evaluate_if_constexpr_literal_conditions(*tree, &st);
+    semantics::evaluate_if_constexpr_literal_conditions(*tree, st);
     // #1701 — what this body requests is one level deeper than it.
     EnclosingInstanceDepth enclosing_depth(entry->depth);
     walk(st, registry, diagnostics, *tree,
@@ -18873,8 +18879,8 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // default_delete<Leaf>>, allocator<...>>`) through this spelling —
 // the as-written spellers can never reconstruct the filled key.
 bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
-                                      std::string& out) {
-    return spell_tid_canonical_fill_defaults(receiver_tid, out);
+                                      std::string& out, const target::TargetInfo& ti) {
+    return spell_tid_canonical_fill_defaults(receiver_tid, out, ti);
 }
 
 namespace keydbg {
@@ -18883,8 +18889,8 @@ namespace keydbg {
 // `canonical::scope_walk_path()`; this wrapper still lets the
 // explainer ASK it what it would have spelled at each flag value, so
 // a drift between the contracts names its own preset.
-bool spell_scope_walk(const Node& n, bool allow_ns_prefix, std::string& out) {
-    return spell_tid_canonical(n, out, /*allow_owner_prefix=*/true,
+bool spell_scope_walk(const Node& n, bool allow_ns_prefix, std::string& out, const target::TargetInfo& ti) {
+    return spell_tid_canonical(n, out, ti, /*allow_owner_prefix=*/true,
                                allow_ns_prefix);
 }
 }  // namespace keydbg
@@ -18985,14 +18991,14 @@ const char* braced_argument_initialization_error(
     return seq.known ? seq.error : nullptr;
 }
 
-bool types_equal_with_identity(const Node& a, const Node& b) {
-    return types_equal(a, b) && structural_equality_is_type_identity(a, b);
+bool types_equal_with_identity(const Node& a, const Node& b, const target::TargetInfo& ti) {
+    return types_equal(a, b) && structural_equality_is_type_identity(a, b, ti);
 }
 
 // #2215: a read-only lookup result query. Inference must not merge default
 // arguments or use the resolver's pass-local redeclaration cache.
 const Declaration* single_ordinary_function(
-    const std::vector<const Declaration*>& candidates, const Node& use) {
+    const std::vector<const Declaration*>& candidates, const Node& use, const target::TargetInfo& ti) {
     if (candidates.empty()) return nullptr;
     const Scope* owner = nullptr;
     for (const Declaration* d : candidates) {
@@ -19007,7 +19013,7 @@ const Declaration* single_ordinary_function(
         if (owner && owner != d->owning_scope) return nullptr;
         owner = d->owning_scope;
     }
-    const auto same_signature = [](const Declaration* a, const Declaration* b) {
+    const auto same_signature = [&ti](const Declaration* a, const Declaration* b) {
         if (a->name != b->name || a->is_noexcept != b->is_noexcept) return false;
         const Node* x = a->ast_node;
         const Node* y = b->ast_node;
@@ -19015,7 +19021,7 @@ const Declaration* single_ordinary_function(
             || (y->kind != NodeKind::FuncDecl && y->kind != NodeKind::FuncDef)
             || x->children.size() < 3 || y->children.size() < 3
             || !x->children[0] || !y->children[0]
-            || !same_canonical_type(*x->children[0], *y->children[0])) return false;
+            || !same_canonical_type(*x->children[0], *y->children[0], ti)) return false;
         const Node* px = x->children[2].get();
         const Node* py = y->children[2].get();
         if (!px || !py || px->kind != NodeKind::ParamList
@@ -19029,7 +19035,7 @@ const Declaration* single_ordinary_function(
             if (!p || !q || p->kind != NodeKind::ParamDecl || p->is_pack || q->is_pack
                 || q->kind != NodeKind::ParamDecl || p->children.empty()
                 || q->children.empty() || !p->children[0] || !q->children[0]
-                || !same_canonical_type(*p->children[0], *q->children[0])) return false;
+                || !same_canonical_type(*p->children[0], *q->children[0], ti)) return false;
         }
         return true;
     };

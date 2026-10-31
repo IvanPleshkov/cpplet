@@ -96,9 +96,9 @@ bool is_sizeof_decltype(const Node& n) {
 // the ONE node `size_t_type_node` builds, which overload.cpp's
 // `size_t_builtin_node` builds too, so the two layers agree on what a
 // `size_t`-typed expression converts like.
-NodePtr make_size_t_builtin(const Node& loc_src) {
+NodePtr make_size_t_builtin(const Node& loc_src, const target::TargetInfo& ti) {
     return semantics::size_t_type_node(loc_src,
-                                       semantics::compilation_target());
+                                       ti);
 }
 
 // #1049 A3 — the AS-REGISTERED receiver-key speller IS the engine.
@@ -143,8 +143,8 @@ NodePtr make_size_t_builtin(const Node& loc_src) {
 using KeyPath = canonical::Contract::Path;
 
 bool spell_instance_key(const Node& n, KeyPath path, bool strip_defaults,
-                        std::string& out) {
-    return canonical::spell(n, canonical::as_registered(path, strip_defaults),
+                        std::string& out, const target::TargetInfo& ti) {
+    return canonical::spell(n, canonical::as_registered(ti, path, strip_defaults),
                             out, canonical::Pos::Head);
 }
 
@@ -163,7 +163,7 @@ const Declaration* lookup_name_decl(const Node& name_ref,
     LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
     if (res.candidates.size() != 1)
-        return single_ordinary_function(res.candidates, name_ref);
+        return single_ordinary_function(res.candidates, name_ref, st.target_info());
     return res.candidates.front();
 }
 
@@ -483,7 +483,7 @@ const Node* unwrap_alias(const Node* n) {
 // `conversion_rank`'s own alias peel (overload.cpp
 // `alias_target_type`) already answers `unsigned long` for this
 // shape; this is the same verdict on the inference side.
-void peel_arith_operand_type(NodePtr& t, const Node& loc_src) {
+void peel_arith_operand_type(NodePtr& t, const Node& loc_src, const target::TargetInfo& ti) {
     if (!t) return;
     // #1041 — the usual arithmetic conversions act on PRVALUES: the
     // lvalue-to-rvalue conversion ([conv.lval]/2) drops the reference
@@ -518,7 +518,7 @@ void peel_arith_operand_type(NodePtr& t, const Node& loc_src) {
     }
     if (!v) return;
     if (v != t.get()) t = deep_copy(*v);
-    if (is_sizeof_decltype(*t)) t = make_size_t_builtin(loc_src);
+    if (is_sizeof_decltype(*t)) t = make_size_t_builtin(loc_src, ti);
 }
 
 // c6f7 — the alias-TEMPLATE half of the operand normaliser above, which
@@ -537,7 +537,7 @@ void reduce_arith_alias_template_ids(NodePtr& ty, SymbolTable& st,
         NodePtr reduced = try_reduce_alias_template_id(*ty, st);
         if (!reduced) break;
         ty = std::move(reduced);
-        peel_arith_operand_type(ty, loc_src);
+        peel_arith_operand_type(ty, loc_src, st.target_info());
     }
 }
 
@@ -568,7 +568,7 @@ struct ArithOperandKind {
 // The arithmetic kind of a (peeled) operand type, or nullopt when the
 // ladder does not apply: not a BuiltinType, `void`, or a C++23 extended
 // floating type, whose ranks ([conv.rank]/2) this ladder does not model.
-std::optional<ArithOperandKind> arith_operand_kind(const Node& t) {
+std::optional<ArithOperandKind> arith_operand_kind(const Node& t, const target::TargetInfo& ti) {
     if (const std::optional<target::IntKind> k = semantics::int_kind_of(t)) {
         ArithOperandKind a;
         a.ik = *k;
@@ -578,7 +578,7 @@ std::optional<ArithOperandKind> arith_operand_kind(const Node& t) {
         && (t.keyword_id == KeywordId::Float
             || t.keyword_id == KeywordId::Double)) {
         if (const std::optional<target::FloatKind> f = semantics::float_kind_of(
-                t, semantics::compilation_target())) {
+                t, ti)) {
             ArithOperandKind a;
             a.is_float = true;
             a.fk = *f;
@@ -600,10 +600,10 @@ int floating_rank(target::FloatKind f) {
 
 // The PROMOTED type of one arithmetic operand ([conv.prom] for an
 // integer kind; a floating one is unchanged), as a fresh node.
-NodePtr promoted_arith_type(const ArithOperandKind& a, const Node& loc_src) {
+NodePtr promoted_arith_type(const ArithOperandKind& a, const Node& loc_src, const target::TargetInfo& ti) {
     if (a.is_float) return semantics::float_kind_type_node(a.fk, loc_src);
     return semantics::int_kind_type_node(
-        semantics::promoted_int_kind(a.ik, semantics::compilation_target()),
+        semantics::promoted_int_kind(a.ik, ti),
         loc_src);
 }
 
@@ -613,9 +613,9 @@ NodePtr promoted_arith_type(const ArithOperandKind& a, const Node& loc_src) {
 //
 // `l` / `r` must already have been through `peel_arith_operand_type`.
 NodePtr usual_arith_result_type(const Node& l, const Node& r,
-                                const Node& loc_src) {
-    const std::optional<ArithOperandKind> a = arith_operand_kind(l);
-    const std::optional<ArithOperandKind> b = arith_operand_kind(r);
+                                const Node& loc_src, const target::TargetInfo& ti) {
+    const std::optional<ArithOperandKind> a = arith_operand_kind(l, ti);
+    const std::optional<ArithOperandKind> b = arith_operand_kind(r, ti);
     if (!a || !b) return nullptr;
     if (a->is_float || b->is_float) {
         // [expr.arith.conv]/1.2-1.4: the floating operand of greater
@@ -630,7 +630,7 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
     }
     return semantics::int_kind_type_node(
         semantics::usual_arithmetic_int_kind(a->ik, b->ik,
-                                             semantics::compilation_target()),
+                                             ti),
         loc_src);
 }
 
@@ -655,7 +655,7 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
 //
 // `t` is the operand's inferred type (possibly null), `e` the operand.
 void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
-                                   const Node& loc_src) {
+                                   const Node& loc_src, const target::TargetInfo& ti) {
     auto enum_of_type = [](const Node* n) -> const Node* {
         if (!n) return nullptr;
         const Declaration* d = n->resolved_decl;
@@ -692,11 +692,11 @@ void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
         return;
     }
     NodePtr storage;
-    const Node* under = semantics::enum_underlying_type(*ed, storage);
+    const Node* under = semantics::enum_underlying_type(*ed, storage, ti);
     if (!under) return;   // values do not fold: no guess, the ladder declines
     NodePtr u = deep_copy(*under);
-    peel_arith_operand_type(u, loc_src);
-    if (!u || !arith_operand_kind(*u)) return;
+    peel_arith_operand_type(u, loc_src, ti);
+    if (!u || !arith_operand_kind(*u, ti)) return;
     t = std::move(u);
 }
 
@@ -738,12 +738,12 @@ void promote_bit_field_operand(NodePtr& t, const Node& e, SymbolTable& st,
         || bf.children[1]->kind != NodeKind::NameRef) {
         return;
     }
-    const std::optional<std::int64_t> w = semantics::nttp_value(*bf.children[2]);
+    const std::optional<std::int64_t> w = semantics::nttp_value(*bf.children[2], st.target_info());
     if (!w || *w <= 0) return;
     const std::optional<target::IntKind> k = semantics::int_kind_of(*t);
     if (!k) return;
     if (const std::optional<target::IntKind> p = semantics::promoted_bit_field_kind(
-            *k, static_cast<unsigned>(*w), semantics::compilation_target())) {
+            *k, static_cast<unsigned>(*w), st.target_info())) {
         t = semantics::int_kind_type_node(*p, e);
     }
 }
@@ -1291,7 +1291,7 @@ const Declaration* resolve_class_decl_for_type(
     };
     static const bool dbg = std::getenv("CPPLET_DBG_PEEL") != nullptr;
     std::string key;
-    if (spell_instance_key(*t, KeyPath::Leaf, /*strip_defaults=*/false, key)) {
+    if (spell_instance_key(*t, KeyPath::Leaf, /*strip_defaults=*/false, key, st.target_info())) {
         if (const Declaration* d = by_key(key)) {
             if (dbg) std::fprintf(stderr, "[rcd] key1 hit '%s'\n", key.c_str());
             return d;
@@ -1299,7 +1299,7 @@ const Declaration* resolve_class_decl_for_type(
         if (dbg) std::fprintf(stderr, "[rcd] key1 miss '%s'\n", key.c_str());
     }
     std::string key2;
-    if (spell_receiver_key_fill_defaults(*t, key2)) {
+    if (spell_receiver_key_fill_defaults(*t, key2, st.target_info())) {
         if (const Declaration* d = by_key(key2)) {
             if (dbg) std::fprintf(stderr, "[rcd] key2 hit '%s'\n", key2.c_str());
             return d;
@@ -2212,7 +2212,7 @@ NodePtr substitute_member_ret(const Declaration& member,
     // template param to replace and the caller keeps a dependent name.
     NodePtr peeled =
         peel_class_scope_aliases(ret, *member.owning_scope, mapping, 0);
-    SubstitutionResult sr = substitute(peeled ? *peeled : ret, mapping);
+    SubstitutionResult sr = substitute(peeled ? *peeled : ret, mapping, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
     const std::string_view cls_name =
         member.owning_scope->owning_decl->name;
@@ -3187,8 +3187,8 @@ static void builtin_operand_class_conversion(
     // The converted operand is an operand like any other: the same
     // promotion ([conv.prom]/3 — an unscoped-enumeration target) and
     // alias / cv peel the arithmetic ladder ran on the originals.
-    promote_unscoped_enum_operand(t, loc_src, loc_src);
-    peel_arith_operand_type(t, loc_src);
+    promote_unscoped_enum_operand(t, loc_src, loc_src, st.target_info());
+    peel_arith_operand_type(t, loc_src, st.target_info());
     reduce_arith_alias_template_ids(t, st, loc_src);
 }
 
@@ -3426,7 +3426,7 @@ NodePtr infer_type(const Node& expr,
             // `rotl(0x80000000u, 1)` deduced `T = int`.
             const std::optional<target::IntKind> k =
                 semantics::integer_literal_kind_of(
-                    expr, semantics::compilation_target());
+                    expr, st.target_info());
             if (!k) return nullptr;
             return semantics::int_kind_type_node(*k, expr);
         }
@@ -3487,7 +3487,7 @@ NodePtr infer_type(const Node& expr,
             // overload.cpp's `alias_target_type`, lower_type.cpp's
             // `decltype(sizeof …)` leg and specialize.cpp all answer
             // `unsigned long`.
-            return make_size_t_builtin(expr);
+            return make_size_t_builtin(expr, st.target_info());
         case NodeKind::FloatLit: {
             // [lex.fcon]/1 — the ONE floating-literal rule
             // (`floating_literal_kind_of`): `3.14` double, `3.14f`
@@ -3743,7 +3743,7 @@ NodePtr infer_type(const Node& expr,
                 for (const auto& op : expr.children) {
                     if (!op) return nullptr;
                     NodePtr ot = infer_type(*op, st, scope, registry);
-                    peel_arith_operand_type(ot, expr);
+                    peel_arith_operand_type(ot, expr, st.target_info());
                     reduce_arith_alias_template_ids(ot, st, expr);
                     // #1723 — an ARRAY, a pointer-to-member and a
                     // function operand are no class or enumeration
@@ -4152,7 +4152,7 @@ NodePtr infer_type(const Node& expr,
                                     call_args, st, scope,
                                     m, mp, storage)) {
                                 SubstitutionResult sr =
-                                    substitute(*ret, m, mp);
+                                    substitute(*ret, m, mp, st.target_info());
                                 if (sr.ok && sr.tree) {
                                     return std::move(sr.tree);
                                 }
@@ -4163,7 +4163,7 @@ NodePtr infer_type(const Node& expr,
                                 // template-arg seed gives us enough
                                 // to substitute. Try anyway.
                                 SubstitutionResult sr =
-                                    substitute(*ret, m, mp);
+                                    substitute(*ret, m, mp, st.target_info());
                                 if (sr.ok && sr.tree) {
                                     return std::move(sr.tree);
                                 }
@@ -5050,16 +5050,16 @@ NodePtr infer_type(const Node& expr,
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Minus
                     || expr.punct_id == PunctuatorId::Tilde) {
-                    promote_unscoped_enum_operand(o, *expr.children[0], expr);
+                    promote_unscoped_enum_operand(o, *expr.children[0], expr, st.target_info());
                 }
-                peel_arith_operand_type(o, expr);
+                peel_arith_operand_type(o, expr, st.target_info());
                 promote_bit_field_operand(o, *expr.children[0], st, scope,
                                           registry);
                 // [expr.unary.op]/7-/10: the promoted operand's type.
                 const std::optional<ArithOperandKind> ok =
-                    arith_operand_kind(*o);
+                    arith_operand_kind(*o, st.target_info());
                 if (!ok) return nullptr;
-                return promoted_arith_type(*ok, expr);
+                return promoted_arith_type(*ok, expr, st.target_info());
             }
             if (expr.kind == NodeKind::BinaryOp
                 && expr.children.size() == 2) {
@@ -5143,8 +5143,8 @@ NodePtr infer_type(const Node& expr,
                         }
                     }
                 }
-                promote_unscoped_enum_operand(l, *expr.children[0], expr);
-                promote_unscoped_enum_operand(r, *expr.children[1], expr);
+                promote_unscoped_enum_operand(l, *expr.children[0], expr, st.target_info());
+                promote_unscoped_enum_operand(r, *expr.children[1], expr, st.target_info());
                 if (!l || !r) return nullptr;
                 // Peel using-alias / typedef chains so the pointer-
                 // arithmetic and rank ladders below see the concrete
@@ -5155,8 +5155,8 @@ NodePtr infer_type(const Node& expr,
                 // nullptr. CB-202(c). A chain that bottoms out in
                 // `decltype(sizeof …)` (i.e. `size_t`) resolves to
                 // `unsigned long` in the same step — #864.
-                peel_arith_operand_type(l, expr);
-                peel_arith_operand_type(r, expr);
+                peel_arith_operand_type(l, expr, st.target_info());
+                peel_arith_operand_type(r, expr, st.target_info());
                 promote_bit_field_operand(l, *expr.children[0], st, scope,
                                           registry);
                 promote_bit_field_operand(r, *expr.children[1], st, scope,
@@ -5231,7 +5231,7 @@ NodePtr infer_type(const Node& expr,
                         if (le != scoped_enum_of(*r)) return nullptr;
                         return std_comparison_category_type(st, false, expr);
                     }
-                    NodePtr u = usual_arith_result_type(*l, *r, expr);
+                    NodePtr u = usual_arith_result_type(*l, *r, expr, st.target_info());
                     if (!u) return nullptr;
                     const bool floating =
                         u->keyword_id == KeywordId::Float
@@ -5273,7 +5273,7 @@ NodePtr infer_type(const Node& expr,
                         // `ptrdiff_type` (#2290: it was `int`).
                         if (expr.punct_id == PunctuatorId::Minus) {
                             return semantics::ptrdiff_t_type_node(
-                                expr, semantics::compilation_target());
+                                expr, st.target_info());
                         }
                         // ptr + ptr is ill-formed; fall through.
                     } else if (lp) {
@@ -5287,15 +5287,15 @@ NodePtr infer_type(const Node& expr,
                 if (expr.punct_id == PunctuatorId::LeftShift
                     || expr.punct_id == PunctuatorId::RightShift) {
                     const std::optional<ArithOperandKind> lk =
-                        arith_operand_kind(*l);
+                        arith_operand_kind(*l, st.target_info());
                     const std::optional<ArithOperandKind> rk =
-                        arith_operand_kind(*r);
+                        arith_operand_kind(*r, st.target_info());
                     if (!lk || !rk || lk->is_float || rk->is_float) {
                         return nullptr;
                     }
-                    return promoted_arith_type(*lk, expr);
+                    return promoted_arith_type(*lk, expr, st.target_info());
                 }
-                return usual_arith_result_type(*l, *r, expr);
+                return usual_arith_result_type(*l, *r, expr, st.target_info());
             }
             return nullptr;
         }
@@ -5371,8 +5371,8 @@ NodePtr infer_type(const Node& expr,
             // `decltype(sizeof …)` (i.e. `size_t`) to `unsigned long`.
             // An alias may itself expand to a cv-qualified type, so
             // strip once more afterwards.
-            peel_arith_operand_type(t, expr);
-            peel_arith_operand_type(e, expr);
+            peel_arith_operand_type(t, expr, st.target_info());
+            peel_arith_operand_type(e, expr, st.target_info());
             t = peel_prvalue(std::move(t));
             e = peel_prvalue(std::move(e));
             if (!t || !e) return nullptr;
@@ -5407,7 +5407,7 @@ NodePtr infer_type(const Node& expr,
             if ((t_const || e_const)
                 && value_category::is_lvalue_expr_shape(*expr.children[1])
                 && value_category::is_lvalue_expr_shape(*expr.children[2])
-                && same_canonical_type(*t, *e)) {
+                && same_canonical_type(*t, *e, st.target_info())) {
                 auto cv = std::make_unique<Node>();
                 cv->kind = NodeKind::QualifiedType;
                 cv->keyword_id = KeywordId::Const;
@@ -5482,7 +5482,7 @@ NodePtr infer_type(const Node& expr,
             // the bare name does not resolve.
             if (t->kind != NodeKind::BuiltinType
                 && e->kind != NodeKind::BuiltinType
-                && same_canonical_type(*t, *e)) {
+                && same_canonical_type(*t, *e, st.target_info())) {
                 if (e->kind == NodeKind::QualifiedName
                     && t->kind != NodeKind::QualifiedName) {
                     return e;
@@ -5627,9 +5627,9 @@ NodePtr infer_type(const Node& expr,
             // K : 7) x` declared an untyped `x`. Same helper the BinaryOp
             // arm runs; a scoped enum does not promote and stays null
             // (loud). Two arms of the SAME enum returned above, unpromoted.
-            promote_unscoped_enum_operand(t, *expr.children[1], expr);
-            promote_unscoped_enum_operand(e, *expr.children[2], expr);
-            return usual_arith_result_type(*t, *e, expr);
+            promote_unscoped_enum_operand(t, *expr.children[1], expr, st.target_info());
+            promote_unscoped_enum_operand(e, *expr.children[2], expr, st.target_info());
+            return usual_arith_result_type(*t, *e, expr, st.target_info());
         }
         case NodeKind::ParenExpr:
             if (!expr.children.empty()) {
@@ -6060,7 +6060,7 @@ NodePtr infer_type(const Node& expr,
                 // their leaf in head AND arg position, defaults kept.
                 if (!spell_instance_key(*base, KeyPath::Leaf,
                                         /*strip_defaults=*/false,
-                                        tid_canonical)) {
+                                        tid_canonical, st.target_info())) {
                     return nullptr;
                 }
             } else if (base->kind == NodeKind::QualifiedName) {
@@ -6222,7 +6222,7 @@ NodePtr infer_type(const Node& expr,
                 // default-stripped shape first, then as-written.
                 bool ok = spell_instance_key(
                     *base, KeyPath::LeafHead,
-                    /*strip_defaults=*/strip_defaults != 0, full_arg_key);
+                    /*strip_defaults=*/strip_defaults != 0, full_arg_key, st.target_info());
                 if (ok && full_arg_key != tid_canonical) {
                     LookupResult full_res =
                         try_lookup({st.intern(full_arg_key)});
@@ -6297,7 +6297,7 @@ NodePtr infer_type(const Node& expr,
                 // ARG paths are emitted in FULL so they line up with
                 // the canonical_name.cpp `spell` used at registration.
                 if (spell_instance_key(*base, KeyPath::LeafHead,
-                                       /*strip_defaults=*/true, stripped)
+                                       /*strip_defaults=*/true, stripped, st.target_info())
                     && stripped != tid_canonical) {
                     res = try_lookup({st.intern(stripped)});
                     // Also try qpath when the base's head is a
@@ -6336,7 +6336,7 @@ NodePtr infer_type(const Node& expr,
                     std::string stripped_full;
                     if (spell_instance_key(*base, KeyPath::Full,
                                            /*strip_defaults=*/true,
-                                           stripped_full)
+                                           stripped_full, st.target_info())
                         && stripped_full != tid_canonical
                         && stripped_full != stripped) {
                         res = try_lookup({st.intern(stripped_full)});
@@ -6367,7 +6367,7 @@ NodePtr infer_type(const Node& expr,
                 && base->kind == NodeKind::TemplateId) {
                 std::string full;
                 if (spell_instance_key(*base, KeyPath::Full,
-                                       /*strip_defaults=*/false, full)
+                                       /*strip_defaults=*/false, full, st.target_info())
                     && full != tid_canonical) {
                     LookupResult full_res = try_lookup({st.intern(full)});
                     bool got_concrete = false;
@@ -6400,7 +6400,7 @@ NodePtr infer_type(const Node& expr,
                 && base->kind == NodeKind::TemplateId) {
                 std::string bare_full;
                 if (spell_instance_key(*base, KeyPath::LeafHead,
-                                       /*strip_defaults=*/false, bare_full)
+                                       /*strip_defaults=*/false, bare_full, st.target_info())
                     && bare_full != tid_canonical) {
                     res = try_lookup({st.intern(bare_full)});
                     // The instance is parked in the primary
@@ -6456,7 +6456,7 @@ NodePtr infer_type(const Node& expr,
                 if (!have_concrete
                     && base->kind == NodeKind::TemplateId) {
                     std::string filled;
-                    if (spell_receiver_key_fill_defaults(*base, filled)) {
+                    if (spell_receiver_key_fill_defaults(*base, filled, st.target_info())) {
                         LookupResult r = try_lookup({st.intern(filled)});
                         if (r.found_any() && !r.is_ambiguous) {
                             for (const Declaration* d : r.candidates) {
@@ -6797,12 +6797,12 @@ NodePtr infer_type(const Node& expr,
                     {
                         std::string k;
                         if (spell_instance_key(*t, KeyPath::Leaf,
-                                               /*strip_defaults=*/false, k)) {
+                                               /*strip_defaults=*/false, k, st.target_info())) {
                             keys.push_back(k);
                         }
                         std::string kf;
                         if (spell_instance_key(*t, KeyPath::LeafHead,
-                                               /*strip_defaults=*/false, kf)
+                                               /*strip_defaults=*/false, kf, st.target_info())
                             && (keys.empty() || kf != keys.front())) {
                             keys.push_back(kf);
                         }
@@ -7562,7 +7562,7 @@ bool deduce_from_derived_base(
         const Node& pattern, const Node& arg, const Node& arg_as_written,
         const std::unordered_set<std::string_view>& type_param_names,
         SubstitutionMap& mapping, std::vector<NodePtr>& owned_storage,
-        SubstitutionPackMap* pack_mapping);
+        SubstitutionPackMap* pack_mapping, const target::TargetInfo& ti);
 
 // Does `n` denote cpplet's `size_t` — whether spelled `unsigned long`,
 // reached through a `size_t` / `size_type` alias chain, or bottoming
@@ -7573,12 +7573,12 @@ bool deduce_from_derived_base(
 // `(It, size_type)` ctor drops out and only `(It, End)` survives — the
 // pointer-subtraction overload. Mirrors lower_type's CB-93 chase in
 // the deduction layer. CB-143.
-bool denotes_size_t(const Node& n) {
+bool denotes_size_t(const Node& n, const target::TargetInfo& ti) {
     const Node* u = unwrap_alias(&n);
     if (!u) return false;
     if (is_sizeof_decltype(*u)) return true;
     const std::optional<target::IntKind> k = semantics::int_kind_of(*u);
-    return k && *k == semantics::compilation_target().size_type;
+    return k && *k == ti.size_type;
 }
 
 // Is `n` a builtin arithmetic type (integral or floating), reached
@@ -7694,7 +7694,7 @@ bool deduce_pattern(const Node& pattern,
                      const Node& arg_in,
                      const std::unordered_set<std::string_view>& type_param_names,
                      SubstitutionMap& mapping,
-                     std::vector<NodePtr>& owned_storage,
+                     std::vector<NodePtr>& owned_storage, const target::TargetInfo& ti,
                      bool arg_is_lvalue = false,
                      bool strict_partial_spec = false,
                      bool under_reference = false,
@@ -7813,8 +7813,8 @@ bool deduce_pattern(const Node& pattern,
             // #2209 — equal syntax can carry different nominal types inside
             // a synthesized function signature. Use the same pin-aware veto
             // as conversion ranking before accepting structural equality.
-            return types_equal_with_identity(*it->second, arg)
-                || same_canonical_type(*it->second, arg);
+            return types_equal_with_identity(*it->second, arg, ti)
+                || same_canonical_type(*it->second, arg, ti);
         }
         return true;
     }
@@ -7828,7 +7828,7 @@ bool deduce_pattern(const Node& pattern,
         if (arg.kind == NodeKind::PointerType) {
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage,
+                                   type_param_names, mapping, owned_storage, ti,
                                    /*arg_is_lvalue=*/false, strict_partial_spec);
         }
         // Array-to-pointer decay only applies in function-call
@@ -7836,7 +7836,7 @@ bool deduce_pattern(const Node& pattern,
         if (!strict_partial_spec && arg.kind == NodeKind::ArrayType) {
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage);
+                                   type_param_names, mapping, owned_storage, ti);
         }
         // CB-142 — function-to-pointer decay per [conv.fctptr].
         // A function-name lvalue (`f` where `int f(int)`) gets
@@ -7850,7 +7850,7 @@ bool deduce_pattern(const Node& pattern,
             && pattern.children[0]
             && pattern.children[0]->kind == NodeKind::FunctionType) {
             return deduce_pattern(*pattern.children[0], arg,
-                                   type_param_names, mapping, owned_storage);
+                                   type_param_names, mapping, owned_storage, ti);
         }
         // #975 — the pointee is a NON-DEDUCED context
         // (`typename E<sizeof(T) == 1>::type*`, `decltype(&T::foo)*`),
@@ -7892,7 +7892,7 @@ bool deduce_pattern(const Node& pattern,
         if (arg.children.size() < 2
             || !arg.children[0] || !arg.children[1]) return false;
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],
-                             type_param_names, mapping, owned_storage,
+                             type_param_names, mapping, owned_storage, ti,
                              /*arg_is_lvalue=*/false, strict_partial_spec,
                              /*under_reference=*/true, pack_mapping)) {
             return false;
@@ -7900,7 +7900,7 @@ bool deduce_pattern(const Node& pattern,
         // The class qualifier is a plain type name — no decay to
         // suppress, so it takes the default `under_reference`.
         return deduce_pattern(*pattern.children[1], *arg.children[1],
-                               type_param_names, mapping, owned_storage,
+                               type_param_names, mapping, owned_storage, ti,
                                /*arg_is_lvalue=*/false, strict_partial_spec,
                                /*under_reference=*/false, pack_mapping);
     }
@@ -7916,7 +7916,7 @@ bool deduce_pattern(const Node& pattern,
         if (pattern.children.empty() || arg.children.empty()) return false;
         // Element type.
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],
-                             type_param_names, mapping, owned_storage,
+                             type_param_names, mapping, owned_storage, ti,
                              /*arg_is_lvalue=*/false, strict_partial_spec)) {
             return false;
         }
@@ -8008,7 +8008,7 @@ bool deduce_pattern(const Node& pattern,
             if (pattern.punct_id != arg.punct_id) return false;
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage,
+                                   type_param_names, mapping, owned_storage, ti,
                                    arg_is_lvalue, strict_partial_spec,
                                    /*under_reference=*/false, pack_mapping);
         }
@@ -8079,12 +8079,12 @@ bool deduce_pattern(const Node& pattern,
             if (referent && referent->kind == NodeKind::NameRef
                 && type_param_names.count(referent->text)) {
                 return deduce_pattern(*referent, arg,
-                                       type_param_names, mapping, owned_storage,
+                                       type_param_names, mapping, owned_storage, ti,
                                        arg_is_lvalue, strict_partial_spec,
                                        /*under_reference=*/true, pack_mapping);
             }
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage,
+                                   type_param_names, mapping, owned_storage, ti,
                                    arg_is_lvalue, strict_partial_spec,
                                    /*under_reference=*/true, pack_mapping);
         }
@@ -8105,13 +8105,13 @@ bool deduce_pattern(const Node& pattern,
             && !arg.children.empty()
             && arg.children[0]) {
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage,
+                                   type_param_names, mapping, owned_storage, ti,
                                    /*arg_is_lvalue=*/true,
                                    strict_partial_spec,
                                    /*under_reference=*/true, pack_mapping);
         }
         return deduce_pattern(*pattern.children[0], arg,
-                               type_param_names, mapping, owned_storage,
+                               type_param_names, mapping, owned_storage, ti,
                                arg_is_lvalue, strict_partial_spec,
                                /*under_reference=*/true, pack_mapping);
     }
@@ -8128,7 +8128,7 @@ bool deduce_pattern(const Node& pattern,
             && arg.keyword_id == pattern.keyword_id
             && !arg.children.empty()) {
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage,
+                                   type_param_names, mapping, owned_storage, ti,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
                                    under_reference, pack_mapping);
         }
@@ -8158,7 +8158,7 @@ bool deduce_pattern(const Node& pattern,
             owned_storage.push_back(std::move(stripped));
             return deduce_pattern(*pattern.children[0],
                                    *owned_storage.back(),
-                                   type_param_names, mapping, owned_storage,
+                                   type_param_names, mapping, owned_storage, ti,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
                                    under_reference, pack_mapping);
         }
@@ -8168,7 +8168,7 @@ bool deduce_pattern(const Node& pattern,
         // partial spec via pattern.children[0] deducing T=int.
         if (strict_partial_spec) return false;
         return deduce_pattern(*pattern.children[0], arg,
-                               type_param_names, mapping, owned_storage,
+                               type_param_names, mapping, owned_storage, ti,
                                /*arg_is_lvalue=*/false, strict_partial_spec,
                                under_reference, pack_mapping);
     }
@@ -8213,7 +8213,7 @@ bool deduce_pattern(const Node& pattern,
             }
         }
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],
-                             type_param_names, mapping, owned_storage,
+                             type_param_names, mapping, owned_storage, ti,
                              /*arg_is_lvalue=*/false, strict_partial_spec,
                              /*under_reference=*/false, pack_mapping)) {
             return false;
@@ -8282,7 +8282,7 @@ bool deduce_pattern(const Node& pattern,
                     return false;
                 }
                 if (!deduce_pattern(*pp->children[0], *ap->children[0],
-                                     type_param_names, mapping, owned_storage,
+                                     type_param_names, mapping, owned_storage, ti,
                                      /*arg_is_lvalue=*/false,
                                      strict_partial_spec,
                                      /*under_reference=*/false, pack_mapping)) {
@@ -8308,7 +8308,7 @@ bool deduce_pattern(const Node& pattern,
                 || ap->kind != NodeKind::ParamDecl) return false;
             if (pp->children.empty() || ap->children.empty()) return false;
             if (!deduce_pattern(*pp->children[0], *ap->children[0],
-                                 type_param_names, mapping, owned_storage,
+                                 type_param_names, mapping, owned_storage, ti,
                                  /*arg_is_lvalue=*/false, strict_partial_spec,
                                  /*under_reference=*/false, pack_mapping)) {
                 return false;
@@ -8335,7 +8335,7 @@ bool deduce_pattern(const Node& pattern,
             || arg.kind == NodeKind::QualifiedName)
         && t_derived_base_ctx && t_derived_base_ctx->pattern == &pattern
         && deduce_from_derived_base(pattern, arg, arg_in, type_param_names, mapping,
-                                    owned_storage, pack_mapping)) {
+                                    owned_storage, pack_mapping, ti)) {
         return true;
     }
     if (pattern.kind == NodeKind::TemplateId
@@ -8403,7 +8403,7 @@ bool deduce_pattern(const Node& pattern,
                     ++alias_depth;
                     const bool ok = deduce_pattern(
                         pattern, *expanded, type_param_names, mapping,
-                        owned_storage, arg_is_lvalue, strict_partial_spec,
+                        owned_storage, ti, arg_is_lvalue, strict_partial_spec,
                         under_reference, pack_mapping);
                     --alias_depth;
                     owned_storage.push_back(std::move(expanded));
@@ -8447,7 +8447,7 @@ bool deduce_pattern(const Node& pattern,
             // carries the defaulted tail (`Rest...` over `M<int, long>`
             // with two defaults is four long, not two). The ONE
             // completer (specialize.cpp `fill_defaulted_args`).
-            if (NodePtr completed = complete_defaulted_template_args(arg)) {
+            if (NodePtr completed = complete_defaulted_template_args(arg, ti)) {
                 arg_list_owner = completed.get();
                 owned_storage.push_back(std::move(completed));
             }
@@ -8477,7 +8477,7 @@ bool deduce_pattern(const Node& pattern,
                         expand_alias_template_pattern(pattern, *hd)) {
                     const bool ok = deduce_pattern(
                         *expanded, arg, type_param_names, mapping,
-                        owned_storage, arg_is_lvalue, strict_partial_spec,
+                        owned_storage, ti, arg_is_lvalue, strict_partial_spec,
                         under_reference, pack_mapping);
                     owned_storage.push_back(std::move(expanded));
                     if (ok) return true;
@@ -8527,7 +8527,7 @@ bool deduce_pattern(const Node& pattern,
                             ++reduce_depth;
                             const bool ok = deduce_pattern(
                                 pattern, *reduced, type_param_names,
-                                mapping, owned_storage, arg_is_lvalue,
+                                mapping, owned_storage, ti, arg_is_lvalue,
                                 strict_partial_spec, under_reference,
                                 pack_mapping);
                             --reduce_depth;
@@ -8542,7 +8542,7 @@ bool deduce_pattern(const Node& pattern,
             if (!strict_partial_spec
                 && deduce_from_derived_base(pattern, arg, arg_in, type_param_names,
                                             mapping, owned_storage,
-                                            pack_mapping)) {
+                                            pack_mapping, ti)) {
                 return true;
             }
             return false;
@@ -8577,7 +8577,7 @@ bool deduce_pattern(const Node& pattern,
                 const Node* ap = a_args.children[k].get();
                 if (!pp || !ap) return false;
                 if (!deduce_pattern(*pp, *ap, type_param_names,
-                                     mapping, owned_storage,
+                                     mapping, owned_storage, ti,
                                      /*arg_is_lvalue=*/false,
                                      strict_partial_spec, false,
                                      pack_mapping)) {
@@ -8636,9 +8636,9 @@ bool deduce_pattern(const Node& pattern,
             NodePtr a_full;
             if (pn < an) {
                 p_full = complete_defaulted_template_args(pattern,
-                                                          &type_param_names);
+                                                          &type_param_names, ti);
             } else {
-                a_full = complete_defaulted_template_args(*arg_list_owner);
+                a_full = complete_defaulted_template_args(*arg_list_owner, ti);
             }
             const Node& p2 = p_full ? *p_full : pattern;
             const Node& a2 = a_full ? *a_full : *arg_list_owner;
@@ -8650,7 +8650,7 @@ bool deduce_pattern(const Node& pattern,
                 return false;
             }
             const bool ok = deduce_pattern(p2, a2, type_param_names, mapping,
-                                           owned_storage, arg_is_lvalue,
+                                           owned_storage, ti, arg_is_lvalue,
                                            strict_partial_spec,
                                            under_reference, pack_mapping);
             if (p_full) owned_storage.push_back(std::move(p_full));
@@ -8662,7 +8662,7 @@ bool deduce_pattern(const Node& pattern,
             const Node* ap = a_args.children[k].get();
             if (!pp || !ap) return false;
             if (!deduce_pattern(*pp, *ap, type_param_names,
-                                 mapping, owned_storage,
+                                 mapping, owned_storage, ti,
                                  /*arg_is_lvalue=*/false,
                                  strict_partial_spec, false,
                                  pack_mapping)) {
@@ -8710,7 +8710,7 @@ bool deduce_pattern(const Node& pattern,
             if (NodePtr expanded =
                     expand_alias_template_pattern(pattern, *head_decl)) {
                 if (deduce_pattern(*expanded, arg, type_param_names,
-                                    mapping, owned_storage, arg_is_lvalue,
+                                    mapping, owned_storage, ti, arg_is_lvalue,
                                     strict_partial_spec, under_reference,
                                     pack_mapping)) {
                     owned_storage.push_back(std::move(expanded));
@@ -8776,7 +8776,7 @@ bool deduce_pattern(const Node& pattern,
         const Node* peeled = unwrap_alias_step(&pattern);
         if (peeled && peeled != &pattern) {
             return deduce_pattern(*peeled, arg,
-                                   type_param_names, mapping, owned_storage,
+                                   type_param_names, mapping, owned_storage, ti,
                                    arg_is_lvalue, strict_partial_spec,
                                    under_reference);
         }
@@ -8807,7 +8807,7 @@ bool deduce_pattern(const Node& pattern,
     // decltype(sizeof(0))`) matches an `unsigned long` argument. These
     // are the same type; without this a `(It, size_type)` ctor fails to
     // deduce against a builtin-typed count. CB-143.
-    if (denotes_size_t(pattern) && denotes_size_t(arg)) return true;
+    if (denotes_size_t(pattern, ti) && denotes_size_t(arg, ti)) return true;
     // A non-deduced parameter position of builtin arithmetic type is
     // not a deduction constraint at all — [temp.deduct.call]/4 only
     // requires the argument to be *convertible* there, and every
@@ -8842,7 +8842,7 @@ bool deduce_from_derived_base(
         const Node& pattern, const Node& arg, const Node& arg_as_written,
         const std::unordered_set<std::string_view>& type_param_names,
         SubstitutionMap& mapping, std::vector<NodePtr>& owned_storage,
-        SubstitutionPackMap* pack_mapping) {
+        SubstitutionPackMap* pack_mapping, const target::TargetInfo& ti) {
     const DerivedBaseCtx* ctx = t_derived_base_ctx;
     if (!ctx || ctx->pattern != &pattern || !ctx->st) return false;
     if (pattern.kind != NodeKind::TemplateId || pattern.children.empty()
@@ -8935,7 +8935,7 @@ bool deduce_from_derived_base(
         SubstitutionPackMap pm;
         if (pack_mapping) pm = *pack_mapping;
         std::vector<NodePtr> storage;
-        if (!deduce_pattern(pattern, *bt, type_param_names, m, storage,
+        if (!deduce_pattern(pattern, *bt, type_param_names, m, storage, ti,
                             /*arg_is_lvalue=*/false,
                             /*strict_partial_spec=*/false,
                             /*under_reference=*/false,
@@ -9282,7 +9282,7 @@ NodePtr substitute_template_param_default(const Node& default_node,
                                           const SubstitutionMap& mapping,
                                           const SubstitutionPackMap& pack_mapping,
                                           SymbolTable& st) {
-    SubstitutionResult sr = substitute(default_node, mapping, pack_mapping);
+    SubstitutionResult sr = substitute(default_node, mapping, pack_mapping, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
     // #2141 — a call in the default's `decltype` operand
     // (`class X = decltype(E::fun(dv<T>()))`) is bound at the
@@ -9316,7 +9316,7 @@ NodePtr substitute_template_param_default(const Node& default_node,
         && decltype_operand_may_use_adl(*sr.tree, st, def_scope,
                                         st.instance_registry())) {
         SubstitutionResult fresh =
-            substitute(default_node, mapping, pack_mapping);
+            substitute(default_node, mapping, pack_mapping, st.target_info());
         if (fresh.ok && fresh.tree) return std::move(fresh.tree);
     }
     // ... and the classes its `decltype` operands need complete are
@@ -9337,7 +9337,7 @@ NodePtr substitute_template_param_default(const Node& default_node,
                                              st.instance_registry())) {
             std::string probe;
             if (!tree_has_dependent_name_ref(*ty)
-                && canonical::spell(*ty, probe) && !probe.empty()) {
+                && canonical::spell(*ty, probe, st.target_info()) && !probe.empty()) {
                 sr.tree = std::move(ty);
             }
         }
@@ -9613,14 +9613,14 @@ bool deduce_template_args(const Node& template_decl,
             const DerivedBaseCtx ctx{derived_base_top_pattern(element), &st, scope};
             DerivedBaseCtxScope derived_scope(&ctx);
             if (!deduce_pattern(*element, *inferred, type_param_names,
-                    element_mapping, owned_storage, lvalue, false, false,
+                    element_mapping, owned_storage, st.target_info(), lvalue, false, false,
                     &out_pack_mapping)) return false;
             for (const auto& binding : element_mapping) {
                 if (explicit_mapping.count(binding.first)) continue;
                 auto prior = out_mapping.find(binding.first);
                 if (prior != out_mapping.end()
-                    && !types_equal_with_identity(*prior->second, *binding.second)
-                    && !same_canonical_type(*prior->second, *binding.second))
+                    && !types_equal_with_identity(*prior->second, *binding.second, st.target_info())
+                    && !same_canonical_type(*prior->second, *binding.second, st.target_info()))
                     return false;
                 out_mapping[binding.first] = binding.second;
                 list_mapping[binding.first] = binding.second;
@@ -9640,8 +9640,8 @@ bool deduce_template_args(const Node& template_decl,
         for (const auto& binding : list_mapping) {
             auto found = mapping.find(binding.first);
             if (found != mapping.end()
-                && !types_equal_with_identity(*found->second, *binding.second)
-                && !same_canonical_type(*found->second, *binding.second))
+                && !types_equal_with_identity(*found->second, *binding.second, st.target_info())
+                && !same_canonical_type(*found->second, *binding.second, st.target_info()))
                 return false;
             mapping[binding.first] = binding.second;
         }
@@ -9696,7 +9696,7 @@ bool deduce_template_args(const Node& template_decl,
         SubstitutionMap& position_mapping = list_mapping.empty()
             ? out_mapping : independent_mapping;
         if (!deduce_pattern(param_type, *inferred, type_param_names,
-                             position_mapping, owned_storage, arg_is_lvalue,
+                             position_mapping, owned_storage, st.target_info(), arg_is_lvalue,
                              /*strict_partial_spec=*/false,
                              /*under_reference=*/false,
                              &out_pack_mapping)
@@ -9738,7 +9738,7 @@ bool deduce_template_args(const Node& template_decl,
             SubstitutionMap& position_mapping = list_mapping.empty()
                 ? out_mapping : independent_mapping;
             if (!deduce_pattern(param_type, *inferred, type_param_names,
-                                 position_mapping, owned_storage,
+                                 position_mapping, owned_storage, st.target_info(),
                                  /*arg_is_lvalue=*/false,
                                  /*strict_partial_spec=*/false,
                                  /*under_reference=*/false,
@@ -10037,8 +10037,8 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     if (types_equal(*pa, *pb)) return false;
     std::string sa;
     std::string sb;
-    if (!canonical::spell(*pa, sa) || sa.empty()) return false;
-    if (!canonical::spell(*pb, sb) || sb.empty()) return false;
+    if (!canonical::spell(*pa, sa, st.target_info()) || sa.empty()) return false;
+    if (!canonical::spell(*pb, sb, st.target_info()) || sb.empty()) return false;
     auto unspellable = [](const std::string& s) {
         return s.find("<expr>") != std::string::npos
                || s.find(canonical::kAliasDepthExceeded) != std::string::npos;
@@ -10158,7 +10158,7 @@ bool ref_is_rvalue(const Node* ref) {
 // name-based fallback ran whichever instance happened to exist (#895).
 bool patterns_match(const std::vector<const Node*>& a_param_types,
                     const std::vector<const Node*>& b_param_types,
-                    const std::unordered_set<std::string_view>& b_type_params,
+                    const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti,
                     bool a_trailing_pack = false,
                     bool b_trailing_pack = false,
                     bool func_partial_order = false,
@@ -10301,7 +10301,7 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
         }
         if (!deduce_pattern(*bp, *ap,
                              b_type_params, throwaway_mapping,
-                             throwaway_storage,
+                             throwaway_storage, ti,
                              /*arg_is_lvalue=*/false,
                              /*strict_partial_spec=*/true,
                              /*under_reference=*/false,
@@ -10348,7 +10348,7 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
         std::vector<NodePtr> elem_storage;
         SubstitutionPackMap elem_packs;
         return deduce_pattern(b_elem, *a_elem, b_type_params,
-                              elem_mapping, elem_storage,
+                              elem_mapping, elem_storage, ti,
                               /*arg_is_lvalue=*/false,
                               /*strict_partial_spec=*/true,
                               /*under_reference=*/false, &elem_packs);
@@ -10434,7 +10434,7 @@ namespace {
 enum class PartialOrder { AMore, BMore, Equivalent, Unordered };
 
 PartialOrder partial_order(const Node& a, const Node& b,
-                           std::size_t call_args) {
+                           std::size_t call_args, const target::TargetInfo& ti) {
     std::vector<const Node*> a_params, b_params;
     std::unordered_set<std::string_view> a_tp, b_tp;
     bool a_var = false, b_var = false;
@@ -10465,7 +10465,7 @@ PartialOrder partial_order(const Node& a, const Node& b,
     // pack left unordered (H3), not to re-decide ones that resolved
     // before.
     if (trimmed) {
-        const PartialOrder whole = partial_order(a, b, SIZE_MAX);
+        const PartialOrder whole = partial_order(a, b, SIZE_MAX, ti);
         if (whole == PartialOrder::AMore || whole == PartialOrder::BMore) {
             return whole;
         }
@@ -10504,11 +10504,11 @@ PartialOrder partial_order(const Node& a, const Node& b,
     // `g(U&&)`. Under the full rule the two absorb each other: the pair
     // is EQUIVALENT (and so are `f(T)` / `f(T&)`, `f(T)` / `f(const
     // T&)`), and only the rank vectors or a /11 pack can still decide.
-    const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp,
+    const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp, ti,
                                             a_var, b_var,
                                             /*func_partial_order=*/true,
                                             /*one_sided_ref_strip=*/true);
-    const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp,
+    const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp, ti,
                                             b_var, a_var,
                                             /*func_partial_order=*/true,
                                             /*one_sided_ref_strip=*/true);
@@ -10521,27 +10521,28 @@ PartialOrder partial_order(const Node& a, const Node& b,
 }  // namespace
 
 bool is_more_specialized(const Node& a, const Node& b,
-                         std::size_t call_args) {
-    return partial_order(a, b, call_args) == PartialOrder::AMore;
+                         const target::TargetInfo& ti, std::size_t call_args) {
+    return partial_order(a, b, call_args, ti) == PartialOrder::AMore;
 }
 
 bool partial_order_equivalent(const Node& a, const Node& b,
+                              const target::TargetInfo& ti,
                               std::size_t call_args) {
-    return partial_order(a, b, call_args) == PartialOrder::Equivalent;
+    return partial_order(a, b, call_args, ti) == PartialOrder::Equivalent;
 }
 
 bool patterns_more_specialized(
     const std::vector<const Node*>& a_args,
     const std::unordered_set<std::string_view>& a_type_params,
     const std::vector<const Node*>& b_args,
-    const std::unordered_set<std::string_view>& b_type_params) {
+    const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti) {
     // No arity guard: `patterns_match` refuses unequal lists itself
     // unless a trailing pack absorbs the surplus, and that is exactly
     // the case the guard used to lose — `Q<A, B, Bs...>` vs
     // `Q<A, Bs...>` (3 vs 2 written arguments) came out unordered and
     // the pair's query got the primary.
-    const bool b_absorbs_a = patterns_match(a_args, b_args, b_type_params);
-    const bool a_absorbs_b = patterns_match(b_args, a_args, a_type_params);
+    const bool b_absorbs_a = patterns_match(a_args, b_args, b_type_params, ti);
+    const bool a_absorbs_b = patterns_match(b_args, a_args, a_type_params, ti);
     return b_absorbs_a && !a_absorbs_b;
 }
 
@@ -10551,10 +10552,11 @@ bool deduce_pattern_public(
     const std::unordered_set<std::string_view>& type_param_names,
     SubstitutionMap& out_mapping,
     std::vector<NodePtr>& owned_storage,
+    const target::TargetInfo& ti,
     bool strict_partial_spec,
     SubstitutionPackMap* out_pack_mapping) {
     return deduce_pattern(pattern, arg, type_param_names,
-                           out_mapping, owned_storage,
+                           out_mapping, owned_storage, ti,
                            /*arg_is_lvalue=*/false,
                            strict_partial_spec,
                            /*under_reference=*/false,
@@ -10567,7 +10569,7 @@ namespace keydbg {
 // CPPLET_DBG_KEYS miss explainer and nothing else. The speller itself
 // stays private to this TU.
 bool spell_as_registered(const Node& n, bool strip_defaults,
-                         std::string& out) {
-    return spell_instance_key(n, KeyPath::Leaf, strip_defaults, out);
+                         std::string& out, const target::TargetInfo& ti) {
+    return spell_instance_key(n, KeyPath::Leaf, strip_defaults, out, ti);
 }
 }  // namespace keydbg

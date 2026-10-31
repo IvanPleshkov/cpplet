@@ -1307,8 +1307,9 @@ bool decl_takes_owner_prefix(const ::Declaration& d, const Contract& c) {
 }
 }  // namespace
 
-Contract registry_key() {
+Contract registry_key(const target::TargetInfo& ti) {
     Contract c;
+    c.target_info = &ti;
     c.alias = Contract::Alias::PeelAny;
     c.defaults = Contract::Defaults::AsWritten;
     c.qualify_owner_class = true;
@@ -1316,8 +1317,8 @@ Contract registry_key() {
     return c;
 }
 
-Contract scope_walk_path() {
-    Contract c = registry_key();
+Contract scope_walk_path(const target::TargetInfo& ti) {
+    Contract c = registry_key(ti);
     // cb105 / a09d620: a class-scope alias keeps its literal name in a
     // scope-walk path component. Wired by A2 (#1049): overload.cpp's
     // `spell_tid_canonical` runs the engine under this preset.
@@ -1325,8 +1326,8 @@ Contract scope_walk_path() {
     return c;
 }
 
-Contract as_registered(Contract::Path path, bool strip_defaults) {
-    Contract c = registry_key();
+Contract as_registered(const target::TargetInfo& ti, Contract::Path path, bool strip_defaults) {
+    Contract c = registry_key(ti);
     // #405 asked for `Alias::PeelNone` here: the key had to reproduce
     // the string the registry filed, ALIAS NAMES INCLUDED. The reason
     // was never that an alias name is part of type identity — it is
@@ -1386,8 +1387,8 @@ Contract as_registered(Contract::Path path, bool strip_defaults) {
 // `_arg_strip_filled`: the scope-walk contract plus the CB-135
 // receiver-key retry policy. `Path::LeafHead` is the "receiver's own
 // head is keyed bare, nested heads keep their path" rule those copies
-Contract scope_walk_fill() {
-    Contract c = scope_walk_path();
+Contract scope_walk_fill(const target::TargetInfo& ti) {
+    Contract c = scope_walk_path(ti);
     c.defaults = Contract::Defaults::Fill;
     c.fill_gap = Contract::FillGap::StopAtFirstGap;
     c.path = Contract::Path::LeafHead;
@@ -1395,8 +1396,8 @@ Contract scope_walk_fill() {
     return c;
 }
 
-Contract scope_walk_strip() {
-    Contract c = scope_walk_path();
+Contract scope_walk_strip(const target::TargetInfo& ti) {
+    Contract c = scope_walk_path(ti);
     c.defaults = Contract::Defaults::Strip;
     return c;
 }
@@ -1405,8 +1406,8 @@ Contract scope_walk_strip() {
 // (CB-T4.5). Registry key, verbatim leaf head at EVERY TemplateId
 // depth, fill at every depth, and the one fallback the copy had: a
 // head with no resolved primary spells plainly.
-Contract lookup_fill() {
-    Contract c = registry_key();
+Contract lookup_fill(const target::TargetInfo& ti) {
+    Contract c = registry_key(ti);
     c.defaults = Contract::Defaults::Fill;
     c.fill_gap = Contract::FillGap::Exact;
     c.head_verbatim = true;
@@ -1420,8 +1421,8 @@ Contract lookup_fill() {
 // `spell_arg` (`DefaultsAt::TopOnly`); A9b retired that datum on a
 // byte-identical 1492-unit + 230-std capture A/B, so the fill now
 // acts at every depth here too.
-Contract ir_fill() {
-    Contract c = registry_key();
+Contract ir_fill(const target::TargetInfo& ti) {
+    Contract c = registry_key(ti);
     c.defaults = Contract::Defaults::Fill;
     c.fill_gap = Contract::FillGap::Exact;
     c.head_verbatim = true;
@@ -1437,8 +1438,8 @@ Contract ir_fill() {
 // recursion strips; the head is verbatim, truncated to the leaf at the
 // top and kept whole (`std::allocator<int>`) below; an unusable head
 // fails at the top and spells plainly below.
-Contract ir_strip() {
-    Contract c = registry_key();
+Contract ir_strip(const target::TargetInfo& ti) {
+    Contract c = registry_key(ti);
     c.defaults = Contract::Defaults::Strip;
     c.head_verbatim = true;
     c.path = Contract::Path::LeafHead;
@@ -1491,7 +1492,8 @@ bool spell_memo_usable() {
 // when it is usable. The returned tree is borrowed: from the scope's
 // `owned` store (released by the outermost spelling entry, as before)
 // or from the memo (released when the memo scope closes).
-const Node* reduce_arg_memo(InstanceLookupState& env, const Node& a) {
+const Node* reduce_arg_memo(InstanceLookupState& env, const Node& a,
+                            const target::TargetInfo& ti) {
     if (!spell_memo_usable()) {
         return keep_reduced(env, env.reduce_arg(env.ctx, a));
     }
@@ -1502,8 +1504,8 @@ const Node* reduce_arg_memo(InstanceLookupState& env, const Node& a) {
             std::string s1, s2;
             if (bool(again) != bool(it->second)
                 || (again
-                    && (spell_impl(*again, s1, registry_key(), Pos::Arg)
-                            != spell_impl(*it->second, s2, registry_key(),
+                    && (spell_impl(*again, s1, registry_key(ti), Pos::Arg)
+                            != spell_impl(*it->second, s2, registry_key(ti),
                                           Pos::Arg)
                         || s1 != s2))) {
                 spell_memo_mismatch("reduce_arg", a);
@@ -1546,15 +1548,15 @@ bool spell_state_quiescent() {
            && member_expansion_active().empty();
 }
 
-bool spell(const Node& n, std::string& out) {
+bool spell(const Node& n, std::string& out, const target::TargetInfo& ti) {
     if (instance_lookup().spell_depth != 0 || !spell_memo_usable()) {
-        return spell_impl(n, out, registry_key(), Pos::Arg);
+        return spell_impl(n, out, registry_key(ti), Pos::Arg);
     }
     auto it = g_spell_memo->spelled.find(n.serial);
     if (it != g_spell_memo->spelled.end()) {
         if (spell_memo_verify()) {
             std::string again;
-            const bool ok = spell_impl(n, again, registry_key(), Pos::Arg);
+            const bool ok = spell_impl(n, again, registry_key(ti), Pos::Arg);
             if (ok != it->second.first || again != it->second.second) {
                 spell_memo_mismatch("spell", n);
             }
@@ -1564,7 +1566,7 @@ bool spell(const Node& n, std::string& out) {
     }
     const std::uint64_t events = g_spell_events;
     std::string mine;
-    const bool ok = spell_impl(n, mine, registry_key(), Pos::Arg);
+    const bool ok = spell_impl(n, mine, registry_key(ti), Pos::Arg);
     out += mine;
     if (g_spell_events == events) {
         g_spell_memo->spelled.emplace(n.serial,
@@ -1641,7 +1643,7 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
     // function so a nested alias-template arg keeps reducing.
     SpellEntry entry;
     if (InstanceLookupState& env = instance_lookup(); env.reduce_arg) {
-        if (const Node* reduced = reduce_arg_memo(env, a)) {
+        if (const Node* reduced = reduce_arg_memo(env, a, *c.target_info)) {
             const std::size_t pre = out.size();
             if (spell_impl(*reduced, out, c, pos) && out.size() > pre) {
                 return true;
@@ -1900,7 +1902,7 @@ namespace {
 // placeholder that used to fill such a position: the caller now refuses
 // the request instead of filing a key with no identity). A kind wider
 // than 64 bits does not fit the speller's `int64_t` and declines too.
-std::optional<target::IntKind> nttp_cast_target(const Node& t) {
+std::optional<target::IntKind> nttp_cast_target(const Node& t, const target::TargetInfo& ti) {
     const Node* b = &t;
     // `const int` / `volatile int` as a cast target: peel to the
     // builtin, matching the QualifiedType leg of the spellers.
@@ -1910,7 +1912,7 @@ std::optional<target::IntKind> nttp_cast_target(const Node& t) {
     }
     const std::optional<target::IntKind> k = semantics::int_kind_of(*b);
     if (!k || !semantics::int_kind_fits_folder(
-                  *k, semantics::compilation_target())) {
+                  *k, ti)) {
         return std::nullopt;
     }
     return k;
@@ -1925,7 +1927,7 @@ std::optional<target::IntKind> nttp_cast_target(const Node& t) {
 // #1228 they collapsed onto one `<expr>` key instead). Returns false
 // for anything not a pure integer constant (e.g. an unsubstituted
 // NameRef) — the caller then falls back to its prior behaviour.
-bool eval_const_nttp(const Node& n, std::int64_t& out) {
+bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo& ti) {
     switch (n.kind) {
         case NodeKind::IntegerLit:
             out = n.int_value;
@@ -1935,7 +1937,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
             return true;
         case NodeKind::ParenExpr:
             if (n.children.size() != 1 || !n.children[0]) return false;
-            return eval_const_nttp(*n.children[0], out);
+            return eval_const_nttp(*n.children[0], out, ti);
         case NodeKind::SizeofType:
         case NodeKind::SizeofExpr: {
             // `sizeof(int)` / `alignof(int)` as an NTTP argument, and
@@ -1949,7 +1951,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
             // `sizeof` so key and runtime value agree.
             if (n.children.size() != 1 || !n.children[0]) return false;
             const std::int64_t sz =
-                semantics::sizeof_of_type_ast(*n.children[0]);
+                semantics::sizeof_of_type_ast(*n.children[0], ti);
             if (sz < 0) return false;
             out = sz;
             return true;
@@ -1977,7 +1979,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
             if (!args.children.empty()) return false;
             // Rejects `void()` (and anything else with no width), which
             // is not a value an NTTP can hold.
-            if (semantics::sizeof_of_type_ast(callee) < 0) return false;
+            if (semantics::sizeof_of_type_ast(callee, ti) < 0) return false;
             out = 0;
             return true;
         }
@@ -2000,18 +2002,18 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
                 return false;
             }
             const std::optional<target::IntKind> tgt =
-                nttp_cast_target(*n.children[0]);
+                nttp_cast_target(*n.children[0], ti);
             if (!tgt) return false;
             std::int64_t v;
-            if (!eval_const_nttp(*n.children[1], v)) return false;
+            if (!eval_const_nttp(*n.children[1], v, ti)) return false;
             out = semantics::convert_to_int_kind(
-                v, *tgt, semantics::compilation_target());
+                v, *tgt, ti);
             return true;
         }
         case NodeKind::UnaryOp: {
             if (n.children.size() != 1 || !n.children[0]) return false;
             std::int64_t v;
-            if (!eval_const_nttp(*n.children[0], v)) return false;
+            if (!eval_const_nttp(*n.children[0], v, ti)) return false;
             switch (n.punct_id) {
                 case PunctuatorId::Minus:      out = -v;  return true;
                 case PunctuatorId::Plus:       out =  v;  return true;
@@ -2025,8 +2027,8 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
                 return false;
             }
             std::int64_t a, b;
-            if (!eval_const_nttp(*n.children[0], a)
-                || !eval_const_nttp(*n.children[1], b)) return false;
+            if (!eval_const_nttp(*n.children[0], a, ti)
+                || !eval_const_nttp(*n.children[1], b, ti)) return false;
             switch (n.punct_id) {
                 case PunctuatorId::Plus:         out = a + b;  return true;
                 case PunctuatorId::Minus:        out = a - b;  return true;
@@ -2948,7 +2950,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // reduction that is itself a `decltype` is not an answer.
             if (InstanceLookupState& env = instance_lookup();
                 env.reduce_arg) {
-                const Node* reduced = reduce_arg_memo(env, n);
+                const Node* reduced = reduce_arg_memo(env, n, *c.target_info);
                 if (reduced && reduced->kind != NodeKind::DecltypeExpr) {
                     const std::size_t pre = out.size();
                     if (spell_impl(*reduced, out, c, pos)
@@ -3035,7 +3037,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // distinct canonical keys (`Sum<3>`, `Sum<2>`, …) instead of
             // collapsing under a shared `<expr>`.
             std::int64_t v;
-            if (eval_const_nttp(n, v)) {
+            if (eval_const_nttp(n, v, *c.target_info)) {
                 out += std::to_string(v);
                 return true;
             }
@@ -3081,7 +3083,8 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 // registry-key contract and two are on the scope-walk one, and
 // merging those is A2.
 
-bool spell_head_verbatim(const Node& n, std::string& out) {
+bool spell_head_verbatim(const Node& n, std::string& out,
+                         const target::TargetInfo&) {
     out.append(n.text.data(), n.text.size());
     return true;
 }
@@ -3098,12 +3101,12 @@ const Node& template_id_head_leaf(const Node& head) {
 bool spell_template_id(const Node& head_leaf,
                        const std::vector<const Node*>& args,
                        SpellRef spell_head, SpellRef spell_arg,
-                       std::string& out) {
-    if (!spell_head(head_leaf, out)) return false;
+                       std::string& out, const target::TargetInfo& ti) {
+    if (!spell_head(head_leaf, out, ti)) return false;
     out += '<';
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (i) out += ", ";
-        if (!args[i] || !spell_arg(*args[i], out)) return false;
+        if (!args[i] || !spell_arg(*args[i], out, ti)) return false;
     }
     out += '>';
     return true;
@@ -3111,13 +3114,13 @@ bool spell_template_id(const Node& head_leaf,
 
 bool spell_template_id(const Node& head_leaf, const Node* arg_list,
                        SpellRef spell_head, SpellRef spell_arg,
-                       std::string& out) {
+                       std::string& out, const target::TargetInfo& ti) {
     std::vector<const Node*> args;
     if (arg_list) {
         args.reserve(arg_list->children.size());
         for (const auto& c : arg_list->children) args.push_back(c.get());
     }
-    return spell_template_id(head_leaf, args, spell_head, spell_arg, out);
+    return spell_template_id(head_leaf, args, spell_head, spell_arg, out, ti);
 }
 
 
