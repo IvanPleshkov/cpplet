@@ -630,9 +630,11 @@ all fixed under #291, listed for the record.
 
 ### (a) — immutable after initialization
 
-- `size_t_builtin_node()` (src/semantics/overload.cpp:1161): a
-  synthesized `BuiltinType(unsigned long)` node built once, read-only
-  thereafter. Keyword/dispatch tables throughout are `const` /
+- `size_t_builtin_node()` (src/semantics/overload.cpp): one synthesized
+  `BuiltinType` per integer KIND (the compilation target's `size_type`
+  picks the slot, #2300 T2), each built once and read-only thereafter —
+  the node depends on the kind only, so no target's answer leaks into
+  another's. Keyword/dispatch tables throughout are `const` /
   `constexpr`.
 
 The preprocessor, lexer, IR lowerer, and interpreter hold NO

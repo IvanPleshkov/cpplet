@@ -1,9 +1,9 @@
 // #2300 T1 target corpus — `std::ptrdiff_t` (the target's
 // `__PTRDIFF_TYPE__`) IS the type of a pointer difference ([expr.add]/5,
 // [support.types.layout]/2): `long` on x86_64, `int` on i386. Checked by
-// clang++ and g++ for both triples (tools/target-oracle.sh); skipped under
-// cpplet on #2290 (`p - q` is typed `int` in both layers) — the std/ side
-// is right, the compiler's is not. Returns 42 when every check held.
+// clang++ and g++ for both triples (tools/target-oracle.sh) and by cpplet
+// since T2 fixed #2290 (`p - q` was typed `int` in both layers; see also
+// target_t2_issue2290_ptrdiff). Returns 42 when every check held.
 #include <cstddef>
 
 template <class A, class B> struct same { static constexpr bool value = false; };

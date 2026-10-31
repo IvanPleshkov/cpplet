@@ -28,9 +28,9 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 // <cstddef>: the types of `sizeof` and of a pointer difference.
 static_assert(same<std::size_t, decltype(sizeof 0)>::value, "size_t");
 static_assert(same<std::size_t, unsigned T_P>::value, "size_t is the target's");
-// (That ptrdiff_t IS a pointer difference's type is target_t1_ptrdiff_type,
-// skipped on #2290; the global C names after <stddef.h> are
-// target_t1_global_c_names, skipped on #2301.)
+// (That ptrdiff_t IS a pointer difference's type is target_t1_ptrdiff_type;
+// the global C names after <stddef.h> are target_t1_global_c_names,
+// skipped on #2301.)
 static_assert(same<std::ptrdiff_t, T_P>::value, "ptrdiff_t is the target's");
 // clang's own i386 max_align_t is 8-aligned and 24 bytes (a documented
 // divergence; cpplet follows g++). Its std/ run has cpplet's facts.

@@ -18,14 +18,17 @@ namespace driver {
 namespace {
 
 // #2300 — THE gate a later target step lifts. Until the consumers migrate
-// (docs/design/target-abi.md §8: literal typing T2, IR types T3, layout
-// T4, the executor T5/T7), every phase still answers LP64 questions with
-// LP64 literals, so compiling for any other description would SILENTLY
-// give x86_64 answers (`sizeof(long)` 8 under i386) — a substitution §0
-// decision 5 forbids. A non-default target is therefore accepted only by
-// `--dump-target` and `--dump-predefined-macros` (T1), which read nothing
-// but the description itself — the preprocessor is the one consumer that
-// has migrated, and the dump stops before anything else runs.
+// (docs/design/target-abi.md §8: IR types T3, layout T4, the executor
+// T5/T7), a phase still answers LP64 questions with LP64 literals, so
+// compiling for any other description would SILENTLY give x86_64 answers
+// (`sizeof(void*)` 8 under i386) — a substitution §0 decision 5 forbids.
+// The preprocessor (T1) and semantics' data-model rules (T2) have
+// migrated, but no mode that runs them stops before an unmigrated stage
+// (the AST layout engine of constraint.cpp, the lexer's literal payload
+// encoding — design §3.1, T2 decisions). A non-default target is
+// therefore accepted only by `--dump-target` and
+// `--dump-predefined-macros`, which read nothing but the description
+// itself.
 bool compilation_supports(const target::Target& t) {
     return &t == &target::default_target();
 }

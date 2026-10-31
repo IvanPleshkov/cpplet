@@ -57,6 +57,31 @@ semantic passes reach it through the compilation context, and the IR
 "current target" — two compilations of different targets in one process
 must work (the harness runs many tests in one process, #906).
 
+**As landed (T2): the semantics compilation context is the
+`SymbolTable`.** It is constructed FROM the target (`SymbolTable
+st(target)` — no default constructor; the self-interp probes name
+`target::default_target()` themselves, as they already did for
+`lower_to_ir`) and exposes `st.target()`. The semantic rules of §3.1 take
+the `TargetInfo` as an explicit argument. What is NOT threaded is a
+handful of context-free entry points that have no `SymbolTable` and are
+called from everywhere — the constant folder (`try_fold_constant` and
+family, 19 call sites in 9 files), the canonical key speller
+(`canonical::spell`, 48 call sites in 13 files, recursing through
+`substitute`), and the AST `sizeof` (`sizeof_of_type_ast`, 15 sites).
+Those read `semantics::compilation_target()`, which the SymbolTable
+INSTALLS for its own lifetime (an RAII binding that nests and restores,
+src/semantics/builtin_kinds.h): every pass, lowering and the
+context-free helpers of one compilation see that compilation's target,
+and sequential or nested compilations of different targets each see
+their own. A read with no SymbolTable alive is a loud internal error,
+never a default — so this is not a "current target" in the sense this
+section forbids (a process-wide default a consumer could fall back to),
+but the compilation context made reachable from code that has no handle
+on it, exactly as `canonical::InstanceLookupScope` already is. Threading
+an explicit `TargetInfo&` through the speller and the substituter
+instead would change ~80 signatures and every recursion inside them for
+no difference in what any caller can observe.
+
 ## 3. `TargetInfo` — the language-neutral layer
 
 `TargetInfo` is **data**, not behaviour: a plain struct built by the
@@ -141,6 +166,95 @@ integer-literal typing ([lex.icon]/3, the base-dependent ladder), enum
 underlying types ([dcl.enum]/7). Each of these exists today in 2–4
 copies with the LP64 answer folded in; each becomes ONE function in
 semantics over `IntKind` that asks `TargetInfo` only for widths.
+
+**As landed (T2).** src/semantics/builtin_kinds.{h,cpp}:
+
+- THE mapping: `int_kind_of(BuiltinType)` / `float_kind_of` and the
+  inverse `int_kind_type_node` / `float_kind_type_node`.
+  `std::float32_t` / `std::float64_t` have no kind of their own (they are
+  distinct TYPES); for a representation question `float_kind_of` answers
+  the kind whose format they have, and only when the target's `float` /
+  `double` has exactly that format.
+- The rules: `promoted_int_kind` ([conv.prom]/1-2, /6),
+  `promoted_bit_field_kind` ([conv.prom]/5), `usual_arithmetic_int_kind`
+  ([expr.arith.conv]/1.5, the 1.5.4 leg by `int_kind_holds_all_of`, a
+  width comparison), `integer_literal_kind` ([lex.icon]/3, Table 8),
+  `floating_literal_kind_of`, `character_literal_kind_of`,
+  `unfixed_enum_underlying_kind` ([dcl.enum]/7) and the value helpers
+  the constant folder needs (`convert_to_int_kind`,
+  `int_kind_holds_value`). Kind algebra that is the same on every target
+  (`unsigned_counterpart` / `signed_counterpart`) moved into target.h,
+  replacing the two private copies in src/target/.
+- The lexer keeps the two literal facts [lex.icon]/3 needs besides `u` /
+  `l` / `ll`: the base and the `z` suffix (`Node::int_literal_form`,
+  `kIntLitNonDecimal` / `kIntLitSizeSuffix`; `z` used to collapse into
+  `l`). A literal the folder SYNTHESISES carries the suffix that names
+  its kind exactly (`stamp_int_literal_kind`).
+- The five AST width tables, deleted: the constant folder's `IntTy {I32,
+  U32, I64, U64}` model with `promoted_ity` / `literal_ity` /
+  `narrow_to_builtin`'s width switch (fold_constants.cpp); the AST
+  `sizeof` table `sizeof_of_type_ast` (now `builtin_sizeof`); the key
+  speller's `nttp_cast_target` / `nttp_narrow` (canonical_name.cpp); the
+  narrowing validator's `classify_builtin` LP64 table (floating
+  precisions are now the format's digits, so `long double` is judged);
+  the enumerator ladder's "long is 64-bit here". The copies of the
+  rules, deleted and routed: deduce.cpp's keyword-ordinal ladder
+  (`arith_rank_of` / `arith_stays_unsigned` / `make_canonical_arith` —
+  its 1.5.4 leg was "higher rank wins", wrong even on LP64 for `long long
+  + unsigned long`) and its literal typing; overload.cpp's
+  `is_integral_promotion` / `is_unsigned_int` (plain `char` hard-wired
+  signed) and its static `unsigned long` size_t node;
+  validate_ambiguous_calls.cpp's `Arith` table with its own promotion and
+  literal rule; intrinsics.cpp's signedness table (`is_signed<wchar_t>`
+  was false); lower_class_init.cpp's scalar identity table; the `size_t`
+  synthesis in specialize.cpp and lower_type.cpp.
+- The IR reaches the same rules through `ir::int_type_of_kind` /
+  `float_type_of_kind` (ir.h) — the seam T3 turns into `types.int_t(k)`:
+  lower_type's BuiltinType arm (its keyword -> width table is gone), every
+  literal typing (IntegerLit, FloatLit — #2289 —, the three constexpr-init
+  folds that typed a literal `int` whatever its suffix, `lower_for_fold`),
+  `sizeof` / `std::size_t`, `p - q` (#2290) and the enumerator fallback.
+  IR identity is unchanged (`Int{bits, sgn}`), and so are the IR-side
+  rules over IR types (`arith_conv.h`, `second_standard_conversion_rank`,
+  the IR -> AST reading in lower_class_init.cpp): they read `.bits` and
+  are T3's.
+
+Decisions (2026-10-31):
+
+- An enumeration with no fixed type is stored in the FIRST type of the
+  int / unsigned / long / unsigned long / long long / unsigned long long
+  ladder that holds every enumerator — the pre-T2 choice, now by width.
+  That type is also the [conv.prom]/3 promotion (the ladder kinds have
+  full-width ranges, so the first one holding the enumerators holds the
+  enumeration's value range), so storage and promotion share one answer.
+  g++ and clang instead store an all-non-negative enumeration in the
+  first UNSIGNED type that holds it (`enum { a = 1 }` is `unsigned int`,
+  `enum { a = 1LL << 32 }` `unsigned long`); `std::underlying_type` is
+  observably different there, on every target alike. Separating storage
+  from promotion needs the IR to promote enumeration operands by the
+  enumeration's range rather than by its storage type (T3), so it is a
+  separate defect, reported with T2; the corpus pins only the cases both
+  readings agree on.
+- A literal no standard candidate holds (`18446744073709551615` with no
+  suffix) would need an extended integer type ([lex.icon]/4); it gets the
+  first unsigned counterpart of a candidate that holds it — the pre-T2
+  answer and g++'s "integer constant is so large that it is unsigned".
+- A user-defined literal is a call: the constant folder no longer folds
+  `13_x` to 13.
+- **`compilation_supports` stays closed for i386** (src/driver/run.cpp).
+  With the gate opened locally, every T2 corpus file passes its i386
+  static_asserts under `--target=i386-unknown-linux-gnu --dump-tree-ir`
+  except the ones that reach layout: `sizeof(void*)` is still 8 (the IR's
+  `type_layout`, T3/T4). No frontend-only mode is target-correct either:
+  `--dump-resolved-ast` runs constraint.cpp's AST layout engine
+  (`layout_of_simple_class`: alignment = size, an LP64 rule —
+  `alignof(long long)` is 4 on i386) in every `requires` / concept
+  `sizeof` atom, and the earlier modes (`--dump-ast`, `--dump-symbols`)
+  still run the lexer's character-literal payload encoding (D12: `L` is
+  4-byte UTF-32 by a hand table, right for both x86 descriptions but
+  not derived from the target) — and none of them could show a T2 answer
+  the corpus checks. T4 (one layout engine) is the first step that can
+  open a frontend mode.
 
 ### 3.2 The preprocessor publishes the target
 
@@ -483,7 +597,7 @@ both triples from the first consumer step on.
 |---|---|---|
 | **T0** | `src/target/`: `TargetInfo`, the registry, the two descriptions, `--target=<triple>` (default x86_64-linux-gnu), `Compiler` owns the `Target`, `Module` carries it. No consumer changes; a non-default target is accepted only by `--dump-target`. Corpus: the `--dump-target` file per triple + `tools/target-oracle.sh` (clang and g++, in CI). | — |
 | **T1** | `predefine_macros`; std/ numeric headers derive from macros. | #2295, #2296 |
-| **T2** | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. | #2289 (semantics half), #2290, #2299 |
+| **T2** ✓ | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. *Landed (§3.1 "As landed (T2)"): src/semantics/builtin_kinds.{h,cpp}; the IR asks the same rules through `ir::int_type_of_kind` without changing IR identity; corpus `tests/unit/tree_interp/target_t2_*.in`; the driver gate stays closed for i386.* | #2289 (semantics half — and the IR's literal typing, which no longer needs T3), #2290, #2299 |
 | **T3** | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. | #2292, #2289 |
 | **T4** | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. | #2291 (size); `offsetof` (#2297) folds from this engine once `__builtin_offsetof` resolves |
 | **T5** | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). | #2293 |
