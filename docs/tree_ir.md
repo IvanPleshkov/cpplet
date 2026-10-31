@@ -52,8 +52,18 @@ compile-time eval site).
   source. Backends emit errors when they hit one during execution.
   Lets us extend lowering coverage incrementally without blocking
   end-to-end work.
-- **Target-independent IR.** Layout (alignment, byte offsets, packing)
-  is a backend concern. IR uses field indices for struct access.
+- **IR identity is target-independent; IR contents belong to the
+  module's target** (docs/design/target-abi.md §5, #2300). A type is
+  identified by what it IS — an integer or floating type by its
+  `target::IntKind` / `FloatKind` (`long` and `long long` are two types
+  on every target), a class by its `Class` — never by a width. What a
+  type's values look like is a fact of the module's target
+  (`Module::target`): widths, signedness, formats, sizes and alignments
+  are asked of `TargetInfo` (`int_value_bits`, `type_byte_size`, …), and
+  the contents folded from them during lowering (`sizeof`, `alignof`,
+  class layouts) are that target's — legitimately, since one module is
+  lowered for one target, the way clang's AST is target-specific. IR
+  uses field indices for struct access.
 - **`ir::Backend` abstract interface** with `compile_module()` +
   `evaluate(fn, args) → Value`. The interface is kept intentionally
   small so swapping in an additional backend later is mechanical —

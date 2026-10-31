@@ -19,7 +19,7 @@ memory-model half of any native backend (nothing thrown away), and milestone
 scalar AND per subobject: a struct is a `Value` whose payload is a heap
 `ValueList` of its fields (bases are leading `fields` entries,
 lower_type.cpp:75–89), an array likewise. Class layout has ONE owner,
-`type_byte_size` / `field_byte_offset` (lower_type.cpp:45 / :80): no padding
+`type_byte_size` / `field_byte_offset` (lower_type.cpp; since #2300 T3 over the module's `TargetInfo`): no padding
 (#785), a pointer is 8, a union SUMS its members (probe w98-union-size:
 `sizeof(union{int; double;})` = 12, clang 8).
 

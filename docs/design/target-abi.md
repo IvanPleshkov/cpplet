@@ -222,7 +222,8 @@ semantics over `IntKind` that asks `TargetInfo` only for widths.
   IR identity is unchanged (`Int{bits, sgn}`), and so are the IR-side
   rules over IR types (`arith_conv.h`, `second_standard_conversion_rank`,
   the IR -> AST reading in lower_class_init.cpp): they read `.bits` and
-  are T3's.
+  are T3's. *(Done in T3: the seam is `types.int_t(k)` / `float_t(k)`
+  and the IR-side copies are gone — §5 "As landed (T3)".)*
 
 Decisions (2026-10-31):
 
@@ -239,7 +240,9 @@ Decisions (2026-10-31):
   from promotion needs the IR to promote enumeration operands by the
   enumeration's range rather than by its storage type (T3), so it is a
   separate defect, reported with T2; the corpus pins only the cases both
-  readings agree on.
+  readings agree on. *Superseded in T3 (#2314, §5 "As landed (T3)"):
+  storage follows the target's `EnumUnderlyingPolicy`, the promotion is
+  `unfixed_enum_promoted_kind`, and the IR promotes by the range.*
 - A literal no type of its candidate list can represent
   (`9223372036854775808`, `18446744073709551615` without `u`, with or
   without `l` / `ll`; `2147483648z` on ILP32) is **ill-formed**
@@ -515,6 +518,150 @@ the code ahead of its first caller.
   independent, IR **contents** (folded sizes, layouts) belong to the
   module's target.
 
+**As landed (T3).** IR identity is the kind; every width is the
+module's target's.
+
+- `ir::Type` (ir.h): `IntPayload { IntKind kind; field_bits;
+  has_enum_promotion; enum_promotion }`, `FloatPayload { FloatKind kind }`.
+  `TypeArena::int_t(bits, sgn)` / `float_t(bits)` are deleted, replaced
+  by `int_t(IntKind)` (`int_t(Bool)` is the `Bool` type, so every kind
+  has an answer) and `float_t(FloatKind)`. Two decorations are SOURCE
+  facts, part of the identity, and never target facts:
+  `bit_field_t(k, bits)` / `enum_bit_field_t` ([class.bit]: a field
+  declared narrower than its kind — a store truncates to it, [conv.prom]/5
+  promotes by it, a field of enumeration type promotes as its enumeration
+  does) and `unfixed_enum_t(storage, promoted)` ([conv.prom]/3, below).
+  T2's seam `ir::int_type_of_kind` / `float_type_of_kind` is gone — every
+  caller asks `types.int_t(k)` / `types.float_t(k)`.
+- The target facts of an IR scalar type have ONE set of readers (ir.h):
+  `int_value_bits(ti, t)` (the bit-field's width, else the kind's
+  `width_bits`), `int_value_signed`, `same_int_rep` (a REPRESENTATION
+  question — does a conversion between the two change the bits?),
+  `float_format_of`, `is_single_precision`. Identity questions ask
+  `same_int_kind_identity` (the kind and the enum decoration, not the
+  bit-field width — the type of `s.bf` is its declared type,
+  [class.bit]/1) and the float kind. The split is deliberate: a `(long
+  long)l` cast on LP64 emits no `Convert` (one representation) and still
+  has the destination's identity (the cast restamps), while `operator
+  long` and `operator long long` are two destinations (callable_select.cpp
+  `same_scalar_destination`, lower_byval.cpp's `same_destination`,
+  lower_internal.h `same_scalar_type`, lower_class_init.cpp
+  `lowers_exactly_to` / `conversion_yields_exactly`). Where a site asked
+  "do the widths differ?" to decide a `Convert` or a temporary (a cast,
+  [dcl.init.ref]/5's one-sided arithmetic-temporary rule), it asks
+  `same_int_rep` / the format — the behaviour on x86_64 is unchanged.
+- `--dump-tree-ir` prints the kind: `(Int long)`, `(Int unsigned int :
+  3)`, `(Int unsigned int promotes int)`, `(Float long double)`, so the
+  dump reads the same for every target. 105 unit goldens were re-blessed;
+  each diff was checked mechanically to be ONLY the spelling (every kind
+  mapped back to its x86_64 width spelling reproduces the old golden
+  byte for byte).
+- `typeid` (lower_expr.cpp `spell_runtime_type`), the executor's
+  diagnostics (`render_type`) and the IR's overload re-pick
+  (callable_select.cpp: the CB-115 exact-match tie-break,
+  `types_structurally_match`) answer from the kind — #2292 is fixed by
+  construction (`typeid(long) == typeid(long long)` was true; `V(const
+  long&)` / `V(const long long&)` tied on a `long long` argument, and
+  copy-initialisation reported "no viable constructor").
+- The IR-side copies of the rules, deleted (file:line at b174c3f5):
+  `src/ir/arith_conv.h:27` `promoted_int_shape` ("everything narrower
+  than 32 bits → a 32-bit signed int") and `:54` `common_int_shape`
+  ("rank modelled by width"), `:98` the floating "greater width wins";
+  callable_select.cpp `:606` `second_standard_conversion_rank`'s
+  promotion arm ("to `Int(32, signed)` from an Int below 32 bits",
+  `:622` "Float(32) → Float(64)"); lower_operators.cpp `:2749` (the
+  shift's "sub-int → int32"), `:2929` (unary `+`), `:3055` (unary `-` /
+  `~`) and `:2220` (compound assignment's "E1 below 32 bits"); the
+  executor's re-derivations in interp_ops.cpp `:59` / `:269` / `:315`
+  (the same two width rules, through arith_conv.h); the IR → AST reading
+  in lower_class_init.cpp `:2980-3016` (an IR width → a keyword: 8 →
+  `char`, 64 → `long`, 128 → `long double` — #2131's residue); the width
+  spellings of `spell_runtime_type` (lower_expr.cpp `:3956`) and
+  `render_type` (cps_interp.cpp `:128`). Each is now a call of the ONE
+  rule: arith_conv.h maps an IR type to its kind (plus its decorations)
+  and asks `semantics::promoted_int_kind` / `promoted_bit_field_kind` /
+  `usual_arithmetic_int_kind` / `usual_arithmetic_float_kind` (new:
+  [expr.arith.conv]/1.4 with [conv.rank]/2, the extended kinds ranked by
+  their formats' value sets) with the module's target; the IR → AST
+  reading is `semantics::int_kind_type_node` / `float_kind_type_node`.
+  #2321 (an `unsigned long : 33` bit-field computed at 33 bits) is fixed
+  by this: the field keeps its kind, and `promoted_bit_field_kind` does
+  not promote it.
+- Every `.bits` read and width-keyed build asks the target — 39 builds
+  and 73 reads (grep lines) in 14 files at b174c3f5. The `int_t(32, true)` index
+  constants are `int_t(IntKind::Int)`; the data member pointer carrier
+  and its null / `&C::m` constants are the target's `ptrdiff_type` (the
+  Itanium representation, an offset); `initializer_list::end()`'s count
+  is `size_type`.
+- `type_byte_size` / `type_byte_align` / `field_byte_offset` /
+  `precompute_class_layouts` take the module's `TargetInfo`: a scalar's
+  size and alignment are `int_rep` / `float_rep`, a data pointer's and a
+  reference's `pointer_rep(Data)`, a function's `pointer_rep(Code)`, and
+  a dynamic class's own vptr is a data pointer of the target. The class
+  layout ALGORITHM is unchanged (it moves into `ItaniumCXXABI::layout` in
+  T4): only the target is threaded through it.
+- The executor (cps_interp.cpp, interp_ops.cpp) has no widths of its
+  own: `Machine::tinfo()` is `module_->target.info`, and `apply_bin_op`
+  / `apply_unary_op` / `ptr_elem_bytes` take it. The wrap of a result
+  (`narrow_int`), the signed / unsigned decision of a comparison or a
+  division (`common_int_shape`), a shift's width, a `Convert` to an
+  integer (`int_value_bits` / `int_value_signed`), the rounding to single
+  precision (`is_single_precision` — the format, not "32 bits"), a
+  string literal's code-unit size (the element kind's `int_rep().size`)
+  and the byte anchors (`type_byte_size`, `field_byte_offset`) are all
+  asked of it. The carrier is still the host `int64_t` / `double` (T5);
+  an operand the executor holds with no integer type takes part as `long
+  long`, the carrier's kind.
+- **#2314 — the storage and the promotion of an unfixed enumeration
+  split.** `TargetInfo::enum_underlying_policy` (`EnumUnderlyingPolicy::
+  UnsignedIfNonNegative` on both descriptions; `--dump-target` pins it as
+  `fact:enum_underlying_policy`) is the ABI's [dcl.enum]/7 choice, and
+  `semantics::unfixed_enum_underlying_kind` answers it: `enum { a = 1 }`
+  is `unsigned int`, `enum { a = 1LL << 32 }` `unsigned long` on LP64
+  and `unsigned long long` on ILP32 (g++, clang++, g++ -m32, clang
+  --target=i386). The [conv.prom]/3 promotion is
+  `unfixed_enum_promoted_kind` (the old ladder, by the range), reached
+  through `semantics::enum_promotion_type` by every promotion reader —
+  deduce.cpp's operand typing, overload.cpp's enum-argument ranking, the
+  constant folder's enumerator value — and by the IR, whose type of such
+  an enumeration is its storage kind decorated with the promotion where
+  the two differ (`Lowerer::enum_ir_type`).
+- Corpus: `tests/unit/tree_interp/target_t3_*.in` — the four issue tests
+  (each fails on b174c3f5 and returns 42 now) and `target_t3_scalar_
+  layout` (the IR's sizes and class layout over the target's scalars;
+  its i386 answers are checked by the oracles).
+
+Decisions (T3):
+
+- **A bit-field's width and an unfixed enumeration's promotion are IR
+  identity decorations, not new kinds.** Both are source facts the IR
+  needs to promote and to truncate, and neither is a target fact; a kind
+  stays exactly the C++ type it names.
+- **The IR still has no enumeration identity.** `typeid(E)` spells the
+  storage kind, as before T3 — an enumeration is not its underlying type
+  ([basic.fundamental]/12), a pre-existing gap T3 does not widen.
+- **`std::float32_t` / `std::float64_t` share `float` / `double`'s IR
+  type** (`semantics::float_kind_of`'s representation reading): there is
+  no `FloatKind` for them, so `typeid` cannot tell them apart. A target
+  whose `float` / `double` lacks their format gets no IR type (an honest
+  null), never a guessed width.
+- **`compilation_supports` stays closed for i386.** With the gate opened
+  locally, every corpus file passes its i386 static_asserts under
+  `--target=i386-unknown-linux-gnu --dump-tree-ir` — T2's blocker, the
+  IR's `sizeof(void*)` of 8, is gone. But no mode is target-correct yet:
+  constraint.cpp's AST layout engine (`layout_of_simple_class`) still
+  answers every `requires` / concept `sizeof` atom with the LP64
+  alignment-equals-size rule (`concept Twelve = sizeof(T) == 12` is false
+  for `struct { char c; long long v; }` on i386 while
+  `static_assert(sizeof(S) == 12)` through the IR holds — T4), the
+  lexer's character payload encoding is still a hand table (D12), and the
+  executor cannot represent a 4-byte pointer (T5 / T7). T4 remains the
+  first step that can open a frontend mode.
+- `ScalarConversionPick::unproven` (H5 r1: a tie whose candidates all
+  yield ONE IR type "may be an artifact of the identity the IR type
+  cannot carry") is kept: since T3 such a tie is a real one-type tie, and
+  removing its accepting side is a separate behaviour change.
+
 ## 6. The executor (cps_interp) and #2048
 
 **Scalars.** An integer register value is a target-width integer up to
@@ -623,7 +770,7 @@ both triples from the first consumer step on.
 | **T0** | `src/target/`: `TargetInfo`, the registry, the two descriptions, `--target=<triple>` (default x86_64-linux-gnu), `Compiler` owns the `Target`, `Module` carries it. No consumer changes; a non-default target is accepted only by `--dump-target`. Corpus: the `--dump-target` file per triple + `tools/target-oracle.sh` (clang and g++, in CI). | — |
 | **T1** | `predefine_macros`; std/ numeric headers derive from macros. | #2295, #2296 |
 | **T2** ✓ | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. *Landed (§3.1 "As landed (T2)"): src/semantics/builtin_kinds.{h,cpp}; the IR asks the same rules through `ir::int_type_of_kind` without changing IR identity; corpus `tests/unit/tree_interp/target_t2_*.in`; the driver gate stays closed for i386.* | #2289 (semantics half — and the IR's literal typing, which no longer needs T3), #2290, #2299 |
-| **T3** | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. | #2292, #2289 |
+| **T3** ✓ | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. *Landed (§5 "As landed (T3)"): the kind is the IR identity (a bit-field's width and an unfixed enumeration's promotion are decorations); every width, size, alignment and format is the module's target's, the executor's included; the IR-side rule copies (arith_conv.h, `second_standard_conversion_rank`, the shift / unary / compound-assignment arms, the IR → AST reading) call the §3.1 rules; an unfixed enumeration is stored as the ABI does and promoted by its range; corpus `tests/unit/tree_interp/target_t3_*.in`; the driver gate stays closed for i386.* | #2292, #2289 (IR identity), #2314, #2321 |
 | **T4** | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. | #2291 (size); `offsetof` (#2297) folds from this engine once `__builtin_offsetof` resolves |
 | **T5** | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). | #2293 |
 | **T6** | Soft x87-80 and binary128. | #2294 |
