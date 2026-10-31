@@ -2007,7 +2007,7 @@ Function* Lowerer::repick_call_operator(Class* cls, const Node& n) {
     SemanticBindingVeto veto;
     prelower_repick_args(args_ast, arg_types, list_elem_types, &veto);
     return callable_select::repick_method_by_score(
-        hits, args_ast, arg_types, /*has_implicit_this=*/true,
+            module_->target.info, hits, args_ast, arg_types, /*has_implicit_this=*/true,
         &list_elem_types, &veto);
 }
 
@@ -2199,11 +2199,12 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
         // program that ran before traps (w6-r2 review, probe pr; #1830). A
         // pointer relabelled keeps its Value*, as it always did.
         || (to_bool && kind_is(from, TypeKind::Pointer))
-        // A REPRESENTATION change (#2300 T3: value bits / signedness on
-        // the module's target); a same-representation pair is the
-        // relabel below, which gives the result the destination kind.
-        || (to_int && from_int
-            && !same_int_rep(module_->target.info, from, target))
+        // Any change of integer TYPE (#2300 T3 review B1): the
+        // executor computes with the VALUE's type, which the relabel
+        // below cannot reach — `unsigned(e)` of an `enum { a = 1 }`
+        // (stored in `unsigned int`, promoting to `int`) has to carry
+        // `unsigned int`, and `E1(u)` the enumeration's promotion.
+        || (to_int && from_int && from != target)
         // #1834 — fp -> fp of another kind: `float(d)` rounds to
         // single precision at the backend's Convert (a relabel kept
         // every bit of the double).
@@ -4354,7 +4355,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // live in callable_select (#471, policies [P1]/[P7]/
             // [P10]).
             if (Function* best = callable_select::repick_method_by_score(
-                    hits, args_ast, arg_types, /*has_implicit_this=*/true,
+            module_->target.info, hits, args_ast, arg_types, /*has_implicit_this=*/true,
                     &list_elem_types, &veto)) {
                 method = best;
                 ambiguous = false;

@@ -1,0 +1,57 @@
+// #2300 T3 review B2 — the IR's constructor / method re-pick ranks a
+// PROMOTION between an exact match and a conversion ([over.ics.rank]/4).
+// callable_select.cpp's `ctor_param_score` (and `repick_method_by_score`)
+// had only "exact by kind" and "some conversion": before T3 a `wchar_t`,
+// `char32_t` or non-negative unfixed-enum argument "matched exactly" the
+// `int` / `unsigned` constructor of its width, and since T3 (fe7c78a9) it
+// scored the conversion band against every integer constructor — copy-
+// initialisation became a "no viable constructor" Placeholder, direct-
+// initialisation took the first declared one. The tier now comes from
+// the ONE rule (`second_standard_conversion_rank`: [conv.prom] /
+// [conv.fpprom] on the target). fe7c78a9 traps at the first copy-
+// initialisation (`Q q1 = e;`, exit 1); b174c3f5 gets 50-58 right by
+// its width coincidence but fails 59, 60, 61 (`short` / `bool` / `unsigned
+// short` -> `int` is a promotion, -> `unsigned` / `long` a conversion,
+// which no width tie decides). No expectation depends on the triple.
+// Compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check its
+// number (50 upward).
+struct Q { int w; Q(unsigned) : w(1) {} Q(int) : w(2) {} };
+struct R { int w; R(int) : w(1) {} R(unsigned) : w(2) {} };
+struct P { int w; P(unsigned) : w(1) {} P(int) : w(2) {} P(long) : w(3) {} };
+struct S { int w; S(long) : w(1) {} S(int) : w(2) {} };
+struct M { int f(unsigned) { return 1; } int f(int) { return 2; } int f(long) { return 3; } };
+enum E1 { a1 = 1 };
+
+int main() {
+    E1 e = a1;
+    Q q1 = e;                       // copy-init: E1 -> int is a promotion
+    if (q1.w != 2) return 50;
+    Q q2(a1);
+    if (q2.w != 2) return 51;
+    P p1(e);
+    if (p1.w != 2) return 52;
+    wchar_t wc = L'a';
+    Q q3(wc);                       // wchar_t promotes to int
+    if (q3.w != 2) return 53;
+    char32_t c32 = U'a';
+    R r1(c32);                      // char32_t promotes to unsigned int
+    if (r1.w != 2) return 54;
+    M m;
+    if (m.f(a1) != 2) return 55;
+    if (m.f(e) != 2) return 56;
+    R r2 = c32;
+    if (r2.w != 2) return 57;
+    Q q4 = wc;
+    if (q4.w != 2) return 58;
+    short sh = 1;
+    P p2(sh);                       // short -> int: promotion
+    if (p2.w != 2) return 59;
+    bool bl = true;
+    S s1(bl);                       // bool -> int: promotion
+    if (s1.w != 2) return 60;
+    unsigned short us = 1;
+    P p3(us);                       // unsigned short -> int: promotion
+    if (p3.w != 2) return 61;
+    return 42;
+}

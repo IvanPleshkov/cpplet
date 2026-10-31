@@ -1304,6 +1304,27 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     // equivalent for primitives — `T&& v ; s = static_cast<T&&>(v)`
     // and `const T& v ; s = v` both copy the int value — so picking
     // the `&&` form deterministically lands a working ctor. CB-88.
+    // #2300 T3 review B2 — [over.ics.rank]/4: an exact match beats a
+    // promotion beats a conversion. The arithmetic ranks come from the
+    // ONE rule (`second_standard_conversion_rank`: identity by kind, a
+    // promotion by semantics' [conv.prom] / [conv.fpprom] on the
+    // target). Before T3 a `wchar_t` / `char32_t` / non-negative
+    // unfixed-enum argument "matched exactly" the `int` / `unsigned`
+    // constructor of its width, and nothing ranked `short -> int` above
+    // `short -> unsigned`; without this tier every such argument scored
+    // the conversion band against every integer constructor.
+    const bool arith_pair =
+        (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float
+         || pt->kind == TypeKind::Bool)
+        && (at->kind == TypeKind::Int || at->kind == TypeKind::Float
+            || at->kind == TypeKind::Bool);
+    if (arith_pair) {
+        const int r = second_standard_conversion_rank(ti, at, pt);
+        if (r == kScalarConvExact) return param_is_rvalue_ref(pv) ? 66 : 65;
+        if (r == kScalarConvPromotion) {
+            return param_is_rvalue_ref(pv) ? 64 : 63;
+        }
+    }
     if (pt->kind == at->kind) {
         // Tie-break by exact integer/float-width match — for a
         // partial-spec ctor pair `V(const T0&)` / `V(const T1&)`
@@ -1944,7 +1965,8 @@ static bool class_provably_takes_no_list_of(Class* cls, std::size_t n) {
 // Site 6's ambiguity-recovery re-pick, moved verbatim from
 // lower_call.cpp's inline block (the arity gate now reads
 // `arity_window`; behavior unchanged).
-Function* repick_method_by_score(const std::vector<Function*>& hits,
+Function* repick_method_by_score(const ::target::TargetInfo& ti,
+                                 const std::vector<Function*>& hits,
                                  const Node& args_ast,
                                  const std::vector<TypePtr>& arg_types,
                                  bool has_implicit_this,
@@ -2329,6 +2351,15 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             if (at && pt_peeled) {
                 if (types_structurally_match(at, pt_peeled)) {
                     sum += 40;
+                } else if (second_standard_conversion_rank(ti, at, pt_peeled)
+                           == kScalarConvPromotion) {
+                    // #2300 T3 review B2 — [over.ics.rank]/4: a
+                    // promotion (the ONE [conv.prom] / [conv.fpprom]
+                    // rule, `bool` / `short` / `wchar_t` / an unfixed
+                    // enumeration to its promoted type, `float` to
+                    // `double`) ranks between the exact match (40) and
+                    // the same-kind conversion (15).
+                    sum += 25;
                 } else if (at->kind == TypeKind::Array) {
                     // #591 — [conv.array]: an array argument decays to
                     // a pointer to its element BEFORE ranking, so a

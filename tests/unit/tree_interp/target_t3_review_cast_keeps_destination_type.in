@@ -1,0 +1,39 @@
+// #2300 T3 review B1 — a cast's value has the DESTINATION type,
+// decorations included. T3 (fe7c78a9) elided the `Convert` of a cast
+// between two integer types of one REPRESENTATION, relabelling only the
+// IR node; the executor computes with the type of the VALUE an operand
+// read produces, so `static_cast<unsigned>(e)` of an `enum { a = 1 }`
+// (stored in `unsigned int`, promoting to `int`, #2314) kept the
+// enumeration's `int` promotion and `< -1` compared signed. The reverse
+// direction (`(E1)u`) kept the `unsigned` reading. Every integer type
+// change now emits the Convert (lower_expr.cpp's named / C-style casts,
+// lower_call.cpp's functional cast). fe7c78a9 fails 50, 51, 52, 53, 56,
+// 57, 58; b174c3f5 — where the enumeration WAS an `int` — gets every
+// check right. No expectation depends on the triple.
+// Compiled by clang++ and g++ for both triples
+// (tools/target-corpus-oracle.sh). Returns 42; a failing check its
+// number (50 upward).
+enum E1 { a1 = 1, b1 = 2 };
+
+E1 mk(unsigned u) { return static_cast<E1>(u); }
+
+int main() {
+    E1 e = a1;
+    if (!(static_cast<unsigned>(e) < -1)) return 50;   // unsigned compare
+    if (!((unsigned)e < -1)) return 51;
+    if (!(unsigned(e) < -1)) return 52;
+    if (static_cast<unsigned>(e) > -2) return 53;       // 1u > 0xFFFFFFFEu: false
+    if (static_cast<unsigned>(a1) - 2 < 1) return 54;   // wraps
+    if ((static_cast<unsigned>(e) - 2) / 2 != 0x7fffffffu) return 55;
+    unsigned u = 1;
+    if ((E1)u < -1) return 56;                          // E1 promotes to int
+    if (static_cast<E1>(u) < -1) return 57;
+    if (E1(u) < -1) return 58;
+    if (mk(u) < -1) return 59;
+    E1 e2 = static_cast<E1>(u);
+    if (e2 - 2 >= 0) return 60;
+    if (static_cast<E1>(u) - 2 >= 0) return 61;
+    long long z = static_cast<E1>(u) * -1;
+    if (z != -1) return 62;
+    return 42;
+}

@@ -620,7 +620,8 @@ bool is_explicitly_defaulted(const Function* f);
 // the ONLY difference between the two: the scoring arms are identical,
 // they just index `params[i + 1]` vs `params[i]`. A mixed set must not
 // be passed — split it or leave the call unranked.
-Function* repick_method_by_score(const std::vector<Function*>& hits,
+Function* repick_method_by_score(const ::target::TargetInfo& ti,
+                                 const std::vector<Function*>& hits,
                                  const Node& args_ast,
                                  const std::vector<TypePtr>& arg_types,
                                  bool has_implicit_this = true,

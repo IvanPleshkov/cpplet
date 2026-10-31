@@ -1863,6 +1863,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                         // unmemoised: `rescue_decided` stays false
                     } else if (Function* best =
                             callable_select::repick_method_by_score(
+                                module_->target.info,
                                 distinct_fns, args_ast, arg_types,
                                 /*has_implicit_this=*/all_with_this,
                                 &list_elem_types, &veto)) {
@@ -2131,6 +2132,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             prelower_repick_args(args_ast, arg_types, list_elem_types,
                                  &veto);
             target = callable_select::repick_method_by_score(
+                module_->target.info,
                 hits, args_ast, arg_types, /*has_implicit_this=*/true,
                 &list_elem_types, &veto);
         }

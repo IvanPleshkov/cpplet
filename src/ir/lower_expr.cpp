@@ -815,16 +815,20 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // unsigned" idiom for bytes ≥ 0x80) — without the
             // Convert, the cast was a no-op type-restamp and the
             // comparison ran with the signed-char int64 payload.
-            // A REPRESENTATION question (#2300 T3): the value bits and
-            // signedness on the target. Two kinds of one representation
-            // (`(long long)l` on LP64) need no Convert — the cast
-            // restamps the operand with the destination type below, so
-            // its identity is the destination's either way.
+            // An IDENTITY question (#2300 T3 review B1): the cast's
+            // value has the DESTINATION type, decorations included, and
+            // the executor reads the type of the VALUE it computes with
+            // (a comparison's signedness, an enumeration's range
+            // promotion) — restamping the IR node below does not reach
+            // the value an operand read produces. So any two distinct
+            // integer types get the Convert, one representation or not:
+            // `static_cast<unsigned>(e)` of an `enum { a = 1 }` (stored
+            // in `unsigned int`, promoting to `int`) must compare as
+            // `unsigned`.
             if (target_type->kind == TypeKind::Int
                 && inner->type
                 && inner->type->kind == TypeKind::Int
-                && !same_int_rep(module_->target.info, inner->type,
-                                 target_type)) {
+                && inner->type != target_type) {
                 auto cv = make_node(IrKind::Convert, n);
                 cv->type = target_type;
                 cv->children.push_back(std::move(inner));
