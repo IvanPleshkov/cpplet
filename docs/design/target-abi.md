@@ -540,16 +540,22 @@ module's target's.
   `float_format_of`, `is_single_precision`. Identity questions ask
   `same_int_kind_identity` (the kind and the enum decoration, not the
   bit-field width — the type of `s.bf` is its declared type,
-  [class.bit]/1) and the float kind. The split is deliberate: a `(long
-  long)l` cast on LP64 emits no `Convert` (one representation) and still
-  has the destination's identity (the cast restamps), while `operator
-  long` and `operator long long` are two destinations (callable_select.cpp
+  [class.bit]/1) and the float kind: `operator long` and `operator long
+  long` are two destinations (callable_select.cpp
   `same_scalar_destination`, lower_byval.cpp's `same_destination`,
   lower_internal.h `same_scalar_type`, lower_class_init.cpp
-  `lowers_exactly_to` / `conversion_yields_exactly`). Where a site asked
-  "do the widths differ?" to decide a `Convert` or a temporary (a cast,
-  [dcl.init.ref]/5's one-sided arithmetic-temporary rule), it asks
-  `same_int_rep` / the format — the behaviour on x86_64 is unchanged.
+  `lowers_exactly_to` / `conversion_yields_exactly`). A CAST asks
+  identity too (review B1): its value has the destination type,
+  decorations included, so every change of integer type emits a
+  `Convert` (lower_expr.cpp's named / C-style casts, lower_call.cpp's
+  functional cast) — the executor computes with the type of the VALUE an
+  operand read produces, which restamping the IR node cannot reach, and
+  the first cut's "one representation, no Convert" made
+  `static_cast<unsigned>(e)` of an `enum { a = 1 }` compare signed.
+  Representation (`int_value_bits` / the format) is asked only where the
+  question IS the bits: [dcl.init.ref]/5's one-sided arithmetic-temporary
+  rule (lower_internal.h) and the compound assignment's narrowing back to
+  E1 (`same_int_rep`, lower_operators.cpp).
 - `--dump-tree-ir` prints the kind: `(Int long)`, `(Int unsigned int :
   3)`, `(Int unsigned int promotes int)`, `(Float long double)`, so the
   dump reads the same for every target. 105 unit goldens were re-blessed;
@@ -559,7 +565,14 @@ module's target's.
 - `typeid` (lower_expr.cpp `spell_runtime_type`), the executor's
   diagnostics (`render_type`) and the IR's overload re-pick
   (callable_select.cpp: the CB-115 exact-match tie-break,
-  `types_structurally_match`) answer from the kind — #2292 is fixed by
+  `types_structurally_match`) answer from the kind, and both IR scorers
+  (`ctor_param_score`, `repick_method_by_score`) rank a PROMOTION between
+  the exact match and a conversion through
+  `second_standard_conversion_rank` (review B2: without that tier a
+  `wchar_t` / `char32_t` / unfixed-enum argument, which used to tie its
+  width's constructor "exactly", scored the conversion band against every
+  integer constructor; `short` / `bool` → `int` over `unsigned`, wrong on
+  b174c3f5 too, is right now) — #2292 is fixed by
   construction (`typeid(long) == typeid(long long)` was true; `V(const
   long&)` / `V(const long long&)` tied on a `long long` argument, and
   copy-initialisation reported "no viable constructor").
@@ -627,9 +640,13 @@ module's target's.
   an enumeration is its storage kind decorated with the promotion where
   the two differ (`Lowerer::enum_ir_type`).
 - Corpus: `tests/unit/tree_interp/target_t3_*.in` — the four issue tests
-  (each fails on b174c3f5 and returns 42 now) and `target_t3_scalar_
+  (each fails on b174c3f5 and returns 42 now), `target_t3_scalar_
   layout` (the IR's sizes and class layout over the target's scalars;
-  its i386 answers are checked by the oracles).
+  its i386 answers are checked by the oracles) and the two review tests
+  `target_t3_review_cast_keeps_destination_type` (B1; fails on
+  fe7c78a9) and `target_t3_review_ctor_promotion_rank` (B2; fails on
+  fe7c78a9 and, for its `short` / `bool` / `unsigned short` checks, on
+  b174c3f5).
 
 Decisions (T3):
 
@@ -639,7 +656,17 @@ Decisions (T3):
   stays exactly the C++ type it names.
 - **The IR still has no enumeration identity.** `typeid(E)` spells the
   storage kind, as before T3 — an enumeration is not its underlying type
-  ([basic.fundamental]/12), a pre-existing gap T3 does not widen.
+  ([basic.fundamental]/12), a pre-existing gap T3 does not widen. For the
+  same reason `try_instantiate_conversion_template` deduces T as the
+  storage kind for an enumeration destination it has no node for.
+- **The executor still trusts the VALUE's type where lowering elides an
+  implicit conversion.** Casts carry their destination type (B1), and
+  every binding point (variable / parameter / return / assignment)
+  converts to the slot's type; two pre-existing places do not, on
+  b174c3f5 as now: a namespace-scope `unsigned g = e;` keeps the
+  initialiser's type, and a conditional `c ? e : 1u` yields the taken
+  arm's value with that arm's type, so a comparison of either reads the
+  enumeration's (or, on b174c3f5, `int`'s) signedness. Reported with T3.
 - **`std::float32_t` / `std::float64_t` share `float` / `double`'s IR
   type** (`semantics::float_kind_of`'s representation reading): there is
   no `FloatKind` for them, so `typeid` cannot tell them apart. A target
