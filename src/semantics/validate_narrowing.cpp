@@ -164,20 +164,20 @@ bool integral_constant(const Node* e, const target::TargetInfo& ti,
     return true;
 }
 
-// Is `e` a floating-point literal (possibly signed)? The *value* is not
-// used: a floating literal carries no type information here (the `f` /
-// `L` suffix is not on the node), so only the "floating -> integer is
-// always narrowing" rule may consult this.
-bool is_float_literal(const Node* e) {
+// The floating-point literal `e` is (possibly signed), or null. Its
+// *value* is not used — only the "floating -> integer is always
+// narrowing" rule consults it; its TYPE comes from the one [lex.fcon]/1
+// rule, `floating_literal_kind_of`.
+const Node* float_literal_of(const Node* e) {
     e = peel_parens(e);
-    if (!e) return false;
+    if (!e) return nullptr;
     if (e->kind == NodeKind::UnaryOp && e->children.size() == 1
         && e->children[0]
         && (e->punct_id == PunctuatorId::Plus
             || e->punct_id == PunctuatorId::Minus)) {
-        return is_float_literal(e->children[0].get());
+        return float_literal_of(e->children[0].get());
     }
-    return e->kind == NodeKind::FloatLit;
+    return e->kind == NodeKind::FloatLit ? e : nullptr;
 }
 
 // The declared type slot of a variable-shaped declaration.
@@ -268,8 +268,17 @@ void check_var_decl(const Node& n, Scope* current, const SymbolTable& st,
 
     // [dcl.init.list]/7.1 — floating to integer is narrowing with no
     // constant carve-out.
-    if (is_float_literal(elem)) {
-        if (!dst.is_float) report(diag, *elem, "double", *type_n);
+    if (const Node* flit = float_literal_of(elem)) {
+        if (!dst.is_float) {
+            // Named by the literal's own type, as g++ and clang name it:
+            // `int a{1.0L}` narrows from 'long double', `{1.0f}` from
+            // 'float'. A user-defined literal (no kind) is not a FloatLit
+            // of a builtin type and is left alone.
+            if (const auto fk = semantics::floating_literal_kind_of(*flit)) {
+                const NodePtr src_t = semantics::float_kind_type_node(*fk, *elem);
+                report(diag, *elem, spell_builtin(*src_t), *type_n);
+            }
+        }
         // floating -> floating from a literal is skipped: the literal's
         // own type (`1.1f` vs `1.1`) is not recoverable from the node.
         return;

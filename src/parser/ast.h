@@ -2,6 +2,7 @@
 
 #include "lexer/source_location.h"
 #include "lexer/token.h"
+#include "target/target.h"
 
 #include <algorithm>
 #include <array>
@@ -342,6 +343,11 @@ inline constexpr std::uint8_t kIntLitExactKind  = 1 << 2;
 // With `kIntLitExactKind`, bits 3..7 hold the stamped `target::IntKind`
 // plus one (0 = none).
 inline constexpr unsigned kIntLitKindShift = 3;
+// The largest stored value is the last kind plus one = `kIntKindCount`;
+// it must fit the bits above the flags of the 8-bit `int_literal_form`,
+// or a future kind would silently overflow the packed field.
+static_assert(target::kIntKindCount < (1u << (8 - kIntLitKindShift)),
+              "target::IntKind no longer fits int_literal_form's kind bits");
 
 struct Node;
 using NodePtr = std::unique_ptr<Node>;
@@ -1206,6 +1212,9 @@ struct NodePayload {
     // `walk()` deliberately filters it (see `CopyResolvedDecl` below).
     const Declaration* resolved_decl = nullptr;
 };
+// The kind-bits assert next to `kIntLitKindShift` assumes this width.
+static_assert(sizeof(NodePayload::int_literal_form) == 1,
+              "kIntLitKindShift's static_assert assumes an 8-bit field");
 
 struct Node : NodePayload {
     // Everything below is deliberately NOT part of the payload — a node

@@ -5,10 +5,15 @@
 // unsigned value is unsigned: 2147483648), which does not fit `int` —
 // g++ and clang reject it; cpplet accepted it while it negated the
 // payload as a plain int64. The accepted cases are in
-// target_t2_narrowing_constants. Three diagnostics, in source order.
+// target_t2_narrowing_constants. A floating literal is named by its own
+// [lex.fcon]/1 type too (`1.0L` long double, `1.0f` float) — cpplet said
+// 'double' for every one (T2 re-review). Six diagnostics, in source order.
 
 int a{0x80000000};
 int b{-0x80000000};
 unsigned c{-1};
+int d{1.0L};
+int e{1.0f};
+int f{-2.5};
 
 int main() { return 42; }
