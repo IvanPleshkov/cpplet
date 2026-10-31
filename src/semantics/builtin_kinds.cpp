@@ -385,6 +385,15 @@ std::optional<IntKind> integer_literal_kind_of(const Node& lit,
     }
     IntLiteralForm form;
     form.is_unsigned = (lit.type_modifiers & kTypeModUnsigned) != 0;
+    if (lit.int_literal_form & kIntLitExactKind) {
+        // A synthesised literal: the suffix IS the type, whatever the
+        // (possibly negative) value — `stamp_int_literal_kind`.
+        const bool ll = (lit.type_modifiers & kTypeModLongLong) != 0;
+        const bool l = (lit.type_modifiers & kTypeModLong) != 0;
+        if (ll) return form.is_unsigned ? IntKind::ULongLong : IntKind::LongLong;
+        if (l) return form.is_unsigned ? IntKind::ULong : IntKind::Long;
+        return form.is_unsigned ? IntKind::UInt : IntKind::Int;
+    }
     form.non_decimal = (lit.int_literal_form & kIntLitNonDecimal) != 0;
     if (lit.int_literal_form & kIntLitSizeSuffix) {
         form.size = IntLiteralSize::Size;
@@ -412,7 +421,7 @@ bool stamp_int_literal_kind(Node& lit, IntKind k) {
     lit.type_modifiers = static_cast<std::uint8_t>(
         (lit.type_modifiers
          & ~(kTypeModUnsigned | kTypeModLong | kTypeModLongLong)) | m);
-    lit.int_literal_form = 0;   // decimal, no `z`: the suffix alone decides
+    lit.int_literal_form = kIntLitExactKind;   // the suffix alone decides
     return true;
 }
 

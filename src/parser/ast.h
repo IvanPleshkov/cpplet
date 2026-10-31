@@ -329,9 +329,16 @@ inline constexpr std::uint8_t kTypeModLongLong = 1 << 4;
 // a binary / octal / hexadecimal BASE takes the candidate list that
 // admits the unsigned types (`0x80000000` is `unsigned int`, #2299), and
 // the C++23 `z` suffix names the `std::size_t` family, a target fact.
-// Read only through `semantics::integer_literal_kind_of`.
+// `kIntLitExactKind` marks a literal a pass SYNTHESISED for a value of a
+// known integer type (the constant folder's result, an NTTP argument
+// stamped with its parameter's type — `semantics::stamp_int_literal_kind`):
+// its `u` / `l` / `ll` bits name that type exactly and `int_value` is the
+// VALUE in it, possibly negative — not a source magnitude, which is
+// negative only above INT64_MAX. Read only through
+// `semantics::integer_literal_kind_of`.
 inline constexpr std::uint8_t kIntLitNonDecimal = 1 << 0;
 inline constexpr std::uint8_t kIntLitSizeSuffix = 1 << 1;
+inline constexpr std::uint8_t kIntLitExactKind  = 1 << 2;
 
 struct Node;
 using NodePtr = std::unique_ptr<Node>;

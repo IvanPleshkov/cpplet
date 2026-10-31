@@ -1,0 +1,50 @@
+// #2300 T2 target corpus — the type of a value the compiler FOLDED or
+// SUBSTITUTED into an integer literal: a non-type template argument
+// (`f<-1>`, `B<1 - 4>`, `K<~0u>`) has its parameter's type
+// ([temp.arg.nontype]/2), whatever value — negative included — it holds.
+// cpplet carries such a literal with the suffix of its exact type
+// (semantics::stamp_int_literal_kind); a negative value must not be read
+// as a source magnitude above INT64_MAX (that would be a 64-bit unsigned
+// type — the T2 slip this file pins). No header: compiled by clang++ and
+// g++ for both triples (tools/target-corpus-oracle.sh). Returns 42; a
+// failing check returns its number (50 upward).
+template <class T, class U> struct same { static const bool v = false; };
+template <class T> struct same<T, T> { static const bool v = true; };
+
+template <int N> int f() {
+    auto x = N;
+    return sizeof(x) == sizeof(int) && x < 0 ? 1 : 0;
+}
+template <long N> int g() {
+    auto x = N + 0;
+    return sizeof(x) == sizeof(long) && x < 0 ? 1 : 0;
+}
+template <long long N> int h() {
+    // `decltype(N + 0)`, not `auto x = N; decltype(x)`: the latter is not
+    // `long long` under cpplet for any NTTP (a separate deduction bug).
+    constexpr bool ll = same<decltype(N + 0), long long>::v;
+    auto x = N + 0;
+    return ll && x == -7 ? 1 : 0;
+}
+template <unsigned U> int u() {
+    constexpr bool ui = same<decltype(U + 0), unsigned>::v;
+    auto x = U + 0;
+    return ui && x == 4294967295u ? 1 : 0;
+}
+template <int N> struct A { static constexpr int k = N; };
+template <int M> struct B { static constexpr bool neg = M < 0; };
+template <unsigned M> struct C { static constexpr bool big = M > 2147483647u; };
+
+int main() {
+    if (f<-1>() != 1) return 50;
+    if (g<-5>() != 1) return 51;
+    constexpr bool n = B<A<-3>::k>::neg;
+    if (!n) return 52;
+    constexpr bool n2 = B<1 - 4>::neg;
+    if (!n2) return 53;
+    if (h<-7>() != 1) return 54;
+    if (u<~0u>() != 1) return 55;
+    constexpr bool b = C<0u - 1u>::big;
+    if (!b) return 56;
+    return 42;
+}

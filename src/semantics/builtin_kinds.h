@@ -171,9 +171,11 @@ std::optional<target::IntKind> integer_literal_kind_of(
 
 // The IntegerLit encoding of an integral VALUE of kind `k`, for the
 // passes that synthesise one (the constant folder, an NTTP argument
-// stamped with its parameter's type): the suffix whose decimal candidate
-// list starts with `k` (`u`, `l`, `ul`, `ll`, `ull`, none for `int`), so
-// `integer_literal_kind_of` reads `k` back for every value `k` holds.
+// stamped with its parameter's type): the suffix that names `k` (`u`,
+// `l`, `ul`, `ll`, `ull`, none for `int`) plus `kIntLitExactKind`, so
+// `integer_literal_kind_of` reads `k` back for every value — a negative
+// one included (a source literal's magnitude is negative only above
+// INT64_MAX, which the ladder reads as a 64-bit unsigned value).
 // False — the node untouched — for a kind no suffix names (narrower than
 // `int`, a character type, `bool`, a 128-bit kind): an integer literal
 // can never have such a type.
