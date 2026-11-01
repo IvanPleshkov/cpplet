@@ -586,7 +586,11 @@ the sketch, each deliberate):
   instead of an index-parallel `vbase_offsets` (an indirect virtual base
   has no index in the shape); `primary` / `primary_is_virtual` as a record
   pointer (a virtual primary base may be an indirect one); `vptr_offset`
-  and `own_vptr`; `empty` (the Itanium empty class, EBO-eligible); and the
+  and `own_vptr`; `empty` (the Itanium empty class, EBO-eligible — a
+  union included: the ABI's definition does not exclude one, and g++ and
+  clang lay `union UE { UE() {} }` out as empty beside a `char`, re-review
+  3 N4; `std::is_empty` is false for every union, a different question);
+  and the
   #785 empty-subobject bounds `max_empty_nv` / `max_empty`, which window
   the on-demand [intro.object]/9 walk (the subobjects themselves are never
   stored — an array of N empty-holding elements has N of them).
@@ -760,7 +764,10 @@ Decisions (T4):
   closure type, and otherwise no fact marks a closure (re-review N-c).
   The corpus pins g++'s answer and checks clang's under `__clang__`
   (`target_t4_review_b1_pod_for_layout`, `target_t4_review2_na_*`,
-  `target_t4_review2_nc_*`); three #785
+  `target_t4_review2_nc_*`) — for the closure rows on the IR side only:
+  the AST's description cannot state a `decltype(closure)` type yet
+  (#2331), so a concept atom over one is undecided and would check
+  nothing, and the corpus asks none; three #785
   unit tests that pinned Apple clang's arm64 answers
   (`class_layout_padding_alignment`, `layout_pod_tail_padding_reuse`,
   `layout_nua_dsize_ctor_template`) now pin the x86_64 Linux ones, each
@@ -811,6 +818,19 @@ Decisions (T4):
   Inc)` silently got 1 / 1 (g++ rejects the program). `Class::incomplete`
   (stamped by `flatten_class_fields` when the class has no body) gives it
   no layout; the AST's description already refused it.
+- **An unflattened class is no layout** (re-review 3 N1): the IR asked
+  the layout of an `alignas` operand while it was still flattening
+  classes, before that operand's class had been flattened, and laid the
+  class's still-empty member list out as an EMPTY class — `struct
+  alignas(Q<int>) AQ { char c; }` was aligned 1 (g++ and clang: 8 on
+  x86_64, 4 on i386), and so was a member `alignas(Q<int>)`. A class
+  without `Class::flattened` now has no layout (`class_layout`, the same
+  invariant as an incomplete one), and a layout question asked while
+  flattening — an `alignas` operand, any `sizeof` / `alignof` the IR
+  folds (a member's array bound) — flattens the class it names, and the
+  classes of its by-value members, first (`Lowerer::flatten_for_layout`).
+  Nothing else lays out an unflattened class: every IR size question is
+  `class_layout`'s.
 
 - **The engine is complete Itanium for what the shapes say; the
   description is the caller's.** A shape the caller cannot state exactly
@@ -1152,7 +1172,16 @@ accepted modes and requires exit 0 — `--dump-tree-ir` checks every
 static_assert, so each i386 expectation is held to cpplet's own answer —
 holds a `_diagnosed` file (a construct cpplet refuses) to its pinned exit
 and diagnostics under `--dump-tree-ir`, honours `.skip` (a stale one
-FAILS) and asserts both refusals. tests/unit/driver/target_* pin the
+FAILS) and asserts both refusals. It also counts, for every file and
+every triple the default one included, the `static_assert`s in the
+preprocessed tokens against the StaticAssertDecls in `--dump-ast`: the
+parser drops `static_assert(!C<T, N + 1>, "")` (a `!` before a
+template-id with a binary-operator argument) without a word (#2337), and
+the first T4 corpus lost 47 assertions that way — every wrong-value guard
+of `target_t4_concept_layout` and the review-2 files, which therefore
+never ran. The guards are now written `!(C<T, N + 1>)`, each corpus
+assertion was shown live by mutation (a wrong value fails the file on
+both triples), and a dropped one fails this leg. tests/unit/driver/target_* pin the
 accepted and the refused modes. The decision rests on that run: with the
 gate open, all 37 corpus files (the T4 ones and the review's included)
 pass all 11 modes for i386 — or, for the three `_diagnosed` ones, are
