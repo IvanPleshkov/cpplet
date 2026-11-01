@@ -1,0 +1,64 @@
+// #2300 T4 re-review 3 N1 — an `alignas` operand naming a class-template
+// instance (`alignas(Q<int>)`, on the class head or on a member, and
+// `alignas(T)` with `T = Q<int>`) is that instance's alignment. The IR
+// asked the layout of `Q<int>` while it was still flattening classes, before
+// `Q<int>` itself had been flattened, and laid the unflattened class out
+// as an EMPTY one (1 / 1), so `alignof(AQ)` read 1 (g++ and clang: 8 on
+// x86_64, 4 on i386). An unflattened class now has NO layout
+// (`Class::flattened`), and a layout question asked while flattening —
+// an `alignas` operand, a `sizeof` in a member's array bound — flattens
+// the class it names first (`Lowerer::flatten_for_layout`). Expectations
+// read off g++ and clang for both triples, re-checked by both
+// (tools/target-corpus-oracle.sh); every `sizeof` is also asked of the
+// concept atom — but `SB`'s: the AST's description cannot fold an array
+// bound `sizeof(Q<short>)` yet (#2339), so `SB` is checked on the IR side
+// only. Fails on 7f4a9d9b. Returns 42; a failing check its number
+// (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+template <class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+
+template <class T> struct Q { long long x; };
+template <class T> struct QQ { Q<T> q; char c; };
+struct alignas(Q<int>) AQ { char c; };
+template <class T> struct alignas(T) AT2 { char c; };
+struct MQ { alignas(Q<char>) char c; char e; };
+struct SB { char buf[sizeof(Q<short>)]; char e; };
+struct alignas(QQ<int>) AQQ { char c; };
+
+static_assert(alignof(AQ) == T4(8, 4), "");
+static_assert(sizeof(AQ) == T4(8, 4), "");
+static_assert(SizeIs<AQ, T4(8, 4)> && !(SizeIs<AQ, T4(8, 4) + 1>), "");
+static_assert(alignof(AT2<Q<long>>) == T4(8, 4), "");
+static_assert(sizeof(AT2<Q<long>>) == T4(8, 4), "");
+static_assert(SizeIs<AT2<Q<long>>, T4(8, 4)> && !(SizeIs<AT2<Q<long>>, T4(8, 4) + 1>), "");
+static_assert(alignof(MQ) == T4(8, 4), "");
+static_assert(sizeof(MQ) == T4(8, 4), "");
+static_assert(SizeIs<MQ, T4(8, 4)> && !(SizeIs<MQ, T4(8, 4) + 1>), "");
+static_assert(__builtin_offsetof(MQ, e) == T4(1, 1), "");
+static_assert(sizeof(SB) + 0 == T4(9, 9), "");
+static_assert(alignof(AQQ) == T4(8, 4), "");
+static_assert(sizeof(AQQ) == T4(8, 4), "");
+static_assert(SizeIs<AQQ, T4(8, 4)> && !(SizeIs<AQQ, T4(8, 4) + 1>), "");
+static_assert(sizeof(QQ<int>) == T4(16, 12), "");
+static_assert(SizeIs<QQ<int>, T4(16, 12)> && !(SizeIs<QQ<int>, T4(16, 12) + 1>), "");
+
+int main() {
+    if (alignof(AQ) != T4(8, 4)) return 50;
+    if (sizeof(AQ) != T4(8, 4)) return 51;
+    if (alignof(AT2<Q<long>>) != T4(8, 4)) return 52;
+    if (sizeof(AT2<Q<long>>) != T4(8, 4)) return 53;
+    if (alignof(MQ) != T4(8, 4)) return 54;
+    if (sizeof(MQ) != T4(8, 4)) return 55;
+    if (sizeof(SB) + 0 != T4(9, 9)) return 56;
+    if (alignof(AQQ) != T4(8, 4)) return 57;
+    if (sizeof(AQQ) != T4(8, 4)) return 58;
+    if (sizeof(QQ<int>) != T4(16, 12)) return 59;
+    return 42;
+}

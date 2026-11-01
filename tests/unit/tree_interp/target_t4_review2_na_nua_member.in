@@ -28,10 +28,10 @@ template <class B> struct DM { [[no_unique_address]] B b; char d; };
 
 #if defined(__clang__)   // clang splits from g++ here
 static_assert(sizeof(D<P1>) == T4(12, 12), "");
-static_assert(SizeIs<D<P1>, T4(12, 12)> && !SizeIs<D<P1>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<D<P1>, T4(12, 12)> && !(SizeIs<D<P1>, T4(12, 12) + 1>), "");
 #else
 static_assert(sizeof(D<P1>) == T4(8, 8), "");
-static_assert(SizeIs<D<P1>, T4(8, 8)> && !SizeIs<D<P1>, T4(8, 8) + 1>, "");
+static_assert(SizeIs<D<P1>, T4(8, 8)> && !(SizeIs<D<P1>, T4(8, 8) + 1>), "");
 #endif
 #if defined(__clang__)   // clang splits from g++ here
 static_assert(__builtin_offsetof(D<P1>, d) == T4(8, 8), "");
@@ -40,24 +40,24 @@ static_assert(__builtin_offsetof(D<P1>, d) == T4(5, 5), "");
 #endif
 #if defined(__clang__)   // clang splits from g++ here
 static_assert(sizeof(D<P2>) == T4(16, 16), "");
-static_assert(SizeIs<D<P2>, T4(16, 16)> && !SizeIs<D<P2>, T4(16, 16) + 1>, "");
+static_assert(SizeIs<D<P2>, T4(16, 16)> && !(SizeIs<D<P2>, T4(16, 16) + 1>), "");
 #else
 static_assert(sizeof(D<P2>) == T4(12, 12), "");
-static_assert(SizeIs<D<P2>, T4(12, 12)> && !SizeIs<D<P2>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<D<P2>, T4(12, 12)> && !(SizeIs<D<P2>, T4(12, 12) + 1>), "");
 #endif
 static_assert(sizeof(D<P3>) == T4(16, 16), "");
-static_assert(SizeIs<D<P3>, T4(16, 16)> && !SizeIs<D<P3>, T4(16, 16) + 1>, "");
+static_assert(SizeIs<D<P3>, T4(16, 16)> && !(SizeIs<D<P3>, T4(16, 16) + 1>), "");
 #if defined(__clang__)   // clang splits from g++ here
 static_assert(sizeof(DM<P1>) == T4(12, 12), "");
-static_assert(SizeIs<DM<P1>, T4(12, 12)> && !SizeIs<DM<P1>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<DM<P1>, T4(12, 12)> && !(SizeIs<DM<P1>, T4(12, 12) + 1>), "");
 #else
 static_assert(sizeof(DM<P1>) == T4(8, 8), "");
-static_assert(SizeIs<DM<P1>, T4(8, 8)> && !SizeIs<DM<P1>, T4(8, 8) + 1>, "");
+static_assert(SizeIs<DM<P1>, T4(8, 8)> && !(SizeIs<DM<P1>, T4(8, 8) + 1>), "");
 #endif
 static_assert(sizeof(P2) == T4(12, 12), "");
-static_assert(SizeIs<P2, T4(12, 12)> && !SizeIs<P2, T4(12, 12) + 1>, "");
+static_assert(SizeIs<P2, T4(12, 12)> && !(SizeIs<P2, T4(12, 12) + 1>), "");
 static_assert(sizeof(P3) == T4(12, 12), "");
-static_assert(SizeIs<P3, T4(12, 12)> && !SizeIs<P3, T4(12, 12) + 1>, "");
+static_assert(SizeIs<P3, T4(12, 12)> && !(SizeIs<P3, T4(12, 12) + 1>), "");
 
 int main() {
     if (sizeof(D<P3>) != T4(16, 16)) return 50;

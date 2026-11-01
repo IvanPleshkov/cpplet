@@ -1,0 +1,84 @@
+// #2300 T4 re-review 3 N4 — an EMPTY union is an empty class for the
+// Itanium layout (the ABI's definition does not exclude unions; g++ and
+// clang lay one out so — `std::is_empty` is false for every union, a
+// different question): `union UE { UE() {} }` as a `[[no_unique_address]]`
+// member beside `char d` takes no room (size 1), two of the same type do
+// not share an address, and an empty union's own empty members are empty
+// subobjects at its offset. The engine always called a union non-empty
+// (`DM<UE>` read 2, `DM2<UE>` 4). Empty: no data member other than an
+// empty `[[no_unique_address]]` one, no unnamed bit-field but a zero-width
+// one. Expectations read off g++ and clang for both triples, re-checked by
+// both (tools/target-corpus-oracle.sh); every `sizeof` is also asked of
+// the concept atom. Fails on 7f4a9d9b. Returns 42; a failing check its
+// number (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+template <class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+
+struct E {};
+union UE { UE() {} };
+union UEp { };
+union UNua { [[no_unique_address]] E e; UNua() {} };
+union UMem { E e; UMem() {} };
+union UBf { int : 0; UBf() {} };
+template <class P> struct DM { [[no_unique_address]] P p; char d; };
+template <class P> struct DM2 { [[no_unique_address]] P p; short d; };
+template <class P> struct DMI { [[no_unique_address]] P p; int d; };
+template <class P> struct DB { [[no_unique_address]] P p; [[no_unique_address]] P q; char d; };
+template <class P> struct DD { [[no_unique_address]] P p; [[no_unique_address]] E e; char d; };
+
+static_assert(sizeof(DM<UE>) == T4(1, 1), "");
+static_assert(SizeIs<DM<UE>, T4(1, 1)> && !(SizeIs<DM<UE>, T4(1, 1) + 1>), "");
+static_assert(sizeof(DM2<UE>) == T4(2, 2), "");
+static_assert(SizeIs<DM2<UE>, T4(2, 2)> && !(SizeIs<DM2<UE>, T4(2, 2) + 1>), "");
+static_assert(sizeof(DMI<UE>) == T4(4, 4), "");
+static_assert(SizeIs<DMI<UE>, T4(4, 4)> && !(SizeIs<DMI<UE>, T4(4, 4) + 1>), "");
+static_assert(__builtin_offsetof(DMI<UE>, d) == T4(0, 0), "");
+static_assert(sizeof(DB<UE>) == T4(2, 2), "");
+static_assert(SizeIs<DB<UE>, T4(2, 2)> && !(SizeIs<DB<UE>, T4(2, 2) + 1>), "");
+static_assert(__builtin_offsetof(DB<UE>, q) == T4(1, 1), "");
+static_assert(sizeof(DD<UE>) == T4(1, 1), "");
+static_assert(SizeIs<DD<UE>, T4(1, 1)> && !(SizeIs<DD<UE>, T4(1, 1) + 1>), "");
+static_assert(sizeof(DM<UEp>) == T4(1, 1), "");
+static_assert(SizeIs<DM<UEp>, T4(1, 1)> && !(SizeIs<DM<UEp>, T4(1, 1) + 1>), "");
+static_assert(sizeof(DB<UEp>) == T4(2, 2), "");
+static_assert(SizeIs<DB<UEp>, T4(2, 2)> && !(SizeIs<DB<UEp>, T4(2, 2) + 1>), "");
+static_assert(sizeof(DM<UNua>) == T4(1, 1), "");
+static_assert(SizeIs<DM<UNua>, T4(1, 1)> && !(SizeIs<DM<UNua>, T4(1, 1) + 1>), "");
+static_assert(sizeof(DD<UNua>) == T4(2, 2), "");
+static_assert(SizeIs<DD<UNua>, T4(2, 2)> && !(SizeIs<DD<UNua>, T4(2, 2) + 1>), "");
+static_assert(__builtin_offsetof(DD<UNua>, e) == T4(1, 1), "");
+static_assert(sizeof(DM<UMem>) == T4(2, 2), "");
+static_assert(SizeIs<DM<UMem>, T4(2, 2)> && !(SizeIs<DM<UMem>, T4(2, 2) + 1>), "");
+static_assert(sizeof(DB<UMem>) == T4(3, 3), "");
+static_assert(SizeIs<DB<UMem>, T4(3, 3)> && !(SizeIs<DB<UMem>, T4(3, 3) + 1>), "");
+static_assert(sizeof(DM<UBf>) == T4(1, 1), "");
+static_assert(SizeIs<DM<UBf>, T4(1, 1)> && !(SizeIs<DM<UBf>, T4(1, 1) + 1>), "");
+static_assert(sizeof(DM2<UBf>) == T4(2, 2), "");
+static_assert(SizeIs<DM2<UBf>, T4(2, 2)> && !(SizeIs<DM2<UBf>, T4(2, 2) + 1>), "");
+static_assert(sizeof(UE) == T4(1, 1), "");
+static_assert(SizeIs<UE, T4(1, 1)> && !(SizeIs<UE, T4(1, 1) + 1>), "");
+
+int main() {
+    if (sizeof(DM<UE>) != T4(1, 1)) return 50;
+    if (sizeof(DM2<UE>) != T4(2, 2)) return 51;
+    if (sizeof(DMI<UE>) != T4(4, 4)) return 52;
+    if (sizeof(DB<UE>) != T4(2, 2)) return 53;
+    if (sizeof(DD<UE>) != T4(1, 1)) return 54;
+    if (sizeof(DM<UEp>) != T4(1, 1)) return 55;
+    if (sizeof(DB<UEp>) != T4(2, 2)) return 56;
+    if (sizeof(DM<UNua>) != T4(1, 1)) return 57;
+    if (sizeof(DD<UNua>) != T4(2, 2)) return 58;
+    if (sizeof(DM<UMem>) != T4(2, 2)) return 59;
+    if (sizeof(DB<UMem>) != T4(3, 3)) return 60;
+    if (sizeof(DM<UBf>) != T4(1, 1)) return 61;
+    if (sizeof(DM2<UBf>) != T4(2, 2)) return 62;
+    if (sizeof(UE) != T4(1, 1)) return 63;
+    return 42;
+}

@@ -25,6 +25,14 @@
 # attribute, `#pragma pack`, an ill-formed `offsetof`): it must exit with
 # its `.exit` code and print its `.expected` diagnostics under
 # --dump-tree-ir for every triple, and is not run in the other modes.
+# Every corpus file, on every triple the default one included, must also
+# PARSE every assertion it holds: the number of `static_assert` tokens in
+# --dump-preprocessed-tokens (after the `__x86_64__` / `__i386__` /
+# `__clang__` conditionals) must equal the number of StaticAssertDecl
+# nodes in --dump-ast. The parser drops some shapes without a word (#2337:
+# `static_assert(!C<T, N + 1>)` left loose tokens, no declaration, and the
+# assertion — 47 of them across the T4 corpus — checked nothing), so a
+# passing --dump-tree-ir alone does not prove an assertion was asked.
 # A corpus file with a `.skip` (a known cpplet bug, first line naming the
 # issue) is skipped here too, counted and printed separately; a skip whose
 # file now passes every mode is STALE and FAILS, like the oracle scripts'.
@@ -40,6 +48,7 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 cpplet=${CPPLET:-./cpplet}
 [ $# -gt 0 ] || set -- tests/unit/tree_interp/target_t*.in
 [ -x "$cpplet" ] || { echo "  FAIL: $cpplet is not built"; exit 1; }
+default=
 if [ -n "${TRIPLES:-}" ]; then
     triples=$TRIPLES
 else
@@ -81,6 +90,24 @@ read_args() {
         [ -n "$l" ] && args+=("$l")
     done <"$a"
 }
+
+# Every assertion parsed (#2337) — on the default triple too.
+asserts=0
+for triple in $default $triples; do
+    for file in "$@"; do
+        base=$(basename "$file" .in)
+        read_args "$file"
+        want=$("$cpplet" --target="$triple" --dump-preprocessed-tokens "${args[@]}" "$file" 2>/dev/null \
+               | grep -c '^Identifier "static_assert"')
+        got=$("$cpplet" --target="$triple" --dump-ast "${args[@]}" "$file" 2>/dev/null \
+              | grep -c '(StaticAssertDecl')
+        if [ "$want" != "$got" ]; then
+            echo "  FAIL $base $triple: $want static_assert(s) in the source, $got StaticAssertDecl(s) in --dump-ast — the parser dropped $((want - got)) (#2337)"
+            status=1
+        fi
+        asserts=$((asserts + got))
+    done
+done
 
 for triple in $triples; do
     # The refusals: a mode the target is not ready for must stay loud.
@@ -149,5 +176,5 @@ for triple in $triples; do
         fi
     done
 done
-[ $status -eq 0 ] && echo "  ok — $pass runs of $# corpus files × ${#modes[@]} modes, $diagnosed diagnosed as pinned, $skipped skipped, refusals hold"
+[ $status -eq 0 ] && echo "  ok — $pass runs of $# corpus files × ${#modes[@]} modes, $diagnosed diagnosed as pinned, $skipped skipped, refusals hold, $asserts static_asserts parsed"
 exit $status

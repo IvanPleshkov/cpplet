@@ -6,8 +6,12 @@
 // (`semantics::class_decl_facts`). The first review round counted them, so
 // `[a = 1, c = …]` was non-POD while `[a, c]` was POD. Expectations read
 // off g++ and clang for both triples (the split rows under `__clang__`),
-// re-checked by both (tools/target-corpus-oracle.sh). Fails on 3f28aec6.
-// Returns 42; a failing check its number (50 upward).
+// re-checked by both (tools/target-corpus-oracle.sh). Closures are checked
+// on the IR side only: the concept atom's description (semantics/
+// ast_layout) cannot state a `decltype` type yet (#2331), so an atom over
+// `decltype(L1)` would be undecided — read as satisfied — and check
+// nothing; no atom is asked here. Fails on 3f28aec6. Returns 42; a
+// failing check its number (50 upward).
 #if defined(__x86_64__)
 #define T4(x86_64, i386) (x86_64)
 #elif defined(__i386__)
@@ -26,22 +30,16 @@ using LT2 = decltype(L2);
 struct DL2 : LT2 { char d; DL2() : LT2(L2) {} };
 
 static_assert(sizeof(LT1) == T4(8, 8), "");
-static_assert(SizeIs<LT1, T4(8, 8)> && !SizeIs<LT1, T4(8, 8) + 1>, "");
 #if defined(__clang__)   // clang splits from g++ here
 static_assert(sizeof(DL1) == T4(8, 8), "");
-static_assert(SizeIs<DL1, T4(8, 8)> && !SizeIs<DL1, T4(8, 8) + 1>, "");
 #else
 static_assert(sizeof(DL1) == T4(12, 12), "");
-static_assert(SizeIs<DL1, T4(12, 12)> && !SizeIs<DL1, T4(12, 12) + 1>, "");
 #endif
 static_assert(sizeof(LT2) == T4(16, 12), "");
-static_assert(SizeIs<LT2, T4(16, 12)> && !SizeIs<LT2, T4(16, 12) + 1>, "");
 #if defined(__clang__)   // clang splits from g++ here
 static_assert(sizeof(DL2) == T4(16, 12), "");
-static_assert(SizeIs<DL2, T4(16, 12)> && !SizeIs<DL2, T4(16, 12) + 1>, "");
 #else
 static_assert(sizeof(DL2) == T4(24, 16), "");
-static_assert(SizeIs<DL2, T4(24, 16)> && !SizeIs<DL2, T4(24, 16) + 1>, "");
 #endif
 
 int main() {

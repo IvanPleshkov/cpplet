@@ -27,21 +27,21 @@ struct W6 { int i; char c; char b : 7; };     // not wide: POD all along
 template <class B> struct D : B { char d; };
 
 static_assert(sizeof(D<W1>) == T4(24, 16), "");
-static_assert(SizeIs<D<W1>, T4(24, 16)> && !SizeIs<D<W1>, T4(24, 16) + 1>, "");
+static_assert(SizeIs<D<W1>, T4(24, 16)> && !(SizeIs<D<W1>, T4(24, 16) + 1>), "");
 static_assert(__builtin_offsetof(D<W1>, d) == T4(16, 12), "");
 static_assert(sizeof(D<W3>) == T4(12, 12), "");
-static_assert(SizeIs<D<W3>, T4(12, 12)> && !SizeIs<D<W3>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<D<W3>, T4(12, 12)> && !(SizeIs<D<W3>, T4(12, 12) + 1>), "");
 static_assert(__builtin_offsetof(D<W3>, d) == T4(8, 8), "");
 static_assert(sizeof(D<W4>) == T4(12, 12), "");
-static_assert(SizeIs<D<W4>, T4(12, 12)> && !SizeIs<D<W4>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<D<W4>, T4(12, 12)> && !(SizeIs<D<W4>, T4(12, 12) + 1>), "");
 static_assert(sizeof(D<W5>) == T4(12, 12), "");
-static_assert(SizeIs<D<W5>, T4(12, 12)> && !SizeIs<D<W5>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<D<W5>, T4(12, 12)> && !(SizeIs<D<W5>, T4(12, 12) + 1>), "");
 static_assert(sizeof(D<W6>) == T4(12, 12), "");
-static_assert(SizeIs<D<W6>, T4(12, 12)> && !SizeIs<D<W6>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<D<W6>, T4(12, 12)> && !(SizeIs<D<W6>, T4(12, 12) + 1>), "");
 static_assert(sizeof(W1) == T4(16, 12), "");
-static_assert(SizeIs<W1, T4(16, 12)> && !SizeIs<W1, T4(16, 12) + 1>, "");
+static_assert(SizeIs<W1, T4(16, 12)> && !(SizeIs<W1, T4(16, 12) + 1>), "");
 static_assert(sizeof(W3) == T4(8, 8), "");
-static_assert(SizeIs<W3, T4(8, 8)> && !SizeIs<W3, T4(8, 8) + 1>, "");
+static_assert(SizeIs<W3, T4(8, 8)> && !(SizeIs<W3, T4(8, 8) + 1>), "");
 
 int main() {
     if (sizeof(D<W1>) != T4(24, 16)) return 50;

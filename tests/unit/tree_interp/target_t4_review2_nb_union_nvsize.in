@@ -24,16 +24,16 @@ union UPlain { int i; char c[5]; };
 template <class B> struct DM { [[no_unique_address]] B p; char d; };
 
 static_assert(sizeof(DM<UCtor>) == T4(8, 8), "");
-static_assert(SizeIs<DM<UCtor>, T4(8, 8)> && !SizeIs<DM<UCtor>, T4(8, 8) + 1>, "");
+static_assert(SizeIs<DM<UCtor>, T4(8, 8)> && !(SizeIs<DM<UCtor>, T4(8, 8) + 1>), "");
 static_assert(__builtin_offsetof(DM<UCtor>, d) == T4(5, 5), "");
 static_assert(sizeof(DM<UPriv>) == T4(8, 8), "");
-static_assert(SizeIs<DM<UPriv>, T4(8, 8)> && !SizeIs<DM<UPriv>, T4(8, 8) + 1>, "");
+static_assert(SizeIs<DM<UPriv>, T4(8, 8)> && !(SizeIs<DM<UPriv>, T4(8, 8) + 1>), "");
 static_assert(__builtin_offsetof(DM<UPriv>, d) == T4(5, 5), "");
 static_assert(sizeof(DM<UPlain>) == T4(12, 12), "");
-static_assert(SizeIs<DM<UPlain>, T4(12, 12)> && !SizeIs<DM<UPlain>, T4(12, 12) + 1>, "");
+static_assert(SizeIs<DM<UPlain>, T4(12, 12)> && !(SizeIs<DM<UPlain>, T4(12, 12) + 1>), "");
 static_assert(__builtin_offsetof(DM<UPlain>, d) == T4(8, 8), "");
 static_assert(sizeof(UCtor) == T4(8, 8), "");
-static_assert(SizeIs<UCtor, T4(8, 8)> && !SizeIs<UCtor, T4(8, 8) + 1>, "");
+static_assert(SizeIs<UCtor, T4(8, 8)> && !(SizeIs<UCtor, T4(8, 8) + 1>), "");
 static_assert(alignof(UCtor) == T4(4, 4), "");
 
 int main() {

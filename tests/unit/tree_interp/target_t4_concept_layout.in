@@ -9,10 +9,13 @@
 // aligned 4, and the walk said 16), and a class with a base, a virtual
 // function, `alignas`, a bit-field, a member pointer or an anonymous
 // union left the atom undecided, which a constraint reads as SATISFIED —
-// so the `!SizeIs<…>` checks below were false — and an `alignof` atom
+// so the `!(SizeIs<…>)` checks below were false — and an `alignof` atom
 // was folded as the operand's SIZE (`alignof(char[4])` read 4). Each
 // type is checked against its true size AND a wrong one, so an undecided
-// atom cannot pass. Expectations read off g++ for both triples
+// atom cannot pass. (The wrong-value guard is parenthesised: written
+// `!SizeIs<T, (SZ) + 1>` the parser dropped the whole static_assert
+// without a word, #2337 — tools/target-corpus-cpplet.sh now counts the
+// StaticAssertDecls against the source.) Expectations read off g++ for both triples
 // (`T4(x86_64, i386)`), re-checked by clang++ and g++
 // (tools/target-corpus-oracle.sh). Fails on a598d62b. Returns 42; a
 // failing check its number (50 upward).
@@ -51,9 +54,9 @@ struct EB : E { [[no_unique_address]] E e; int x; }; // e at 1, x at 0
     static_assert(sizeof(T) == (SZ), "");                       \
     static_assert(alignof(T) == (AL), "");                      \
     static_assert(SizeIs<T, (SZ)>, "");                         \
-    static_assert(!SizeIs<T, (SZ) + 1>, "");                    \
+    static_assert(!(SizeIs<T, (SZ) + 1>), "");                  \
     static_assert(AlignIs<T, (AL)>, "");                        \
-    static_assert(!AlignIs<T, (AL) * 2>, "")
+    static_assert(!(AlignIs<T, (AL) * 2>), "")
 
 CHECK(CLL, T4(16, 12), T4(8, 4));
 CHECK(CD, T4(16, 12), T4(8, 4));
