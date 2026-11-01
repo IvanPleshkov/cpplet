@@ -1,0 +1,72 @@
+// #2297 (#2300 T4) — `offsetof` works. <cstddef>'s macro expands to
+// `__builtin_offsetof(type, member-designator)` (as libstdc++'s and
+// libc++'s do), which the front end folds to a `std::size_t` constant
+// from THE layout engine (`CXXABI::layout`, through semantics/ast_layout's
+// description of the class — the engine the IR's `sizeof` and member
+// addresses ask too). Before T4 the macro was a null-pointer member
+// address that lowered to a Placeholder (the program trapped) and the
+// builtin was "call target unresolved". Designators: a member, a nested
+// member `in.x`, an array element `arr[2]`, `arr[1].x`, a member of an
+// anonymous union, a member of a base; a class template instance; the
+// value in a constant expression (an array bound, a template argument)
+// and at run time. Expectations read off g++ for both triples
+// (`T4(x86_64, i386)`), re-checked by clang++ and g++
+// (tools/target-corpus-oracle.sh). Fails on a598d62b (exit 1, the
+// Placeholder trap). Returns 42; a failing check its number (50 upward).
+#include <cstddef>
+
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+struct In { char k; int x; };
+struct S {
+    char c;
+    int i;
+    double d;
+    In in;
+    In arr[3];
+    union { short u; long long w; };
+};
+struct B { long b; };
+struct D : B { char e; };
+template <class T> struct W { char c; T v; };
+
+static_assert(offsetof(S, c) == 0, "");
+static_assert(offsetof(S, i) == 4, "");
+static_assert(offsetof(S, d) == 8, "");
+static_assert(offsetof(S, in) == 16, "");
+static_assert(offsetof(S, in.x) == 20, "");
+static_assert(offsetof(S, arr) == 24, "");
+static_assert(offsetof(S, arr[2]) == 40, "");
+static_assert(offsetof(S, arr[1].x) == 36, "");
+static_assert(offsetof(S, w) == 48, "");
+static_assert(sizeof(S) == T4(56, 56), "");
+static_assert(offsetof(D, e) == T4(8, 4), "");
+static_assert(offsetof(W<long long>, v) == T4(8, 4), "");
+static_assert(offsetof(W<char>, v) == 1, "");
+
+template <std::size_t N> struct Tag { static constexpr std::size_t value = N; };
+char bound[offsetof(S, d)];
+
+int main() {
+    if (offsetof(S, c) != 0) return 50;
+    if (offsetof(S, i) != 4) return 51;
+    if (offsetof(S, d) != 8) return 52;
+    if (offsetof(S, in.x) != 20) return 53;
+    if (offsetof(S, arr[1].x) != 36) return 54;
+    if (offsetof(S, w) != 48) return 55;
+    if (offsetof(D, e) != T4(8, 4)) return 56;
+    if (offsetof(W<long long>, v) != T4(8, 4)) return 57;
+    if (sizeof(bound) != 8) return 58;
+    if (Tag<offsetof(S, in.x)>::value != 20) return 59;
+    // The constant agrees with the object's own member addresses.
+    S s{};
+    if ((char*)&s.arr[2] - (char*)&s != offsetof(S, arr[2])) return 60;
+    if ((char*)&s.w - (char*)&s != offsetof(S, w)) return 61;
+    return 42;
+}

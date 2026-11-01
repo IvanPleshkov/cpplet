@@ -1,0 +1,82 @@
+// #2300 T4 target corpus — a `requires` / concept atom and a plain
+// `static_assert` answer `sizeof` / `alignof` of a class from ONE layout
+// engine on every target. The atom is folded in the front end
+// (constraint.cpp `fold_sizeof_in_place`, through semantics/ast_layout's
+// description of the class), the assertion in the IR (lower_type.cpp's
+// description) — both ask `CXXABI::layout`. Before T4 the atom had its
+// own walk (`layout_of_simple_class`): every member aligned to its own
+// size (LP64 — on i386 `struct { char c; long long v; }` is 12 bytes,
+// aligned 4, and the walk said 16), and a class with a base, a virtual
+// function, `alignas`, a bit-field, a member pointer or an anonymous
+// union left the atom undecided, which a constraint reads as SATISFIED —
+// so the `!SizeIs<…>` checks below were false — and an `alignof` atom
+// was folded as the operand's SIZE (`alignof(char[4])` read 4). Each
+// type is checked against its true size AND a wrong one, so an undecided
+// atom cannot pass. Expectations read off g++ for both triples
+// (`T4(x86_64, i386)`), re-checked by clang++ and g++
+// (tools/target-corpus-oracle.sh). Fails on a598d62b. Returns 42; a
+// failing check its number (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+using size_type = decltype(sizeof(0));
+template <class T, size_type N> concept SizeIs = sizeof(T) == N;
+template <class T, size_type N> concept AlignIs = alignof(T) == N;
+
+// A requires-clause picks the overload by the layout.
+template <class T> requires (sizeof(T) == T4(16, 12)) int pick() { return 1; }
+template <class T> requires (sizeof(T) != T4(16, 12)) int pick() { return 2; }
+
+struct CLL { char c; long long v; };                 // 16/8, 12/4
+struct CD { char c; double v; };                     // 16/8, 12/4
+struct CLD { char c; long double v; };               // 32/16, 16/4
+struct Base { int b; };
+struct Der : Base { char d; };                       // a base
+struct Dyn { virtual ~Dyn() {} char c; };            // a vptr
+struct alignas(8) AL { char c; };                    // alignas
+struct BF { char c; long long x : 40; };             // a bit-field
+struct MC { void f() {} };
+using PMF = void (MC::*)();
+struct HP { char c; PMF p; };                        // a member pointer
+struct AU { char t; union { int i; char k; }; };     // an anonymous union
+struct E {};
+struct EB : E { [[no_unique_address]] E e; int x; }; // e at 1, x at 0
+
+#define CHECK(T, SZ, AL)                                        \
+    static_assert(sizeof(T) == (SZ), "");                       \
+    static_assert(alignof(T) == (AL), "");                      \
+    static_assert(SizeIs<T, (SZ)>, "");                         \
+    static_assert(!SizeIs<T, (SZ) + 1>, "");                    \
+    static_assert(AlignIs<T, (AL)>, "");                        \
+    static_assert(!AlignIs<T, (AL) * 2>, "")
+
+CHECK(CLL, T4(16, 12), T4(8, 4));
+CHECK(CD, T4(16, 12), T4(8, 4));
+CHECK(CLD, T4(32, 16), T4(16, 4));
+CHECK(Der, 8, 4);
+CHECK(Dyn, T4(16, 8), T4(8, 4));
+CHECK(AL, 8, 8);
+CHECK(BF, 8, T4(8, 4));
+CHECK(HP, T4(24, 12), T4(8, 4));
+CHECK(AU, 8, 4);
+CHECK(EB, 4, 4);
+CHECK(char[4], 4, 1);
+CHECK(double, 8, T4(8, 4));
+CHECK(long double, T4(16, 12), T4(16, 4));
+
+int main() {
+    if (pick<CLL>() != 1) return 50;
+    if (pick<CD>() != 1) return 51;
+    if (pick<Der>() != 2) return 52;
+    if (!SizeIs<CLL, T4(16, 12)> || SizeIs<CLL, 9>) return 53;
+    if (!AlignIs<Dyn, T4(8, 4)> || AlignIs<Dyn, 16>) return 54;
+    if (!SizeIs<HP, T4(24, 12)> || SizeIs<HP, 16>) return 55;
+    if (!AlignIs<char[4], 1> || AlignIs<char[4], 4>) return 56;
+    if (!SizeIs<AU, 8> || SizeIs<AU, 9>) return 57;
+    return 42;
+}

@@ -1,0 +1,75 @@
+// #2291 (#2300 T4) — a pointer to member is sized by the C++ ABI
+// (`CXXABI::member_pointer_rep`): Itanium's pointer to member FUNCTION is
+// `{ptr, adj}` — 16 bytes aligned 8 on x86_64, 8 aligned 4 on i386 — and a
+// pointer to DATA member a `ptrdiff_t`. cpplet lowered a pointer to member
+// function to the plain function pointer it calls through, so it was 8
+// bytes, and every record holding one was laid out short. A pointer to
+// member is also a type of its OWN: not the function pointer `void
+// (*)(C*)` that carries it, not the `ptrdiff_t` a data member pointer is
+// computed in — so `typeid` tells them apart. The executor's carriers are
+// unchanged (the encoding is T7's). Fails on a598d62b (51). Expectations
+// read off g++ for both triples (`T4(x86_64, i386)`), re-checked by
+// clang++ and g++ (tools/target-corpus-oracle.sh). Returns 42; a failing
+// check its number (50 upward).
+#include <cstddef>
+#include <typeinfo>
+
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+struct C {
+    int a;
+    char b;
+    int f() { return a; }
+    virtual int g() { return a + 1; }
+};
+using PMD = int C::*;
+using PMF = int (C::*)();
+using FP = int (*)(C*);
+// The same type spelled again (`sizeof(int (C::*)())` written inline is a
+// known parser gap, reported with T3 — hence the aliases).
+using PMF2 = int (C::*)();
+
+struct H { char c; PMF p; char after; };
+struct HD { char c; PMD p; };
+
+static_assert(sizeof(PMD) == sizeof(std::ptrdiff_t), "");
+static_assert(alignof(PMD) == alignof(std::ptrdiff_t), "");
+static_assert(sizeof(PMF) == T4(16, 8), "");
+static_assert(alignof(PMF) == T4(8, 4), "");
+static_assert(sizeof(H) == T4(32, 16), "");
+static_assert(offsetof(H, p) == T4(8, 4), "");
+static_assert(offsetof(H, after) == T4(24, 12), "");
+static_assert(sizeof(HD) == T4(16, 8), "");
+static_assert(sizeof(PMF[3]) == 3 * T4(16, 8), "");
+
+int main() {
+    if (sizeof(PMD) != sizeof(std::ptrdiff_t)) return 50;
+    if (sizeof(PMF) != T4(16, 8)) return 51;
+    if (alignof(PMF) != T4(8, 4)) return 52;
+    PMF pf = &C::f;
+    if (sizeof(pf) != T4(16, 8)) return 53;
+    if (sizeof(H) != T4(32, 16)) return 54;
+    H h{};
+    if ((char*)&h.after - (char*)&h != T4(24, 12)) return 55;
+    PMF arr[3] = {&C::f, &C::g, nullptr};
+    if ((char*)&arr[2] - (char*)&arr[0] != 2 * T4(16, 8)) return 56;
+    // A type of its own: not its carriers.
+    if (typeid(PMF) == typeid(FP)) return 57;
+    if (typeid(PMD) == typeid(std::ptrdiff_t)) return 58;
+    if (typeid(PMF) != typeid(PMF2)) return 59;
+    // ... and still the same pointer to member at run time.
+    C c{};
+    c.a = 40;
+    if ((c.*pf)() != 40) return 60;
+    if ((c.*arr[1])() != 41) return 61;
+    PMD pd = &C::a;
+    if (c.*pd != 40) return 62;
+    if (arr[2] != nullptr) return 63;
+    return 42;
+}

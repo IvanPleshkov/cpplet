@@ -1,0 +1,49 @@
+// #2300 T4 target corpus — `alignof` is its own question in every front-
+// end fold. The constant folder and the canonical key speller (which have
+// no symbol table) folded a builtin-shaped `alignof(T)` as the operand's
+// SIZE: on x86_64 every scalar's size equals its alignment, so only an
+// array showed it there, but on i386 `alignof(double)` and `alignof(long
+// long)` are 4 (their sizes 8) and `alignof(long double)` 4 (its size
+// 12). Now both read `semantics::builtin_alignof` (an array aligns as its
+// element, [expr.alignof]/3), and a concept / requires atom asks the ABI
+// layout engine. Checked in a template argument's identity, in a constexpr
+// variable, in an array bound and in a requires-clause. Expectations read
+// off g++ for both triples (`T4(x86_64, i386)`), re-checked by clang++
+// and g++ (tools/target-corpus-oracle.sh). Returns 42; a failing check
+// its number (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+using size_type = decltype(sizeof(0));
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <size_type N> struct K { static constexpr size_type value = N; };
+template <class T> struct Buf { char b[alignof(T)]; };
+template <class T> requires (alignof(T) == T4(8, 4)) int pick() { return 1; }
+template <class T> requires (alignof(T) != T4(8, 4)) int pick() { return 2; }
+
+static_assert(same<K<alignof(double)>, K<T4(8, 4)>>::value, "");
+static_assert(same<K<alignof(long long)>, K<T4(8, 4)>>::value, "");
+static_assert(same<K<alignof(long double)>, K<T4(16, 4)>>::value, "");
+static_assert(same<K<alignof(char[4])>, K<1>>::value, "");
+static_assert(same<K<alignof(int&)>, K<4>>::value, "");
+static_assert(same<K<sizeof(double)>, K<8>>::value, "");
+constexpr size_type ald = alignof(double);
+static_assert(ald == T4(8, 4), "");
+static_assert(sizeof(Buf<long double>) == T4(16, 4), "");
+
+int main() {
+    if (K<alignof(double)>::value != T4(8, 4)) return 50;
+    if (K<alignof(long double)>::value != T4(16, 4)) return 51;
+    if (K<alignof(char[4])>::value != 1) return 52;
+    if (ald != T4(8, 4)) return 53;
+    if (sizeof(Buf<long double>) != T4(16, 4)) return 54;
+    if (pick<double>() != 1) return 55;
+    if (pick<char[8]>() != 2) return 56;
+    return 42;
+}

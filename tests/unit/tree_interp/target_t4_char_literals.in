@@ -1,0 +1,59 @@
+// #2300 T4 (D12) target corpus — a character / string literal's code
+// unit is the TARGET's representation of its prefix's character kind
+// (lexer/literal_encoding.h: `L` wchar_t, `u` char16_t, `U` char32_t,
+// `u8` char8_t, none char — UTF-8 / UTF-16 / UTF-32 by that size), and
+// its value reads that unit with the kind's signedness there
+// (`ast_literals::character_value`). Before T4 phases 5 and 6 and every
+// payload decoder spelled the widths in a hand table (right for both x86
+// descriptions — wchar_t is a 4-byte signed `int` on both — but not
+// derived from either). Checked in the constant folder, in a template
+// argument's identity and at run time. Expectations hold for both
+// triples; clang++ and g++ re-check them (tools/target-corpus-oracle.sh).
+// Returns 42; a failing check its number (50 upward).
+#if !defined(__x86_64__) && !defined(__i386__)
+#error "target corpus: unknown triple"
+#endif
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <wchar_t C> struct WK {};
+template <char16_t C> struct UK {};
+
+static_assert(sizeof(wchar_t) == 4 && alignof(wchar_t) == 4, "");
+static_assert(sizeof(L"ab") == 3 * sizeof(wchar_t), "");
+static_assert(sizeof(u"ab") == 3 * sizeof(char16_t), "");
+static_assert(sizeof(U"ab") == 3 * sizeof(char32_t), "");
+static_assert(sizeof(u8"ab") == 3, "");
+// A code point outside the BMP: a surrogate pair in UTF-16, one unit in
+// UTF-32 (and in a 4-byte wchar_t), four in UTF-8.
+static_assert(sizeof(u"\U0001F600") == 3 * sizeof(char16_t), "");
+static_assert(sizeof(U"\U0001F600") == 2 * sizeof(char32_t), "");
+static_assert(sizeof(L"\U0001F600") == 2 * sizeof(wchar_t), "");
+static_assert(sizeof(u8"\U0001F600") == 5, "");
+// Values: wchar_t is signed on both descriptions, char16_t / char32_t
+// never are.
+static_assert(L'\xffffffff' < 0, "");
+static_assert(L'\xffffffff' == -1, "");
+static_assert(u'\xffff' == 0xffff, "");
+static_assert(U'\U0010FFFF' == 0x10FFFF, "");
+static_assert(L'\u00e9' == 0xe9, "");
+static_assert(same<WK<L'\xffffffff'>, WK<(wchar_t)-1>>::value, "");
+static_assert(same<UK<u'\xffff'>, UK<(char16_t)0xffff>>::value, "");
+
+int main() {
+    if (sizeof(L"ab") != 3 * sizeof(wchar_t)) return 50;
+    if (sizeof(u"\U0001F600") != 3 * sizeof(char16_t)) return 51;
+    const char16_t* s16 = u"\U0001F600";
+    if (s16[0] != 0xD83D || s16[1] != 0xDE00) return 52;
+    const wchar_t* sw = L"x\u00e9\U0001F600";
+    if (sw[0] != L'x' || sw[1] != 0xe9 || sw[2] != 0x1F600) return 53;
+    if (L'\xffffffff' >= 0) return 54;
+    if (u'\xffff' != 0xffff) return 55;
+    const char8_t* s8 = u8"\u00e9";   // UTF-8: C3 A9
+    if (s8[0] != 0xC3 || s8[1] != 0xA9) return 56;
+    wchar_t wa[] = L"ab" L"\u00e9";  // phase 6 concatenation
+    if (sizeof(wa) != 4 * sizeof(wchar_t) || wa[2] != 0xe9) return 57;
+    char16_t ua[] = u"a" "\u00e9";   // an unprefixed piece takes the prefix
+    if (sizeof(ua) != 3 * sizeof(char16_t) || ua[1] != 0xe9) return 58;
+    return 42;
+}

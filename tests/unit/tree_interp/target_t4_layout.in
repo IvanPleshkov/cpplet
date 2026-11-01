@@ -1,0 +1,480 @@
+// #2300 T4 target corpus — record LAYOUT through the one engine
+// (`target::ItaniumCXXABI::layout`, src/target/itanium_cxx_abi.cpp): bases,
+// virtual bases (a nearly empty one as the primary base, Itanium 2.4 II.3;
+// the inheritance-graph order of virtual bases), empty bases and the
+// [intro.object]/9 same-type rule, `[[no_unique_address]]` (empty, POD and
+// non-POD), SysV bit-fields of every declared kind (an i386 `long long : 40`
+// after a `char` starts at bit 8), unions and anonymous struct / union
+// members, arrays, Itanium tail-padding reuse (dsize), `alignas`, and the
+// member-pointer sizes (#2291). Every expectation was read off g++ 13 for
+// both triples (printed by a g++ build of the same structs; `T4(x86_64,
+// i386)`) and is re-checked by clang++ and g++ for both
+// (tools/target-corpus-oracle.sh); cpplet
+// checks the static_asserts for both triples (x86_64 here, i386 under
+// tools/target-corpus-cpplet.sh) and the run-time checks on x86_64.
+// Fails on a598d62b (no `__builtin_offsetof`; a nearly empty virtual base
+// was given a second vptr, an anonymous struct's members were laid out
+// as the enclosing class's). Returns 42; a failing run-time check its
+// number (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+struct A1 { char c; };
+struct B1 { int i; };
+struct D1 : A1, B1 { char d; };
+
+struct VB { int v; };
+struct VL : virtual VB { int l; };
+struct VR : virtual VB { int r; };
+struct VDia : VL, VR { int d; };
+
+struct NE { virtual void f() {} };
+struct NP1 : virtual NE { int p; };
+struct NQ : NP1 { int q; };
+struct NV2 : virtual NE, virtual VB { char c; };
+
+struct O0 { int a; };
+struct O1 : virtual O0 { int b; };
+struct O2 : virtual O1 { int c; };
+
+struct E {};
+struct E2 : E {};
+struct EB : E { int x; };
+struct EConf : E { E e; int x; };
+struct EConf2 : E { E2 e2; };
+struct EArr : E { E es[3]; char c; };
+
+struct N1 { [[no_unique_address]] E e; int x; };
+struct N2 { [[no_unique_address]] E e1; [[no_unique_address]] E e2; };
+struct NPod { int i; char c; };
+struct NNon { NNon() {} int i; char c; };
+struct N3 { [[no_unique_address]] NNon np; char d; };
+struct N4 { [[no_unique_address]] NPod p; char d; };
+
+enum Small : unsigned char { s0, s1 };
+struct BF1 { char a : 3; char b : 6; };
+struct BF2 { int a : 5; int : 0; int b : 3; };
+struct BF3 { char c; long long x : 40; };
+struct BF4 { char c; int : 4; char d; };
+struct BF5 { short s : 9; char c; };
+struct BF6 { bool b : 1; Small e : 2; unsigned u : 30; };
+struct BF7 { char c; int i : 20; short s : 10; };
+struct BF8 { long long a : 33; int b : 31; };
+struct BF9 { char c; char : 0; char d; };
+
+union U1 { char c; int i; double d; };
+union U2 { char a[5]; short s; };
+union U3 { int x : 3; char c; };
+struct AU { char t; union { int i; char c; }; char z; };
+union UA { int i; struct { char a, b; }; };
+struct AU2 { char t; union { char c; union { short s; int i; }; }; };
+struct AS { char a; struct { char b; int c; }; char d; };
+
+struct AR { char c; short s[3]; char d; };
+struct AR2 { char c; int m[2][3]; };
+
+struct TP { TP() {} int i; char c; };
+struct TD : TP { char d; };
+struct TPP { int i; char c; };
+struct TDP : TPP { char d; };
+struct VD { virtual ~VD() {} char c; };
+struct VD2 : VD { char d; };
+
+struct alignas(16) AL { char c; };
+struct ALM { char c; alignas(8) char d; };
+struct ALD : AL { char e; };
+
+struct MC { int a; void f() {} virtual void g() {} };
+using PMD = int MC::*;
+using PMF = void (MC::*)();
+struct HasPMF { char c; PMF p; };
+struct HasPMD { char c; PMD p; };
+
+struct CLL { char c; long long v; };
+struct CLD { char c; long double v; };
+struct CD2 { char c; double v; };
+
+static_assert(sizeof(D1) == T4(12, 12), "");
+static_assert(alignof(D1) == T4(4, 4), "");
+static_assert(__builtin_offsetof(D1, c) == T4(0, 0), "");
+static_assert(__builtin_offsetof(D1, i) == T4(4, 4), "");
+static_assert(__builtin_offsetof(D1, d) == T4(8, 8), "");
+static_assert(sizeof(VB) == T4(4, 4), "");
+static_assert(alignof(VB) == T4(4, 4), "");
+static_assert(sizeof(VL) == T4(16, 12), "");
+static_assert(alignof(VL) == T4(8, 4), "");
+static_assert(sizeof(VR) == T4(16, 12), "");
+static_assert(alignof(VR) == T4(8, 4), "");
+static_assert(sizeof(VDia) == T4(40, 24), "");
+static_assert(alignof(VDia) == T4(8, 4), "");
+static_assert(sizeof(NE) == T4(8, 4), "");
+static_assert(alignof(NE) == T4(8, 4), "");
+static_assert(sizeof(NP1) == T4(16, 8), "");
+static_assert(alignof(NP1) == T4(8, 4), "");
+static_assert(sizeof(NQ) == T4(16, 12), "");
+static_assert(alignof(NQ) == T4(8, 4), "");
+static_assert(sizeof(NV2) == T4(16, 12), "");
+static_assert(alignof(NV2) == T4(8, 4), "");
+static_assert(sizeof(O0) == T4(4, 4), "");
+static_assert(alignof(O0) == T4(4, 4), "");
+static_assert(sizeof(O1) == T4(16, 12), "");
+static_assert(alignof(O1) == T4(8, 4), "");
+static_assert(sizeof(O2) == T4(32, 20), "");
+static_assert(alignof(O2) == T4(8, 4), "");
+static_assert(sizeof(E) == T4(1, 1), "");
+static_assert(alignof(E) == T4(1, 1), "");
+static_assert(sizeof(E2) == T4(1, 1), "");
+static_assert(alignof(E2) == T4(1, 1), "");
+static_assert(sizeof(EB) == T4(4, 4), "");
+static_assert(alignof(EB) == T4(4, 4), "");
+static_assert(sizeof(EConf) == T4(8, 8), "");
+static_assert(alignof(EConf) == T4(4, 4), "");
+static_assert(sizeof(EConf2) == T4(2, 2), "");
+static_assert(alignof(EConf2) == T4(1, 1), "");
+static_assert(sizeof(EArr) == T4(5, 5), "");
+static_assert(alignof(EArr) == T4(1, 1), "");
+static_assert(__builtin_offsetof(EB, x) == T4(0, 0), "");
+static_assert(__builtin_offsetof(EConf, e) == T4(1, 1), "");
+static_assert(__builtin_offsetof(EConf, x) == T4(4, 4), "");
+static_assert(__builtin_offsetof(EConf2, e2) == T4(1, 1), "");
+static_assert(__builtin_offsetof(EArr, es) == T4(1, 1), "");
+static_assert(__builtin_offsetof(EArr, c) == T4(4, 4), "");
+static_assert(sizeof(N1) == T4(4, 4), "");
+static_assert(alignof(N1) == T4(4, 4), "");
+static_assert(sizeof(N2) == T4(2, 2), "");
+static_assert(alignof(N2) == T4(1, 1), "");
+static_assert(sizeof(NPod) == T4(8, 8), "");
+static_assert(alignof(NPod) == T4(4, 4), "");
+static_assert(sizeof(NNon) == T4(8, 8), "");
+static_assert(alignof(NNon) == T4(4, 4), "");
+static_assert(sizeof(N3) == T4(8, 8), "");
+static_assert(alignof(N3) == T4(4, 4), "");
+static_assert(sizeof(N4) == T4(12, 12), "");
+static_assert(alignof(N4) == T4(4, 4), "");
+static_assert(__builtin_offsetof(N1, x) == T4(0, 0), "");
+static_assert(__builtin_offsetof(N3, d) == T4(5, 5), "");
+static_assert(__builtin_offsetof(N4, d) == T4(8, 8), "");
+static_assert(sizeof(BF1) == T4(2, 2), "");
+static_assert(alignof(BF1) == T4(1, 1), "");
+static_assert(sizeof(BF2) == T4(8, 8), "");
+static_assert(alignof(BF2) == T4(4, 4), "");
+static_assert(sizeof(BF3) == T4(8, 8), "");
+static_assert(alignof(BF3) == T4(8, 4), "");
+static_assert(sizeof(BF4) == T4(3, 3), "");
+static_assert(alignof(BF4) == T4(1, 1), "");
+static_assert(sizeof(BF5) == T4(4, 4), "");
+static_assert(alignof(BF5) == T4(2, 2), "");
+static_assert(sizeof(BF6) == T4(8, 8), "");
+static_assert(alignof(BF6) == T4(4, 4), "");
+static_assert(sizeof(BF7) == T4(8, 8), "");
+static_assert(alignof(BF7) == T4(4, 4), "");
+static_assert(sizeof(BF8) == T4(8, 8), "");
+static_assert(alignof(BF8) == T4(8, 4), "");
+static_assert(sizeof(BF9) == T4(2, 2), "");
+static_assert(alignof(BF9) == T4(1, 1), "");
+static_assert(__builtin_offsetof(BF4, d) == T4(2, 2), "");
+static_assert(__builtin_offsetof(BF5, c) == T4(2, 2), "");
+static_assert(__builtin_offsetof(BF7, c) == T4(0, 0), "");
+static_assert(__builtin_offsetof(BF9, d) == T4(1, 1), "");
+static_assert(sizeof(U1) == T4(8, 8), "");
+static_assert(alignof(U1) == T4(8, 4), "");
+static_assert(sizeof(U2) == T4(6, 6), "");
+static_assert(alignof(U2) == T4(2, 2), "");
+static_assert(sizeof(U3) == T4(4, 4), "");
+static_assert(alignof(U3) == T4(4, 4), "");
+static_assert(sizeof(AU) == T4(12, 12), "");
+static_assert(alignof(AU) == T4(4, 4), "");
+static_assert(sizeof(UA) == T4(4, 4), "");
+static_assert(alignof(UA) == T4(4, 4), "");
+static_assert(sizeof(AU2) == T4(8, 8), "");
+static_assert(alignof(AU2) == T4(4, 4), "");
+static_assert(sizeof(AS) == T4(16, 16), "");
+static_assert(alignof(AS) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AU, i) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AU, c) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AU, z) == T4(8, 8), "");
+static_assert(__builtin_offsetof(UA, a) == T4(0, 0), "");
+static_assert(__builtin_offsetof(UA, b) == T4(1, 1), "");
+static_assert(__builtin_offsetof(AU2, c) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AU2, s) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AU2, i) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AS, a) == T4(0, 0), "");
+static_assert(__builtin_offsetof(AS, b) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AS, c) == T4(8, 8), "");
+static_assert(__builtin_offsetof(AS, d) == T4(12, 12), "");
+static_assert(sizeof(AR) == T4(10, 10), "");
+static_assert(alignof(AR) == T4(2, 2), "");
+static_assert(sizeof(AR2) == T4(28, 28), "");
+static_assert(alignof(AR2) == T4(4, 4), "");
+static_assert(__builtin_offsetof(AR, s) == T4(2, 2), "");
+static_assert(__builtin_offsetof(AR, d) == T4(8, 8), "");
+static_assert(__builtin_offsetof(AR2, m) == T4(4, 4), "");
+static_assert(sizeof(TP) == T4(8, 8), "");
+static_assert(alignof(TP) == T4(4, 4), "");
+static_assert(sizeof(TD) == T4(8, 8), "");
+static_assert(alignof(TD) == T4(4, 4), "");
+static_assert(sizeof(TPP) == T4(8, 8), "");
+static_assert(alignof(TPP) == T4(4, 4), "");
+static_assert(sizeof(TDP) == T4(12, 12), "");
+static_assert(alignof(TDP) == T4(4, 4), "");
+static_assert(sizeof(VD) == T4(16, 8), "");
+static_assert(alignof(VD) == T4(8, 4), "");
+static_assert(sizeof(VD2) == T4(16, 8), "");
+static_assert(alignof(VD2) == T4(8, 4), "");
+static_assert(__builtin_offsetof(TD, d) == T4(5, 5), "");
+static_assert(__builtin_offsetof(TDP, d) == T4(8, 8), "");
+static_assert(__builtin_offsetof(VD2, d) == T4(9, 5), "");
+static_assert(sizeof(AL) == T4(16, 16), "");
+static_assert(alignof(AL) == T4(16, 16), "");
+static_assert(sizeof(ALM) == T4(16, 16), "");
+static_assert(alignof(ALM) == T4(8, 8), "");
+static_assert(sizeof(ALD) == T4(32, 32), "");
+static_assert(alignof(ALD) == T4(16, 16), "");
+static_assert(__builtin_offsetof(ALM, d) == T4(8, 8), "");
+static_assert(__builtin_offsetof(ALD, e) == T4(16, 16), "");
+static_assert(sizeof(PMD) == T4(8, 4), "");
+static_assert(alignof(PMD) == T4(8, 4), "");
+static_assert(sizeof(PMF) == T4(16, 8), "");
+static_assert(alignof(PMF) == T4(8, 4), "");
+static_assert(sizeof(HasPMF) == T4(24, 12), "");
+static_assert(alignof(HasPMF) == T4(8, 4), "");
+static_assert(sizeof(HasPMD) == T4(16, 8), "");
+static_assert(alignof(HasPMD) == T4(8, 4), "");
+static_assert(__builtin_offsetof(HasPMF, p) == T4(8, 4), "");
+static_assert(__builtin_offsetof(HasPMD, p) == T4(8, 4), "");
+static_assert(sizeof(CLL) == T4(16, 12), "");
+static_assert(alignof(CLL) == T4(8, 4), "");
+static_assert(sizeof(CLD) == T4(32, 16), "");
+static_assert(alignof(CLD) == T4(16, 4), "");
+static_assert(sizeof(CD2) == T4(16, 12), "");
+static_assert(alignof(CD2) == T4(8, 4), "");
+static_assert(__builtin_offsetof(CLL, v) == T4(8, 4), "");
+static_assert(__builtin_offsetof(CLD, v) == T4(16, 4), "");
+static_assert(__builtin_offsetof(CD2, v) == T4(8, 4), "");
+
+template <class T> T& obj() { static T t; return t; }
+#define AT(T, m) ((char*)&obj<T>().m - (char*)&obj<T>())
+
+int main() {
+    // 50: D1
+    if (sizeof(D1) != T4(12, 12)) return 50;
+    if (alignof(D1) != T4(4, 4)) return 50;
+    if (AT(D1, c) != T4(0, 0)) return 50;
+    if (AT(D1, i) != T4(4, 4)) return 50;
+    if (AT(D1, d) != T4(8, 8)) return 50;
+    // 51: VB
+    if (sizeof(VB) != T4(4, 4)) return 51;
+    if (alignof(VB) != T4(4, 4)) return 51;
+    // 52: VL
+    if (sizeof(VL) != T4(16, 12)) return 52;
+    if (alignof(VL) != T4(8, 4)) return 52;
+    // 53: VR
+    if (sizeof(VR) != T4(16, 12)) return 53;
+    if (alignof(VR) != T4(8, 4)) return 53;
+    // 54: VDia
+    if (sizeof(VDia) != T4(40, 24)) return 54;
+    if (alignof(VDia) != T4(8, 4)) return 54;
+    // 55: NE
+    if (sizeof(NE) != T4(8, 4)) return 55;
+    if (alignof(NE) != T4(8, 4)) return 55;
+    // 56: NP1
+    if (sizeof(NP1) != T4(16, 8)) return 56;
+    if (alignof(NP1) != T4(8, 4)) return 56;
+    // 57: NQ
+    if (sizeof(NQ) != T4(16, 12)) return 57;
+    if (alignof(NQ) != T4(8, 4)) return 57;
+    // 58: NV2
+    if (sizeof(NV2) != T4(16, 12)) return 58;
+    if (alignof(NV2) != T4(8, 4)) return 58;
+    // 59: O0
+    if (sizeof(O0) != T4(4, 4)) return 59;
+    if (alignof(O0) != T4(4, 4)) return 59;
+    // 60: O1
+    if (sizeof(O1) != T4(16, 12)) return 60;
+    if (alignof(O1) != T4(8, 4)) return 60;
+    // 61: O2
+    if (sizeof(O2) != T4(32, 20)) return 61;
+    if (alignof(O2) != T4(8, 4)) return 61;
+    // 62: E
+    if (sizeof(E) != T4(1, 1)) return 62;
+    if (alignof(E) != T4(1, 1)) return 62;
+    // 63: E2
+    if (sizeof(E2) != T4(1, 1)) return 63;
+    if (alignof(E2) != T4(1, 1)) return 63;
+    // 64: EB
+    if (sizeof(EB) != T4(4, 4)) return 64;
+    if (alignof(EB) != T4(4, 4)) return 64;
+    // 65: EConf
+    if (sizeof(EConf) != T4(8, 8)) return 65;
+    if (alignof(EConf) != T4(4, 4)) return 65;
+    // 66: EConf2
+    if (sizeof(EConf2) != T4(2, 2)) return 66;
+    if (alignof(EConf2) != T4(1, 1)) return 66;
+    // 67: EArr
+    if (sizeof(EArr) != T4(5, 5)) return 67;
+    if (alignof(EArr) != T4(1, 1)) return 67;
+    if (AT(EB, x) != T4(0, 0)) return 64;
+    if (AT(EConf, e) != T4(1, 1)) return 65;
+    if (AT(EConf, x) != T4(4, 4)) return 65;
+    if (AT(EConf2, e2) != T4(1, 1)) return 66;
+    if (AT(EArr, es) != T4(1, 1)) return 67;
+    if (AT(EArr, c) != T4(4, 4)) return 67;
+    // 68: N1
+    if (sizeof(N1) != T4(4, 4)) return 68;
+    if (alignof(N1) != T4(4, 4)) return 68;
+    // 69: N2
+    if (sizeof(N2) != T4(2, 2)) return 69;
+    if (alignof(N2) != T4(1, 1)) return 69;
+    // 70: NPod
+    if (sizeof(NPod) != T4(8, 8)) return 70;
+    if (alignof(NPod) != T4(4, 4)) return 70;
+    // 71: NNon
+    if (sizeof(NNon) != T4(8, 8)) return 71;
+    if (alignof(NNon) != T4(4, 4)) return 71;
+    // 72: N3
+    if (sizeof(N3) != T4(8, 8)) return 72;
+    if (alignof(N3) != T4(4, 4)) return 72;
+    // 73: N4
+    if (sizeof(N4) != T4(12, 12)) return 73;
+    if (alignof(N4) != T4(4, 4)) return 73;
+    if (AT(N1, x) != T4(0, 0)) return 68;
+    if (AT(N3, d) != T4(5, 5)) return 72;
+    if (AT(N4, d) != T4(8, 8)) return 73;
+    // 74: BF1
+    if (sizeof(BF1) != T4(2, 2)) return 74;
+    if (alignof(BF1) != T4(1, 1)) return 74;
+    // 75: BF2
+    if (sizeof(BF2) != T4(8, 8)) return 75;
+    if (alignof(BF2) != T4(4, 4)) return 75;
+    // 76: BF3
+    if (sizeof(BF3) != T4(8, 8)) return 76;
+    if (alignof(BF3) != T4(8, 4)) return 76;
+    // 77: BF4
+    if (sizeof(BF4) != T4(3, 3)) return 77;
+    if (alignof(BF4) != T4(1, 1)) return 77;
+    // 78: BF5
+    if (sizeof(BF5) != T4(4, 4)) return 78;
+    if (alignof(BF5) != T4(2, 2)) return 78;
+    // 79: BF6
+    if (sizeof(BF6) != T4(8, 8)) return 79;
+    if (alignof(BF6) != T4(4, 4)) return 79;
+    // 80: BF7
+    if (sizeof(BF7) != T4(8, 8)) return 80;
+    if (alignof(BF7) != T4(4, 4)) return 80;
+    // 81: BF8
+    if (sizeof(BF8) != T4(8, 8)) return 81;
+    if (alignof(BF8) != T4(8, 4)) return 81;
+    // 82: BF9
+    if (sizeof(BF9) != T4(2, 2)) return 82;
+    if (alignof(BF9) != T4(1, 1)) return 82;
+    if (AT(BF4, d) != T4(2, 2)) return 77;
+    if (AT(BF5, c) != T4(2, 2)) return 78;
+    if (AT(BF7, c) != T4(0, 0)) return 80;
+    if (AT(BF9, d) != T4(1, 1)) return 82;
+    // 83: U1
+    if (sizeof(U1) != T4(8, 8)) return 83;
+    if (alignof(U1) != T4(8, 4)) return 83;
+    // 84: U2
+    if (sizeof(U2) != T4(6, 6)) return 84;
+    if (alignof(U2) != T4(2, 2)) return 84;
+    // 85: U3
+    if (sizeof(U3) != T4(4, 4)) return 85;
+    if (alignof(U3) != T4(4, 4)) return 85;
+    // 86: AU
+    if (sizeof(AU) != T4(12, 12)) return 86;
+    if (alignof(AU) != T4(4, 4)) return 86;
+    // 87: UA
+    if (sizeof(UA) != T4(4, 4)) return 87;
+    if (alignof(UA) != T4(4, 4)) return 87;
+    // 88: AU2
+    if (sizeof(AU2) != T4(8, 8)) return 88;
+    if (alignof(AU2) != T4(4, 4)) return 88;
+    // 89: AS
+    if (sizeof(AS) != T4(16, 16)) return 89;
+    if (alignof(AS) != T4(4, 4)) return 89;
+    if (AT(AU, i) != T4(4, 4)) return 86;
+    if (AT(AU, c) != T4(4, 4)) return 86;
+    if (AT(AU, z) != T4(8, 8)) return 86;
+    if (AT(UA, a) != T4(0, 0)) return 87;
+    if (AT(UA, b) != T4(1, 1)) return 87;
+    if (AT(AU2, c) != T4(4, 4)) return 88;
+    if (AT(AU2, s) != T4(4, 4)) return 88;
+    if (AT(AU2, i) != T4(4, 4)) return 88;
+    if (AT(AS, a) != T4(0, 0)) return 89;
+    if (AT(AS, b) != T4(4, 4)) return 89;
+    if (AT(AS, c) != T4(8, 8)) return 89;
+    if (AT(AS, d) != T4(12, 12)) return 89;
+    // 90: AR
+    if (sizeof(AR) != T4(10, 10)) return 90;
+    if (alignof(AR) != T4(2, 2)) return 90;
+    // 91: AR2
+    if (sizeof(AR2) != T4(28, 28)) return 91;
+    if (alignof(AR2) != T4(4, 4)) return 91;
+    if (AT(AR, s) != T4(2, 2)) return 90;
+    if (AT(AR, d) != T4(8, 8)) return 90;
+    if (AT(AR2, m) != T4(4, 4)) return 91;
+    // 92: TP
+    if (sizeof(TP) != T4(8, 8)) return 92;
+    if (alignof(TP) != T4(4, 4)) return 92;
+    // 93: TD
+    if (sizeof(TD) != T4(8, 8)) return 93;
+    if (alignof(TD) != T4(4, 4)) return 93;
+    // 94: TPP
+    if (sizeof(TPP) != T4(8, 8)) return 94;
+    if (alignof(TPP) != T4(4, 4)) return 94;
+    // 95: TDP
+    if (sizeof(TDP) != T4(12, 12)) return 95;
+    if (alignof(TDP) != T4(4, 4)) return 95;
+    // 96: VD
+    if (sizeof(VD) != T4(16, 8)) return 96;
+    if (alignof(VD) != T4(8, 4)) return 96;
+    // 97: VD2
+    if (sizeof(VD2) != T4(16, 8)) return 97;
+    if (alignof(VD2) != T4(8, 4)) return 97;
+    if (AT(TD, d) != T4(5, 5)) return 93;
+    if (AT(TDP, d) != T4(8, 8)) return 95;
+    if (AT(VD2, d) != T4(9, 5)) return 97;
+    // 98: AL
+    if (sizeof(AL) != T4(16, 16)) return 98;
+    if (alignof(AL) != T4(16, 16)) return 98;
+    // 99: ALM
+    if (sizeof(ALM) != T4(16, 16)) return 99;
+    if (alignof(ALM) != T4(8, 8)) return 99;
+    // 100: ALD
+    if (sizeof(ALD) != T4(32, 32)) return 100;
+    if (alignof(ALD) != T4(16, 16)) return 100;
+    if (AT(ALM, d) != T4(8, 8)) return 99;
+    if (AT(ALD, e) != T4(16, 16)) return 100;
+    // 101: PMD
+    if (sizeof(PMD) != T4(8, 4)) return 101;
+    if (alignof(PMD) != T4(8, 4)) return 101;
+    // 102: PMF
+    if (sizeof(PMF) != T4(16, 8)) return 102;
+    if (alignof(PMF) != T4(8, 4)) return 102;
+    // 103: HasPMF
+    if (sizeof(HasPMF) != T4(24, 12)) return 103;
+    if (alignof(HasPMF) != T4(8, 4)) return 103;
+    // 104: HasPMD
+    if (sizeof(HasPMD) != T4(16, 8)) return 104;
+    if (alignof(HasPMD) != T4(8, 4)) return 104;
+    if (AT(HasPMF, p) != T4(8, 4)) return 103;
+    if (AT(HasPMD, p) != T4(8, 4)) return 104;
+    // 105: CLL
+    if (sizeof(CLL) != T4(16, 12)) return 105;
+    if (alignof(CLL) != T4(8, 4)) return 105;
+    // 106: CLD
+    if (sizeof(CLD) != T4(32, 16)) return 106;
+    if (alignof(CLD) != T4(16, 4)) return 106;
+    // 107: CD2
+    if (sizeof(CD2) != T4(16, 12)) return 107;
+    if (alignof(CD2) != T4(8, 4)) return 107;
+    if (AT(CLL, v) != T4(8, 4)) return 105;
+    if (AT(CLD, v) != T4(16, 4)) return 106;
+    if (AT(CD2, v) != T4(8, 4)) return 107;
+    return 42;
+}
