@@ -1,0 +1,5 @@
+<unknown>:28:1: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "sizeof: type size unknown" (at 28:15)
+<unknown>:29:1: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: __builtin_offsetof (2 args: PK, i)" (at 29:15)
+<unknown>:30:1: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "sizeof: type size unknown" (at 30:15)
+<unknown>:31:1: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "sizeof: type size unknown" (at 31:15)
+<unknown>:32:1: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "sizeof: type size unknown" (at 32:15)

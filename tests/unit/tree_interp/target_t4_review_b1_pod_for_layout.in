@@ -1,0 +1,92 @@
+// #2300 T4 review B1 — "POD for the purpose of layout" is the Itanium
+// ABI's rule, C++03 POD (target/itanium_cxx_abi.cpp
+// `itanium_pod_for_layout`), over the declaration facts both describers
+// state through ONE function (`semantics::class_decl_facts`). Before the
+// review both callers used arm64 Darwin's C++11 reading (standard-layout
+// and trivial), so a class with a base, with only private or protected
+// members, or a `[[no_unique_address]]` member of such a class kept its
+// tail padding — 12 where g++ and clang on Linux reuse it (8) — in the
+// concept atom AND the static_assert alike. Non-POD (reused): a base, a
+// private / protected member, any user-declared constructor, a user-
+// provided copy assignment or destructor, a default member initializer, a
+// reference member, a member of non-POD class type. POD (kept): a
+// defaulted / deleted copy assignment or destructor, a move assignment, an
+// `operator=(int)`, a private member FUNCTION or static member. Where the
+// Linux oracles split — a user-declared but defaulted constructor — the
+// expectation is g++'s (design §0 decision 3) and clang's is checked
+// under `__clang__`. Each base is `{ int i; char c; }` (dsize 5, size 8):
+// a derived `{ char d; }` is 8 with reuse, 12 without, on both triples
+// (`NonPodMember`, size 12 / dsize 9: 12 with reuse, 16 without).
+// Fails on 1da59a74. Returns 42; a failing check its number (50 upward).
+#if !defined(__x86_64__) && !defined(__i386__)
+#error "target corpus: unknown triple"
+#endif
+#if defined(__clang__)
+#define DEFAULTED_CTOR_REUSE 12   // clang reads "user-provided"
+#else
+#define DEFAULTED_CTOR_REUSE 8    // g++: user-declared, not an aggregate
+#endif
+
+using size_type = decltype(sizeof(0));
+template <class T, size_type N> concept SizeIs = sizeof(T) == N;
+#define OFF(T, m) __builtin_offsetof(T, m)
+
+struct E {};
+struct NP { NP(); };
+struct WithBase : E { int i; char c; };
+class AllPrivate { int i; char c; };
+struct AllProtected { protected: int i; char c; };
+struct DefaultedCtor { int i; char c; DefaultedCtor() = default; };
+struct UserCopyAssign { int i; char c; UserCopyAssign& operator=(const UserCopyAssign&); };
+struct UserDtor { int i; char c; ~UserDtor(); };
+struct Nsdmi { int i = 1; char c; };
+struct NonPodMember { WithBase w; char c; };   // dsize 9, size 12
+struct NpMember { int i; char c; NP n; };
+struct DefaultedAssign { int i; char c; DefaultedAssign& operator=(const DefaultedAssign&) = default; };
+struct MoveAssign { int i; char c; MoveAssign& operator=(MoveAssign&&); };
+struct IntAssign { int i; char c; IntAssign& operator=(int); };
+struct DefaultedDtor { int i; char c; ~DefaultedDtor() = default; };
+struct PrivateFn { int i; char c; private: void f(); static int s; };
+struct Plain { int i; char c; };
+
+template <class B> struct D : B { char d; };
+template <class B> struct H { [[no_unique_address]] B b; char d; };
+
+// Reused (non-POD): 8, `d` at 5.
+static_assert(sizeof(D<WithBase>) == 8 && SizeIs<D<WithBase>, 8> && !SizeIs<D<WithBase>, 12>, "");
+static_assert(OFF(D<WithBase>, d) == 5, "");
+static_assert(sizeof(D<AllPrivate>) == 8 && SizeIs<D<AllPrivate>, 8> && !SizeIs<D<AllPrivate>, 12>, "");
+static_assert(sizeof(D<AllProtected>) == 8 && SizeIs<D<AllProtected>, 8>, "");
+static_assert(sizeof(D<UserCopyAssign>) == 8 && SizeIs<D<UserCopyAssign>, 8>, "");
+static_assert(sizeof(D<UserDtor>) == 8 && SizeIs<D<UserDtor>, 8>, "");
+static_assert(sizeof(D<Nsdmi>) == 8 && SizeIs<D<Nsdmi>, 8>, "");
+static_assert(sizeof(D<NpMember>) == 8 && SizeIs<D<NpMember>, 8> && !SizeIs<D<NpMember>, 12>, "");
+static_assert(sizeof(D<NonPodMember>) == 12 && SizeIs<D<NonPodMember>, 12> && !SizeIs<D<NonPodMember>, 16>, "");
+static_assert(sizeof(H<AllPrivate>) == 8 && SizeIs<H<AllPrivate>, 8> && !SizeIs<H<AllPrivate>, 12>, "");
+static_assert(sizeof(D<DefaultedCtor>) == DEFAULTED_CTOR_REUSE, "");
+static_assert(SizeIs<D<DefaultedCtor>, DEFAULTED_CTOR_REUSE>, "");
+// Kept (POD): 12, `d` at 8.
+static_assert(sizeof(D<Plain>) == 12 && SizeIs<D<Plain>, 12> && !SizeIs<D<Plain>, 8>, "");
+static_assert(OFF(D<Plain>, d) == 8, "");
+static_assert(sizeof(D<DefaultedAssign>) == 12 && SizeIs<D<DefaultedAssign>, 12>, "");
+static_assert(sizeof(D<MoveAssign>) == 12 && SizeIs<D<MoveAssign>, 12>, "");
+static_assert(sizeof(D<IntAssign>) == 12 && SizeIs<D<IntAssign>, 12>, "");
+static_assert(sizeof(D<DefaultedDtor>) == 12 && SizeIs<D<DefaultedDtor>, 12>, "");
+static_assert(sizeof(D<PrivateFn>) == 12 && SizeIs<D<PrivateFn>, 12>, "");
+static_assert(sizeof(H<Plain>) == 12 && SizeIs<H<Plain>, 12>, "");
+
+template <class T> requires (sizeof(T) == 8) int pick() { return 1; }
+template <class T> requires (sizeof(T) != 8) int pick() { return 2; }
+
+int main() {
+    if (sizeof(D<WithBase>) != 8) return 50;
+    if (pick<D<WithBase>>() != 1) return 51;
+    if (sizeof(D<AllPrivate>) != 8) return 52;
+    if (sizeof(H<AllPrivate>) != 8) return 53;
+    if (sizeof(D<DefaultedCtor>) != DEFAULTED_CTOR_REUSE) return 54;
+    if (sizeof(D<Plain>) != 12) return 55;
+    if (pick<D<Plain>>() != 2) return 56;
+    if (sizeof(D<MoveAssign>) != 12) return 57;
+    if (sizeof(D<NonPodMember>) != 12) return 58;
+    return 42;
+}

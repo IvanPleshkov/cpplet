@@ -21,22 +21,42 @@
 # --execute (the executor holds host cells and carriers until T5 / T7) and
 # the no-mode stub.
 #
+# A `_diagnosed` corpus file pins a construct cpplet REFUSES (a GNU layout
+# attribute, `#pragma pack`, an ill-formed `offsetof`): it must exit with
+# its `.exit` code and print its `.expected` diagnostics under
+# --dump-tree-ir for every triple, and is not run in the other modes.
 # A corpus file with a `.skip` (a known cpplet bug, first line naming the
 # issue) is skipped here too, counted and printed separately; a skip whose
 # file now passes every mode is STALE and FAILS, like the oracle scripts'.
 # The environment is passed through (CI sets CPPLET_UNTYPED_STRICT=1).
 #
 # Env: CPPLET (default ./cpplet), TRIPLES (default: every canonical triple
-# but the default one, from `cpplet --dump-target`'s registry — today
+# of the registry but the default one, read from the driver — today
 # i386-unknown-linux-gnu).
 # Exit: 0 every file passes every accepted mode and every refusal holds;
 # 1 otherwise.
 set -u
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 cpplet=${CPPLET:-./cpplet}
-triples=${TRIPLES:-i386-unknown-linux-gnu}
 [ $# -gt 0 ] || set -- tests/unit/tree_interp/target_t*.in
 [ -x "$cpplet" ] || { echo "  FAIL: $cpplet is not built"; exit 1; }
+if [ -n "${TRIPLES:-}" ]; then
+    triples=$TRIPLES
+else
+    # The registry, through the driver: `--dump-target` names the default
+    # description on its first line, and an unknown triple is answered with
+    # every canonical one (`target::canonical_triples`) — so no triple is
+    # spelled here.
+    default=$("$cpplet" --dump-target | sed -n '1s|^// cpplet --dump-target: ||p')
+    known=$("$cpplet" --target=cpplet-no-such-triple --dump-target 2>&1 \
+            | sed -n 's/.*(use \(.*\))$/\1/p' | sed 's/ or / /g')
+    triples=
+    for t in $known; do [ "$t" = "$default" ] || triples="$triples $t"; done
+    if [ -z "$default" ] || [ -z "$triples" ]; then
+        echo "  FAIL: could not read the target registry from $cpplet (default='$default', known='$known')"
+        exit 1
+    fi
+fi
 
 modes=(--dump-pp-tokens --dump-preprocessed-tokens --dump-escape-resolved-tokens
        --dump-concatenated-tokens --dump-tokens --dump-ast --dump-symbols
@@ -48,6 +68,7 @@ trap 'rm -rf "$tmp"' EXIT
 status=0
 pass=0
 skipped=0
+diagnosed=0
 
 # The cpplet flags of a test's .args file (the lines before a bare `--`).
 read_args() {
@@ -82,6 +103,26 @@ for triple in $triples; do
         read_args "$file"
         skip=${file%.in}.skip
         failed=0
+        case "$base" in
+        *_diagnosed)
+            # A `_diagnosed` file pins a REJECTION (a construct cpplet
+            # refuses rather than mis-lays out): under --dump-tree-ir — the
+            # mode that runs every stage — it must exit with its .exit code
+            # (and print its .expected diagnostics) for this triple too.
+            want=$(cat "${file%.in}.exit" 2>/dev/null || echo 0)
+            "$cpplet" --target="$triple" --dump-tree-ir "${args[@]}" "$file" \
+                >/dev/null 2>"$tmp/err"
+            rc=$?
+            if [ "$rc" != "$want" ] || { [ -f "${file%.in}.expected" ] \
+                    && ! diff -q "${file%.in}.expected" "$tmp/err" >/dev/null; }; then
+                echo "  FAIL $base $triple --dump-tree-ir: exit $rc (want $want) or diagnostics differ"
+                head -6 "$tmp/err" | sed 's/^/      /'
+                status=1
+            else
+                diagnosed=$((diagnosed + 1))
+            fi
+            continue ;;
+        esac
         for mode in "${modes[@]}"; do
             "$cpplet" --target="$triple" "$mode" "${args[@]}" "$file" \
                 >/dev/null 2>"$tmp/err"
@@ -108,5 +149,5 @@ for triple in $triples; do
         fi
     done
 done
-[ $status -eq 0 ] && echo "  ok — $pass runs of $# corpus files × ${#modes[@]} modes, $skipped skipped, refusals hold"
+[ $status -eq 0 ] && echo "  ok — $pass runs of $# corpus files × ${#modes[@]} modes, $diagnosed diagnosed as pinned, $skipped skipped, refusals hold"
 exit $status

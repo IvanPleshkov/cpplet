@@ -1,0 +1,26 @@
+// #2300 T4 review N1 — `#pragma pack` (and `_Pragma("pack(…)")`) changes
+// the layout of the records declared under it, which the layout engine
+// does not model. Before the review the preprocessor dropped it like any
+// unknown pragma, so `PP` below was laid out unpacked (8 / 4, `i` at 4,
+// where g++ and clang say 5 / 1, `i` at 1). Now the pragma is an error —
+// the program is refused, never laid out as if the pragma were absent.
+// The static_asserts are g++'s and clang's answers for both triples
+// (tools/target-corpus-oracle.sh checks them); cpplet rejects the program
+// (tools/target-corpus-cpplet.sh expects this `_diagnosed` file's exit
+// under --dump-tree-ir). Fails on 1da59a74 (wrong numbers).
+#if !defined(__x86_64__) && !defined(__i386__)
+#error "target corpus: unknown triple"
+#endif
+
+#pragma pack(push, 1)
+struct PP { char c; int i; };
+#pragma pack(pop)
+_Pragma("pack(2)")
+struct P2 { char c; int i; };
+_Pragma("pack()")
+
+static_assert(sizeof(PP) == 5 && alignof(PP) == 1, "");
+static_assert(__builtin_offsetof(PP, i) == 1, "");
+static_assert(sizeof(P2) == 6 && __builtin_offsetof(P2, i) == 2, "");
+
+int main() { return 42; }

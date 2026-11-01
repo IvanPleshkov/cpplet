@@ -2,7 +2,7 @@
 // alignment, a class's size rounded up to its alignment, `alignof` the
 // ALIGNMENT (it used to fold to the size), unions, empty bases, the
 // vptr, bit-fields and the tail padding of a non-POD base. Every
-// number is the clang / g++ answer for the 64-bit host (Itanium ABI),
+// number is the clang / g++ answer for x86_64 Linux (Itanium ABI),
 // and the byte offsets agree with `sizeof` (#645).
 struct B { char c; double d; int i; };
 struct P { char c; int i; };
@@ -61,7 +61,11 @@ int main() {
     if (sizeof(X<A1>) != 16) return 73;    // user ctor: not POD
     if (sizeof(X<A2>) != 16) return 74;    // default member initializer
     if (sizeof(X<A4>) != 16) return 75;    // mixed access: not std-layout
-    if (sizeof(X<A5>) != 24) return 76;    // POD
+    // All members private: not a C++03 aggregate, so NOT POD for the
+    // purpose of layout under the Itanium rule (#2300 T4 review B1; g++
+    // and clang on Linux: 16) — the 24 this test used to pin was arm64
+    // Darwin's C++11-POD reading (standard-layout and trivial).
+    if (sizeof(X<A5>) != 16) return 76;
     X<A1> x1;
     if ((char*)&x1.e - (char*)&x1 != 9) return 77;
     int a = 1; long bb = 2;

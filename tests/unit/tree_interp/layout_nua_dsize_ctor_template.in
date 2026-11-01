@@ -1,9 +1,11 @@
-// #785 round 3 — POD-for-layout and dsize rows, matched against Apple
-// clang 16 (-std=c++20); each check returns its own code.
-//  * A constructor TEMPLATE is a user-declared ctor: alone it leaves no
-//    default ctor, so the class is not trivial and lends its tail padding
-//    (X3, X8); beside `S() = default` the class stays trivial (X5, X7,
-//    X9). An operator= template is never a copy assignment (X6).
+// #785 round 3 — POD-for-layout and dsize rows; each check returns its
+// own code. Since #2300 T4 (review B1) every row is g++ 13's and clang
+// 18's on x86_64 Linux — the Itanium C++03-POD rule — not Apple clang
+// 16's arm64 C++11-POD rule this file first pinned.
+//  * A constructor TEMPLATE is a user-declared ctor, so the class is not
+//    a C++03 aggregate and lends its tail padding (X3, X8) — beside
+//    `S() = default` too (X5, X7, X9: 24 on arm64 Darwin, 16 here). An
+//    operator= template is never a copy assignment (X6).
 //  * A NON-empty [[no_unique_address]] member occupies only its dsize: a
 //    non-POD member lends its tail padding to the next member (N5, N7,
 //    N9, N12, N13, N14), a POD one does not (N6); sizeof still covers
@@ -36,16 +38,16 @@ struct N14 { [[no_unique_address]] PD p; int i; };
 int main() {
     X3 x3; if (OFF(x3,e) != 9) return 50;  // 50: OFF(x3,e) == 9
     X3 x3b; if ((int)sizeof(X3) != 16) return 51;  // 51: sizeof(X3) == 16
-    X5 x5; if (OFF(x5,e) != 16) return 52;  // 52: OFF(x5,e) == 16
-    X5 x5b; if ((int)sizeof(X5) != 24) return 53;  // 53: sizeof(X5) == 24
+    X5 x5; if (OFF(x5,e) != 9) return 52;  // 52: OFF(x5,e) == 9
+    X5 x5b; if ((int)sizeof(X5) != 16) return 53;  // 53: sizeof(X5) == 16
     X6 x6; if (OFF(x6,e) != 16) return 54;  // 54: OFF(x6,e) == 16
     X6 x6b; if ((int)sizeof(X6) != 24) return 55;  // 55: sizeof(X6) == 24
-    X7 x7; if (OFF(x7,e) != 16) return 56;  // 56: OFF(x7,e) == 16
-    X7 x7b; if ((int)sizeof(X7) != 24) return 57;  // 57: sizeof(X7) == 24
+    X7 x7; if (OFF(x7,e) != 9) return 56;  // 56: OFF(x7,e) == 9
+    X7 x7b; if ((int)sizeof(X7) != 16) return 57;  // 57: sizeof(X7) == 16
     X8 x8; if (OFF(x8,e) != 9) return 58;  // 58: OFF(x8,e) == 9
     X8 x8b; if ((int)sizeof(X8) != 16) return 59;  // 59: sizeof(X8) == 16
-    X9 x9; if (OFF(x9,e) != 16) return 60;  // 60: OFF(x9,e) == 16
-    X9 x9b; if ((int)sizeof(X9) != 24) return 61;  // 61: sizeof(X9) == 24
+    X9 x9; if (OFF(x9,e) != 9) return 60;  // 60: OFF(x9,e) == 9
+    X9 x9b; if ((int)sizeof(X9) != 16) return 61;  // 61: sizeof(X9) == 16
     N5 n5; if (OFF(n5,c) != 5) return 62;  // 62: OFF(n5,c) == 5
     N5 n5b; if ((int)sizeof(N5) != 8) return 63;  // 63: sizeof(N5) == 8
     N6 n6; if (OFF(n6,c) != 8) return 64;  // 64: OFF(n6,c) == 8

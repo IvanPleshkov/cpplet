@@ -1,0 +1,60 @@
+// #2300 T4 review B2 — `alignas` has ONE reader (`semantics::read_alignas`,
+// semantics/ast_layout.h) for both layout describers. Before the review
+// the IR read only a single operand and answered 0 ("ignore") for what it
+// could not evaluate, so `alignas(Ts...)` — one operand per pack element
+// once substituted — was dropped: `H3<short, double>` was 1 byte aligned 1
+// in the IR while the concept atom said 8. Now a pack expands on both
+// paths (the strictest operand wins), a type operand is its `alignof`, a
+// constant is folded, `alignas(0)` asks for nothing ([dcl.align]/4), and
+// an operand that does not evaluate leaves the class with NO layout,
+// never 0. (A NON-TYPE pack, `alignas(Ns...)`, is read the same way —
+// the strictest operand, as clang does; g++ 13 answers the last one, a g++
+// defect, so the corpus does not pin it.) Expectations read off g++ for
+// both triples (`T4(x86_64, i386)`), re-checked by clang++ and g++
+// (tools/target-corpus-oracle.sh).
+// Fails on 1da59a74. Returns 42; a failing check its number (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+using size_type = decltype(sizeof(0));
+template <class T, size_type N> concept SizeIs = sizeof(T) == N;
+template <class T, size_type N> concept AlignIs = alignof(T) == N;
+
+struct B0 { int b; };
+template <class... Ts> struct alignas(Ts...) H3 { char c; };
+template <class... Ts> struct H4 { char c; alignas(Ts...) char d; };
+struct alignas(8) alignas(16) H6 { char c; };
+struct H7 { alignas(alignof(double)) char c; char d; };
+struct alignas(B0) H8 { char c; };
+struct H9 { alignas(0) int i; char c; };
+
+using H3x = H3<short, double>;
+using H4x = H4<int, long double>;
+
+static_assert(sizeof(H3x) == T4(8, 4) && alignof(H3x) == T4(8, 4), "");
+static_assert(SizeIs<H3x, T4(8, 4)> && AlignIs<H3x, T4(8, 4)>, "");
+static_assert(!AlignIs<H3x, 1>, "");
+static_assert(sizeof(H4x) == T4(32, 8) && alignof(H4x) == T4(16, 4), "");
+static_assert(__builtin_offsetof(H4x, d) == T4(16, 4), "");
+static_assert(SizeIs<H4x, T4(32, 8)> && AlignIs<H4x, T4(16, 4)>, "");
+static_assert(sizeof(H6) == 16 && alignof(H6) == 16 && AlignIs<H6, 16>, "");
+static_assert(__builtin_offsetof(H7, d) == 1 && alignof(H7) == T4(8, 4)
+              && sizeof(H7) == T4(8, 4) && SizeIs<H7, T4(8, 4)>, "");
+static_assert(alignof(H8) == 4 && sizeof(H8) == 4 && AlignIs<H8, 4>, "");
+static_assert(sizeof(H9) == 8 && alignof(H9) == 4 && SizeIs<H9, 8>, "");
+
+int main() {
+    if (alignof(H3x) != T4(8, 4)) return 50;
+    if (sizeof(H3x) != T4(8, 4)) return 51;
+    if (alignof(H4x) != T4(16, 4)) return 52;
+    H4x h{};
+    if ((char*)&h.d - (char*)&h != T4(16, 4)) return 53;
+    if (alignof(H6) != 16) return 55;
+    if (sizeof(H9) != 8) return 56;
+    return 42;
+}

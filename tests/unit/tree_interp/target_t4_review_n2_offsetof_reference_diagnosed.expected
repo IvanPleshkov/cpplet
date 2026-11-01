@@ -1,0 +1,2 @@
+<unknown>:14:15: error: cannot apply offsetof through the reference member before '.x'
+<unknown>:15:15: error: cannot apply offsetof to the bit-field 'b'

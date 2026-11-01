@@ -1,0 +1,16 @@
+// #2300 T4 review N2 — `__builtin_offsetof` / `offsetof` reaches only
+// INTO the object: a designator through a reference member (`r.x`, the
+// referenced object is not part of `S`; g++: "cannot apply 'offsetof' to
+// a non constant address") or naming a bit-field ([support.types.layout]/1)
+// is ill-formed, and cpplet now says so at the call. Before the review the
+// reference was peeled like a cv-qualifier, so `offsetof(S, r.x)` folded
+// to 12 — an offset inside an object that is not there. `offsetof(S, r)`
+// itself (the reference member's own slot) stays well-formed. Fails on
+// 1da59a74 (it folded `r.x`, and only the bit-field was refused, without
+// a diagnostic). Exit 1, the two diagnostics.
+struct In { int a; int x; };
+struct S { char c; In& r; In v; int b : 3; };
+static_assert(__builtin_offsetof(S, v.x) == 2 * sizeof(void*) + 4, "");
+int bad_ref = __builtin_offsetof(S, r.x);
+int bad_bit = __builtin_offsetof(S, b);
+int main() { return __builtin_offsetof(S, r) == sizeof(void*) ? 42 : 50; }

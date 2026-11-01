@@ -1,0 +1,34 @@
+// #2300 T4 review N1 — the GNU layout attributes (`packed`, `aligned`, in
+// either spelling, on a class or a member) change a record's layout, and
+// the layout engine does not model them. Before the review both
+// describers silently IGNORED them: `struct [[gnu::packed]] PK { char c;
+// long long i; }` was 16 / 8 with `i` at 8 where g++ and clang say 9 / 1
+// with `i` at 1. Now a class carrying one has NO layout — every `sizeof` /
+// `alignof` / `offsetof` of it is a loud error ("could not be evaluated"),
+// never a number that ignores the attribute (parser/layout_attributes.h;
+// the class-head attribute the class-decl rule used to discard is
+// recorded on the ClassDecl). The static_asserts are g++'s and clang's
+// answers for both triples (tools/target-corpus-oracle.sh checks them);
+// cpplet rejects the program (tools/target-corpus-cpplet.sh expects this
+// `_diagnosed` file's exit under --dump-tree-ir). Fails on 1da59a74 (it
+// answered the unpacked layout: the asserts failed as wrong numbers).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+struct [[gnu::packed]] PK { char c; long long i; };
+struct [[gnu::aligned(32)]] GA { char c; };
+struct MA { char c; [[gnu::aligned(16)]] int i; };
+struct MP { char c; [[gnu::packed]] int i; };
+
+static_assert(sizeof(PK) == 9 && alignof(PK) == 1, "");
+static_assert(__builtin_offsetof(PK, i) == 1, "");
+static_assert(sizeof(GA) == 32 && alignof(GA) == 32, "");
+static_assert(sizeof(MA) == 32 && __builtin_offsetof(MA, i) == 16, "");
+static_assert(sizeof(MP) == 5 && __builtin_offsetof(MP, i) == 1, "");
+
+int main() { return 42; }

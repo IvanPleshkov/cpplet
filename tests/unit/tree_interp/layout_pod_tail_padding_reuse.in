@@ -1,10 +1,15 @@
 // #785 round 2 — a derived class reuses the tail padding of a base that
-// is NOT "POD for the purpose of layout" (Itanium dsize). The predicate
-// is its own (intrinsics.cpp `class_is_layout_trivial` + standard
-// layout), NOT the `__is_trivial` trait arm, which misses user
-// assignment operators and member types. Every row was checked against
-// Apple clang 16 (arm64): base `{ double d; char c; … }` has data size
-// 9 / size 16, so `X<B> : B { char e; }` is 16 with reuse, 24 without.
+// is NOT "POD for the purpose of layout" (Itanium dsize). Since #2300 T4
+// (review B1) the rule is the ABI's — Itanium's C++03 POD
+// (target/itanium_cxx_abi.cpp `itanium_pod_for_layout`) over the
+// declaration facts `semantics::class_decl_facts` states — and every row
+// is g++ 13's and clang 18's on x86_64 Linux (this file used to pin Apple
+// clang 16 on arm64, whose C++11-POD rule differs: B06, B13 moved). Where
+// the two Linux oracles split — a constructor that is user-DECLARED but
+// defaulted or deleted (B08, B34, B36) — the row is g++'s (design §0
+// decision 3; clang reads "user-provided" there). Base `{ double d; char
+// c; … }` has data size 9 / size 16, so `X<B> : B { char e; }` is 16
+// with reuse, 24 without.
 template <class T> struct X : T { char e; };
 struct NT { NT() {} };
 struct NA { int x; NA& operator=(const NA&) { return *this; } };
@@ -15,26 +20,26 @@ struct B01 { double d; char c; };                                     // POD
 struct B02 { double d; char c; B02() {} };                            // user ctor
 struct B03 { double d; char c; B03(int) {} };                         // no default ctor
 struct B05 { double d; char c; B05& operator=(const B05&) { return *this; } };
-struct B06 { double d; char c; B06& operator=(B06&&) { return *this; } };
+struct B06 { double d; char c; B06& operator=(B06&&) { return *this; } }; // a move assign: still POD
 struct B07 { double d; char c; ~B07() {} };
-struct B08 { double d; char c; B08() = default; };                    // still POD
+struct B08 { double d; char c; B08() = default; };                    // user-declared ctor (clang: POD)
 struct B10 { double d; char c; B10& operator=(const B10&) = default; };
 struct B11 { double d; char c; B11& operator=(const B11&) = delete; };
 struct B12 { double d; char c = 1; };                                 // NSDMI
-struct B13 { private: double d; char c; };                            // one access: POD
+struct B13 { private: double d; char c; };                            // private data: not POD
 struct B15 { double d; private: char c; };                            // mixed access
 struct B26 { double d; char c; static int s; };
 struct B27 { double d; mutable char c; };
 struct B32 : B05 { };                                                 // non-POD base
 struct B34 { double d; char c; B34(const B34&) = default; };          // no default ctor
-struct B36 { double d; char c; B36(const B36&) = delete; B36() = default; };
+struct B36 { double d; char c; B36(const B36&) = delete; B36() = default; }; // (clang: POD)
 struct B38 { double d; char c; B38& operator=(int) { return *this; } }; // not copy-assign
 struct C01 { double d; NA m; char c; };                               // member: 13 + e
 struct C02 { double d; ND m; char c; };
 struct C05 { double d; PD m; char c; };                               // POD member
 struct C07 { double d; NT m; char c; };                               // 10 + e
 struct C10 { double d; MC m; char c; };
-struct C11 { double d; char c; C11() = default; C11(int) {} };        // still POD
+struct C11 { double d; char c; C11() = default; C11(int) {} };        // user-declared ctors
 struct C12 { double d; char c; C12(int = 0) {} };                     // user default ctor
 struct C13 { double d; char c; C13& operator=(C13) { return *this; } };
 template <class T> struct TB { double d; char c; TB& operator=(const TB&) { return *this; } };
@@ -46,26 +51,26 @@ int main() {
     if (sizeof(X<B02>) != 16) return 51;
     if (sizeof(X<B03>) != 16) return 52;
     if (sizeof(X<B05>) != 16) return 53;
-    if (sizeof(X<B06>) != 16) return 54;
+    if (sizeof(X<B06>) != 24) return 54;
     if (sizeof(X<B07>) != 16) return 55;
-    if (sizeof(X<B08>) != 24) return 56;
+    if (sizeof(X<B08>) != 16) return 56;
     if (sizeof(X<B10>) != 24) return 57;
     if (sizeof(X<B11>) != 24) return 58;
     if (sizeof(X<B12>) != 16) return 59;
-    if (sizeof(X<B13>) != 24) return 60;
+    if (sizeof(X<B13>) != 16) return 60;
     if (sizeof(X<B15>) != 16) return 61;
     if (sizeof(X<B26>) != 24) return 62;
     if (sizeof(X<B27>) != 24) return 63;
     if (sizeof(X<B32>) != 16) return 64;
     if (sizeof(X<B34>) != 16) return 65;
-    if (sizeof(X<B36>) != 24) return 66;
+    if (sizeof(X<B36>) != 16) return 66;
     if (sizeof(X<B38>) != 24) return 67;
     if (sizeof(X<C01>) != 16) return 68;
     if (sizeof(X<C02>) != 16) return 69;
     if (sizeof(X<C05>) != 24) return 70;
     if (sizeof(X<C07>) != 16) return 71;
     if (sizeof(X<C10>) != 16) return 72;
-    if (sizeof(X<C11>) != 24) return 73;
+    if (sizeof(X<C11>) != 16) return 73;
     if (sizeof(X<C12>) != 16) return 74;
     if (sizeof(X<C13>) != 16) return 75;
     if (sizeof(X<TB<int>>) != 16) return 76;
@@ -80,12 +85,13 @@ int main() {
     X<C07> y;
     if ((char*)&y.e - (char*)&y != 10) return 81;
     if (sizeof(NUA) != 4) return 82;
-    // A capturing closure has no default constructor, so it is never
-    // trivial: a class deriving from it reuses its tail padding.
+    // A capturing closure: g++ lays it out as POD for the purpose of
+    // layout (a class deriving from it does NOT reuse its tail padding:
+    // 12); clang 18 does (8) — the row is g++'s (design §0 decision 3).
     int a = 1; char c = 'x';
     auto l = [a, c] { return a + c; };
     using L = decltype(l);
     struct D : L { char e; D(L v) : L(v) {} };
-    if (sizeof(L) != 8 || sizeof(D) != 8) return 83;
+    if (sizeof(L) != 8 || sizeof(D) != 12) return 83;
     return 42;
 }
