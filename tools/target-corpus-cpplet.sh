@@ -48,15 +48,19 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 cpplet=${CPPLET:-./cpplet}
 [ $# -gt 0 ] || set -- tests/unit/tree_interp/target_t*.in
 [ -x "$cpplet" ] || { echo "  FAIL: $cpplet is not built"; exit 1; }
-default=
+# The registry, through the driver: `--dump-target` names the default
+# description on its first line, and an unknown triple is answered with
+# every canonical one (`target::canonical_triples`) — so no triple is
+# spelled here. The default is read even under TRIPLES: the parsed-assertion
+# count below covers it too.
+default=$("$cpplet" --dump-target | sed -n '1s|^// cpplet --dump-target: ||p')
+if [ -z "$default" ]; then
+    echo "  FAIL: could not read the default target from $cpplet --dump-target"
+    exit 1
+fi
 if [ -n "${TRIPLES:-}" ]; then
     triples=$TRIPLES
 else
-    # The registry, through the driver: `--dump-target` names the default
-    # description on its first line, and an unknown triple is answered with
-    # every canonical one (`target::canonical_triples`) — so no triple is
-    # spelled here.
-    default=$("$cpplet" --dump-target | sed -n '1s|^// cpplet --dump-target: ||p')
     known=$("$cpplet" --target=cpplet-no-such-triple --dump-target 2>&1 \
             | sed -n 's/.*(use \(.*\))$/\1/p' | sed 's/ or / /g')
     triples=
@@ -91,16 +95,35 @@ read_args() {
     done <"$a"
 }
 
-# Every assertion parsed (#2337) — on the default triple too.
+# Every assertion parsed (#2337) — on the default triple too (once, even
+# when TRIPLES names it). Both dumps must succeed: two refused dumps would
+# count 0 == 0 — except in a `_diagnosed` file, which may be refused there
+# by design.
 asserts=0
-for triple in $default $triples; do
+count_triples=$default
+for t in $triples; do [ "$t" = "$default" ] || count_triples="$count_triples $t"; done
+for triple in $count_triples; do
     for file in "$@"; do
         base=$(basename "$file" .in)
         read_args "$file"
-        want=$("$cpplet" --target="$triple" --dump-preprocessed-tokens "${args[@]}" "$file" 2>/dev/null \
-               | grep -c '^Identifier "static_assert"')
-        got=$("$cpplet" --target="$triple" --dump-ast "${args[@]}" "$file" 2>/dev/null \
-              | grep -c '(StaticAssertDecl')
+        "$cpplet" --target="$triple" --dump-preprocessed-tokens "${args[@]}" "$file" \
+            >"$tmp/pp" 2>"$tmp/pperr"
+        pprc=$?
+        "$cpplet" --target="$triple" --dump-ast "${args[@]}" "$file" \
+            >"$tmp/ast" 2>"$tmp/asterr"
+        astrc=$?
+        if [ $pprc -ne 0 ] || [ $astrc -ne 0 ]; then
+            # A `_diagnosed` file may be refused this early by design (a
+            # `#pragma pack` is a preprocessor error); its refusal is held
+            # to its pinned diagnostics below, so it has nothing to count.
+            case "$base" in *_diagnosed) continue ;; esac
+            echo "  FAIL $base $triple: cannot count its static_asserts — --dump-preprocessed-tokens exit $pprc, --dump-ast exit $astrc"
+            cat "$tmp/pperr" "$tmp/asterr" | grep -v '^$' | head -4 | sed 's/^/      /'
+            status=1
+            continue
+        fi
+        want=$(grep -c '^Identifier "static_assert"' "$tmp/pp")
+        got=$(grep -c '(StaticAssertDecl' "$tmp/ast")
         if [ "$want" != "$got" ]; then
             echo "  FAIL $base $triple: $want static_assert(s) in the source, $got StaticAssertDecl(s) in --dump-ast — the parser dropped $((want - got)) (#2337)"
             status=1
