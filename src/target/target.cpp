@@ -1,5 +1,9 @@
 #include "target/target.h"
 
+#include <utility>
+
+#include "target/cxx_abi.h"
+
 namespace target {
 
 namespace {
@@ -81,9 +85,8 @@ void set_common_x86_linux(TargetInfo& t) {
 }
 
 // LP64, glibc, x87 80-bit `long double` padded to 16.
-Target make_x86_64_linux_gnu() {
-    Target tgt;
-    TargetInfo& t = tgt.info;
+TargetInfo make_x86_64_linux_gnu() {
+    TargetInfo t;
     t.triple = "x86_64-unknown-linux-gnu";
     t.arch = Arch::X86_64;
     set_common_x86_linux(t);
@@ -113,7 +116,7 @@ Target make_x86_64_linux_gnu() {
     t.int_fast[3] = IntKind::Long;
     t.jmp_buf_words = 8;  // glibc __jmp_buf: long[8]
     t.flt_eval_method = 0;  // SSE: float in float, double in double
-    return tgt;
+    return t;
 }
 
 // ILP32, glibc. `long long` and `double` have `alignof` 4 (both alone and
@@ -121,9 +124,8 @@ Target make_x86_64_linux_gnu() {
 // modelled), x87 `long double` is 12 bytes aligned 4. No `__int128`; no
 // `_Float16` / `__bf16` (clang 18 and g++ -m32 both refuse them: "not
 // supported on this target").
-Target make_i386_linux_gnu() {
-    Target tgt;
-    TargetInfo& t = tgt.info;
+TargetInfo make_i386_linux_gnu() {
+    TargetInfo t;
     t.triple = "i386-unknown-linux-gnu";
     t.arch = Arch::X86;
     set_common_x86_linux(t);
@@ -158,7 +160,7 @@ Target make_i386_linux_gnu() {
     // x87 arithmetic: every float and double operation in long double
     // (both oracles publish 2).
     t.flt_eval_method = 2;
-    return tgt;
+    return t;
 }
 
 // Strip an optional vendor (`unknown` / `pc`) from `arch-vendor-rest`, so
@@ -269,6 +271,16 @@ const char* float_spelling(FloatKind k) {
     return "?";
 }
 
+Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
+    switch (abi_kind) {
+        case CXXABIKind::Itanium:
+            cxx_abi_ = new ItaniumCXXABI(info, ItaniumCXXABI::Params{});
+            break;
+    }
+}
+
+Target::~Target() { delete cxx_abi_; }
+
 std::vector<std::string> canonical_triples() {
     return {"x86_64-unknown-linux-gnu", "i386-unknown-linux-gnu"};
 }
@@ -276,8 +288,11 @@ std::vector<std::string> canonical_triples() {
 const Target* lookup(std::string_view triple) {
     // Built once, on first use, and immutable afterwards: the registry is
     // shared, a "current" target is not.
-    static const Target x86_64 = make_x86_64_linux_gnu();
-    static const Target i386 = make_i386_linux_gnu();
+    // Both x86 descriptions use the Itanium C++ ABI (generic variant).
+    static const Target x86_64(make_x86_64_linux_gnu(),
+                               Target::CXXABIKind::Itanium);
+    static const Target i386(make_i386_linux_gnu(),
+                             Target::CXXABIKind::Itanium);
 
     std::string_view arch;
     std::string_view os_env;

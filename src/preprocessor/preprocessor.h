@@ -19,7 +19,7 @@
 
 class HeaderTokenCache;
 namespace target {
-struct Target;
+class Target;
 }
 
 // Phase 4: PreprocessingToken stream -> PreprocessedToken stream.

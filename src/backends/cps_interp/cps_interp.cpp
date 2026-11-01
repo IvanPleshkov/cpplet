@@ -128,8 +128,16 @@ std::string render_type(const Type& t) {
         // never print alike; #2292).
         case TypeKind::Int:
         case TypeKind::Float:
+            // #2291 — a pointer to data member renders as itself.
+            if (t.member_of)
+                return (t.member_type ? render_type(*t.member_type)
+                                      : std::string("?"))
+                       + " " + std::string(t.member_of->name) + "::*";
             return scalar_kind_spelling(&t);
         case TypeKind::Pointer:
+            if (t.member_of)
+                return (t.pointee ? render_type(*t.pointee) : std::string("?"))
+                       + " " + std::string(t.member_of->name) + "::*";
             return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "*";
         case TypeKind::Reference:
             return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "&";
@@ -4256,7 +4264,7 @@ private:
                         const Type* at = base_pl.slot->type;
                         const std::int64_t es =
                             (at && at->kind == TypeKind::Array)
-                                ? type_byte_size(tinfo(), at->array.elem) : -1;
+                                ? type_byte_size(module_->target, at->array.elem) : -1;
                         if (es > 0) {
                             reg_place_.root = anchor_root(base_pl);
                             reg_place_.off = anchor_off(base_pl) + idx * es;
@@ -4269,7 +4277,7 @@ private:
                         // buffer into unrelated interpreter state.
                         check_ptr_bounds(reg_, *tgt, idx, "Subscript", fail);
                         reg_place_ = place_at(*tgt + idx, reg_);
-                        const std::int64_t es = ptr_elem_bytes(tinfo(), reg_.type);
+                        const std::int64_t es = ptr_elem_bytes(module_->target, reg_.type);
                         if (reg_place_.root && es > 0) reg_place_.off += idx * es;
                         else reg_place_ = Place{*tgt + idx, nullptr, 0};
                     }
@@ -4547,7 +4555,7 @@ private:
                     break;
                 }
                 case Ctrl::KBinComb:
-                    reg_ = apply_bin_op(tinfo(), c.binop, c.held, reg_, c.type, fail);
+                    reg_ = apply_bin_op(module_->target, c.binop, c.held, reg_, c.type, fail);
                     break;
                 case Ctrl::KAndRhs:
                     if (!to_bool(reg_)) reg_ = bool_val(false, c.type);
@@ -5294,7 +5302,7 @@ private:
             // bytes; the slot's own anchor advances with it. Unknown
             // element size drops the anchor rather than leaving a stale
             // offset behind (see `carry_ptr` in interp_ops.cpp).
-            const std::int64_t es = ptr_elem_bytes(tinfo(), p.slot->type);
+            const std::int64_t es = ptr_elem_bytes(module_->target, p.slot->type);
             const std::int64_t off_before = p.slot->obj_off();
             Value* const root_before = p.slot->obj_root();
             if (root_before && es > 0)
@@ -5420,7 +5428,7 @@ private:
                                 == TypeKind::Struct)
                             ? base.slot->type->class_def
                             : nullptr;
-            const std::int64_t fo = field_byte_offset(tinfo(), bc, idx);
+            const std::int64_t fo = field_byte_offset(module_->target, bc, idx);
             if (fo >= 0) {
                 out.root = anchor_root(base);
                 out.off = anchor_off(base) + fo;

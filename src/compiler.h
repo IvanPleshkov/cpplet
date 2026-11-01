@@ -9,7 +9,7 @@
 
 class VirtualFileSystem;
 namespace target {
-struct Target;
+class Target;
 }
 
 class Compiler {

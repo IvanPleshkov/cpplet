@@ -915,7 +915,7 @@ public:
         }
         // #785 — fill every class's layout cache now, so the backend
         // (which may run guest threads) only reads it.
-        precompute_class_layouts(module_->target.info, module_->classes);
+        precompute_class_layouts(module_->target, module_->classes);
         // docs/design/on-use-units.md — the explicit origin flags, read
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();

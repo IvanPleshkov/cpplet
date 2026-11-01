@@ -154,6 +154,15 @@ void dump_type(std::ostream& out, const Type& t) {
         // width (`(Int unsigned int : 3)`), an unfixed enumeration its
         // [conv.prom]/3 promotion (`(Int unsigned int promotes int)`).
         case TypeKind::Int:
+            // #2291 — a pointer to data member: its class and member type
+            // (the carrier kind is the executor's, not part of the type).
+            if (t.member_of) {
+                out << "(MemberPointer " << t.member_of->name << ' ';
+                if (t.member_type) dump_type(out, *t.member_type);
+                else               out << "?";
+                out << ')';
+                return;
+            }
             out << "(Int " << ::target::spelling(t.int_.kind);
             if (t.int_.field_bits)
                 out << " : " << static_cast<int>(t.int_.field_bits);
@@ -165,7 +174,10 @@ void dump_type(std::ostream& out, const Type& t) {
             out << "(Float " << ::target::float_spelling(t.float_.kind) << ')';
             return;
         case TypeKind::Pointer:
-            out << "(Pointer ";
+            // #2291 — a pointer to member function: its class and the
+            // member's function type (`this` first).
+            if (t.member_of) out << "(MemberPointer " << t.member_of->name << ' ';
+            else             out << "(Pointer ";
             if (t.pointee) dump_type(out, *t.pointee);
             else           out << "?";
             out << ')';

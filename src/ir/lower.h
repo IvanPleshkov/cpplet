@@ -8,7 +8,7 @@ class SymbolTable;
 class InstanceRegistry;
 class Diagnostics;
 namespace target {
-struct Target;
+class Target;
 }
 
 namespace ir {

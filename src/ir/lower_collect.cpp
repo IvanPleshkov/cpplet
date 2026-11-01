@@ -595,6 +595,9 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             // storage of their own. All members under one anchor map
             // to the first slot the anchor produced.
             std::map<const Node*, int> union_rep_of;
+            // #2300 T4 — the innermost anonymous struct / union being
+            // collected (`Field::anon_anchor`), for the layout.
+            const Node* anon_cur = nullptr;
             std::function<void(const Node&, const Node*)> collect_body =
                 [&](const Node& b, const Node* union_anchor) {
                 auto union_rep = [&]() {
@@ -682,9 +685,14 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         // that storage, which this slot model cannot
                         // express — collect them unaliased rather
                         // than pretend they overlap (#685).
+                        cls->anon_records.push_back(Class::AnonRecord{
+                            m, anon_cur, m->keyword_id == KeywordId::Union});
+                        const Node* saved_anon = anon_cur;
+                        anon_cur = m;
                         collect_body(*m->children.front(),
                                      m->keyword_id == KeywordId::Union
                                          ? m : nullptr);
+                        anon_cur = saved_anon;
                         continue;
                     }
                     if (is_data_member_decl(*m)) {
@@ -726,6 +734,7 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         f.is_mutable = saw_mutable;
                         f.align_req = member_align;
                         f.no_unique_address = no_unique_addr;
+                        f.anon_anchor = anon_cur;
                         f.type_ast = m->children[0].get();
                         f.is_const =
                             !saw_mutable
@@ -1153,7 +1162,7 @@ std::int64_t Lowerer::alignas_value(const Node& paren) {
                      || d->kind == DeclKind::TypeAlias));
     std::int64_t v = 0;
     if (names_type) {
-        v = type_byte_align(module_->target.info, lower_type(a));
+        v = type_byte_align(module_->target, lower_type(a));
     } else if (a.kind == NodeKind::SizeofType
                || a.kind == NodeKind::SizeofExpr) {
         IrNodePtr e = lower_expr(a);

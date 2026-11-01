@@ -16,9 +16,10 @@
 //
 // A target is DATA: one table-driven `TargetInfo` per description, queried
 // by kind, never by width (§0 decision 7: `int_rep(IntKind::Long)`, not
-// "64"). `Target` is the object a compilation selects; `CXXABI` joins it
-// in T4 — no interface lands ahead of its first caller (§4, last
-// paragraph). Its first consumer is the preprocessor (T1, §3.2):
+// "64"). `Target` is the object a compilation selects: the `TargetInfo`
+// and the C++ ABI built on it (`CXXABI`, cxx_abi.h, T4) — no interface
+// lands ahead of its first caller (§4, last paragraph). Its first
+// consumer is the preprocessor (T1, §3.2):
 // `TargetInfo::predefine_macros` publishes the description as the
 // GCC/Clang-compatible predefined macros std/ derives everything from.
 //
@@ -204,8 +205,9 @@ struct TargetInfo {
     // The alignment of a (non-bit-field) member of this kind inside a
     // record. Equal to `align` on both T0 descriptions — C++ `alignof` of
     // an i386 `double` is already the member alignment 4 — but kept apart
-    // because it is the question the layout engine (T4) asks, and the
-    // targets where it differs (AIX power alignment) answer it here.
+    // because it is the question the layout engine asks
+    // (`ItaniumCXXABI::layout`, T4), and the targets where it differs (AIX
+    // power alignment) answer it here.
     std::uint16_t record_field_align(IntKind k) const { return int_field_align[index(k)]; }
     std::uint16_t record_field_align(FloatKind k) const { return float_field_align[index(k)]; }
     BitFieldPolicy bitfield_policy = BitFieldPolicy::SysV;
@@ -235,10 +237,33 @@ struct TargetInfo {
     static std::size_t index(AddressSpace s) { return static_cast<std::size_t>(s); }
 };
 
-// What a compilation selects. Holds the `TargetInfo`; the C++ layer
-// (`CXXABI`, T4) joins it here.
-struct Target {
+class CXXABI;
+
+// What a compilation selects: the language-neutral description and the
+// C++ ABI built on it (cxx_abi.h, #2300 T4). The `Target` OWNS its
+// `CXXABI`, which reads `info` — so a `Target` is built in place by the
+// registry and never copied or moved (the ABI would keep reading the
+// source's `info`).
+class Target {
+public:
+    // The C++ ABI family of a description; its variants are parameters of
+    // the family's implementation (`ItaniumCXXABI::Params`).
+    enum class CXXABIKind : std::uint8_t { Itanium };
+
+    Target(TargetInfo ti, CXXABIKind abi_kind);
+    ~Target();
+    Target(const Target&) = delete;
+    Target& operator=(const Target&) = delete;
+
     TargetInfo info;
+
+    // Record layout and member-pointer representation (T4); later the
+    // vtable layout, the member-pointer encoding, the array cookie, class
+    // passing and the RTTI model (design §4).
+    const CXXABI& cxx_abi() const { return *cxx_abi_; }
+
+private:
+    const CXXABI* cxx_abi_ = nullptr;   // owned
 };
 
 // The registry. Accepted spellings — kept small on purpose:

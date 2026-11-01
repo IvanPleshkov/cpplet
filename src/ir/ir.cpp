@@ -51,7 +51,8 @@ TypePtr intern_int(std::vector<std::unique_ptr<Type>>& owned,
         if (t->kind == TypeKind::Int && t->int_.kind == k
             && t->int_.field_bits == field_bits
             && t->int_.has_enum_promotion == has_promo
-            && (!has_promo || t->int_.enum_promotion == promo)) {
+            && (!has_promo || t->int_.enum_promotion == promo)
+            && !t->member_of) {
             return t.get();
         }
     }
@@ -218,6 +219,47 @@ TypePtr TypeArena::array_of(TypePtr elem, std::uint32_t size) {
     Type* t = fresh_type(owned_, TypeKind::Array);
     t->array.elem = elem;
     t->array.size = size;
+    return t;
+}
+
+TypePtr TypeArena::member_function_pointer_to(TypePtr fn, const Class* cls) {
+    if (!fn || !cls) {
+        std::cerr << "TypeArena::member_function_pointer_to: null function "
+                     "type or class\n";
+        std::abort();
+    }
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Pointer && t->pointee == fn
+            && t->member_of == cls) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Pointer);
+    t->pointee = fn;
+    t->member_of = cls;
+    return t;
+}
+
+TypePtr TypeArena::data_member_pointer_t(::target::IntKind carrier,
+                                         const Class* cls, TypePtr member) {
+    if (!cls || !member) {
+        std::cerr << "TypeArena::data_member_pointer_t: null class or "
+                     "member type\n";
+        std::abort();
+    }
+    for (const auto& t : owned_) {
+        if (t->kind == TypeKind::Int && t->int_.kind == carrier
+            && t->member_of == cls && t->member_type == member) {
+            return t.get();
+        }
+    }
+    Type* t = fresh_type(owned_, TypeKind::Int);
+    t->int_.kind = carrier;
+    t->int_.field_bits = 0;
+    t->int_.has_enum_promotion = false;
+    t->int_.enum_promotion = carrier;
+    t->member_of = cls;
+    t->member_type = member;
     return t;
 }
 

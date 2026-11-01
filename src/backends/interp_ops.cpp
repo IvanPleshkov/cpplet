@@ -90,7 +90,7 @@ void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
 // Byte size of what a pointer/reference type points at; -1 when it
 // isn't a pointer or the pointee has no computable layout (`void*`,
 // an incomplete class).
-std::int64_t ptr_elem_bytes(const ::target::TargetInfo& ti, TypePtr t) {
+std::int64_t ptr_elem_bytes(const ::target::Target& tg, TypePtr t) {
     if (!t) return -1;
     if (t->kind != TypeKind::Pointer && t->kind != TypeKind::Reference)
         return -1;
@@ -102,7 +102,7 @@ std::int64_t ptr_elem_bytes(const ::target::TargetInfo& ti, TypePtr t) {
     // pointer width instead of `sizeof(T)`.
     if (pointee && pointee->kind == TypeKind::Reference)
         pointee = pointee->pointee;
-    return type_byte_size(ti, pointee);
+    return type_byte_size(tg, pointee);
 }
 
 // `q = p ± k` — what the fresh `q` inherits from `p`.
@@ -118,11 +118,11 @@ std::int64_t ptr_elem_bytes(const ::target::TargetInfo& ti, TypePtr t) {
 //
 // #2048 — both in ONE `set_ptr_meta` (one intern: no intermediate
 // `{base, count, null}` record enters the never-freed table).
-static void carry_ptr(const ::target::TargetInfo& ti, Value& out,
+static void carry_ptr(const ::target::Target& tg, Value& out,
                       const Value& from, std::int64_t k) {
     if (from.ptr_meta_id() == 0) return;   // nothing to carry
     const PtrMeta meta = ptr_meta_at(from.ptr_meta_id());
-    const std::int64_t elem = ptr_elem_bytes(ti, from.type);
+    const std::int64_t elem = ptr_elem_bytes(tg, from.type);
     if (!meta.obj_root || elem <= 0) {     // stays unanchored
         out.set_ptr_meta(meta.prov_base, meta.prov_count, nullptr, 0);
         return;
@@ -143,21 +143,22 @@ static void carry_ptr(const ::target::TargetInfo& ti, Value& out,
 // object we can answer in bytes and divide by the real element size,
 // which is what makes `(char*)&s.c - (char*)&s` equal 8 and agree with
 // `sizeof(S)`. Otherwise the cell distance stays as the fallback.
-static std::int64_t ptr_diff(const ::target::TargetInfo& ti, const Value& l,
+static std::int64_t ptr_diff(const ::target::Target& tg, const Value& l,
                              const Value& r) {
     Value* const lp = *std::get_if<Value*>(&l.payload);
     Value* const rp = *std::get_if<Value*>(&r.payload);
     Value* const lroot = l.obj_root();
     if (lroot && lroot == r.obj_root()) {
-        std::int64_t elem = ptr_elem_bytes(ti, l.type);
-        if (elem <= 0) elem = ptr_elem_bytes(ti, r.type);
+        std::int64_t elem = ptr_elem_bytes(tg, l.type);
+        if (elem <= 0) elem = ptr_elem_bytes(tg, r.type);
         if (elem > 0) return (l.obj_off() - r.obj_off()) / elem;
     }
     return lp - rp;
 }
 
-Value apply_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
+Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
                    const Value& r, TypePtr result_type, const FailFn& fail) {
+    const ::target::TargetInfo& ti = tg.info;
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
     {
         auto* lfp = std::get_if<Function*>(&l.payload);
@@ -190,17 +191,17 @@ Value apply_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 check_ptr_bounds(l, *lp, k, "pointer arithmetic", fail);
-                out.payload = *lp + k; carry_ptr(ti, out, l, k); return out;
+                out.payload = *lp + k; carry_ptr(tg, out, l, k); return out;
             }
             if (rp && !lp) {
                 const std::int64_t k = to_int(l);
                 check_ptr_bounds(r, *rp, k, "pointer arithmetic", fail);
-                out.payload = *rp + k; carry_ptr(ti, out, r, k); return out;
+                out.payload = *rp + k; carry_ptr(tg, out, r, k); return out;
             }
             fail("cannot add two pointers"); return out;
         }
         if (op == BinOp::Sub) {
-            if (lp && rp) { out.payload = ptr_diff(ti, l, r); return out; }
+            if (lp && rp) { out.payload = ptr_diff(tg, l, r); return out; }
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 // Negate through uint64: `p - INT64_MIN` would overflow
@@ -208,7 +209,7 @@ Value apply_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
                 const std::int64_t step = static_cast<std::int64_t>(
                     0u - static_cast<std::uint64_t>(k));
                 check_ptr_bounds(l, *lp, step, "pointer arithmetic", fail);
-                out.payload = *lp - k; carry_ptr(ti, out, l, step); return out;
+                out.payload = *lp - k; carry_ptr(tg, out, l, step); return out;
             }
             fail("invalid pointer subtraction"); return out;
         }

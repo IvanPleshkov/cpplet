@@ -29,7 +29,9 @@ std::int64_t to_int(const Value& v);
 // comparison, the floating-point path, and the integer path (with
 // signed/unsigned-aware division / comparison / shifts). `result_type`
 // is stamped onto the produced Value.
-Value apply_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
+// `tg`: the module's target — a pointer step is `sizeof` of the pointee,
+// which for a class is the target C++ ABI's layout (#2300 T4).
+Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
                    const Value& r, TypePtr result_type, const FailFn& fail);
 
 // Issue #452 — reject a guest pointer computation that would leave the
@@ -51,7 +53,7 @@ void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
 // -1 when `t` isn't one or the pointee has no computable layout
 // (`void*`, an incomplete class). The step size for shifting a
 // pointer's `Value::obj_off()` anchor.
-std::int64_t ptr_elem_bytes(const ::target::TargetInfo& ti, TypePtr t);
+std::int64_t ptr_elem_bytes(const ::target::Target& tg, TypePtr t);
 
 // Pure unary-op compute for the VALUE-operand operators (`-`, `!`, `~`,
 // unary `+`). Place-based unary ops (`++`/`--`/`&`/`*`) stay in each

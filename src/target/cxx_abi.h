@@ -1,0 +1,222 @@
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "target/target.h"
+
+// The C++ ABI layer (#2300 T4; design: docs/design/target-abi.md §4).
+//
+// `TargetInfo` is DATA (scalars, the data model, the C library's
+// choices); `CXXABI` is BEHAVIOUR — the C++ ABI families differ in
+// algorithms, not in table entries, so it is an interface with one
+// implementation per family. A `Target` owns its `CXXABI`
+// (`Target::cxx_abi()`); both x86 descriptions use `ItaniumCXXABI`. A
+// documented variant of a family (the ARM member-function-pointer
+// encoding, the AArch64 array cookie) is a PARAMETER of that family's
+// implementation, never a subclass per triple.
+//
+// Only the questions that have a caller exist here (§4, last paragraph):
+// the record layout and the member-pointer representation. The vtable
+// layout, the member-pointer encoding, the array cookie, class passing
+// and the type_info model are designed in §4 and declared with their
+// first consumer (T7 and later) — no unimplemented virtual lands ahead
+// of it.
+//
+// Like the rest of src/target/, nothing here includes anything else from
+// src/ and nothing here uses what cpplet cannot itself compile.
+namespace target {
+
+struct RecordShape;
+struct RecordLayout;
+
+// A pointer to member names a data member or a member function; the two
+// have nothing in common in any ABI ([basic.compound]/1.8).
+enum class MemberKind : std::uint8_t { Data, Function };
+
+// The neutral description of a member's type, as far as layout needs it.
+// Built by BOTH callers — the AST (constant evaluation: constraint.cpp's
+// `requires` / concept atoms, `__builtin_offsetof`) and the IR (lowering)
+// — so one engine answers both.
+//
+// A record is named by its `RecordShape` (whose ADDRESS is its identity
+// for [intro.object]/9: two subobjects of the same type never share an
+// address) together with that record's already computed `RecordLayout`:
+// the engine never lays out a nested record itself, so a caller lays its
+// records out bottom-up and caches the pair where it caches classes. A
+// null layout is an incomplete (or self-containing) record: no layout.
+//
+// An ARRAY is its element with `array_count` elements; a multidimensional
+// array is laid out exactly as the flat array of its innermost elements
+// (`int[2][3]` is `int` × 6), so the count is the product of the bounds.
+struct TypeShape {
+    enum class Kind : std::uint8_t {
+        Unknown,        // the caller could not describe it: no layout
+        Int,            // `int_kind` (bool is IntKind::Bool)
+        Float,          // `float_kind`
+        Pointer,        // an object pointer, a reference, a function pointer
+        MemberPointer,  // `member_kind`
+        Record,         // `record` / `record_layout`
+    };
+    Kind kind = Kind::Unknown;
+    IntKind int_kind = IntKind::Int;
+    FloatKind float_kind = FloatKind::Double;
+    // A reference member occupies a data pointer; a function pointer lives
+    // in the code address space.
+    AddressSpace space = AddressSpace::Data;
+    MemberKind member_kind = MemberKind::Data;
+    const RecordShape* record = nullptr;
+    const RecordLayout* record_layout = nullptr;
+    bool is_array = false;
+    std::uint64_t array_count = 0;
+};
+
+// One non-static data member, in declaration order.
+struct FieldShape {
+    // For a bit-field, its DECLARED type (the allocation unit; an
+    // enumeration's underlying kind).
+    TypeShape type;
+    // >= 0: a bit-field of that many bits ([class.bit]; 0 is the
+    // zero-width unit break).
+    std::int32_t bit_width = -1;
+    // An unnamed bit-field pads but does not raise the record's
+    // alignment.
+    bool unnamed_bit_field = false;
+    // `[[no_unique_address]]` ([dcl.attr.nouniqueaddr]): a potentially-
+    // overlapping subobject — an EMPTY record member takes no storage, a
+    // non-empty one occupies max(dsize, nvsize) of its type.
+    bool no_unique_address = false;
+    // The member's own `alignas(N)` (0: none).
+    std::uint64_t align_req = 0;
+};
+
+// One direct base, in declaration order.
+struct BaseShape {
+    const RecordShape* record = nullptr;
+    const RecordLayout* layout = nullptr;
+    bool is_virtual = false;
+};
+
+struct RecordShape {
+    bool is_union = false;
+    // Has a vptr: a virtual function or a virtual base anywhere in the
+    // class or its bases ([class.virtual], Itanium 2.4 "dynamic class").
+    bool is_dynamic = false;
+    // Itanium "POD for the purpose of layout" (C++03 POD): a POD base or
+    // potentially-overlapping member keeps its tail padding; only a
+    // non-POD one lends it to what follows (`dsize`).
+    bool pod_for_layout = true;
+    // The class's own `alignas(N)` (0: none).
+    std::uint64_t align_req = 0;
+    std::vector<BaseShape> bases;
+    std::vector<FieldShape> fields;
+};
+
+// A virtual base subobject of a complete object of the laid-out class.
+struct VirtualBaseOffset {
+    const RecordShape* record = nullptr;
+    const RecordLayout* layout = nullptr;
+    std::int64_t offset = -1;
+};
+
+// The answer. Every byte quantity is -1 when `valid` is false.
+//
+// Itanium C++ ABI 2.4 names the three sizes: `size` is sizeof (rounded
+// up to `align`); `nvsize` / `nvalign` the class as a BASE subobject (no
+// virtual bases); `dsize` its data size — what a potentially-overlapping
+// subobject of this type occupies (the full size for a POD).
+struct RecordLayout {
+    bool valid = false;
+    std::int64_t size = -1;
+    std::int64_t align = -1;
+    std::int64_t nvsize = -1;
+    std::int64_t nvalign = -1;
+    std::int64_t dsize = -1;
+    // Itanium 2.4 "empty class": no data, no vptr, only empty bases —
+    // eligible for the empty-base optimisation.
+    bool empty = false;
+    // Parallel to `RecordShape::bases`: a non-virtual base's offset in the
+    // class, a VIRTUAL base's offset in a complete object of the class.
+    std::vector<std::int64_t> base_offsets;
+    // Parallel to `RecordShape::fields`: the byte holding the field's
+    // first bit, and that bit's offset from the start of the record.
+    std::vector<std::int64_t> field_offsets;
+    std::vector<std::int64_t> field_bit_offsets;
+    // Every virtual base subobject of a complete object, direct or
+    // indirect, in the order the ABI places them (a primary virtual base
+    // sits at the offset of the subobject whose primary it is).
+    std::vector<VirtualBaseOffset> vbases;
+    // The vptr of a dynamic class sits at this offset (-1: not dynamic);
+    // `own_vptr` when the class allocates it (no primary base shares one).
+    std::int64_t vptr_offset = -1;
+    bool own_vptr = false;
+    // Itanium 2.4 II.3: the primary base — the base subobject at offset 0
+    // whose vptr the class shares (null: none). A non-virtual primary is
+    // a direct base; a virtual one is the first nearly empty virtual base
+    // (direct or indirect) that no other base already claims.
+    const RecordShape* primary = nullptr;
+    bool primary_is_virtual = false;
+    // #785 — the largest offset of an EMPTY-record subobject (this record
+    // itself when empty, and every one reachable through bases, members,
+    // union members and array elements), -1 when there is none:
+    // `max_empty_nv` as a base subobject, `max_empty` as a complete
+    // object. The [intro.object]/9 conflict walk is windowed by these
+    // bounds (the subobjects themselves are enumerated on demand, never
+    // stored — an array of N empty-holding elements has N of them).
+    std::int64_t max_empty_nv = -1;
+    std::int64_t max_empty = -1;
+};
+
+class CXXABI {
+public:
+    virtual ~CXXABI() = default;
+
+    // The layout of a record: Itanium C++ ABI 2.4 (bases, the primary
+    // base and the vptr, the empty-base optimisation and [intro.object]/9,
+    // `[[no_unique_address]]`, bit-field allocation units, tail padding /
+    // dsize / nvsize, virtual bases) over the target's scalars — THE
+    // layout engine; no caller computes an offset of its own.
+    virtual RecordLayout layout(const RecordShape& shape) const = 0;
+
+    // The size and alignment of a pointer to member (`width_bits` is its
+    // storage bits). Itanium: a data member pointer is a `ptrdiff_t`, a
+    // member function pointer `{ptr, adj}` — two `ptrdiff_t`.
+    //
+    // The class is not a parameter: no ABI described here needs it, and a
+    // member pointer is sized where its class may still be incomplete
+    // (`struct S { void (S::*p)(); };`). The Microsoft ABI, whose member
+    // pointers depend on the class's inheritance model, adds it with its
+    // description (design §4).
+    virtual ScalarRep member_pointer_rep(MemberKind kind) const = 0;
+};
+
+// The Itanium C++ ABI (itanium-cxx-abi.github.io/cxx-abi/abi.html), the
+// ABI of every description so far. Its documented variants are
+// parameters, not subclasses.
+class ItaniumCXXABI final : public CXXABI {
+public:
+    struct Params {
+        // Where a member function pointer keeps its "virtual" flag:
+        // x86 (and every generic Itanium target) in bit 0 of `ptr`; the
+        // 32-bit ARM variant in bit 0 of `adj`. The representation's size
+        // is the same; the ENCODING differs — read by `encode` / `decode`
+        // when they land (T7). Both x86 descriptions say `InPtr`.
+        enum class VirtualFlag : std::uint8_t { InPtr, InAdj };
+        VirtualFlag member_function_virtual_flag = VirtualFlag::InPtr;
+    };
+
+    // `info` must outlive the ABI (the owning `Target` holds both).
+    ItaniumCXXABI(const TargetInfo& info, Params params)
+        : info_(info), params_(params) {}
+
+    RecordLayout layout(const RecordShape& shape) const override;
+    ScalarRep member_pointer_rep(MemberKind kind) const override;
+
+    const Params& params() const { return params_; }
+
+private:
+    const TargetInfo& info_;
+    Params params_;
+};
+
+}  // namespace target

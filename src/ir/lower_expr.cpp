@@ -2238,7 +2238,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // rejected an incomplete or unsized operand.
                 TypePtr at = operand_type;
                 while (at && at->kind == TypeKind::Reference) at = at->pointee;
-                bytes = type_byte_align(module_->target.info, at);
+                bytes = type_byte_align(module_->target, at);
                 if (bytes <= 0)
                     return placeholder(n, "alignof: type alignment unknown");
             }
@@ -3971,10 +3971,25 @@ void spell_runtime_type(TypePtr t, std::string& out) {
         // used to spell alike, so their `type_info` cells were one).
         case TypeKind::Int:
         case TypeKind::Float:
+            // #2291 — a pointer to member is its own type: `int C::*`
+            // and `void (C::*)()` are not `long` and `void (*)(C*)`.
+            if (t->member_of) {
+                spell_runtime_type(t->member_type, out);
+                out += ' ';
+                out.append(t->member_of->name.data(), t->member_of->name.size());
+                out += "::*";
+                return;
+            }
             out += scalar_kind_spelling(t);
             return;
         case TypeKind::Pointer:
             spell_runtime_type(t->pointee, out);
+            if (t->member_of) {
+                out += ' ';
+                out.append(t->member_of->name.data(), t->member_of->name.size());
+                out += "::*";
+                return;
+            }
             out += '*';
             return;
         case TypeKind::Reference:

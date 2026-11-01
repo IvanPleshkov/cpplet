@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lexer/source_location.h"
+#include "target/cxx_abi.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +23,7 @@ struct Scope;
 // The target description (src/target/target.h, #2300). `Module` holds
 // one; the IR layer reads it through that pointer and owns none.
 namespace target {
-struct Target;
+class Target;
 struct TargetInfo;
 enum class IntKind : std::uint8_t;
 enum class FloatKind : std::uint8_t;
@@ -156,6 +157,22 @@ struct Type {
     // (cpplet has no volatile semantics — ast.h `is_volatile_method`).
     std::uint8_t fn_quals = 0;
 
+    // #2291 (#2300 T4) — a POINTER TO MEMBER is a type of its own
+    // ([basic.compound]/1.8), never its carrier. The executor computes
+    // with the carrier (the representation is T7's): a pointer to member
+    // FUNCTION is a `Pointer` to the member's `Function` type (`this`
+    // first, as an ordinary function pointer's), a pointer to DATA member
+    // an `Int` (the +1-biased field index, in the target's `ptrdiff_t`
+    // kind). The decoration — `member_of`, the class, and for a data
+    // member `member_type`, the member's type — is part of the IDENTITY
+    // (`int C::*` is not `long`, `void (C::*)()` is not `void (*)(C*)`,
+    // `int C::*` is not `char C::*`), and the type's size and alignment
+    // are the C++ ABI's (`CXXABI::member_pointer_rep`), never the
+    // carrier's. Built only by `TypeArena::member_function_pointer_to` /
+    // `data_member_pointer_t`; null on every other type.
+    const Class* member_of = nullptr;
+    TypePtr member_type = nullptr;
+
     // Default ctor: a Void type. TypeArena uses this as a starting
     // point then patches the kind / payload.
     Type() : int_{} {}
@@ -207,6 +224,14 @@ public:
     TypePtr struct_of(Class* cls);
     TypePtr function_of(TypePtr ret, std::vector<TypePtr> params,
                         std::uint8_t fn_quals = 0);
+    // #2291 — the pointer-to-member types (`Type::member_of`). `fn` is the
+    // member function's `Function` type with `this` first; `carrier` the
+    // integer kind a data member pointer is computed in (the target's
+    // `ptrdiff_t`, the executor's slot-index carrier — not its size, which
+    // is the ABI's).
+    TypePtr member_function_pointer_to(TypePtr fn, const Class* cls);
+    TypePtr data_member_pointer_t(::target::IntKind carrier, const Class* cls,
+                                  TypePtr member);
 
     // C2 census (docs/design/consolidation/untyped.md): how many
     // REQUESTS for a HALF-type — a Pointer / Reference / Array whose
@@ -537,19 +562,20 @@ static_assert(std::is_nothrow_move_constructible<Value>::value,
 // three functions and nothing else.
 //
 // #2300 T3 — every scalar and pointer size / alignment is the MODULE's
-// target's (`ti`: `TargetInfo::int_rep` / `float_rep` / `pointer_rep`),
-// never spelled here. The class-layout ALGORITHM is still the one LP64
-// Itanium-style engine in lower_type.cpp; it moves into
-// `ItaniumCXXABI::layout` in T4 (design §5). A class's cached layout
-// belongs to the target of the module that owns the class.
-std::int64_t type_byte_size(const ::target::TargetInfo& ti, TypePtr t);
-std::int64_t type_byte_align(const ::target::TargetInfo& ti, TypePtr t);
-std::int64_t field_byte_offset(const ::target::TargetInfo& ti,
+// target's (`TargetInfo::int_rep` / `float_rep` / `pointer_rep`), never
+// spelled here. T4 — a class's layout is the target's C++ ABI's
+// (`CXXABI::layout`, the ONE engine: lower_type.cpp only builds the
+// class's `target::RecordShape` from its IR types), and so is a pointer
+// to member's size (`CXXABI::member_pointer_rep`, #2291). A class's
+// cached layout belongs to the target of the module that owns the class.
+std::int64_t type_byte_size(const ::target::Target& tg, TypePtr t);
+std::int64_t type_byte_align(const ::target::Target& tg, TypePtr t);
+std::int64_t field_byte_offset(const ::target::Target& tg,
                                const Class* cls, std::size_t index);
 // Compute (and cache on the Class) every class's layout up front, so
 // the interpreter — which may run guest threads — only ever READS the
 // cache. Called once at the end of lowering.
-void precompute_class_layouts(const ::target::TargetInfo& ti,
+void precompute_class_layouts(const ::target::Target& tg,
                               const std::vector<std::unique_ptr<Class>>& classes);
 
 // #2300 T3 — the target facts of an IR scalar type, asked by KIND of the
@@ -1220,6 +1246,14 @@ struct Field {
     TypePtr bit_unit = nullptr;
     std::int64_t align_req = 0;
     bool no_unique_address = false;
+    // #2300 T4 — the innermost ANONYMOUS struct / union member
+    // ([class.union.anon], the GNU anonymous struct) this member was
+    // flattened out of, null for a member declared directly in its class.
+    // The layout describes each one as a member record of its own
+    // (`Class::anon_records`), so `union { int i; struct { char a, b; };
+    // }` puts `a` and `b` at 0 and 1 — the slot model keeps one Value per
+    // member either way (#685). Copied BY VALUE with the Field.
+    const ::Node* anon_anchor = nullptr;
 };
 
 struct Class {
@@ -1383,6 +1417,16 @@ struct Class {
     // at distinct offsets inside the union's storage, which the
     // one-Value-per-slot model cannot express. #685.
     std::vector<int> field_union_rep;
+    // #2300 T4 — every anonymous struct / union member of this class's
+    // own body (`Field::anon_anchor`): its ClassDecl, the anonymous
+    // member it is nested in (null: the class itself), and whether it is
+    // a union. Read only by the layout (lower_type.cpp `class_layout`).
+    struct AnonRecord {
+        const ::Node* anchor = nullptr;
+        const ::Node* parent = nullptr;
+        bool is_union = false;
+    };
+    std::vector<AnonRecord> anon_records;
     // [dcl.init.aggr]/2 — a union is ONE element of the aggregate
     // that contains it, however many members it declares, and an
     // anonymous union's members are flattened into this layout
@@ -1468,31 +1512,29 @@ struct Class {
     // built after flattening), so an early ask is recomputed rather
     // than served stale. `precompute_class_layouts` fills every entry
     // before the interpreter runs, which then only reads it.
+    //
+    // #2300 T4 — the numbers are the target C++ ABI's
+    // (`CXXABI::layout`): `shape` is this class as the engine sees it
+    // (its direct bases, its own members; each anonymous struct / union
+    // member is a member record of its own, `groups`, built from
+    // `anon_records`),
+    // `record` the engine's answer, and `offsets` that answer mapped
+    // back onto `fields` (a virtual-base slot, a base slot, a member).
+    // `shape` and `record` are stable (the Class is), so another class's
+    // shape names this one by their addresses.
+    struct AnonLayout {
+        ::target::RecordShape shape;
+        ::target::RecordLayout layout;
+    };
     struct Layout {
         bool valid = false;
         bool computing = false;
         std::size_t nfields = 0;
         bool dynamic = false;
-        std::int64_t size = -1;      // sizeof
-        std::int64_t align = -1;     // alignof
-        std::int64_t nvsize = -1;    // as a base subobject (no vbases)
-        std::int64_t nvalign = -1;
-        // Itanium "dsize": the data size a `[[no_unique_address]]`
-        // member of this type occupies (== size for a POD).
-        std::int64_t dsize = -1;
-        bool empty = false;          // [class.prop] empty: EBO-eligible
+        ::target::RecordShape shape;
+        ::target::RecordLayout record;
+        std::vector<std::unique_ptr<AnonLayout>> groups;
         std::vector<std::int64_t> offsets;  // parallel to `fields`
-        // The largest offset of an EMPTY-class subobject (this class
-        // itself when empty, and every one reachable through bases,
-        // members, union members and array elements), -1 when there is
-        // none: `max_empty_nv` as a base subobject, `max_empty` as a
-        // complete object (virtual bases included). The subobjects
-        // themselves are enumerated on demand by lower_type.cpp's
-        // [intro.object]/9 same-type distinct-address check, windowed
-        // by this bound — never stored (an array of N empty-holding
-        // elements has N of them).
-        std::int64_t max_empty_nv = -1;
-        std::int64_t max_empty = -1;
     };
     mutable Layout layout;
 };

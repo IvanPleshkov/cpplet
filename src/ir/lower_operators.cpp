@@ -2625,9 +2625,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 return;
             auto zero = make_node(IrKind::IntConst, n);
             zero->int_value = 0;
-            // The null data member pointer: the member-pointer carrier
-            // (lower_type.cpp's MemberPointerType arm, `ptrdiff_t`).
-            zero->type = module_->types.int_t(module_->target.info.ptrdiff_type);
+            // The null data member pointer, of the other operand's
+            // pointer-to-member type (#2291; its carrier is lower_type.cpp's
+            // MemberPointerType arm, `ptrdiff_t`).
+            zero->type = other->type->member_of
+                             ? other->type
+                             : module_->types.int_t(module_->target.info.ptrdiff_type);
             lit = std::move(zero);
         };
         null_to_zero_index(lhs_lo, rhs_lo, *n.children[1]);
@@ -2807,10 +2810,15 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
                 // Value*-payload null, which `to_int` also flattens
                 // to 0, so the two spellings agree.
                 out->int_value = static_cast<std::int64_t>(path[0]) + 1;
-                // The member-pointer carrier (lower_type.cpp's
-                // MemberPointerType arm): the target's `ptrdiff_t`.
+                // Its type is the pointer to member `T C::*` (#2291): the
+                // member-pointer carrier (lower_type.cpp's
+                // MemberPointerType arm — the target's `ptrdiff_t`)
+                // decorated with the class and the member's type.
+                TypePtr mt = cls->fields[path[0]].type;
                 out->type =
-                    module_->types.int_t(module_->target.info.ptrdiff_type);
+                    mt ? module_->types.data_member_pointer_t(
+                             module_->target.info.ptrdiff_type, cls, mt)
+                       : module_->types.int_t(module_->target.info.ptrdiff_type);
                 return out;
             }
         }
@@ -2966,6 +2974,29 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     // emitted a FuncAddr (function-to-pointer decay). The
     // FuncAddr IS the pointer — no real address-of needed.
     if (op == UnOp::AddrOf && operand && operand->kind == IrKind::FuncAddr) {
+        // [expr.unary.op]/3 — `&C::f` for a non-static member function
+        // `f` is a POINTER TO MEMBER of the class that declares `f` (the
+        // class its `this` parameter names), a type of its own whose size
+        // is the ABI's (#2291) — not the decayed function pointer the
+        // FuncAddr carries. The carrier stays the executor's.
+        const Node* opnd = n.children[0].get();
+        while (opnd && opnd->kind == NodeKind::ParenExpr
+               && opnd->children.size() == 1)
+            opnd = opnd->children[0].get();
+        const Function* fn = operand->callee;
+        TypePtr ft = operand->type && operand->type->kind == TypeKind::Pointer
+                             && !operand->type->member_of
+                         ? operand->type->pointee : nullptr;
+        if (opnd && opnd->kind == NodeKind::QualifiedName && fn
+            && fn->owning_class && !fn->is_static && ft
+            && ft->kind == TypeKind::Function && !ft->param_types.empty()
+            && ft->param_types[0] && ft->param_types[0]->kind == TypeKind::Pointer
+            && ft->param_types[0]->pointee
+            && ft->param_types[0]->pointee->kind == TypeKind::Struct
+            && ft->param_types[0]->pointee->class_def) {
+            operand->type = module_->types.member_function_pointer_to(
+                ft, ft->param_types[0]->pointee->class_def);
+        }
         return operand;
     }
     // #2220: a function reference's slot stores the function pointer value
