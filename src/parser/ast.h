@@ -945,11 +945,14 @@ struct NodePayload {
     std::uint8_t type_modifiers = 0;               // BuiltinType
     // #1911 — ClassDecl (and the class-head `class`/`struct` TokenKw the
     // alignas-spec rule re-emits): the class carries an alignment
-    // specifier (`struct alignas(8) E {}`). The AST-side size reasoner
-    // (constraint.cpp `sizeof_of_simple_class`) does not model
-    // alignment and declines on this flag; the IR layout (#785) reads
+    // specifier (`struct alignas(8) E {}`). Both layout describers read
     // the specifier itself, kept as a `(TokenKw alignas (paren))` child.
     bool has_alignment_spec = false;
+    // #2300 T4 (review N1) — ClassDecl: the class head carried a GNU layout
+    // attribute (`struct [[gnu::packed]] S`, parser/layout_attributes.h)
+    // that the class-decl rule otherwise discards. The layout engine does
+    // not model it, so both describers give the class NO layout.
+    bool unmodelled_layout_attribute = false;
     // #2214: numeric UDL spelling is valid for raw/pack protocols even when
     // its integer value exceeds uint64_t; the cooked protocol must reject it.
     bool literal_magnitude_overflow = false;

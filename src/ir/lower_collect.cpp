@@ -1,4 +1,6 @@
 #include "ir/lower_internal.h"
+#include "parser/layout_attributes.h"
+#include "semantics/ast_layout.h"
 #include "ir/callable_select.h"
 #include "semantics/aggregate.h"
 #include "semantics/ast_helpers.h"
@@ -334,10 +336,9 @@ void Lowerer::stamp_aggregate_verdicts() {
         if (it == class_ast_to_ir_.end()) continue;
         it->second->aggregate_verdict = static_cast<signed char>(
             semantics::classify_aggregate(d.get()));
-        // #785 — the layout's tail-padding rule (POD for the purpose
-        // of layout; its own triviality model, not `__is_trivial`).
-        it->second->pod_for_layout =
-            semantics::class_is_pod_for_layout(d.get(), st_) ? 1 : 0;
+        // #785 / #2300 T4 review B1 — the declaration facts the ABI's
+        // tail-padding rule (POD for the purpose of layout) reads.
+        it->second->decl_facts = semantics::class_decl_facts(d.get(), st_);
     }
 }
 
@@ -627,6 +628,7 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                     // ([dcl.stc]/9), and it lives on this same wrapper.
                     bool saw_mutable = false;
                     std::int64_t member_align = 0;
+                    bool member_refused = false;
                     bool no_unique_addr = false;
                     while (m && m->kind == NodeKind::DeclModifierList) {
                         DeclMods mods = collect_mods(*m);
@@ -641,6 +643,12 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                                 saw_mutable = true;
                             }
                             if (mk && mk->kind == NodeKind::AttributeList) {
+                                // #2300 T4 review N1 — a GNU layout
+                                // attribute the engine does not model:
+                                // the member, hence the class, has no
+                                // layout (`align_req` -1).
+                                if (attribute_list_has_unmodelled_layout(*mk))
+                                    member_refused = true;
                                 for (const auto& at : mk->children) {
                                     if (at && at->kind == NodeKind::NameRef
                                         && at->text == "no_unique_address") {
@@ -659,8 +667,9 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                                 && arg
                                 && (arg->kind == NodeKind::ParenExpr
                                     || arg->kind == NodeKind::ParenGroup)) {
-                                member_align =
-                                    std::max(member_align, alignas_value(*arg));
+                                const std::int64_t v = alignas_value(*arg);
+                                if (v < 0) member_refused = true;
+                                else member_align = std::max(member_align, v);
                             }
                         }
                         m = wrapped_decl(*m);
@@ -732,7 +741,11 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         // and `static_cast<W&&>(w).cm` MOVED out of a
                         // live object's const member.
                         f.is_mutable = saw_mutable;
-                        f.align_req = member_align;
+                        // -1: the member's alignment cannot be stated
+                        // (an `alignas` that does not evaluate, a layout
+                        // attribute the engine does not model) — the
+                        // class gets no layout, never one that ignores it.
+                        f.align_req = member_refused ? -1 : member_align;
                         f.no_unique_address = no_unique_addr;
                         f.anon_anchor = anon_cur;
                         f.type_ast = m->children[0].get();
@@ -813,14 +826,19 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                              ? cls->ast_back : nullptr);
             // #785 — the class-head `alignas(…)`: a `(TokenKw alignas
             // (paren))` child of the ClassDecl (class-decl rule).
+            // #2300 T4 review B2 / N1: -1 = no layout (an `alignas` that
+            // does not evaluate, a class-head layout attribute the engine
+            // does not model).
             for (const auto& c : cls->ast_back->children) {
                 if (c && c->kind == NodeKind::TokenKw
                     && c->keyword_id == KeywordId::Alignas
-                    && c->children.size() == 1 && c->children[0]) {
-                    cls->align_req = std::max(
-                        cls->align_req, alignas_value(*c->children[0]));
+                    && c->children.size() == 1 && c->children[0]
+                    && cls->align_req >= 0) {
+                    const std::int64_t v = alignas_value(*c->children[0]);
+                    cls->align_req = v < 0 ? -1 : std::max(cls->align_req, v);
                 }
             }
+            if (cls->ast_back->unmodelled_layout_attribute) cls->align_req = -1;
             current_scope_ = saved_scope;
         }
 
@@ -1145,37 +1163,30 @@ bool Lowerer::is_data_member_decl(const Node& n) {
 // argument is a type-id (`alignas(double)`, `alignas(T)` after
 // substitution) — its alignment — or a constant expression
 // (`alignas(16)`, `alignas(alignof(T))`, `alignas(N)`).
+// The strictest `alignas` requirement of one specifier, or -1 when it
+// cannot be stated (no layout). THE reader is `semantics::read_alignas`
+// (ast_layout.h, shared with the AST's layout description, review B2);
+// this supplies the IR's answers: a type operand's alignment through the
+// IR type (the one layout engine) and a constant through the IR's
+// evaluator.
 std::int64_t Lowerer::alignas_value(const Node& paren) {
-    if (paren.children.size() != 1 || !paren.children[0]) return 0;
-    const Node& a = *paren.children[0];
-    const Declaration* d = a.resolved_decl;
-    if (!d && a.kind == NodeKind::QualifiedName && !a.children.empty()
-        && a.children.back()) {
-        d = a.children.back()->resolved_decl;
-    }
-    const bool names_type =
-        a.kind == NodeKind::BuiltinType || a.kind == NodeKind::PointerType
-        || a.kind == NodeKind::ArrayType || a.kind == NodeKind::QualifiedType
-        || a.kind == NodeKind::TemplateId
-        || ((a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName)
-            && d && (d->kind == DeclKind::Type
-                     || d->kind == DeclKind::TypeAlias));
-    std::int64_t v = 0;
-    if (names_type) {
-        v = type_byte_align(module_->target, lower_type(a));
-    } else if (a.kind == NodeKind::SizeofType
-               || a.kind == NodeKind::SizeofExpr) {
-        IrNodePtr e = lower_expr(a);
-        if (e && e->kind == IrKind::IntConst) v = e->int_value;
-    } else {
-        std::unordered_map<std::string_view, std::int64_t> vars;
-        std::unordered_set<const Node*> active_calls;
-        if (auto c = eval_int_constexpr(a, vars, active_calls)) v = *c;
-    }
-    // [dcl.align]/2: a valid alignment is a power of two; anything
-    // else (or zero, which is ignored, /4) asks for nothing here.
-    if (v <= 0 || (v & (v - 1)) != 0) return 0;
-    return v;
+    const std::optional<std::int64_t> v = semantics::read_alignas(
+        paren,
+        [&](const Node& t) -> std::int64_t {
+            TypePtr ty = lower_type(t);
+            return ty ? type_byte_align(module_->target, ty) : -1;
+        },
+        [&](const Node& e) -> std::optional<std::int64_t> {
+            if (e.kind == NodeKind::SizeofType || e.kind == NodeKind::SizeofExpr) {
+                IrNodePtr x = lower_expr(e);
+                if (x && x->kind == IrKind::IntConst) return x->int_value;
+                return std::nullopt;
+            }
+            std::unordered_map<std::string_view, std::int64_t> vars;
+            std::unordered_set<const Node*> active_calls;
+            return eval_int_constexpr(e, vars, active_calls);
+        });
+    return v ? *v : -1;
 }
 
 // A bit-field's width as a constant, -1 when the constant evaluator

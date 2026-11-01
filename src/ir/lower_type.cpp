@@ -52,9 +52,10 @@ namespace ir {
 // An anonymous struct / union member is described as the member record
 // it is ([class.union.anon]; `Class::anon_records`), so its members get
 // their real offsets — the one-Value-per-member storage model still keeps
-// an anonymous struct's members in slots of their own (#685). Not
-// modelled: an unresolvable base (a null `Class::bases` entry) has no
-// slot and no place in the shape.
+// an anonymous struct's members in slots of their own (#685). Refused —
+// the class gets NO layout, never a guess: an unresolvable base (a null
+// `Class::bases` entry), a member whose alignment cannot be stated, a GNU
+// layout attribute the engine does not model.
 namespace {
 
 struct SizeAlign {
@@ -165,8 +166,10 @@ bool field_shape_of(const ::target::Target& tg, const Field& f,
     out.bit_width = f.bit_width;
     out.unnamed_bit_field = f.bit_unnamed;
     out.no_unique_address = f.no_unique_address;
-    out.align_req = f.align_req > 0 ? static_cast<std::uint64_t>(f.align_req)
-                                    : 0;
+    // -1: the member's alignment cannot be stated (lower_collect.cpp) —
+    // no layout.
+    if (f.align_req < 0) return false;
+    out.align_req = static_cast<std::uint64_t>(f.align_req);
     return true;
 }
 
@@ -197,20 +200,23 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
     ::target::RecordShape shape;
     shape.is_union = is_union;
     shape.is_dynamic = dynamic;
-    shape.pod_for_layout = cls->pod_for_layout == 1
-                           || (cls->pod_for_layout < 0 && !dynamic);
+    shape.decl = cls->decl_facts;
     shape.align_req = cls->align_req > 0
                           ? static_cast<std::uint64_t>(cls->align_req) : 0;
     std::vector<std::unique_ptr<Class::AnonLayout>> groups;
     std::vector<SlotMap> slots(n);
-    bool ok = true;
-    // The direct bases, in declaration order (`Class::bases`; a null
-    // entry is an unresolvable base, which flattening gave no slot).
+    // -1: the class's alignment cannot be stated (an `alignas` that does
+    // not evaluate, a layout attribute the engine does not model) — no
+    // layout, never one that ignores it.
+    bool ok = cls->align_req >= 0;
+    // The direct bases, in declaration order. A null entry is a base that
+    // did not resolve (flattening gave it no slot): the class has no
+    // layout, never one without that base (review N5).
     std::vector<const Class*> nv_bases;
     std::vector<std::size_t> nv_index;      // their index in shape.bases
     for (std::size_t k = 0; ok && k < cls->bases.size(); ++k) {
         const Class* b = cls->bases[k];
-        if (!b) continue;
+        if (!b) { ok = false; break; }
         const Class::Layout& bl = class_layout(tg, b);
         if (!bl.valid || !bl.record.valid) { ok = false; break; }
         const bool virt = k < cls->base_is_virtual.size()

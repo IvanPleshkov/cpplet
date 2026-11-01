@@ -1500,12 +1500,13 @@ struct Class {
     // #785 — the class's own `alignas(N)` (0 = none), stamped by
     // `flatten_class_fields`.
     std::int64_t align_req = 0;
-    // #785 — Itanium "POD for the purpose of layout"
-    // (`semantics::class_is_pod_for_layout`, stamped next to
-    // `aggregate_verdict`): 1 = POD, 0 = not, -1 = never stamped (a
-    // synth closure — read as POD unless the class is dynamic). Only a
-    // NON-POD base lends its tail padding to the derived class.
-    signed char pod_for_layout = -1;
+    // #2300 T4 (review B1) — the facts of the class's declaration that the
+    // C++ ABI's "POD for the purpose of layout" rule reads
+    // (`semantics::class_decl_facts`, stamped next to `aggregate_verdict`;
+    // never stamped for a synthesised closure, whose defaults describe a
+    // plain aggregate). The rule is the ABI's (Itanium: C++03 POD); only a
+    // NON-POD base or potentially-overlapping member lends its tail padding.
+    ::target::ClassDeclFacts decl_facts;
     // #785 — the layout cache `class_layout` (lower_type.cpp) fills.
     // Keyed on what can still change after it was first asked (the
     // field count, and whether the class has a vptr — the vtable is

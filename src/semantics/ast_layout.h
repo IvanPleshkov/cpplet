@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <string>
 
 #include "parser/ast.h"
 
@@ -43,10 +45,53 @@ std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope);
 // [support.types.layout]/1 — `__builtin_offsetof(type, designator)`: the
 // byte offset of the member the designator names (`m`, `m.n`, `a[2]`,
 // `a[1].m`, through anonymous members and non-virtual bases). -1 when the
-// layout or the designator is not known, the member is a bit-field, or it
-// lies in a virtual base.
+// layout or the designator is not known, or the member lies in a virtual
+// base; when the designator is ILL-FORMED — it names a bit-field or
+// reaches through a reference member — -1 too, with the reason in
+// `ill_formed` (the caller reports it).
 std::int64_t ast_offsetof(const Node& type, const Node& designator,
-                          SymbolTable& st, const Scope* scope);
+                          SymbolTable& st, const Scope* scope,
+                          std::string* ill_formed = nullptr);
+
+// [dcl.align] — THE reader of an `alignas(…)` argument list, for both
+// layout describers (review B2: the AST and the IR used to read it each
+// their own way, the IR answering 0 = "ignore" for what it could not
+// evaluate — a pack). `paren` is the specifier's parenthesised list,
+// already substituted (a pack expansion `alignas(Ts...)` is one operand
+// per element). Each operand is a type-id (`alignof_type(t)`, -1 when its
+// alignment is not known) or a constant expression (`constant_of(e)`,
+// nullopt when it does not evaluate) — each describer answers those from
+// its own representation, both through the one layout engine. Returns the
+// strictest requirement, 0 when there is none ([dcl.align]/4: `alignas(0)`
+// is ignored; an empty pack asks for nothing), and NULLOPT — no layout —
+// when any operand cannot be evaluated, is still an unexpanded pack, or is
+// not a valid alignment (a power of two, /2: the program is ill-formed).
+bool alignas_operand_names_type(const Node& operand);
+
+template <class AlignOfType, class ConstantOf>
+std::optional<std::int64_t> read_alignas(const Node& paren,
+                                         AlignOfType&& alignof_type,
+                                         ConstantOf&& constant_of) {
+    if (paren.kind != NodeKind::ParenExpr && paren.kind != NodeKind::ParenGroup)
+        return std::nullopt;
+    std::int64_t best = 0;
+    for (const auto& op : paren.children) {
+        if (!op || op->kind == NodeKind::PackExpansion) return std::nullopt;
+        std::int64_t v = -1;
+        if (alignas_operand_names_type(*op)) {
+            v = alignof_type(*op);
+        } else {
+            const std::optional<std::int64_t> k = constant_of(*op);
+            if (!k) return std::nullopt;
+            v = *k;
+        }
+        if (v < 0) return std::nullopt;
+        if (v == 0) continue;
+        if ((v & (v - 1)) != 0) return std::nullopt;
+        if (v > best) best = v;
+    }
+    return best;
+}
 
 // Chase a class Declaration to one that carries a body scope (a forward
 // declaration shares the definition's `by_name` bucket with

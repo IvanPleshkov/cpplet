@@ -274,7 +274,7 @@ const char* float_spelling(FloatKind k) {
 Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
     switch (abi_kind) {
         case CXXABIKind::Itanium:
-            cxx_abi_ = new ItaniumCXXABI(info, ItaniumCXXABI::Params{});
+            cxx_abi_ = new ItaniumCXXABI(info);
             break;
     }
 }

@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/layout_attributes.h"
 #include "parser/rule_helpers.h"
 
 #include <deque>
@@ -198,9 +199,14 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     // Optional `[[ … ]]` attribute between the class-key and the
     // class name (`class [[deprecated]] Foo { … };`). Skip past
-    // it; the attribute is discarded for parse-only support.
+    // it; the attribute is discarded for parse-only support — except
+    // that a GNU LAYOUT attribute is recorded (review N1: the class then
+    // has no layout, never one that ignores the attribute).
+    bool layout_attribute = false;
     while (body_idx != static_cast<std::size_t>(-1)
            && p.children[body_idx]->kind == NodeKind::AttributeList) {
+        if (attribute_list_has_unmodelled_layout(*p.children[body_idx]))
+            layout_attribute = true;
         body_idx = index_alive_offset(p, body_idx, 1);
     }
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
@@ -343,6 +349,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     rep->keyword_id = k->keyword_id;
     rep->is_final = class_is_final;
     rep->has_alignment_spec = k->has_alignment_spec;   // #1911
+    rep->unmodelled_layout_attribute = layout_attribute;
     NodePtr type_ref;
     if (declarator_form) {
         const std::string_view nm = (name_idx != SIZE_MAX)

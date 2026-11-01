@@ -2175,8 +2175,22 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     if (name == "__builtin_offsetof" && args.children.size() == 2
         && args.children[0] && args.children[1]) {
         const Scope* sc = enclosing_scope ? enclosing_scope : &st.root();
+        std::string ill_formed;
         const std::int64_t off = semantics::ast_offsetof(
-            *args.children[0], *args.children[1], st, sc);
+            *args.children[0], *args.children[1], st, sc, &ill_formed);
+        if (off < 0 && !ill_formed.empty() && diagnostics) {
+            // An ill-formed designator (a bit-field, a path through a
+            // reference member — review N2): reported once, and the call
+            // is replaced so a later pass does not report it again (the
+            // program is rejected at the next segment gate).
+            DiagnosticLocation loc;
+            loc.line = static_cast<std::uint32_t>(call.start_loc.line);
+            loc.column = static_cast<std::uint32_t>(call.start_loc.column);
+            diagnostics->error(loc, ill_formed);
+            NodePtr lit = make_int_lit(0, call);
+            semantics::stamp_int_literal_kind(*lit, st.target_info().size_type);
+            return lit;
+        }
         if (off < 0) return nullptr;
         NodePtr lit = make_int_lit(off, call);
         semantics::stamp_int_literal_kind(*lit, st.target_info().size_type);
@@ -4280,27 +4294,16 @@ bool body_has_nsdmi(const Node& body) {
 }  // namespace
 
 namespace {
-// --- #785: "trivial" for the purpose of layout -----------------------
+// --- #2300 T4 review B1: the facts the ABI's layout POD rule reads ------
 //
-// DELIBERATELY not the `__is_trivial` arm (`body_blocks_trivial`): that
-// one ignores the assignment operators and the member/base types, so a
-// class with a user `operator=` or an `NT n;` member reads trivial and
-// a base of that type would keep a tail padding the host ABI reuses.
-// This is clang's `CXXRecordDecl::isTrivial()` as the arm64-darwin
-// tail-padding rule (UseTailPaddingUnlessPOD11) reads it, verified row
-// by row against Apple clang 16 (run/local/785-pod.in, 57 rows):
-//   * a default constructor exists and is trivial — none declared, or
-//     one declared `= default` / `= delete` on its first declaration
-//     (a declared non-default ctor alone, `S(int)`, leaves none; a
-//     defaulted-argument `S(int = 0) {}` is a user-provided one);
-//   * no user-provided copy/move constructor, copy/move assignment
-//     (`operator=(S)` by value counts) or destructor — `= default`
-//     and `= delete` on the first declaration are both fine;
-//   * no virtual function or base, no default member initializer;
-//   * every base, and every data member of class type (through arrays
-//     and cv), is itself trivial in this sense.
-// An unresolvable member type stays permissive (POD → no tail reuse),
-// the answer the summing model always gave.
+// The rule itself — which of these make a class "non-POD for the purpose
+// of layout" — is the C++ ABI's (target/itanium_cxx_abi.cpp
+// `itanium_pod_for_layout`: C++03 POD); this only states what the class
+// DECLARES. Before the review the rule lived here as arm64 Darwin's
+// C++11-POD reading (standard-layout && trivial, verified against Apple
+// clang), which is not Itanium's on Linux: a class with a base or with
+// only private members is standard-layout and trivial, but not a C++03
+// POD, so g++ and clang lend its tail padding to a derived class.
 
 // The class's own name, as its constructors and a copy parameter spell
 // it — the head of `S` / `S<int>` — or empty.
@@ -4324,10 +4327,10 @@ const Node* layout_param_list(const Node& fn) {
     return nullptr;
 }
 
-// A copy / move special member's parameter: exactly one parameter whose
-// type, through `&` / `&&` and cv, names the class itself. A by-value
-// `S` counts too (it makes `operator=(S)` a copy assignment).
-bool layout_param_is_self(const Node* params, std::string_view head) {
+// A COPY assignment's parameter ([class.copy.assign]/1): exactly one
+// parameter whose type, through cv and an LVALUE reference, names the
+// class itself — `X`, `X&`, `const X&`; `X&&` is the move assignment.
+bool layout_param_is_copy_of_self(const Node* params, std::string_view head) {
     if (!params || head.empty() || params->children.size() != 1) {
         return false;
     }
@@ -4337,6 +4340,10 @@ bool layout_param_is_self(const Node* params, std::string_view head) {
     }
     const Node* t = pd->children[0].get();
     for (int k = 0; t && k < 4; ++k) {
+        if (t->kind == NodeKind::ReferenceType
+            && t->punct_id == PunctuatorId::LogicalAnd) {
+            return false;
+        }
         if ((t->kind == NodeKind::ReferenceType
              || t->kind == NodeKind::QualifiedType)
             && !t->children.empty()) {
@@ -4355,97 +4362,83 @@ bool layout_param_is_self(const Node* params, std::string_view head) {
     return nm == head;
 }
 
-// Every parameter has a default argument (an empty list included):
-// the constructor is a default constructor ([class.default.ctor]/1).
-bool layout_is_default_ctor(const Node& ctor) {
-    const Node* params = layout_param_list(ctor);
-    if (!params) return true;
-    for (const auto& p : params->children) {
-        if (!p || p->kind != NodeKind::ParamDecl) return false;
-        if (p->children.size() < 3 || !p->children[2]) return false;
-    }
-    return true;
-}
-
-bool class_is_layout_trivial(const Declaration* d, SymbolTable& st,
-                             int depth);
-
-bool type_is_layout_trivial(const Node& type_node, SymbolTable& st,
-                            int depth) {
-    const Node* t = peel_type_alias_global(&type_node);
-    for (int i = 0; t && i < 16; ++i) {
-        if ((t->kind == NodeKind::QualifiedType
-             || t->kind == NodeKind::ArrayType)
-            && !t->children.empty()) {
-            t = peel_type_alias_global(t->children[0].get());
-        } else {
-            break;
-        }
-    }
-    if (!t || t->kind == NodeKind::ReferenceType) return true;
-    ClassFlavour cf = classify(*t, st, nullptr);
-    if (cf.kind == ClassFlavour::ClassOrStruct
-        || cf.kind == ClassFlavour::Union) {
-        return class_is_layout_trivial(cf.decl, st, depth + 1);
-    }
-    return true;
-}
-
-bool class_is_layout_trivial(const Declaration* d, SymbolTable& st,
-                             int depth) {
-    if (!d || depth > 16) return true;
-    const Node* body = class_body_of(d);
-    if (!body) return true;
-    if (has_virtual_member(*body) || has_virtual_destructor(*body)
-        || declares_virtual_base(d)) {
-        return false;
-    }
-    // [expr.prim.lambda.closure]/13 — a closure with a capture has no
-    // default constructor, so it is never trivial (clang lends a
-    // capturing closure base's tail padding); a captureless one is
-    // empty and never reaches the tail-padding question.
-    if (is_closure_class_decl(*d->ast_node)) {
-        std::vector<DataMember> caps;
-        collect_data_members(*body, caps);
-        return caps.empty();
-    }
-    const std::string_view head = layout_class_head(d);
-    bool saw_ctor = false;
-    bool has_default_ctor = false;
-    for (const auto& c : body->children) {
-        const Node* m = peel_member(c.get());
-        if (!m) continue;
-        if (m->kind == NodeKind::TemplateDecl) {
-            // A constructor TEMPLATE is a user-declared constructor, so
-            // it suppresses the implicit default constructor
-            // ([class.default.ctor]/1), but it is never a copy / move
-            // constructor ([class.copy.ctor]/1) and clang does not count
-            // it as THE default constructor: beside `S() = default` the
-            // class stays trivial. A member-function template (an
-            // `operator=` template included — never a copy assignment,
-            // [class.copy.assign]/1) does not bear on triviality.
-            const Node* t = m->children.empty()
-                                ? nullptr : peel_member(m->children.back().get());
-            if (t && is_ctor_node(*t)) saw_ctor = true;
+// A data member's declared type is a reference, through cv and pinned
+// aliases (`using R = int&; R r;`).
+bool member_type_is_reference(const Node* t) {
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if (t->kind == NodeKind::ReferenceType) return true;
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
             continue;
         }
-        const bool not_user_provided = m->is_defaulted || m->is_deleted;
-        if (is_ctor_node(*m)) {
-            saw_ctor = true;
-            const bool dflt = layout_is_default_ctor(*m);
-            if (dflt) has_default_ctor = true;
-            if (not_user_provided) continue;
-            if (dflt || layout_param_is_self(layout_param_list(*m), head)) {
-                return false;  // user-provided default / copy / move ctor
+        const Node* a = value_category::alias_hop_through_pin(t);
+        if (!a) return false;
+        t = a;
+    }
+    return false;
+}
+
+bool is_anonymous_member_decl(const Node& m) {
+    return m.kind == NodeKind::ClassDecl && !m.children.empty()
+           && m.children.front()
+           && m.children.front()->kind == NodeKind::ClassBody;
+}
+
+void collect_decl_facts(const Node& body, KeywordId access,
+                        std::string_view head, target::ClassDeclFacts& f,
+                        int depth) {
+    if (depth > 16) return;
+    for (const auto& c : body.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::AccessSpec) {
+            if (c->keyword_id == KeywordId::Public
+                || c->keyword_id == KeywordId::Private
+                || c->keyword_id == KeywordId::Protected) {
+                access = c->keyword_id;
             }
             continue;
         }
+        if (const Node* dm = ast_helpers::nonstatic_data_member(c.get())) {
+            if (access != KeywordId::Public) f.nonpublic_data_member = true;
+            if (!dm->children.empty()
+                && member_type_is_reference(dm->children[0].get())) {
+                f.reference_member = true;
+            }
+            const std::size_t init_idx =
+                dm->kind == NodeKind::BitFieldDecl ? 3 : 2;
+            if (dm->children.size() > init_idx && dm->children[init_idx]) {
+                f.default_member_initializer = true;
+            }
+            continue;
+        }
+        const Node* m = peel_member(c.get());
+        if (!m) continue;
+        if (is_anonymous_member_decl(*m)) {
+            // [class.union.anon]: its members are members of the class,
+            // in the section the anonymous member is declared in.
+            collect_decl_facts(*m->children.front(), access, head, f,
+                               depth + 1);
+            continue;
+        }
+        if (m->kind == NodeKind::TemplateDecl) {
+            // A constructor TEMPLATE is a user-declared constructor; an
+            // `operator=` template is never a copy assignment.
+            const Node* t = m->children.empty()
+                                ? nullptr : peel_member(m->children.back().get());
+            if (t && is_ctor_node(*t)) f.user_declared_ctor = true;
+            continue;
+        }
+        const bool user_provided = !m->is_defaulted && !m->is_deleted;
+        if (is_ctor_node(*m)) {
+            f.user_declared_ctor = true;
+            continue;
+        }
         if (is_dtor_node(*m)) {
-            if (!not_user_provided) return false;
+            if (user_provided) f.user_provided_dtor = true;
             continue;
         }
         if ((m->kind == NodeKind::FuncDecl || m->kind == NodeKind::FuncDef)
-            && !not_user_provided) {
+            && user_provided) {
             const Node* op = nullptr;
             for (const auto& k : m->children) {
                 if (k && k->kind == NodeKind::OperatorName) {
@@ -4454,34 +4447,22 @@ bool class_is_layout_trivial(const Declaration* d, SymbolTable& st,
                 }
             }
             if (op && op->punct_id == PunctuatorId::Assign
-                && layout_param_is_self(layout_param_list(*m), head)) {
-                return false;  // user-provided copy / move assignment
+                && layout_param_is_copy_of_self(layout_param_list(*m), head)) {
+                f.user_provided_copy_assign = true;
             }
         }
     }
-    if (saw_ctor && !has_default_ctor) return false;
-    if (body_has_nsdmi(*body)) return false;
-    std::vector<DataMember> members;
-    collect_data_members(*body, members);
-    for (const DataMember& m : members) {
-        if (!m.decl || m.decl->children.empty() || !m.decl->children[0]) {
-            continue;
-        }
-        if (!type_is_layout_trivial(*m.decl->children[0], st, depth)) {
-            return false;
-        }
-    }
-    for (const Declaration* b : d->bases) {
-        if (!class_is_layout_trivial(b, st, depth + 1)) return false;
-    }
-    return true;
 }
 }  // namespace
 
-bool class_is_pod_for_layout(const Declaration* d, SymbolTable& st) {
-    if (!d || !class_body_of(d)) return true;
-    return class_is_standard_layout(d, st, 0)
-        && class_is_layout_trivial(d, st, 0);
+target::ClassDeclFacts class_decl_facts(const Declaration* d, SymbolTable& st) {
+    (void)st;
+    target::ClassDeclFacts f;
+    const Node* body = d ? class_body_of(d) : nullptr;
+    if (!body) return f;
+    collect_decl_facts(*body, default_member_access(*body), layout_class_head(d),
+                       f, 0);
+    return f;
 }
 
 }  // namespace semantics

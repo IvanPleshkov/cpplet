@@ -183,7 +183,7 @@ int run(CommandLine cmd, RunReport* report) {
         for (std::size_t t = 0; t < triples.size(); ++t) {
             std::string line = t == 0 ? "  --target=<triple>             " : std::string(32, ' ');
             line += triples[t];
-            if (t == 0) line += " (default; others only with the no-input dumps)";
+            if (t == 0) line += " (default; the others: every dump mode, no --execute yet)";
             line += '\n';
             std::fputs(line.c_str(), stderr);
         }

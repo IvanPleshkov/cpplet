@@ -8,6 +8,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "parser/layout_attributes.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
@@ -22,7 +23,7 @@
 // #2300 T4 — see ast_layout.h. The description built here must be the one
 // lower_type.cpp's `class_layout` builds from IR types for the same class
 // (same bases in declaration order, same members, same anonymous member
-// records, the same `class_is_pod_for_layout` predicate and the same
+// records, the same declaration facts (`class_decl_facts`) and the same
 // dynamic-class rule), so the two callers of the engine agree.
 namespace semantics {
 
@@ -74,6 +75,21 @@ const Declaration* canonical_class_decl(const Declaration* d) {
     return d;
 }
 
+bool alignas_operand_names_type(const Node& a) {
+    const Declaration* d = a.resolved_decl;
+    if (!d && a.kind == NodeKind::QualifiedName && !a.children.empty()
+        && a.children.back()) {
+        d = a.children.back()->resolved_decl;
+    }
+    return a.kind == NodeKind::BuiltinType || a.kind == NodeKind::PointerType
+           || a.kind == NodeKind::ArrayType || a.kind == NodeKind::QualifiedType
+           || a.kind == NodeKind::ReferenceType
+           || a.kind == NodeKind::MemberPointerType
+           || a.kind == NodeKind::TemplateId
+           || ((a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName)
+               && d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias));
+}
+
 bool names_placeholder_nttp_template(const Node& n, int depth) {
     if (depth > 32) return true;
     if (n.kind == NodeKind::TemplateId) {
@@ -107,6 +123,9 @@ struct Ctx {
     const target::TargetInfo& ti;
     const target::CXXABI& abi;
     AstLayoutCache& cache;
+    // `ast_offsetof`: why the designator is ILL-FORMED (a bit-field, a
+    // path through a reference member), left empty for "not known".
+    std::string* ill_formed = nullptr;
 };
 
 const AstRecord* class_record(const Declaration* d, Ctx& c, int depth);
@@ -228,34 +247,17 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
     }
 }
 
-// `alignas(N)` / `alignas(T)`: the argument is the node after the keyword
-// (a member's DeclModifierList) or the keyword's child (a class head).
-// [dcl.align]/2: a power of two; anything else asks for nothing (/4: 0
-// is ignored) — the IR's `alignas_value` reads it the same way. Nullopt
-// when it does not fold.
+// `alignas(…)`: the argument list is the node after the keyword (a
+// member's DeclModifierList) or the keyword's child (a class head), read
+// by the ONE reader (`read_alignas`, ast_layout.h) with this describer's
+// answers for a type operand and a constant.
 std::optional<std::int64_t> alignas_of(const Node& paren, const Scope* scope,
                                        Ctx& c, int depth) {
-    if ((paren.kind != NodeKind::ParenExpr && paren.kind != NodeKind::ParenGroup)
-        || paren.children.size() != 1 || !paren.children[0])
-        return std::nullopt;
-    const Node& a = *paren.children[0];
-    std::int64_t v = -1;
-    const Declaration* d = pinned_decl(a);
-    const bool names_type =
-        a.kind == NodeKind::BuiltinType || a.kind == NodeKind::PointerType
-        || a.kind == NodeKind::ArrayType || a.kind == NodeKind::QualifiedType
-        || a.kind == NodeKind::TemplateId
-        || ((a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName)
-            && d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias));
-    if (names_type) {
-        v = ast_alignof(a, c.st, scope);
-        (void)depth;
-    } else if (const std::optional<std::int64_t> k = constant_of(a, c)) {
-        v = *k;
-    }
-    if (v < 0) return std::nullopt;
-    if (v == 0 || (v & (v - 1)) != 0) return 0;
-    return v;
+    (void)depth;
+    return read_alignas(
+        paren,
+        [&](const Node& t) { return ast_alignof(t, c.st, scope); },
+        [&](const Node& e) { return constant_of(e, c); });
 }
 
 // One member of a class body, peeled of its DeclModifierList wrappers.
@@ -299,6 +301,10 @@ MemberDecl peel_member_decl(const Node* m, const Scope* scope, Ctx& c,
                         break;
                 }
             } else if (mk->kind == NodeKind::AttributeList) {
+                // A GNU layout attribute the engine does not model: no
+                // layout (review N1).
+                if (attribute_list_has_unmodelled_layout(*mk))
+                    out.alignas_unknown = true;
                 for (const auto& at : mk->children) {
                     if (at && at->kind == NodeKind::NameRef
                         && at->text == "no_unique_address") {
@@ -424,6 +430,9 @@ const AstRecord* class_record(const Declaration* d, Ctx& c, int depth) {
     }
     if (c.cache.active.count(d)) return nullptr;   // contains itself
     const Node& cd = *d->ast_node;
+    // A class-head GNU layout attribute the engine does not model
+    // (`struct [[gnu::packed]] S`): no layout (review N1).
+    if (cd.unmodelled_layout_attribute) return nullptr;
     const Node* body = nullptr;
     for (const auto& ch : cd.children) {
         if (ch && ch->kind == NodeKind::ClassBody) body = ch.get();
@@ -477,9 +486,10 @@ const AstRecord* class_record(const Declaration* d, Ctx& c, int depth) {
     if (ok) ok = describe_members(*body, *r, mscope, c, depth, own_virtual);
     if (ok) {
         r->shape.is_dynamic = dynamic || own_virtual;
-        // Itanium "POD for the purpose of layout" — the predicate the
-        // IR's `Class::pod_for_layout` is stamped from.
-        r->shape.pod_for_layout = class_is_pod_for_layout(d, c.st);
+        // The declaration facts the ABI's "POD for the purpose of layout"
+        // rule reads — the ONE statement of them the IR's
+        // `Class::decl_facts` is stamped from too (review B1).
+        r->shape.decl = class_decl_facts(d, c.st);
         r->layout = c.abi.layout(r->shape);
         ok = r->layout.valid;
     }
@@ -572,7 +582,8 @@ namespace {
 // non-virtual base. Returns false when absent, ambiguous, a bit-field, or
 // in a virtual base.
 bool find_member(const AstRecord& r, std::string_view name, std::int64_t& off,
-                 const AstRecord::Member*& found, int depth) {
+                 const AstRecord::Member*& found, int depth,
+                 std::string* ill_formed) {
     if (depth > kMaxDepth) return false;
     int hits = 0;
     std::int64_t hit_off = 0;
@@ -582,7 +593,7 @@ bool find_member(const AstRecord& r, std::string_view name, std::int64_t& off,
         if (m.anon) {
             std::int64_t sub = 0;
             const AstRecord::Member* f = nullptr;
-            if (find_member(*m.anon, name, sub, f, depth + 1)) {
+            if (find_member(*m.anon, name, sub, f, depth + 1, ill_formed)) {
                 ++hits;
                 hit_off = r.layout.field_offsets[i] + sub;
                 hit = f;
@@ -590,7 +601,14 @@ bool find_member(const AstRecord& r, std::string_view name, std::int64_t& off,
             continue;
         }
         if (m.name == name) {
-            if (m.is_bit_field) return false;
+            if (m.is_bit_field) {
+                // [support.types.layout]/1: the member designator shall
+                // not name a bit-field.
+                if (ill_formed)
+                    *ill_formed = "cannot apply offsetof to the bit-field '"
+                                  + std::string(name) + "'";
+                return false;
+            }
             ++hits;
             hit_off = r.layout.field_offsets[i];
             hit = &m;
@@ -605,7 +623,9 @@ bool find_member(const AstRecord& r, std::string_view name, std::int64_t& off,
     for (std::size_t k = 0; k < r.base_records.size(); ++k) {
         std::int64_t sub = 0;
         const AstRecord::Member* f = nullptr;
-        if (!find_member(*r.base_records[k], name, sub, f, depth + 1)) continue;
+        if (!find_member(*r.base_records[k], name, sub, f, depth + 1,
+                         ill_formed))
+            continue;
         if (r.shape.bases[k].is_virtual) return false;
         ++hits;
         hit_off = r.layout.base_offsets[k] + sub;
@@ -615,6 +635,23 @@ bool find_member(const AstRecord& r, std::string_view name, std::int64_t& off,
     off = hit_off;
     found = hit;
     return true;
+}
+
+// A designated member's declared type is a reference — through cv and
+// pinned aliases (`using R = In&; R r;`).
+bool designated_type_is_reference(const Node* t) {
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if (t->kind == NodeKind::ReferenceType) return true;
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        const Declaration* d = pinned_decl(*t);
+        if (!d || d->kind != DeclKind::Type || !d->ast_node || d->is_template)
+            return false;
+        t = ast_helpers::alias_target_of(*d->ast_node);
+    }
+    return false;
 }
 
 // The designator's offset from the start of the object whose type is
@@ -632,7 +669,8 @@ bool designate(const Node& type, const Scope* scope, const Node& des, Ctx& c,
             || ts.kind != target::TypeShape::Kind::Record || ts.is_array || !r)
             return false;
         const AstRecord::Member* m = nullptr;
-        if (!find_member(*r, des.text, off, m, 0) || !m || !m->type) return false;
+        if (!find_member(*r, des.text, off, m, 0, c.ill_formed) || !m || !m->type)
+            return false;
         out_type = m->type;
         out_scope = m->scope;
         return true;
@@ -645,6 +683,16 @@ bool designate(const Node& type, const Scope* scope, const Node& des, Ctx& c,
         const Scope* ls = nullptr;
         if (!designate(type, scope, *des.children[0], c, depth + 1, lo, lt, ls))
             return false;
+        // The designated member's object is not part of the class when it
+        // is a reference (review N2; g++: "cannot apply 'offsetof' to a
+        // non constant address").
+        if (designated_type_is_reference(lt)) {
+            if (c.ill_formed)
+                *c.ill_formed = "cannot apply offsetof through the reference "
+                                "member before '." + std::string(des.children[1]->text)
+                                + "'";
+            return false;
+        }
         std::int64_t ro = 0;
         if (!designate(*lt, ls, *des.children[1], c, depth + 1, ro, out_type,
                        out_scope))
@@ -659,6 +707,12 @@ bool designate(const Node& type, const Scope* scope, const Node& des, Ctx& c,
         const Scope* ls = nullptr;
         if (!designate(type, scope, *des.children[0], c, depth + 1, lo, lt, ls))
             return false;
+        if (designated_type_is_reference(lt)) {
+            if (c.ill_formed)
+                *c.ill_formed = "cannot apply offsetof through a reference "
+                                "member before '[…]'";
+            return false;
+        }
         const Node* at = peel_ref_cv(lt);
         if (!at || at->kind != NodeKind::ArrayType || at->children.empty()
             || !at->children[0])
@@ -680,8 +734,9 @@ bool designate(const Node& type, const Scope* scope, const Node& des, Ctx& c,
 }  // namespace
 
 std::int64_t ast_offsetof(const Node& type, const Node& designator,
-                          SymbolTable& st, const Scope* scope) {
-    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+                          SymbolTable& st, const Scope* scope,
+                          std::string* ill_formed) {
+    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache(), ill_formed};
     std::int64_t off = 0;
     const Node* mt = nullptr;
     const Scope* ms = nullptr;

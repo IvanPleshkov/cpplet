@@ -97,15 +97,43 @@ struct BaseShape {
     bool is_virtual = false;
 };
 
+// The facts of a class's own DECLARATION that an ABI's layout policy
+// reads — C++ language facts the CALLER states (both callers through one
+// semantics function, `semantics::class_decl_facts`). Which of them make a
+// class "non-POD for the purpose of layout" is the ABI's rule, not the
+// caller's (`ItaniumCXXABI` applies C++03 POD; arm64 Darwin's C++11-POD
+// variant would read the same facts differently). Facts the engine sees in
+// the shape itself — bases, a vptr, members of non-POD record type, a
+// bit-field wider than its type — are not repeated here. The defaults
+// describe a plain aggregate (an anonymous struct / union member).
+struct ClassDeclFacts {
+    // Any constructor the class declares, defaulted / deleted / a template
+    // included (`S() = default;` declares one).
+    bool user_declared_ctor = false;
+    // A copy-assignment operator the class declares and does not default or
+    // delete on its first declaration (a move assignment, an `operator=`
+    // template or `operator=(int)` is not a copy assignment).
+    bool user_provided_copy_assign = false;
+    // A destructor the class declares and does not default or delete.
+    bool user_provided_dtor = false;
+    // A private or protected non-static data member (an anonymous member
+    // declared in a private / protected section counts).
+    bool nonpublic_data_member = false;
+    // A non-static data member of reference type.
+    bool reference_member = false;
+    // A default member initializer.
+    bool default_member_initializer = false;
+};
+
 struct RecordShape {
     bool is_union = false;
     // Has a vptr: a virtual function or a virtual base anywhere in the
     // class or its bases ([class.virtual], Itanium 2.4 "dynamic class").
     bool is_dynamic = false;
-    // Itanium "POD for the purpose of layout" (C++03 POD): a POD base or
-    // potentially-overlapping member keeps its tail padding; only a
-    // non-POD one lends it to what follows (`dsize`).
-    bool pod_for_layout = true;
+    // What the ABI's "POD for the purpose of layout" rule reads (a POD base
+    // or potentially-overlapping member keeps its tail padding; only a
+    // non-POD one lends it to what follows, `dsize`).
+    ClassDeclFacts decl;
     // The class's own `alignas(N)` (0: none).
     std::uint64_t align_req = 0;
     std::vector<BaseShape> bases;
@@ -135,6 +163,10 @@ struct RecordLayout {
     // Itanium 2.4 "empty class": no data, no vptr, only empty bases —
     // eligible for the empty-base optimisation.
     bool empty = false;
+    // The ABI's "POD for the purpose of layout" verdict (Itanium: C++03
+    // POD) — read by an enclosing record (a member of non-POD type makes it
+    // non-POD).
+    bool pod_for_layout = false;
     // Parallel to `RecordShape::bases`: a non-virtual base's offset in the
     // class, a VIRTUAL base's offset in a complete object of the class.
     std::vector<std::int64_t> base_offsets;
@@ -191,32 +223,21 @@ public:
 };
 
 // The Itanium C++ ABI (itanium-cxx-abi.github.io/cxx-abi/abi.html), the
-// ABI of every description so far. Its documented variants are
-// parameters, not subclasses.
+// ABI of every description so far. Its documented variants (the 32-bit
+// ARM member-function-pointer encoding, the AArch64 array cookie, arm64
+// Darwin's C++11-POD tail-padding rule) become PARAMETERS of this class —
+// never subclasses — each with its first consumer: no variant read today
+// differs between the two x86 descriptions, so there is none yet.
 class ItaniumCXXABI final : public CXXABI {
 public:
-    struct Params {
-        // Where a member function pointer keeps its "virtual" flag:
-        // x86 (and every generic Itanium target) in bit 0 of `ptr`; the
-        // 32-bit ARM variant in bit 0 of `adj`. The representation's size
-        // is the same; the ENCODING differs — read by `encode` / `decode`
-        // when they land (T7). Both x86 descriptions say `InPtr`.
-        enum class VirtualFlag : std::uint8_t { InPtr, InAdj };
-        VirtualFlag member_function_virtual_flag = VirtualFlag::InPtr;
-    };
-
     // `info` must outlive the ABI (the owning `Target` holds both).
-    ItaniumCXXABI(const TargetInfo& info, Params params)
-        : info_(info), params_(params) {}
+    explicit ItaniumCXXABI(const TargetInfo& info) : info_(info) {}
 
     RecordLayout layout(const RecordShape& shape) const override;
     ScalarRep member_pointer_rep(MemberKind kind) const override;
 
-    const Params& params() const { return params_; }
-
 private:
     const TargetInfo& info_;
-    Params params_;
 };
 
 }  // namespace target

@@ -6,6 +6,7 @@
 #include "target/target.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -1537,8 +1538,29 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
     for (auto& t : suffix_tokens) out.push_back(t);
 }
 
+namespace {
+// #2300 T4 (review N1) — a pragma that changes record LAYOUT (`#pragma
+// pack`, `#pragma ms_struct`). The layout engine does not model it, and
+// dropping it would answer every `sizeof` / `offsetof` of the records it
+// governs as if it were absent, so it is an error instead.
+bool pragma_changes_layout(std::string_view name) {
+    return name == "pack" || name == "ms_struct";
+}
+const char* const kLayoutPragmaRefused =
+    " is not supported: it changes record layout, which cpplet's layout "
+    "engine does not model (#2300); refusing rather than laying records out "
+    "as if it were absent";
+}  // namespace
+
 void Preprocessor::process_pragma() {
     Source& s = top();
+    if (s.position < s.tokens.size()
+        && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier
+        && pragma_changes_layout(s.tokens[s.position].lexeme)) {
+        diagnostics_.error(current_diag_location(),
+                           "#pragma " + std::string(s.tokens[s.position].lexeme)
+                               + kLayoutPragmaRefused);
+    }
     // Only `#pragma once` is honoured; everything else is silently dropped.
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier
@@ -1579,6 +1601,17 @@ void Preprocessor::apply_pragma_op(std::string_view literal_lexeme) {
     // We only honour `once` today; everything else is silently dropped.
     std::size_t b = 0;
     while (b < body.size() && (body[b] == ' ' || body[b] == '\t')) ++b;
+    {
+        std::size_t e = b;
+        while (e < body.size()
+               && (std::isalnum(static_cast<unsigned char>(body[e])) || body[e] == '_'))
+            ++e;
+        const std::string name = body.substr(b, e - b);
+        if (pragma_changes_layout(name)) {
+            diagnostics_.error(current_diag_location(),
+                               "_Pragma(\"" + name + "...\")" + kLayoutPragmaRefused);
+        }
+    }
     if (body.compare(b, 4, "once") == 0) {
         const std::size_t after = b + 4;
         if (after == body.size() || body[after] == ' '

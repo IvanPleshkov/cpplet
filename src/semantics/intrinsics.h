@@ -1,5 +1,7 @@
 #pragma once
 
+#include "target/cxx_abi.h"
+
 #include "parser/ast.h"
 
 #include <string_view>
@@ -123,13 +125,14 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   // constraint evaluator both get.
                                   Scope* enclosing_scope = nullptr);
 
-// #785 — "POD for the purpose of layout" as the arm64-darwin clang
-// reference reads it (C++11 POD: standard-layout AND trivial): the
-// `__is_standard_layout` predicate plus a DEDICATED triviality model
-// (`class_is_layout_trivial`, intrinsics.cpp) — not the `__is_trivial`
-// arm, which misses user assignment operators and member/base types.
-// A base that is NOT POD lends its tail padding to the derived class's
-// next member. The lowerer stamps it onto `ir::Class::pod_for_layout`.
-bool class_is_pod_for_layout(const Declaration* d, SymbolTable& st);
+// #2300 T4 (review B1) — the facts of a class's own declaration that the
+// C++ ABI's "POD for the purpose of layout" rule reads
+// (`target::ClassDeclFacts`: a user-declared constructor, a user-provided
+// copy assignment / destructor, a non-public or reference data member, a
+// default member initializer). THE one statement of them:
+// the AST layout description (ast_layout.cpp) and the lowerer's
+// `ir::Class::decl_facts` stamp both read it; the RULE is the ABI's
+// (Itanium: C++03 POD, target/itanium_cxx_abi.cpp).
+target::ClassDeclFacts class_decl_facts(const Declaration* d, SymbolTable& st);
 
 }  // namespace semantics

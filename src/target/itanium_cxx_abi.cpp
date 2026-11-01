@@ -191,6 +191,45 @@ bool walk_record(const RecordShape& s, const RecordLayout& l, bool nv, i64 base,
     return true;
 }
 
+// Itanium C++ ABI 1.1 "POD for the purpose of layout": a POD in the C++03
+// (TC1) sense — an aggregate (no user-declared constructor, no private or
+// protected non-static data member, no base class, no virtual function)
+// with no non-static data member of non-POD class type (or array thereof)
+// or of reference type, no user-defined copy assignment operator and no
+// user-defined destructor — that has no bit-field wider than its declared
+// type. Only a NON-POD base or potentially-overlapping member lends its
+// tail padding to what follows.
+//
+// Where the oracles read C++03's words differently, this follows g++ (§0
+// decision 3): a "user-defined" copy assignment / destructor is one the
+// user PROVIDES (a defaulted or deleted one keeps the class POD — g++ and
+// clang agree), but a "user-declared constructor" is any constructor the
+// class declares, a defaulted / deleted one included (`struct P { int i;
+// char c; P() = default; }` is non-POD: g++ reuses its tail padding;
+// clang 18 reads "user-provided" there and does not). Likewise a closure
+// type is not an aggregate, yet g++ lays a capturing closure out as POD
+// (a class deriving from `[a, c]{…}` does not reuse its tail padding;
+// clang does): no fact marks a closure.
+bool itanium_pod_for_layout(const RecordShape& s, const TargetInfo& ti,
+                            const CXXABI& abi) {
+    if (s.is_dynamic || !s.bases.empty()) return false;
+    const ClassDeclFacts& f = s.decl;
+    if (f.user_declared_ctor || f.user_provided_copy_assign
+        || f.user_provided_dtor || f.nonpublic_data_member
+        || f.reference_member || f.default_member_initializer)
+        return false;
+    for (const FieldShape& fs : s.fields) {
+        if (fs.type.kind == TypeShape::Kind::Record
+            && (!fs.type.record_layout || !fs.type.record_layout->pod_for_layout))
+            return false;
+        if (fs.bit_width >= 0) {
+            const SizeAlign u = element_layout(ti, abi, fs.type);
+            if (u.size > 0 && fs.bit_width > u.size * 8) return false;
+        }
+    }
+    return true;
+}
+
 // One component being placed, as the empty-subobject map sees it: a base
 // subobject (the record as a base: no virtual bases) or a member's type.
 struct Comp {
@@ -263,7 +302,7 @@ public:
         // only its data size, so the derived class's next member may sit
         // in that padding (Itanium "dsize"; `virtual ~B()` is the everyday
         // case).
-        const bool pod = s_.pod_for_layout && !dynamic;
+        const bool pod = itanium_pod_for_layout(s_, ti_, abi_);
         const i64 nvsize =
             (pod || nv_bytes == 0)
                 ? align_up(std::max<i64>(std::max(nv_extent, padded_), 1),
@@ -289,6 +328,7 @@ public:
         L.nvsize = nvsize;
         L.nvalign = nvalign;
         L.dsize = pod ? L.size : (pos_ + 7) / 8;
+        L.pod_for_layout = pod;
         L.base_offsets = std::move(base_off_);
         L.field_offsets = std::move(field_off_);
         L.field_bit_offsets = std::move(field_bit_off_);
@@ -364,7 +404,9 @@ private:
         L.size = align_up(size == 0 ? 1 : size, align);
         L.nvsize = L.size;
         L.nvalign = align;
-        L.dsize = s_.pod_for_layout ? L.size : data;
+        const bool pod = itanium_pod_for_layout(s_, ti_, abi_);
+        L.dsize = pod ? L.size : data;
+        L.pod_for_layout = pod;
         L.max_empty_nv = max_empty;
         L.max_empty = max_empty;
         return L;
@@ -771,8 +813,9 @@ RecordLayout ItaniumCXXABI::layout(const RecordShape& shape) const {
 ScalarRep ItaniumCXXABI::member_pointer_rep(MemberKind kind) const {
     // Itanium 2.3: a pointer to data member is a `ptrdiff_t` (the offset,
     // -1 for null); a pointer to member function is `{ptr, adj}`, two
-    // `ptrdiff_t`-sized fields — the same size for both
-    // `member_function_virtual_flag` variants.
+    // `ptrdiff_t`-sized fields — the same size whichever of the two
+    // documented encodings (x86's virtual flag in `ptr`, 32-bit ARM's in
+    // `adj`) a description uses.
     const ScalarRep p = info_.int_rep(info_.ptrdiff_type);
     if (kind == MemberKind::Data) return p;
     return ScalarRep{static_cast<std::uint16_t>(2 * p.width_bits),
