@@ -1257,6 +1257,12 @@ struct Field {
 };
 
 struct Class {
+    // #2300 T4 review N-e — the class has no definition in this program (a
+    // forward declaration only, `struct Inc;`): an incomplete type, which
+    // has NO layout ([basic.types.general]/5) — `alignas(Inc)`, `sizeof`
+    // and a member of it are refused, never laid out as an empty class.
+    // Stamped by `flatten_class_fields`.
+    bool incomplete = false;
     // docs/design/on-use-units.md — an instance class (its ClassDecl lies
     // in an InstanceRegistry tree, a per-instance closure included): its
     // NSDMIs and its lambdas' bodies are instantiated only on use.
@@ -1504,7 +1510,7 @@ struct Class {
     // C++ ABI's "POD for the purpose of layout" rule reads
     // (`semantics::class_decl_facts`, stamped next to `aggregate_verdict`;
     // never stamped for a synthesised closure, whose defaults describe a
-    // plain aggregate). The rule is the ABI's (Itanium: C++03 POD); only a
+    // plain aggregate). The rule is the ABI's (`itanium_pod_for_layout`); only a
     // NON-POD base or potentially-overlapping member lends its tail padding.
     ::target::ClassDeclFacts decl_facts;
     // #785 — the layout cache `class_layout` (lower_type.cpp) fills.

@@ -191,25 +191,34 @@ bool walk_record(const RecordShape& s, const RecordLayout& l, bool nv, i64 base,
     return true;
 }
 
-// Itanium C++ ABI 1.1 "POD for the purpose of layout": a POD in the C++03
-// (TC1) sense — an aggregate (no user-declared constructor, no private or
-// protected non-static data member, no base class, no virtual function)
-// with no non-static data member of non-POD class type (or array thereof)
-// or of reference type, no user-defined copy assignment operator and no
-// user-defined destructor — that has no bit-field wider than its declared
-// type. Only a NON-POD base or potentially-overlapping member lends its
-// tail padding to what follows.
+// Itanium C++ ABI 1.1 "POD for the purpose of layout" — the rule as the
+// Linux compilers IMPLEMENT it, which is what an ABI is (where the ABI's
+// text and g++ / clang differ, the compilers win; design §4, T4 review):
+// an aggregate-shaped class — no base, no virtual function, no private or
+// protected non-static data member, no default member initializer, no
+// user-declared constructor — with no non-static data member of non-POD
+// class type (or array thereof) or of reference type, no user-provided
+// copy assignment operator and no user-provided destructor (a defaulted /
+// deleted one keeps it POD; a move assignment, an `operator=` template or
+// `operator=(int)` is not a copy assignment). Only a NON-POD base or
+// potentially-overlapping member lends its tail padding to what follows.
 //
-// Where the oracles read C++03's words differently, this follows g++ (§0
-// decision 3): a "user-defined" copy assignment / destructor is one the
-// user PROVIDES (a defaulted or deleted one keeps the class POD — g++ and
-// clang agree), but a "user-declared constructor" is any constructor the
-// class declares, a defaulted / deleted one included (`struct P { int i;
-// char c; P() = default; }` is non-POD: g++ reuses its tail padding;
-// clang 18 reads "user-provided" there and does not). Likewise a closure
-// type is not an aggregate, yet g++ lays a capturing closure out as POD
-// (a class deriving from `[a, c]{…}` does not reuse its tail padding;
-// clang does): no fact marks a closure.
+// Two departures from the ABI's C++03 (TC1) text, both the compilers':
+//   * the text excludes a POD with a bit-field wider than its declared
+//     type; neither g++ nor clang does (`struct W { long long x; char c;
+//     char b : 9; }` keeps its tail padding), so neither does this;
+//   * "user-declared constructor" is read by the language's CURRENT
+//     aggregate rule ([dcl.init.aggr]/1, C++20: any user-declared one, a
+//     defaulted / deleted one included) — g++'s reading in every mode
+//     cpplet has (`-std=c++23` / `c++26`; g++ -std=c++17 keeps `P() =
+//     default` POD).
+// Where g++ and clang split, this follows g++ (§0 decision 3): a
+// defaulted / deleted constructor makes the class non-POD (clang 18 reads
+// "user-provided"), and so does ANY `[[no_unique_address]]` member (clang
+// judges the member's type); a capturing closure is POD (clang: non-POD)
+// — no fact marks a closure, and its synthesised init-capture
+// initialisers are not default member initializers
+// (`semantics::class_decl_facts`).
 bool itanium_pod_for_layout(const RecordShape& s, const TargetInfo& ti,
                             const CXXABI& abi) {
     if (s.is_dynamic || !s.bases.empty()) return false;
@@ -218,14 +227,13 @@ bool itanium_pod_for_layout(const RecordShape& s, const TargetInfo& ti,
         || f.user_provided_dtor || f.nonpublic_data_member
         || f.reference_member || f.default_member_initializer)
         return false;
+    (void)ti;
+    (void)abi;
     for (const FieldShape& fs : s.fields) {
+        if (fs.no_unique_address) return false;
         if (fs.type.kind == TypeShape::Kind::Record
             && (!fs.type.record_layout || !fs.type.record_layout->pod_for_layout))
             return false;
-        if (fs.bit_width >= 0) {
-            const SizeAlign u = element_layout(ti, abi, fs.type);
-            if (u.size > 0 && fs.bit_width > u.size * 8) return false;
-        }
     }
     return true;
 }
@@ -402,9 +410,13 @@ private:
         L.empty = false;
         L.align = align;
         L.size = align_up(size == 0 ? 1 : size, align);
-        L.nvsize = L.size;
         L.nvalign = align;
         const bool pod = itanium_pod_for_layout(s_, ti_, abi_);
+        // A non-POD union lends its tail padding like a non-POD class: as
+        // a base or a potentially-overlapping member it occupies only its
+        // data — the largest member, unrounded (the class path's
+        // `nv_extent`; review N-b) — not its rounded size.
+        L.nvsize = pod ? L.size : std::max<i64>(data, 1);
         L.dsize = pod ? L.size : data;
         L.pod_for_layout = pod;
         L.max_empty_nv = max_empty;

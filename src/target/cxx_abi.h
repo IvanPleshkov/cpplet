@@ -101,10 +101,11 @@ struct BaseShape {
 // reads — C++ language facts the CALLER states (both callers through one
 // semantics function, `semantics::class_decl_facts`). Which of them make a
 // class "non-POD for the purpose of layout" is the ABI's rule, not the
-// caller's (`ItaniumCXXABI` applies C++03 POD; arm64 Darwin's C++11-POD
-// variant would read the same facts differently). Facts the engine sees in
+// caller's (`ItaniumCXXABI` applies the rule the Linux compilers
+// implement; arm64 Darwin's C++11-POD variant would read the same facts
+// differently). Facts the engine sees in
 // the shape itself — bases, a vptr, members of non-POD record type, a
-// bit-field wider than its type — are not repeated here. The defaults
+// `[[no_unique_address]]` member — are not repeated here. The defaults
 // describe a plain aggregate (an anonymous struct / union member).
 struct ClassDeclFacts {
     // Any constructor the class declares, defaulted / deleted / a template
@@ -163,8 +164,8 @@ struct RecordLayout {
     // Itanium 2.4 "empty class": no data, no vptr, only empty bases —
     // eligible for the empty-base optimisation.
     bool empty = false;
-    // The ABI's "POD for the purpose of layout" verdict (Itanium: C++03
-    // POD) — read by an enclosing record (a member of non-POD type makes it
+    // The ABI's "POD for the purpose of layout" verdict
+    // (`itanium_pod_for_layout`) — read by an enclosing record (a member of non-POD type makes it
     // non-POD).
     bool pod_for_layout = false;
     // Parallel to `RecordShape::bases`: a non-virtual base's offset in the

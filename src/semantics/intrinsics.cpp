@@ -4276,34 +4276,17 @@ void fold_intrinsics(Node& root, SymbolTable& st,
 }
 
 namespace {
-// A non-static data member with a default member initializer.
-bool body_has_nsdmi(const Node& body) {
-    std::vector<DataMember> members;
-    collect_data_members(body, members);
-    for (const DataMember& m : members) {
-        if (!m.decl) continue;
-        const std::size_t init_idx =
-            m.decl->kind == NodeKind::BitFieldDecl ? 3 : 2;
-        if (m.decl->children.size() > init_idx
-            && m.decl->children[init_idx]) {
-            return true;
-        }
-    }
-    return false;
-}
-}  // namespace
-
-namespace {
 // --- #2300 T4 review B1: the facts the ABI's layout POD rule reads ------
 //
 // The rule itself — which of these make a class "non-POD for the purpose
 // of layout" — is the C++ ABI's (target/itanium_cxx_abi.cpp
-// `itanium_pod_for_layout`: C++03 POD); this only states what the class
-// DECLARES. Before the review the rule lived here as arm64 Darwin's
-// C++11-POD reading (standard-layout && trivial, verified against Apple
-// clang), which is not Itanium's on Linux: a class with a base or with
-// only private members is standard-layout and trivial, but not a C++03
-// POD, so g++ and clang lend its tail padding to a derived class.
+// `itanium_pod_for_layout`: the rule g++ and clang implement); this only
+// states what the class DECLARES. Before the review the rule lived here
+// as arm64 Darwin's C++11-POD reading (standard-layout && trivial,
+// verified against Apple clang), which is not Itanium's on Linux: a class
+// with a base or with only private members is standard-layout and
+// trivial, but not POD for layout there, so g++ and clang lend its tail
+// padding to a derived class.
 
 // The class's own name, as its constructors and a copy parameter spell
 // it — the head of `S` / `S<int>` — or empty.
@@ -4384,9 +4367,14 @@ bool is_anonymous_member_decl(const Node& m) {
            && m.children.front()->kind == NodeKind::ClassBody;
 }
 
+// `closure`: the class is a closure type, whose data members lower_lambdas
+// synthesised from the captures — an init-capture's initialiser lands as
+// a default member initializer there, which is no fact of the closure's
+// declaration (g++ lays `[a = 1, c = (char)2]` out as it lays `[a, c]`:
+// POD; review N-c).
 void collect_decl_facts(const Node& body, KeywordId access,
                         std::string_view head, target::ClassDeclFacts& f,
-                        int depth) {
+                        int depth, bool closure) {
     if (depth > 16) return;
     for (const auto& c : body.children) {
         if (!c) continue;
@@ -4406,7 +4394,8 @@ void collect_decl_facts(const Node& body, KeywordId access,
             }
             const std::size_t init_idx =
                 dm->kind == NodeKind::BitFieldDecl ? 3 : 2;
-            if (dm->children.size() > init_idx && dm->children[init_idx]) {
+            if (dm->children.size() > init_idx && dm->children[init_idx]
+                && !closure) {
                 f.default_member_initializer = true;
             }
             continue;
@@ -4417,7 +4406,7 @@ void collect_decl_facts(const Node& body, KeywordId access,
             // [class.union.anon]: its members are members of the class,
             // in the section the anonymous member is declared in.
             collect_decl_facts(*m->children.front(), access, head, f,
-                               depth + 1);
+                               depth + 1, closure);
             continue;
         }
         if (m->kind == NodeKind::TemplateDecl) {
@@ -4460,8 +4449,9 @@ target::ClassDeclFacts class_decl_facts(const Declaration* d, SymbolTable& st) {
     target::ClassDeclFacts f;
     const Node* body = d ? class_body_of(d) : nullptr;
     if (!body) return f;
+    const bool closure = d->ast_node && is_closure_class_decl(*d->ast_node);
     collect_decl_facts(*body, default_member_access(*body), layout_class_head(d),
-                       f, 0);
+                       f, 0, closure);
     return f;
 }
 

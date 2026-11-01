@@ -561,6 +561,7 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             cls->nv_field_union_rep.push_back(-1);
         }
         const Node* body = find_classbody(*cls->ast_back);
+        cls->incomplete = body == nullptr;
         if (body) {
             // `lower_type` looks up alias names (`using
             // const_pointer = const value_type*;`) through

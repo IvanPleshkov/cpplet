@@ -132,7 +132,7 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
 // default member initializer). THE one statement of them:
 // the AST layout description (ast_layout.cpp) and the lowerer's
 // `ir::Class::decl_facts` stamp both read it; the RULE is the ABI's
-// (Itanium: C++03 POD, target/itanium_cxx_abi.cpp).
+// (target/itanium_cxx_abi.cpp `itanium_pod_for_layout`).
 target::ClassDeclFacts class_decl_facts(const Declaration* d, SymbolTable& st);
 
 }  // namespace semantics

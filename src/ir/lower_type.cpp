@@ -208,7 +208,7 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
     // -1: the class's alignment cannot be stated (an `alignas` that does
     // not evaluate, a layout attribute the engine does not model) — no
     // layout, never one that ignores it.
-    bool ok = cls->align_req >= 0;
+    bool ok = cls->align_req >= 0 && !cls->incomplete;
     // The direct bases, in declaration order. A null entry is a base that
     // did not resolve (flattening gave it no slot): the class has no
     // layout, never one without that base (review N5).
