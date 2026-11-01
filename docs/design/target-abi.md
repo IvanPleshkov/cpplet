@@ -620,19 +620,32 @@ corpus oracles agree with it):
   a policy other than SysV gets no layout rather than the SysV answer;
 - "POD for the purpose of layout" — whose tail padding is NOT lent to
   what follows — is the ABI's rule, applied in the engine
-  (`itanium_pod_for_layout`, review B1): Itanium 1.1's C++03 POD (TC1) —
-  an aggregate (no user-declared constructor, no private / protected
-  non-static data member, no base, no virtual function) with no member of
-  non-POD class type (or array thereof) or of reference type, no
-  user-defined copy assignment or destructor, and no bit-field wider than
-  its type. The caller states the declaration's facts
+  (`itanium_pod_for_layout`, review B1 and re-review R1): Itanium 1.1's
+  POD for the purpose of layout AS g++ AND clang IMPLEMENT IT — where the
+  ABI's text (C++03 TC1 POD) and the Linux compilers differ, the
+  compilers win, because they are the ABI in practice: an aggregate-shaped
+  class (no user-declared constructor read by the CURRENT aggregate rule,
+  [dcl.init.aggr]/1 as of C++20 — g++'s reading in the `-std=c++23` /
+  `c++26` modes cpplet has; g++ -std=c++17 keeps `P() = default` POD —
+  no private / protected non-static data member, no default member
+  initializer, no base, no virtual function) with no member of non-POD
+  class type (or array thereof) or of reference type and no user-provided
+  copy assignment or destructor. The text's further exclusion of a class
+  with a bit-field wider than its type is implemented by neither compiler
+  (`struct W { long long x; char c; char b : 9; }` keeps its tail
+  padding), so the engine does not apply it (the first review round did:
+  `target_t4_review2_r1_wide_bitfield`). The caller states the
+  declaration's facts
   (`target::ClassDeclFacts`: a user-declared constructor, a user-provided
   copy assignment / destructor, a non-public or reference data member, a
   default member initializer) through ONE function,
   `semantics::class_decl_facts` (intrinsics.cpp) — the AST reads it and
   the IR's `Class::decl_facts` is stamped from it; the engine reads bases,
   the vptr, member records' own verdict (`RecordLayout::pod_for_layout`)
-  and bit-field widths from the shape. The first cut used arm64 Darwin's
+  and `[[no_unique_address]]` members from the shape. A NON-POD union, as
+  a base-like or potentially-overlapping subobject, occupies its data (the
+  largest member, unrounded), like a non-POD class's `nv_extent` (re-review
+  N-b). The first cut used arm64 Darwin's
   C++11 reading (standard-layout and trivial — the predicate #785 had
   verified against Apple clang), so a class with a base or only private /
   protected members kept tail padding g++ and clang on Linux reuse
@@ -735,11 +748,19 @@ Decisions (T4):
   "user-declared constructor" is ANY constructor the class declares — a
   defaulted / deleted one included: `struct P3 { int i; char c; P3() =
   default; }` is non-POD (g++ reuses its tail padding, `D : P3 { char d;
-  }` is 8; clang 18 reads "user-provided" and says 12). A capturing
-  closure type is not an aggregate, yet g++ lays it out as POD (a class
-  derived from `[a, c]{…}` keeps its tail padding; clang does not): no
-  fact marks a closure. The corpus pins g++'s answer and checks clang's
-  under `__clang__` (`target_t4_review_b1_pod_for_layout`); three #785
+  }` is 8; clang 18 reads "user-provided" and says 12). ANY
+  `[[no_unique_address]]` member makes the class non-POD under g++
+  (`struct P { [[no_unique_address]] E e; int i; char c; }`: `D : P`
+  is 8; clang judges the member's type and says 12 — re-review N-a). A
+  capturing closure type is not an aggregate, yet g++ lays it out as POD
+  (a class derived from `[a, c]{…}` keeps its tail padding; clang does
+  not), and so is an INIT-capture closure: the default member
+  initializers lower_lambdas synthesises for `[a = 1, c = …]` are no fact
+  of the closure's declaration — `class_decl_facts` skips them for a
+  closure type, and otherwise no fact marks a closure (re-review N-c).
+  The corpus pins g++'s answer and checks clang's under `__clang__`
+  (`target_t4_review_b1_pod_for_layout`, `target_t4_review2_na_*`,
+  `target_t4_review2_nc_*`); three #785
   unit tests that pinned Apple clang's arm64 answers
   (`class_layout_padding_alignment`, `layout_pod_tail_padding_reuse`,
   `layout_nua_dsize_ctor_template`) now pin the x86_64 Linux ones, each
@@ -762,21 +783,34 @@ Decisions (T4):
   a class — recorded on the ClassDecl
   (`Node::unmodelled_layout_attribute`; the class-decl rule used to
   discard every class-head attribute) — or on a member give the class NO
-  layout in both describers, so every `sizeof` / `alignof` / `offsetof`
-  of it is a loud error; `#pragma pack` / `#pragma ms_struct` (and their
+  layout in both describers, so a `sizeof` / `alignof` / `offsetof` of it
+  in an expression or a static_assert is a loud error. Inside a
+  `requires` / concept atom the refusal leaves the atom UNDECIDED, which
+  the general fail-open policy reads as satisfied (`static_assert(
+  SizeIs<PackedS, 77>)` passes): making a layout refusal inside an atom
+  loud is #2336 (a narrow way is described there; the general policy is
+  #2253). `#pragma pack` / `#pragma ms_struct` (and their
   `_Pragma` forms) are preprocessor errors. Before, all of them were
   silently ignored (`struct [[gnu::packed]] { char c; long long i; }` was
   16 / 8 with `i` at 8; g++ 9 / 1, `i` at 1). Modelling them (a field-
   alignment cap in the engine and a pragma channel from the preprocessor)
   is a separate step; the GNU `__attribute__((…))` syntax does not parse
-  at all yet (#2333).
+  at all yet (#2333), nor does a class-head `alignas` over a multi-word
+  builtin type (`alignas(long double)`, #2334).
 - **`offsetof` reaches only into the object** (review N2): a designator
   through a reference member (`r.x`) or naming a bit-field is reported as
-  an error at the call (g++ rejects both), never folded through the
+  an error at the call (g++ rejects both; clang rejects the bit-field and
+  accepts `r.x` under `-Winvalid-offsetof`), never folded through the
   reference.
 - **An unresolvable base is no layout** (review N5): the IR used to drop
   a null `Class::bases` entry from the shape and lay the class out
   without it.
+- **An incomplete class is no layout** (re-review N-e): the IR collected
+  `struct Inc;` as a Class with no members and laid it out as `struct {}`
+  (1 / 1), so `struct alignas(Inc) S { char c; }` and a member `alignas(
+  Inc)` silently got 1 / 1 (g++ rejects the program). `Class::incomplete`
+  (stamped by `flatten_class_fields` when the class has no body) gives it
+  no layout; the AST's description already refused it.
 
 - **The engine is complete Itanium for what the shapes say; the
   description is the caller's.** A shape the caller cannot state exactly
