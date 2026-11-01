@@ -1,0 +1,3 @@
+--target=i386-unknown-linux-gnu
+--dump-tree-ir
+tests/unit/driver/target_i386_dump_tree_ir_accepted.in

@@ -17,20 +17,35 @@ namespace driver {
 
 namespace {
 
-// #2300 — THE gate a later target step lifts. Until the consumers migrate
-// (docs/design/target-abi.md §8: IR types T3, layout T4, the executor
-// T5/T7), a phase still answers LP64 questions with LP64 literals, so
-// compiling for any other description would SILENTLY give x86_64 answers
-// (`sizeof(void*)` 8 under i386) — a substitution §0 decision 5 forbids.
-// The preprocessor (T1) and semantics' data-model rules (T2) have
-// migrated, but no mode that runs them stops before an unmigrated stage
-// (the AST layout engine of constraint.cpp, the lexer's literal payload
-// encoding — design §3.1, T2 decisions). A non-default target is
-// therefore accepted only by `--dump-target` and
-// `--dump-predefined-macros`, which read nothing but the description
-// itself.
-bool compilation_supports(const target::Target& t) {
-    return &t == &target::default_target();
+// #2300 — THE gate each target step lifts as far as its consumers reach
+// (docs/design/target-abi.md §7, §8). A mode is accepted for a
+// non-default target only when EVERY stage it runs answers that target's
+// questions — a stage that still spelled an LP64 fact would SILENTLY give
+// x86_64 answers (`sizeof(void*)` 8 under i386), the substitution §0
+// decision 5 forbids.
+//
+// Since T4 the whole front end and the lowering are target-correct: the
+// preprocessor's macros (T1), the lexer's literal payload encoding (D12,
+// T4), semantics' data-model rules (T2), the IR's identity and scalars
+// (T3) and every record layout, `sizeof` / `alignof` / `offsetof` fold
+// and member-pointer size, through the one ABI engine (T4). So every
+// token dump, `--dump-ast` and every pipeline dump through
+// `--dump-tree-ir` (alone, with `--program`, `--dump-after`, or `cpplet
+// build`) is accepted. NOT `--execute` (nor `build` without a dump mode,
+// which executes): the executor still holds every pointer as a host cell
+// and every scalar in a host carrier (T5, T7). The phases-1-3 stub (no
+// mode) is not a compilation and stays refused. `--dump-target` and
+// `--dump-predefined-macros` are handled before this gate: they read
+// nothing but the description. tests/unit/driver/target_* pin both sides;
+// tools/target-corpus-cpplet.sh runs the corpus under every accepted mode.
+bool compilation_supports(const target::Target& t, const CommandLine& cmd) {
+    if (&t == &target::default_target()) return true;
+    if (cmd.execute) return false;
+    return cmd.dump_pp_tokens || cmd.dump_preprocessed_tokens
+        || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
+        || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
+        || cmd.dump_resolved_ast || cmd.dump_instantiations
+        || cmd.dump_instance_symbols || cmd.dump_tree_ir;
 }
 
 }  // namespace
@@ -81,12 +96,13 @@ int run(CommandLine cmd, RunReport* report) {
         preprocessor.print_macro_definitions(std::cout);
         return 0;
     }
-    if (!compilation_supports(*cmd.selected_target)) {
+    if (!compilation_supports(*cmd.selected_target, cmd)) {
         Diagnostics::emit_tool_error(
             std::cerr,
             "target " + cmd.selected_target->info.triple
-                + " is accepted only with --dump-target or --dump-predefined-macros until the compiler's "
-                  "consumers migrate to the target description (#2300)");
+                + " is accepted only with --dump-target, --dump-predefined-macros, a token dump, "
+                  "--dump-ast or a pipeline dump through --dump-tree-ir: the executor does not "
+                  "run a program for it yet (#2300)");
         return 2;
     }
 

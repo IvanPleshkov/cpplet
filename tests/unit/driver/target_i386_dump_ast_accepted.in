@@ -1,0 +1,8 @@
+// #2300 T4 — `--dump-ast` is accepted for i386: the preprocessor's macros
+// (T1) and the lexer's literal encoding (D12) are the target's. The
+// predefined macros pick the i386 arm.
+#if defined(__i386__) && __SIZEOF_POINTER__ == 4
+int i386_arm = 4;
+#else
+int other_arm = 8;
+#endif

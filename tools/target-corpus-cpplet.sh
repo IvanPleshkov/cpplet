@@ -1,0 +1,112 @@
+#!/bin/bash
+# target-corpus-cpplet.sh [file…]   (#2300 T4, docs/design/target-abi.md §7)
+#
+# The target corpus's THIRD leg: cpplet itself, for every non-default
+# triple, in every mode the driver accepts for it (src/driver/run.cpp
+# `compilation_supports`). The corpus (default:
+# tests/unit/tree_interp/target_t*.in) carries its expectations for both
+# triples as static_asserts under `#if defined(__x86_64__)` / `__i386__`;
+# the unit suite runs it on x86_64 and tools/target-corpus-oracle.sh
+# compiles it with clang++ and g++ for both. This script runs
+#
+#   ./cpplet --target=<triple> <mode> [the file's .args] <file>
+#
+# for each accepted mode — the five token dumps, --dump-ast, the pipeline
+# dumps --dump-symbols / --dump-resolved-ast / --dump-instantiations /
+# --dump-instance-symbols, and --dump-tree-ir — and requires exit 0 from
+# every one. --dump-tree-ir is the mode that evaluates every static_assert
+# (the IR checks them), so it is where an i386 expectation is held to
+# cpplet's answer; the earlier modes are its prefixes and must run clean.
+# It also asserts that the modes still REFUSED are refused (exit 2):
+# --execute (the executor holds host cells and carriers until T5 / T7) and
+# the no-mode stub.
+#
+# A corpus file with a `.skip` (a known cpplet bug, first line naming the
+# issue) is skipped here too, counted and printed separately; a skip whose
+# file now passes every mode is STALE and FAILS, like the oracle scripts'.
+# The environment is passed through (CI sets CPPLET_UNTYPED_STRICT=1).
+#
+# Env: CPPLET (default ./cpplet), TRIPLES (default: every canonical triple
+# but the default one, from `cpplet --dump-target`'s registry — today
+# i386-unknown-linux-gnu).
+# Exit: 0 every file passes every accepted mode and every refusal holds;
+# 1 otherwise.
+set -u
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+cpplet=${CPPLET:-./cpplet}
+triples=${TRIPLES:-i386-unknown-linux-gnu}
+[ $# -gt 0 ] || set -- tests/unit/tree_interp/target_t*.in
+[ -x "$cpplet" ] || { echo "  FAIL: $cpplet is not built"; exit 1; }
+
+modes=(--dump-pp-tokens --dump-preprocessed-tokens --dump-escape-resolved-tokens
+       --dump-concatenated-tokens --dump-tokens --dump-ast --dump-symbols
+       --dump-resolved-ast --dump-instantiations --dump-instance-symbols
+       --dump-tree-ir)
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+status=0
+pass=0
+skipped=0
+
+# The cpplet flags of a test's .args file (the lines before a bare `--`).
+read_args() {
+    args=()
+    local a=${1%.in}.args
+    [ -f "$a" ] || return 0
+    local l
+    while IFS= read -r l || [ -n "$l" ]; do
+        [ "$l" = "--" ] && break
+        [ -n "$l" ] && args+=("$l")
+    done <"$a"
+}
+
+for triple in $triples; do
+    # The refusals: a mode the target is not ready for must stay loud.
+    probe=$1
+    "$cpplet" --target="$triple" --execute "$probe" >"$tmp/out" 2>&1
+    rc=$?
+    if [ $rc -ne 2 ] || ! grep -q "target $triple is accepted only with" "$tmp/out"; then
+        echo "  FAIL $triple --execute: expected the driver's refusal (exit 2), got exit $rc"
+        head -3 "$tmp/out" | sed 's/^/      /'
+        status=1
+    fi
+    "$cpplet" --target="$triple" "$probe" >"$tmp/out" 2>&1
+    rc=$?
+    if [ $rc -ne 2 ]; then
+        echo "  FAIL $triple (no mode): expected the driver's refusal (exit 2), got exit $rc"
+        status=1
+    fi
+    for file in "$@"; do
+        base=$(basename "$file" .in)
+        read_args "$file"
+        skip=${file%.in}.skip
+        failed=0
+        for mode in "${modes[@]}"; do
+            "$cpplet" --target="$triple" "$mode" "${args[@]}" "$file" \
+                >/dev/null 2>"$tmp/err"
+            rc=$?
+            if [ $rc -ne 0 ]; then
+                failed=1
+                if [ ! -f "$skip" ]; then
+                    echo "  FAIL $base $triple $mode: exit $rc"
+                    grep -v '^$' "$tmp/err" | head -6 | sed 's/^/      /'
+                    status=1
+                fi
+            else
+                pass=$((pass + 1))
+            fi
+        done
+        if [ -f "$skip" ]; then
+            if [ $failed -eq 0 ]; then
+                echo "  FAIL $base $triple — STALE skip ($(head -1 "$skip" | cut -c1-60)…): every mode passes now"
+                status=1
+            else
+                echo "  skip $base $triple — $(head -1 "$skip" | cut -c1-100)"
+                skipped=$((skipped + 1))
+            fi
+        fi
+    done
+done
+[ $status -eq 0 ] && echo "  ok — $pass runs of $# corpus files × ${#modes[@]} modes, $skipped skipped, refusals hold"
+exit $status

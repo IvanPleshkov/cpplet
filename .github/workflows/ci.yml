@@ -27,7 +27,10 @@ jobs:
       # The 32-bit glibc / libstdc++ (libc6-dev-i386, g++-multilib) gives
       # the corpus its HOSTED i386 leg; tools/target-corpus-oracle.sh
       # FAILS in CI without it rather than degrading to documentation. A
-      # missing compiler FAILS loudly rather than skipping.
+      # missing compiler FAILS loudly rather than skipping. Since T4 it also
+      # runs the corpus under cpplet itself for i386 in every mode the
+      # driver accepts (tools/target-corpus-cpplet.sh — the corpus's third
+      # leg, every i386 static_assert held to cpplet's answer).
       - name: Target description oracle
         run: |
           sudo apt-get update

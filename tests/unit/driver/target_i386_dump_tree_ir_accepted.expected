@@ -1,0 +1,35 @@
+(Module
+  (Class S
+    (Field c (Int char))
+    (Field v (Int long long))
+    (Methods ~S))
+  (Class C
+    (Methods f ~C))
+  (Function C::f
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (IntConst 4)
+              (BinaryOp Mul
+                (IntConst 10)
+                (IntConst 4)))
+            (IntConst 8))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Function C::~C
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block)))
+  (Entry main))

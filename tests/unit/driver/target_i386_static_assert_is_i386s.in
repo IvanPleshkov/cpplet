@@ -1,0 +1,14 @@
+// #2300 T4 — under an accepted mode the program is compiled FOR the
+// selected target: an x86_64 expectation fails under i386 (its pointer is
+// 4 bytes, its `long double` 12 aligned 4, its pointer to member function
+// 8), loudly — `--dump-tree-ir` checks every static_assert and exits 1.
+// The i386 expectations next to them hold.
+struct C { void f() {} };
+using PMF = void (C::*)();
+static_assert(sizeof(void*) == 8, "x86_64's pointer");
+static_assert(alignof(long double) == 16, "x86_64's long double");
+static_assert(sizeof(PMF) == 16, "x86_64's pointer to member function");
+static_assert(sizeof(void*) == 4 && alignof(long double) == 4
+                  && sizeof(long double) == 12 && sizeof(PMF) == 8,
+              "i386's");
+int main() { return 0; }

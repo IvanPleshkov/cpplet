@@ -33,8 +33,9 @@
 # Then (T1) every predefined macro: tools/target-macro-oracle.py compares
 # `cpplet --target=<t> --dump-predefined-macros` with both oracles' own
 # macros, by value and type; and tools/target-corpus-oracle.sh compiles
-# the target corpus with both oracles for both triples. Their verdicts are
-# part of this script's.
+# the target corpus with both oracles for both triples; and (T4)
+# tools/target-corpus-cpplet.sh runs that corpus under cpplet itself for
+# i386 in every accepted mode. Their verdicts are part of this script's.
 #
 # Prerequisites: clang++ (any recent; facts read with 18), g++ (13), python3.
 # A missing compiler is a FAIL, never a skip.
@@ -181,5 +182,15 @@ CPPLET=$cpplet CLANGXX=$clangxx GXX=$gxx python3 tools/target-macro-oracle.py "$
 # oracles for both triples, with cpplet's own std/ and the real library.
 echo "target corpus (tools/target-corpus-oracle.sh):"
 CLANGXX=$clangxx GXX=$gxx tools/target-corpus-oracle.sh | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+
+# T4: the corpus's third leg — cpplet ITSELF for every non-default triple,
+# in every mode the driver accepts for it, every i386 static_assert held to
+# cpplet's own answer under --dump-tree-ir, and the refused modes still
+# refused. Run with the gates' C6 knob (CPPLET_UNTYPED_STRICT, default on
+# here as in CI's unit step).
+echo "target corpus under cpplet (tools/target-corpus-cpplet.sh):"
+CPPLET=$cpplet CPPLET_UNTYPED_STRICT=${CPPLET_UNTYPED_STRICT-1} \
+    tools/target-corpus-cpplet.sh | sed 's/^/  /'
 [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 exit $status

@@ -1,0 +1,23 @@
+(Module
+  (Class C
+    (Methods f ~C))
+  (Function C::f
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int int))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Function C::~C
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block)))
+  (Entry main))
+<unknown>:8:1: error: static_assert failed: x86_64's pointer
+<unknown>:9:1: error: static_assert failed: x86_64's long double
+<unknown>:10:1: error: static_assert failed: x86_64's pointer to member function

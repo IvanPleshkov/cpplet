@@ -1,0 +1,13 @@
+// #2300 T4 — every stage up to and including the lowering is target-
+// correct, so `--dump-tree-ir` is accepted for i386 (src/driver/run.cpp
+// `compilation_supports`): the IR folds i386's sizes (`sizeof(long)` 4, a
+// pointer 4, `struct { char c; long long v; }` 12 aligned 4, a pointer to
+// member function 8), and its static_asserts — checked in the IR — hold
+// for i386, the concept atom's (folded in the front end) included.
+struct S { char c; long long v; };
+struct C { void f() {} };
+using PMF = void (C::*)();
+template <class T> concept Twelve = sizeof(T) == 12;
+static_assert(Twelve<S>, "");
+static_assert(sizeof(S) == 12 && alignof(S) == 4, "");
+int main() { return sizeof(long) + 10 * sizeof(void*) + sizeof(PMF); }

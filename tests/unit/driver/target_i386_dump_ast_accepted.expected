@@ -1,0 +1,5 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef i386_arm)
+    (IntegerLit 4)))
