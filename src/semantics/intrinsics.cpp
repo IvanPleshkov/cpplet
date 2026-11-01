@@ -1,6 +1,7 @@
 #include "semantics/intrinsics.h"
 
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
@@ -2159,6 +2160,27 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         cast->children.push_back(deep_copy(*args.children[0]));
         cast->children.push_back(deep_copy(*args.children[1]));
         return cast;
+    }
+    // #2297 (#2300 T4) — `__builtin_offsetof(type, member-designator)`
+    // ([support.types.layout]/1, the builtin `<cstddef>`'s `offsetof`
+    // expands to): an integral constant of type `std::size_t`, folded
+    // here from THE layout engine (`semantics::ast_offsetof` describes the
+    // class to `CXXABI::layout`, as the IR's lowering does) and nowhere
+    // else — its operands are a type and a member designator, not
+    // expressions, so there is no call to lower. A designator the
+    // description cannot place (a class whose layout is unknown, a
+    // bit-field, a member of a virtual base, a dependent operand) is left
+    // unfolded: the call then lowers to a loud "call target unresolved"
+    // Placeholder, never to a guessed offset.
+    if (name == "__builtin_offsetof" && args.children.size() == 2
+        && args.children[0] && args.children[1]) {
+        const Scope* sc = enclosing_scope ? enclosing_scope : &st.root();
+        const std::int64_t off = semantics::ast_offsetof(
+            *args.children[0], *args.children[1], st, sc);
+        if (off < 0) return nullptr;
+        NodePtr lit = make_int_lit(off, call);
+        semantics::stamp_int_literal_kind(*lit, st.target_info().size_type);
+        return lit;
     }
     // `__builtin_addressof(x)` — bypass any user-defined `operator&`.
     // We rewrite the call to `UnaryOp(AddrOf, deep_copy(x))`; the

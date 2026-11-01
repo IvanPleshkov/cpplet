@@ -106,4 +106,4 @@ using max_align_t = std::max_align_t;
 // https://en.cppreference.com/w/cpp/types/NULL
 #define NULL nullptr
 // https://en.cppreference.com/w/cpp/types/offsetof
-#define offsetof(type, member) ((std::size_t)&(((type*)0)->member))
+#define offsetof(type, member) __builtin_offsetof(type, member)

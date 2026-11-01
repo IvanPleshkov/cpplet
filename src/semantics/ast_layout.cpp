@@ -1,0 +1,692 @@
+#include "semantics/ast_layout.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
+#include "semantics/declaration.h"
+#include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
+#include "semantics/intrinsics.h"
+#include "semantics/scope.h"
+#include "semantics/specialize.h"
+#include "semantics/symbol_table.h"
+#include "target/cxx_abi.h"
+
+// #2300 T4 — see ast_layout.h. The description built here must be the one
+// lower_type.cpp's `class_layout` builds from IR types for the same class
+// (same bases in declaration order, same members, same anonymous member
+// records, the same `class_is_pod_for_layout` predicate and the same
+// dynamic-class rule), so the two callers of the engine agree.
+namespace semantics {
+
+// One class (or anonymous member record) as the engine sees it, with what
+// `__builtin_offsetof` needs to walk a designator through it.
+struct AstRecord {
+    target::RecordShape shape;
+    target::RecordLayout layout;
+    struct Member {
+        std::string_view name;          // empty: an anonymous member
+        const Node* type = nullptr;     // the declared type node
+        const Scope* scope = nullptr;   // where its names are looked up
+        const AstRecord* anon = nullptr;
+        bool is_bit_field = false;
+    };
+    std::vector<Member> members;                // parallel to shape.fields
+    std::vector<const AstRecord*> base_records; // parallel to shape.bases
+    std::vector<std::unique_ptr<AstRecord>> anon;
+};
+
+class AstLayoutCache {
+public:
+    std::unordered_map<const Declaration*, std::unique_ptr<AstRecord>> done;
+    std::unordered_set<const Declaration*> active;
+};
+
+}  // namespace semantics
+
+semantics::AstLayoutCache& SymbolTable::ast_layout_cache() const {
+    if (!ast_layout_cache_)
+        ast_layout_cache_ = std::make_shared<semantics::AstLayoutCache>();
+    return *ast_layout_cache_;
+}
+
+namespace semantics {
+
+const Declaration* canonical_class_decl(const Declaration* d) {
+    if (!d) return nullptr;
+    if (d->introduced_scope) return d;
+    if (!d->owning_scope) return d;
+    if (const auto* bucket = d->owning_scope->find_direct(d->name)) {
+        for (Declaration* other : *bucket) {
+            if (other == d) continue;
+            if (other->kind == d->kind && other->introduced_scope) {
+                return other;
+            }
+        }
+    }
+    return d;
+}
+
+bool names_placeholder_nttp_template(const Node& n, int depth) {
+    if (depth > 32) return true;
+    if (n.kind == NodeKind::TemplateId) {
+        const Node* head = n.children.empty() ? nullptr : n.children[0].get();
+        const Declaration* prim = head ? class_template_primary(*head)
+                                       : nullptr;
+        const Node* td = prim ? prim->template_decl_node : nullptr;
+        if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+            || !td->children[0]) {
+            return true;
+        }
+        for (const auto& param : td->children[0]->children) {
+            if (param && nttp_identity_of_param(*param)
+                             == NttpIdentity::TypedValue) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && names_placeholder_nttp_template(*c, depth + 1)) return true;
+    }
+    return false;
+}
+
+namespace {
+
+constexpr int kMaxDepth = 24;
+
+struct Ctx {
+    SymbolTable& st;
+    const target::TargetInfo& ti;
+    const target::CXXABI& abi;
+    AstLayoutCache& cache;
+};
+
+const AstRecord* class_record(const Declaration* d, Ctx& c, int depth);
+
+// A constant the description needs (an array bound, a bit-field width, an
+// `alignas` argument), through the ONE folder; nullopt when it does not
+// fold.
+std::optional<std::int64_t> constant_of(const Node& e, Ctx& c) {
+    if (e.kind == NodeKind::IntegerLit) return e.int_value;
+    return nttp_value(e, c.ti);
+}
+
+const Declaration* pinned_decl(const Node& t) {
+    const Declaration* d = t.resolved_decl;
+    if (!d && t.kind == NodeKind::QualifiedName && !t.children.empty()
+        && t.children.back()) {
+        d = t.children.back()->resolved_decl;
+    }
+    return d;
+}
+
+// The engine's description of a member's type. False when the AST does
+// not say exactly what it is.
+bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
+                target::TypeShape& out, const AstRecord** rec_out = nullptr) {
+    using K = target::TypeShape::Kind;
+    if (depth > kMaxDepth) return false;
+    switch (t.kind) {
+        case NodeKind::QualifiedType:
+            return !t.children.empty() && t.children[0]
+                   && type_shape(*t.children[0], scope, c, depth + 1, out,
+                                 rec_out);
+        case NodeKind::ReferenceType:
+            // A reference member occupies a data pointer.
+            out = target::TypeShape{};
+            out.kind = K::Pointer;
+            out.space = target::AddressSpace::Data;
+            return true;
+        case NodeKind::PointerType: {
+            out = target::TypeShape{};
+            out.kind = K::Pointer;
+            const Node* pe = t.children.empty() ? nullptr : t.children[0].get();
+            out.space = pe && pe->kind == NodeKind::FunctionType
+                            ? target::AddressSpace::Code
+                            : target::AddressSpace::Data;
+            return true;
+        }
+        case NodeKind::MemberPointerType: {
+            if (t.children.empty() || !t.children[0]) return false;
+            out = target::TypeShape{};
+            out.kind = K::MemberPointer;
+            out.member_kind = t.children[0]->kind == NodeKind::FunctionType
+                                  ? target::MemberKind::Function
+                                  : target::MemberKind::Data;
+            return true;
+        }
+        case NodeKind::BuiltinType: {
+            out = target::TypeShape{};
+            if (const std::optional<target::IntKind> k = int_kind_of(t)) {
+                out.kind = K::Int;
+                out.int_kind = *k;
+                return true;
+            }
+            if (const std::optional<target::FloatKind> f = float_kind_of(t, c.ti)) {
+                out.kind = K::Float;
+                out.float_kind = *f;
+                return true;
+            }
+            return false;
+        }
+        case NodeKind::ArrayType: {
+            if (t.children.size() < 2 || !t.children[0] || !t.children[1])
+                return false;
+            const std::optional<std::int64_t> n = constant_of(*t.children[1], c);
+            if (!n || *n < 0) return false;
+            if (!type_shape(*t.children[0], scope, c, depth + 1, out, rec_out))
+                return false;
+            const std::uint64_t inner = out.is_array ? out.array_count : 1;
+            out.is_array = true;
+            out.array_count = inner * static_cast<std::uint64_t>(*n);
+            return true;
+        }
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId: {
+            if (const Declaration* d = pinned_decl(t)) {
+                if (d->kind == DeclKind::TemplateParam) return false;
+                if (d->ast_node && !d->is_template) {
+                    if (const Node* a = ast_helpers::alias_target_of(*d->ast_node))
+                        return type_shape(*a,
+                                          d->owning_scope ? d->owning_scope
+                                                          : scope,
+                                          c, depth + 1, out, rec_out);
+                    if (d->ast_node->kind == NodeKind::EnumDecl) {
+                        NodePtr storage;
+                        const Node* u =
+                            enum_underlying_type(*d->ast_node, storage, c.ti);
+                        return u && type_shape(*u,
+                                               d->owning_scope ? d->owning_scope
+                                                               : scope,
+                                               c, depth + 1, out, rec_out);
+                    }
+                }
+            }
+            if (names_placeholder_nttp_template(t)) return false;
+            const Declaration* cls = canonical_class_decl(
+                class_decl_for_type(t, c.st, scope, /*registry=*/nullptr));
+            const AstRecord* r = class_record(cls, c, depth + 1);
+            if (!r) return false;
+            out = target::TypeShape{};
+            out.kind = K::Record;
+            out.record = &r->shape;
+            out.record_layout = &r->layout;
+            if (rec_out) *rec_out = r;
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+// `alignas(N)` / `alignas(T)`: the argument is the node after the keyword
+// (a member's DeclModifierList) or the keyword's child (a class head).
+// [dcl.align]/2: a power of two; anything else asks for nothing (/4: 0
+// is ignored) — the IR's `alignas_value` reads it the same way. Nullopt
+// when it does not fold.
+std::optional<std::int64_t> alignas_of(const Node& paren, const Scope* scope,
+                                       Ctx& c, int depth) {
+    if ((paren.kind != NodeKind::ParenExpr && paren.kind != NodeKind::ParenGroup)
+        || paren.children.size() != 1 || !paren.children[0])
+        return std::nullopt;
+    const Node& a = *paren.children[0];
+    std::int64_t v = -1;
+    const Declaration* d = pinned_decl(a);
+    const bool names_type =
+        a.kind == NodeKind::BuiltinType || a.kind == NodeKind::PointerType
+        || a.kind == NodeKind::ArrayType || a.kind == NodeKind::QualifiedType
+        || a.kind == NodeKind::TemplateId
+        || ((a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName)
+            && d && (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias));
+    if (names_type) {
+        v = ast_alignof(a, c.st, scope);
+        (void)depth;
+    } else if (const std::optional<std::int64_t> k = constant_of(a, c)) {
+        v = *k;
+    }
+    if (v < 0) return std::nullopt;
+    if (v == 0 || (v & (v - 1)) != 0) return 0;
+    return v;
+}
+
+// One member of a class body, peeled of its DeclModifierList wrappers.
+struct MemberDecl {
+    const Node* decl = nullptr;
+    bool is_static = false;
+    bool is_virtual = false;      // a virtual function / destructor
+    bool no_unique_address = false;
+    bool alignas_unknown = false;
+    std::int64_t align_req = 0;
+};
+
+MemberDecl peel_member_decl(const Node* m, const Scope* scope, Ctx& c,
+                            int depth) {
+    MemberDecl out;
+    while (m && m->kind == NodeKind::DeclModifierList) {
+        for (std::size_t k = 0; k < m->children.size(); ++k) {
+            const Node* mk = m->children[k].get();
+            if (!mk) continue;
+            if (mk->kind == NodeKind::TokenKw) {
+                switch (mk->keyword_id) {
+                    case KeywordId::Static: case KeywordId::ThreadLocal:
+                    case KeywordId::Constexpr: case KeywordId::Inline:
+                    case KeywordId::Friend: case KeywordId::Typedef:
+                        out.is_static = true;
+                        break;
+                    case KeywordId::Virtual:
+                        out.is_virtual = true;
+                        break;
+                    case KeywordId::Alignas: {
+                        const Node* arg = k + 1 < m->children.size()
+                                              ? m->children[k + 1].get()
+                                              : nullptr;
+                        const std::optional<std::int64_t> a =
+                            arg ? alignas_of(*arg, scope, c, depth) : std::nullopt;
+                        if (!a) out.alignas_unknown = true;
+                        else if (*a > out.align_req) out.align_req = *a;
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            } else if (mk->kind == NodeKind::AttributeList) {
+                for (const auto& at : mk->children) {
+                    if (at && at->kind == NodeKind::NameRef
+                        && at->text == "no_unique_address") {
+                        out.no_unique_address = true;
+                    }
+                }
+            }
+        }
+        m = m->children.empty() ? nullptr : m->children.back().get();
+    }
+    out.decl = m;
+    return out;
+}
+
+bool is_anonymous_member(const Node& m) {
+    return m.kind == NodeKind::ClassDecl && !m.children.empty()
+           && m.children.front()
+           && m.children.front()->kind == NodeKind::ClassBody;
+}
+
+// Describe a class body's members into `r` (the class itself, or one of
+// its anonymous member records). False when a member cannot be described.
+bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
+                      Ctx& c, int depth, bool& has_virtual) {
+    for (const auto& child : body.children) {
+        if (!child) continue;
+        const MemberDecl md = peel_member_decl(child.get(), scope, c, depth);
+        if (md.is_virtual) has_virtual = true;
+        const Node* m = md.decl;
+        if (!m) continue;
+        switch (m->kind) {
+            case NodeKind::FuncDef: case NodeKind::FuncDecl:
+            case NodeKind::CtorDecl: case NodeKind::CtorDef:
+            case NodeKind::DtorDecl: case NodeKind::DtorDef:
+            case NodeKind::UsingAliasDecl: case NodeKind::TypedefDecl:
+            case NodeKind::AccessSpec: case NodeKind::StaticAssertDecl:
+            case NodeKind::EnumDecl:
+            // A member TEMPLATE occupies no storage (#1909): a member
+            // function / class template, or a variable template, which
+            // at class scope is `static` ([temp.pre]/2).
+            case NodeKind::TemplateDecl:
+                continue;
+            default:
+                break;
+        }
+        if (m->kind == NodeKind::ClassDecl) {
+            if (!is_anonymous_member(*m)) continue;   // a nested class type
+            // [class.union.anon] (and the anonymous struct): a member
+            // record of its own, whose members are members of the class.
+            if (md.alignas_unknown || md.align_req) return false;
+            auto a = std::make_unique<AstRecord>();
+            a->shape.is_union = m->keyword_id == KeywordId::Union;
+            bool inner_virtual = false;
+            if (!describe_members(*m->children.front(), *a, scope, c, depth + 1,
+                                  inner_virtual)
+                || inner_virtual)
+                return false;
+            // An ordinary member, never potentially-overlapping: only its
+            // size, alignment and empty subobjects are read (the IR's
+            // `class_layout` describes it the same way, as a POD).
+            a->layout = c.abi.layout(a->shape);
+            if (!a->layout.valid) return false;
+            target::FieldShape fs;
+            fs.type.kind = target::TypeShape::Kind::Record;
+            fs.type.record = &a->shape;
+            fs.type.record_layout = &a->layout;
+            r.shape.fields.push_back(fs);
+            AstRecord::Member mem;
+            mem.anon = a.get();
+            r.members.push_back(mem);
+            r.anon.push_back(std::move(a));
+            continue;
+        }
+        if (m->kind != NodeKind::VarDecl && m->kind != NodeKind::BitFieldDecl
+            && m->kind != NodeKind::FieldDecl) {
+            return false;                          // not understood
+        }
+        if (md.is_static) continue;
+        if (md.alignas_unknown) return false;
+        if (m->children.empty() || !m->children[0]) return false;
+        target::FieldShape fs;
+        AstRecord::Member mem;
+        mem.type = m->children[0].get();
+        mem.scope = scope;
+        if (!type_shape(*m->children[0], scope, c, depth + 1, fs.type))
+            return false;
+        fs.no_unique_address = md.no_unique_address;
+        fs.align_req = static_cast<std::uint64_t>(md.align_req);
+        if (m->kind == NodeKind::BitFieldDecl) {
+            // `[Type, Name, Width, Init?]`, or `[Type, Width]` unnamed.
+            const bool named = m->children.size() >= 2 && m->children[1]
+                               && m->children[1]->kind == NodeKind::NameRef;
+            const Node* width = named ? (m->children.size() >= 3
+                                             ? m->children[2].get() : nullptr)
+                                      : (m->children.size() >= 2
+                                             ? m->children[1].get() : nullptr);
+            if (!width) return false;
+            const std::optional<std::int64_t> w = constant_of(*width, c);
+            if (!w || *w < 0 || fs.type.is_array
+                || fs.type.kind != target::TypeShape::Kind::Int)
+                return false;
+            fs.bit_width = static_cast<std::int32_t>(*w);
+            fs.unnamed_bit_field = !named;
+            if (named) mem.name = m->children[1]->text;
+            mem.is_bit_field = true;
+        } else {
+            if (m->children.size() < 2 || !m->children[1]) return false;
+            mem.name = m->children[1]->text;
+        }
+        r.shape.fields.push_back(fs);
+        r.members.push_back(mem);
+    }
+    return true;
+}
+
+const AstRecord* class_record(const Declaration* d, Ctx& c, int depth) {
+    if (!d || depth > kMaxDepth) return nullptr;
+    auto it = c.cache.done.find(d);
+    if (it != c.cache.done.end()) return it->second.get();
+    if (d->kind != DeclKind::Type || d->is_template || !d->ast_node
+        || d->ast_node->kind != NodeKind::ClassDecl) {
+        return nullptr;
+    }
+    if (c.cache.active.count(d)) return nullptr;   // contains itself
+    const Node& cd = *d->ast_node;
+    const Node* body = nullptr;
+    for (const auto& ch : cd.children) {
+        if (ch && ch->kind == NodeKind::ClassBody) body = ch.get();
+    }
+    if (!body) return nullptr;
+    // Members' own names are looked up from the class's scope (an
+    // instance's members are spelled where it is filed).
+    const Scope* mscope = d->introduced_scope ? d->introduced_scope
+                                              : d->owning_scope;
+    const Scope* bscope = d->owning_scope;
+    c.cache.active.insert(d);
+    auto r = std::make_unique<AstRecord>();
+    bool ok = true;
+    bool dynamic = false;
+    r->shape.is_union = cd.keyword_id == KeywordId::Union;
+    // The direct bases, in declaration order.
+    auto add_base = [&](const Node& bs) {
+        if (bs.children.empty() || !bs.children[0]) { ok = false; return; }
+        target::TypeShape ts;
+        const AstRecord* br = nullptr;
+        if (!type_shape(*bs.children[0], bscope, c, depth + 1, ts, &br)
+            || ts.kind != target::TypeShape::Kind::Record || ts.is_array || !br) {
+            ok = false;
+            return;
+        }
+        const bool virt = bs.int_value != 0;
+        if (virt || br->shape.is_dynamic) dynamic = true;
+        r->shape.bases.push_back(target::BaseShape{&br->shape, &br->layout, virt});
+        r->base_records.push_back(br);
+    };
+    for (const auto& ch : cd.children) {
+        if (!ok || !ch) continue;
+        if (ch->kind == NodeKind::BaseSpec) {
+            add_base(*ch);
+        } else if (ch->kind == NodeKind::BaseSpecList) {
+            for (const auto& bs : ch->children)
+                if (ok && bs && bs->kind == NodeKind::BaseSpec) add_base(*bs);
+        } else if (ch->kind == NodeKind::TokenKw
+                   && ch->keyword_id == KeywordId::Alignas) {
+            // The class-head `alignas(…)`: `(TokenKw alignas (paren))`.
+            const std::optional<std::int64_t> a =
+                ch->children.size() == 1 && ch->children[0]
+                    ? alignas_of(*ch->children[0], bscope, c, depth)
+                    : std::nullopt;
+            if (!a) ok = false;
+            else if (static_cast<std::uint64_t>(*a) > r->shape.align_req)
+                r->shape.align_req = static_cast<std::uint64_t>(*a);
+        }
+    }
+    bool own_virtual = false;
+    if (ok) ok = describe_members(*body, *r, mscope, c, depth, own_virtual);
+    if (ok) {
+        r->shape.is_dynamic = dynamic || own_virtual;
+        // Itanium "POD for the purpose of layout" — the predicate the
+        // IR's `Class::pod_for_layout` is stamped from.
+        r->shape.pod_for_layout = class_is_pod_for_layout(d, c.st);
+        r->layout = c.abi.layout(r->shape);
+        ok = r->layout.valid;
+    }
+    c.cache.active.erase(d);
+    if (!ok) return nullptr;
+    const AstRecord* raw = r.get();
+    c.cache.done.emplace(d, std::move(r));
+    return raw;
+}
+
+// Peel the reference / cv wrappers [expr.sizeof]/2 and [expr.alignof]/3
+// see through.
+const Node* peel_ref_cv(const Node* t) {
+    for (int hop = 0; t && hop < 8; ++hop) {
+        if (t->kind != NodeKind::ReferenceType
+            && t->kind != NodeKind::QualifiedType) break;
+        t = t->children.empty() ? nullptr : t->children[0].get();
+    }
+    return t;
+}
+
+struct SizeAlign {
+    std::int64_t size = -1;
+    std::int64_t align = -1;
+};
+
+// sizeof / alignof of a complete object type described by `ts` (a scalar
+// standalone: its own representation; a record: the engine's answer).
+SizeAlign object_layout(const target::TypeShape& ts, Ctx& c) {
+    using K = target::TypeShape::Kind;
+    SizeAlign e;
+    switch (ts.kind) {
+        case K::Unknown: return {};
+        case K::Int: {
+            const target::ScalarRep r = c.ti.int_rep(ts.int_kind);
+            if (!r.size) return {};
+            e = {r.size, r.align};
+            break;
+        }
+        case K::Float: {
+            const target::ScalarRep r = c.ti.float_rep(ts.float_kind);
+            if (!r.size) return {};
+            e = {r.size, r.align};
+            break;
+        }
+        case K::Pointer: {
+            const target::ScalarRep r = c.ti.pointer_rep(ts.space);
+            e = {r.size, r.align};
+            break;
+        }
+        case K::MemberPointer: {
+            const target::ScalarRep r = c.abi.member_pointer_rep(ts.member_kind);
+            e = {r.size, r.align};
+            break;
+        }
+        case K::Record:
+            if (!ts.record_layout || !ts.record_layout->valid) return {};
+            e = {ts.record_layout->size, ts.record_layout->align};
+            break;
+    }
+    if (ts.is_array) e.size *= static_cast<std::int64_t>(ts.array_count);
+    return e;
+}
+
+SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = peel_ref_cv(&type);
+    if (!t) return {};
+    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+    target::TypeShape ts;
+    if (!type_shape(*t, scope, c, 0, ts)) return {};
+    // A pointer TYPE operand standing alone is a data or function pointer;
+    // a reference was peeled above.
+    return object_layout(ts, c);
+}
+
+}  // namespace
+
+std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope) {
+    return layout_of(type, st, scope).size;
+}
+
+std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope) {
+    return layout_of(type, st, scope).align;
+}
+
+namespace {
+
+// Find the non-static data member `name` of record `r` — its own, inside
+// one of its anonymous members, or (one level at a time) in a
+// non-virtual base. Returns false when absent, ambiguous, a bit-field, or
+// in a virtual base.
+bool find_member(const AstRecord& r, std::string_view name, std::int64_t& off,
+                 const AstRecord::Member*& found, int depth) {
+    if (depth > kMaxDepth) return false;
+    int hits = 0;
+    std::int64_t hit_off = 0;
+    const AstRecord::Member* hit = nullptr;
+    for (std::size_t i = 0; i < r.members.size(); ++i) {
+        const AstRecord::Member& m = r.members[i];
+        if (m.anon) {
+            std::int64_t sub = 0;
+            const AstRecord::Member* f = nullptr;
+            if (find_member(*m.anon, name, sub, f, depth + 1)) {
+                ++hits;
+                hit_off = r.layout.field_offsets[i] + sub;
+                hit = f;
+            }
+            continue;
+        }
+        if (m.name == name) {
+            if (m.is_bit_field) return false;
+            ++hits;
+            hit_off = r.layout.field_offsets[i];
+            hit = &m;
+        }
+    }
+    if (hits == 1) {
+        off = hit_off;
+        found = hit;
+        return true;
+    }
+    if (hits > 1) return false;
+    for (std::size_t k = 0; k < r.base_records.size(); ++k) {
+        std::int64_t sub = 0;
+        const AstRecord::Member* f = nullptr;
+        if (!find_member(*r.base_records[k], name, sub, f, depth + 1)) continue;
+        if (r.shape.bases[k].is_virtual) return false;
+        ++hits;
+        hit_off = r.layout.base_offsets[k] + sub;
+        hit = f;
+    }
+    if (hits != 1) return false;
+    off = hit_off;
+    found = hit;
+    return true;
+}
+
+// The designator's offset from the start of the object whose type is
+// `type` (looked up from `scope`); `elem` receives the designated member's
+// type node and scope, for a following `.n` / `[i]`.
+bool designate(const Node& type, const Scope* scope, const Node& des, Ctx& c,
+               int depth, std::int64_t& off, const Node*& out_type,
+               const Scope*& out_scope) {
+    if (depth > kMaxDepth) return false;
+    if (des.kind == NodeKind::NameRef) {
+        target::TypeShape ts;
+        const AstRecord* r = nullptr;
+        const Node* t = peel_ref_cv(&type);
+        if (!t || !type_shape(*t, scope, c, depth + 1, ts, &r)
+            || ts.kind != target::TypeShape::Kind::Record || ts.is_array || !r)
+            return false;
+        const AstRecord::Member* m = nullptr;
+        if (!find_member(*r, des.text, off, m, 0) || !m || !m->type) return false;
+        out_type = m->type;
+        out_scope = m->scope;
+        return true;
+    }
+    if (des.kind == NodeKind::MemberAccess && des.punct_id == PunctuatorId::Dot
+        && des.children.size() == 2 && des.children[0] && des.children[1]
+        && des.children[1]->kind == NodeKind::NameRef) {
+        std::int64_t lo = 0;
+        const Node* lt = nullptr;
+        const Scope* ls = nullptr;
+        if (!designate(type, scope, *des.children[0], c, depth + 1, lo, lt, ls))
+            return false;
+        std::int64_t ro = 0;
+        if (!designate(*lt, ls, *des.children[1], c, depth + 1, ro, out_type,
+                       out_scope))
+            return false;
+        off = lo + ro;
+        return true;
+    }
+    if (des.kind == NodeKind::SubscriptExpr && des.children.size() == 2
+        && des.children[0] && des.children[1]) {
+        std::int64_t lo = 0;
+        const Node* lt = nullptr;
+        const Scope* ls = nullptr;
+        if (!designate(type, scope, *des.children[0], c, depth + 1, lo, lt, ls))
+            return false;
+        const Node* at = peel_ref_cv(lt);
+        if (!at || at->kind != NodeKind::ArrayType || at->children.empty()
+            || !at->children[0])
+            return false;
+        const std::optional<std::int64_t> idx = constant_of(*des.children[1], c);
+        if (!idx || *idx < 0) return false;
+        target::TypeShape es;
+        if (!type_shape(*at->children[0], ls, c, depth + 1, es)) return false;
+        const SizeAlign e = object_layout(es, c);
+        if (e.size < 0) return false;
+        off = lo + *idx * e.size;
+        out_type = at->children[0].get();
+        out_scope = ls;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+std::int64_t ast_offsetof(const Node& type, const Node& designator,
+                          SymbolTable& st, const Scope* scope) {
+    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+    std::int64_t off = 0;
+    const Node* mt = nullptr;
+    const Scope* ms = nullptr;
+    if (!designate(type, scope, designator, c, 0, off, mt, ms)) return -1;
+    return off;
+}
+
+}  // namespace semantics

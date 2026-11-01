@@ -217,4 +217,19 @@ NodePtr ptrdiff_t_type_node(const Node& loc, const target::TargetInfo& ti);
 // alone cannot size (classes, unresolved names, arrays, `void`).
 std::int64_t builtin_sizeof(const Node& t, const target::TargetInfo& ti);
 
+// [expr.alignof] for the same shapes: the target's alignment of the kind
+// (`int_rep` / `float_rep` — i386 `double` is 4, its `sizeof` 8), of a data
+// pointer, of the referenced type for a reference (/3), of the element
+// for an array (/3); cv peeled. -1 for every shape `builtin_sizeof`
+// refuses (classes, unresolved names, `void`).
+std::int64_t builtin_alignof(const Node& t, const target::TargetInfo& ti);
+
+// The value of a builtin-shaped `sizeof(T)` / `alignof(T)` node
+// (`SizeofExpr` / `SizeofType`; `keyword_id` says which), or -1. The ONE
+// reader for the front end's folders that have no symbol table (the
+// constant folder, the canonical key speller): before #2300 T4 they
+// folded an `alignof` as the operand's SIZE.
+std::int64_t builtin_sizeof_or_alignof(const Node& sizeof_node,
+                                       const target::TargetInfo& ti);
+
 }  // namespace semantics

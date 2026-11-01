@@ -555,4 +555,41 @@ std::int64_t builtin_sizeof(const Node& t, const TargetInfo& ti) {
     return -1;
 }
 
+std::int64_t builtin_alignof(const Node& t, const TargetInfo& ti) {
+    switch (t.kind) {
+        case NodeKind::QualifiedType:
+        case NodeKind::ReferenceType:
+        case NodeKind::ArrayType:
+            // cv does not change an alignment; a reference aligns as the
+            // referenced type and an array as its element ([expr.alignof]/3).
+            return t.children.empty() || !t.children[0]
+                       ? -1
+                       : builtin_alignof(*t.children[0], ti);
+        case NodeKind::PointerType:
+            return ti.pointer_rep(target::AddressSpace::Data).align;
+        case NodeKind::BuiltinType:
+            break;
+        default:
+            return -1;
+    }
+    if (const std::optional<IntKind> k = int_kind_of(t)) {
+        const target::ScalarRep r = ti.int_rep(*k);
+        return r.size ? r.align : -1;
+    }
+    if (const std::optional<FloatKind> f = float_kind_of(t, ti)) {
+        const target::ScalarRep r = ti.float_rep(*f);
+        return r.size ? r.align : -1;
+    }
+    return -1;
+}
+
+std::int64_t builtin_sizeof_or_alignof(const Node& n, const TargetInfo& ti) {
+    if ((n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType)
+        || n.children.size() != 1 || !n.children[0])
+        return -1;
+    return n.keyword_id == KeywordId::Alignof
+               ? builtin_alignof(*n.children[0], ti)
+               : builtin_sizeof(*n.children[0], ti);
+}
+
 }  // namespace semantics

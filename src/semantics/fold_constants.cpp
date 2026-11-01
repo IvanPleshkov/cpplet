@@ -905,10 +905,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // construction; an operand whose size the AST cannot give
             // (a class, an unpeeled alias, a still-dependent name)
             // answers -1 and does not fold.
-            if (expr.children.size() != 1 || !expr.children[0]) return {};
-            const std::int64_t sz = sizeof_of_type_ast(*expr.children[0], ti);
+            // `alignof` is its own question (#2300 T4).
+            const std::int64_t sz = builtin_sizeof_or_alignof(expr, ti);
             if (sz < 0) return {};
-            return int_of(ti, sz, ti.size_type);   // [expr.sizeof]/6
+            // [expr.sizeof]/6, [expr.alignof]/2
+            return int_of(ti, sz, ti.size_type);
         }
         case NodeKind::NamedCast:
         case NodeKind::CastExpr: {

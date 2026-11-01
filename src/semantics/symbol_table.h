@@ -20,6 +20,7 @@
 // ownership, not as a public API.
 class InstanceRegistry;
 struct ObjectCallRequestQueue;
+namespace semantics { class AstLayoutCache; }
 
 class SymbolTable {
 public:
@@ -38,6 +39,13 @@ public:
     // `target::` inside the class finds the member function), and this TU
     // is self-interpreted.
     const target::TargetInfo& target_info() const { return target_.info; }
+    // #2300 T4 — the target's C++ ABI: the ONE record layout engine and
+    // the member-pointer representation (target/cxx_abi.h).
+    const target::CXXABI& cxx_abi() const { return target_.cxx_abi(); }
+    // #2300 T4 — the AST's record descriptions and their ABI layouts for
+    // this table's target, keyed by class Declaration
+    // (semantics/ast_layout.cpp; built on first use).
+    semantics::AstLayoutCache& ast_layout_cache() const;
 
     // c6f4b — the pipeline's instance registry, READ-ONLY and
     // non-owning, for the one inference path that has no registry
@@ -319,6 +327,7 @@ public:
 
 private:
     const target::Target& target_;
+    mutable std::shared_ptr<semantics::AstLayoutCache> ast_layout_cache_;
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;
     Scope* root_ = nullptr;

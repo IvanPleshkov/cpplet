@@ -1948,10 +1948,9 @@ bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo&
             // instance registered by instantiate.cpp is never found
             // again by lower_type.cpp, so the variable's type lowers
             // to nothing. Uses the SAME width table the IR uses for
-            // `sizeof` so key and runtime value agree.
-            if (n.children.size() != 1 || !n.children[0]) return false;
-            const std::int64_t sz =
-                semantics::sizeof_of_type_ast(*n.children[0], ti);
+            // `sizeof` so key and runtime value agree — and `alignof` is
+            // its own question (#2300 T4: it was spelled as the size).
+            const std::int64_t sz = semantics::builtin_sizeof_or_alignof(n, ti);
             if (sz < 0) return false;
             out = sz;
             return true;

@@ -11,6 +11,7 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 #include "semantics/specialize.h"
 #include "semantics/value_category.h"
 #include "semantics/validate_member_access.h"
@@ -27,29 +28,10 @@
 
 namespace {
 
-// Chase a class Declaration to one that carries a body scope.
-// Forward declarations (`template<class T> class allocator;` in
-// `<iosfwd>`) land in the same `by_name` bucket as the definition
-// but have `introduced_scope == nullptr`. The resolver may pin a
-// `NameRef` to either, and any check that reads `introduced_scope`
-// must hop to the definition before walking members — otherwise
-// concept body-introspection (member-lookup, etc.) defaults to the
-// permissive "no scope, fall through" branch and reports the wrong
-// satisfaction value.
-const Declaration* canonical_class_decl(const Declaration* d) {
-    if (!d) return nullptr;
-    if (d->introduced_scope) return d;
-    if (!d->owning_scope) return d;
-    if (const auto* bucket = d->owning_scope->find_direct(d->name)) {
-        for (Declaration* other : *bucket) {
-            if (other == d) continue;
-            if (other->kind == d->kind && other->introduced_scope) {
-                return other;
-            }
-        }
-    }
-    return d;
-}
+// Chase a class Declaration to one that carries a body scope — the ONE
+// copy lives in semantics/ast_layout.cpp (#2300 T4: the AST layout
+// description needs it too).
+using semantics::canonical_class_decl;
 
 // Resolve a type-shape node (the substituted receiver type after
 // `peel_ref_cv` + the TemplateId / pointer peels) to its class
@@ -1819,257 +1801,6 @@ ConstraintResult eval_requires_expr(const Node& re,
 // single definition shared with the canonical-name NTTP folder.
 using semantics::sizeof_of_type_ast;
 
-// #1911 / #2247 — `sizeof` of a class the member walk can lay out by
-// the ordinary rules ([class.mem], [expr.sizeof]/2): no base, nothing
-// `virtual`, no `alignas`, non-static data members of built-in, pointer,
-// reference, enum-free array or (recursively) such class type, each at
-// its natural alignment, the whole rounded up to the largest one; an
-// empty class is 1 ([class]/7). That covers a capture-less closure
-// (`requires (sizeof(F) > 1000)`), every tag / policy class and plain
-// data (`concept Small = sizeof(T) == 1;` over `struct Z { int a, b; }`
-// — before #2247 only the EMPTY class folded, so the atom stayed
-// undecided). Anything the walk does not recognise answers -1
-// (unknown), never a guess. The IR's own `sizeof` still ignores padding
-// (#785); this folder answers what the standard layout says.
-//
-// #1909 — a class-template SPECIALIZATION (`W<int>`) lays out the same
-// way, through the same walk, once its instance is already filed: the
-// TemplateId resolves through deduce.cpp's instance-key ladder
-// (`class_decl_for_type`, no registry — so it only FINDS, never
-// materialises, the #854 rule), and the instance's own ClassDecl
-// carries the substituted member types. A member still spelled in a
-// template parameter does not resolve to a class Declaration and
-// answers -1, so a body that is not concretely typed stays unknown.
-// `ctx` is that lookup's symbol table and use-site scope; with no
-// table a TemplateId is unknown, as before.
-struct ClassLayout { std::int64_t size = -1; std::int64_t align = 1; };
-
-struct LayoutCtx {
-    SymbolTable* st = nullptr;
-    const Scope* scope = nullptr;
-};
-
-ClassLayout layout_of_member_type(const Node& t, int depth,
-                                  const LayoutCtx& ctx, const target::TargetInfo& ti);
-
-// #1909 review — true when `n`, or any TemplateId nested in it, is a
-// specialization of a class template with a PLACEHOLDER non-type
-// parameter (`auto`, `decltype(auto)`, `C auto`), or one whose primary
-// cannot be found. Such an argument's identity is its value AND its
-// type ([temp.type]/1.3: `AV<1>` is not `AV<1L>`), and the instance
-// key does not yet keep the two apart — the lookup answers the other
-// specialization's instance, and a confident wrong size would drop a
-// viable overload. Refusing leaves the atom undecided, as before.
-bool names_placeholder_nttp_template(const Node& n, int depth = 0) {
-    if (depth > 32) return true;
-    if (n.kind == NodeKind::TemplateId) {
-        const Node* head = n.children.empty() ? nullptr : n.children[0].get();
-        const Declaration* prim = head ? class_template_primary(*head)
-                                       : nullptr;
-        const Node* td = prim ? prim->template_decl_node : nullptr;
-        if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
-            || !td->children[0]) {
-            return true;
-        }
-        for (const auto& param : td->children[0]->children) {
-            if (param && semantics::nttp_identity_of_param(*param)
-                             == semantics::NttpIdentity::TypedValue) {
-                return true;
-            }
-        }
-    }
-    for (const auto& c : n.children) {
-        if (c && names_placeholder_nttp_template(*c, depth + 1)) return true;
-    }
-    return false;
-}
-
-// The class Declaration a class-type operand names: a pinned NameRef,
-// or a TemplateId / QualifiedName-ending-in-TemplateId whose instance
-// is already filed. Null for anything else.
-const Declaration* layout_class_decl(const Node& t, const LayoutCtx& ctx) {
-    if (t.kind == NodeKind::NameRef) {
-        return t.resolved_decl ? canonical_class_decl(t.resolved_decl)
-                               : nullptr;
-    }
-    const bool tid = t.kind == NodeKind::TemplateId
-        || (t.kind == NodeKind::QualifiedName && !t.children.empty()
-            && t.children.back()
-            && t.children.back()->kind == NodeKind::TemplateId);
-    if (!tid || !ctx.st || names_placeholder_nttp_template(t)) {
-        return nullptr;
-    }
-    return class_decl_for_type(t, *ctx.st, ctx.scope,
-                               /*registry=*/nullptr);
-}
-
-ClassLayout layout_of_simple_class(const Node& t, int depth,
-                                   const LayoutCtx& ctx, const target::TargetInfo& ti) {
-    if (depth > 8) return {};
-    const Declaration* d = layout_class_decl(t, ctx);
-    if (!d || d->kind != DeclKind::Type || d->is_template
-        || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl
-        || d->ast_node->has_alignment_spec) {          // r2: alignas(N)
-        return {};
-    }
-    // Members' own TemplateId types are looked up from the class's
-    // scope (an instance's members are spelled where it is filed).
-    LayoutCtx mctx = ctx;
-    if (d->introduced_scope) mctx.scope = d->introduced_scope;
-    const bool is_union = d->ast_node->keyword_id == KeywordId::Union;
-    const Node* body = nullptr;
-    for (const auto& c : d->ast_node->children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::BaseSpec
-            || c->kind == NodeKind::BaseSpecList) {
-            return {};
-        }
-        if (c->kind == NodeKind::ClassBody) body = c.get();
-    }
-    if (!body) return {};
-    std::int64_t size = 0;
-    std::int64_t align = 1;
-    bool any_member = false;
-    auto add_member = [&](const ClassLayout& m) {
-        any_member = true;
-        if (m.align > align) align = m.align;
-        if (is_union) {
-            if (m.size > size) size = m.size;
-            return;
-        }
-        size = (size + m.align - 1) / m.align * m.align + m.size;
-    };
-    for (const auto& m : body->children) {
-        if (!m) continue;
-        switch (m->kind) {
-            case NodeKind::FuncDef: case NodeKind::FuncDecl:
-            case NodeKind::CtorDecl: case NodeKind::CtorDef:
-            case NodeKind::DtorDecl: case NodeKind::DtorDef:
-            case NodeKind::UsingAliasDecl: case NodeKind::TypedefDecl:
-            case NodeKind::AccessSpec: case NodeKind::StaticAssertDecl:
-            case NodeKind::EnumDecl:
-                continue;
-            case NodeKind::TemplateDecl:
-                // #1909 — a member TEMPLATE occupies no storage: a
-                // member function template (`template<class U> W&
-                // operator=(U&&)`), a member class template, or a
-                // variable template, which at class scope must be
-                // `static` ([temp.pre]/2, [class.mem]).
-                continue;
-            case NodeKind::VarDecl: {
-                // A non-static data member: `(VarDecl type name [init])`.
-                if (m->has_alignment_spec || m->children.size() < 2
-                    || !m->children[0]) {
-                    return {};
-                }
-                const ClassLayout ml = layout_of_member_type(
-                    *m->children[0], depth + 1, mctx, ti);
-                if (ml.size < 0) return {};
-                add_member(ml);
-                continue;
-            }
-            case NodeKind::ClassDecl: {
-                // A NAMED nested class is a member type; an ANONYMOUS
-                // union / struct member is a data member (r2: `struct
-                // AU { union { int a; long b; }; }` is not empty).
-                bool named = false;
-                for (const auto& ch : m->children) {
-                    if (ch && ch->kind == NodeKind::NameRef
-                        && !ch->text.empty()
-                        && ch->text.rfind("__anon", 0) != 0) {
-                        named = true;
-                    }
-                }
-                if (!named || m->has_alignment_spec) return {};
-                continue;
-            }
-            case NodeKind::DeclModifierList: {
-                bool is_static = false;
-                for (const auto& k : m->children) {
-                    if (!k || k->kind != NodeKind::TokenKw) continue;
-                    if (k->keyword_id == KeywordId::Virtual) return {};
-                    if (k->keyword_id == KeywordId::Static) is_static = true;
-                }
-                if (is_static) continue;
-                const Node* last = m->children.empty()
-                    ? nullptr : m->children.back().get();
-                if (last && (last->kind == NodeKind::FuncDef
-                             || last->kind == NodeKind::FuncDecl
-                             || last->kind == NodeKind::CtorDecl
-                             || last->kind == NodeKind::CtorDef)) {
-                    continue;          // inline / constexpr / explicit …
-                }
-                return {};
-            }
-            default:
-                return {};
-        }
-    }
-    if (!any_member) return {1, 1};
-    size = (size + align - 1) / align * align;
-    return {size, align};
-}
-
-ClassLayout layout_of_member_type(const Node& t, int depth,
-                                  const LayoutCtx& ctx, const target::TargetInfo& ti) {
-    switch (t.kind) {
-        case NodeKind::ReferenceType:   // a reference member is a pointer slot
-        case NodeKind::PointerType:
-            return {8, 8};
-        case NodeKind::QualifiedType:
-            return t.children.empty() || !t.children[0]
-                ? ClassLayout{}
-                : layout_of_member_type(*t.children[0], depth, ctx, ti);
-        case NodeKind::ArrayType: {
-            if (t.children.size() < 2 || !t.children[0] || !t.children[1]
-                || t.children[1]->kind != NodeKind::IntegerLit
-                || t.children[1]->int_value <= 0) {
-                return {};
-            }
-            const ClassLayout e =
-                layout_of_member_type(*t.children[0], depth, ctx, ti);
-            if (e.size < 0) return {};
-            return {e.size * t.children[1]->int_value, e.align};
-        }
-        case NodeKind::BuiltinType: {
-            const std::int64_t sz = sizeof_of_type_ast(t, ti);
-            if (sz <= 0) return {};
-            return {sz, sz > 16 ? 16 : sz};
-        }
-        default:
-            return layout_of_simple_class(t, depth, ctx, ti);
-    }
-}
-
-// `sizeof` of a type operand the builtin folder declined: [expr.sizeof]/2
-// — a reference operand (`T&`, `T&&`, after reference collapsing) is
-// sized as the REFERENCED type, and cv-qualifiers do not change a size,
-// so both wrappers are peeled first (#1909: `sizeof(W&)` with `U = W&`
-// deduced from an lvalue was unknown and the requires-clause failed
-// open). What is left — a class, an array of classes, a class template
-// specialization — is the member walk's own question; a reference is a
-// pointer slot only as a MEMBER, which the peel keeps out of it.
-std::int64_t sizeof_of_simple_class(const Node& t, const LayoutCtx& ctx, const target::TargetInfo& ti) {
-    const Node* p = &t;
-    for (int hop = 0; p && hop < 8; ++hop) {
-        if (p->kind != NodeKind::ReferenceType
-            && p->kind != NodeKind::QualifiedType) {
-            break;
-        }
-        p = p->children.empty() ? nullptr : p->children[0].get();
-    }
-    if (!p) return -1;
-    return layout_of_member_type(*p, 0, ctx, ti).size;
-}
-
-// Rewrite every `sizeof(<builtin-type-shape>)` inside an already
-// substituted atom into its IntegerLit value, in place. `sizeof(T)`
-// parses as `SizeofExpr(NameRef T)`; after substitution the operand
-// is the argument's type node, so the same walk covers both the
-// SizeofExpr and SizeofType spellings. Operands whose size isn't
-// computable (a class type, an unpeeled alias, a real expression
-// operand) are left alone — `try_fold_constant` then fails on the
-// enclosing atom and the caller keeps its fail-open default.
 // H2 (#2050) — the initializer of the static constant data member a
 // substituted `C::m` / `Tmpl<args>::m` atom operand names, with the
 // class's template arguments substituted into it; null when it is
@@ -2211,27 +1942,50 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
     return changed;
 }
 
-void fold_sizeof_in_place(Node& n, const LayoutCtx& ctx, const target::TargetInfo& ti) {
+// Rewrite every `sizeof(T)` / `alignof(T)` inside an already substituted
+// atom into its IntegerLit value, in place. `sizeof(T)` parses as
+// `SizeofExpr(NameRef T)`; after substitution the operand is the
+// argument's type node, so the same walk covers both the SizeofExpr and
+// SizeofType spellings, and `keyword_id` says which question it asks
+// (an `alignof` folded as a size was the pre-T4 answer: `alignof(char[4])`
+// read 4, i386's `alignof(double)` 8).
+//
+// #2300 T4 — the answer is the target's: a scalar's representation, and
+// a class's the ONE layout engine's (`CXXABI::layout`, through
+// semantics/ast_layout.cpp's description of the class), the engine the
+// IR asks for the same `static_assert(sizeof(S) == 12)` — so a concept
+// atom and a plain assertion agree on every target. It replaces this
+// file's own walk (`layout_of_simple_class`: no base, nothing virtual, no
+// `alignas`, each member aligned to its own size — an LP64 rule, wrong
+// for i386's `long long` / `double` / `long double`). Operands whose
+// layout isn't known (a class the description cannot state, an unpeeled
+// alias, a real expression operand) are left alone — `try_fold_constant`
+// then fails on the enclosing atom and the caller keeps its fail-open
+// default.
+void fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope) {
     for (auto& c : n.children) {
-        if (c) fold_sizeof_in_place(*c, ctx, ti);
+        if (c) fold_sizeof_in_place(*c, st, scope);
     }
     if (n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType) {
         return;
     }
     if (n.children.size() != 1 || !n.children[0]) return;
-    std::int64_t sz = sizeof_of_type_ast(*n.children[0], ti);
-    if (sz < 0) sz = sizeof_of_simple_class(*n.children[0], ctx, ti);
-    if (sz < 0) return;
+    const std::int64_t v =
+        n.keyword_id == KeywordId::Alignof
+            ? semantics::ast_alignof(*n.children[0], st, scope)
+            : semantics::ast_sizeof(*n.children[0], st, scope);
+    if (v < 0) return;
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
-    n.int_value = sz;
-    // [expr.sizeof]/6: a `std::size_t` — the target's `size_type`, stated
-    // exactly (T2 B2: the bare literal read as an `int`, so `sizeof(T) - 5
-    // > 0` was a signed compare). The node was a SizeofExpr / SizeofType:
-    // clear the payload a literal reads.
+    n.int_value = v;
+    // [expr.sizeof]/6, [expr.alignof]/2: a `std::size_t` — the target's
+    // `size_type`, stated exactly (T2 B2: the bare literal read as an
+    // `int`, so `sizeof(T) - 5 > 0` was a signed compare). The node was a
+    // SizeofExpr / SizeofType: clear the payload a literal reads.
     n.ud_suffix = {};
     n.type_modifiers = 0;
-    semantics::stamp_int_literal_kind(n, ti.size_type);
+    n.keyword_id = KeywordId::Invalid;
+    semantics::stamp_int_literal_kind(n, st.target_info().size_type);
 }
 
 // Substitute one atom, run the one-shot variable-template / value-
@@ -2509,7 +2263,7 @@ bool evaluate_concept_id_to_bool(const Node& tid,
     // cannot introspect — `std::predicate<F>` — unfolded, and the IR
     // cannot lower a concept-id expression (tests/std/concepts/predicate
     // trapped). #2247's own shape is decided now: `sizeof` of a plain
-    // class folds (`sizeof_of_simple_class`).
+    // class folds (`fold_sizeof_in_place`, through the ABI layout engine).
     out = cr.satisfied;
     return true;
 }
@@ -2648,7 +2402,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         || expr.kind == NodeKind::NameRef) {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         if (sub.ok && sub.tree) {
-            fold_sizeof_in_place(*sub.tree, LayoutCtx{&st, scope}, st.target_info());
+            fold_sizeof_in_place(*sub.tree, st, scope);
             NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {
