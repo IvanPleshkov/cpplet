@@ -403,7 +403,7 @@ int Compiler::dump_escape_resolved_tokens() {
                               cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    LiteralEscapeResolver resolver(diagnostics_, input_path_, target_->info);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
 
     bool any_invalid = false;
@@ -427,10 +427,10 @@ int Compiler::dump_concatenated_tokens() {
                               cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    LiteralEscapeResolver resolver(diagnostics_, input_path_, target_->info);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
 
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_, target_->info);
     const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
 
     bool any_invalid = false;
@@ -686,10 +686,10 @@ int Compiler::dump_tokens() {
                               cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    LiteralEscapeResolver resolver(diagnostics_, input_path_, target_->info);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
 
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_, target_->info);
     const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
 
     TokenLexer token_lexer(diagnostics_, input_path_);
@@ -721,10 +721,10 @@ int Compiler::dump_ast() {
                               cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
 
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
+    LiteralEscapeResolver resolver(diagnostics_, input_path_, target_->info);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
 
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
+    StringLiteralConcatenator concatenator(diagnostics_, input_path_, target_->info);
     const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
 
     TokenLexer token_lexer(diagnostics_, input_path_);
@@ -1132,13 +1132,15 @@ int Compiler::run_pipeline(Stage stop) {
             std::vector<PreprocessedToken> preprocessed =
                 tu->preprocessor->run();
             tu->resolver =
-                std::make_unique<LiteralEscapeResolver>(diagnostics_, path);
+                std::make_unique<LiteralEscapeResolver>(diagnostics_, path,
+                                                        target_->info);
             std::vector<PreprocessedToken> resolved =
                 tu->resolver->run(preprocessed);
             std::vector<PreprocessedToken>().swap(preprocessed);
             tu->concatenator =
                 std::make_unique<StringLiteralConcatenator>(diagnostics_,
-                                                            path);
+                                                            path,
+                                                            target_->info);
             std::vector<PreprocessedToken> concatenated =
                 tu->concatenator->run(resolved);
             std::vector<PreprocessedToken>().swap(resolved);

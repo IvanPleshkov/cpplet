@@ -14,6 +14,7 @@
 #include "ir/require_typed.h"
 #include "ir/use_units.h"
 #include "parser/ast.h"
+#include "parser/literal_value.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/builtin_operand_conversion.h"
 #include "semantics/canonical_name.h"
@@ -303,33 +304,32 @@ std::string spell_ast_expr(const Node& n);
 std::string spell_ir_type_for_reason(TypePtr t);
 
 // The code-unit width/signedness of the lexer's PAYLOAD for a character
-// or string literal (phase 5's little-endian encoding, D12 of the
-// target-ABI inventory), taken from the source-level encoding prefix the
-// lexer stashed on `keyword_id` (`wrap_token_as_node`). Bare `'a'` /
-// `"a"` and the `u8` forms are byte-sized, `u` is 2 bytes, `L` / `U` are
-// 4. Shared by the payload decoders (`string_lit_units`,
+// or string literal (phase 5's little-endian encoding), from the
+// source-level encoding prefix the lexer stashed on `keyword_id`
+// (`wrap_token_as_node`). D12 (#2300 T4): the unit is the TARGET's
+// representation of the prefix's character kind (`ast_literals::
+// character_kind`; lexer/literal_encoding.h encodes with the same size),
+// `bits` its storage bits and `sgn` its signedness — no hand table.
+// Shared by the payload decoders (`string_lit_units`,
 // `string_lit_array_cells`, the StringConst materialiser) so all agree
-// (#607 / #618). The literal's TYPE is NOT read from here (T2, #2300):
-// it is `semantics::character_literal_kind_of` on the module's target
+// (#607 / #618). The literal's TYPE is `semantics::
+// character_literal_kind_of` on the same target
 // (`Lowerer::character_literal_type`).
-inline void char_lit_element_shape(const Node& n, int& bits, bool& sgn) {
-    switch (n.keyword_id) {
-        case KeywordId::WCharT:  bits = 32; sgn = true;  break;
-        case KeywordId::Char32T: bits = 32; sgn = false; break;
-        case KeywordId::Char16T: bits = 16; sgn = false; break;
-        case KeywordId::Char8T:  bits = 8;  sgn = false; break;
-        case KeywordId::Char:
-        default:                 bits = 8;  sgn = true;  break;
-    }
+inline void char_lit_element_shape(const ::target::TargetInfo& ti,
+                                   const Node& n, int& bits, bool& sgn) {
+    const ::target::IntKind k = ast_literals::character_kind(n);
+    bits = static_cast<int>(ti.int_rep(k).size) * 8;
+    sgn = ti.is_signed(k);
 }
 
 // Number of code units a `StringLit`'s decoded payload holds, NOT
 // counting the terminating null. `text` is raw little-endian bytes,
 // one cell per `bits / 8` of them.
-inline std::size_t string_lit_units(const Node& n) {
+inline std::size_t string_lit_units(const ::target::TargetInfo& ti,
+                                    const Node& n) {
     int bits = 8;
     bool sgn = true;
-    char_lit_element_shape(n, bits, sgn);
+    char_lit_element_shape(ti, n, bits, sgn);
     const std::size_t stride = static_cast<std::size_t>(bits) / 8;
     return stride ? n.text.size() / stride : n.text.size();
 }
@@ -346,13 +346,13 @@ inline std::size_t string_lit_units(const Node& n) {
 // ([dcl.init.string]/3 value-initialises the rest). A literal too
 // long for the array is truncated here — the ill-formed case
 // ([dcl.init.string]/2) has no validate pass yet.
-inline std::vector<std::int64_t> string_lit_array_cells(const Node& lit,
-                                                        std::size_t len) {
+inline std::vector<std::int64_t> string_lit_array_cells(
+        const ::target::TargetInfo& ti, const Node& lit, std::size_t len) {
     int bits = 8;
     bool sgn = true;
-    char_lit_element_shape(lit, bits, sgn);
+    char_lit_element_shape(ti, lit, bits, sgn);
     const std::size_t stride = static_cast<std::size_t>(bits) / 8;
-    const std::size_t units = string_lit_units(lit);
+    const std::size_t units = string_lit_units(ti, lit);
     std::vector<std::int64_t> cells(len, 0);
     for (std::size_t k = 0; k < units && k < len; ++k) {
         std::uint64_t raw = 0;
@@ -4216,8 +4216,8 @@ private:
             || !expr->type->pointee
             || expr->type->pointee->kind != TypeKind::Int) return false;
         // The literal's payload holds one code unit per element of the
-        // character kind's storage size on the target (the lexer's
-        // encoding, D12, agrees with both x86 descriptions).
+        // character kind's storage size on the target (D12: the lexer
+        // encodes with that same size, lexer/literal_encoding.h).
         const std::size_t eb = ti.int_rep(expr->type->pointee->int_.kind).size;
         return eb > 0 && expr->text.size() % eb == 0;
     }

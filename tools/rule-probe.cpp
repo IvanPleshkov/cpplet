@@ -152,9 +152,11 @@ int main(int argc, char** argv) {
                               std::move(source->path),
                               std::move(source->contents));
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-    LiteralEscapeResolver resolver(diagnostics, input);
+    LiteralEscapeResolver resolver(diagnostics, input,
+                                   target::default_target().info);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-    StringLiteralConcatenator concatenator(diagnostics, input);
+    StringLiteralConcatenator concatenator(diagnostics, input,
+                                           target::default_target().info);
     const std::vector<PreprocessedToken> concatenated =
         concatenator.run(resolved);
     TokenLexer token_lexer(diagnostics, input);

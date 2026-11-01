@@ -2989,7 +2989,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             if (!n.ud_suffix.empty()) return false;
             // #1228 / #2098: identity uses the same complete code-unit
             // value as constant evaluation and runtime lowering.
-            const auto value = ast_literals::character_value(n);
+            const auto value = ast_literals::character_value(n, *c.target_info);
             if (!value) return false;
             out += std::to_string(*value);
             return true;

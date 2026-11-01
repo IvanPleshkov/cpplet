@@ -631,7 +631,7 @@ TypePtr Lowerer::deduced_array_type(const Node& t, const Node* init) {
         // units: `const char* a[] = {"abc"}` is an array of ONE
         // pointer ([dcl.init.aggr]) and falls through to the list arm.
         return module_->types.array_of(
-            elem, static_cast<std::uint32_t>(string_lit_units(*lit) + 1));
+            elem, static_cast<std::uint32_t>(string_lit_units(module_->target.info, *lit) + 1));
     }
     if (init && init->kind == NodeKind::InitList) {
         return module_->types.array_of(

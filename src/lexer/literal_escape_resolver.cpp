@@ -1,5 +1,6 @@
 #include "lexer/literal_escape_resolver.h"
 
+#include "lexer/literal_encoding.h"
 #include "lexer/named_character_table.h"
 #include "lexer/utf8_codec.h"
 
@@ -10,17 +11,6 @@
 #include <utility>
 
 namespace {
-
-// Element width (bytes per code unit) for each literal prefix. The value
-// determines how content code points and numeric escape values are encoded
-// into the result. We pick wchar_t width = 4 (32-bit) for portability;
-// WASM has no native wchar_t so any choice is implementation-defined.
-int element_width(std::string_view prefix) {
-    if (prefix == "u")  return 2;  // char16_t,  UTF-16 LE
-    if (prefix == "U")  return 4;  // char32_t,  UTF-32 LE
-    if (prefix == "L")  return 4;  // wchar_t,   UTF-32 LE (our choice)
-    return 1;                       // "" or "u8", UTF-8 bytes
-}
 
 void append_le(std::string& out, std::uint32_t value, int width) {
     for (int b = 0; b < width; ++b) {
@@ -65,8 +55,9 @@ int hex_digit_value(char c) {
 }  // namespace
 
 LiteralEscapeResolver::LiteralEscapeResolver(Diagnostics& diagnostics,
-                                             std::string_view file_path)
-    : diagnostics_(diagnostics), file_path_(file_path) {}
+                                             std::string_view file_path,
+                                             const target::TargetInfo& ti)
+    : diagnostics_(diagnostics), file_path_(file_path), ti_(ti) {}
 
 std::vector<PreprocessedToken> LiteralEscapeResolver::run(
     const std::vector<PreprocessedToken>& input) {
@@ -109,7 +100,23 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
         && lexeme[prefix_end - 1] == 'R';
     const std::string_view encoding_prefix =
         lexeme.substr(0, is_raw ? prefix_end - 1 : prefix_end);
-    const int width = element_width(encoding_prefix);
+    // D12 (#2300 T4) — the code unit is the target's size of the prefix's
+    // character kind (lexer/literal_encoding.h): UTF-8 / UTF-16 / UTF-32 by
+    // that size; numeric escapes are encoded in it.
+    const int width = literal_encoding::code_unit_bytes(encoding_prefix, ti_);
+    if (width == 0) {
+        DiagnosticLocation dloc;
+        dloc.file = std::string(file_path_);
+        dloc.line = lexeme_loc.line;
+        dloc.column = lexeme_loc.column;
+        diagnostics_.error(std::move(dloc),
+                           "no literal encoding for the target's "
+                               + std::to_string(ti_.int_rep(
+                                     literal_encoding::prefix_kind(encoding_prefix))
+                                     .size)
+                               + "-byte code unit");
+        return std::string(lexeme);
+    }
 
     // Find the closing quote by an escape-aware forward scan so that any
     // user-defined-literal suffix (`"hello"_s`) past the closing quote is

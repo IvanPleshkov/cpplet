@@ -247,7 +247,7 @@ struct Checker {
                 return r;
             case NodeKind::CharLit:
                 if (!e->ud_suffix.empty()) return r;
-                if (const auto value = ast_literals::character_value(*e)) {
+                if (const auto value = ast_literals::character_value(*e, st.target_info())) {
                     r.value = *value;
                     r.known = true;
                 }

@@ -3465,7 +3465,7 @@ void Lowerer::emit_string_lit_array_init(IrNode& block, const Node& lit,
                                          const Node& src) {
     TypePtr elem_type = array_type->array.elem;
     const std::vector<std::int64_t> cells =
-        string_lit_array_cells(lit, array_type->array.size);
+        string_lit_array_cells(module_->target.info, lit, array_type->array.size);
     for (std::size_t k = 0; k < cells.size(); ++k) {
         auto subscript = make_node(IrKind::Subscript, src);
         subscript->type = elem_type;
@@ -3496,7 +3496,7 @@ IrNodePtr Lowerer::build_string_lit_array_value(const Node& lit,
                                                 TypePtr array_type) {
     TypePtr elem_type = array_type->array.elem;
     const std::vector<std::int64_t> cells =
-        string_lit_array_cells(lit, array_type->array.size);
+        string_lit_array_cells(module_->target.info, lit, array_type->array.size);
     auto arr = make_node(IrKind::Construct, lit);
     arr->class_ref = nullptr;
     arr->type = array_type;

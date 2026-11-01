@@ -2753,7 +2753,7 @@ private:
     template <class Cells>
     void string_const_cells(const IrNode& n, TypePtr char_t, Cells& out) {
         // One payload code unit per element of the character kind's
-        // storage size on the target (the lexer's encoding, D12).
+        // storage size on the target (D12: the lexer's encoding uses it).
         std::size_t eb = 1;
         if (char_t && char_t->kind == TypeKind::Int)
             eb = tinfo().int_rep(char_t->int_.kind).size;

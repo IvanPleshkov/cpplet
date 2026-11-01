@@ -162,8 +162,9 @@ bool stamp_int_literal_kind(Node& lit, target::IntKind k);
 // [lex.ccon] / [lex.string]: the type of a character literal, and of the
 // elements of a string literal, from its encoding prefix (which the lexer
 // stashes on `keyword_id`): none `char`, `L` `wchar_t`, `u8` `char8_t`,
-// `u` `char16_t`, `U` `char32_t`. The TYPE only — the bytes of the
-// lexer's payload are an encoding of their own (D12 of the inventory).
+// `u` `char16_t`, `U` `char32_t` (`ast_literals::character_kind`, the
+// one mapping). The TYPE only — the payload's code units are the target's
+// size of that kind (D12, lexer/literal_encoding.h).
 target::IntKind character_literal_kind_of(const Node& lit);
 
 // [lex.fcon]/1: a floating literal's type from its suffix (`f` float,

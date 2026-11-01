@@ -382,7 +382,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
 // Use the same code-unit value as runtime lowering and registry keys.
 FoldedValue eval_char_literal(const target::TargetInfo& ti, const Node& lit) {
     if (!lit.ud_suffix.empty()) return {};
-    const auto value = ast_literals::character_value(lit);
+    const auto value = ast_literals::character_value(lit, ti);
     if (!value) return {};
     // The literal's type ([lex.ccon]: its encoding prefix), promoted
     // ([conv.prom]/1-2 — the folder carries promoted types only).

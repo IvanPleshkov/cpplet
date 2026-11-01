@@ -907,7 +907,10 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     }
     if (t->kind == NodeKind::CharLit) {
         if (!t->ud_suffix.empty()) return false;
-        const auto value = ast_literals::character_value(*t);
+        // The code unit, zero-extended: this speller has no target (a
+        // character's signedness is a target fact), and the conversion-
+        // function-id it spells is compared only with itself (#1223).
+        const auto value = ast_literals::character_code_unit(*t);
         if (!value) return false;
         out += std::to_string(*value);
         return true;

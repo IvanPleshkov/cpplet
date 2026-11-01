@@ -206,7 +206,7 @@ IrNodePtr Lowerer::try_lower_udl(const Node& n) {
 
     if (string_form) {
         auto len = make_node(IrKind::IntConst, n);
-        len->int_value = static_cast<std::int64_t>(string_lit_units(n));
+        len->int_value = static_cast<std::int64_t>(string_lit_units(module_->target.info, n));
         len->type = target->params[1]->type;
         auto call = make_node(IrKind::Call, n);
         call->callee = target;
@@ -289,7 +289,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::CharLit: {
             // Phase 5 stores an entire code unit in little-endian bytes.
             // Share its value with constant evaluation and key spelling.
-            const auto value = ast_literals::character_value(n);
+            const auto value = ast_literals::character_value(n, module_->target.info);
             if (!value) return placeholder(n, "unsupported character literal");
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = *value;
@@ -313,13 +313,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // resolved, adjacent literals concatenated) and
             // stored as raw little-endian bytes — one byte per
             // code unit for char / u8, two bytes for char16_t,
-            // four bytes for wchar_t (our chosen width) / char32_t.
+            // the TARGET's size of wchar_t / char32_t (D12).
             // The element type comes from the source prefix
             // stashed on `keyword_id` (see `wrap_token_as_node`
             // and the `string-literal` rule).
             int char_bits = 8;
             bool char_is_signed = true;
-            char_lit_element_shape(n, char_bits, char_is_signed);
+            char_lit_element_shape(module_->target.info, n, char_bits,
+                                   char_is_signed);
             auto out = make_node(IrKind::StringConst, n);
             out->text = n.text;
             // Stash the element width on the IR node so the
@@ -2190,7 +2191,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     operand_type = module_->types.array_of(
                         character_literal_type(op),
                         static_cast<std::uint32_t>(
-                            string_lit_units(op) + 1));
+                            string_lit_units(module_->target.info, op) + 1));
                 } else {
                     IrNodePtr operand_ir = lower_expr(op);
                     if (operand_ir) operand_type = operand_ir->type;
@@ -2539,7 +2540,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             return static_cast<std::int64_t>(expr.int_value);
         case NodeKind::CharLit:
             if (!expr.ud_suffix.empty()) return std::nullopt;
-            return ast_literals::character_value(expr);
+            return ast_literals::character_value(expr, module_->target.info);
         case NodeKind::BoolLit:
             return expr.keyword_id == KeywordId::True
                 ? std::int64_t{1} : std::int64_t{0};
@@ -2915,7 +2916,7 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
     }
     if (init.kind == NodeKind::CharLit) {
         if (!init.ud_suffix.empty()) return nullptr;
-        const auto value = ast_literals::character_value(init);
+        const auto value = ast_literals::character_value(init, module_->target.info);
         if (!value) return nullptr;
         auto out = make_node(IrKind::IntConst, loc_src);
         out->int_value = *value;

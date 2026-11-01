@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "preprocessor/preprocessed_token.h"
+#include "target/target.h"
 
 #include <deque>
 #include <string>
@@ -21,8 +22,11 @@ public:
     // outlive the resolver. Typically points at the compilation unit's input
     // path; locations from included files report that line/column under this
     // path (we don't yet carry per-token file information across the
-    // preprocessor boundary).
-    LiteralEscapeResolver(Diagnostics& diagnostics, std::string_view file_path);
+    // preprocessor boundary). `ti`: the compilation's target — a code
+    // unit is the size of the prefix's character kind there (D12,
+    // lexer/literal_encoding.h); it must outlive the resolver.
+    LiteralEscapeResolver(Diagnostics& diagnostics, std::string_view file_path,
+                          const target::TargetInfo& ti);
 
     std::vector<PreprocessedToken> run(const std::vector<PreprocessedToken>& input);
 
@@ -33,5 +37,6 @@ private:
 
     Diagnostics& diagnostics_;
     std::string_view file_path_;
+    const target::TargetInfo& ti_;
     std::deque<std::string> resolved_storage_;
 };

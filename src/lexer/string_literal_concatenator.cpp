@@ -1,5 +1,7 @@
 #include "lexer/string_literal_concatenator.h"
 
+#include "lexer/literal_encoding.h"
+
 #include "lexer/utf8_codec.h"
 
 #include <cstdint>
@@ -28,13 +30,6 @@ LiteralParts split_literal(std::string_view lexeme) {
     return {lexeme.substr(0, open),
             lexeme.substr(open + 1, close - (open + 1)),
             lexeme.substr(close + 1)};
-}
-
-int element_width(std::string_view prefix) {
-    if (prefix == "u")  return 2;
-    if (prefix == "U")  return 4;
-    if (prefix == "L")  return 4;
-    return 1;
 }
 
 // Read one element from `content` starting at `i` at the given width and
@@ -73,8 +68,9 @@ std::string_view common_prefix(std::string_view a, std::string_view b) {
 }  // namespace
 
 StringLiteralConcatenator::StringLiteralConcatenator(
-    Diagnostics& diagnostics, std::string_view file_path)
-    : diagnostics_(diagnostics), file_path_(file_path) {}
+    Diagnostics& diagnostics, std::string_view file_path,
+    const target::TargetInfo& ti)
+    : diagnostics_(diagnostics), file_path_(file_path), ti_(ti) {}
 
 std::vector<PreprocessedToken> StringLiteralConcatenator::run(
     const std::vector<PreprocessedToken>& input) {
@@ -99,7 +95,7 @@ std::string StringLiteralConcatenator::merge_lexemes(
     const LiteralParts l = split_literal(left.lexeme);
     const LiteralParts r = split_literal(right.lexeme);
     const std::string_view target_prefix = common_prefix(l.prefix, r.prefix);
-    const int target_width = element_width(target_prefix);
+    const int target_width = literal_encoding::code_unit_bytes(target_prefix, ti_);
     // Same merging rule for ud-suffixes: equal suffix or only one present.
     // Mismatched non-empty suffixes are ill-formed per [lex.string]; we
     // keep the first as a best-effort placeholder.
@@ -136,8 +132,12 @@ std::string StringLiteralConcatenator::merge_lexemes(
     result.append(target_prefix);
     result.push_back('"');
 
+    // D12 (#2300 T4) — every width is the target's code unit for its prefix
+    // (lexer/literal_encoding.h). A width with no encoding form (0) was
+    // already reported by phase 5, which left that literal unencoded: copy
+    // it, never re-encode through a guessed width.
     auto append_re_encoded = [&](std::string_view content, int from_width) {
-        if (from_width == target_width) {
+        if (from_width == target_width || from_width == 0 || target_width == 0) {
             result.append(content);
             return;
         }
@@ -150,8 +150,8 @@ std::string StringLiteralConcatenator::merge_lexemes(
         }
     };
 
-    append_re_encoded(l.content, element_width(l.prefix));
-    append_re_encoded(r.content, element_width(r.prefix));
+    append_re_encoded(l.content, literal_encoding::code_unit_bytes(l.prefix, ti_));
+    append_re_encoded(r.content, literal_encoding::code_unit_bytes(r.prefix, ti_));
 
     result.push_back('"');
     result.append(target_ud_suffix);

@@ -1,5 +1,7 @@
 #include "semantics/builtin_kinds.h"
 
+#include "parser/literal_value.h"
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -401,13 +403,8 @@ bool stamp_int_literal_kind(Node& lit, IntKind k) {
 }
 
 IntKind character_literal_kind_of(const Node& lit) {
-    switch (lit.keyword_id) {
-        case KeywordId::WCharT:  return IntKind::WChar;
-        case KeywordId::Char8T:  return IntKind::Char8;
-        case KeywordId::Char16T: return IntKind::Char16;
-        case KeywordId::Char32T: return IntKind::Char32;
-        default:                 return IntKind::Char;
-    }
+    // THE prefix -> kind mapping lives with the payload decoder (D12).
+    return ast_literals::character_kind(lit);
 }
 
 std::optional<FloatKind> floating_literal_kind_of(const Node& lit) {
