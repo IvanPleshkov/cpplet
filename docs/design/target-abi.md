@@ -532,11 +532,7 @@ public:
 };
 class ItaniumCXXABI final : public CXXABI {
 public:
-    struct Params {   // documented variants are parameters, not subclasses
-        enum class VirtualFlag : uint8_t { InPtr, InAdj };   // x86 / ARM PMF
-        VirtualFlag member_function_virtual_flag = VirtualFlag::InPtr;
-    };
-    ItaniumCXXABI(const TargetInfo&, Params);
+    explicit ItaniumCXXABI(const TargetInfo&);
     ...
 };
 }
@@ -545,7 +541,13 @@ public:
 A `Target` owns its `CXXABI` (`Target::cxx_abi()`; `Target(TargetInfo,
 CXXABIKind)` builds it in place, so a `Target` is neither copyable nor
 movable — the ABI reads its `info`). Both x86 descriptions are
-`CXXABIKind::Itanium` with the default `Params`. `SymbolTable::cxx_abi()`
+`CXXABIKind::Itanium`. Itanium's documented variants (the 32-bit ARM
+member-function-pointer encoding — the virtual flag in `adj`, not `ptr` —
+the AArch64 array cookie, arm64 Darwin's C++11-POD tail-padding rule) are
+to be PARAMETERS of `ItaniumCXXABI`, never subclasses — each declared with
+its first consumer (review N6 removed a `Params` member that nothing read:
+no variant read today differs between the two x86 descriptions).
+`SymbolTable::cxx_abi()`
 reaches it from semantics, `module_->target.cxx_abi()` from the IR; there
 is still no default and no process-global target.
 
@@ -570,7 +572,8 @@ the sketch, each deliberate):
   but does not raise the alignment) and `align_req` (the member's
   `alignas`); a bit-field's `type` is its DECLARED type, the allocation
   unit (an enumeration's underlying kind). **`RecordShape`** adds the
-  class's own `align_req`. An **anonymous struct / union member** is a
+  class's own `align_req` and **`ClassDeclFacts`** (review B1, below). An
+  **anonymous struct / union member** is a
   `Record` member of its own (its members are the class's,
   [class.union.anon]) — the IR used to flatten an anonymous union into
   the class and lay an anonymous struct's members out as the class's own.
@@ -615,11 +618,31 @@ corpus oracles agree with it):
   does not raise the alignment; a union bit-field occupies its width
   rounded to bytes; the `BitFieldPolicy` of the description is asked, and
   a policy other than SysV gets no layout rather than the SysV answer;
+- "POD for the purpose of layout" — whose tail padding is NOT lent to
+  what follows — is the ABI's rule, applied in the engine
+  (`itanium_pod_for_layout`, review B1): Itanium 1.1's C++03 POD (TC1) —
+  an aggregate (no user-declared constructor, no private / protected
+  non-static data member, no base, no virtual function) with no member of
+  non-POD class type (or array thereof) or of reference type, no
+  user-defined copy assignment or destructor, and no bit-field wider than
+  its type. The caller states the declaration's facts
+  (`target::ClassDeclFacts`: a user-declared constructor, a user-provided
+  copy assignment / destructor, a non-public or reference data member, a
+  default member initializer) through ONE function,
+  `semantics::class_decl_facts` (intrinsics.cpp) — the AST reads it and
+  the IR's `Class::decl_facts` is stamped from it; the engine reads bases,
+  the vptr, member records' own verdict (`RecordLayout::pod_for_layout`)
+  and bit-field widths from the shape. The first cut used arm64 Darwin's
+  C++11 reading (standard-layout and trivial — the predicate #785 had
+  verified against Apple clang), so a class with a base or only private /
+  protected members kept tail padding g++ and clang on Linux reuse
+  (`struct P7 : E { int i; char c; }; struct D7 : P7 { char d; }` was 12,
+  not 8, in the concept atom and the static_assert alike);
 - the rest unchanged: empty bases and empty `[[no_unique_address]]`
   members at 0 unless a same-type empty subobject is there, a non-empty
-  potentially-overlapping member occupying max(dsize, nvsize), the
-  POD-for-layout tail-padding rule, `alignas`, every scalar's size and
-  member alignment (`record_field_align`) and the vptr from `TargetInfo`.
+  potentially-overlapping member occupying max(dsize, nvsize), `alignas`,
+  every scalar's size and member alignment (`record_field_align`) and the
+  vptr from `TargetInfo`.
 
 **Both callers build the shape; neither computes a layout.**
 
@@ -631,8 +654,8 @@ corpus oracles agree with it):
   anonymous struct / union member as a member record
   (`Field::anon_anchor`, `Class::anon_records`, stamped by
   `flatten_class_fields`); `is_union` from the ClassDecl, `is_dynamic`
-  from the vtable / virtual subobjects, `pod_for_layout` from
-  `Class::pod_for_layout`. The answer is mapped back onto the flattened
+  from the vtable / virtual subobjects, the declaration facts from
+  `Class::decl_facts`. The answer is mapped back onto the flattened
   `fields` (virtual-base slots by record, base slots by index, members
   through their anonymous records). `type_byte_size` /
   `type_byte_align` / `field_byte_offset` / `precompute_class_layouts`
@@ -643,8 +666,8 @@ corpus oracles agree with it):
   their `alignas` / `[[no_unique_address]]` / bit-field width folded by
   the one folder, member types through pinned aliases and enumerations'
   underlying types, anonymous members as member records,
-  `class_is_pod_for_layout` (the predicate `Class::pod_for_layout` is
-  stamped from), dynamic when a member is `virtual` or a base is dynamic
+  `class_decl_facts` (what `Class::decl_facts` is stamped from), dynamic
+  when a member is `virtual` or a base is dynamic
   or virtual. Cached per class Declaration on the SymbolTable
   (`ast_layout_cache()`). Anything it cannot state exactly answers -1.
   Its callers: constraint.cpp's `fold_sizeof_in_place` (every `requires`
@@ -704,6 +727,57 @@ builds `CallExpr(__builtin_offsetof, ArgList(type, designator))`.
 
 Decisions (T4):
 
+- **POD for the purpose of layout follows g++ where the Linux oracles
+  split** (review B1, §0 decision 3). A "user-defined" copy assignment /
+  destructor is a user-PROVIDED one (a defaulted or deleted one keeps the
+  class POD; both oracles agree), a move assignment, an `operator=`
+  template or `operator=(int)` is not a copy assignment, but a
+  "user-declared constructor" is ANY constructor the class declares — a
+  defaulted / deleted one included: `struct P3 { int i; char c; P3() =
+  default; }` is non-POD (g++ reuses its tail padding, `D : P3 { char d;
+  }` is 8; clang 18 reads "user-provided" and says 12). A capturing
+  closure type is not an aggregate, yet g++ lays it out as POD (a class
+  derived from `[a, c]{…}` keeps its tail padding; clang does not): no
+  fact marks a closure. The corpus pins g++'s answer and checks clang's
+  under `__clang__` (`target_t4_review_b1_pod_for_layout`); three #785
+  unit tests that pinned Apple clang's arm64 answers
+  (`class_layout_padding_alignment`, `layout_pod_tail_padding_reuse`,
+  `layout_nua_dsize_ctor_template`) now pin the x86_64 Linux ones, each
+  row re-read from g++ and clang.
+- **`alignas` has ONE reader** (review B2): `semantics::read_alignas`
+  (semantics/ast_layout.h) reads the specifier's operand list for both
+  describers — each operand a type (`alignof`, through the describer's
+  own representation and so the one engine) or a constant (the
+  describer's folder); a substituted pack is one operand per element and
+  the strictest wins; `alignas(0)` asks for nothing; an operand that does
+  not evaluate, an unexpanded pack or an invalid alignment leaves the
+  class with NO layout (the IR's `align_req` -1), never the 0 ("ignore")
+  the IR's own reader answered — `template <class... Ts> struct
+  alignas(Ts...) H3` was aligned 1 in the IR, 8 in the concept atom. (A
+  NON-type pack is read the same way, as clang does; g++ 13 answers its
+  last element, a g++ defect the corpus does not pin.)
+- **Layout attributes and pragmas the engine does not model are
+  refused** (review N1): `[[gnu::packed]]`, `[[gnu::aligned(N)]]`,
+  `ms_struct`, `gcc_struct` (any spelling, parser/layout_attributes.h) on
+  a class — recorded on the ClassDecl
+  (`Node::unmodelled_layout_attribute`; the class-decl rule used to
+  discard every class-head attribute) — or on a member give the class NO
+  layout in both describers, so every `sizeof` / `alignof` / `offsetof`
+  of it is a loud error; `#pragma pack` / `#pragma ms_struct` (and their
+  `_Pragma` forms) are preprocessor errors. Before, all of them were
+  silently ignored (`struct [[gnu::packed]] { char c; long long i; }` was
+  16 / 8 with `i` at 8; g++ 9 / 1, `i` at 1). Modelling them (a field-
+  alignment cap in the engine and a pragma channel from the preprocessor)
+  is a separate step; the GNU `__attribute__((…))` syntax does not parse
+  at all yet (#2333).
+- **`offsetof` reaches only into the object** (review N2): a designator
+  through a reference member (`r.x`) or naming a bit-field is reported as
+  an error at the call (g++ rejects both), never folded through the
+  reference.
+- **An unresolvable base is no layout** (review N5): the IR used to drop
+  a null `Class::bases` entry from the shape and lay the class out
+  without it.
+
 - **The engine is complete Itanium for what the shapes say; the
   description is the caller's.** A shape the caller cannot state exactly
   is refused there (the AST answers -1; the IR's class gets no layout),
@@ -721,6 +795,11 @@ Decisions (T4):
   complete object's byte anchor (#2065, T7) — the layout is right, the
   executor's `(char*)(B*)&d - (char*)&d` reads 0.
 - **`compilation_supports` opens every dump mode for i386** (§7).
+- **Refusals filed, not fixed** (review N3 / N4): the AST description
+  gives up on a `decltype(…)` member and on a `typename U::type` member of
+  an instance (#2331), and the IR on a named member of an unnamed class
+  inside an anonymous union (#2332) — each loud (an unfolded `offsetof`,
+  an undecided atom, an unknown `sizeof`), never a wrong number.
 
 ## 5. The IR becomes target-independent in identity
 
@@ -738,7 +817,8 @@ Decisions (T4):
   as THE layout entry points but take the module's target; `class_layout`
   moves into `ItaniumCXXABI::layout` and lowering builds the
   `RecordShape`. constraint.cpp's `layout_of_simple_class` builds the same
-  shape from the AST and calls the same engine.
+  shape from the AST and calls the same engine. *(Done in T4, §4 "As
+  landed (T4)": the AST's description is semantics/ast_layout.cpp.)*
 - `sizeof`/`alignof` keep folding during lowering — that is legitimate
   *because* the IR is per-target (one module = one target), the way
   clang's AST is target-specific. The claim in docs/tree_ir.md that the IR
@@ -1032,14 +1112,18 @@ stages are all target-correct — the five token dumps, `--dump-ast`,
 (and `build` without a dump mode, which executes) until T5 / T7, and the
 phases-1-3 stub (not a compilation). tools/target-corpus-cpplet.sh, run
 by tools/target-oracle.sh and so by CI (with `CPPLET_UNTYPED_STRICT=1`),
-runs every `target_t*.in` under `--target=i386-unknown-linux-gnu` in each
-of the 11 accepted modes and requires exit 0 — `--dump-tree-ir` checks
-every static_assert, so each i386 expectation is held to cpplet's own
-answer — honours `.skip` (a stale one FAILS) and asserts both refusals.
-tests/unit/driver/target_* pin the accepted and the refused modes. The
-decision rests on that run: with the gate open, all 32 corpus files (the
-T4 ones included) pass all 11 modes for i386 except the one `.skip`ped
-under its own issue (#2301), and a deliberately wrong (x86_64)
+runs every `target_t*.in` for every non-default triple of the registry
+(read from the driver, not spelled — review N7) in each of the 11
+accepted modes and requires exit 0 — `--dump-tree-ir` checks every
+static_assert, so each i386 expectation is held to cpplet's own answer —
+holds a `_diagnosed` file (a construct cpplet refuses) to its pinned exit
+and diagnostics under `--dump-tree-ir`, honours `.skip` (a stale one
+FAILS) and asserts both refusals. tests/unit/driver/target_* pin the
+accepted and the refused modes. The decision rests on that run: with the
+gate open, all 37 corpus files (the T4 ones and the review's included)
+pass all 11 modes for i386 — or, for the three `_diagnosed` ones, are
+refused exactly as on x86_64 — except the one `.skip`ped under its own
+issue (#2301), and a deliberately wrong (x86_64)
 expectation fails under i386 (tests/unit/driver/
 target_i386_static_assert_is_i386s). `x86_64-pc-windows-msvc` (LLP64 +
 Microsoft ABI) is the description that would prove the `CXXABI` split;
