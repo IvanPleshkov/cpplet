@@ -998,6 +998,13 @@ private:
     void resolve_one_base(Class& cls, const Node& base_spec);
 
     void flatten_class_fields(const Node& /*root*/);
+    // #2300 T4 re-review N1 — one class (its bases first), and a class a
+    // layout question names while flattening is under way (lower_collect.cpp).
+    void flatten_one_class(Class* cls);
+    void flatten_for_layout(TypePtr t);
+    bool flatten_started_ = false;
+    std::unordered_set<const Class*> flattening_;
+    std::unordered_set<const Class*> layout_ready_;
 
     void flatten_class_methods();
 

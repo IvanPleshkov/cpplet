@@ -513,17 +513,32 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
     // `bases_first_order` above (#1300): step 1 reads each direct
     // base's `virtual_subobjects`, which is only populated once that
     // base has been through this loop.
+    flatten_started_ = true;
     for (Class* cls : bases_first_order(module_->classes)) {
-        if (!cls) continue;
-        // CB-183.c — idempotency guard: a class that already has
-        // its `nv_fields` populated has been flattened; running
-        // again would double the subobject slots. The on-demand
-        // class-collection path in `try_instantiate_ctor_template`
-        // re-invokes this function after adding a single new
-        // class so the new instance picks up its layout, but the
-        // existing entries must stay untouched.
-        if (!cls->nv_fields.empty() || !cls->fields.empty()
-            || !cls->virtual_subobjects.empty()) continue;
+        if (cls) flatten_one_class(cls);
+    }
+}
+
+void Lowerer::flatten_one_class(Class* cls) {
+    {
+        // CB-183.c — idempotency guard: a class that has been
+        // flattened is not flattened again; running again would double
+        // the subobject slots. The on-demand class-collection path in
+        // `try_instantiate_ctor_template` re-invokes
+        // `flatten_class_fields` after adding a single new class so the
+        // new instance picks up its layout, but the existing entries
+        // must stay untouched. #2300 T4 re-review N1: the test is the
+        // `flattened` stamp, not "no fields yet" — an empty class has
+        // none either way — and a class being flattened (`flattening_`)
+        // is not entered twice.
+        if (cls->flattened || flattening_.count(cls)) return;
+        flattening_.insert(cls);
+        // Bases first (the walk below reads their `virtual_subobjects`):
+        // `bases_first_order` already orders the main loop so, but a
+        // class flattened ON DEMAND (`flatten_for_layout`) is reached
+        // out of that order.
+        for (Class* b : cls->bases)
+            if (b) flatten_one_class(b);
         // Step 1: compute the transitive virtual-subobject set.
         // Declaration-order DFS over the base graph; each Class*
         // recorded once (the most-derived class controls layout
@@ -871,7 +886,30 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             cls->field_union_rep.push_back(rep < 0 ? -1 : rep + nv_base);
         }
         cls->field_init_ir.resize(cls->fields.size());
+        cls->flattened = true;
+        flattening_.erase(cls);
     }
+}
+
+// #2300 T4 re-review N1 — a layout question asked WHILE classes are being
+// flattened names a class the main loop may not have reached yet (it runs
+// bases first, otherwise in collection order): `struct alignas(Q<int>) AQ`
+// with `Q<int>` collected after `AQ`, a member `alignas(Q<int>)`, a
+// `char buf[sizeof(Q<int>)]` member. Such a class has no layout yet
+// (`Class::flattened`), so flatten it — and, since its layout reads them,
+// the classes of its by-value members — before asking. Never before
+// `flatten_class_fields` began (the bases are resolved by then).
+void Lowerer::flatten_for_layout(TypePtr t) {
+    if (!flatten_started_) return;
+    while (t && t->kind == TypeKind::Array) t = t->array.elem;
+    if (!t || t->kind != TypeKind::Struct || !t->class_def) return;
+    Class* c = t->class_def;
+    if (layout_ready_.count(c)) return;
+    flatten_one_class(c);
+    if (!c->flattened) return;      // being flattened: a class containing itself
+    layout_ready_.insert(c);
+    // Its `fields` hold a slot per base and virtual base too.
+    for (const Field& f : c->fields) flatten_for_layout(f.type);
 }
 
 void Lowerer::flatten_class_methods() {
@@ -1175,6 +1213,7 @@ std::int64_t Lowerer::alignas_value(const Node& paren) {
         paren,
         [&](const Node& t) -> std::int64_t {
             TypePtr ty = lower_type(t);
+            flatten_for_layout(ty);
             return ty ? type_byte_align(module_->target, ty) : -1;
         },
         [&](const Node& e) -> std::optional<std::int64_t> {

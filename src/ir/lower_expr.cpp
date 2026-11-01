@@ -2230,6 +2230,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 }
             }
             if (!operand_type) return placeholder(n, "sizeof: type unresolved");
+            // A class not flattened yet (a `sizeof` / `alignof` asked while
+            // classes are being flattened) is flattened first — #2300 T4
+            // re-review N1.
+            {
+                TypePtr ft = operand_type;
+                while (ft && ft->kind == TypeKind::Reference) ft = ft->pointee;
+                flatten_for_layout(ft);
+            }
             std::int64_t bytes = sizeof_of_type(operand_type);
             if (bytes < 0) return placeholder(n, "sizeof: type size unknown");
             if (n.keyword_id == KeywordId::Alignof) {

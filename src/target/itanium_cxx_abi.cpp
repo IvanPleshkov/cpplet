@@ -383,9 +383,24 @@ private:
         i64 data = 0;
         i64 align = 1;
         i64 max_empty = -1;
+        // Itanium 1.1 "empty class" (unions included — the definition does
+        // not exclude them, and g++ and clang lay an empty union out as
+        // one; re-review N4): no non-static data member other than an
+        // EMPTY data member (a potentially-overlapping member of empty
+        // class type) and no unnamed bit-field other than a zero-width one.
+        // `std::is_empty` is false for every union ([meta.unary.prop]),
+        // which is a different question.
+        bool empty = true;
         for (const FieldShape& f : s_.fields) {
             i64 sz = 0;
             i64 a = 1;
+            const bool empty_member =
+                f.bit_width < 0 && f.no_unique_address
+                && f.type.kind == TypeShape::Kind::Record && !f.type.is_array
+                && f.type.record_layout && f.type.record_layout->empty;
+            if (!(empty_member
+                  || (f.bit_width == 0 && f.unnamed_bit_field)))
+                empty = false;
             if (f.bit_width >= 0) {
                 if (ti_.bitfield_policy != BitFieldPolicy::SysV) return {};
                 const SizeAlign u = element_layout(ti_, abi_, f.type);
@@ -401,13 +416,14 @@ private:
                 if (m > max_empty) max_empty = m;
             }
             if (sz > size) size = sz;
-            if (sz > data) data = sz;
+            // An empty member occupies no data (it may overlap anything).
+            if (!empty_member && sz > data) data = sz;
             if (a > align) align = a;
         }
         if (static_cast<i64>(s_.align_req) > align)
             align = static_cast<i64>(s_.align_req);
         L.valid = true;
-        L.empty = false;
+        L.empty = empty;
         L.align = align;
         L.size = align_up(size == 0 ? 1 : size, align);
         L.nvalign = align;
@@ -419,6 +435,8 @@ private:
         L.nvsize = pod ? L.size : std::max<i64>(data, 1);
         L.dsize = pod ? L.size : data;
         L.pod_for_layout = pod;
+        // An empty union is an empty subobject itself, at its offset 0.
+        if (empty && max_empty < 0) max_empty = 0;
         L.max_empty_nv = max_empty;
         L.max_empty = max_empty;
         return L;

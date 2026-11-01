@@ -1263,6 +1263,14 @@ struct Class {
     // and a member of it are refused, never laid out as an empty class.
     // Stamped by `flatten_class_fields`.
     bool incomplete = false;
+    // #2300 T4 re-review N1 — `flatten_class_fields` has built this
+    // class's `fields` (bases, members, `align_req`, `incomplete`). Until
+    // then the class has NO layout (`class_layout`), never the layout of
+    // an empty class: an unflattened class's empty `fields` is not "no
+    // members". A layout question asked while classes are being flattened
+    // (an `alignas(Q<int>)` operand, a `sizeof` in a member's array bound)
+    // flattens the class it names first (`Lowerer::flatten_for_layout`).
+    bool flattened = false;
     // docs/design/on-use-units.md — an instance class (its ClassDecl lies
     // in an InstanceRegistry tree, a per-instance closure included): its
     // NSDMIs and its lambdas' bodies are instantiated only on use.
@@ -1538,6 +1546,7 @@ struct Class {
         bool computing = false;
         std::size_t nfields = 0;
         bool dynamic = false;
+        bool flattened = false;     // the class's, when computed
         ::target::RecordShape shape;
         ::target::RecordLayout record;
         std::vector<std::unique_ptr<AnonLayout>> groups;

@@ -185,7 +185,8 @@ struct SlotMap {
 const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) {
     Class::Layout& L = cls->layout;
     const bool dynamic = class_is_dynamic(cls);
-    if (L.valid && L.nfields == cls->fields.size() && L.dynamic == dynamic)
+    if (L.valid && L.nfields == cls->fields.size() && L.dynamic == dynamic
+        && L.flattened == cls->flattened)
         return L;
     if (L.computing) {              // a class containing itself: no layout
         static const Class::Layout unknown{};
@@ -208,7 +209,10 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
     // -1: the class's alignment cannot be stated (an `alignas` that does
     // not evaluate, a layout attribute the engine does not model) — no
     // layout, never one that ignores it.
-    bool ok = cls->align_req >= 0 && !cls->incomplete;
+    // An UNFLATTENED class has no layout either (re-review N1): its empty
+    // `fields` is not yet known, not "no members" — never lay it out as
+    // an empty class.
+    bool ok = cls->flattened && cls->align_req >= 0 && !cls->incomplete;
     // The direct bases, in declaration order. A null entry is a base that
     // did not resolve (flattening gave it no slot): the class has no
     // layout, never one without that base (review N5).
@@ -358,6 +362,7 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
     L.offsets = std::move(off);
     L.nfields = n;
     L.dynamic = dynamic;
+    L.flattened = cls->flattened;
     L.valid = true;
     L.computing = false;
     return L;
