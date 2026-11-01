@@ -1,0 +1,51 @@
+// #2300 T4 re-review N-c — a closure type is laid out by g++ as POD for
+// the purpose of layout (a class deriving from it keeps the closure's tail
+// padding; clang 18 reuses it), and an INIT-capture closure is no
+// exception: the default member initializers lower_lambdas synthesises
+// for `[a = 1, c = (char)2]` are no fact of the closure's declaration
+// (`semantics::class_decl_facts`). The first review round counted them, so
+// `[a = 1, c = …]` was non-POD while `[a, c]` was POD. Expectations read
+// off g++ and clang for both triples (the split rows under `__clang__`),
+// re-checked by both (tools/target-corpus-oracle.sh). Fails on 3f28aec6.
+// Returns 42; a failing check its number (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+template <class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+
+auto L1 = [a = 1, c = (char)2]() { return a + c; };
+using LT1 = decltype(L1);
+struct DL1 : LT1 { char d; DL1() : LT1(L1) {} };
+auto L2 = [p = (long long)1, c = (char)2]() { return p + c; };
+using LT2 = decltype(L2);
+struct DL2 : LT2 { char d; DL2() : LT2(L2) {} };
+
+static_assert(sizeof(LT1) == T4(8, 8), "");
+static_assert(SizeIs<LT1, T4(8, 8)> && !SizeIs<LT1, T4(8, 8) + 1>, "");
+#if defined(__clang__)   // clang splits from g++ here
+static_assert(sizeof(DL1) == T4(8, 8), "");
+static_assert(SizeIs<DL1, T4(8, 8)> && !SizeIs<DL1, T4(8, 8) + 1>, "");
+#else
+static_assert(sizeof(DL1) == T4(12, 12), "");
+static_assert(SizeIs<DL1, T4(12, 12)> && !SizeIs<DL1, T4(12, 12) + 1>, "");
+#endif
+static_assert(sizeof(LT2) == T4(16, 12), "");
+static_assert(SizeIs<LT2, T4(16, 12)> && !SizeIs<LT2, T4(16, 12) + 1>, "");
+#if defined(__clang__)   // clang splits from g++ here
+static_assert(sizeof(DL2) == T4(16, 12), "");
+static_assert(SizeIs<DL2, T4(16, 12)> && !SizeIs<DL2, T4(16, 12) + 1>, "");
+#else
+static_assert(sizeof(DL2) == T4(24, 16), "");
+static_assert(SizeIs<DL2, T4(24, 16)> && !SizeIs<DL2, T4(24, 16) + 1>, "");
+#endif
+
+int main() {
+    if (sizeof(LT1) != T4(8, 8)) return 50;
+    if (sizeof(LT2) != T4(16, 12)) return 51;
+    return 42;
+}

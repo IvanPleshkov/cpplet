@@ -1,0 +1,46 @@
+// #2300 T4 re-review N-b — a NON-POD union lends its tail padding like a
+// non-POD class: as a `[[no_unique_address]]` member it occupies only its
+// data (the largest member, unrounded — Itanium's nvsize), so `union U {
+// int i; char c[5]; U(); }` in `DM { [[no_unique_address]] U p; char d; }`
+// leaves `d` at 5, size 8. The first review round gave a union nvsize =
+// its rounded size (`d` at 8, size 12). A POD union keeps its padding.
+// Expectations read off g++ and clang for both triples, re-checked by both
+// (tools/target-corpus-oracle.sh); every `sizeof` is also asked of the
+// concept atom. Fails on 3f28aec6. Returns 42; a failing check its number
+// (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+template <class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+
+union UCtor { int i; char c[5]; UCtor(); };
+union UPriv { private: int i; char c[5]; };
+union UPlain { int i; char c[5]; };
+template <class B> struct DM { [[no_unique_address]] B p; char d; };
+
+static_assert(sizeof(DM<UCtor>) == T4(8, 8), "");
+static_assert(SizeIs<DM<UCtor>, T4(8, 8)> && !SizeIs<DM<UCtor>, T4(8, 8) + 1>, "");
+static_assert(__builtin_offsetof(DM<UCtor>, d) == T4(5, 5), "");
+static_assert(sizeof(DM<UPriv>) == T4(8, 8), "");
+static_assert(SizeIs<DM<UPriv>, T4(8, 8)> && !SizeIs<DM<UPriv>, T4(8, 8) + 1>, "");
+static_assert(__builtin_offsetof(DM<UPriv>, d) == T4(5, 5), "");
+static_assert(sizeof(DM<UPlain>) == T4(12, 12), "");
+static_assert(SizeIs<DM<UPlain>, T4(12, 12)> && !SizeIs<DM<UPlain>, T4(12, 12) + 1>, "");
+static_assert(__builtin_offsetof(DM<UPlain>, d) == T4(8, 8), "");
+static_assert(sizeof(UCtor) == T4(8, 8), "");
+static_assert(SizeIs<UCtor, T4(8, 8)> && !SizeIs<UCtor, T4(8, 8) + 1>, "");
+static_assert(alignof(UCtor) == T4(4, 4), "");
+
+int main() {
+    if (sizeof(DM<UCtor>) != T4(8, 8)) return 50;
+    if (sizeof(DM<UPriv>) != T4(8, 8)) return 51;
+    if (sizeof(DM<UPlain>) != T4(12, 12)) return 52;
+    if (sizeof(UCtor) != T4(8, 8)) return 53;
+    if (alignof(UCtor) != T4(4, 4)) return 54;
+    return 42;
+}

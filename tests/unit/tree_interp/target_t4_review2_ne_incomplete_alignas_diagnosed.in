@@ -1,0 +1,15 @@
+// #2300 T4 re-review N-e — an incomplete class has NO layout
+// ([basic.types.general]/5), so `alignas(Inc)` of a forward-declared
+// `Inc`, a member of it, and `sizeof` of it are refused, never laid out as
+// an empty class. The IR collected `struct Inc;` as a Class with no
+// members and laid it out as `struct {}` (1 / 1), so `struct alignas(Inc)
+// S { char c; }` was silently 1 / 1 (g++ and clang reject the program).
+// Every query of `S` / `M` is now a loud error. The program is ill-formed,
+// so the oracles reject it too (tools/target-corpus-oracle.sh lists it).
+// Fails on 3f28aec6 (both asserts held: 1 / 1). Exit 1, the diagnostics.
+struct Inc;
+struct alignas(Inc) S { char c; };
+struct M { alignas(Inc) char c; };
+static_assert(alignof(S) >= 1, "");
+static_assert(sizeof(M) >= 1, "");
+int main() { return 42; }

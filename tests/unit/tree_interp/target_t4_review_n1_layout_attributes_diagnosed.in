@@ -3,9 +3,12 @@
 // the layout engine does not model them. Before the review both
 // describers silently IGNORED them: `struct [[gnu::packed]] PK { char c;
 // long long i; }` was 16 / 8 with `i` at 8 where g++ and clang say 9 / 1
-// with `i` at 1. Now a class carrying one has NO layout — every `sizeof` /
-// `alignof` / `offsetof` of it is a loud error ("could not be evaluated"),
-// never a number that ignores the attribute (parser/layout_attributes.h;
+// with `i` at 1. Now a class carrying one has NO layout — a `sizeof` /
+// `alignof` / `offsetof` of it in an expression or a static_assert is a
+// loud error ("could not be evaluated"), never a number that ignores the
+// attribute. (Inside a `requires` / concept atom the refusal leaves the
+// atom undecided, which still reads as satisfied — #2336.)
+// (parser/layout_attributes.h;
 // the class-head attribute the class-decl rule used to discard is
 // recorded on the ClassDecl). The static_asserts are g++'s and clang's
 // answers for both triples (tools/target-corpus-oracle.sh checks them);

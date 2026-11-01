@@ -1,0 +1,55 @@
+// #2300 T4 re-review R1 — a bit-field WIDER than its declared type does
+// not make a class non-POD for the purpose of layout. The Itanium ABI's
+// text says it does, but neither g++ nor clang implements that, and the
+// ABI is what the compilers implement: `struct W1 { long long x; char c;
+// char b : 9; }` keeps its tail padding, so `D : W1 { char d; }` puts `d`
+// after it. The first review round (3f28aec6) applied the text and
+// reused the padding; 1da59a74 was right. Expectations read off g++ and
+// clang for both triples (`T4(x86_64, i386)`), re-checked by both
+// (tools/target-corpus-oracle.sh), each `sizeof` also asked of the concept
+// atom. Fails on 3f28aec6. Returns 42; a failing check its number (50
+// upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+template <class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+
+struct W1 { long long x; char c; char b : 9; };
+struct W3 { int x; short b : 20; };
+struct W4 { int i; char c; char b : 9; };
+struct W5 { int i; char b : 12; };
+struct W6 { int i; char c; char b : 7; };     // not wide: POD all along
+template <class B> struct D : B { char d; };
+
+static_assert(sizeof(D<W1>) == T4(24, 16), "");
+static_assert(SizeIs<D<W1>, T4(24, 16)> && !SizeIs<D<W1>, T4(24, 16) + 1>, "");
+static_assert(__builtin_offsetof(D<W1>, d) == T4(16, 12), "");
+static_assert(sizeof(D<W3>) == T4(12, 12), "");
+static_assert(SizeIs<D<W3>, T4(12, 12)> && !SizeIs<D<W3>, T4(12, 12) + 1>, "");
+static_assert(__builtin_offsetof(D<W3>, d) == T4(8, 8), "");
+static_assert(sizeof(D<W4>) == T4(12, 12), "");
+static_assert(SizeIs<D<W4>, T4(12, 12)> && !SizeIs<D<W4>, T4(12, 12) + 1>, "");
+static_assert(sizeof(D<W5>) == T4(12, 12), "");
+static_assert(SizeIs<D<W5>, T4(12, 12)> && !SizeIs<D<W5>, T4(12, 12) + 1>, "");
+static_assert(sizeof(D<W6>) == T4(12, 12), "");
+static_assert(SizeIs<D<W6>, T4(12, 12)> && !SizeIs<D<W6>, T4(12, 12) + 1>, "");
+static_assert(sizeof(W1) == T4(16, 12), "");
+static_assert(SizeIs<W1, T4(16, 12)> && !SizeIs<W1, T4(16, 12) + 1>, "");
+static_assert(sizeof(W3) == T4(8, 8), "");
+static_assert(SizeIs<W3, T4(8, 8)> && !SizeIs<W3, T4(8, 8) + 1>, "");
+
+int main() {
+    if (sizeof(D<W1>) != T4(24, 16)) return 50;
+    if (sizeof(D<W3>) != T4(12, 12)) return 51;
+    if (sizeof(D<W4>) != T4(12, 12)) return 52;
+    if (sizeof(D<W5>) != T4(12, 12)) return 53;
+    if (sizeof(D<W6>) != T4(12, 12)) return 54;
+    if (sizeof(W1) != T4(16, 12)) return 55;
+    if (sizeof(W3) != T4(8, 8)) return 56;
+    return 42;
+}

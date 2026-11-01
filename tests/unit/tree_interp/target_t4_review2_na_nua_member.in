@@ -1,0 +1,67 @@
+// #2300 T4 re-review N-a — a `[[no_unique_address]]` member makes a class
+// non-POD for the purpose of layout under g++ (any such member); clang 18
+// judges the member's type instead. The engine follows g++ (§0 decision 3,
+// design §4): `struct P { [[no_unique_address]] E e; int i; char c; }`
+// lends its tail padding to `D : P { char d; }` (g++ 8; clang 12). The
+// first review round followed clang here while following g++ everywhere
+// else. Expectations read off g++ and clang for both triples (the split
+// rows under `__clang__`), re-checked by both (tools/target-corpus-
+// oracle.sh); every `sizeof` is also asked of the concept atom. Fails on
+// 3f28aec6. Returns 42; a failing check its number (50 upward).
+#if defined(__x86_64__)
+#define T4(x86_64, i386) (x86_64)
+#elif defined(__i386__)
+#define T4(x86_64, i386) (i386)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+template <class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+
+struct E {};
+struct Q { int i; char c; };
+struct P1 { [[no_unique_address]] E e; int i; char c; };
+struct P2 { [[no_unique_address]] Q q; char c; };
+struct P3 { int i; [[no_unique_address]] Q q; };
+template <class B> struct D : B { char d; };
+template <class B> struct DM { [[no_unique_address]] B b; char d; };
+
+#if defined(__clang__)   // clang splits from g++ here
+static_assert(sizeof(D<P1>) == T4(12, 12), "");
+static_assert(SizeIs<D<P1>, T4(12, 12)> && !SizeIs<D<P1>, T4(12, 12) + 1>, "");
+#else
+static_assert(sizeof(D<P1>) == T4(8, 8), "");
+static_assert(SizeIs<D<P1>, T4(8, 8)> && !SizeIs<D<P1>, T4(8, 8) + 1>, "");
+#endif
+#if defined(__clang__)   // clang splits from g++ here
+static_assert(__builtin_offsetof(D<P1>, d) == T4(8, 8), "");
+#else
+static_assert(__builtin_offsetof(D<P1>, d) == T4(5, 5), "");
+#endif
+#if defined(__clang__)   // clang splits from g++ here
+static_assert(sizeof(D<P2>) == T4(16, 16), "");
+static_assert(SizeIs<D<P2>, T4(16, 16)> && !SizeIs<D<P2>, T4(16, 16) + 1>, "");
+#else
+static_assert(sizeof(D<P2>) == T4(12, 12), "");
+static_assert(SizeIs<D<P2>, T4(12, 12)> && !SizeIs<D<P2>, T4(12, 12) + 1>, "");
+#endif
+static_assert(sizeof(D<P3>) == T4(16, 16), "");
+static_assert(SizeIs<D<P3>, T4(16, 16)> && !SizeIs<D<P3>, T4(16, 16) + 1>, "");
+#if defined(__clang__)   // clang splits from g++ here
+static_assert(sizeof(DM<P1>) == T4(12, 12), "");
+static_assert(SizeIs<DM<P1>, T4(12, 12)> && !SizeIs<DM<P1>, T4(12, 12) + 1>, "");
+#else
+static_assert(sizeof(DM<P1>) == T4(8, 8), "");
+static_assert(SizeIs<DM<P1>, T4(8, 8)> && !SizeIs<DM<P1>, T4(8, 8) + 1>, "");
+#endif
+static_assert(sizeof(P2) == T4(12, 12), "");
+static_assert(SizeIs<P2, T4(12, 12)> && !SizeIs<P2, T4(12, 12) + 1>, "");
+static_assert(sizeof(P3) == T4(12, 12), "");
+static_assert(SizeIs<P3, T4(12, 12)> && !SizeIs<P3, T4(12, 12) + 1>, "");
+
+int main() {
+    if (sizeof(D<P3>) != T4(16, 16)) return 50;
+    if (sizeof(P2) != T4(12, 12)) return 51;
+    if (sizeof(P3) != T4(12, 12)) return 52;
+    return 42;
+}
