@@ -284,6 +284,27 @@ Decisions (2026-10-31):
   the corpus checks. T4 (one layout engine) is the first step that can
   open a frontend mode.
 
+**As landed (T4): D12, the literal payload encoding.** A character /
+string literal of prefix P is code units of P's character kind (none
+`char`, `u8` `char8_t`, `u` `char16_t`, `U` `char32_t`, `L` `wchar_t`),
+each the target's `int_rep(kind).size` — UTF-8, UTF-16 or UTF-32 by that
+size (a 2-byte `wchar_t` is UTF-16); a size with no encoding form is an
+error, never a substitution (lexer/literal_encoding.h). Phases 5 and 6
+(`LiteralEscapeResolver`, `StringLiteralConcatenator`) take the
+compilation's `TargetInfo`; their two `element_width` hand tables are
+gone. The payload stays little-endian whatever the target's byte order:
+it is the lexer's channel to the IR, not target memory (that is the
+byte heap's, T7). Every decoder reads the same facts:
+`ast_literals::character_kind` is THE prefix -> kind mapping (semantics'
+`character_literal_kind_of` delegates to it), `character_value(lit, ti)`
+reads the unit with the kind's size and signedness on the target, and the
+IR's `char_lit_element_shape` / `string_lit_units` /
+`string_lit_array_cells` take the target. The parser's conversion-
+function-id speller has no target, and its spelling is compared only with
+itself (#1223): it spells the zero-extended code unit
+(`character_code_unit`), so `operator W<'\xff'>` is named alike on every
+target. Corpus: `target_t4_char_literals`.
+
 ### 3.2 The preprocessor publishes the target
 
 `predefine_macros` emits the GCC/Clang-compatible set: `__SIZEOF_*__`,
@@ -494,6 +515,213 @@ classifier in `TargetInfo` (FFI). These are part of the design — their
 place and shape are fixed here — but no unimplemented virtual is added to
 the code ahead of its first caller.
 
+**As landed (T4).** src/target/cxx_abi.h declares the interface with
+exactly the two questions that have a caller; the other virtuals of the
+sketch above (`vtable_layout`, `encode` / `decode`, `array_cookie_size`,
+`class_passing`, `type_info_model`) are not declared until their first
+consumer exists (T7 and later):
+
+```cpp
+namespace target {
+enum class MemberKind : uint8_t { Data, Function };
+class CXXABI {
+public:
+    virtual ~CXXABI() = default;
+    virtual RecordLayout layout(const RecordShape&) const = 0;
+    virtual ScalarRep member_pointer_rep(MemberKind) const = 0;
+};
+class ItaniumCXXABI final : public CXXABI {
+public:
+    struct Params {   // documented variants are parameters, not subclasses
+        enum class VirtualFlag : uint8_t { InPtr, InAdj };   // x86 / ARM PMF
+        VirtualFlag member_function_virtual_flag = VirtualFlag::InPtr;
+    };
+    ItaniumCXXABI(const TargetInfo&, Params);
+    ...
+};
+}
+```
+
+A `Target` owns its `CXXABI` (`Target::cxx_abi()`; `Target(TargetInfo,
+CXXABIKind)` builds it in place, so a `Target` is neither copyable nor
+movable — the ABI reads its `info`). Both x86 descriptions are
+`CXXABIKind::Itanium` with the default `Params`. `SymbolTable::cxx_abi()`
+reaches it from semantics, `module_->target.cxx_abi()` from the IR; there
+is still no default and no process-global target.
+
+The neutral description, as the real algorithm needed it (deviations from
+the sketch, each deliberate):
+
+- **A nested record is named by its `RecordShape` AND its already
+  computed `RecordLayout`** (`BaseShape{record, layout, is_virtual}`, and
+  `TypeShape::record` / `record_layout`). The engine never lays out a
+  nested record: each caller lays its records out bottom-up and caches the
+  pair where it caches classes (the IR on `Class::layout`, the AST on the
+  SymbolTable). The shape's ADDRESS is the record's identity for
+  [intro.object]/9 (two subobjects of one type never share an address).
+  A null layout is an incomplete or self-containing record: no layout.
+- **`TypeShape`** is a kind — `Int` (`IntKind`, `bool` included),
+  `Float`, `Pointer` (an address space; a reference member is a data
+  pointer), `MemberPointer` (`MemberKind`), `Record`, `Unknown` (no
+  layout) — and an ARRAY is its element with `array_count` elements: a
+  multidimensional array is laid out exactly as the flat array of its
+  innermost elements, so there is no nested array shape.
+- **`FieldShape`** adds `unnamed_bit_field` (an unnamed bit-field pads
+  but does not raise the alignment) and `align_req` (the member's
+  `alignas`); a bit-field's `type` is its DECLARED type, the allocation
+  unit (an enumeration's underlying kind). **`RecordShape`** adds the
+  class's own `align_req`. An **anonymous struct / union member** is a
+  `Record` member of its own (its members are the class's,
+  [class.union.anon]) — the IR used to flatten an anonymous union into
+  the class and lay an anonymous struct's members out as the class's own.
+- **`RecordLayout`** is `valid` plus `int64_t` quantities (-1 when not
+  valid) instead of optionals; `field_offsets` (the byte holding the
+  field's first bit) with `field_bit_offsets` (absolute, for bit-fields);
+  `base_offsets` parallel to the direct bases (a virtual base's is its
+  offset in a complete object); `vbases` — every virtual base subobject,
+  direct or indirect, as `{record, layout, offset}` in placement order —
+  instead of an index-parallel `vbase_offsets` (an indirect virtual base
+  has no index in the shape); `primary` / `primary_is_virtual` as a record
+  pointer (a virtual primary base may be an indirect one); `vptr_offset`
+  and `own_vptr`; `empty` (the Itanium empty class, EBO-eligible); and the
+  #785 empty-subobject bounds `max_empty_nv` / `max_empty`, which window
+  the on-demand [intro.object]/9 walk (the subobjects themselves are never
+  stored — an array of N empty-holding elements has N of them).
+- **`member_pointer_rep` takes no class.** No ABI described here needs
+  one, and a member pointer is sized where its class may be incomplete
+  (`struct S { void (S::*p)(); };`). The Microsoft ABI — size by the
+  class's inheritance model — adds the record with its own description.
+
+**One engine** (src/target/itanium_cxx_abi.cpp, `ItaniumCXXABI::layout`)
+is the IR's #785 algorithm (lower_type.cpp `class_layout`) moved onto the
+shapes, completed where it had been one-sided, following the ABI's text
+and, where it leaves a choice, clang's ItaniumRecordLayoutBuilder (the
+corpus oracles agree with it):
+
+- the primary base (2.4 II.3): the first non-virtual dynamic base; else
+  the first nearly empty virtual base (nvsize = a data pointer), direct or
+  indirect in inheritance-graph preorder, that is not an indirect primary
+  of another base, else the first nearly empty one — the old engine gave
+  `struct P : virtual V {}` (V nearly empty) a second vptr: 16 bytes
+  instead of 8 on x86_64; a virtual base that is the primary of a base
+  subobject is placed at that subobject's offset by the subobject that
+  CLAIMS it (clang's BaseSubobjectInfo);
+- virtual bases after the non-virtual part in inheritance-graph PREORDER
+  (the old flattening placed a virtual base's own virtual bases first);
+- SysV bit-fields: a bit-field starts at the next bit unless `(pos mod
+  alignof(T)) + width > sizeof(T)` — the old "would straddle an
+  alignment-sized unit" test put an i386 `long long : 40` after a `char`
+  at bit 32 instead of 8; width 0 aligns the next member; an unnamed one
+  does not raise the alignment; a union bit-field occupies its width
+  rounded to bytes; the `BitFieldPolicy` of the description is asked, and
+  a policy other than SysV gets no layout rather than the SysV answer;
+- the rest unchanged: empty bases and empty `[[no_unique_address]]`
+  members at 0 unless a same-type empty subobject is there, a non-empty
+  potentially-overlapping member occupying max(dsize, nvsize), the
+  POD-for-layout tail-padding rule, `alignas`, every scalar's size and
+  member alignment (`record_field_align`) and the vptr from `TargetInfo`.
+
+**Both callers build the shape; neither computes a layout.**
+
+- The IR (lower_type.cpp `class_layout`): the class's direct bases
+  (`Class::bases` / `base_is_virtual`, declaration order — an
+  unresolvable null base had no slot and has no place), its own members
+  by IR type (a scalar by kind, a pointer, a member pointer, an array, a
+  class by its own cached `Class::Layout::shape` / `record`), each
+  anonymous struct / union member as a member record
+  (`Field::anon_anchor`, `Class::anon_records`, stamped by
+  `flatten_class_fields`); `is_union` from the ClassDecl, `is_dynamic`
+  from the vtable / virtual subobjects, `pod_for_layout` from
+  `Class::pod_for_layout`. The answer is mapped back onto the flattened
+  `fields` (virtual-base slots by record, base slots by index, members
+  through their anonymous records). `type_byte_size` /
+  `type_byte_align` / `field_byte_offset` / `precompute_class_layouts`
+  and the executor's pointer stepping take the module's `Target`.
+- The AST (semantics/ast_layout.cpp): the same description from the
+  ClassDecl — base specifiers resolved as types (`class_decl_for_type`,
+  an instance only if it is already filed), non-static data members with
+  their `alignas` / `[[no_unique_address]]` / bit-field width folded by
+  the one folder, member types through pinned aliases and enumerations'
+  underlying types, anonymous members as member records,
+  `class_is_pod_for_layout` (the predicate `Class::pod_for_layout` is
+  stamped from), dynamic when a member is `virtual` or a base is dynamic
+  or virtual. Cached per class Declaration on the SymbolTable
+  (`ast_layout_cache()`). Anything it cannot state exactly answers -1.
+  Its callers: constraint.cpp's `fold_sizeof_in_place` (every `requires`
+  / concept `sizeof` AND `alignof` atom) and `__builtin_offsetof`.
+
+Deleted (file:line at a598d62b): the IR's engine, lower_type.cpp:31-531
+(`class_layout` :223 with its placement lambdas, `walk_class_empties`
+:129, `walk_type_empties` :159, `walk_comp_empties` :195, `EmptyComp`
+:186, `type_max_empty` :103, `field_layout` :86), whose algorithm now
+lives in the target layer (`type_layout` :532 stays: a scalar's size is a
+`TargetInfo` read, a class's the engine's); and the AST's
+second engine, constraint.cpp:1845-2063 (`struct ClassLayout` /
+`LayoutCtx` :1845-1850, `layout_class_decl` :1890, `layout_of_simple_class`
+:1906, `layout_of_member_type` :2013, `sizeof_of_simple_class` :2052): no
+base, nothing virtual, no `alignas`, every scalar aligned to its own size
+capped at 16 and every pointer 8/8 — wrong for i386's `long long`,
+`double` and `long double` — and an undecided atom (any class it could
+not walk) read as SATISFIED. `canonical_class_decl` and
+`names_placeholder_nttp_template` moved to ast_layout.cpp, one copy each.
+No other record-layout computation existed (grep for `class_layout`,
+`layout_of`, `align_up`, `offsetof`, empty-base logic; the constant
+folder and the key speller fold `sizeof` of builtin shapes only and leave
+a class operand unfolded — they have no symbol table — as before).
+
+**`alignof` is its own question.** Every front-end fold read a
+`SizeofExpr` / `SizeofType` as `sizeof` whatever its keyword: the concept
+atom folded `alignof(char[4])` as 4, and the constant folder and key
+speller would have folded i386's `alignof(double)` as 8. They read
+`builtin_alignof` / `builtin_sizeof_or_alignof` (builtin_kinds; an array
+aligns as its element, [expr.alignof]/3) and the concept atom
+`ast_alignof`.
+
+**#2291 — member pointers.** A pointer to member is a type of its own in
+the IR: the carrier the executor computes with (a `Pointer` to the
+member's `Function` type with `this` first; for a data member the +1-biased
+field index in the target's `ptrdiff_t` kind) decorated with
+`Type::member_of` (and `member_type` for a data member), built only by
+`TypeArena::member_function_pointer_to` / `data_member_pointer_t` — by the
+MemberPointerType arm, `&C::f` (the class whose `this` the member takes,
+[expr.unary.op]/3) and `&C::m`. Its size and alignment are
+`member_pointer_rep` — Itanium `{ptr, adj}` 16/8 on x86_64, 8/4 on i386;
+a data member pointer a `ptrdiff_t` — so `sizeof`, alignment, the layout
+of a record holding one (the shape's `MemberPointer`), `typeid`
+(`void (C::*)()` is not `void (*)(C*)`, `int C::*` is not `long`), the
+dump (`(MemberPointer C …)`) and the executor's diagnostics agree. The
+runtime representation is unchanged (the encoding is T7's).
+
+**#2297 — `offsetof`.** `__builtin_offsetof(type, member-designator)` is
+folded by the intrinsic pass (intrinsics.cpp) to a `std::size_t` literal
+from the same engine (`semantics::ast_offsetof`): a member, `m.n`,
+`a[i]`, through anonymous members and non-virtual bases; a bit-field, a
+member of a virtual base, a dependent operand or an unknown layout leaves
+the call unfolded — the loud "call target unresolved" Placeholder, never
+a guessed offset. std/cstddef's `offsetof` expands to it, as libstdc++'s
+does. Making it resolve needed no parser change: the parser already
+builds `CallExpr(__builtin_offsetof, ArgList(type, designator))`.
+
+Decisions (T4):
+
+- **The engine is complete Itanium for what the shapes say; the
+  description is the caller's.** A shape the caller cannot state exactly
+  is refused there (the AST answers -1; the IR's class gets no layout),
+  never approximated in the engine.
+- **The IR describes anonymous structs as records.** The executor's
+  storage keeps one Value per member (#685's storage model is unchanged);
+  only the offsets change, which is what `sizeof`, `offsetof` and the
+  byte anchors read.
+- **Not modelled** (one-sided, sizes stay consistent): the empty
+  subobjects of a virtual base reached only as the claimed primary of a
+  base subobject do not enter the [intro.object]/9 map (it would take an
+  empty base or empty `[[no_unique_address]]` member of a nearly empty
+  class); the target's preferred alignment (`__alignof__`, §3); a
+  derived-to-base pointer conversion in the executor still keeps the
+  complete object's byte anchor (#2065, T7) — the layout is right, the
+  executor's `(char*)(B*)&d - (char*)&d` reads 0.
+- **`compilation_supports` opens every dump mode for i386** (§7).
+
 ## 5. The IR becomes target-independent in identity
 
 - `Type`'s `IntPayload{bits, sgn}` becomes `IntKind`; `FloatPayload{bits}`
@@ -683,7 +911,20 @@ Decisions (T3):
   `static_assert(sizeof(S) == 12)` through the IR holds — T4), the
   lexer's character payload encoding is still a hand table (D12), and the
   executor cannot represent a 4-byte pointer (T5 / T7). T4 remains the
-  first step that can open a frontend mode.
+  first step that can open a frontend mode. *(Done in T4, §4 "As landed
+  (T4)" and §7: the layout is the ABI's, the literal encoding the
+  target's, and every dump mode is open for i386.)*
+
+**As landed (T4), the IR side.** `class_layout` (lower_type.cpp) no
+longer lays anything out: it describes the class to `CXXABI::layout`
+(§4 "As landed (T4)") and maps the answer onto `Class::fields`;
+`type_byte_size` / `type_byte_align` / `field_byte_offset` /
+`precompute_class_layouts` and the executor's pointer stepping
+(`ptr_elem_bytes`, `apply_bin_op`) take the module's `Target`, whose
+`TargetInfo` answers a scalar and whose `CXXABI` a class or a member
+pointer. A pointer to member is an IR type of its own (`Type::member_of`,
+#2291). IR goldens: no unit golden moved — the corpus's offsets are
+checked by static_asserts and run-time checks, not by dumps.
 - `ScalarConversionPick::unproven` (H5 r1: a tie whose candidates all
   yield ONE IR type "may be an artifact of the identity the IR type
   cannot carry") is kept: since T3 such a tie is a real one-type tie, and
@@ -781,7 +1022,26 @@ i386, cpplet's own i386 run of the corpus is the missing third leg — the
 oracles' i386 run of cpplet's std/ is what covers that triple. A file
 that pins a known compiler bug is `.skip`ped under cpplet on its issue
 and still compiled by the oracles. Execution under i386 is gated on T7 (the cell heap can't
-represent a 4-byte pointer). `x86_64-pc-windows-msvc` (LLP64 +
+represent a 4-byte pointer).
+**As landed (T4): the third leg.** `compilation_supports(target, cmd)`
+(src/driver/run.cpp) accepts a non-default target in every mode whose
+stages are all target-correct — the five token dumps, `--dump-ast`,
+`--dump-symbols`, `--dump-resolved-ast`, `--dump-instantiations`,
+`--dump-instance-symbols` and `--dump-tree-ir` (alone, with `--program`
+/ `--dump-after`, or under `cpplet build`) — and refuses `--execute`
+(and `build` without a dump mode, which executes) until T5 / T7, and the
+phases-1-3 stub (not a compilation). tools/target-corpus-cpplet.sh, run
+by tools/target-oracle.sh and so by CI (with `CPPLET_UNTYPED_STRICT=1`),
+runs every `target_t*.in` under `--target=i386-unknown-linux-gnu` in each
+of the 11 accepted modes and requires exit 0 — `--dump-tree-ir` checks
+every static_assert, so each i386 expectation is held to cpplet's own
+answer — honours `.skip` (a stale one FAILS) and asserts both refusals.
+tests/unit/driver/target_* pin the accepted and the refused modes. The
+decision rests on that run: with the gate open, all 32 corpus files (the
+T4 ones included) pass all 11 modes for i386 except the one `.skip`ped
+under its own issue (#2301), and a deliberately wrong (x86_64)
+expectation fails under i386 (tests/unit/driver/
+target_i386_static_assert_is_i386s). `x86_64-pc-windows-msvc` (LLP64 +
 Microsoft ABI) is the description that would prove the `CXXABI` split;
 it is not on the plan, but nothing in this design assumes it away.
 
@@ -798,7 +1058,7 @@ both triples from the first consumer step on.
 | **T1** | `predefine_macros`; std/ numeric headers derive from macros. | #2295, #2296 |
 | **T2** ✓ | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. *Landed (§3.1 "As landed (T2)"): src/semantics/builtin_kinds.{h,cpp}; the IR asks the same rules through `ir::int_type_of_kind` without changing IR identity; corpus `tests/unit/tree_interp/target_t2_*.in`; the driver gate stays closed for i386.* | #2289 (semantics half — and the IR's literal typing, which no longer needs T3), #2290, #2299 |
 | **T3** ✓ | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. *Landed (§5 "As landed (T3)"): the kind is the IR identity (a bit-field's width and an unfixed enumeration's promotion are decorations); every width, size, alignment and format is the module's target's, the executor's included; the IR-side rule copies (arith_conv.h, `second_standard_conversion_rank`, the shift / unary / compound-assignment arms, the IR → AST reading) call the §3.1 rules; an unfixed enumeration is stored as the ABI does and promoted by its range; corpus `tests/unit/tree_interp/target_t3_*.in`; the driver gate stays closed for i386.* | #2292, #2289 (IR identity), #2314, #2321 |
-| **T4** | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. | #2291 (size); `offsetof` (#2297) folds from this engine once `__builtin_offsetof` resolves |
+| **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
 | **T5** | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). | #2293 |
 | **T6** | Soft x87-80 and binary128. | #2294 |
 | **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |

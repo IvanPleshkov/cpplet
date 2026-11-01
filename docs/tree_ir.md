@@ -62,8 +62,13 @@ compile-time eval site).
   are asked of `TargetInfo` (`int_value_bits`, `type_byte_size`, …), and
   the contents folded from them during lowering (`sizeof`, `alignof`,
   class layouts) are that target's — legitimately, since one module is
-  lowered for one target, the way clang's AST is target-specific. IR
-  uses field indices for struct access.
+  lowered for one target, the way clang's AST is target-specific. A
+  class's layout is the target C++ ABI's (`CXXABI::layout`, the one
+  engine the front end's `requires` / `offsetof` folds ask too; #2300
+  T4): the IR only describes the class to it (lower_type.cpp
+  `class_layout`). A pointer to member is a type of its own
+  (`Type::member_of`), sized by the ABI (#2291). IR uses field indices
+  for struct access.
 - **`ir::Backend` abstract interface** with `compile_module()` +
   `evaluate(fn, args) → Value`. The interface is kept intentionally
   small so swapping in an additional backend later is mechanical —
