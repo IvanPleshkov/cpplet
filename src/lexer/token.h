@@ -165,6 +165,12 @@ struct FloatingValue {
     };
 
     double value = 0.0;
+    // #2300 T5 — the spelling rounded ONCE to IEEE binary32 (`strtof`),
+    // widened exactly: the value of an `f` / `f32` literal on a target
+    // whose `float` is IEEESingle (every description). Rounding `value`
+    // to binary32 instead would round twice, and a spelling just past a
+    // binary32 halfway point would land on the wrong neighbour.
+    double single_value = 0.0;
     Width width = Width::Double;
     std::string_view ud_suffix;      // empty when no UDL suffix
     const char* ud_spelling_begin = nullptr; // body ends at ud_suffix.data()
