@@ -2021,6 +2021,25 @@ private:
     // #2315) carries a value wrapped at the PROMOTED type under that
     // narrower type, so the type alone does not prove the value is in
     // `t`'s shape.
+    // Is `v` a floating value of `t`'s EVALUATION format (wider than t's
+    // own under FLT_EVAL_METHOD 1 / 2), i.e. a `t` carrying the excess
+    // the method allows outside binding points and casts?
+    bool keeps_excess(const Value& v, TypePtr t) const {
+        if (!t || t->kind != TypeKind::Float) return false;
+        const ::target::TargetInfo& ti = tinfo();
+        if (ti.flt_eval_method != 1 && ti.flt_eval_method != 2) return false;
+        const ::target::FloatKind tk = t->float_.kind;
+        ::target::FloatKind ek = tk;
+        if (ti.flt_eval_method == 2
+            && (tk == ::target::FloatKind::Float || tk == ::target::FloatKind::Double))
+            ek = ::target::FloatKind::LongDouble;
+        if (ti.flt_eval_method == 1 && tk == ::target::FloatKind::Float)
+            ek = ::target::FloatKind::Double;
+        if (ek == tk) return false;
+        ::target::FloatFormat pf;
+        return float_payload_format(v, pf) && pf == ti.float_format(ek);
+    }
+
     Value narrow_arith(Value v, TypePtr t) {
         if (!t) return v;
         if (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
@@ -5032,6 +5051,16 @@ private:
                     push(ev(to_bool(reg_) ? c.node : c.aux));
                     break;
                 case Ctrl::KNarrow:
+                    // A conditional is NOT a binding point (T5 review
+                    // round 2, N6): an arm carrying the excess range and
+                    // precision of the target's evaluation method (C
+                    // 5.2.4.2.2/9 — an x87 payload under a `double` type
+                    // on i386) keeps it; only a conversion to the
+                    // conditional's type happens.
+                    if (keeps_excess(reg_, c.type)) {
+                        reg_.type = c.type;
+                        break;
+                    }
                     reg_ = narrow_arith(std::move(reg_), c.type);
                     break;
                 case Ctrl::KTernaryPlace:

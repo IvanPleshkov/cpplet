@@ -1126,8 +1126,11 @@ a format is a loud "floating format not implemented" error, not double.
   `double(1ul << 63)`, `(float)ULLONG_MAX` are positive) and an integer
   of no integer type is refused, never guessed at 64 bits. Binding points
   convert to their slot's type: a namespace-scope (and `thread_local`)
-  initialiser and a conditional's result (`KNarrow`) joined VarDecl,
-  parameter, return and assignment, and `narrow_arith` converts every
+  initialiser joined VarDecl, parameter, return and assignment. A
+  conditional's result (`KNarrow`) is converted to the conditional's
+  type ([expr.cond]/7) but is NOT a binding point: a floating arm
+  carrying the evaluation method's excess keeps it (`keeps_excess`,
+  review round 2 N6). `narrow_arith` converts every
   arithmetic value — `bool` and every floating format included, with no
   `v.type == t` shortcut (a node may be typed narrower than its promoted
   value). A character cell built from a string literal, `argv`, a
@@ -1288,10 +1291,12 @@ a format is a loud "floating format not implemented" error, not double.
   constants" of `float` / `double` are evaluated in `long double`'s
   format, the exact x87 engine — `float_const_value` reads a literal's
   spelling in x87, so `0.1 == 0.1L` and `0.1 + 0.2 == 0.3` — and, by C
-  6.3.1.8/2, every binding point and every cast or conversion, to the
-  SAME type included, strips the excess (an fp -> fp cast is always a
-  `Convert`); `__builtin_bit_cast` of such a `double` sees its binary64
-  bits; negation keeps the excess. The oracles disagree: g++ -m32
+  6.3.1.8/2, an assignment, an initialisation, a parameter, a return
+  and every cast or conversion, to the SAME type included, strip the
+  excess (an fp -> fp cast is always a `Convert`); `__builtin_bit_cast`
+  of such a `double` sees its binary64 bits; negation and the
+  conditional operator keep it (`b ? 1.0 / 3 : 0.0` is the x87 value
+  under g++ -m32 — review round 2, N6). The oracles disagree: g++ -m32
   applies the method inside constant expressions, clang -m32 evaluates
   them without excess precision. cpplet follows the published method
   (g++); the corpus (target_t5_flt_eval_method, and its i386 leg

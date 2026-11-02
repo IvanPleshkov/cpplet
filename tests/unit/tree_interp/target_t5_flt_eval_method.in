@@ -42,10 +42,13 @@ static_assert(1.0 / 3 == 1.0L / 3, "the quotient in x87");
 static_assert(1.0f / 3 == 1.0L / 3, "");
 static_assert((16777216.0f + 1.0f) - 16777216.0f == 1.0f, "no binary32 rounding inside");
 static_assert(-(1.0 / 3) == -(1.0L / 3), "negation keeps the excess");
+static_assert((1.0 / 3 > 0 ? 1.0 / 3 : 0.0) == 1.0L / 3,
+              "a conditional is not a binding point: its arm keeps the excess");
 #elif __FLT_EVAL_METHOD__ == 0
 static_assert(0.1 != 0.1L, "");
 static_assert(0.1 + 0.2 != 0.3, "");
 static_assert(1.0 / 3 != 1.0L / 3, "");
+static_assert((1.0 / 3 > 0 ? 1.0 / 3 : 0.0) != 1.0L / 3, "");
 static_assert((16777216.0f + 1.0f) - 16777216.0f == 0.0f, "");
 #endif
 
