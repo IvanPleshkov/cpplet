@@ -1174,7 +1174,8 @@ implementation (T6, fixes #2294); until it lands those formats are a loud
 - **Cost** (4-core container, 3cb6f6e6 vs T5): the unit suite through
   `cpplet-test -j 4` 133.1 s vs 133.0 s (best of two; compile-bound);
   the `execute` rung (cpplet's whole pipeline interpreting a guest under
-  cpplet) 1360 s vs 1389 s, +2.1 %; a pure integer / floating arithmetic
+  cpplet) 1360 s vs 1389 s and 1423 s in two runs, +2.1 % / +4.6 %; a
+  pure integer / floating arithmetic
   loop (run/local/2300-t5/bench.cpp) +12.7 % — the 40-byte `Value` and the
   per-operand kind reads (instructions +5.6 %, the rest is memory).
 - Corpus: `tests/unit/tree_interp/target_t5_*.in` — each fails on
