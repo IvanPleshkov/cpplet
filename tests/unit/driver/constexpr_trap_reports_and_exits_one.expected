@@ -1,1 +1,1 @@
-cpplet: cps-interp: division by zero (near 10:23)
+cpplet: cps-interp: division by zero, so not allowed in a constant expression ([expr.const]/5.8) (near 10:23)
