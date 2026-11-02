@@ -23,6 +23,7 @@
 #if !defined(__cpplet__)
 #include <sys/resource.h>
 #endif
+#include "ir/arith_conv.h"
 #include "ir/callable_select.h"
 #include "ir/dump.h"
 
@@ -118,6 +119,19 @@ inline std::int64_t anchor_off(const Place& p) { return p.root ? p.off : 0; }
 // anchor the pointer carries (#645).
 inline Place place_at(Value* target, const Value& ptr) {
     return Place{target, ptr.obj_root(), ptr.obj_off()};
+}
+
+// #2300 T5 — a character cell built from a code unit's BITS: a value of
+// the element type `t` under the representation invariant (ir/wide.h),
+// i.e. the bits read in `t`'s shape. An untyped cell keeps the bits.
+inline Value char_cell(const ::target::TargetInfo& ti, TypePtr t,
+                       std::uint64_t bits) {
+    if (t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool))
+        return make_int_value(ti, t, Wide::from_u64(bits));
+    Value c;
+    c.type = t;
+    c.payload = Wide::from_u64(bits);
+    return c;
 }
 
 std::string render_type(const Type& t) {
@@ -681,7 +695,7 @@ struct Ctrl {
         KConvert, KDynCast, KTypeId, KLToR, KBinRhs, KBinComb, KAndRhs,
         KOrRhs, KUnaryVal,
         KIncDec, KAddrOf, KDeref, KAssignLhs, KAssignStore, KPlaceInit,
-        KTernary,
+        KTernary, KNarrow,
         KTernaryPlace, KCallArg,
         KFieldBase, KMemPtrIdx, KMemPtrBase,
         KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
@@ -1161,6 +1175,13 @@ public:
     // Mark this Machine as performing a compile-time (constant)
     // evaluation — see `const_eval_`.
     void set_constant_evaluation(bool on) { const_eval_ = on; }
+    // #2319 — a constant evaluation refuses the undefined behaviour a
+    // run wraps (signed overflow); see `EvalMode` (interp_ops.h).
+    EvalMode eval_mode() const {
+        EvalMode m;
+        m.constant = const_eval_;
+        return m;
+    }
     // Scheduled ctor: borrows Shared + plugged into a Scheduler that owns
     // multiple Machines (each a cooperative thread).
     Machine(const Module* m, const SymbolTable* st, Shared* shared,
@@ -1216,7 +1237,7 @@ public:
     // Acquire-on-wake: scheduler observed the cell free and flipped it
     // to held atomically before resuming us; clear the wait pointer.
     void acquire_mutex() {
-        if (wait_mutex_) { wait_mutex_->payload = std::int64_t{1}; }
+        if (wait_mutex_) { wait_mutex_->payload = Wide::from_i64(1); }
         wait_mutex_ = nullptr;
     }
     Value result_value() const { return result_; }
@@ -1534,9 +1555,31 @@ private:
             // to `constexpr` functions. Only ever turned ON here — a
             // sub-Machine spawned from a constant evaluation inherits
             // the parent's mode.
-            if (g->is_constexpr || const_evaluable_init(*g->init, true))
-                sub.set_constant_evaluation(true);
-            Value v = sub.eval_standalone(*g->init);
+            const bool constant =
+                g->is_constexpr || const_evaluable_init(*g->init, true);
+            if (constant) sub.set_constant_evaluation(true);
+            // #2325 — a namespace-scope initialiser is a binding point
+            // like any other: the global holds a value of ITS type.
+            Value v;
+            try {
+                v = narrow_arith(sub.eval_standalone(*g->init), g->type);
+            } catch (const std::runtime_error& e) {
+                // #2319 — `const_evaluable_init` only APPROXIMATES "is a
+                // constant expression": an initialiser it accepted whose
+                // evaluation hits undefined behaviour (signed overflow)
+                // is not one, so a non-`constexpr` global is dynamically
+                // initialised instead ([basic.start.static]/2), where the
+                // run's convention applies. The initialiser has no side
+                // effects to repeat (literals, arithmetic, constexpr
+                // calls), so evaluating it again is safe.
+                if (g->is_constexpr || !constant
+                    || std::string_view(e.what()).find(
+                           "in a constant expression") == std::string_view::npos)
+                    throw;
+                Machine dyn(*this, Nested{});
+                dyn.set_constant_evaluation(false);
+                v = narrow_arith(dyn.eval_standalone(*g->init), g->type);
+            }
             if (v.type) cell->type = v.type;
             // #452 — the cell is freshly default-constructed, so this
             // payload-only store is the initialiser value arriving; carry
@@ -1566,7 +1609,7 @@ private:
         if (g && g->init
             && h.thread_local_global_inited_.insert(g).second) {
             Machine sub(*this, Nested{});
-            Value v = sub.eval_standalone(*g->init);
+            Value v = narrow_arith(sub.eval_standalone(*g->init), g->type);
             if (v.type) cell->type = v.type;
             // #452 — the cell is freshly default-constructed, so this
             // payload-only store is the initialiser value arriving; carry
@@ -1609,14 +1652,18 @@ private:
     Value scalar_default(TypePtr t) {
         Value v; v.type = t;
         if (t && t->kind == TypeKind::Bool)       v.payload = false;
-        else if (t && t->kind == TypeKind::Float)  v.payload = 0.0;
+        // #2300 T5 — a floating zero in the type's own format (an
+        // unimplemented format is refused, never a host double).
+        else if (t && t->kind == TypeKind::Float)
+            return make_float_value(tinfo(), t, 0.0,
+                                    [](const std::string& m) { boom(m); });
         else if (t && t->kind == TypeKind::Pointer && t->pointee
                  && t->pointee->kind == TypeKind::Function)
             v.payload = static_cast<Function*>(nullptr);
         else if (t && (t->kind == TypeKind::Pointer
                        || t->kind == TypeKind::Reference))
             v.payload = static_cast<Value*>(nullptr);
-        else                                       v.payload = std::int64_t{0};
+        else                                       v.payload = Wide{};
         return v;
     }
 
@@ -1826,81 +1873,60 @@ private:
         return out;
     }
 
-    Value convert(const Value& v, TypePtr t, bool bitcast = false) {
+    // The one conversion of a value to type `t`. `from` is the static
+    // type of the source expression when the caller has one (a Convert's
+    // operand node; null: the value's own type) — the source integer is
+    // read in ITS shape (#2293, #2325). `bitcast` (`__builtin_bit_cast`,
+    // a union member read) reinterprets the object representation
+    // instead of converting the value.
+    Value convert(const Value& v, TypePtr t, bool bitcast = false,
+                  TypePtr from = nullptr) {
         Value out; out.type = t;
         if (!t) { out = v; out.type = t; return out; }
+        const auto fail = [](const std::string& m) { boom(m); };
         if (bitcast) {
-            const TypePtr st = v.type;
-            if (t->kind == TypeKind::Int && st && st->kind == TypeKind::Float) {
+            // The object representation of a floating value of format
+            // IEEESingle / IEEEDouble is its 32 / 64 encoding bits; an
+            // integer destination reads them in its own shape. The
+            // FORMAT is the payload's (the source) or the destination
+            // type's (the target) — never a width guessed from a type.
+            if (t->kind == TypeKind::Int) {
+                if (auto* f = std::get_if<float>(&v.payload)) {
+                    std::uint32_t b = 0;
+                    std::memcpy(&b, f, sizeof(b));
+                    return make_int_value(tinfo(), t, Wide::from_u64(b));
+                }
                 if (auto* d = std::get_if<double>(&v.payload)) {
-                    if (is_single_precision(tinfo(), st)) {
-                        float f = static_cast<float>(*d); std::uint32_t b = 0;
-                        std::memcpy(&b, &f, sizeof(b));
-                        out.payload = static_cast<std::int64_t>(b);
-                    } else {
-                        double dd = *d; std::uint64_t b = 0;
-                        std::memcpy(&b, &dd, sizeof(b));
-                        out.payload = static_cast<std::int64_t>(b);
-                    }
-                    return out;
+                    std::uint64_t b = 0;
+                    std::memcpy(&b, d, sizeof(b));
+                    return make_int_value(tinfo(), t, Wide::from_u64(b));
                 }
-            } else if (t->kind == TypeKind::Float && st
-                       && st->kind == TypeKind::Int) {
-                if (auto* i = std::get_if<std::int64_t>(&v.payload)) {
-                    if (is_single_precision(tinfo(), t)) {
-                        std::uint32_t b = static_cast<std::uint32_t>(*i);
-                        float f = 0; std::memcpy(&f, &b, sizeof(b));
-                        out.payload = static_cast<double>(f);
-                    } else {
-                        std::uint64_t b = static_cast<std::uint64_t>(*i);
-                        double d = 0; std::memcpy(&d, &b, sizeof(b));
-                        out.payload = d;
+            } else if (t->kind == TypeKind::Float) {
+                if (auto* i = std::get_if<Wide>(&v.payload)) {
+                    switch (tinfo().float_format(t->float_.kind)) {
+                        case ::target::FloatFormat::IEEESingle: {
+                            const std::uint32_t b =
+                                static_cast<std::uint32_t>(i->lo);
+                            float f = 0; std::memcpy(&f, &b, sizeof(b));
+                            out.payload = f;
+                            return out;
+                        }
+                        case ::target::FloatFormat::IEEEDouble: {
+                            const std::uint64_t b = i->lo;
+                            double d = 0; std::memcpy(&d, &b, sizeof(b));
+                            out.payload = d;
+                            return out;
+                        }
+                        default:
+                            refuse_float_format(tinfo(), t, fail);
                     }
-                    return out;
                 }
             }
         }
-        if (t->kind == TypeKind::Bool) { out.payload = to_bool(v); return out; }
-        if (t->kind == TypeKind::Float) {
-            double d = 0.0;
-            if (auto* dp = std::get_if<double>(&v.payload)) d = *dp;
-            else d = static_cast<double>(to_int(v));
-            // #1834 — every floating Value is carried as a host double,
-            // so a conversion TO `float` ([conv.double]/[conv.fpint])
-            // is where the value is rounded to single precision; without
-            // it `double(float(0.1)) == 0.1` held. `double` and
-            // `long double` keep the host double as they always did.
-            if (is_single_precision(tinfo(), t))
-                d = static_cast<double>(static_cast<float>(d));
-            out.payload = d;
-            return out;
-        }
-        if (t->kind == TypeKind::Int) {
-            std::int64_t i = to_int(v);
-            // #724 — a pointer converted to an integer answers with its
-            // ADDRESS, not `to_int`'s catch-all 0. The interpreter's
-            // addresses are the host `Value*` cells, which are unique and
-            // stable for as long as the object lives, so this keeps the
-            // one property the conversion is used for:
-            // `(size_t)p == (size_t)q` exactly when `p == q`. That is
-            // `std::hash<T*>`, and with every pointer hashing to 0 an
-            // `unordered_set<T*>` degenerated to one bucket at best.
-            if (auto* p = std::get_if<Value*>(&v.payload))
-                i = static_cast<std::int64_t>(
-                    reinterpret_cast<std::uintptr_t>(*p));
-            // The destination's value bits on the target (a bit-field's
-            // own width), wrapped in the 64-bit carrier until T5.
-            const unsigned bits = int_value_bits(tinfo(), t);
-            if (bits > 0 && bits < 64) {
-                const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
-                std::uint64_t u = static_cast<std::uint64_t>(i) & mask;
-                if (int_value_signed(tinfo(), t)) {
-                    const std::uint64_t sign = std::uint64_t{1} << (bits - 1);
-                    if (u & sign) u |= ~mask;
-                }
-                i = static_cast<std::int64_t>(u);
-            }
-            out.payload = i; return out;
+        if (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+            || t->kind == TypeKind::Float) {
+            if (convert_scalar(tinfo(), v, from, t, out, fail)) return out;
+            out = Value{}; out.type = t;
         }
         out.payload = v.payload;
         // #525 — provenance is a property of the pointer VALUE, not of
@@ -1920,15 +1946,18 @@ private:
         return out;
     }
 
-    // Land an arithmetic value in a slot whose DECLARED type is narrower
-    // than the int64 the evaluator computed in (#247). The lowerer only
-    // emits a `Convert` for a cross-category conversion
-    // (`promote_integral_if_needed`, lower_internal.h) — a same-category
-    // int→int width/sign change carries no IR node, so the truncation has
-    // to happen where the value is bound, through the one owner of the
-    // mask/sign-extend rule. `KAssignStore` does this for `x = e`; this
-    // helper is the same rule for the other three binding points:
-    // variable initialisation, by-value parameter binding and `return`.
+    // Land an arithmetic value in a slot of DECLARED arithmetic type `t`
+    // — a binding point: variable initialisation, a by-value parameter, a
+    // `return`, an assignment's store (`KAssignStore`), a namespace-scope
+    // initialiser and a conditional's result (#2325). The lowerer emits
+    // no `Convert` for a same-category conversion (`promote_integral_if_
+    // needed`, lower_internal.h) — `int` -> `unsigned char`, `double` ->
+    // `float`, `int` -> `bool` (#2315: `b += 1`) — so the binding point
+    // converts, through the one owner of the conversions (`convert`).
+    // After it the slot holds a value OF ITS TYPE: an integer wrapped to
+    // its shape, a floating value in its format (#1834, #2323: a `float`
+    // slot holds binary32), a `bool` a bool.
+    //
     // The payload guard (not a `v.type` guard) mirrors KAssignStore's:
     // an expression over a reference operand is typed `Reference(Int)`
     // while carrying a plain integer payload, and pointers / references
@@ -1936,22 +1965,22 @@ private:
     // Leaves the value (and its type) untouched when the rule doesn't
     // apply, so the non-arithmetic binding paths keep their own typing.
     //
-    // #1834 — the same rule for a `float` slot: the evaluator computes
-    // in host double, and an implicit double -> float conversion
-    // (`float f = d;`, a `float` parameter, a `float` return, `f = d`)
-    // carries no IR node, so the value is rounded to single precision
-    // here. Only a double payload is touched; `double` / `long double`
-    // slots are left as they are.
+    // No `v.type == t` shortcut: an arithmetic node lowering typed with a
+    // sub-`int` type (`bool` for the sum in a compound `+=` on a bool,
+    // #2315) carries a value wrapped at the PROMOTED type under that
+    // narrower type, so the type alone does not prove the value is in
+    // `t`'s shape.
     Value narrow_arith(Value v, TypePtr t) {
-        if (t && t->kind == TypeKind::Int
-            && (std::holds_alternative<std::int64_t>(v.payload)
-                || std::holds_alternative<bool>(v.payload)
-                || std::holds_alternative<double>(v.payload)))
-            return convert(v, t);
-        if (is_single_precision(tinfo(), t)
-            && std::holds_alternative<double>(v.payload))
-            return convert(v, t);
-        return v;
+        if (!t) return v;
+        if (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
+            && t->kind != TypeKind::Float)
+            return v;
+        if (!std::holds_alternative<Wide>(v.payload)
+            && !std::holds_alternative<bool>(v.payload)
+            && !std::holds_alternative<float>(v.payload)
+            && !std::holds_alternative<double>(v.payload))
+            return v;
+        return convert(v, t);
     }
 
     void push(Ctrl c) { ctrl_.push_back(std::move(c)); }
@@ -1987,7 +2016,7 @@ private:
             // returns a null exception_ptr there).
             out = Value{};
             if (active_exceptions_.empty()) {
-                out.payload = std::int64_t{0};
+                out.payload = Wide::from_i64(0);
                 return true;
             }
             ExcObject* o = active_exceptions_.back();
@@ -2015,7 +2044,7 @@ private:
                 }
                 o->handle = static_cast<long>(slot) + 1;
             }
-            out.payload = static_cast<std::int64_t>(o->handle);
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(o->handle));
             return true;
         }
         if (nm == "__cpplet_rethrow_exception") {
@@ -2064,7 +2093,7 @@ private:
             // signature: int __cpplet_uncaught_exceptions().
             // Backs `std::uncaught_exceptions()` ([except.uncaught]).
             out = Value{};
-            out.payload = static_cast<std::int64_t>(uncaught_count_);
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(uncaught_count_));
             return true;
         }
         // ---- Phase 6 cooperative-scheduler intrinsics ----
@@ -2076,17 +2105,17 @@ private:
             // Returns this Machine's tid as registered by the
             // Scheduler. -1 if not running under a Scheduler.
             out = Value{};
-            out.payload = static_cast<std::int64_t>(self_tid_);
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(self_tid_));
             return true;
         }
         if (nm == "__cpplet_thread_spawn") {
             // signature: int spawn(void(*fn)(void*), void* arg).
-            out = Value{}; out.payload = static_cast<std::int64_t>(-1);
+            out = Value{}; out.payload = Wide::from_i64(static_cast<std::int64_t>(-1));
             if (!sched_ || args.size() < 2) return true;
             auto* fp = std::get_if<Function*>(&args[0].payload);
             if (!fp || !*fp) return true;
             int tid = sched_spawn(**fp, {args[1]});
-            out.payload = static_cast<std::int64_t>(tid);
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(tid));
             return true;
         }
         if (nm == "__cpplet_thread_join") {
@@ -2110,7 +2139,7 @@ private:
             auto* tgt = std::get_if<Value*>(&args[0].payload);
             if (!tgt || !*tgt) return true;
             if (to_int(**tgt) == 0) {
-                (*tgt)->payload = std::int64_t{1};   // acquire
+                (*tgt)->payload = Wide::from_i64(1);   // acquire
             } else {
                 wait_mutex_ = *tgt;                  // block; scheduler retries
                 suspended_ = true;
@@ -2118,13 +2147,13 @@ private:
             return true;
         }
         if (nm == "__cpplet_mutex_try_lock") {
-            out = Value{}; out.payload = std::int64_t{0};
+            out = Value{}; out.payload = Wide::from_i64(0);
             if (args.empty()) return true;
             auto* tgt = std::get_if<Value*>(&args[0].payload);
             if (!tgt || !*tgt) return true;
             if (to_int(**tgt) == 0) {
-                (*tgt)->payload = std::int64_t{1};
-                out.payload = std::int64_t{1};       // acquired
+                (*tgt)->payload = Wide::from_i64(1);
+                out.payload = Wide::from_i64(1);       // acquired
             }
             return true;
         }
@@ -2133,7 +2162,7 @@ private:
             if (args.empty()) return true;
             auto* tgt = std::get_if<Value*>(&args[0].payload);
             if (!tgt || !*tgt) return true;
-            (*tgt)->payload = std::int64_t{0};
+            (*tgt)->payload = Wide::from_i64(0);
             return true;
         }
         if (nm == "__cpplet_set_current_frame") {
@@ -2156,8 +2185,8 @@ private:
                 if (fp && holds_list(fp->payload)) {
                     const auto& f = get_list(fp->payload);
                     if (!f.empty()
-                        && std::holds_alternative<std::int64_t>(f[0].payload))
-                        done = std::get<std::int64_t>(f[0].payload) == -1;
+                        && std::holds_alternative<Wide>(f[0].payload))
+                        done = std::get<Wide>(f[0].payload).low_i64() == -1;
                 }
             }
             out = Value{}; out.payload = done; return true;
@@ -2195,7 +2224,7 @@ private:
                 Value* fp = std::get<Value*>(args[0].payload);
                 if (fp && holds_list(fp->payload)) {
                     auto& f = get_list(fp->payload);
-                    if (!f.empty()) f[0].payload = static_cast<std::int64_t>(-1);
+                    if (!f.empty()) f[0].payload = Wide::from_i64(static_cast<std::int64_t>(-1));
                 }
             }
             out = Value{}; return true;
@@ -2210,8 +2239,8 @@ private:
             if (holds_list(fp->payload)) {
                 const auto& f = get_list(fp->payload);
                 if (!f.empty()
-                    && std::holds_alternative<std::int64_t>(f[0].payload)
-                    && std::get<std::int64_t>(f[0].payload) == -1) return true;
+                    && std::holds_alternative<Wide>(f[0].payload)
+                    && std::get<Wide>(f[0].payload).low_i64() == -1) return true;
             }
             // #1037 — a coroutine in a MEMBER function synthesises its
             // frame class INSIDE the owner (`Counter::__CoroFrame_
@@ -2290,7 +2319,7 @@ private:
                         s2.run_entry(*ueh, {std::move(ta)});
                     }
                     if (!fields.empty())
-                        fields[0].payload = static_cast<std::int64_t>(-1);
+                        fields[0].payload = Wide::from_i64(static_cast<std::int64_t>(-1));
                 }
             }
             out = sout;
@@ -2328,7 +2357,7 @@ private:
             int byte = shared_->runtime_host
                 ? shared_->runtime_host->read_stdin_byte()
                 : std::fgetc(stdin);
-            out.payload = static_cast<std::int64_t>(byte);
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(byte));
             return true;
         }
         if (nm == "__cpplet_time_now") {
@@ -2340,9 +2369,9 @@ private:
             // unit-test paths still get a real answer instead of a
             // Placeholder.
             out = Value{};
-            out.payload = shared_->runtime_host
+            out.payload = Wide::from_i64(shared_->runtime_host
                 ? static_cast<std::int64_t>(shared_->runtime_host->time_now())
-                : static_cast<std::int64_t>(std::time(nullptr));
+                : static_cast<std::int64_t>(std::time(nullptr)));
             return true;
         }
         if (nm == "__cpplet_parse_double") {
@@ -2366,9 +2395,9 @@ private:
                 text.data(), static_cast<std::int64_t>(text.size()),
                 static_cast<int>(to_int(args[2])), &consumed, &range_error);
             if (Value* res = std::get<Value*>(args[3].payload)) {
-                res[0].payload = consumed;
+                res[0].payload = Wide::from_i64(consumed);
                 res[0].set_indeterminate(false);
-                res[1].payload = static_cast<std::int64_t>(range_error);
+                res[1].payload = Wide::from_i64(static_cast<std::int64_t>(range_error));
                 res[1].set_indeterminate(false);
             }
             out = Value{};
@@ -2389,7 +2418,7 @@ private:
             // process's own `std::getenv`, so a hermetic host (and the
             // constexpr / pre-execute paths) keeps the sandbox stance.
             out = Value{};
-            out.payload = std::int64_t{-1};
+            out.payload = Wide::from_i64(-1);
             auto* env_host = shared_->runtime_host;
             if (!env_host || args.size() < 4) return true;
             const std::string key = read_str(args[0], args[1]);
@@ -2407,7 +2436,7 @@ private:
             // Report the host's FULL length, not the number of bytes
             // that fit — otherwise a truncated read looks complete and
             // the guest's retry loop never fires.
-            out.payload = got;
+            out.payload = Wide::from_i64(got);
             return true;
         }
         // Filesystem intrinsics — all bail when no host installed
@@ -2449,8 +2478,11 @@ private:
             static_cast<std::int64_t>(s.size()) < cap
                 ? static_cast<std::int64_t>(s.size()) : cap;
         for (std::int64_t k = 0; k < to_copy; ++k) {
-            Value cell; cell.payload = static_cast<std::int64_t>(s[k]);
-            base[k] = cell;
+            // #2300 T5 — the byte as a value of the destination cell's
+            // character type (its signedness is the target's, not the
+            // host `char`'s).
+            base[k] = char_cell(tinfo(), base[k].type,
+                                static_cast<std::uint8_t>(s[k]));
         }
         return static_cast<std::int64_t>(s.size());
     }
@@ -2462,56 +2494,56 @@ private:
         auto* host = shared_->runtime_host;
         out = Value{};
         if (nm == "__cpplet_fs_exists" && args.size() >= 2) {
-            out.payload = host->fs_exists(read_str(args[0], args[1]))
-                              ? std::int64_t{1} : std::int64_t{0};
+            out.payload = Wide::from_i64(host->fs_exists(read_str(args[0], args[1]))
+                              ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
         if (nm == "__cpplet_fs_file_type" && args.size() >= 2) {
-            out.payload = static_cast<std::int64_t>(
-                host->fs_file_type(read_str(args[0], args[1])));
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(
+                host->fs_file_type(read_str(args[0], args[1]))));
             return true;
         }
         if (nm == "__cpplet_fs_file_size" && args.size() >= 2) {
-            out.payload = host->fs_file_size(read_str(args[0], args[1]));
+            out.payload = Wide::from_i64(host->fs_file_size(read_str(args[0], args[1])));
             return true;
         }
         if (nm == "__cpplet_fs_last_write_time" && args.size() >= 2) {
             out.payload =
-                host->fs_last_write_time(read_str(args[0], args[1]));
+                Wide::from_i64(host->fs_last_write_time(read_str(args[0], args[1])));
             return true;
         }
         if (nm == "__cpplet_fs_create_directory" && args.size() >= 2) {
-            out.payload = host->fs_create_directory(read_str(args[0], args[1]))
-                              ? std::int64_t{1} : std::int64_t{0};
+            out.payload = Wide::from_i64(host->fs_create_directory(read_str(args[0], args[1]))
+                              ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
         if (nm == "__cpplet_fs_create_directories" && args.size() >= 2) {
             out.payload =
-                host->fs_create_directories(read_str(args[0], args[1]))
-                    ? std::int64_t{1} : std::int64_t{0};
+                Wide::from_i64(host->fs_create_directories(read_str(args[0], args[1]))
+                    ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
         if (nm == "__cpplet_fs_remove" && args.size() >= 2) {
-            out.payload = host->fs_remove(read_str(args[0], args[1]));
+            out.payload = Wide::from_i64(host->fs_remove(read_str(args[0], args[1])));
             return true;
         }
         if (nm == "__cpplet_fs_remove_all" && args.size() >= 2) {
-            out.payload = host->fs_remove_all(read_str(args[0], args[1]));
+            out.payload = Wide::from_i64(host->fs_remove_all(read_str(args[0], args[1])));
             return true;
         }
         if (nm == "__cpplet_fs_rename" && args.size() >= 4) {
             out.payload =
-                host->fs_rename(read_str(args[0], args[1]),
+                Wide::from_i64(host->fs_rename(read_str(args[0], args[1]),
                                  read_str(args[2], args[3]))
-                    ? std::int64_t{1} : std::int64_t{0};
+                    ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
         if (nm == "__cpplet_fs_copy_file" && args.size() >= 5) {
-            out.payload =
+            out.payload = Wide::from_i64(
                 host->fs_copy_file(read_str(args[0], args[1]),
                                     read_str(args[2], args[3]),
                                     static_cast<int>(to_int(args[4])))
-                    ? std::int64_t{1} : std::int64_t{0};
+                    ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
         if (nm == "__cpplet_fs_current_path_get" && args.size() >= 2) {
@@ -2519,16 +2551,16 @@ private:
             std::int64_t got =
                 host->fs_current_path_get(buf.data(),
                                            static_cast<std::int64_t>(buf.size()));
-            if (got < 0) { out.payload = std::int64_t{-1}; return true; }
+            if (got < 0) { out.payload = Wide::from_i64(-1); return true; }
             buf.resize(static_cast<std::size_t>(got < (std::int64_t)buf.size()
                                                    ? got : buf.size()));
-            out.payload = write_str(buf, args[0], args[1]);
+            out.payload = Wide::from_i64(write_str(buf, args[0], args[1]));
             return true;
         }
         if (nm == "__cpplet_fs_current_path_set" && args.size() >= 2) {
             out.payload =
-                host->fs_current_path_set(read_str(args[0], args[1]))
-                    ? std::int64_t{1} : std::int64_t{0};
+                Wide::from_i64(host->fs_current_path_set(read_str(args[0], args[1]))
+                    ? std::int64_t{1} : std::int64_t{0});
             return true;
         }
         if (nm == "__cpplet_fs_canonical" && args.size() >= 4) {
@@ -2537,10 +2569,10 @@ private:
             std::int64_t got =
                 host->fs_canonical(in, buf.data(),
                                     static_cast<std::int64_t>(buf.size()));
-            if (got < 0) { out.payload = std::int64_t{-1}; return true; }
+            if (got < 0) { out.payload = Wide::from_i64(-1); return true; }
             buf.resize(static_cast<std::size_t>(got < (std::int64_t)buf.size()
                                                    ? got : buf.size()));
-            out.payload = write_str(buf, args[2], args[3]);
+            out.payload = Wide::from_i64(write_str(buf, args[2], args[3]));
             return true;
         }
         if (nm == "__cpplet_fs_absolute" && args.size() >= 4) {
@@ -2549,10 +2581,10 @@ private:
             std::int64_t got =
                 host->fs_absolute(in, buf.data(),
                                    static_cast<std::int64_t>(buf.size()));
-            if (got < 0) { out.payload = std::int64_t{-1}; return true; }
+            if (got < 0) { out.payload = Wide::from_i64(-1); return true; }
             buf.resize(static_cast<std::size_t>(got < (std::int64_t)buf.size()
                                                    ? got : buf.size()));
-            out.payload = write_str(buf, args[2], args[3]);
+            out.payload = Wide::from_i64(write_str(buf, args[2], args[3]));
             return true;
         }
         // Directory iteration. The host returns an opaque `void*`
@@ -2562,8 +2594,8 @@ private:
         // hand it straight back to the host, which interprets it.
         if (nm == "__cpplet_fs_dir_open" && args.size() >= 2) {
             void* h = host->fs_dir_open(read_str(args[0], args[1]));
-            out.payload = static_cast<std::int64_t>(
-                reinterpret_cast<std::uintptr_t>(h));
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(
+                reinterpret_cast<std::uintptr_t>(h)));
             return true;
         }
         if (nm == "__cpplet_fs_dir_next" && args.size() >= 3) {
@@ -2574,9 +2606,9 @@ private:
             std::int64_t got = host->fs_dir_next(h, buf.data(), cap);
             // got==0 → end of iteration. got<0 isn't part of the
             // contract; treat negative defensively as 0.
-            if (got <= 0) { out.payload = std::int64_t{0}; return true; }
+            if (got <= 0) { out.payload = Wide::from_i64(0); return true; }
             buf.resize(static_cast<std::size_t>(got < cap ? got : cap));
-            out.payload = write_str(buf, args[1], args[2]);
+            out.payload = Wide::from_i64(write_str(buf, args[1], args[2]));
             return true;
         }
         if (nm == "__cpplet_fs_dir_close" && args.size() >= 1) {
@@ -2590,8 +2622,8 @@ private:
         if (nm == "__cpplet_fs_file_open" && args.size() >= 3) {
             void* h = host->file_open(read_str(args[0], args[1]),
                                        static_cast<int>(to_int(args[2])));
-            out.payload = static_cast<std::int64_t>(
-                reinterpret_cast<std::uintptr_t>(h));
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(
+                reinterpret_cast<std::uintptr_t>(h)));
             return true;
         }
         if (nm == "__cpplet_fs_file_close" && args.size() >= 1) {
@@ -2606,36 +2638,36 @@ private:
             std::int64_t cap = to_int(args[2]);
             std::string buf(static_cast<std::size_t>(cap > 0 ? cap : 0), '\0');
             std::int64_t got = host->file_read(h, buf.data(), cap);
-            if (got <= 0) { out.payload = got; return true; }
+            if (got <= 0) { out.payload = Wide::from_i64(got); return true; }
             buf.resize(static_cast<std::size_t>(got < cap ? got : cap));
-            out.payload = write_str(buf, args[1], args[2]);
+            out.payload = Wide::from_i64(write_str(buf, args[1], args[2]));
             return true;
         }
         if (nm == "__cpplet_fs_file_write" && args.size() >= 3) {
             void* h = reinterpret_cast<void*>(
                 static_cast<std::uintptr_t>(to_int(args[0])));
             std::string buf = read_str(args[1], args[2]);
-            out.payload = host->file_write(h, buf.data(),
-                static_cast<std::int64_t>(buf.size()));
+            out.payload = Wide::from_i64(host->file_write(h, buf.data(),
+                static_cast<std::int64_t>(buf.size())));
             return true;
         }
         if (nm == "__cpplet_fs_file_seek" && args.size() >= 3) {
             void* h = reinterpret_cast<void*>(
                 static_cast<std::uintptr_t>(to_int(args[0])));
-            out.payload = host->file_seek(h, to_int(args[1]),
-                                            static_cast<int>(to_int(args[2])));
+            out.payload = Wide::from_i64(host->file_seek(h, to_int(args[1]),
+                                            static_cast<int>(to_int(args[2]))));
             return true;
         }
         if (nm == "__cpplet_fs_file_tell" && args.size() >= 1) {
             void* h = reinterpret_cast<void*>(
                 static_cast<std::uintptr_t>(to_int(args[0])));
-            out.payload = host->file_tell(h);
+            out.payload = Wide::from_i64(host->file_tell(h));
             return true;
         }
         if (nm == "__cpplet_fs_file_eof" && args.size() >= 1) {
             void* h = reinterpret_cast<void*>(
                 static_cast<std::uintptr_t>(to_int(args[0])));
-            out.payload = static_cast<std::int64_t>(host->file_eof(h));
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(host->file_eof(h)));
             return true;
         }
         if (nm == "__cpplet_fs_file_flush" && args.size() >= 1) {
@@ -2676,12 +2708,10 @@ private:
             auto chars = std::make_unique<std::vector<Value>>();
             chars->reserve(key.size() + 1);
             for (char ch : key) {
-                Value c; c.type = char_t;
-                c.payload = static_cast<std::int64_t>(
-                    static_cast<std::uint8_t>(ch));
-                chars->push_back(std::move(c));
+                chars->push_back(char_cell(tinfo(), char_t,
+                                           static_cast<std::uint8_t>(ch)));
             }
-            Value term; term.type = char_t; term.payload = std::int64_t{0};
+            Value term; term.type = char_t; term.payload = Wide::from_i64(0);
             chars->push_back(std::move(term));
             Value* chars_base = chars->data();
             shared_->block_extent[chars_base] = key.size() + 1;
@@ -2693,9 +2723,9 @@ private:
                 if (f.name == "__n") {
                     fv.payload = chars_base;
                 } else if (f.name == "__id") {
-                    fv.payload = shared_->typeinfo_next_id++;
+                    fv.payload = Wide::from_i64(shared_->typeinfo_next_id++);
                 } else {
-                    fv.payload = std::int64_t{0};
+                    fv.payload = Wide::from_i64(0);
                 }
                 fields.push_back(std::move(fv));
             }
@@ -2767,11 +2797,11 @@ private:
             for (std::size_t b = 0; b < eb; ++b)
                 code |= static_cast<std::uint64_t>(
                     static_cast<std::uint8_t>(n.text[i * eb + b])) << (8 * b);
-            Value cell; cell.type = char_t;
-            cell.payload = static_cast<std::int64_t>(code);
-            out.push_back(std::move(cell));
+            // The code unit's bits as a value of the element kind (a
+            // signed `char` byte 0xFF is -1, #2300 T5).
+            out.push_back(char_cell(tinfo(), char_t, code));
         }
-        Value term; term.type = char_t; term.payload = std::int64_t{0};
+        Value term; term.type = char_t; term.payload = Wide::from_i64(0);
         out.push_back(std::move(term));
     }
 
@@ -3830,28 +3860,28 @@ private:
                 auto mk_cstr = [&](const std::string& s) -> Value* {
                     auto blk = std::make_unique<std::vector<Value>>();
                     for (unsigned char ch : s) {
-                        Value c; c.payload = static_cast<std::int64_t>(ch);
+                        Value c; c.payload = Wide::from_i64(static_cast<std::int64_t>(ch));
                         blk->push_back(std::move(c));
                     }
-                    Value t; t.payload = std::int64_t{0}; blk->push_back(std::move(t));
+                    Value t; t.payload = Wide::from_i64(0); blk->push_back(std::move(t));
                     Value* base = blk->data(); shared_->heap.push_back(std::move(blk));
                     return base;
                 };
                 const int sem_tag = (sem == 1) ? 2 : (sem == 2) ? 3 : 4;
                 std::vector<Value> args(6);
-                args[0].payload = static_cast<std::int64_t>(n.int_value + 1);
-                args[1].payload = static_cast<std::int64_t>(sem_tag);
-                args[2].payload = static_cast<std::int64_t>(predicate_threw ? 2 : 1);
+                args[0].payload = Wide::from_i64(static_cast<std::int64_t>(n.int_value + 1));
+                args[1].payload = Wide::from_i64(static_cast<std::int64_t>(sem_tag));
+                args[2].payload = Wide::from_i64(static_cast<std::int64_t>(predicate_threw ? 2 : 1));
                 args[3].payload = mk_cstr(std::string(n.text));
                 args[4].payload = mk_cstr(module_->source_file_path);
-                args[5].payload = static_cast<std::int64_t>(n.start_loc.line);
+                args[5].payload = Wide::from_i64(static_cast<std::int64_t>(n.start_loc.line));
                 Machine sub(*this, Nested{}); sub.run_entry(*invoke, args);
                 if (!terminate) return;
             }
         }
         if (terminate) {
             if (handler_called) {
-                Value zero; zero.payload = std::int64_t{0};
+                Value zero; zero.payload = Wide::from_i64(0);
                 uw_ = Unwind{Unwind::Throw, zero, {}, nullptr};
                 unwinding_ = true;
                 return;
@@ -4054,7 +4084,13 @@ private:
                 case Ctrl::EvalPlace: eval_place(*c.node); break;
                 case Ctrl::ExecStmt: exec_stmt(*c.node); break;
 
-                case Ctrl::KConvert: reg_ = convert(reg_, c.type, c.flag); break;
+                case Ctrl::KConvert:
+                    // #2293 / #2325 — the source is read in its operand
+                    // node's static type (`aux`; null for a synthesised
+                    // bool test).
+                    reg_ = convert(reg_, c.type, c.flag,
+                                   c.aux ? c.aux->type : nullptr);
+                    break;
                 case Ctrl::KDynCast: {
                     // #624 — reg_ holds the operand pointer. Check the
                     // pointee's DYNAMIC class (the same identity
@@ -4550,13 +4586,24 @@ private:
                 case Ctrl::KBinRhs: {
                     Ctrl comb = mk(Ctrl::KBinComb);
                     comb.binop = c.binop; comb.held = reg_; comb.type = c.type;
+                    comb.aux = c.aux;    // the BinaryOp: its operands' types (not `node`: that is the step location)
                     push(std::move(comb));
                     push(ev(c.node));
                     break;
                 }
-                case Ctrl::KBinComb:
-                    reg_ = apply_bin_op(module_->target, c.binop, c.held, reg_, c.type, fail);
+                case Ctrl::KBinComb: {
+                    // #2325 — the operation's conversions are decided by
+                    // its operand NODES' static types, which lowering
+                    // typed through the one [expr.arith.conv] rule.
+                    const IrNode* bn = c.aux;
+                    const TypePtr lt = bn && bn->children.size() == 2
+                                           ? bn->children[0]->type : nullptr;
+                    const TypePtr rt = bn && bn->children.size() == 2
+                                           ? bn->children[1]->type : nullptr;
+                    reg_ = apply_bin_op(module_->target, c.binop, c.held, reg_,
+                                        lt, rt, c.type, eval_mode(), fail);
                     break;
+                }
                 case Ctrl::KAndRhs:
                     if (!to_bool(reg_)) reg_ = bool_val(false, c.type);
                     else { push(conv_bool(c.type)); push(ev(c.node)); }
@@ -4566,7 +4613,8 @@ private:
                     else { push(conv_bool(c.type)); push(ev(c.node)); }
                     break;
                 case Ctrl::KUnaryVal:
-                    reg_ = apply_unary_op(tinfo(), c.unop, reg_, c.type, fail);
+                    reg_ = apply_unary_op(tinfo(), c.unop, reg_, c.type,
+                                          eval_mode(), fail);
                     break;
                 case Ctrl::KIncDec:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "increment/decrement");
@@ -4743,7 +4791,18 @@ private:
                     break;
                 }
                 case Ctrl::KTernary:
+                    // #2325 — [expr.cond]/7: both arms are converted to
+                    // the conditional's type, so an arithmetic result is
+                    // a value OF that type whichever arm ran (the
+                    // lowering leaves a same-category arm unconverted).
+                    if (c.type) {
+                        Ctrl k = mk(Ctrl::KNarrow); k.type = c.type;
+                        push(std::move(k));
+                    }
                     push(ev(to_bool(reg_) ? c.node : c.aux));
+                    break;
+                case Ctrl::KNarrow:
+                    reg_ = narrow_arith(std::move(reg_), c.type);
                     break;
                 case Ctrl::KTernaryPlace:
                     // [expr.cond]/4: with two lvalue operands of the same
@@ -5326,46 +5385,75 @@ private:
             }
             return out;
         }
-        // A floating slot must be stepped in floating point: routing it
-        // through to_int() first would drop the fraction, so `double d=1.5;
-        // ++d;` stored 2 instead of 2.5 (#447). The payload is authoritative
-        // (a Float-typed slot always holds a double once initialised); the
-        // type is a fallback for a slot whose payload has not been converted
-        // yet.
-        if (std::holds_alternative<double>(p.slot->payload)
-            || (p.slot->type && p.slot->type->kind == TypeKind::Float)) {
-            double prev_d = 0.0;
-            if (auto* d = std::get_if<double>(&p.slot->payload)) prev_d = *d;
-            else prev_d = static_cast<double>(to_int(*p.slot));
-            const double next_d = prev_d + static_cast<double>(delta);
-            Value updated; updated.type = p.slot->type;
-            updated.payload = next_d;
-            *p.slot = updated;
-            Value out; out.type = resultType;
-            out.payload = is_pre ? next_d : prev_d;
+        // A floating slot must be stepped in floating point (#447) — and
+        // in ITS format (#2300 T5): `++f` on a `float` is `f = f + 1.0f`,
+        // rounded to binary32. The step is `apply_bin_op`'s, so a `++` and
+        // a `+= 1` can never compute differently. The static type of the
+        // expression (`resultType`, the operand's type) is the authority;
+        // the payload decides only for an untyped slot.
+        const auto fail = [](const std::string& m) { boom(m); };
+        TypePtr st = resultType;
+        while (st && st->kind == TypeKind::Reference) st = st->pointee;
+        if (!st || (st->kind != TypeKind::Int && st->kind != TypeKind::Float
+                    && st->kind != TypeKind::Bool))
+            st = p.slot->type;
+        const bool is_float_slot =
+            (st && st->kind == TypeKind::Float)
+            || std::holds_alternative<double>(p.slot->payload)
+            || std::holds_alternative<float>(p.slot->payload);
+        if (is_float_slot && st && st->kind == TypeKind::Float) {
+            const Value prev = narrow_arith(*p.slot, st);
+            Value next; next.type = st;
+            if (auto* f = std::get_if<float>(&prev.payload))
+                next.payload = static_cast<float>(*f + static_cast<float>(delta));
+            else if (auto* d = std::get_if<double>(&prev.payload))
+                next.payload = *d + static_cast<double>(delta);
+            else
+                refuse_float_format(tinfo(), st, fail);
+            *p.slot = next;
+            Value out = is_pre ? next : prev;
+            out.type = resultType;
             return out;
         }
-        // `++x` on a narrow integer is `x = (T)(x + 1)`: the sum is computed
-        // in the promoted type but stored back truncated to T's width, so an
-        // `unsigned char` at 255 wraps to 0 rather than growing to 256 (#246).
-        // convert() already owns the mask/sign-extend, so reuse it instead of
-        // open-coding a second copy of the narrowing rule.
-        // `resultType` is the static type of the ++/-- expression, i.e. the
-        // operand's own type, and is preferred over the slot's: a plain
-        // `Assign` overwrites the slot's type with the RHS's (#247), so a
-        // narrow member that was assigned an int literal carries an Int-32
-        // slot type by the time we get here.
-        TypePtr wt = nullptr;
-        if (resultType && resultType->kind == TypeKind::Int) wt = resultType;
-        else if (p.slot->type && p.slot->type->kind == TypeKind::Int)
-            wt = p.slot->type;
-        std::int64_t prev = to_int(*p.slot);
-        Value updated; updated.type = p.slot->type; updated.payload = prev + delta;
-        if (wt) { updated = convert(updated, wt); updated.type = p.slot->type; }
-        const std::int64_t next = to_int(updated);
-        *p.slot = updated;
-        Value out; out.type = resultType;
-        out.payload = is_pre ? next : prev;
+        // `++x` on an integer is `x = (T)(x + 1)`: the sum is computed in
+        // the promoted type and stored back converted to T, so an
+        // `unsigned char` at 255 wraps to 0 rather than growing to 256
+        // (#246), and a `bool` saturates at true (`++b` is ill-formed
+        // since C++17; `--b` always was). convert() owns the conversion.
+        // `resultType` is the static type of the ++/-- expression, i.e.
+        // the operand's own type, and is preferred over the slot's: a
+        // plain `Assign` overwrites the slot's type with the RHS's (#247).
+        TypePtr wt = (st && (st->kind == TypeKind::Int
+                             || st->kind == TypeKind::Bool))
+                         ? st : nullptr;
+        if (!wt) boom("increment/decrement of a slot with no arithmetic type");
+        const Value prev = narrow_arith(*p.slot, wt);
+        // The sum in the PROMOTED type of the operand ([expr.pre.incr]/1:
+        // `x += 1`), where a constant evaluation refuses signed overflow
+        // (#2319), then converted back to the operand's type.
+        const std::optional<::target::IntKind> pk =
+            promoted_int_kind_of(tinfo(), wt);
+        if (!pk) boom("increment/decrement of a non-integer slot");
+        IntShape ps;
+        ps.bits = tinfo().int_rep(*pk).width_bits;
+        ps.sgn = tinfo().is_signed(*pk);
+        const Wide a = wide_wrap(to_wide(prev), ps.bits, ps.sgn);
+        const Wide exact = wide_add(a, Wide::from_i64(delta));
+        const Wide sum = wide_wrap(exact, ps.bits, ps.sgn);
+        if (const_eval_ && ps.sgn && sum != exact)
+            boom("signed integer overflow in a constant expression: the "
+                 "increment does not fit a " + std::to_string(ps.bits)
+                 + "-bit signed integer ([expr.pre]/4, [expr.const]/5.8)");
+        Value sv; sv.payload = sum;
+        Value next;
+        if (!convert_scalar(tinfo(), sv, nullptr, wt, next, fail))
+            boom("increment/decrement: no conversion back to the operand");
+        Value stored = next;
+        stored.type = p.slot->type ? p.slot->type : wt;
+        // Keep the slot's provenance-free shape: a whole-value store.
+        *p.slot = stored;
+        Value out = is_pre ? next : prev;
+        out.type = resultType;
         return out;
     }
 
@@ -5996,7 +6084,17 @@ private:
             // A throw-expression: same node, same semantics as the
             // statement form ([expr.throw]/1). #568 stage C.
             case IrKind::Throw:      begin_throw(n); return;
-            case IrKind::IntConst:   reg_.type = n.type; reg_.payload = n.int_value; return;
+            // #2300 T5 — a literal's bits as a value of its kind.
+            case IrKind::IntConst:
+                if (n.type && (n.type->kind == TypeKind::Int
+                               || n.type->kind == TypeKind::Bool)) {
+                    reg_ = make_int_value(tinfo(), n.type,
+                                          Wide::from_i64(n.int_value));
+                } else {
+                    reg_.type = n.type;
+                    reg_.payload = Wide::from_i64(n.int_value);
+                }
+                return;
             case IrKind::BoolConst:  reg_.type = n.type; reg_.payload = n.bool_value; return;
             // C++23 P1938 — the answer depends on WHICH evaluation
             // this Machine is: a compile-time one (static_assert /
@@ -6005,7 +6103,19 @@ private:
             // `--execute` run.
             case IrKind::IsConstantEvaluated:
                 reg_.type = n.type; reg_.payload = const_eval_; return;
-            case IrKind::FloatConst: reg_.type = n.type; reg_.payload = n.float_value; return;
+            // #2300 T5 — in the literal's format: a `float` literal is
+            // binary32 (the lexer parsed it as one), a `long double`
+            // one is refused until its format has an implementation.
+            case IrKind::FloatConst:
+                if (n.type && n.type->kind == TypeKind::Float) {
+                    reg_ = make_float_value(
+                        tinfo(), n.type, n.float_value,
+                        [](const std::string& m) { boom(m); });
+                } else {
+                    reg_.type = n.type;
+                    reg_.payload = n.float_value;
+                }
+                return;
             case IrKind::NullPtrConst:
                 reg_.type = n.type; reg_.payload = static_cast<Value*>(nullptr); return;
             case IrKind::VarRef: {
@@ -6046,6 +6156,7 @@ private:
             case IrKind::Convert: {
                 Ctrl k = mk(Ctrl::KConvert); k.type = n.type;
                 k.flag = (n.int_value == 1);
+                k.aux = n.children[0].get();
                 push(std::move(k));
                 push(ev(n.children[0].get()));
                 return;
@@ -6079,6 +6190,7 @@ private:
                 }
                 Ctrl k = mk(Ctrl::KBinRhs); k.binop = n.bin_op;
                 k.type = n.type; k.node = n.children[1].get();
+                k.aux = &n;
                 push(std::move(k));
                 push(ev(n.children[0].get()));
                 return;
@@ -6155,6 +6267,10 @@ private:
             case IrKind::Ternary: {
                 Ctrl k = mk(Ctrl::KTernary);
                 k.node = n.children[1].get(); k.aux = n.children[2].get();
+                if (n.type && (n.type->kind == TypeKind::Int
+                               || n.type->kind == TypeKind::Bool
+                               || n.type->kind == TypeKind::Float))
+                    k.type = n.type;
                 push(std::move(k));
                 push(ev(n.children[0].get()));
                 return;
@@ -6535,7 +6651,9 @@ Value block_ptr(TypePtr t, Value* base, std::size_t count) {
 // They go in the string pool rather than the `new`/`delete` heap: same
 // program-long lifetime and stable base addresses (`unique_ptr<vector<Value>>`
 // never moves its buffer), but no chance of a guest `delete` recycling them.
-std::vector<Value> build_guest_argv(Shared& sh, const Function& fn,
+std::vector<Value> build_guest_argv(Shared& sh,
+                                    const ::target::TargetInfo& ti,
+                                    const Function& fn,
                                     const std::vector<std::string>& args) {
     const TypePtr argc_t = fn.params[0] ? fn.params[0]->type : nullptr;
     const TypePtr argv_t = fn.params[1] ? fn.params[1]->type : nullptr;
@@ -6555,16 +6673,15 @@ std::vector<Value> build_guest_argv(Shared& sh, const Function& fn,
         auto cells = std::make_unique<std::vector<Value>>();
         cells->reserve(s.size() + 1);
         for (char ch : s) {
-            Value c;
-            c.type = char_t;
-            // Same widening as `eval_string_const`: the byte, zero-extended.
-            c.payload =
-                static_cast<std::int64_t>(static_cast<std::uint8_t>(ch));
-            cells->push_back(std::move(c));
+            // Same reading as `eval_string_const`: the byte, as a value
+            // of the character type (#2300 T5 — `char` is signed on the
+            // target or not; the cell holds the kind's value).
+            cells->push_back(char_cell(ti, char_t,
+                                       static_cast<std::uint8_t>(ch)));
         }
         Value term;
         term.type = char_t;
-        term.payload = std::int64_t{0};
+        term.payload = Wide::from_i64(0);
         cells->push_back(std::move(term));
         Value* base = cells->data();
         const std::size_t extent = s.size() + 1;
@@ -6588,7 +6705,9 @@ std::vector<Value> build_guest_argv(Shared& sh, const Function& fn,
     out.reserve(2);
     Value argc;
     argc.type = argc_t;
-    argc.payload = static_cast<std::int64_t>(args.size());
+    argc.payload = Wide::from_i64(static_cast<std::int64_t>(args.size()));
+    if (argc_t && argc_t->kind == TypeKind::Int)
+        argc = make_int_value(ti, argc_t, to_wide(argc));
     out.push_back(std::move(argc));
     out.push_back(block_ptr(argv_t, table_base, table_extent));
     return out;
@@ -6669,7 +6788,7 @@ Value CpsInterpBackend::evaluate_main(const Function& fn,
     Scheduler sched(module_, symbols_, runtime_host_);
     // Must precede `spawn`: the pointers below have to name cells that
     // already exist when main's frame binds its parameters.
-    std::vector<Value> argv = build_guest_argv(sched.shared(), fn, args);
+    std::vector<Value> argv = build_guest_argv(sched.shared(), module_->target.info, fn, args);
     const int main_tid = sched.spawn(fn, argv);   // main thread = tid 0
     return run_spawned_program(sched, main_tid, liveness_);
 }
@@ -6714,14 +6833,16 @@ CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
     }
     if (di >= fields->size() || si >= fields->size()) return std::nullopt;
     auto* dp = std::get_if<Value*>(&(*fields)[di].payload);
-    auto* sz = std::get_if<std::int64_t>(&(*fields)[si].payload);
-    if (!dp || !*dp || !sz || *sz < 0) return std::nullopt;
-    std::string out; out.reserve(static_cast<std::size_t>(*sz));
+    auto* szw = std::get_if<Wide>(&(*fields)[si].payload);
+    if (!dp || !*dp || !szw || !szw->fits_i64() || szw->low_i64() < 0)
+        return std::nullopt;
+    const std::int64_t sz = szw->low_i64();
+    std::string out; out.reserve(static_cast<std::size_t>(sz));
     Value* p = *dp;
-    for (std::int64_t i = 0; i < *sz; ++i) {
-        auto* ch = std::get_if<std::int64_t>(&p[i].payload);
+    for (std::int64_t i = 0; i < sz; ++i) {
+        auto* ch = std::get_if<Wide>(&p[i].payload);
         if (!ch) return std::nullopt;
-        out.push_back(static_cast<char>(*ch & 0xff));
+        out.push_back(static_cast<char>(ch->lo & 0xff));
     }
     return out;
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lexer/source_location.h"
+#include "ir/wide.h"
 #include "target/cxx_abi.h"
 
 #include <cstddef>
@@ -305,14 +306,26 @@ private:
     ValueList* p_ = nullptr;
 };
 
+// #2300 T5 — the scalar alternatives are the executor's REGISTER values
+// (docs/design/target-abi.md §6): an integer is a `Wide` (ir/wide.h — up
+// to 128 bits, holding its kind's value under the representation
+// invariant documented there), and a floating value is `{FloatFormat,
+// bits}` with the FORMAT spelled by the alternative itself: `float` is
+// IEEE binary32 and `double` IEEE binary64, each held in the host type
+// of that exact format (asserted `is_iec559` in interp_ops.cpp). A format
+// with no alternative (x87 double-extended, binary128, binary16,
+// bfloat16, double-double) has no value at all: the executor refuses it
+// loudly ("floating format not implemented") instead of carrying it as
+// some other format. T6 adds the soft x87 / binary128 alternatives here.
 using ValuePayload = std::variant<
     std::monostate,
-    std::int64_t,
+    Wide,
     double,
     bool,
     ValueListBox,
     Value*,
-    Function*
+    Function*,
+    float
 >;
 
 // Issue #2048 — the pointer-only metadata a `Value` carries (#452
@@ -341,8 +354,10 @@ struct Value {
 
     // Layered representation:
     //   - monostate: void or "no value yet"
-    //   - int64:     any Int up to 64 bits, sign-extended
-    //   - double:    any Float up to double precision
+    //   - Wide:      any Int (up to 128 bits), its kind's value
+    //                extended per the kind's signedness (ir/wide.h)
+    //   - float:     a Float of format IEEE binary32
+    //   - double:    a Float of format IEEE binary64
     //   - bool:      Bool
     //   - ValueList: Struct (fields by declaration index) or Array
     //                (elements by index)
@@ -536,13 +551,16 @@ inline const ValueList* get_list_if(const ValuePayload* p) {
     return b ? &b->get() : nullptr;
 }
 
-// #2048 — the layout this issue bought (80 bytes before). Host-toolchain
+// #2048 — the layout this issue bought (80 bytes before; 32 until
+// #2300 T5, whose 16-byte `Wide` integer register made the variant 24
+// bytes — the price of a target integer that is not capped at the
+// host's 64 bits; measured in the T5 landing). Host-toolchain
 // only, as in `remap_declaration_links`: cpplet compiling its own src/
 // lays `Value` out over its own std/, so the number means nothing there.
 #if defined(__clang__) || defined(__GNUC__)
-static_assert(sizeof(void*) != 8 || sizeof(Value) <= 32,
-              "ir::Value grew past 32 bytes (#2048): every guest scalar "
-              "pays for it");
+static_assert(sizeof(void*) != 8 || sizeof(Value) <= 40,
+              "ir::Value grew past 40 bytes (#2048, #2300 T5): every "
+              "guest scalar pays for it");
 // A `ValueList` reallocation MOVES its cells only when this holds; else
 // it copies them, a nested list gets a new buffer, and every guest
 // pointer into it dangles.

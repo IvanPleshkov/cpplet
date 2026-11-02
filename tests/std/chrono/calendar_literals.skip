@@ -1,0 +1,1 @@
+#2344 — `s30 == 30s` (check 8; also 9, 10) lowers as a built-in == on two duration class values; it passed only because the pre-T5 executor read both lists as 0. T5 refuses the untyped integer operation loudly.

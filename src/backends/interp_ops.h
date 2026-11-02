@@ -21,18 +21,101 @@ namespace ir {
 // diagnostic-emitting throw.
 using FailFn = std::function<void(const std::string&)>;
 
+// ---- scalar register values (#2300 T5, design §6) -------------------------
+//
+// An integer is a `Wide` (ir/wide.h) under its representation invariant;
+// a floating value is `{FloatFormat, bits}`, the format spelled by the
+// payload alternative (`float` = IEEESingle, `double` = IEEEDouble). The
+// width and signedness of every integer operation, and the format of
+// every floating one, come from the IR TYPE the operation is typed with —
+// the operand nodes' static types, the node's result type, a Convert's
+// destination — never from the host and never from a value's incidental
+// runtime `Value::type` while a static type is at hand (#2325).
+
 bool to_bool(const Value& v);
+// A HOST-side integer reading (an index, a count, a handle): the low 64
+// bits of an integer, `bool` as 0 / 1, a floating value truncated when it
+// fits (0 otherwise). Never the value of a guest integer operation —
+// those read `to_wide` and wrap at their kind.
 std::int64_t to_int(const Value& v);
+// The integer reading of an integer or `bool` payload (a floating one
+// truncated when it fits 128 bits, else 0).
+Wide to_wide(const Value& v);
+
+// The value shape of an integer (or `bool`) IR type on the target: its
+// value bits (`int_value_bits` — a bit-field's own width) and signedness.
+// `bits == 0` for a type that is not an integer.
+struct IntShape {
+    unsigned bits = 0;
+    bool sgn = false;
+};
+IntShape int_shape(const ::target::TargetInfo& ti, TypePtr t);
+
+// A Value of integer type `t` holding `v` wrapped to `t`'s shape (the
+// representation invariant's one producer). `t` must be an Int type.
+Value make_int_value(const ::target::TargetInfo& ti, TypePtr t, Wide v);
+
+// The host carrier that implements a floating FORMAT exactly: IEEESingle
+// is the host `float`, IEEEDouble the host `double`; `None` is a format
+// the executor refuses loudly. Every floating operation asks this ONE
+// function, so the formats an implementation covers are decided here.
+enum class FloatCarrier : std::uint8_t { None, Single, Double };
+FloatCarrier float_carrier(::target::FloatFormat f);
+FloatCarrier float_carrier_of(const ::target::TargetInfo& ti, TypePtr t);
+
+// Is the payload a floating value, and of which format?
+bool float_payload_format(const Value& v, ::target::FloatFormat& fmt);
+
+// The loud refusal of a floating format the executor does not implement
+// (decision 5: never a silent substitution). `fail` throws.
+[[noreturn]] void refuse_float_format(const ::target::TargetInfo& ti,
+                                      TypePtr t, const FailFn& fail);
+[[noreturn]] void refuse_float_kind(const ::target::TargetInfo& ti,
+                                    ::target::FloatKind k,
+                                    const FailFn& fail);
+
+// A Value of floating type `t` holding `d` rounded ONCE to `t`'s format
+// (exact when `d` is already representable in it). Refuses a format with
+// no implementation.
+Value make_float_value(const ::target::TargetInfo& ti, TypePtr t, double d,
+                       const FailFn& fail);
+
+// The standard conversions between arithmetic types ([conv.integral],
+// [conv.bool], [conv.fpint], [conv.double]) of scalar value `v` to the
+// arithmetic type `to` (Int, Bool or Float). `from` is the static type
+// of the source expression (null: the value's own type); an integer
+// source is read in ITS shape, so the source's signedness decides an
+// int -> float conversion (#2293). A floating value whose truncation
+// does not fit `to` is undefined behaviour ([conv.fpint]/1) and `fail`s
+// — the interpreter's convention for an operation with no defined result
+// (division by zero, an out-of-bounds pointer). Returns false when `v`
+// carries no arithmetic payload (the caller keeps it as is).
+bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
+                    TypePtr from, TypePtr to, Value& out,
+                    const FailFn& fail);
+
+// How strict an evaluation is about undefined behaviour that has an
+// obvious wrapped answer: a CONSTANT evaluation ([expr.const]/5.8) must
+// refuse signed overflow and an out-of-range shift (#2319); a run time
+// one wraps signed overflow as two's complement (the interpreter's
+// documented convention) and traps an out-of-range shift.
+struct EvalMode {
+    bool constant = false;
+};
 
 // Pure binary-op compute over two already-evaluated operands. Handles
 // the function-pointer equality shape, data-pointer arithmetic /
 // comparison, the floating-point path, and the integer path (with
 // signed/unsigned-aware division / comparison / shifts). `result_type`
-// is stamped onto the produced Value.
+// is stamped onto the produced Value. `lt` / `rt` are the operand
+// NODES' static types (null: fall back to the value's own type); they
+// decide the usual arithmetic conversions and a shift's promoted left
+// operand, `result_type` the width the result wraps to (#2325).
 // `tg`: the module's target — a pointer step is `sizeof` of the pointee,
 // which for a class is the target C++ ABI's layout (#2300 T4).
 Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
-                   const Value& r, TypePtr result_type, const FailFn& fail);
+                   const Value& r, TypePtr lt, TypePtr rt,
+                   TypePtr result_type, EvalMode mode, const FailFn& fail);
 
 // Issue #452 — reject a guest pointer computation that would leave the
 // block the pointer came from ([expr.add]/4). `carrier` is the pointer
@@ -57,10 +140,12 @@ std::int64_t ptr_elem_bytes(const ::target::Target& tg, TypePtr t);
 
 // Pure unary-op compute for the VALUE-operand operators (`-`, `!`, `~`,
 // unary `+`). Place-based unary ops (`++`/`--`/`&`/`*`) stay in each
-// backend's lvalue path since they need slot access.
+// backend's lvalue path since they need slot access. `result_type` (the
+// promoted operand type lowering stamped) is the shape the result wraps
+// to and the format a floating negation is computed in.
 Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
                      const Value& operand, TypePtr result_type,
-                     const FailFn& fail);
+                     EvalMode mode, const FailFn& fail);
 
 // C14 / P2741 — runtime dispatch for `std::meta` consteval predicates
 // when the AST fold path couldn't reduce the call (info stored in a

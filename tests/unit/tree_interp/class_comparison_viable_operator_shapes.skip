@@ -1,0 +1,1 @@
+#2343 — `O::In{3} == O::In{3}` (check 62) lowers as a built-in == on class values; it passed only because the pre-T5 executor read both lists as 0. T5 refuses the untyped integer operation loudly.

@@ -1,64 +1,293 @@
 #include "backends/interp_ops.h"
 
 #include <functional>
+#include <limits>
+#include <sstream>
 #include <variant>
 
 #include "ir/arith_conv.h"
+#include "ir/dump.h"
 #include "semantics/declaration.h"
 #include "semantics/symbol_table.h"
+#include "text_format.h"
+
+// #2300 T5 — `float` / `double` register values ARE IEEE binary32 /
+// binary64 (design §6): the executor computes a `float` operation in the
+// host `float` and a `double` one in the host `double`, so both must be
+// those exact formats, and the host must evaluate them without excess
+// precision (FLT_EVAL_METHOD 0, what the targets publish) — or a `float`
+// sum would be rounded to binary32 only when it is stored.
+static_assert(std::numeric_limits<float>::is_iec559
+                  && std::numeric_limits<float>::digits == 24,
+              "the executor's IEEESingle is the host float");
+static_assert(std::numeric_limits<double>::is_iec559
+                  && std::numeric_limits<double>::digits == 53,
+              "the executor's IEEEDouble is the host double");
+#if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0
+#error "the executor needs a host that evaluates float/double without excess precision (FLT_EVAL_METHOD 0)"
+#endif
 
 namespace ir {
 
+namespace {
+
+TypePtr peel_reference(TypePtr t) {
+    while (t && t->kind == TypeKind::Reference) t = t->pointee;
+    return t;
+}
+
+bool is_int_or_bool(TypePtr t) {
+    return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool);
+}
+
+bool is_arith(TypePtr t) {
+    return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                 || t->kind == TypeKind::Float);
+}
+
+bool holds_float(const Value& v) {
+    return std::holds_alternative<float>(v.payload)
+           || std::holds_alternative<double>(v.payload);
+}
+
+bool holds_int_or_bool(const Value& v) {
+    return std::holds_alternative<Wide>(v.payload)
+           || std::holds_alternative<bool>(v.payload);
+}
+
+// The static type an operand is computed in: the operand node's own
+// (peeled) type when it is arithmetic, else the value's — the fallback
+// for a caller with no node at hand. Null when neither is arithmetic.
+TypePtr operand_type(TypePtr stat, const Value& v) {
+    stat = peel_reference(stat);
+    if (is_arith(stat)) return stat;
+    TypePtr vt = peel_reference(v.type);
+    return is_arith(vt) ? vt : nullptr;
+}
+
+// The value of a floating payload, widened EXACTLY to the host double
+// (binary32 -> binary64 is exact).
+double float_as_double(const Value& v) {
+    if (auto* d = std::get_if<double>(&v.payload)) return *d;
+    if (auto* f = std::get_if<float>(&v.payload)) return *f;
+    return 0.0;
+}
+
+
+}  // namespace
+
 bool to_bool(const Value& v) {
     if (auto* b = std::get_if<bool>(&v.payload))         return *b;
-    if (auto* i = std::get_if<std::int64_t>(&v.payload)) return *i != 0;
-    if (auto* f = std::get_if<double>(&v.payload))       return *f != 0.0;
+    if (auto* i = std::get_if<Wide>(&v.payload))         return !i->is_zero();
+    if (auto* d = std::get_if<double>(&v.payload))       return *d != 0.0;
+    if (auto* f = std::get_if<float>(&v.payload))        return *f != 0.0f;
     if (auto* p = std::get_if<Value*>(&v.payload))       return *p != nullptr;
     if (auto* fp = std::get_if<Function*>(&v.payload))   return *fp != nullptr;
     return false;
 }
 
+Wide to_wide(const Value& v) {
+    if (auto* i = std::get_if<Wide>(&v.payload)) return *i;
+    if (auto* b = std::get_if<bool>(&v.payload)) return Wide::from_u64(*b ? 1 : 0);
+    if (holds_float(v)) {
+        Wide w;
+        if (wide_from_double(float_as_double(v), /*sgn=*/true, w)) return w;
+    }
+    return Wide{};
+}
+
 std::int64_t to_int(const Value& v) {
-    if (auto* i = std::get_if<std::int64_t>(&v.payload)) return *i;
-    if (auto* b = std::get_if<bool>(&v.payload))         return *b ? 1 : 0;
-    if (auto* f = std::get_if<double>(&v.payload))
-        return static_cast<std::int64_t>(*f);
+    if (auto* i = std::get_if<Wide>(&v.payload)) return i->low_i64();
+    if (auto* b = std::get_if<bool>(&v.payload)) return *b ? 1 : 0;
+    if (holds_float(v)) {
+        Wide w;
+        if (wide_from_double(float_as_double(v), /*sgn=*/true, w)
+            && w.fits_i64())
+            return w.low_i64();
+    }
     return 0;
 }
 
-// `promoted_int_shape` / `common_int_shape` are shared with lowering —
-// ir/arith_conv.h, so the width an expression is *typed* with and the width
-// its result *wraps to* can never drift apart again (#637).
-
-// Wrap an integer result to `bits`/`sgn`, matching C++ modular integer
-// semantics ([basic.fundamental]: unsigned wraps mod 2^bits; signed overflow
-// is UB but a 2's-complement wrap is the universally-expected behaviour).
-static std::int64_t narrow_bits(std::int64_t raw, unsigned bits, bool sgn) {
-    if (bits >= 64) return raw;        // nothing to mask
-    const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
-    std::uint64_t u = static_cast<std::uint64_t>(raw) & mask;
-    if (sgn) {
-        const std::uint64_t sign_bit = std::uint64_t{1} << (bits - 1);
-        if (u & sign_bit) u |= ~mask;  // sign-extend into the 64-bit payload
-    }
-    return static_cast<std::int64_t>(u);
+IntShape int_shape(const ::target::TargetInfo& ti, TypePtr t) {
+    t = peel_reference(t);
+    IntShape s;
+    if (!is_int_or_bool(t)) return s;
+    s.bits = int_value_bits(ti, t);
+    s.sgn = int_value_signed(ti, t);
+    return s;
 }
 
-// Wrap an integer arithmetic result to the (promoted) width and signedness of
-// its result type. The interpreter holds every integer in a 64-bit payload, so
-// without this an `int` (32-bit) multiply that exceeds 2^31 silently kept its
-// full 64-bit value instead of overflowing.
-//
-// Per the usual arithmetic conversions the result of an arithmetic operator is
-// never narrower than `int`, so a sub-int result type (which arises whenever
-// lowering hands the operand type straight through as the result type) is
-// promoted to 32-bit signed rather than truncated below it.
-static std::int64_t narrow_int(const ::target::TargetInfo& ti,
-                               std::int64_t raw, const Type* t) {
-    unsigned bits = 0;
-    bool sgn = true;
-    promoted_int_shape(ti, t, bits, sgn);
-    return narrow_bits(raw, bits, sgn);
+Value make_int_value(const ::target::TargetInfo& ti, TypePtr t, Wide v) {
+    const IntShape s = int_shape(ti, t);
+    Value out;
+    out.type = t;
+    out.payload = wide_wrap(v, s.bits, s.sgn);
+    return out;
+}
+
+bool float_payload_format(const Value& v, ::target::FloatFormat& fmt) {
+    if (std::holds_alternative<float>(v.payload)) {
+        fmt = ::target::FloatFormat::IEEESingle;
+        return true;
+    }
+    if (std::holds_alternative<double>(v.payload)) {
+        fmt = ::target::FloatFormat::IEEEDouble;
+        return true;
+    }
+    return false;
+}
+
+FloatCarrier float_carrier(::target::FloatFormat f) {
+    switch (f) {
+        case ::target::FloatFormat::IEEESingle: return FloatCarrier::Single;
+        case ::target::FloatFormat::IEEEDouble: return FloatCarrier::Double;
+        // T5-INTERIM (owner decision pending, see the T5 report): the
+        // formats with no implementation yet — x87 double-extended,
+        // binary128, binary16, bfloat16 — are still carried as binary64,
+        // as before T5. Design §6 makes them a loud refusal until T6;
+        // switching this arm to `None` is that refusal, everywhere at
+        // once.
+        case ::target::FloatFormat::X87DoubleExtended:
+        case ::target::FloatFormat::IEEEQuad:
+        case ::target::FloatFormat::IEEEHalf:
+        case ::target::FloatFormat::BFloat16:
+            return FloatCarrier::Double;
+        case ::target::FloatFormat::PPCDoubleDouble:
+            return FloatCarrier::None;
+    }
+    return FloatCarrier::None;
+}
+
+FloatCarrier float_carrier_of(const ::target::TargetInfo& ti, TypePtr t) {
+    t = peel_reference(t);
+    if (!t || t->kind != TypeKind::Float) return FloatCarrier::None;
+    return float_carrier(ti.float_format(t->float_.kind));
+}
+
+void refuse_float_format(const ::target::TargetInfo& ti, TypePtr t,
+                         const FailFn& fail) {
+    refuse_float_kind(ti, t->float_.kind, fail);
+}
+
+void refuse_float_kind(const ::target::TargetInfo& ti, ::target::FloatKind k,
+                       const FailFn& fail) {
+    const ::target::FloatFormat f = ti.float_format(k);
+    fail(std::string("floating format not implemented: `")
+         + ::target::float_spelling(k) + "` is " + ::target::format_name(f)
+         + " on " + ti.triple
+         + "; the executor implements IEEESingle and IEEEDouble only"
+           " (the soft formats are #2300 T6, #2294)");
+    throw std::runtime_error("refuse_float_format: fail returned");
+}
+
+Value make_float_value(const ::target::TargetInfo& ti, TypePtr t, double d,
+                       const FailFn& fail) {
+    Value out;
+    out.type = t;
+    switch (float_carrier_of(ti, t)) {
+        case FloatCarrier::Single:
+            out.payload = static_cast<float>(d);
+            return out;
+        case FloatCarrier::Double:
+            out.payload = d;
+            return out;
+        default:
+            refuse_float_format(ti, t, fail);
+    }
+}
+
+bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
+                    TypePtr from, TypePtr to, Value& out,
+                    const FailFn& fail) {
+    if (!is_arith(to)) return false;
+    const bool src_float = holds_float(v);
+    const bool src_int = holds_int_or_bool(v);
+    Value* const* src_ptr = std::get_if<Value*>(&v.payload);
+    out = Value{};
+    out.type = to;
+    if (to->kind == TypeKind::Bool) {           // [conv.bool]
+        if (!src_float && !src_int && !src_ptr
+            && !std::holds_alternative<Function*>(v.payload))
+            return false;
+        out.payload = to_bool(v);
+        return true;
+    }
+    // The source integer IN ITS OWN SHAPE: the static type's when the
+    // caller has one, else the value's; a value with neither reads
+    // signed, which is its value under the representation invariant.
+    IntShape src_shape;
+    Wide src_w;
+    if (src_int) {
+        TypePtr st = peel_reference(from);
+        if (!is_int_or_bool(st)) st = peel_reference(v.type);
+        src_shape = int_shape(ti, st);
+        if (src_shape.bits == 0) src_shape.sgn = true;
+        src_w = wide_wrap(to_wide(v), src_shape.bits, src_shape.sgn);
+    }
+    if (to->kind == TypeKind::Float) {
+        const FloatCarrier car = float_carrier_of(ti, to);
+        if (car == FloatCarrier::None) {
+            if (!src_float && !src_int) return false;
+            refuse_float_format(ti, to, fail);
+        }
+        const bool single = car == FloatCarrier::Single;
+        if (src_int) {                          // [conv.fpint]/3
+            if (single) out.payload = wide_to_float(src_w, src_shape.sgn);
+            else        out.payload = wide_to_double(src_w, src_shape.sgn);
+            return true;
+        }
+        if (src_float) {                        // [conv.double]
+            if (auto* sf = std::get_if<float>(&v.payload)) {
+                if (single) out.payload = *sf;
+                else        out.payload = static_cast<double>(*sf);
+            } else {
+                const double d = *std::get_if<double>(&v.payload);
+                if (single) out.payload = static_cast<float>(d);
+                else        out.payload = d;
+            }
+            return true;
+        }
+        return false;
+    }
+    // An integer destination.
+    const IntShape dst = int_shape(ti, to);
+    if (src_float) {                            // [conv.fpint]/1
+        // The range is the destination KIND's ([conv.fpint]/1 converts
+        // to the type; a bit-field then keeps its own low bits).
+        const unsigned kind_bits = ti.int_rep(to->int_.kind).width_bits;
+        const bool kind_sgn = ti.is_signed(to->int_.kind);
+        const double d = float_as_double(v);
+        Wide w;
+        if (!wide_from_double(d, kind_sgn, w)
+            || wide_wrap(w, kind_bits, kind_sgn) != w) {
+            fail(std::string("floating value ") + text_format::general(d)
+                 + " is out of the range of `"
+                 + ::target::spelling(to->int_.kind)
+                 + "` ([conv.fpint]/1: undefined behaviour)");
+            return false;
+        }
+        out.payload = wide_wrap(w, dst.bits, dst.sgn);
+        return true;
+    }
+    if (src_int) {                              // [conv.integral]
+        out.payload = wide_wrap(src_w, dst.bits, dst.sgn);
+        return true;
+    }
+    if (src_ptr) {
+        // #724 — a pointer converted to an integer answers with its
+        // ADDRESS (the host `Value*` cell until #2048 / T7 gives the
+        // guest a target address space), so `(size_t)p == (size_t)q`
+        // exactly when `p == q`.
+        out.payload = wide_wrap(
+            Wide::from_u64(static_cast<std::uint64_t>(
+                reinterpret_cast<std::uintptr_t>(*src_ptr))),
+            dst.bits, dst.sgn);
+        return true;
+    }
+    // Anything else (a function pointer, an empty value) has no integer
+    // reading; it converts to 0, as it always did.
+    out.payload = Wide{};
+    return true;
 }
 
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
@@ -156,8 +385,241 @@ static std::int64_t ptr_diff(const ::target::Target& tg, const Value& l,
     return lp - rp;
 }
 
+
+namespace {
+
+// ---- integer operations ---------------------------------------------------
+
+// The promoted kind's shape of an integer operand typed `t` ([conv.prom],
+// the ONE semantics rule through arith_conv.h).
+bool promoted_shape(const ::target::TargetInfo& ti, TypePtr t, IntShape& s,
+                    ::target::IntKind& k) {
+    const std::optional<::target::IntKind> pk = promoted_int_kind_of(ti, t);
+    if (!pk) return false;
+    k = *pk;
+    s.bits = ti.int_rep(k).width_bits;
+    s.sgn = ti.is_signed(k);
+    return true;
+}
+
+// The shape an arithmetic RESULT of type `result_type` wraps to: its
+// promoted kind's (an arithmetic result is never narrower than `int`;
+// lowering may hand the operand type straight through). `fallback` when
+// the result type is not an integer type.
+IntShape result_shape(const ::target::TargetInfo& ti, TypePtr result_type,
+                      IntShape fallback) {
+    IntShape s;
+    ::target::IntKind k;
+    if (promoted_shape(ti, peel_reference(result_type), s, k)) return s;
+    return fallback;
+}
+
+// Does `v` (a value of shape `s`, already wrapped to it) hold exactly
+// the mathematical result `exact`? The overflow test of a constant
+// evaluation: `exact` is computed where it cannot itself overflow.
+bool fits_shape(Wide exact, IntShape s) {
+    return wide_wrap(exact, s.bits, s.sgn) == exact;
+}
+
+[[noreturn]] void fail_overflow(const FailFn& fail, const char* what,
+                                IntShape s) {
+    fail(std::string("signed integer overflow in a constant expression: ")
+         + what + " does not fit a " + std::to_string(s.bits)
+         + "-bit signed integer ([expr.pre]/4, [expr.const]/5.8)");
+    throw std::runtime_error("fail_overflow: fail returned");
+}
+
+// Signed overflow of `a op b` in shape `s` (s.sgn, a and b wrapped to s).
+// For `s.bits <= 64` the 128-bit result is exact; the 128-bit kinds
+// decide by the operands' signs (add / sub) or the unsigned product
+// (mul).
+bool signed_add_overflows(Wide a, Wide b, Wide r, IntShape s, bool sub) {
+    if (s.bits < 128) return !fits_shape(r, s);
+    const bool an = a.is_negative();
+    const bool bn = sub ? !b.is_negative() : b.is_negative();
+    if (sub && b == Wide::from_words(0, std::uint64_t{1} << 63))
+        return !an;                       // a - INT128_MIN
+    return an == bn && r.is_negative() != an;
+}
+bool signed_mul_overflows(Wide a, Wide b, Wide r, IntShape s) {
+    if (s.bits <= 64) return !fits_shape(r, s);
+    const bool neg = a.is_negative() != b.is_negative();
+    const Wide ma = a.is_negative() ? wide_neg(a) : a;
+    const Wide mb = b.is_negative() ? wide_neg(b) : b;
+    if (ma.is_zero() || mb.is_zero()) return false;
+    if (wide_bit_length(ma) + wide_bit_length(mb) > 129) return true;
+    const Wide p = wide_mul(ma, mb);
+    Wide q, rem;
+    wide_udivmod(p, ma, q, rem);
+    if (q != mb || !rem.is_zero()) return true;   // the magnitude wrapped
+    const Wide lim = Wide::from_words(0, std::uint64_t{1} << 63);  // 2^127
+    if (s.bits == 128) {
+        if (neg) return wide_ult(lim, p);
+        return !wide_ult(p, lim);
+    }
+    // 64 < bits < 128: the product's magnitude fits 128 bits; the exact
+    // signed result is r when it fits the shape.
+    (void)r;
+    const Wide exact = neg ? wide_neg(p) : p;
+    return !fits_shape(exact, s);
+}
+
+// An integer operand read in its STATIC type's shape (#2325): a value a
+// lowering gap left in another kind is converted to the operand's type
+// here, before the usual arithmetic conversions see it.
+Wide operand_int(const ::target::TargetInfo& ti, const Value& v, TypePtr t) {
+    const IntShape s = int_shape(ti, t);
+    return wide_wrap(to_wide(v), s.bits, s.sgn);
+}
+
+// An integer operand: its value read in its own shape, and its promoted
+// kind ([conv.prom]).
+struct IntOperand {
+    Wide v;
+    ::target::IntKind promoted = ::target::IntKind::Int;
+};
+
+IntShape shape_of_kind(const ::target::TargetInfo& ti, ::target::IntKind k) {
+    IntShape s;
+    s.bits = ti.int_rep(k).width_bits;
+    s.sgn = ti.is_signed(k);
+    return s;
+}
+
+bool int_operand(const ::target::TargetInfo& ti, const Value& v,
+                 TypePtr stat, IntOperand& out) {
+    TypePtr t = peel_reference(stat);
+    if (!is_int_or_bool(t)) t = peel_reference(v.type);
+    if (is_int_or_bool(t)) {
+        out.v = operand_int(ti, v, t);
+        const std::optional<::target::IntKind> pk = promoted_int_kind_of(ti, t);
+        if (!pk) return false;
+        out.promoted = *pk;
+        return true;
+    }
+    // An integer payload under an address type (pointer, function
+    // pointer): the address as the target's `uintptr_t`.
+    TypePtr at = peel_reference(stat);
+    if (!at || at->kind != TypeKind::Pointer) at = peel_reference(v.type);
+    if (holds_int_or_bool(v) && at && at->kind == TypeKind::Pointer) {
+        const ::target::IntKind k = ti.uintptr_type;
+        const IntShape s = shape_of_kind(ti, k);
+        out.v = wide_wrap(to_wide(v), s.bits, s.sgn);
+        out.promoted = semantics::promoted_int_kind(k, ti);
+        return true;
+    }
+    return false;
+}
+
+std::string type_text(TypePtr t) {
+    if (!t) return "no type";
+    std::ostringstream os;
+    dump_type(os, *t);
+    return os.str();
+}
+
+// ---- floating operations -------------------------------------------------
+
+// A floating operand converted to `fmt` (the common format), from its
+// value: an integer operand in its static type's shape ([conv.fpint]/3,
+// #2293), a floating one exactly widened / rounded once.
+double operand_as_double(const ::target::TargetInfo& ti, const Value& v,
+                         TypePtr t) {
+    if (holds_int_or_bool(v)) {
+        const IntShape s = int_shape(ti, t);
+        const bool sgn = s.bits == 0 ? true : s.sgn;
+        return wide_to_double(wide_wrap(to_wide(v), s.bits, sgn), sgn);
+    }
+    return float_as_double(v);
+}
+float operand_as_float(const ::target::TargetInfo& ti, const Value& v,
+                       TypePtr t) {
+    if (holds_int_or_bool(v)) {
+        const IntShape s = int_shape(ti, t);
+        const bool sgn = s.bits == 0 ? true : s.sgn;
+        return wide_to_float(wide_wrap(to_wide(v), s.bits, sgn), sgn);
+    }
+    if (auto* f = std::get_if<float>(&v.payload)) return *f;
+    return static_cast<float>(float_as_double(v));
+}
+
+// The format a binary floating operation is EVALUATED in: the common
+// type's ([expr.arith.conv]/1.3-1.4, the ONE semantics rule, from the
+// operands' static types), widened by the target's FLT_EVAL_METHOD
+// ([expr.pre]/6, C 5.2.4.2.2/9: 1 evaluates `float` operations in
+// `double`, 2 evaluates `float` and `double` operations in `long
+// double` — i386's x87). The value then has that format until a binding
+// point or a cast rounds it to its type. Without a static floating type
+// the payloads' formats decide (a `double` payload over a `float`).
+// False with `refuse_k` set when that format has no implementation.
+bool eval_float_format(const ::target::TargetInfo& ti, TypePtr lt,
+                       TypePtr rt, const Value& l, const Value& r,
+                       ::target::FloatFormat& fmt,
+                       ::target::FloatKind& refuse_k) {
+    const bool lf = lt && lt->kind == TypeKind::Float;
+    const bool rf = rt && rt->kind == TypeKind::Float;
+    std::optional<::target::FloatKind> k;
+    if (lf && rf) {
+        k = semantics::usual_arithmetic_float_kind(lt->float_.kind,
+                                                   rt->float_.kind, ti);
+    } else if (lf && holds_float(l)) {
+        k = lt->float_.kind;
+    } else if (rf && holds_float(r)) {
+        k = rt->float_.kind;
+    }
+    if (!k) {
+        ::target::FloatFormat a = ::target::FloatFormat::IEEESingle;
+        ::target::FloatFormat b = ::target::FloatFormat::IEEESingle;
+        const bool ha = float_payload_format(l, a);
+        const bool hb = float_payload_format(r, b);
+        fmt = (ha && a == ::target::FloatFormat::IEEEDouble)
+                      || (hb && b == ::target::FloatFormat::IEEEDouble)
+                  ? ::target::FloatFormat::IEEEDouble
+                  : ::target::FloatFormat::IEEESingle;
+        return true;
+    }
+    ::target::FloatKind ek = *k;
+    if (ti.flt_eval_method == 1 && ek == ::target::FloatKind::Float)
+        ek = ::target::FloatKind::Double;
+    if (ti.flt_eval_method == 2
+        && (ek == ::target::FloatKind::Float
+            || ek == ::target::FloatKind::Double))
+        ek = ::target::FloatKind::LongDouble;
+    fmt = ti.float_format(ek);
+    if (float_carrier(fmt) == FloatCarrier::None) {
+        refuse_k = ek;
+        return false;
+    }
+    return true;
+}
+
+// One floating operation in the host type of the format (`F` = float for
+// IEEESingle, double for IEEEDouble): every result is rounded to the
+// format by the host's own arithmetic, with no excess precision.
+template <typename F>
+bool float_bin_op(BinOp op, F a, F b, Value& out, const FailFn& fail) {
+    switch (op) {
+        case BinOp::Add: out.payload = static_cast<F>(a + b); return true;
+        case BinOp::Sub: out.payload = static_cast<F>(a - b); return true;
+        case BinOp::Mul: out.payload = static_cast<F>(a * b); return true;
+        case BinOp::Div:
+            if (b == F(0)) { fail("division by zero"); return true; }
+            out.payload = static_cast<F>(a / b); return true;
+        case BinOp::Lt: out.payload = (a <  b); return true;
+        case BinOp::Le: out.payload = (a <= b); return true;
+        case BinOp::Gt: out.payload = (a >  b); return true;
+        case BinOp::Ge: out.payload = (a >= b); return true;
+        case BinOp::Eq: out.payload = (a == b); return true;
+        case BinOp::Ne: out.payload = (a != b); return true;
+        default: return false;
+    }
+}
+
+}  // namespace
+
 Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
-                   const Value& r, TypePtr result_type, const FailFn& fail) {
+                   const Value& r, TypePtr lt_in, TypePtr rt_in,
+                   TypePtr result_type, EvalMode mode, const FailFn& fail) {
     const ::target::TargetInfo& ti = tg.info;
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
     {
@@ -201,7 +663,14 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
             fail("cannot add two pointers"); return out;
         }
         if (op == BinOp::Sub) {
-            if (lp && rp) { out.payload = ptr_diff(tg, l, r); return out; }
+            if (lp && rp) {
+                // The difference is a `ptrdiff_t` ([expr.add]/5), the
+                // result type lowering stamped.
+                const Wide d = Wide::from_i64(ptr_diff(tg, l, r));
+                if (result_type && result_type->kind == TypeKind::Int)
+                    return make_int_value(ti, result_type, d);
+                out.payload = d; return out;
+            }
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 // Negate through uint64: `p - INT64_MIN` would overflow
@@ -234,130 +703,210 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
         fail("unsupported pointer binary op"); return out;
     }
     Value out; out.type = result_type;
-    // Floating-point path.
-    const bool l_fp = std::holds_alternative<double>(l.payload);
-    const bool r_fp = std::holds_alternative<double>(r.payload);
+    // The operands' static types (#2325): the operand NODES' types, the
+    // values' own only where the caller had no node.
+    const TypePtr lt = operand_type(lt_in, l);
+    const TypePtr rt = operand_type(rt_in, r);
+    // Floating-point path: an operand of floating type (or a floating
+    // payload a static type does not cover) puts the operation in the
+    // common floating format.
+    const bool l_fp = holds_float(l) || (lt && lt->kind == TypeKind::Float);
+    const bool r_fp = holds_float(r) || (rt && rt->kind == TypeKind::Float);
     if (l_fp || r_fp) {
-        auto to_double = [](const Value& v) -> double {
-            if (auto* d = std::get_if<double>(&v.payload)) return *d;
-            if (auto* i = std::get_if<std::int64_t>(&v.payload))
-                return static_cast<double>(*i);
-            if (auto* b = std::get_if<bool>(&v.payload)) return *b ? 1.0 : 0.0;
-            return 0.0;
-        };
-        const double ld = to_double(l);
-        const double rd = to_double(r);
-        switch (op) {
-            case BinOp::Add: out.payload = ld + rd; return out;
-            case BinOp::Sub: out.payload = ld - rd; return out;
-            case BinOp::Mul: out.payload = ld * rd; return out;
-            case BinOp::Div:
-                if (rd == 0.0) { fail("division by zero"); return out; }
-                out.payload = ld / rd; return out;
-            case BinOp::Lt: out.payload = (ld <  rd); return out;
-            case BinOp::Le: out.payload = (ld <= rd); return out;
-            case BinOp::Gt: out.payload = (ld >  rd); return out;
-            case BinOp::Ge: out.payload = (ld >= rd); return out;
-            case BinOp::Eq: out.payload = (ld == rd); return out;
-            case BinOp::Ne: out.payload = (ld != rd); return out;
-            default: fail("unhandled binary op on floating-point"); return out;
+        ::target::FloatFormat fmt = ::target::FloatFormat::IEEEDouble;
+        ::target::FloatKind refuse_k = ::target::FloatKind::Float;
+        if (!eval_float_format(ti, lt, rt, l, r, fmt, refuse_k))
+            refuse_float_kind(ti, refuse_k, fail);
+        bool done;
+        if (float_carrier(fmt) == FloatCarrier::Single) {
+            done = float_bin_op<float>(op, operand_as_float(ti, l, lt),
+                                       operand_as_float(ti, r, rt), out,
+                                       fail);
+        } else {
+            done = float_bin_op<double>(op, operand_as_double(ti, l, lt),
+                                        operand_as_double(ti, r, rt), out,
+                                        fail);
         }
+        if (!done) fail("unhandled binary op on floating-point");
+        return out;
     }
-    // Integer path (signed/unsigned aware).
-    const std::int64_t li = to_int(l);
-    const std::int64_t ri = to_int(r);
+    // Integer path. Every operand reads in its OWN integer kind — the
+    // static type's, the value's where the caller had no node, the
+    // target's `uintptr_t` for an address an integer payload carries
+    // (a null pointer constant lowered as `0`); a bare carrier has no
+    // width (decision 7) and is refused.
+    IntOperand lo, ro;
+    if (!int_operand(ti, l, lt_in, lo) || !int_operand(ti, r, rt_in, ro)) {
+        fail("integer operation on an operand with no integer type (left "
+             + type_text(lt_in) + " holding " + type_text(l.type)
+             + ", right " + type_text(rt_in) + " holding "
+             + type_text(r.type) + ")");
+        return out;
+    }
+    const Wide li = lo.v;
+    const Wide ri = ro.v;
+    // [expr.shift]: both operands are promoted, separately; the result
+    // has the type of the PROMOTED LEFT operand, so its width and
+    // signedness — never the right operand's, never a common type's —
+    // decide the shift (`(unsigned char)3 << 30` is -1073741824). A
+    // count that is negative or not below that width is undefined: a
+    // constant evaluation refuses it, and so does a run (no wrapped
+    // answer is "the" answer — x86 masks the count, other machines do
+    // not).
+    if (op == BinOp::BitShl || op == BinOp::BitShr) {
+        const IntShape ls = shape_of_kind(ti, lo.promoted);
+        const IntShape rs = shape_of_kind(ti, ro.promoted);
+        const Wide lv = wide_wrap(li, ls.bits, ls.sgn);
+        const Wide cnt = wide_wrap(ri, rs.bits, rs.sgn);
+        if ((rs.sgn && cnt.is_negative())
+            || !wide_ult(cnt, Wide::from_u64(ls.bits))) {
+            fail(std::string("shift count ")
+                 + wide_to_string(cnt, rs.sgn)
+                 + " is out of range for a " + std::to_string(ls.bits)
+                 + "-bit operand ([expr.shift]/1: undefined behaviour"
+                 + (mode.constant ? ", so not allowed in a constant expression"
+                                  : "")
+                 + ")");
+            return out;
+        }
+        const unsigned n = static_cast<unsigned>(cnt.lo);
+        Wide raw;
+        if (op == BinOp::BitShl) {
+            // C++20 [expr.shift]/2: the unique value congruent to
+            // E1 * 2^E2 modulo 2^N — never undefined for a negative E1.
+            raw = wide_shl(lv, n);
+        } else {
+            // /3: floor(E1 / 2^E2) — arithmetic for a signed E1.
+            raw = ls.sgn ? wide_ashr(lv, n) : wide_lshr(lv, n);
+        }
+        const IntShape res = result_shape(ti, result_type, ls);
+        out.payload = wide_wrap(raw, res.bits, res.sgn);
+        return out;
+    }
     // Usual arithmetic conversions: convert BOTH operands to their common
     // type, then let that type decide signed vs. unsigned (#245).
-    unsigned cbits = 0;
-    bool csgn = true;
-    common_int_shape(ti, l.type, r.type, cbits, csgn);
-    const std::int64_t lc = narrow_bits(li, cbits, csgn);
-    const std::int64_t rc = narrow_bits(ri, cbits, csgn);
-    const bool unsigned_cmp = !csgn;
-    const std::uint64_t lu = static_cast<std::uint64_t>(lc);
-    const std::uint64_t ru = static_cast<std::uint64_t>(rc);
+    const ::target::IntKind ck =
+        semantics::usual_arithmetic_int_kind(lo.promoted, ro.promoted, ti);
+    const IntShape cs = shape_of_kind(ti, ck);
+    const Wide lc = wide_wrap(li, cs.bits, cs.sgn);
+    const Wide rc = wide_wrap(ri, cs.bits, cs.sgn);
+    const IntShape res = result_shape(ti, result_type, cs);
+    // A constant evaluation refuses signed overflow (#2319); the result
+    // shape is the operation's type, so overflow is judged in it.
+    const bool check = mode.constant && res.sgn;
+    auto wrap_res = [&](Wide raw) { return wide_wrap(raw, res.bits, res.sgn); };
     switch (op) {
-        case BinOp::Add: out.payload = narrow_int(ti, li + ri, result_type); return out;
-        case BinOp::Sub: out.payload = narrow_int(ti, li - ri, result_type); return out;
-        case BinOp::Mul: out.payload = narrow_int(ti, li * ri, result_type); return out;
+        case BinOp::Add: {
+            const Wide raw = wide_add(lc, rc);
+            if (check && signed_add_overflows(lc, rc, raw, res, false))
+                fail_overflow(fail, "the sum", res);
+            out.payload = wrap_res(raw); return out;
+        }
+        case BinOp::Sub: {
+            const Wide raw = wide_sub(lc, rc);
+            if (check && signed_add_overflows(lc, rc, raw, res, true))
+                fail_overflow(fail, "the difference", res);
+            out.payload = wrap_res(raw); return out;
+        }
+        case BinOp::Mul: {
+            const Wide raw = wide_mul(lc, rc);
+            if (check && signed_mul_overflows(lc, rc, raw, res))
+                fail_overflow(fail, "the product", res);
+            out.payload = wrap_res(raw); return out;
+        }
         case BinOp::Div:
-            if (rc == 0) { fail("division by zero"); return out; }
-            out.payload = narrow_int(ti, unsigned_cmp
-                ? static_cast<std::int64_t>(lu / ru) : (lc / rc), result_type);
+        case BinOp::Mod: {
+            if (rc.is_zero()) {
+                fail(op == BinOp::Div ? "division by zero" : "modulo by zero");
+                return out;
+            }
+            Wide q, rem;
+            if (cs.sgn) wide_sdivmod(lc, rc, q, rem);
+            else        wide_udivmod(lc, rc, q, rem);
+            // [expr.mul]/4: when the quotient is not representable (the
+            // most negative value divided by -1) both `/` and `%` are
+            // undefined.
+            if (check && cs.sgn && !fits_shape(q, cs))
+                fail_overflow(fail, "the quotient", cs);
+            out.payload = wrap_res(op == BinOp::Div ? q : rem);
             return out;
-        case BinOp::Mod:
-            if (rc == 0) { fail("modulo by zero"); return out; }
-            out.payload = narrow_int(ti, unsigned_cmp
-                ? static_cast<std::int64_t>(lu % ru) : (lc % rc), result_type);
-            return out;
-        case BinOp::Lt: out.payload = unsigned_cmp ? (lu <  ru) : (lc <  rc); return out;
-        case BinOp::Le: out.payload = unsigned_cmp ? (lu <= ru) : (lc <= rc); return out;
-        case BinOp::Gt: out.payload = unsigned_cmp ? (lu >  ru) : (lc >  rc); return out;
-        case BinOp::Ge: out.payload = unsigned_cmp ? (lu >= ru) : (lc >= rc); return out;
+        }
+        case BinOp::Lt: out.payload = wide_lt(lc, rc, cs.sgn); return out;
+        case BinOp::Le: out.payload = !wide_lt(rc, lc, cs.sgn); return out;
+        case BinOp::Gt: out.payload = wide_lt(rc, lc, cs.sgn); return out;
+        case BinOp::Ge: out.payload = !wide_lt(lc, rc, cs.sgn); return out;
         // Equality obeys the same conversions: `int(-1) == 4294967295u` is
         // true, because -1 converts to the unsigned common type.
         case BinOp::Eq: out.payload = (lc == rc); return out;
         case BinOp::Ne: out.payload = (lc != rc); return out;
-        case BinOp::BitAnd: out.payload = narrow_int(ti, li & ri, result_type); return out;
-        case BinOp::BitOr:  out.payload = narrow_int(ti, li | ri, result_type); return out;
-        case BinOp::BitXor: out.payload = narrow_int(ti, li ^ ri, result_type); return out;
-        case BinOp::BitShl:
-        case BinOp::BitShr: {
-            // [expr.shift]: both operands are promoted and the result has the
-            // type of the *promoted* left operand — so the width/signedness a
-            // shift wraps to comes from the left operand, after promotion. An
-            // `unsigned char`/`unsigned short` operand therefore shifts as
-            // `int`; masking to its own 8/16 bits would drop every bit the
-            // shift moved out of the narrow operand (`(unsigned char)3 << 30`
-            // is -1073741824, not 0). A compound `E1 <<= E2` gets its
-            // narrowing back to E1's type from lowering ([expr.ass]/7).
-            // Shifting `int` left into bit 31 wraps to INT_MIN instead of
-            // keeping a 64-bit payload (#243, #244).
-            const Type* lhs_t = l.type ? l.type : result_type;
-            unsigned bits = 0;
-            bool sgn = true;
-            promoted_int_shape(ti, lhs_t, bits, sgn);
-            const std::uint64_t mask = (bits >= 64) ? ~std::uint64_t{0}
-                : ((std::uint64_t{1} << bits) - 1);
-            const std::int64_t lhs_v = narrow_bits(li, bits, sgn);
-            std::int64_t raw;
-            if (op == BinOp::BitShl) {
-                raw = static_cast<std::int64_t>(
-                    (static_cast<std::uint64_t>(lhs_v) & mask) << ri);
-            } else if (sgn) {
-                raw = lhs_v >> ri;     // arithmetic shift, sign-preserving
-            } else {
-                raw = static_cast<std::int64_t>(
-                    (static_cast<std::uint64_t>(lhs_v) & mask) >> ri);
-            }
-            out.payload = narrow_bits(raw, bits, sgn);
-            return out;
-        }
+        case BinOp::BitAnd: out.payload = wrap_res(wide_and(lc, rc)); return out;
+        case BinOp::BitOr:  out.payload = wrap_res(wide_or(lc, rc)); return out;
+        case BinOp::BitXor: out.payload = wrap_res(wide_xor(lc, rc)); return out;
         default: fail("unhandled binary op"); return out;
     }
 }
 
 Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
                      const Value& operand, TypePtr result_type,
-                     const FailFn& fail) {
+                     EvalMode mode, const FailFn& fail) {
     Value v; v.type = result_type;
     switch (op) {
-        case UnOp::Neg:
-            if (auto* d = std::get_if<double>(&operand.payload)) v.payload = -*d;
-            else {
-                // Compute in the unsigned carrier to avoid host overflow,
-                // then normalize to the promoted result type, as binary
-                // arithmetic does. In particular, -1u is UINT_MAX, not a
-                // negative payload that later widens to ULLONG_MAX.
-                const auto raw = std::uint64_t{0}
-                    - static_cast<std::uint64_t>(to_int(operand));
-                v.payload = narrow_int(ti, static_cast<std::int64_t>(raw),
-                                       result_type);
+        case UnOp::Neg: {
+            const TypePtr rt = peel_reference(result_type);
+            if (holds_float(operand) || (rt && rt->kind == TypeKind::Float)) {
+                // Negation in the operand's (promoted = result) format:
+                // exact in every format, so only the format's own
+                // representation matters.
+                if (rt && rt->kind == TypeKind::Float) {
+                    const FloatCarrier car = float_carrier_of(ti, rt);
+                    if (car == FloatCarrier::Single) {
+                        v.payload = -operand_as_float(ti, operand, nullptr);
+                        return v;
+                    }
+                    if (car == FloatCarrier::None)
+                        refuse_float_format(ti, rt, fail);
+                    v.payload = -operand_as_double(ti, operand, nullptr);
+                    return v;
+                }
+                if (auto* f = std::get_if<float>(&operand.payload)) {
+                    v.payload = -*f; return v;
+                }
+                v.payload = -float_as_double(operand);
+                return v;
             }
+            IntShape s;
+            ::target::IntKind k;
+            if (!promoted_shape(ti, rt, s, k)
+                && !promoted_shape(ti, peel_reference(operand.type), s, k)) {
+                fail("negation of an operand with no integer type");
+                return v;
+            }
+            const Wide a = wide_wrap(to_wide(operand), s.bits, s.sgn);
+            const Wide raw = wide_neg(a);
+            // -INT_MIN overflows (#2319); a 128-bit kind's exact negation
+            // overflows only at its most negative value, the one fixed
+            // point of the negation.
+            if (mode.constant && s.sgn
+                && (s.bits < 128 ? !fits_shape(raw, s)
+                                 : (!a.is_zero() && raw == a)))
+                fail_overflow(fail, "the negation", s);
+            // Computed in the 128-bit carrier and normalised to the
+            // promoted result type, so -1u is UINT_MAX, never a negative
+            // value that a wider consumer would read as such.
+            v.payload = wide_wrap(raw, s.bits, s.sgn);
             return v;
-        case UnOp::BitNot:
-            v.payload = narrow_int(ti, ~to_int(operand), result_type);
+        }
+        case UnOp::BitNot: {
+            IntShape s;
+            ::target::IntKind k;
+            if (!promoted_shape(ti, peel_reference(result_type), s, k)
+                && !promoted_shape(ti, peel_reference(operand.type), s, k)) {
+                fail("`~` of an operand with no integer type");
+                return v;
+            }
+            v.payload = wide_wrap(wide_not(to_wide(operand)), s.bits, s.sgn);
             return v;
+        }
         case UnOp::LogicalNot: v.payload = !to_bool(operand); return v;
         default: fail("apply_unary_op: not a value-operand unary op"); return v;
     }
@@ -370,12 +919,12 @@ bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
     // dropped on var-decl init); also accept the ValueList-wrapped shape.
     std::int64_t id = -1;
     bool have_id = false;
-    if (auto* i = std::get_if<std::int64_t>(&args[0].payload)) {
-        id = *i; have_id = true;
+    if (auto* i = std::get_if<Wide>(&args[0].payload)) {
+        id = i->low_i64(); have_id = true;
     } else if (auto* vl = get_list_if(&args[0].payload)) {
         if (!vl->empty())
-            if (auto* i2 = std::get_if<std::int64_t>(&(*vl)[0].payload)) {
-                id = *i2; have_id = true;
+            if (auto* i2 = std::get_if<Wide>(&(*vl)[0].payload)) {
+                id = i2->low_i64(); have_id = true;
             }
     }
     if (!have_id || id < 0) return false;
@@ -386,7 +935,8 @@ bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
         Value r; r.payload = v; r.type = fn.return_type; return r;
     };
     auto int_value = [&](std::int64_t v) {
-        Value r; r.payload = v; r.type = fn.return_type; return r;
+        Value r; r.payload = Wide::from_i64(v); r.type = fn.return_type;
+        return r;
     };
     if (name == "has_identifier") { out = bool_value(d != nullptr); return true; }
     if (name == "is_type") {

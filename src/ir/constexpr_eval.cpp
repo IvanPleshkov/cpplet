@@ -17,8 +17,9 @@ namespace {
 // backend-internal symbols.
 bool value_to_bool(const Value& v) {
     if (auto* b = std::get_if<bool>(&v.payload))         return *b;
-    if (auto* i = std::get_if<std::int64_t>(&v.payload)) return *i != 0;
+    if (auto* i = std::get_if<Wide>(&v.payload))         return !i->is_zero();
     if (auto* f = std::get_if<double>(&v.payload))       return *f != 0.0;
+    if (auto* f = std::get_if<float>(&v.payload))        return *f != 0.0f;
     return false;
 }
 
@@ -69,12 +70,26 @@ void evaluate_static_asserts(Module& module, Backend& backend,
             std::string_view what = e.what();
             const std::string_view contract_pfx = "contract violation: ";
             std::string msg;
+            // #2319 (#2300 T5) — the executor's constant evaluation
+            // refuses undefined behaviour it would wrap at run time
+            // (signed overflow); that too is a non-constant condition
+            // ([expr.const]/5.8), not a failed evaluation.
+            const std::string_view interp_pfx = "cps-interp: ";
+            const bool not_constant =
+                what.find("in a constant expression") != std::string_view::npos;
             if (what.size() >= contract_pfx.size()
                 && what.substr(0, contract_pfx.size()) == contract_pfx) {
                 msg = "static_assert: condition is not a constant "
                       "expression — ";
                 msg.append(what.data() + contract_pfx.size(),
                            what.size() - contract_pfx.size());
+            } else if (not_constant) {
+                std::string_view rest = what;
+                if (rest.substr(0, interp_pfx.size()) == interp_pfx)
+                    rest.remove_prefix(interp_pfx.size());
+                msg = "static_assert: condition is not a constant "
+                      "expression — ";
+                msg.append(rest.data(), rest.size());
             } else {
                 msg = "static_assert could not be evaluated: ";
                 msg.append(what.data(), what.size());
