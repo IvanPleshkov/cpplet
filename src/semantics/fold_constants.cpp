@@ -86,6 +86,21 @@ FoldedValue int_of(const target::TargetInfo& ti, std::int64_t v, IntKind t) {
     return r;
 }
 
+// #2319 (#2300 T5) — the result of a SIGNED operation whose exact value
+// `exact` does not fit `t` is undefined ([expr.pre]/4), so the expression
+// is not a constant expression ([expr.const]/5.8): the folder declines
+// (an empty FoldedValue) rather than wrap it. A context that needs the
+// constant then reaches the executor's constant evaluation, which
+// diagnoses the overflow; one that does not keeps the run-time wrap.
+// `exact` is computed in the 128-bit carrier, where an operation of two
+// 64-bit operands cannot itself overflow.
+FoldedValue signed_exact(const target::TargetInfo& ti, ir::Wide exact,
+                         IntKind t) {
+    const unsigned bits = ti.int_rep(t).width_bits;
+    if (ir::wide_wrap(exact, bits, true) != exact) return {};
+    return int_of(ti, exact.low_i64(), t);
+}
+
 // [expr.arith.conv]/1.5 — the ONE rule (builtin_kinds.h).
 IntKind common_type(const target::TargetInfo& ti, IntKind a, IntKind b) {
     return usual_arithmetic_int_kind(a, b, ti);
@@ -295,21 +310,33 @@ FoldedValue eval_binary(const target::TargetInfo& ti, const Node& expr, const Fo
         };
         const int ord = uns ? (lu < ru ? -1 : (lu > ru ? 1 : 0))
                             : (li < ri ? -1 : (li > ri ? 1 : 0));
+        const ir::Wide lw = ir::Wide::from_i64(li);
+        const ir::Wide rw = ir::Wide::from_i64(ri);
+        // The most negative value of `t`, divided by -1, overflows.
+        const bool min_by_minus_one =
+            !uns && ri == -1
+            && ir::wide_wrap(ir::wide_neg(lw), ti.int_rep(t).width_bits, true)
+                   == lw
+            && li != 0;
         switch (expr.punct_id) {
-            case PunctuatorId::Plus:  return wrap(lu + ru);
-            case PunctuatorId::Minus: return wrap(lu - ru);
-            case PunctuatorId::Star:  return wrap(lu * ru);
+            case PunctuatorId::Plus:
+                if (uns) return wrap(lu + ru);
+                return signed_exact(ti, ir::wide_add(lw, rw), t);
+            case PunctuatorId::Minus:
+                if (uns) return wrap(lu - ru);
+                return signed_exact(ti, ir::wide_sub(lw, rw), t);
+            case PunctuatorId::Star:
+                if (uns) return wrap(lu * ru);
+                return signed_exact(ti, ir::wide_mul(lw, rw), t);
             case PunctuatorId::Slash:
                 if (ri == 0) return {};
                 if (uns) return wrap(lu / ru);
-                if (li == std::numeric_limits<std::int64_t>::min()
-                    && ri == -1) {
-                    return {};
-                }
+                if (min_by_minus_one) return {};
                 return int_of(ti, li / ri, t);
             case PunctuatorId::Percent:
                 if (ri == 0) return {};
                 if (uns) return wrap(lu % ru);
+                if (min_by_minus_one) return {};   // [expr.mul]/4
                 if (ri == -1) return int_of(ti, 0, t);
                 return int_of(ti, li % ri, t);
             case PunctuatorId::Less:
@@ -357,6 +384,10 @@ FoldedValue eval_unary(const target::TargetInfo& ti, const Node& expr, const Fol
             case PunctuatorId::Plus:
                 return o;
             case PunctuatorId::Minus:
+                // #2319 — `-INT_MIN` overflows a signed type.
+                if (ti.is_signed(o.ity))
+                    return signed_exact(
+                        ti, ir::wide_neg(ir::Wide::from_i64(o.int_val)), o.ity);
                 return int_of(ti, static_cast<std::int64_t>(0 - u), o.ity);
             case PunctuatorId::Tilde:
                 return int_of(ti, static_cast<std::int64_t>(~u), o.ity);
