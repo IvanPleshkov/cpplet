@@ -176,7 +176,8 @@ int main() {
         std::cout << "guest trapped: " << e.what() << "\n";
         return 63;                              // 63: the guest program trapped
     }
-    const std::int64_t* rv = std::get_if<std::int64_t>(&result.payload);
+    // #2300 T5 — an integer register value is an `ir::Wide`.
+    const ir::Wide* rv = std::get_if<ir::Wide>(&result.payload);
     if (!rv) return 64;                         // 64: main's value is not an int
     const ExecutionLiveness& live = backend.liveness();
     if (!live.entered_main) return 65;          // 65: the interpreter never entered main
@@ -184,11 +185,11 @@ int main() {
     if (live.completion != ExecutionLiveness::Completion::Returned)
         return 67;                              // 67: the run did not complete by return
     if (d.has_errors()) return 68;              // 68: the run left a diagnostic
-    if (*rv != 42) return 69;                   // 69: the guest returned the wrong value
+    if (*rv != ir::Wide::from_i64(42)) return 69;   // 69: the guest returned the wrong value
 
     std::cout << "kids=" << root->children.size()
               << " functions=" << m->functions.size()
-              << " result=" << *rv
+              << " result=" << rv->low_i64()
               << " steps=" << (live.transitions > 0 ? "nonzero" : "zero")
               << " errs=" << (d.has_errors() ? 1 : 0) << "\n";
     return 42;
