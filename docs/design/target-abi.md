@@ -1028,7 +1028,7 @@ Decisions (T3):
   b174c3f5 as now: a namespace-scope `unsigned g = e;` keeps the
   initialiser's type, and a conditional `c ? e : 1u` yields the taken
   arm's value with that arm's type, so a comparison of either reads the
-  enumeration's (or, on b174c3f5, `int`'s) signedness. Reported with T3.
+  enumeration's (or, on b174c3f5, `int`'s) signedness. Reported with T3 (#2325); *fixed in T5 (§6 "As landed (T5)"): both are binding points and every operation reads its operand nodes' static types.*
 - **`std::float32_t` / `std::float64_t` share `float` / `double`'s IR
   type** (`semantics::float_kind_of`'s representation reading): there is
   no `FloatKind` for them, so `typeid` cannot tell them apart. A target
@@ -1079,6 +1079,108 @@ computed in `float` — no excess precision, matching the published
 `FLT_EVAL_METHOD 0`. `X87DoubleExtended` and `IEEEQuad` use an own soft
 implementation (T6, fixes #2294); until it lands those formats are a loud
 "floating format not implemented" error, not double.
+
+**As landed (T5).** The executor's scalars are target values; the host's
+64-bit carrier and host `double` are gone as semantics.
+
+- **`Wide`** (src/ir/wide.h, header-only, plain C++17: two `uint64_t`,
+  32-bit limb multiplication, shift-subtract division, no `__int128` and no
+  builtins) is the integer register value and `ir::Value`'s integer
+  alternative (`ValuePayload` lost its `int64_t`, V2). ONE representation
+  invariant: the value of a kind of `w` value bits holds its `w`-bit
+  pattern extended per the kind's signedness (`wide_wrap`), so for every
+  kind narrower than 128 bits the 128-bit two's-complement reading IS the
+  mathematical value; `make_int_value` is the producer (IntConst, a
+  character cell, every conversion). Every operation takes its width from
+  `int_rep(kind).width_bits` (a bit-field's own width through
+  `int_value_bits`) and is written for 1..128 bits; the `w <= 64` arms are
+  host fast paths, not a cap. `sizeof(Value)` is 40 (32 before: the
+  16-byte register widened the variant; the #2048 assert moved to 40).
+- **Floats** are `{FloatFormat, bits}` with the format spelled by the
+  payload alternative: `float` is IEEESingle, `double` IEEEDouble, each the
+  host type of exactly that format (interp_ops.cpp asserts `is_iec559`,
+  the digit counts and a host `FLT_EVAL_METHOD` of 0). `float_carrier`
+  (interp_ops.cpp) is the ONE map from a format to its implementation;
+  every floating operation, literal, conversion and zero asks it, and
+  `None` is the loud "floating format not implemented: `long double` is
+  X87DoubleExtended on …" refusal. A `float` operation is computed in host
+  `float`: rounded to binary32 at every operation (#2323), in a literal
+  (the lexer's `single_value`, the spelling rounded ONCE by `strtof` —
+  `node->float_value` used to round the double again), a conversion (a
+  64-bit integer rounds straight to binary32 through a sticky word, never
+  via binary64), a compound assignment, a comparison and every binding
+  point. The target's `flt_eval_method` decides the EVALUATION format of a
+  binary floating operation (`eval_float_format`, [expr.pre]/6): 0 on
+  x86_64; 2 on i386, where `float` / `double` operations are evaluated in
+  `long double`'s format (see the interim below) and rounded at the next
+  binding point or cast.
+- **Static types, not runtime types (#2325).** `apply_bin_op` takes the
+  operand NODES' static types (`KBinComb` carries the BinaryOp in `aux`)
+  and reads every integer operand in its own kind (`int_operand`: the
+  static type's, the value's only where no node exists, the target's
+  `uintptr_t` for an address an integer payload carries); the usual
+  arithmetic conversions, the promotions and the shift's promoted left
+  operand are the ONE semantics rules. A `Convert` reads its source in the
+  operand node's type (`KConvert` carries it), so an int → float
+  conversion honours the source's signedness (#2293: `(double)ULONG_MAX`,
+  `double(1ul << 63)`, `(float)ULLONG_MAX` are positive) and an integer
+  of no integer type is refused, never guessed at 64 bits. Binding points
+  convert to their slot's type: a namespace-scope (and `thread_local`)
+  initialiser and a conditional's result (`KNarrow`) joined VarDecl,
+  parameter, return and assignment, and `narrow_arith` converts every
+  arithmetic value — `bool` and every floating format included, with no
+  `v.type == t` shortcut (a node may be typed narrower than its promoted
+  value). A character cell built from a string literal, `argv`, a
+  `typeid` name or a host string holds a value of its element kind
+  (`"\xff"[0]` is -1 for a signed `char`; it was 255).
+- **Conversions.** float → integer truncates toward zero; a value whose
+  truncation does not fit the destination KIND is undefined
+  ([conv.fpint]/1) and traps, as division by zero and an out-of-bounds
+  pointer do (a bit-field then keeps its own low bits). A negative integer
+  converts to an unsigned one modulo 2^N.
+- **Undefined behaviour with an obvious wrap.** At run time signed
+  overflow keeps the documented two's-complement wrap at the kind's
+  width; a shift count that is negative or not below the promoted left
+  operand's width traps (x86's count masking is not "the" answer). Under
+  CONSTANT evaluation (`EvalMode`, the Machine's `const_eval_`) signed
+  overflow of `+ - *`, `-INT_MIN`, `INT_MIN / -1` (and `%`) and `++` /
+  `--` is refused, and `evaluate_static_asserts` reports it as "condition
+  is not a constant expression" (#2319). The AST folder
+  (fold_constants.cpp `signed_exact`) declines the same shapes instead of
+  wrapping, so the executor decides; a namespace-scope initialiser that
+  `const_evaluable_init` took for a constant expression but overflows is
+  re-run as a dynamic initialisation ([basic.start.static]/2).
+- **#2315** — `b += 1` on a `bool` is `true`: the store converts, and the
+  compound assignment's operation type (lower_operators.cpp) is the
+  operands' COMMON type, not E1's (`b &= 2`, `uc /= 300`, `uc %= 256`
+  converted E2 to E1's type first); a shift's is the promoted E1.
+- **i386 constant evaluation** runs on this executor: `long` / `unsigned
+  long` wrap at 32 bits, `long + unsigned` is `unsigned long`, and the
+  corpus's i386 static_asserts are cpplet's own answers
+  (tools/target-corpus-cpplet.sh). `--execute` under i386 stays refused
+  (T7).
+- **T5-INTERIM — the formats with no implementation.** Measured before
+  switching: making X87DoubleExtended a loud refusal regresses 17 unit and
+  7 std tests that pass on 3cb6f6e6 (every cooked floating UDL takes a
+  `long double`; `<cfloat>`'s `LDBL_*`; `strtold` / `from_chars` /
+  `stold`; long double members default-initialised), and no self-interp
+  TU (src/ never computes a `long double`). Pending the owner's decision
+  (pull T6's soft x87 forward, or land the refusal with those tests
+  skipped), `float_carrier`'s T5-INTERIM arm still carries
+  X87DoubleExtended, IEEEQuad, IEEEHalf and BFloat16 as binary64, exactly
+  as before T5; switching that one arm to `None` is the refusal,
+  everywhere at once. PPCDoubleDouble (no description names it) is
+  refused.
+- **Cost** (4-core container, 3cb6f6e6 vs T5): the unit suite through
+  `cpplet-test -j 4` 133.1 s vs 133.0 s (best of two; compile-bound);
+  the `execute` rung (cpplet's whole pipeline interpreting a guest under
+  cpplet) 1360 s vs 1389 s, +2.1 %; a pure integer / floating arithmetic
+  loop (run/local/2300-t5/bench.cpp) +12.7 % — the 40-byte `Value` and the
+  per-operand kind reads (instructions +5.6 %, the rest is memory).
+- Corpus: `tests/unit/tree_interp/target_t5_*.in` — each fails on
+  3cb6f6e6 and returns 42 (or, for the `_diagnosed` file, is refused
+  with its pinned diagnostics) now; every expectation was compiled AND
+  run with g++ 13 and clang++ 18 at -m64 and -m32.
 
 **Memory (#2048 re-specified).** An `AddressSpace` interface owns
 allocation and translation:
@@ -1206,7 +1308,7 @@ both triples from the first consumer step on.
 | **T2** ✓ | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. *Landed (§3.1 "As landed (T2)"): src/semantics/builtin_kinds.{h,cpp}; the IR asks the same rules through `ir::int_type_of_kind` without changing IR identity; corpus `tests/unit/tree_interp/target_t2_*.in`; the driver gate stays closed for i386.* | #2289 (semantics half — and the IR's literal typing, which no longer needs T3), #2290, #2299 |
 | **T3** ✓ | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. *Landed (§5 "As landed (T3)"): the kind is the IR identity (a bit-field's width and an unfixed enumeration's promotion are decorations); every width, size, alignment and format is the module's target's, the executor's included; the IR-side rule copies (arith_conv.h, `second_standard_conversion_rank`, the shift / unary / compound-assignment arms, the IR → AST reading) call the §3.1 rules; an unfixed enumeration is stored as the ABI does and promoted by its range; corpus `tests/unit/tree_interp/target_t3_*.in`; the driver gate stays closed for i386.* | #2292, #2289 (IR identity), #2314, #2321 |
 | **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
-| **T5** | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). | #2293 |
+| **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; the formats with no implementation stay binary64 behind one T5-INTERIM arm pending the owner's decision; corpus `tests/unit/tree_interp/target_t5_*.in`.* | #2293, #2323, #2325, #2315, #2319 |
 | **T6** | Soft x87-80 and binary128. | #2294 |
 | **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |
 
