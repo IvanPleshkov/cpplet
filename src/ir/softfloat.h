@@ -64,7 +64,22 @@ struct SoftParams {
     int p = 0;
     int emax = 0;
     int emin = 0;
+    // The leading significand bit is STORED (x87) rather than implied by
+    // the exponent (the IEEE interchange formats): derived from the
+    // format's width (sign + exponent field + p bits, or p - 1). Such a
+    // format has encodings no value has — unnormals, pseudo-zero,
+    // pseudo-NaN, pseudo-infinity — which the hardware rejects as
+    // invalid operands (`SoftClass::Invalid`). Its NaN rules are x87's;
+    // the hidden-bit formats follow SSE's (they are computed in SSE
+    // `float` on x86).
+    bool explicit_lead = false;
 };
+
+inline int soft_bits_for(std::uint64_t v) {   // bit length
+    int n = 0;
+    while (v) { ++n; v >>= 1; }
+    return n;
+}
 
 inline SoftParams soft_params(::target::FloatFormat f) {
     const ::target::FormatParams fp = ::target::format_params(f);
@@ -72,6 +87,8 @@ inline SoftParams soft_params(::target::FloatFormat f) {
     s.p = fp.mant_dig;
     s.emax = fp.max_exp - 1;
     s.emin = fp.min_exp - 1;
+    const int ebits = soft_bits_for(static_cast<std::uint64_t>(2 * s.emax + 1));
+    s.explicit_lead = ::target::format_width_bits(f) == 1 + ebits + s.p;
     return s;
 }
 
@@ -84,7 +101,12 @@ inline bool soft_supports(::target::FloatFormat f) {
 
 // ---- unpacked values -------------------------------------------------------
 
-enum class SoftClass : std::uint8_t { Zero, Finite, Inf, NaN };
+// Invalid: an encoding of an explicit-leading-bit format that is no
+// value (an unnormal or pseudo-zero: a non-zero exponent with the leading
+// bit clear; a pseudo-NaN / pseudo-infinity: the all-ones exponent with
+// it clear). x87 treats it as an invalid operand: an arithmetic result is
+// the real indefinite, a comparison is unordered.
+enum class SoftClass : std::uint8_t { Zero, Finite, Inf, NaN, Invalid };
 
 // Finite: value = (-1)^neg * sig * 2^(exp - 63), bit 63 of sig set.
 // NaN: `sig` = the NaN's significand left-aligned to bit 63 (leading bit
@@ -110,6 +132,11 @@ inline SoftUnpacked soft_unpack(const SoftFloat& x, const SoftParams& P) {
     const std::uint64_t frac_mask =
         P.p >= 64 ? ~std::uint64_t{0} >> 1
                   : ((std::uint64_t{1} << (P.p - 1)) - 1);
+    const bool lead_bit = ((x.sig >> (P.p - 1)) & 1) != 0;
+    if (P.explicit_lead && E != 0 && !lead_bit) {
+        u.cls = SoftClass::Invalid;
+        return u;
+    }
     if (E == emask) {
         if ((x.sig & frac_mask) == 0) {
             u.cls = SoftClass::Inf;
@@ -251,6 +278,7 @@ inline SoftFloat soft_from_unpacked(::target::FloatFormat f,
                                     const SoftUnpacked& u,
                                     SoftFlags* flags = nullptr) {
     switch (u.cls) {
+        case SoftClass::Invalid: return soft_default_nan(f, P);
         case SoftClass::Zero: return soft_zero(f, u.neg);
         case SoftClass::Inf:  return soft_inf(f, P, u.neg);
         case SoftClass::NaN:  return soft_pack_nan(f, P, u);
@@ -303,15 +331,34 @@ inline SoftUnpacked soft_unpack_ieee(std::uint64_t bits, const SoftParams& P) {
 // ---- arithmetic -------------------------------------------------------------
 
 inline bool soft_is_nan(const SoftUnpacked& u) { return u.cls == SoftClass::NaN; }
+inline bool soft_nan_or_invalid(const SoftUnpacked& u) {
+    return u.cls == SoftClass::NaN || u.cls == SoftClass::Invalid;
+}
+inline bool soft_is_quiet(const SoftUnpacked& u) {   // a NaN's quiet bit
+    return ((u.sig >> 62) & 1) != 0;
+}
 
-// A NaN operand's result (x87: the NaN of larger significand, quieted).
+// The result of an operation with a NaN or invalid operand (`a` the
+// FIRST source operand, before any sign change of a subtrahend: the
+// hardware never flips a NaN's sign).
+//   x87 (Intel SDM vol. 1, table 4-7, measured on this host): an invalid
+//   encoding -> the real indefinite; one NaN -> it, quieted; an SNaN and
+//   a QNaN -> the QNaN; two of the same kind -> the larger significand,
+//   quieted, and of two equal significands the positive one.
+//   SSE (the hidden-bit formats, computed in SSE on x86): the first
+//   operand if it is a NaN, else the second, quieted.
 inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P,
                                     const SoftUnpacked& a,
                                     const SoftUnpacked& b) {
+    if (a.cls == SoftClass::Invalid || b.cls == SoftClass::Invalid)
+        return soft_default_nan(f, P);
+    if (!P.explicit_lead) return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
     if (soft_is_nan(a) && soft_is_nan(b)) {
-        const std::uint64_t qa = a.sig | (std::uint64_t{1} << 62);
-        const std::uint64_t qb = b.sig | (std::uint64_t{1} << 62);
-        if (qa != qb) return soft_pack_nan(f, P, qa > qb ? a : b);
+        if (soft_is_quiet(a) != soft_is_quiet(b))
+            return soft_pack_nan(f, P, soft_is_quiet(a) ? a : b);
+        const std::uint64_t ma = a.sig & ~(std::uint64_t{1} << 62);
+        const std::uint64_t mb = b.sig & ~(std::uint64_t{1} << 62);
+        if (ma != mb) return soft_pack_nan(f, P, ma > mb ? a : b);
         return soft_pack_nan(f, P, a.neg ? b : a);
     }
     return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
@@ -322,8 +369,9 @@ inline SoftFloat soft_add(::target::FloatFormat f, const SoftFloat& x,
                           const SoftFloat& y, bool sub) {
     const SoftParams P = soft_params(f);
     SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
+    if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
+        return soft_propagate_nan(f, P, a, b);
     if (sub) b.neg = !b.neg;
-    if (soft_is_nan(a) || soft_is_nan(b)) return soft_propagate_nan(f, P, a, b);
     if (a.cls == SoftClass::Inf || b.cls == SoftClass::Inf) {
         if (a.cls == SoftClass::Inf && b.cls == SoftClass::Inf && a.neg != b.neg)
             return soft_default_nan(f, P);
@@ -369,7 +417,8 @@ inline SoftFloat soft_mul(::target::FloatFormat f, const SoftFloat& x,
     const SoftParams P = soft_params(f);
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     const bool neg = a.neg != b.neg;
-    if (soft_is_nan(a) || soft_is_nan(b)) return soft_propagate_nan(f, P, a, b);
+    if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
+        return soft_propagate_nan(f, P, a, b);
     if (a.cls == SoftClass::Inf || b.cls == SoftClass::Inf) {
         if (a.cls == SoftClass::Zero || b.cls == SoftClass::Zero)
             return soft_default_nan(f, P);
@@ -387,7 +436,8 @@ inline SoftFloat soft_div(::target::FloatFormat f, const SoftFloat& x,
     const SoftParams P = soft_params(f);
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     const bool neg = a.neg != b.neg;
-    if (soft_is_nan(a) || soft_is_nan(b)) return soft_propagate_nan(f, P, a, b);
+    if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
+        return soft_propagate_nan(f, P, a, b);
     if (a.cls == SoftClass::Inf) {
         if (b.cls == SoftClass::Inf) return soft_default_nan(f, P);
         return soft_inf(f, P, neg);
@@ -416,7 +466,7 @@ inline SoftFloat soft_div(::target::FloatFormat f, const SoftFloat& x,
 inline int soft_compare(const SoftFloat& x, const SoftFloat& y) {
     const SoftParams P = soft_params(x.fmt);
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
-    if (soft_is_nan(a) || soft_is_nan(b)) return 2;
+    if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b)) return 2;
     const bool az = a.cls == SoftClass::Zero, bz = b.cls == SoftClass::Zero;
     if (az && bz) return 0;
     // Order by sign, then magnitude (infinity above every finite value).
@@ -459,7 +509,8 @@ inline SoftFloat soft_from_wide(::target::FloatFormat f, Wide v, bool sgn) {
 inline bool soft_to_wide(const SoftFloat& x, bool sgn, Wide& out) {
     const SoftParams P = soft_params(x.fmt);
     const SoftUnpacked u = soft_unpack(x, P);
-    if (u.cls == SoftClass::NaN || u.cls == SoftClass::Inf) return false;
+    if (u.cls == SoftClass::NaN || u.cls == SoftClass::Inf
+        || u.cls == SoftClass::Invalid) return false;
     if (u.cls == SoftClass::Zero || u.exp < 0) { out = Wide{}; return true; }
     if (u.exp > 127) return false;
     Wide m = Wide::from_u64(u.sig);
@@ -619,11 +670,52 @@ inline bool soft_parse(std::string_view s, ::target::FloatFormat f,
         return true;
     }
     if (starts("nan")) {
-        // `nan` / `nan(n-char-sequence)`: a quiet NaN, sign as spelled
-        // (the payload of the n-char sequence is implementation-defined;
-        // glibc's strtold ignores a non-numeric one — so do we).
+        // Exactly `nan` or `nan(n-char-sequence)` (C 7.24.1.5/3, the
+        // sequence [A-Za-z0-9_]*): a quiet NaN, sign as spelled. The
+        // payload is glibc's: the sequence read as strtoull(seq, 0)
+        // (0x / 0 prefixes, saturating) when the WHOLE sequence is that
+        // number, else 0; it is OR'ed into the significand below the
+        // quiet bit's field (masked to the format's p - 1 fraction bits).
+        std::size_t k = i + 3;
+        std::uint64_t payload = 0;
+        if (k != s.size()) {
+            if (s[k] != '(' || s.back() != ')') return false;
+            const std::string_view seq = s.substr(k + 1, s.size() - k - 2);
+            for (char c : seq) {
+                const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+                                || (c >= 'A' && c <= 'Z') || c == '_';
+                if (!ok) return false;
+            }
+            unsigned base = 10;
+            std::size_t j = 0;
+            if (seq.size() >= 2 && seq[0] == '0' && (seq[1] == 'x' || seq[1] == 'X')) {
+                base = 16;
+                j = 2;
+            } else if (!seq.empty() && seq[0] == '0') {
+                base = 8;
+            }
+            bool all = j < seq.size() || base == 8;
+            bool sat = false;
+            std::uint64_t v = 0;
+            for (; j < seq.size(); ++j) {
+                const int c = soft_lower(seq[j]);
+                unsigned d = 99;
+                if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
+                else if (c >= 'a' && c <= 'z') d = static_cast<unsigned>(c - 'a' + 10);
+                if (d >= base) { all = false; break; }
+                const Wide t = wide_add(wide_mul(Wide::from_u64(v), Wide::from_u64(base)),
+                                        Wide::from_u64(d));
+                if (!t.fits_u64()) sat = true;
+                v = t.lo;
+            }
+            if (all) payload = sat ? ~std::uint64_t{0} : v;
+        }
         SoftFloat q = soft_inf(f, P, neg);
         q.sig |= (std::uint64_t{1} << (P.p - 2));
+        const std::uint64_t frac_mask =
+            P.p - 1 >= 64 ? ~std::uint64_t{0}
+                          : ((std::uint64_t{1} << (P.p - 1)) - 1);
+        q.sig |= (payload & frac_mask);
         out = q;
         if (flags) *flags = SoftFlags{};
         return true;
@@ -747,6 +839,309 @@ inline bool soft_parse(std::string_view s, ::target::FloatFormat f,
     out = soft_round_pack(f, P, neg, m, e2, sticky, &fl);
     if (flags) *flags = fl;
     return true;
+}
+
+
+// ---- soft -> text, exactly ------------------------------------------------
+//
+// #2300 T5 review B1 — the decimal and hexadecimal spellings of a value,
+// from its EXACT binary value (every binary fraction has a finite decimal
+// expansion), rounded once, ties to even: printf's %e / %f / %g / %a and
+// the shortest round-trip forms of to_chars. Never through binary64.
+
+// The exact value as decimal: digits d1 d2 ... dn (no leading or
+// trailing zeros) with value d1.d2...dn * 10^x. Empty digits = zero.
+struct SoftDecimal {
+    std::string dig;
+    std::int64_t x = 0;
+};
+
+// q = b / d, returning the remainder (d < 2^32).
+inline std::uint32_t soft_big_divmod_small(SoftBig& b, std::uint32_t d) {
+    std::uint64_t rem = 0;
+    for (std::size_t i = b.w.size(); i-- > 0;) {
+        const std::uint64_t cur = (rem << 32) | b.w[i];
+        b.w[i] = static_cast<std::uint32_t>(cur / d);
+        rem = cur % d;
+    }
+    b.trim();
+    return static_cast<std::uint32_t>(rem);
+}
+
+inline std::string soft_big_to_decimal(SoftBig b) {
+    std::string out;
+    if (b.is_zero()) return "0";
+    std::vector<std::uint32_t> chunks;
+    while (!b.is_zero()) chunks.push_back(soft_big_divmod_small(b, 1000000000u));
+    out = std::to_string(chunks.back());
+    for (std::size_t i = chunks.size() - 1; i-- > 0;) {
+        std::string c = std::to_string(chunks[i]);
+        out += std::string(9 - c.size(), '0') + c;
+    }
+    return out;
+}
+
+// |x| of a finite value as exact decimal.
+inline SoftDecimal soft_exact_decimal(const SoftUnpacked& u) {
+    SoftDecimal d;
+    if (u.cls != SoftClass::Finite) return d;
+    std::uint64_t sig = u.sig;
+    std::int64_t e = u.exp - 63;         // value = sig * 2^e
+    while ((sig & 1) == 0) { sig >>= 1; ++e; }
+    SoftBig n;
+    n.w.push_back(static_cast<std::uint32_t>(sig));
+    n.w.push_back(static_cast<std::uint32_t>(sig >> 32));
+    n.trim();
+    std::int64_t x10 = 0;
+    if (e >= 0) {
+        n.shl(e);
+    } else {
+        for (std::int64_t k = 0; k < -e; ++k) n.mul_add(5, 0);   // sig * 5^-e
+        x10 = e;                                                  // * 10^e
+    }
+    std::string s = soft_big_to_decimal(n);
+    // value = s * 10^x10 ; normalise to d1.d2... * 10^x
+    std::size_t end = s.size();
+    while (end > 1 && s[end - 1] == '0') --end;
+    d.x = x10 + static_cast<std::int64_t>(s.size()) - 1;
+    d.dig = s.substr(0, end);
+    return d;
+}
+
+// `d` rounded to keep `pos` digits (pos may be <= 0: a value below the
+// rounding position), ties to even. The result keeps the d1.d2... form.
+inline SoftDecimal soft_decimal_round(const SoftDecimal& d, std::int64_t pos) {
+    if (d.dig.empty() || pos >= static_cast<std::int64_t>(d.dig.size())) return d;
+    SoftDecimal r;
+    if (pos < 0) return r;                       // below half the unit: 0
+    std::string kept = d.dig.substr(0, static_cast<std::size_t>(pos));
+    const std::string rest = d.dig.substr(static_cast<std::size_t>(pos));
+    bool up;
+    if (rest[0] > '5') up = true;
+    else if (rest[0] < '5') up = false;
+    else if (rest.size() > 1) up = true;         // 5 then something nonzero
+    else up = !kept.empty() && ((kept.back() - '0') & 1);   // a tie: to even
+    r.x = d.x;
+    if (up) {
+        std::int64_t i = static_cast<std::int64_t>(kept.size()) - 1;
+        while (i >= 0 && kept[static_cast<std::size_t>(i)] == '9') {
+            kept[static_cast<std::size_t>(i)] = '0';
+            --i;
+        }
+        if (i < 0) {
+            kept.insert(kept.begin(), '1');
+            r.x += 1;
+            kept.pop_back();
+            if (pos == 0) kept = "1";
+        } else {
+            kept[static_cast<std::size_t>(i)] =
+                static_cast<char>(kept[static_cast<std::size_t>(i)] + 1);
+        }
+        if (kept.empty()) kept = "1";
+    }
+    while (!kept.empty() && kept.back() == '0') kept.pop_back();
+    r.dig = kept;
+    if (r.dig.empty()) r.x = 0;
+    return r;
+}
+inline SoftDecimal soft_round_sig(const SoftDecimal& d, std::int64_t n) {
+    return soft_decimal_round(d, n);
+}
+inline SoftDecimal soft_round_frac(const SoftDecimal& d, std::int64_t k) {
+    return soft_decimal_round(d, d.x + 1 + k);
+}
+
+inline std::string soft_e_text(const SoftDecimal& d, std::int64_t frac,
+                               bool alt, bool upper) {
+    std::string s;
+    s += d.dig.empty() ? '0' : d.dig[0];
+    if (frac > 0 || alt) s += '.';
+    for (std::int64_t i = 1; i <= frac; ++i)
+        s += i < static_cast<std::int64_t>(d.dig.size())
+                 ? d.dig[static_cast<std::size_t>(i)] : '0';
+    s += upper ? 'E' : 'e';
+    std::int64_t x = d.dig.empty() ? 0 : d.x;
+    s += x < 0 ? '-' : '+';
+    if (x < 0) x = -x;
+    std::string xs = std::to_string(x);
+    if (xs.size() < 2) xs = "0" + xs;
+    return s + xs;
+}
+inline std::string soft_f_text(const SoftDecimal& d, std::int64_t frac, bool alt) {
+    std::string s;
+    auto digit = [&](std::int64_t power) -> char {   // the digit of 10^power
+        if (d.dig.empty()) return '0';
+        const std::int64_t i = d.x - power;
+        return (i >= 0 && i < static_cast<std::int64_t>(d.dig.size()))
+                   ? d.dig[static_cast<std::size_t>(i)] : '0';
+    };
+    const std::int64_t top = (d.dig.empty() || d.x < 0) ? 0 : d.x;
+    for (std::int64_t p = top; p >= 0; --p) s += digit(p);
+    if (frac > 0 || alt) s += '.';
+    for (std::int64_t j = 1; j <= frac; ++j) s += digit(-j);
+    return s;
+}
+inline void soft_strip_zeros(std::string& s) {      // %g without '#'
+    const std::size_t dot = s.find('.');
+    if (dot == std::string::npos) return;
+    std::size_t epos = s.find_first_of("eE");
+    std::string tail = epos == std::string::npos ? "" : s.substr(epos);
+    std::string head = epos == std::string::npos ? s : s.substr(0, epos);
+    while (!head.empty() && head.back() == '0') head.pop_back();
+    if (!head.empty() && head.back() == '.') head.pop_back();
+    s = head + tail;
+}
+
+// The fewest significant digits that read back as the same value.
+inline std::int64_t soft_shortest_digits(const SoftFloat& x, const SoftParams& P,
+                                         const SoftDecimal& d) {
+    const std::int64_t bound = static_cast<std::int64_t>(P.p) * 30103 / 100000 + 2;
+    for (std::int64_t n = 1; n < bound; ++n) {
+        const SoftDecimal r = soft_round_sig(d, n);
+        SoftFloat back;
+        std::string t = r.dig.empty() ? std::string("0") : r.dig;
+        t = t.substr(0, 1) + (t.size() > 1 ? "." + t.substr(1) : "")
+            + "e" + std::to_string(r.x);
+        SoftFloat ax = x;
+        ax.se = static_cast<std::uint16_t>(ax.se & 0x7fff);
+        if (soft_parse(t, x.fmt, back) && back == ax) return n;
+    }
+    return bound;
+}
+
+enum : unsigned {
+    kSoftFmtAlt = 1,      // '#'
+    kSoftFmtPlus = 2,     // '+'
+    kSoftFmtSpace = 4,    // ' '
+    kSoftFmtUpper = 8,
+    kSoftFmtHexPrefix = 16,   // "0x" (printf's %a; to_chars has none)
+    kSoftFmtHexRaw = 32,      // a subnormal as its raw significand (printf)
+};
+
+// The hexadecimal significand and binary exponent of |x| for %a: x87
+// (explicit leading bit) as glibc spells it — the 64-bit significand's
+// top nibble leads (8..f), exponent - 3; the hidden-bit formats lead with
+// 1 (0 for a subnormal) and the fraction's nibbles. `prec` < 0: every
+// nibble, trailing zeros trimmed.
+inline std::string soft_hex_text(const SoftFloat& x, const SoftParams& P,
+                                 const SoftUnpacked& u, int prec, unsigned flags) {
+    const bool upper = (flags & kSoftFmtUpper) != 0;
+    const char* hexd = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    std::string s = (flags & kSoftFmtHexPrefix) ? (upper ? "0X" : "0x") : "";
+    if (u.cls == SoftClass::Zero) {
+        s += '0';
+        if (prec > 0 || (flags & kSoftFmtAlt)) s += '.';
+        for (int i = 0; i < prec; ++i) s += '0';
+        return s + (upper ? "P+0" : "p+0");
+    }
+    // The significand as `lead` + `nfrac` nibbles below it, and the
+    // exponent of the lead nibble's unit.
+    std::uint64_t lead = 0, frac = 0;
+    int nfrac = 0;
+    std::int64_t ex = 0;
+    const bool subnormal = (x.se & 0x7fff) == 0;
+    if (P.explicit_lead) {
+        std::uint64_t sig = (subnormal && (flags & kSoftFmtHexRaw)) ? x.sig : u.sig;
+        ex = (subnormal && (flags & kSoftFmtHexRaw)) ? (P.emin - 3) : (u.exp - 3);
+        lead = sig >> 60;
+        frac = sig & ((std::uint64_t{1} << 60) - 1);
+        nfrac = 15;
+    } else {
+        const int fbits = P.p - 1;
+        nfrac = (fbits + 3) / 4;
+        const std::uint64_t f = x.sig & ((std::uint64_t{1} << fbits) - 1);
+        frac = f << (nfrac * 4 - fbits);
+        lead = subnormal ? 0 : 1;
+        ex = subnormal ? P.emin : ((x.se & 0x7fff) - P.emax);
+    }
+    if (prec >= 0 && prec < nfrac) {
+        const int drop = (nfrac - prec) * 4;
+        const std::uint64_t keep = frac >> drop;
+        const std::uint64_t rest = frac & ((std::uint64_t{1} << drop) - 1);
+        const std::uint64_t half = std::uint64_t{1} << (drop - 1);
+        std::uint64_t k = keep;
+        if (rest > half || (rest == half && (((prec == 0 ? lead : keep)) & 1))) {
+            if (prec == 0) ++lead; else ++k;
+        }
+        if (prec > 0 && (k >> (prec * 4)) != 0) {      // carry into the lead
+            k = 0;
+            ++lead;
+        }
+        if (lead >= 16) {                              // 0xf.8 -> 0x1p+4
+            lead = 1;
+            k = 0;
+            ex += 4;
+        }
+        frac = k;
+        nfrac = prec;
+    } else if (prec < 0) {
+        while (nfrac > 0 && (frac & 0xf) == 0) { frac >>= 4; --nfrac; }
+    }
+    s += hexd[lead];
+    const int shown = prec > nfrac ? prec : nfrac;
+    if (shown > 0 || (flags & kSoftFmtAlt)) s += '.';
+    for (int i = nfrac - 1; i >= 0; --i) s += hexd[(frac >> (4 * i)) & 0xf];
+    for (int i = nfrac; i < shown; ++i) s += '0';
+    s += upper ? 'P' : 'p';
+    s += ex < 0 ? '-' : '+';
+    return s + std::to_string(ex < 0 ? -ex : ex);
+}
+
+// printf / to_chars text of `x`:
+//   conv 'e' 'f' 'g' 'a' with prec >= 0: %.<prec><conv> (prec < 0 for
+//   'e' / 'f' / 'g' / 'a': the shortest round-trip form of that style,
+//   as to_chars(first, last, v, fmt) — 'g' with libstdc++'s choice,
+//   fixed for an exponent in [-4, 6), else scientific);
+//   conv 's': to_chars(first, last, v) — the shortest of the fixed and
+//   scientific shortest forms (a tie to fixed).
+inline std::string soft_format(const SoftFloat& x, char conv, int prec,
+                               unsigned flags) {
+    const SoftParams P = soft_params(x.fmt);
+    const SoftUnpacked u = soft_unpack(x, P);
+    const bool upper = (flags & kSoftFmtUpper) != 0;
+    const bool alt = (flags & kSoftFmtAlt) != 0;
+    std::string sign;
+    if (x.se & 0x8000) sign = "-";
+    else if (flags & kSoftFmtPlus) sign = "+";
+    else if (flags & kSoftFmtSpace) sign = " ";
+    if (u.cls == SoftClass::NaN || u.cls == SoftClass::Invalid)
+        return sign + (upper ? "NAN" : "nan");
+    if (u.cls == SoftClass::Inf) return sign + (upper ? "INF" : "inf");
+    if (conv == 'a') return sign + soft_hex_text(x, P, u, prec, flags);
+    const SoftDecimal d = soft_exact_decimal(u);
+    if (prec >= 0) {
+        if (conv == 'e') return sign + soft_e_text(soft_round_sig(d, prec + 1), prec, alt, upper);
+        if (conv == 'f') return sign + soft_f_text(soft_round_frac(d, prec), prec, alt);
+        // %g
+        const std::int64_t Pg = prec == 0 ? 1 : prec;
+        const SoftDecimal r = soft_round_sig(d, Pg);
+        const std::int64_t X = r.dig.empty() ? 0 : r.x;
+        std::string s;
+        if (Pg > X && X >= -4) s = soft_f_text(soft_round_frac(d, Pg - 1 - X), Pg - 1 - X, alt);
+        else s = soft_e_text(r, Pg - 1, alt, upper);
+        if (!alt) soft_strip_zeros(s);
+        return sign + s;
+    }
+    // Shortest forms.
+    const std::int64_t n = d.dig.empty() ? 1 : soft_shortest_digits(x, P, d);
+    const SoftDecimal r = soft_round_sig(d, n);
+    const std::int64_t X = r.dig.empty() ? 0 : r.x;
+    auto sci = [&]() { return soft_e_text(r, n - 1, false, upper); };
+    auto fix = [&]() {
+        // An integer prints exactly (every fixed spelling of it is as
+        // long, and the exact one is the closest); otherwise the fewest
+        // fractional digits, which are the shortest significant ones.
+        if (!d.dig.empty() && d.x >= static_cast<std::int64_t>(d.dig.size()) - 1)
+            return soft_f_text(d, 0, false);
+        std::int64_t k = n - 1 - X;
+        if (k < 0) k = 0;
+        return soft_f_text(soft_round_frac(d, k), k, false);
+    };
+    if (conv == 'e') return sign + sci();
+    if (conv == 'f') return sign + fix();
+    if (conv == 'g') return sign + ((X >= -4 && X < 6) ? fix() : sci());
+    const std::string f = fix(), e = sci();
+    return sign + (e.size() < f.size() ? e : f);
 }
 
 }  // namespace ir

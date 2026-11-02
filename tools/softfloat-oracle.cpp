@@ -12,6 +12,8 @@
 // double). argv[1] = the number of random cases (default 300000).
 #include "ir/softfloat.h"
 #include <cfloat>
+#include <charconv>
+#include <string>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -32,8 +34,8 @@ static long double L(SoftFloat s) {
     std::memcpy(b, &s.sig, 8); std::memcpy(b + 8, &s.se, 2);
     long double v; std::memcpy(&v, b, 10); return v;
 }
+// Bit-exact, NaNs included: a NaN's sign and payload are results too.
 static bool same(long double a, long double b) {
-    if (std::isnan(a) && std::isnan(b)) return true;
     return std::memcmp(&a, &b, 10) == 0;
 }
 int main(int argc, char** argv) {
@@ -43,7 +45,25 @@ int main(int argc, char** argv) {
     auto rnd = [&]() -> long double {
         unsigned char b[16] = {0};
         uint64_t m = rng(); uint16_t se = (uint16_t)rng();
-        switch (rng() % 8) {
+        switch (rng() % 11) {
+            case 8: {                                                   // NaN
+                se = (se & 0x8000) | 0x7fff;
+                const bool quiet = rng() & 1;
+                const uint64_t payload = (rng() & 1) ? (rng() % 16) : (rng() & ((1ull << 62) - 1));
+                m = (1ull << 63) | (quiet ? (1ull << 62) : 0) | payload;
+                if (!quiet && (m & ((1ull << 62) - 1)) == 0) m |= 1;      // an SNaN needs a payload
+                break;
+            }
+            case 9: {                                                   // invalid encodings
+                switch (rng() % 4) {
+                    case 0: se = (se & 0x8000) | (uint16_t)(1 + rng() % 0x7ffe); m &= ~(1ull << 63); break; // unnormal
+                    case 1: se = (se & 0x8000) | 0x7fff; m &= ~(1ull << 63); break;        // pseudo-NaN / -inf
+                    case 2: se = (se & 0x8000) | (uint16_t)(1 + rng() % 0x7ffe); m = 0; break; // pseudo-zero
+                    default: se &= 0x8000; m |= 1ull << 63; break;                         // pseudo-denormal (valid)
+                }
+                break;
+            }
+            case 10: return (rng() & 1) ? 0.0L : -0.0L;
             case 0: se = (se & 0x8000) | (16383 + (int)(rng() % 64) - 32); m |= 1ull << 63; break;
             case 1: se &= 0x8000; m >>= (rng() % 64); break;              // subnormal
             case 2: se = (se & 0x8000) | 0x7ffe; m |= 1ull << 63; break;   // huge
@@ -62,20 +82,21 @@ int main(int argc, char** argv) {
         if (!same(L(soft_add(X, sa, sb, false)), a + b)) { if (bad < 5) std::printf("add %La %La\n", a, b); ++bad; }
         if (!same(L(soft_add(X, sa, sb, true)), a - b)) { if (bad < 5) std::printf("sub %La %La\n", a, b); ++bad; }
         if (!same(L(soft_mul(X, sa, sb)), a * b)) { if (bad < 5) std::printf("mul %La %La\n", a, b); ++bad; }
-        if (b != 0 && !same(L(soft_div(X, sa, sb)), a / b)) { if (bad < 5) std::printf("div %La %La\n", a, b); ++bad; }
+        if (!same(L(soft_div(X, sa, sb)), a / b)) { if (bad < 5) std::printf("div %La %La\n", a, b); ++bad; }
+        if (!same(L(soft_neg(sa)), -a)) ++bad;
         int c = soft_compare(sa, sb);
         int h = (a < b) ? -1 : (a > b) ? 1 : (a == b) ? 0 : 2;
         if (c != h) ++bad;
         // to double / float, correctly rounded
         double d = (double)a; uint64_t db; std::memcpy(&db, &d, 8);
-        if (!std::isnan(a) && soft_to_ieee(sa, FloatFormat::IEEEDouble) != db) { if (bad < 5) std::printf("todouble %La\n", a); ++bad; }
+        if (soft_to_ieee(sa, FloatFormat::IEEEDouble) != db) { if (bad < 5) std::printf("todouble %La\n", a); ++bad; }
         float f = (float)a; uint32_t fb; std::memcpy(&fb, &f, 4);
-        if (!std::isnan(a) && soft_to_ieee(sa, FloatFormat::IEEESingle) != fb) { if (bad < 5) std::printf("tofloat %La\n", a); ++bad; }
+        if (soft_to_ieee(sa, FloatFormat::IEEESingle) != fb) { if (bad < 5) std::printf("tofloat %La\n", a); ++bad; }
         // from double exactly
         double dd; uint64_t rb = rng(); std::memcpy(&dd, &rb, 8);
-        if (!std::isnan(dd)) {
+        {
             SoftFloat fromd = soft_from_ieee(X, rb, soft_binary64_params(), FloatFormat::IEEEDouble);
-            if (!same(L(fromd), (long double)dd)) ++bad;
+            if (!same(L(fromd), (long double)dd)) { if (bad < 5) std::printf("fromdouble %016llx\n", (unsigned long long)rb); ++bad; }
         }
         // int conversions
         int64_t iv = (int64_t)rng() >> (rng() % 64);
@@ -86,12 +107,98 @@ int main(int argc, char** argv) {
             Wide w; if (!soft_to_wide(sa, true, w) || w.low_i64() != (int64_t)a) { if (bad < 5) std::printf("toint %La\n", a); ++bad; }
         }
     }
+    // Text: soft_format against glibc's printf (%.*Le / %.*Lf / %.*Lg /
+    // %La / %.*La, flags #, +) and libstdc++'s to_chars (shortest plain,
+    // fixed, scientific, general, hex; with a precision).
+    for (long it = 0; it < cases / 30; ++it) {
+        long double v = rnd();
+        if (rng() % 4 == 0) v = (long double)(int64_t)(rng() % 2000000) / (1 + (rng() % 1000));
+        if (rng() % 8 == 0) v = std::ldexp((long double)(rng() % 1000), (int)(rng() % 200) - 100);
+        const SoftFloat sv = S(v);
+        // Canonical encodings only: glibc's printf and libstdc++'s
+        // to_chars disagree with each other on a pseudo-denormal, and an
+        // invalid encoding has no value to print.
+        {
+            const bool lead = (sv.sig >> 63) != 0, e0 = (sv.se & 0x7fff) == 0;
+            if (e0 == lead && sv.sig != 0) continue;
+        }
+        char buf[6000];
+        const int p = (int)(rng() % 25);
+        auto chk = [&](const std::string& mine, const char* host, const char* what) {
+            if (mine != host) {
+                if (bad < 12) std::printf("fmt %s %La: soft [%.80s] host [%.80s]\n", what, v, mine.c_str(), host);
+                ++bad;
+            }
+        };
+        std::snprintf(buf, sizeof buf, "%.*Le", p, v); chk(soft_format(sv, 'e', p, 0), buf, "%Le");
+        std::snprintf(buf, sizeof buf, "%#+.*Lg", p, v); chk(soft_format(sv, 'g', p, kSoftFmtAlt | kSoftFmtPlus), buf, "%#+Lg");
+        std::snprintf(buf, sizeof buf, "%.*Lg", p, v); chk(soft_format(sv, 'g', p, 0), buf, "%Lg");
+        std::snprintf(buf, sizeof buf, "%La", v); chk(soft_format(sv, 'a', -1, kSoftFmtHexPrefix | kSoftFmtHexRaw), buf, "%La");
+        std::snprintf(buf, sizeof buf, "%.*LA", p % 17, v); chk(soft_format(sv, 'a', p % 17, kSoftFmtHexPrefix | kSoftFmtHexRaw | kSoftFmtUpper), buf, "%LA");
+        if (std::fabs(v) < 1e30L || !std::isfinite(v)) {
+            std::snprintf(buf, sizeof buf, "%.*Lf", p, v); chk(soft_format(sv, 'f', p, 0), buf, "%Lf");
+        }
+        auto tc = [&](std::to_chars_result r, const std::string& mine, const char* what) {
+            if (r.ec != std::errc()) return;
+            *r.ptr = 0; chk(mine, buf, what);
+        };
+        tc(std::to_chars(buf, buf + sizeof buf, v), soft_format(sv, 's', -1, 0), "to_chars");
+        tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::scientific), soft_format(sv, 'e', -1, 0), "to_chars sci");
+        tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed), soft_format(sv, 'f', -1, 0), "to_chars fixed");
+        tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::general), soft_format(sv, 'g', -1, 0), "to_chars general");
+        tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::hex), soft_format(sv, 'a', -1, 0), "to_chars hex");
+        tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::hex, p % 17), soft_format(sv, 'a', p % 17, kSoftFmtHexRaw), "to_chars hex p");
+        tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::general, p), soft_format(sv, 'g', p, 0), "to_chars general p");
+    }
+    // binary16 / bfloat16 NaN rules: on x86 their operations are SSE
+    // `float` operations (the first NaN operand, quieted, its sign never
+    // flipped by a subtraction), converted back. Checked where an operand
+    // is a NaN; the finite results are not compared (the host computes
+    // them in float, i.e. with a double rounding the format need not
+    // have).
+#if defined(__FLT16_MANT_DIG__)
+    for (long it = 0; it < cases / 10; ++it) {
+        for (int k = 0; k < 2; ++k) {
+            const FloatFormat F = k ? FloatFormat::BFloat16 : FloatFormat::IEEEHalf;
+            const SoftParams P = soft_params(F);
+            uint16_t ab = (uint16_t)rng(), bb = (uint16_t)rng();
+            if (rng() & 1) ab |= k ? 0x7f80 : 0x7c00;                    // NaN / inf exponent
+            if (rng() & 1) bb |= k ? 0x7f80 : 0x7c00;
+            auto to_f = [&](uint16_t h) -> float {
+                if (k) { uint32_t u = (uint32_t)h << 16; float f; std::memcpy(&f, &u, 4); return f; }
+                _Float16 x; std::memcpy(&x, &h, 2); return (float)x;
+            };
+            auto from_f = [&](float f) -> uint16_t {
+                if (k) { __bf16 x = (__bf16)f; uint16_t h; std::memcpy(&h, &x, 2); return h; }
+                _Float16 x = (_Float16)f; uint16_t h; std::memcpy(&h, &x, 2); return h;
+            };
+            const float fa = to_f(ab), fb = to_f(bb);
+            if (!(fa != fa) && !(fb != fb)) continue;
+            const SoftFloat sa = soft_from_ieee_bits(F, P, ab), sb = soft_from_ieee_bits(F, P, bb);
+            const uint16_t hs = (uint16_t)soft_ieee_bits(soft_add(F, sa, sb, true), P);
+            // (Only the non-commutative operations: for `*` / `+` the
+            // compiler may swap the SSE instruction's operands, and with
+            // two NaNs the "first operand" is then the other one.)
+            const uint16_t hd = (uint16_t)soft_ieee_bits(soft_div(F, sa, sb), P);
+            if (hs != from_f(fa - fb)) { if (bad < 5) std::printf("half/bf sub %04x %04x\n", ab, bb); ++bad; }
+            if (hd != from_f(fa / fb)) { if (bad < 5) std::printf("half/bf div %04x %04x\n", ab, bb); ++bad; }
+        }
+    }
+#endif
     // parse vs strtold
     const char* lits[] = {"0.1", "1e4932", "1.18973149535723176502e+4932", "1.18973149535723176509e+4932",
         "3.64519953188247460253e-4951", "1.8e-4951", "1.9e-4951", "3.6e-4951", "0x1p-16445", "0x1.ffffffffffffffffp16383",
         "123456789012345678901234567890", "0.30000000000000000001", "1.00000000000000000005421010862427522170037264",
         "1.0000000000000000000542101086242752217003726400434970855712890625", "2.5", "1e-400", "4.9406564584124654e-324",
-        "0x1.8p3", "123.456e-7", "9999999999999999999999999e-30"};
+        "0x1.8p3", "123.456e-7", "9999999999999999999999999e-30",
+        "nan(5)", "-nan(5)", "nan(0x10)", "nan(010)", "nan(abc)", "nan()", "nan(18446744073709551615)",
+        "nan(4611686018427387905)", "nan(_1)", "NAN(7)", "nan", "nan(12abc)", "inf", "-Infinity"};
+    // Not a spelling in full: refused (the caller passes the subject
+    // sequence strtod consumed, so these never reach it from strtold).
+    for (const char* t : {"nanXYZ", "nan(", "nan(1", "nan(-3)", "infx", "1e", "0x", "."}) {
+        SoftFloat r;
+        if (soft_parse(t, X, r)) { std::printf("parse accepted %s\n", t); ++bad; }
+    }
     for (const char* t : lits) {
         SoftFloat r; SoftFlags fl;
         if (!soft_parse(t, X, r, &fl)) { std::printf("parse fail %s\n", t); ++bad; continue; }
