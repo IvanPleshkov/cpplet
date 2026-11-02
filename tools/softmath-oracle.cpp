@@ -1,28 +1,30 @@
-// tools/softmath-oracle.cpp (#2300 T5 review round 1, B1) — the soft
-// <cmath> of src/ir/softmath.{h,cpp} and its extended-precision evaluator
-// src/ir/softtrans.{h,cpp}, tested in their own right. Built with the
+// tools/softmath-oracle.cpp (#2300 T5 review round 1 B1, round 2 B5) —
+// the soft <cmath> of src/ir/softmath.{h,cpp} and its extended-precision
+// evaluator src/ir/softtrans.{h,cpp}, tested in their own right, in EVERY
+// format std/cmath computes with them: x87 double-extended (`long
+// double`), binary64 (`double`) and binary32 (`float`). Built with the
 // host compiler by tools/softmath-oracle.sh; three modes:
 //
 //   selftest   the evaluator's arithmetic and constants (XF): pi, ln 2,
-//              ln 10, sqrt 2, e against their known 256-bit expansions,
-//              exact products / quotients / square roots, the Payne-Hanek
-//              table (2/pi) against an independent check.
-//   glibc N    every op on N random operands per op (every class, the
-//              hard cases below) against the host's x87 `long double`
-//              libm: the EXACT ops bit for bit (NaNs included), the
-//              transcendentals' special values (infinities, NaNs, signed
-//              zeros, poles, domain errors) bit for bit, and the
-//              transcendentals' finite results within glibc's own error
-//              (reported per function: glibc is not correctly rounded).
-//   dump N     the transcendentals' operands and results as hex lines for
-//              tools/softmath-oracle.py, which measures the error in ulps
-//              against mpmath (the reference; the documented bound).
+//              ln 10, sqrt 2, e against their known expansions, exact
+//              products / quotients / square roots, the Payne-Hanek
+//              reduction against glibc.
+//   glibc N    every op on N random operands per op and format (every
+//              class, the hard cases below) against the host's glibc —
+//              sinl / sin / sinf …: the EXACT ops bit for bit (NaNs
+//              included), the transcendentals' special values
+//              (infinities, NaNs, signed zeros, poles, domain errors) bit
+//              for bit, and the transcendentals' finite results' distance
+//              from glibc (reported: glibc is not correctly rounded).
+//   dump N     the transcendentals' operands and results, per format, as
+//              hex lines for tools/softmath-oracle.py, which measures the
+//              error in ulps against mpmath (the reference).
 //
-// Hard cases: huge-argument trigonometry (every exponent to 16383),
-// arguments next to multiples of pi/2, the poles and the zeros of lgamma
-// / tgamma, overflow and underflow edges of exp / exp2 / expm1 / pow /
-// sinh / cosh / tgamma / erfc, the large-|x| tails of erf / erfc, values
-// next to 1 for log / log1p / acosh / atanh / asin / acos.
+// Hard cases: huge-argument trigonometry (every exponent of the format),
+// arguments next to multiples of pi/2, the poles and the zeros of lgamma /
+// tgamma, overflow and underflow edges of exp / exp2 / expm1 / pow / sinh
+// / cosh / tgamma / erfc, the large-|x| tails of erf / erfc, values next
+// to 1 for log / log1p / acosh / atanh / asin / acos.
 #include "ir/softmath.h"
 #include "ir/softtrans.h"
 #include <cfloat>
@@ -32,186 +34,240 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
 using namespace ir;
 using target::FloatFormat;
-static const FloatFormat X = FloatFormat::X87DoubleExtended;
 
-static SoftFloat S(long double v) {
-    unsigned char b[16] = {0}; std::memcpy(b, &v, 10);
-    SoftFloat s; s.fmt = X;
-    std::memcpy(&s.sig, b, 8); std::memcpy(&s.se, b + 8, 2);
-    return s;
+// ---- the three host types as soft values -------------------------------------
+template <class T> struct Fmt;
+template <> struct Fmt<long double> {
+    static constexpr FloatFormat f = FloatFormat::X87DoubleExtended;
+    static constexpr const char* tag = "x87";
+    static SoftFloat S(long double v) {
+        unsigned char b[16] = {0}; std::memcpy(b, &v, 10);
+        SoftFloat s; s.fmt = f;
+        std::memcpy(&s.sig, b, 8); std::memcpy(&s.se, b + 8, 2);
+        return s;
+    }
+    static long double L(SoftFloat s) {
+        unsigned char b[16] = {0};
+        std::memcpy(b, &s.sig, 8); std::memcpy(b + 8, &s.se, 2);
+        long double v; std::memcpy(&v, b, 10); return v;
+    }
+    static std::string hex(long double v) {
+        const SoftFloat s = S(v);
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%04x:%016" PRIx64, s.se, s.sig);
+        return buf;
+    }
+    static long double qnan(uint64_t payload, bool neg) {
+        SoftFloat s; s.fmt = f; s.se = (uint16_t)(0x7fff | (neg ? 0x8000 : 0)); s.sig = (3ull << 62) | payload; return L(s);
+    }
+    static long double snan(uint64_t payload, bool neg) {
+        SoftFloat s; s.fmt = f; s.se = (uint16_t)(0x7fff | (neg ? 0x8000 : 0)); s.sig = (1ull << 63) | (payload ? payload : 1); return L(s);
+    }
+};
+template <class T, class U, FloatFormat F, int EB, int MB>
+struct IeeeFmt {
+    static constexpr FloatFormat f = F;
+    static SoftFloat S(T v) { U b; std::memcpy(&b, &v, sizeof b); return soft_from_ieee_bits(f, soft_params(f), b); }
+    static T L(SoftFloat s) { U b = (U)soft_ieee_bits(s, soft_params(f)); T v; std::memcpy(&v, &b, sizeof v); return v; }
+    static std::string hex(T v) {
+        U b; std::memcpy(&b, &v, sizeof b);
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%0*" PRIx64, (int)(2 * sizeof(U)), (uint64_t)b);
+        return buf;
+    }
+    static T mk(uint64_t bits) { U b = (U)bits; T v; std::memcpy(&v, &b, sizeof v); return v; }
+    static T qnan(uint64_t payload, bool neg) {
+        return mk(((uint64_t)neg << (EB + MB)) | (((1ull << EB) - 1) << MB) | (1ull << (MB - 1)) | payload);
+    }
+    static T snan(uint64_t payload, bool neg) {
+        return mk(((uint64_t)neg << (EB + MB)) | (((1ull << EB) - 1) << MB) | (payload ? payload : 1));
+    }
+};
+template <> struct Fmt<double> : IeeeFmt<double, uint64_t, FloatFormat::IEEEDouble, 11, 52> {
+    static constexpr const char* tag = "f64";
+};
+template <> struct Fmt<float> : IeeeFmt<float, uint32_t, FloatFormat::IEEESingle, 8, 23> {
+    static constexpr const char* tag = "f32";
+};
+
+template <class T> static bool same(T a, T b) {
+    const SoftFloat x = Fmt<T>::S(a), y = Fmt<T>::S(b);
+    return x.se == y.se && x.sig == y.sig;
 }
-static long double L(SoftFloat s) {
-    unsigned char b[16] = {0};
-    std::memcpy(b, &s.sig, 8); std::memcpy(b + 8, &s.se, 2);
-    long double v; std::memcpy(&v, b, 10); return v;
+// The fraction of a NaN below its quiet bit (its payload).
+template <class T> static uint64_t payload(T v) {
+    const SoftFloat x = Fmt<T>::S(v);
+    const int p = std::numeric_limits<T>::digits;
+    return x.sig & ((1ull << (p - 2)) - 1);
 }
-static bool same(long double a, long double b) { return std::memcmp(&a, &b, 10) == 0; }
-static std::string hx(long double v) {
-    const SoftFloat s = S(v);
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "%04x:%016" PRIx64, s.se, s.sig);
-    return buf;
+// A result agrees with glibc's. x87: bit for bit. binary32 / binary64: bit
+// for bit unless glibc's result is a NaN — glibc's SSE code picks a NaN's
+// sign, its quietness and which of two NaN operands survives by the
+// compiled operand order (pow keeps or drops the sign by path, nearbyint
+// quiets where rint does not, fmod(qNaN, -qNaN) drops the sign), which
+// IEEE 754 leaves unspecified (6.2.3). There the soft result must be a NaN
+// carrying the payload of one NaN operand (0 when none was a NaN).
+template <class T> static bool agrees(T h, T s, T a, T b, T c) {
+    if (same(h, s)) return true;
+    if (sizeof(T) > 8 || !std::isnan(h) || !std::isnan(s)) return false;
+    const uint64_t ps = payload(s);
+    bool any = false;
+    for (T in : {a, b, c})
+        if (std::isnan(in)) { any = true; if (payload(in) == ps) return true; }
+    return !any && ps == 0;
 }
 
 static std::mt19937_64 rng(2346);
-static long double from_bits(uint16_t se, uint64_t m) { SoftFloat s; s.se = se; s.sig = m; return L(s); }
-// A value of any class; `lo`..`hi` bound the exponent of the finite ones.
-static long double rnd_any(int lo = -16445, int hi = 16383) {
-    const int k = (int)(rng() % 20);
-    if (k == 0) return from_bits(0x7fff | (rng() & 0x8000), (3ull << 62) | (rng() % 8));  // QNaN
-    if (k == 1) return from_bits(0x7fff | (rng() & 0x8000), (1ull << 63) | 1 + (rng() % 8)); // SNaN
-    if (k == 2) return (rng() & 1) ? -__builtin_infl() : __builtin_infl();
-    if (k == 3) return (rng() & 1) ? -0.0L : 0.0L;
-    const int e = lo + (int)(rng() % (uint64_t)(hi - lo + 1));
-    long double v = std::ldexp((long double)(rng() | (1ull << 63)) / 0x1p63L, e);
-    return (rng() & 1) ? -v : v;
-}
-static long double rnd_range(long double a, long double b) {   // uniform in [a, b]
-    const long double t = (long double)(rng() >> 11) / 0x1p53L;
-    return a + (b - a) * t;
-}
-static long double near(long double v, int ulps = 8) {
-    long double r = v;
-    int k = (int)(rng() % (2 * ulps + 1)) - ulps;
-    for (; k > 0; --k) r = std::nextafter(r, __builtin_infl());
-    for (; k < 0; ++k) r = std::nextafter(r, -__builtin_infl());
-    return r;
-}
-static long double rnd_exp(int lo, int hi) {   // |v| in [2^lo, 2^hi), random sign
-    return rnd_any(lo, hi - 1) * 1.0L;
-}
 
-struct Op {
-    const char* name;
-    SoftMathOp op;
-    int arity;
-    std::function<long double(long double, long double, long double)> host;
-    std::function<long double()> gen1;
-    std::function<long double()> gen2;
+template <class T> struct Gen {
+    using lim = std::numeric_limits<T>;
+    static constexpr int P = lim::digits;
+    static constexpr int EMAX = lim::max_exponent - 1;          // largest unbiased exponent
+    static constexpr int EMIN_SUB = lim::min_exponent - 1 - (P - 1);   // smallest subnormal's
+    // A value of any class; lo..hi bound the exponent of the finite ones.
+    static T any(int lo = EMIN_SUB, int hi = EMAX) {
+        const int k = (int)(rng() % 20);
+        if (k == 0) return Fmt<T>::qnan(rng() % 8, rng() & 1);
+        if (k == 1) return Fmt<T>::snan(1 + rng() % 8, rng() & 1);
+        if (k == 2) return (rng() & 1) ? -lim::infinity() : lim::infinity();
+        if (k == 3) return (rng() & 1) ? -T(0) : T(0);
+        const int e = lo + (int)(rng() % (uint64_t)(hi - lo + 1));
+        const T m = (T)((long double)(rng() | (1ull << 63)) / 0x1p63L);   // [1, 2), rounded to T
+        T v = std::ldexp(m, e);
+        return (rng() & 1) ? -v : v;
+    }
+    static T range(long double a, long double b) {
+        const long double t = (long double)(rng() >> 11) / 0x1p53L;
+        return (T)(a + (b - a) * t);
+    }
+    static T near(T v, int ulps = 8) {
+        T r = v;
+        int k = (int)(rng() % (2 * ulps + 1)) - ulps;
+        for (; k > 0; --k) r = std::nextafter(r, lim::infinity());
+        for (; k < 0; ++k) r = std::nextafter(r, -lim::infinity());
+        return r;
+    }
+    static T ulp_of(T v) {
+        const T tiny = lim::denorm_min();
+        if (v == 0 || !std::isfinite(v)) return tiny;
+        int e; std::frexp(v, &e);
+        T u = std::ldexp(T(1), e - P);
+        return u < tiny ? tiny : u;
+    }
 };
 
-static long double finite_or(long double v) { return v; }
+template <class T> static T soft(SoftMathOp op, T a, T b = 0, T c = 0, int64_t n = 0, int64_t* iout = nullptr) {
+    SoftMathResult r;
+    if (!soft_math((int)op, Fmt<T>::S(a), Fmt<T>::S(b), Fmt<T>::S(c), n, r)) {
+        std::printf("unknown op %d\n", (int)op);
+        std::exit(2);
+    }
+    if (iout) *iout = r.i;
+    return Fmt<T>::L(r.f);
+}
 
-static std::vector<Op> trans_ops() {
-    std::vector<Op> v;
-    auto g_any = [] { return rnd_any(); };
-    auto g_unit = [] { int k = rng() % 6; if (k == 0) return near(1.0L); if (k == 1) return near(-1.0L);
-                       if (k == 2) return rnd_exp(-80, 0); return rnd_range(-1.0L, 1.0L); };
-    auto g_exp = [] { int k = rng() % 8;
-        if (k == 0) return near(11356.5234062941439488L, 40);
-        if (k == 1) return near(-11355.137111933024059L, 40);
-        if (k == 2) return near(-11399.4985314888605581L, 40);
-        if (k == 3) return rnd_exp(-80, 0);
-        if (k == 4) return rnd_any();
-        return rnd_range(-11450.0L, 11400.0L); };
-    auto g_exp2 = [] { int k = rng() % 6;
-        if (k == 0) return near(16384.0L, 40); if (k == 1) return near(-16445.0L, 40);
-        if (k == 2) return near(-16382.0L, 40); if (k == 3) return rnd_any();
-        return rnd_range(-16500.0L, 16400.0L); };
-    auto g_log = [] { int k = rng() % 5; if (k == 0) return near(1.0L, 64);
-        if (k == 1) return std::fabs(rnd_any()); if (k == 2) return rnd_any(); return std::fabs(rnd_any(-16445, 16383)); };
-    auto g_log1p = [] { int k = rng() % 6; if (k == 0) return near(-1.0L, 64); if (k == 1) return rnd_exp(-100, 0);
-        if (k == 2) return rnd_any(); return rnd_range(-1.0L, 4.0L); };
-    auto g_trig = [] { int k = rng() % 8;
+template <class T> struct Op {
+    const char* name;
+    SoftMathOp op;
+    std::function<T(T, T)> host;
+    std::function<T()> gen1;
+    std::function<T()> gen2;
+};
+
+template <class T> static std::vector<Op<T>> trans_ops() {
+    using G = Gen<T>;
+    using lim = std::numeric_limits<T>;
+    const T lmax = std::log(lim::max());                       // exp overflow
+    const T lmin = std::log(lim::min());                       // exp: the normal range ends
+    const T lsub = std::log(lim::denorm_min());                // exp underflows to 0
+    const T e2max = (T)lim::max_exponent;
+    const T e2sub = (T)(G::EMIN_SUB);
+    const T hmax = lmax + std::log(T(2));                       // sinh / cosh overflow
+    const T pi2 = (T)1.57079632679489661923132169163975144L;
+    std::vector<Op<T>> v;
+    auto any = [] { return G::any(); };
+    auto g_unit = [] { int k = rng() % 6; if (k == 0) return G::near(T(1)); if (k == 1) return G::near(T(-1));
+                       if (k == 2) return G::any(-80, -1); return G::range(-1.0L, 1.0L); };
+    auto g_exp = [=] { int k = rng() % 8;
+        if (k == 0) return G::near(lmax, 40); if (k == 1) return G::near(lmin, 40);
+        if (k == 2) return G::near(lsub, 40); if (k == 3) return G::any(-80, -1);
+        if (k == 4) return G::any(); return G::range(lsub - 40, lmax + 2); };
+    auto g_exp2 = [=] { int k = rng() % 6;
+        if (k == 0) return G::near(e2max, 40); if (k == 1) return G::near(e2sub, 40);
+        if (k == 2) return G::near(e2sub + G::P, 40); if (k == 3) return G::any();
+        return G::range(e2sub - 40, e2max + 10); };
+    auto g_log = [] { int k = rng() % 5; if (k == 0) return G::near(T(1), 64);
+        if (k == 1) return std::fabs(G::any()); if (k == 2) return G::any(); return std::fabs(G::any()); };
+    auto g_log1p = [] { int k = rng() % 6; if (k == 0) return G::near(T(-1), 64); if (k == 1) return G::any(-100, -1);
+        if (k == 2) return G::any(); return G::range(-1.0L, 4.0L); };
+    auto g_trig = [=] { int k = rng() % 8;
         if (k == 0) {   // next to a multiple of pi/2
-            const long double m = (long double)(int64_t)(rng() % 2000000) - 1000000;
-            return near(m * 1.57079632679489661923132169163975144L, 3);
+            const T m = (T)((long double)(int64_t)(rng() % 2000000) - 1000000);
+            return G::near(m * pi2, 3);
         }
-        if (k == 1) return rnd_any(60, 16383);   // huge arguments
-        if (k == 2) return rnd_any();
-        if (k == 3) return rnd_exp(-70, 0);
-        return rnd_range(-1e6L, 1e6L); };
-    auto g_pow_x = [] { int k = rng() % 6; if (k == 0) return near(1.0L, 64); if (k == 1) return rnd_any();
-        if (k == 2) return -std::floor(rnd_range(0, 50)); return std::fabs(rnd_any(-200, 200)); };
-    auto g_pow_y = [] { int k = rng() % 6; if (k == 0) return std::floor(rnd_range(-80, 80)); if (k == 1) return rnd_any();
-        if (k == 2) return rnd_range(-20000, 20000); return rnd_range(-100, 100); };
-    auto g_hyp = [] { int k = rng() % 6; if (k == 0) return near(11357.2166549068740L, 40); if (k == 1) return near(-11357.2166549068740L, 40);
-        if (k == 2) return rnd_exp(-70, 0); if (k == 3) return rnd_any(); return rnd_range(-50, 50); };
-    auto g_acosh = [] { int k = rng() % 4; if (k == 0) return near(1.0L, 64); if (k == 1) return rnd_any(); return rnd_range(1, 100); };
-    auto g_erf = [] { int k = rng() % 6; if (k == 0) return rnd_range(-110, 110); if (k == 1) return rnd_any();
-        if (k == 2) return near(106.5L, 400); if (k == 3) return rnd_exp(-70, 0); return rnd_range(-7, 7); };
-    auto g_gamma = [] { int k = rng() % 10;
-        if (k == 0) return near(-(long double)(rng() % 170), 4);     // poles
-        if (k == 1) return near(1.0L, 64); if (k == 2) return near(2.0L, 64);
-        if (k == 3) return near(-2.4570247382208005860L, 64);   // a zero of lgamma
-        if (k == 4) return near(-2.7476826467274126919L, 64);
-        if (k == 5) return near(1755.5L, 400);                  // tgamma overflow
-        if (k == 6) return rnd_any();
-        if (k == 7) return rnd_range(-1800, 0);
-        return rnd_range(0, 200); };
-    using F = long double (*)(long double);
-    v.push_back({"exp", SoftMathOp::Exp, 1, [](long double a, long double, long double) { return expl(a); }, g_exp, nullptr});
-    v.push_back({"exp2", SoftMathOp::Exp2, 1, [](long double a, long double, long double) { return exp2l(a); }, g_exp2, nullptr});
-    v.push_back({"expm1", SoftMathOp::Expm1, 1, [](long double a, long double, long double) { return expm1l(a); }, g_exp, nullptr});
-    v.push_back({"log", SoftMathOp::Log, 1, [](long double a, long double, long double) { return logl(a); }, g_log, nullptr});
-    v.push_back({"log10", SoftMathOp::Log10, 1, [](long double a, long double, long double) { return log10l(a); }, g_log, nullptr});
-    v.push_back({"log2", SoftMathOp::Log2, 1, [](long double a, long double, long double) { return log2l(a); }, g_log, nullptr});
-    v.push_back({"log1p", SoftMathOp::Log1p, 1, [](long double a, long double, long double) { return log1pl(a); }, g_log1p, nullptr});
-    v.push_back({"pow", SoftMathOp::Pow, 2, [](long double a, long double b, long double) { return powl(a, b); }, g_pow_x, g_pow_y});
-    v.push_back({"cbrt", SoftMathOp::Cbrt, 1, [](long double a, long double, long double) { return cbrtl(a); }, [] { return rnd_any(); }, nullptr});
-    v.push_back({"hypot", SoftMathOp::Hypot, 2, [](long double a, long double b, long double) { return hypotl(a, b); }, [] { return rnd_any(); }, [] { return rnd_any(); }});
-    v.push_back({"sin", SoftMathOp::Sin, 1, [](long double a, long double, long double) { return sinl(a); }, g_trig, nullptr});
-    v.push_back({"cos", SoftMathOp::Cos, 1, [](long double a, long double, long double) { return cosl(a); }, g_trig, nullptr});
-    v.push_back({"tan", SoftMathOp::Tan, 1, [](long double a, long double, long double) { return tanl(a); }, g_trig, nullptr});
-    v.push_back({"asin", SoftMathOp::Asin, 1, [](long double a, long double, long double) { return asinl(a); }, g_unit, nullptr});
-    v.push_back({"acos", SoftMathOp::Acos, 1, [](long double a, long double, long double) { return acosl(a); }, g_unit, nullptr});
-    v.push_back({"atan", SoftMathOp::Atan, 1, [](long double a, long double, long double) { return atanl(a); }, [] { return rnd_any(); }, nullptr});
-    v.push_back({"atan2", SoftMathOp::Atan2, 2, [](long double a, long double b, long double) { return atan2l(a, b); }, [] { return rnd_any(); }, [] { return rnd_any(); }});
-    v.push_back({"sinh", SoftMathOp::Sinh, 1, [](long double a, long double, long double) { return sinhl(a); }, g_hyp, nullptr});
-    v.push_back({"cosh", SoftMathOp::Cosh, 1, [](long double a, long double, long double) { return coshl(a); }, g_hyp, nullptr});
-    v.push_back({"tanh", SoftMathOp::Tanh, 1, [](long double a, long double, long double) { return tanhl(a); }, g_hyp, nullptr});
-    v.push_back({"asinh", SoftMathOp::Asinh, 1, [](long double a, long double, long double) { return asinhl(a); }, [] { return rnd_any(); }, nullptr});
-    v.push_back({"acosh", SoftMathOp::Acosh, 1, [](long double a, long double, long double) { return acoshl(a); }, g_acosh, nullptr});
-    v.push_back({"atanh", SoftMathOp::Atanh, 1, [](long double a, long double, long double) { return atanhl(a); }, g_unit, nullptr});
-    v.push_back({"erf", SoftMathOp::Erf, 1, [](long double a, long double, long double) { return erfl(a); }, g_erf, nullptr});
-    v.push_back({"erfc", SoftMathOp::Erfc, 1, [](long double a, long double, long double) { return erfcl(a); }, g_erf, nullptr});
-    v.push_back({"tgamma", SoftMathOp::Tgamma, 1, [](long double a, long double, long double) { return tgammal(a); }, g_gamma, nullptr});
-    v.push_back({"lgamma", SoftMathOp::Lgamma, 1, [](long double a, long double, long double) { return lgammal(a); }, g_gamma, nullptr});
-    (void)sizeof(F);
+        if (k == 1) return G::any(G::P, G::EMAX);   // huge arguments
+        if (k == 2) return G::any();
+        if (k == 3) return G::any(-70, -1);
+        return G::range(-1e6L, 1e6L); };
+    auto g_pow_x = [] { int k = rng() % 6; if (k == 0) return G::near(T(1), 64); if (k == 1) return G::any();
+        if (k == 2) return -std::floor(G::range(0, 50)); return std::fabs(G::any(-200, 200)); };
+    auto g_pow_y = [=] { int k = rng() % 6; if (k == 0) return std::floor(G::range(-80, 80)); if (k == 1) return G::any();
+        if (k == 2) return G::range(-(long double)e2max * 1.3L, (long double)e2max * 1.3L); return G::range(-100, 100); };
+    auto g_hyp = [=] { int k = rng() % 6; if (k == 0) return G::near(hmax, 40); if (k == 1) return G::near(-hmax, 40);
+        if (k == 2) return G::any(-70, -1); if (k == 3) return G::any(); return G::range(-50, 50); };
+    auto g_acosh = [] { int k = rng() % 4; if (k == 0) return G::near(T(1), 64); if (k == 1) return G::any(); return G::range(1, 100); };
+    const T erfc_tail = (T)std::sqrt(-(long double)lsub);   // erfc underflows near here
+    auto g_erf = [=] { int k = rng() % 6; if (k == 0) return G::range(-(long double)erfc_tail - 4, (long double)erfc_tail + 4);
+        if (k == 1) return G::any(); if (k == 2) return G::near(erfc_tail, 400); if (k == 3) return G::any(-70, -1);
+        return G::range(-7, 7); };
+    const T gmax = (T)(sizeof(T) == 4 ? 35.04L : sizeof(T) == 8 ? 171.62L : 1755.45L);
+    auto g_gamma = [=] { int k = rng() % 10;
+        if (k == 0) return G::near(-(T)(rng() % 170), 4);     // poles
+        if (k == 1) return G::near(T(1), 64); if (k == 2) return G::near(T(2), 64);
+        if (k == 3) return G::near((T)-2.4570247382208005860L, 64);   // a zero of lgamma
+        if (k == 4) return G::near((T)-2.7476826467274126919L, 64);
+        if (k == 5) return G::near(gmax, 400);               // tgamma overflow
+        if (k == 6) return G::any();
+        if (k == 7) return G::range(-(long double)gmax - 20, 0);
+        return G::range(0, 200); };
+#define OP1(nm, OPK, GEN) v.push_back({#nm, SoftMathOp::OPK, [](T a, T) { return std::nm(a); }, GEN, nullptr})
+#define OP2(nm, OPK, G1, G2) v.push_back({#nm, SoftMathOp::OPK, [](T a, T b) { return std::nm(a, b); }, G1, G2})
+    OP1(exp, Exp, g_exp); OP1(exp2, Exp2, g_exp2); OP1(expm1, Expm1, g_exp);
+    OP1(log, Log, g_log); OP1(log10, Log10, g_log); OP1(log2, Log2, g_log); OP1(log1p, Log1p, g_log1p);
+    OP2(pow, Pow, g_pow_x, g_pow_y); OP1(cbrt, Cbrt, any); OP2(hypot, Hypot, any, any);
+    OP1(sin, Sin, g_trig); OP1(cos, Cos, g_trig); OP1(tan, Tan, g_trig);
+    OP1(asin, Asin, g_unit); OP1(acos, Acos, g_unit); OP1(atan, Atan, any); OP2(atan2, Atan2, any, any);
+    OP1(sinh, Sinh, g_hyp); OP1(cosh, Cosh, g_hyp); OP1(tanh, Tanh, g_hyp);
+    OP1(asinh, Asinh, any); OP1(acosh, Acosh, g_acosh); OP1(atanh, Atanh, g_unit);
+    OP1(erf, Erf, g_erf); OP1(erfc, Erfc, g_erf); OP1(tgamma, Tgamma, g_gamma); OP1(lgamma, Lgamma, g_gamma);
+#undef OP1
+#undef OP2
     return v;
 }
 
-static long double soft(SoftMathOp op, long double a, long double b = 0, long double c = 0,
-                        int64_t n = 0, int64_t* iout = nullptr) {
-    SoftMathResult r;
-    if (!soft_math((int)op, S(a), S(b), S(c), n, r)) { std::printf("unknown op %d\n", (int)op); std::exit(2); }
-    if (iout) *iout = r.i;
-    return L(r.f);
-}
-
-static bool special(long double v) { return !std::isfinite(v) || v == 0; }
-
-static long double ulp_of(long double v) {
-    if (v == 0 || !std::isfinite(v)) return 0x1p-16445L;
-    int e; std::frexp(v, &e);           // v = f * 2^e, f in [0.5, 1)
-    int lsb = e - 64;
-    if (lsb < -16445) lsb = -16445;
-    return std::ldexp(1.0L, lsb);
-}
+static bool special_ld(long double v) { return !std::isfinite(v) || v == 0; }
 
 static int selftest() {
     int bad = 0;
     auto check = [&](const char* what, const XF& v, const char* expect_hex) {
-        // the top 256 bits of v as hex, msb first
         char buf[80]; int o = 0;
         for (int k = 7; k >= 0; --k) o += std::snprintf(buf + o, sizeof buf - o, "%08x", v.m[k]);
         if (std::strncmp(buf, expect_hex, std::strlen(expect_hex)) != 0) {
             std::printf("selftest %s: %s\n           want %s\n", what, buf, expect_hex); ++bad;
         }
     };
-    // Known expansions (the first 240 bits; the last limb may carry the
-    // truncation error of the series).
+    // Known expansions (the first 240 bits).
     check("pi", xf_pi(), "c90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b13");
     check("ln2", xf_ln2(), "b17217f7d1cf79abc9e3b39803f2f6af40f343267298b62d8a0d175b8baa");
     check("ln10", xf_ln10(), "935d8dddaaa8ac16ea56d62b82d30a28e28fecf9da5df90e83c61e8201f0");
     check("sqrt2", xf_sqrt(xf_from_i64(2)), "b504f333f9de6484597d89b3754abe9f1d6f60ba893ba84ced17ac858333");
     check("e", xf_exp(xf_from_i64(1)), "adf85458a2bb4a9aafdc5620273d3cf1d8b9c583ce2d3695a9e136411464");
-    // exactness: (2^64-1)^2 is exact, 1/3 * 3 is not
     {
         const XF a = xf_from_u64(~0ull, 0);
         const XF p = xf_mul(a, a);
@@ -225,150 +281,156 @@ static int selftest() {
         const XF d = xf_sub(xf_add(xf_from_i64(1), xf_from_u64(1, -300)), xf_from_i64(1));
         if (!d.zero && !d.inexact) { std::printf("selftest: 1 + 2^-300 - 1 lost the sticky\n"); ++bad; }
     }
-    // Payne-Hanek: reduce k * 2^e for several e and compare
-    // r = x - q pi/2 with a direct reduction at 256 bits where it is exact
-    // enough (x < 2^100), sin of 2^16383 against glibc.
     {
         long double xs[] = {1.0L, 1e3L, 0x1p40L, 0x1p62L, 0x1.921fb54442d18469p+0L, 0x1p99L};
         for (long double xv : xs) {
-            const SoftUnpacked u = soft_unpack(S(xv), soft_params(X));
+            const SoftUnpacked u = soft_unpack(Fmt<long double>::S(xv), soft_params(Fmt<long double>::f));
             XF r; int q = xf_reduce_pi2(u, r);
-            // reconstruct x' = q pi/2 + r (mod 2 pi) via sin
-            const long double s1 = L(xf_round(q == 0 ? xf_sin_small(r) : q == 1 ? xf_cos_small(r)
-                                                 : q == 2 ? xf_neg(xf_sin_small(r)) : xf_neg(xf_cos_small(r)), X));
+            const long double s1 = Fmt<long double>::L(xf_round(q == 0 ? xf_sin_small(r) : q == 1 ? xf_cos_small(r)
+                                                 : q == 2 ? xf_neg(xf_sin_small(r)) : xf_neg(xf_cos_small(r)),
+                                                 Fmt<long double>::f));
             const long double s2 = sinl(xv);
-            if (std::fabs(s1 - s2) > 4 * ulp_of(s2)) { std::printf("selftest reduce %La: sin %La vs glibc %La\n", xv, s1, s2); ++bad; }
+            if (std::fabs(s1 - s2) > 4 * Gen<long double>::ulp_of(s2)) {
+                std::printf("selftest reduce %La: sin %La vs glibc %La\n", xv, s1, s2); ++bad;
+            }
         }
     }
     std::printf("selftest: %s (%d)\n", bad ? "FAIL" : "ok", bad);
     return bad ? 1 : 0;
 }
 
-static std::vector<long double> exact_gen_pool() {
-    std::vector<long double> v = {0.0L, -0.0L, 0.5L, -0.5L, 1.5L, -1.5L, 2.5L, -2.5L, 0.49999999999999999997L,
-                                  0x1p63L, -0x1p63L, 0x1.fffffffffffffffep62L, 0x1p-16445L, -0x1p-16445L,
-                                  LDBL_MAX, -LDBL_MAX, LDBL_MIN, __builtin_infl(), -__builtin_infl(),
-                                  __builtin_nanl(""), __builtin_nansl("1"), 1e30L, -7.0L, 3.0L};
-    return v;
-}
+template <class T> struct EOp {
+    const char* name;
+    SoftMathOp op;
+    bool int_result;
+    std::function<T(T, T, T, int64_t*)> host;
+};
 
-static int glibc_mode(long cases) {
+template <class T> static long exact_ops(long cases) {
+    using G = Gen<T>;
+    using lim = std::numeric_limits<T>;
     long bad = 0;
-    // ---- exact ops, bit for bit --------------------------------------
-    struct E { const char* name; SoftMathOp op; int arity; std::function<long double(long double, long double, long double, int64_t*)> host; };
-    std::vector<E> ex = {
-        {"floor", SoftMathOp::Floor, 1, [](long double a, long double, long double, int64_t*) { return floorl(a); }},
-        {"ceil", SoftMathOp::Ceil, 1, [](long double a, long double, long double, int64_t*) { return ceill(a); }},
-        {"trunc", SoftMathOp::Trunc, 1, [](long double a, long double, long double, int64_t*) { return truncl(a); }},
-        {"round", SoftMathOp::Round, 1, [](long double a, long double, long double, int64_t*) { return roundl(a); }},
-        {"rint", SoftMathOp::Rint, 1, [](long double a, long double, long double, int64_t*) { return rintl(a); }},
-        {"nearbyint", SoftMathOp::Rint, 1, [](long double a, long double, long double, int64_t*) { return nearbyintl(a); }},
-        {"frexp", SoftMathOp::Frexp, 1, [](long double a, long double, long double, int64_t* i) { int e = 0; long double r = frexpl(a, &e); *i = e; return r; }},
-        {"logb", SoftMathOp::Logb, 1, [](long double a, long double, long double, int64_t*) { return logbl(a); }},
-        {"ilogb", SoftMathOp::Ilogb, 1, [](long double a, long double, long double, int64_t* i) { *i = ilogbl(a); return 0.0L; }},
-        {"modf", SoftMathOp::ModfFrac, 1, [](long double a, long double, long double, int64_t*) { long double ip; return modfl(a, &ip); }},
-        {"nextafter", SoftMathOp::NextAfter, 2, [](long double a, long double b, long double, int64_t*) { return nextafterl(a, b); }},
-        {"nexttoward", SoftMathOp::NextAfter, 2, [](long double a, long double b, long double, int64_t*) { return nexttowardl(a, b); }},
-        {"sqrt", SoftMathOp::Sqrt, 1, [](long double a, long double, long double, int64_t*) { return sqrtl(a); }},
-        {"fma", SoftMathOp::Fma, 3, [](long double a, long double b, long double c, int64_t*) { return fmal(a, b, c); }},
-        {"fmod", SoftMathOp::Fmod, 2, [](long double a, long double b, long double, int64_t*) { return fmodl(a, b); }},
-        {"remainder", SoftMathOp::Remainder, 2, [](long double a, long double b, long double, int64_t*) { return remainderl(a, b); }},
-        {"remquo", SoftMathOp::Remquo, 2, [](long double a, long double b, long double, int64_t* i) { int q = 0; long double r = remquol(a, b, &q); *i = q; return r; }},
-        {"copysign", SoftMathOp::Copysign, 2, [](long double a, long double b, long double, int64_t*) { return copysignl(a, b); }},
-        {"fabs", SoftMathOp::Fabs, 1, [](long double a, long double, long double, int64_t*) { return fabsl(a); }},
-        {"fmin", SoftMathOp::Fmin, 2, [](long double a, long double b, long double, int64_t*) { return fminl(a, b); }},
-        {"fmax", SoftMathOp::Fmax, 2, [](long double a, long double b, long double, int64_t*) { return fmaxl(a, b); }},
-        {"fdim", SoftMathOp::Fdim, 2, [](long double a, long double b, long double, int64_t*) { return fdiml(a, b); }},
-        {"fpclassify", SoftMathOp::Fpclassify, 1, [](long double a, long double, long double, int64_t* i) {
-             int c = std::fpclassify(a); *i = c == FP_ZERO ? 0 : c == FP_INFINITE ? 1 : c == FP_NAN ? 2 : c == FP_SUBNORMAL ? 3 : 4; return 0.0L; }},
-        {"signbit", SoftMathOp::Signbit, 1, [](long double a, long double, long double, int64_t* i) { *i = std::signbit(a) ? 1 : 0; return 0.0L; }},
-        {"lrint", SoftMathOp::Lrint, 1, [](long double a, long double, long double, int64_t* i) { *i = lrintl(a); return 0.0L; }},
-        {"lround", SoftMathOp::Lround, 1, [](long double a, long double, long double, int64_t* i) { *i = lroundl(a); return 0.0L; }},
+#define E1(nm, OPK) {#nm, SoftMathOp::OPK, false, [](T a, T, T, int64_t*) { return std::nm(a); }}
+#define E2(nm, OPK) {#nm, SoftMathOp::OPK, false, [](T a, T b, T, int64_t*) { return std::nm(a, b); }}
+    std::vector<EOp<T>> ex = {
+        E1(floor, Floor), E1(ceil, Ceil), E1(trunc, Trunc), E1(round, Round), E1(rint, Rint),
+        E1(nearbyint, Rint), E1(logb, Logb), E1(sqrt, Sqrt), E1(fabs, Fabs),
+        E2(nextafter, NextAfter), E2(fmod, Fmod), E2(remainder, Remainder), E2(copysign, Copysign),
+        E2(fmin, Fmin), E2(fmax, Fmax), E2(fdim, Fdim),
+        {"frexp", SoftMathOp::Frexp, false, [](T a, T, T, int64_t* i) { int e = 0; T r = std::frexp(a, &e); *i = e; return r; }},
+        {"ilogb", SoftMathOp::Ilogb, true, [](T a, T, T, int64_t* i) { *i = std::ilogb(a); return T(0); }},
+        {"modf", SoftMathOp::ModfFrac, false, [](T a, T, T, int64_t*) { T ip; return std::modf(a, &ip); }},
+        {"fma", SoftMathOp::Fma, false, [](T a, T b, T c, int64_t*) { return std::fma(a, b, c); }},
+        {"remquo", SoftMathOp::Remquo, false, [](T a, T b, T, int64_t* i) { int q = 0; T r = std::remquo(a, b, &q); *i = q; return r; }},
+        {"fpclassify", SoftMathOp::Fpclassify, true, [](T a, T, T, int64_t* i) {
+             int c = std::fpclassify(a); *i = c == FP_ZERO ? 0 : c == FP_INFINITE ? 1 : c == FP_NAN ? 2 : c == FP_SUBNORMAL ? 3 : 4; return T(0); }},
+        {"signbit", SoftMathOp::Signbit, true, [](T a, T, T, int64_t* i) { *i = std::signbit(a) ? 1 : 0; return T(0); }},
+        {"llrint", SoftMathOp::Lrint, true, [](T a, T, T, int64_t* i) { *i = std::llrint(a); return T(0); }},
+        {"llround", SoftMathOp::Lround, true, [](T a, T, T, int64_t* i) { *i = std::llround(a); return T(0); }},
     };
-    const std::vector<long double> pool = exact_gen_pool();
-    auto pick = [&](int k) -> long double {
+#undef E1
+#undef E2
+    std::vector<T> pool = {T(0), -T(0), T(0.5), T(-0.5), T(1.5), T(-1.5), T(2.5), T(-2.5),
+                           std::nextafter(T(0.5), T(0)), lim::max(), -lim::max(), lim::min(),
+                           lim::denorm_min(), -lim::denorm_min(), lim::infinity(), -lim::infinity(),
+                           lim::quiet_NaN(), lim::signaling_NaN(), T(1e30), T(-7), T(3),
+                           std::ldexp(T(1), G::P - 1), std::ldexp(T(1), G::P)};
+    auto pick = [&]() -> T {
         switch (rng() % 6) {
             case 0: return pool[rng() % pool.size()];
-            case 1: return near(pool[rng() % pool.size()], 2);
-            case 2: return std::floor(rnd_range(-100, 100)) + (long double)(rng() % 5) * 0.25L;
-            case 3: return rnd_any(-70, 70);
-            default: return rnd_any();
+            case 1: return G::near(pool[rng() % pool.size()], 2);
+            case 2: return std::floor(G::range(-100, 100)) + (T)(rng() % 5) * T(0.25);
+            case 3: return G::any(-70, 70);
+            default: return G::any();
         }
-        (void)k;
     };
-    for (const E& e : ex) {
+    for (const EOp<T>& e : ex) {
         long nb = 0;
         for (long i = 0; i < cases; ++i) {
-            long double a = pick(0), b = pick(1), c = pick(2);
+            T a = pick(), b = pick(), c = pick();
             if (e.op == SoftMathOp::Fma && (rng() & 1)) {   // cancelling sums
-                c = -(long double)(a * b);
-                if (rng() & 1) c = near(c, 3);
+                volatile T p = a * b;
+                c = -p;
+                if (rng() & 1) c = G::near(c, 3);
             }
             if ((e.op == SoftMathOp::Fmod || e.op == SoftMathOp::Remainder || e.op == SoftMathOp::Remquo) && (rng() & 1))
-                b = rnd_any(-30, 30);
+                b = G::any(-30, 30);
             int64_t hi = 0, si = 0;
-            const int64_t width = 64;
-            const long double h = e.host(a, b, c, &hi);
-            const long double s = soft(e.op, a, b, c, width, &si);
+            const T h = e.host(a, b, c, &hi);
+            const T s = soft<T>(e.op, a, b, c, 64, &si);
             bool ok;
-            if (e.op == SoftMathOp::Ilogb || e.op == SoftMathOp::Fpclassify || e.op == SoftMathOp::Signbit
-                || e.op == SoftMathOp::Lrint || e.op == SoftMathOp::Lround)
-                ok = hi == si;
-            else ok = same(h, s) && (e.op != SoftMathOp::Frexp || std::isnan(a) || std::isinf(a) || a == 0 || hi == si)
+            if (e.int_result) ok = hi == si;
+            else ok = agrees(h, s, a, b, c) && (e.op != SoftMathOp::Frexp || std::isnan(a) || std::isinf(a) || a == 0 || hi == si)
                       && (e.op != SoftMathOp::Remquo || std::isnan(h) || hi == si);
             if (!ok) {
-                if (nb < 6) std::printf("%s(%La, %La, %La): soft %s [%" PRId64 "] host %s [%" PRId64 "]\n", e.name, a, b, c,
-                                        hx(s).c_str(), si, hx(h).c_str(), hi);
+                if (nb < 6) std::printf("%s %s(%La, %La, %La): soft %s [%" PRId64 "] host %s [%" PRId64 "]\n", Fmt<T>::tag, e.name,
+                                        (long double)a, (long double)b, (long double)c,
+                                        Fmt<T>::hex(s).c_str(), si, Fmt<T>::hex(h).c_str(), hi);
                 ++nb;
             }
         }
-        std::printf("  exact %-10s %ld/%ld bit-equal\n", e.name, cases - nb, cases);
+        std::printf("  %s exact %-10s %ld/%ld bit-equal\n", Fmt<T>::tag, e.name, cases - nb, cases);
         bad += nb;
     }
-    // ---- transcendentals: specials bit for bit, finite within glibc's error
-    for (const Op& o : trans_ops()) {
-        long nb = 0; long double maxd = 0; long double arg_max = 0;
+    return bad;
+}
+
+template <class T> static long trans_glibc(long cases) {
+    using G = Gen<T>;
+    long bad = 0;
+    for (const Op<T>& o : trans_ops<T>()) {
+        long nb = 0; long double maxd = 0, arg_max = 0;
         for (long i = 0; i < cases; ++i) {
-            const long double a = o.gen1(), b = o.gen2 ? o.gen2() : 0.0L;
-            const long double h = o.host(a, b, 0);
-            const long double s = soft(o.op, a, b);
-            if (special(h) || special(s) || std::isnan(a) || std::isnan(b)) {
-                // special results: exactly (a subnormal-range underflow to
-                // 0 is checked by the mpmath pass, glibc may differ there)
-                if (!same(h, s) && !(std::isfinite(h) && std::isfinite(s) && std::fabs(h - s) <= 0x1p-16440L)) {
-                    if (nb < 6) std::printf("%s(%La, %La): soft %s host %s\n", o.name, a, b, hx(s).c_str(), hx(h).c_str());
+            const T a = o.gen1(), b = o.gen2 ? o.gen2() : T(0);
+            const T h = o.host(a, b);
+            const T s = soft<T>(o.op, a, b);
+            if (special_ld(h) || special_ld(s) || std::isnan(a) || std::isnan(b)) {
+                if (!agrees(h, s, a, b, T(0)) && !(std::isfinite(h) && std::isfinite(s)
+                                     && std::fabs(h - s) <= 64 * std::numeric_limits<T>::denorm_min())) {
+                    if (nb < 6) std::printf("%s %s(%La, %La): soft %s host %s\n", Fmt<T>::tag, o.name, (long double)a,
+                                            (long double)b, Fmt<T>::hex(s).c_str(), Fmt<T>::hex(h).c_str());
                     ++nb;
                 }
                 continue;
             }
-            const long double d = std::fabs(h - s) / ulp_of(h);
+            const long double d = std::fabs((long double)h - (long double)s) / (long double)G::ulp_of(h);
             if (d > maxd) { maxd = d; arg_max = a; }
         }
-        std::printf("  %-8s specials %ld bad; finite results within %.3Lg ulp of glibc (at %La)\n", o.name, nb, maxd, arg_max);
+        std::printf("  %s %-8s specials %ld bad; finite results within %.3Lg ulp of glibc (at %La)\n", Fmt<T>::tag,
+                    o.name, nb, maxd, arg_max);
         bad += nb;
     }
-    std::printf("glibc: %s (%ld)\n", bad ? "FAIL" : "ok", bad);
-    return bad ? 1 : 0;
+    return bad;
 }
 
-static int dump_mode(long cases) {
-    for (const Op& o : trans_ops()) {
+template <class T> static void dump(long cases) {
+    for (const Op<T>& o : trans_ops<T>()) {
         for (long i = 0; i < cases; ++i) {
-            long double a = o.gen1(), b = o.gen2 ? o.gen2() : 0.0L;
+            T a = o.gen1(), b = o.gen2 ? o.gen2() : T(0);
             if (std::isnan(a) || std::isnan(b)) continue;
-            const long double s = soft(o.op, a, b);
-            std::printf("%s %s %s %s\n", o.name, hx(a).c_str(), hx(b).c_str(), hx(s).c_str());
+            const T s = soft<T>(o.op, a, b);
+            std::printf("%s %s %s %s %s\n", o.name, Fmt<T>::tag, Fmt<T>::hex(a).c_str(), Fmt<T>::hex(b).c_str(),
+                        Fmt<T>::hex(s).c_str());
         }
     }
-    return 0;
 }
 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "selftest";
     const long cases = argc > 2 ? std::atol(argv[2]) : 2000;
     if (mode == "selftest") return selftest();
-    if (mode == "glibc") return glibc_mode(cases);
-    if (mode == "dump") return dump_mode(cases);
+    if (mode == "glibc") {
+        long bad = exact_ops<long double>(cases) + exact_ops<double>(cases) + exact_ops<float>(cases);
+        bad += trans_glibc<long double>(cases) + trans_glibc<double>(cases) + trans_glibc<float>(cases);
+        std::printf("glibc: %s (%ld)\n", bad ? "FAIL" : "ok", bad);
+        return bad ? 1 : 0;
+    }
+    if (mode == "dump") {
+        dump<long double>(cases);
+        dump<double>(cases);
+        dump<float>(cases);
+        return 0;
+    }
     std::printf("usage: softmath-oracle selftest | glibc N | dump N\n");
     return 2;
 }

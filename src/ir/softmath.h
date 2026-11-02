@@ -111,6 +111,17 @@ struct SoftMathResult {
 bool soft_math(int op, const SoftFloat& a, const SoftFloat& b,
                const SoftFloat& c, std::int64_t n, SoftMathResult& out);
 
+// The NaN a two-operand <cmath> function returns when an operand is a
+// NaN (glibc's `x + y`): x87's propagation rule for the explicit-leading-
+// bit format; for binary32 / binary64 glibc's SSE code returns the
+// SECOND operand if it is a NaN, else the first, quieted (measured:
+// nextafter, fmod, remainder, remquo, atan2 — tools/softmath-oracle).
+inline SoftFloat soft_lib_nan2(::target::FloatFormat f, const SoftParams& P,
+                               const SoftUnpacked& a, const SoftUnpacked& b) {
+    if (P.explicit_lead) return soft_propagate_nan(f, P, a, b);
+    return soft_pack_nan(f, P, soft_nan_or_invalid(b) ? b : a);
+}
+
 // The transcendental ops alone (softtrans.cpp).
 SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
                               const SoftFloat& b, const SoftFloat& c);

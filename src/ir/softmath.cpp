@@ -33,7 +33,13 @@ enum class RMode { Floor, Ceil, Trunc, Away, Even };
 SoftFloat round_int(::target::FloatFormat f, const SoftParams& P,
                     const SoftFloat& x, RMode mode) {
     const SoftUnpacked u = soft_unpack(x, P);
-    if (soft_nan_or_invalid(u)) return quiet(f, P, u);
+    if (soft_nan_or_invalid(u)) {
+        // x87 (frndint) quiets a signalling NaN; glibc's binary32 /
+        // binary64 floor / ceil / trunc / rint return it unchanged,
+        // round (Away) quiets it (measured).
+        if (!P.explicit_lead && mode != RMode::Away) return x;
+        return quiet(f, P, u);
+    }
     if (u.cls != SoftClass::Finite || u.exp >= 63) return soft_from_unpacked(f, P, u);
     std::uint64_t ip = 0, fb = u.sig;
     int sh = 64;
@@ -115,7 +121,7 @@ SoftFloat next_after(::target::FloatFormat f, const SoftParams& P,
                      const SoftFloat& x, const SoftFloat& y) {
     const SoftUnpacked u = soft_unpack(x, P), v = soft_unpack(y, P);
     if (soft_nan_or_invalid(u) || soft_nan_or_invalid(v))
-        return soft_propagate_nan(f, P, u, v);
+        return soft_lib_nan2(f, P, u, v);
     const int c = soft_compare(x, y);
     if (c == 0) return y;
     if (u.cls == SoftClass::Zero) {
@@ -156,7 +162,7 @@ SoftFloat fmod_rem(::target::FloatFormat f, const SoftParams& P,
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     if (quo) *quo = 0;
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
-        return soft_propagate_nan(f, P, a, b);
+        return soft_lib_nan2(f, P, a, b);
     if (a.cls == SoftClass::Inf || b.cls == SoftClass::Zero) return dnan(f, P);
     if (a.cls == SoftClass::Zero || b.cls == SoftClass::Inf)
         return soft_from_unpacked(f, P, a);
@@ -356,8 +362,9 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
             out.f = r;
             return true;
         }
-        if (inf0) {   // invalid; a quiet NaN addend survives (glibc)
-            out.f = (w.cls == SoftClass::NaN && !is_snan(w)) ? quiet(f, P, w) : dnan(f, P);
+        if (inf0) {   // invalid; a NaN addend survives (glibc: x87 only a quiet one)
+            out.f = (w.cls == SoftClass::NaN && (!is_snan(w) || !P.explicit_lead))
+                        ? quiet(f, P, w) : dnan(f, P);
             return true;
         }
         if (soft_nan_or_invalid(w)) { out.f = quiet(f, P, w); return true; }
@@ -401,8 +408,10 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
         const SoftUnpacked v = soft_unpack(b, P);
         const int cmp = soft_compare(a, b);
         if (cmp != 2) {
+            // binary32 / binary64 (maxsd / minsd): y of two equal ones
             if (op == SoftMathOp::Fmax) out.f = cmp > 0 ? a : b;
-            else out.f = cmp <= 0 ? a : b;
+            else if (P.explicit_lead) out.f = cmp <= 0 ? a : b;
+            else out.f = cmp < 0 ? a : b;
             return true;
         }
         const bool an = soft_nan_or_invalid(u), bn = soft_nan_or_invalid(v);

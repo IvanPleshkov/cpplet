@@ -30,31 +30,46 @@ except ImportError:
     print("softmath oracle: SKIPPED — NOT CHECKED: mpmath is not installed (pip install mpmath==1.4.1)")
     sys.exit(0)
 
-EMAX = 16383
-P = 64
-EMIN = -16382
+# Per format: (p significand digits, emax, emin of the normals,
+# exponent field bits, width) — the dump's tag names the format.
+FORMATS = {
+    "x87": (64, 16383, -16382, 15, 80),
+    "f64": (53, 1023, -1022, 11, 64),
+    "f32": (24, 127, -126, 8, 32),
+}
 
 
-def decode(h):
-    se, sig = h.split(":")
-    se = int(se, 16)
-    sig = int(sig, 16)
-    neg = (se >> 15) & 1
-    E = se & 0x7FFF
-    if E == 0x7FFF:
-        if sig & ((1 << 63) - 1):
-            return "nan", neg
-        return "inf", neg
-    e = (E if E else 1) - 16383 - 63
+def decode(h, tag):
+    P, EMAX, EMIN, EB, W = FORMATS[tag]
+    if tag == "x87":
+        se, sig = h.split(":")
+        se = int(se, 16)
+        sig = int(sig, 16)
+        neg = (se >> 15) & 1
+        E = se & 0x7FFF
+        if E == 0x7FFF:
+            return ("nan" if sig & ((1 << 63) - 1) else "inf"), neg
+        e = (E if E else 1) - EMAX - 63
+        v = mpf(sig) * mpf(2) ** e
+        return (-v if neg else v), neg
+    bits = int(h, 16)
+    neg = (bits >> (W - 1)) & 1
+    E = (bits >> (P - 1)) & ((1 << EB) - 1)
+    frac = bits & ((1 << (P - 1)) - 1)
+    if E == (1 << EB) - 1:
+        return ("nan" if frac else "inf"), neg
+    sig = frac | ((1 << (P - 1)) if E else 0)
+    e = (E if E else 1) - EMAX - (P - 1)
     v = mpf(sig) * mpf(2) ** e
     return (-v if neg else v), neg
 
 
-def ulp(x):
-    """The x87 ulp at |x|'s binade."""
+def ulp(x, tag):
+    """The format's ulp at |x|'s binade."""
+    P, EMAX, EMIN, EB, W = FORMATS[tag]
     x = abs(x)
     if x == 0:
-        return mpf(2) ** (EMIN - 63)
+        return mpf(2) ** (EMIN - (P - 1))
     e = int(mpmath.floor(mpmath.log(x, 2)))
     # guard the floor of log2 against rounding
     if mpf(2) ** e > x:
@@ -63,10 +78,10 @@ def ulp(x):
         e += 1
     if e < EMIN:
         e = EMIN
-    return mpf(2) ** (e - 63)
+    return mpf(2) ** (e - (P - 1))
 
 
-MAXV = None   # set in main(), at the working precision
+MAXV = {}   # per format, set in setup(), at the working precision
 
 
 def ref(fn, a, b):
@@ -113,37 +128,40 @@ def setup(prec):
     if hasattr(sys, "set_int_max_str_digits"):
         sys.set_int_max_str_digits(0)
     mp.prec = prec
-    global MAXV
-    MAXV = (mpf(2) ** 64 - 1) * mpf(2) ** (EMAX - 63)
+    for tag, (P, EMAX, EMIN, EB, W) in FORMATS.items():
+        MAXV[tag] = (mpf(2) ** P - 1) * mpf(2) ** (EMAX - (P - 1))
 
 
 def measure(line):
-    """(fn, error in ulps or None for a skipped case, the case) of one dump line."""
+    """(fn/format, error in ulps or None for a skipped case, the case) of one dump line."""
     parts = line.split()
-    if len(parts) != 4:
+    if len(parts) != 5:
         return None
-    fn, ha, hb, hr = parts
-    a, _ = decode(ha)
-    b, _ = decode(hb)
-    r, rneg = decode(hr)
-    case = "%s(%s, %s) = %s" % (fn, ha, hb, hr)
+    fn, tag, ha, hb, hr = parts
+    a, _ = decode(ha, tag)
+    b, _ = decode(hb, tag)
+    r, rneg = decode(hr, tag)
+    key = "%s %s" % (tag, fn)
+    case = "%s %s(%s, %s) = %s" % (tag, fn, ha, hb, hr)
     if isinstance(a, str) or isinstance(b, str) or a == 0 or (fn in ("pow", "hypot", "atan2") and b == 0):
-        return (fn, None, case)     # infinities, signed zeros: the glibc pass checks them bit for bit
+        return (key, None, case)     # infinities, signed zeros: the glibc pass checks them bit for bit
     try:
         exact = ref(fn, a, b)
     except (ValueError, ZeroDivisionError, OverflowError, mpmath.libmp.NoConvergence):
-        return (fn, None, case)
+        return (key, None, case)
     if isinstance(exact, mpmath.mpc):
-        return (fn, 0.0 if r == "nan" else float("inf"), case)
+        return (key, 0.0 if r == "nan" else float("inf"), case)
+    mx = MAXV[tag]
+    big = abs(exact) > mx + ulp(mx, tag) / 2
     if r == "nan":
         err = float("inf")
     elif r == "inf":
-        err = 0.0 if abs(exact) > MAXV + ulp(MAXV) / 2 and (exact < 0) == bool(rneg) else float("inf")
-    elif abs(exact) > MAXV + ulp(MAXV) / 2:
+        err = 0.0 if big and (exact < 0) == bool(rneg) else float("inf")
+    elif big:
         err = float("inf")
     else:
-        err = float(abs(r - exact) / ulp(exact))
-    return (fn, err, case + " exact " + mpmath.nstr(exact, 25))
+        err = float(abs(r - exact) / ulp(exact, tag))
+    return (key, err, case + " exact " + mpmath.nstr(exact, 25))
 
 
 def main():
@@ -182,7 +200,7 @@ def main():
         verdict = "ok" if st["bad"] == 0 else "FAIL"
         if st["bad"]:
             fails += 1
-        print("%-7s %6d cases  max %.6f ulp  %s  [%s]" % (fn, st["n"], st["max"], verdict, st["at"]))
+        print("%-11s %6d cases  max %.6f ulp  %s  [%s]" % (fn, st["n"], st["max"], verdict, st["at"]))
     print("softmath oracle (mpmath, bound %.3f ulp): %s" % (args.bound, "FAIL" if fails else "ok"))
     return 1 if fails else 0
 

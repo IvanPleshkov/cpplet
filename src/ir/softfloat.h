@@ -1053,6 +1053,14 @@ inline std::string soft_hex_text(const SoftFloat& x, const SoftParams& P,
         frac = f << (nfrac * 4 - fbits);
         lead = subnormal ? 0 : 1;
         ex = subnormal ? P.emin : ((x.se & 0x7fff) - P.emax);
+        if (subnormal && !(flags & kSoftFmtHexRaw)) {
+            // to_chars' shortest hex form normalises a subnormal
+            // (libstdc++: 1.2e148674fb3ep-1023); printf's %a keeps it raw.
+            const std::uint64_t below = (u.sig << 1) >> (64 - fbits);
+            frac = below << (nfrac * 4 - fbits);
+            lead = 1;
+            ex = u.exp;
+        }
     }
     if (prec >= 0 && prec < nfrac) {
         const int drop = (nfrac - prec) * 4;
@@ -1117,7 +1125,15 @@ inline std::string soft_format(const SoftFloat& x, char conv, int prec,
         const SoftDecimal r = soft_round_sig(d, Pg);
         const std::int64_t X = r.dig.empty() ? 0 : r.x;
         std::string s;
+        const std::int64_t X0 = d.dig.empty() ? 0 : d.x;   // before rounding
         if (Pg > X && X >= -4) s = soft_f_text(soft_round_frac(d, Pg - 1 - X), Pg - 1 - X, alt);
+        else if (alt && Pg > X0 && X0 >= -4)
+            // glibc: the rounding carried a value that chose the fixed
+            // style into the exponential one (%#.2g of 99.92); glibc
+            // prints it with the fixed style's fraction digits, none
+            // left: "1.e+02" (C would print "1.0e+02"). Without '#' the
+            // two agree.
+            s = soft_e_text(r, 0, alt, upper);
         else s = soft_e_text(r, Pg - 1, alt, upper);
         if (!alt) soft_strip_zeros(s);
         return sign + s;

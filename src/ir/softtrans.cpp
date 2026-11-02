@@ -838,7 +838,10 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
     case SoftMathOp::Log2: {
         if (nan_in) return qnan(u);
         if (isz) return inf(true);
-        if (u.neg) return dnan(false);
+        // the domain error's NaN: +nan from glibc's x87 logl / log10l /
+        // log2l and binary32 / binary64 log10; -nan (the default NaN)
+        // from binary32 / binary64 log and log2 (measured)
+        if (u.neg) return dnan(!P.explicit_lead && op != SoftMathOp::Log10);
         if (isinf) return a;
         XF l = xf_log(xa);
         if (op == SoftMathOp::Log10) l = xf_div(l, xf_ln10());
@@ -980,7 +983,8 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         if (nan_in) {
             // glibc's acosl returns a NaN operand without its sign
             SoftFloat r = qnan(u);
-            if (op == SoftMathOp::Acos && u.cls == SoftClass::NaN)
+            // glibc's x87 acosl returns a NaN without its sign
+            if (op == SoftMathOp::Acos && u.cls == SoftClass::NaN && P.explicit_lead)
                 r.se = static_cast<std::uint16_t>(r.se & 0x7fff);
             return r;
         }
@@ -1004,7 +1008,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         return R(xf_atan(xa));
     case SoftMathOp::Atan2: {
         // atan2(y = a, x = b)
-        if (nan_in || soft_nan_or_invalid(v)) return soft_propagate_nan(f, P, u, v);
+        if (nan_in || soft_nan_or_invalid(v)) return soft_lib_nan2(f, P, u, v);
         const bool yn = u.neg, xn = v.neg;
         auto sgn = [&](const XF& t) { return R(yn ? xf_neg(t) : t); };
         if (isz) {

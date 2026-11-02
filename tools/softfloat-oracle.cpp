@@ -150,6 +150,72 @@ int main(int argc, char** argv) {
         tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::hex, p % 17), soft_format(sv, 'a', p % 17, kSoftFmtHexRaw), "to_chars hex p");
         tc(std::to_chars(buf, buf + sizeof buf, v, std::chars_format::general, p), soft_format(sv, 'g', p, 0), "to_chars general p");
     }
+    // The same text engine in binary64 and binary32 (#2300 T5 review round
+    // 2, B5 — std/'s float / double text uses it too): printf of a double
+    // (%e %#+g %g %a %A %f) and libstdc++'s to_chars of a double and of a
+    // float (whose shortest forms are binary32's), random bit patterns of
+    // every class plus short decimals.
+    {
+        const FloatFormat D = FloatFormat::IEEEDouble, F32 = FloatFormat::IEEESingle;
+        const SoftParams PD = soft_params(D), PF = soft_params(F32);
+        for (long it = 0; it < cases / 30; ++it) {
+            uint64_t db = rng();
+            if (rng() % 8 == 0) db = (db & 0x800fffffffffffffull) | (rng() % 4 == 0 ? 0 : 0x7ff0000000000000ull);
+            double d; std::memcpy(&d, &db, 8);
+            if (rng() % 4 == 0) d = (double)(int64_t)(rng() % 2000000) / (double)(1 + (rng() % 1000));
+            std::memcpy(&db, &d, 8);
+            const SoftFloat sd = soft_from_ieee_bits(D, PD, db);
+            char buf[2000];
+            const int p = (int)(rng() % 25);
+            auto chk = [&](const std::string& mine, const char* host, const char* what) {
+                if (mine != host) {
+                    if (bad < 24) std::printf("fmt f64 %s %a: soft [%.80s] host [%.80s]\n", what, d, mine.c_str(), host);
+                    ++bad;
+                }
+            };
+            std::snprintf(buf, sizeof buf, "%.*e", p, d); chk(soft_format(sd, 'e', p, 0), buf, "%e");
+            std::snprintf(buf, sizeof buf, "%#+.*g", p, d); chk(soft_format(sd, 'g', p, kSoftFmtAlt | kSoftFmtPlus), buf, "%#+g");
+            std::snprintf(buf, sizeof buf, "%.*g", p, d); chk(soft_format(sd, 'g', p, 0), buf, "%g");
+            std::snprintf(buf, sizeof buf, "%a", d); chk(soft_format(sd, 'a', -1, kSoftFmtHexPrefix | kSoftFmtHexRaw), buf, "%a");
+            std::snprintf(buf, sizeof buf, "%.*A", p % 15, d); chk(soft_format(sd, 'a', p % 15, kSoftFmtHexPrefix | kSoftFmtHexRaw | kSoftFmtUpper), buf, "%A");
+            if (std::fabs(d) < 1e30 || !std::isfinite(d)) {
+                std::snprintf(buf, sizeof buf, "%.*f", p, d); chk(soft_format(sd, 'f', p, 0), buf, "%f");
+            }
+            auto tc = [&](std::to_chars_result r, const std::string& mine, const char* what) {
+                if (r.ec != std::errc()) return;
+                *r.ptr = 0; chk(mine, buf, what);
+            };
+            tc(std::to_chars(buf, buf + sizeof buf, d), soft_format(sd, 's', -1, 0), "to_chars");
+            tc(std::to_chars(buf, buf + sizeof buf, d, std::chars_format::scientific), soft_format(sd, 'e', -1, 0), "to_chars sci");
+            tc(std::to_chars(buf, buf + sizeof buf, d, std::chars_format::fixed), soft_format(sd, 'f', -1, 0), "to_chars fixed");
+            tc(std::to_chars(buf, buf + sizeof buf, d, std::chars_format::general), soft_format(sd, 'g', -1, 0), "to_chars general");
+            tc(std::to_chars(buf, buf + sizeof buf, d, std::chars_format::hex), soft_format(sd, 'a', -1, 0), "to_chars hex");
+            tc(std::to_chars(buf, buf + sizeof buf, d, std::chars_format::hex, p % 15), soft_format(sd, 'a', p % 15, kSoftFmtHexRaw), "to_chars hex p");
+            tc(std::to_chars(buf, buf + sizeof buf, d, std::chars_format::general, p), soft_format(sd, 'g', p, 0), "to_chars general p");
+            // binary32
+            uint32_t fb = (uint32_t)rng();
+            if (rng() % 8 == 0) fb = (fb & 0x807fffffu) | (rng() % 4 == 0 ? 0 : 0x7f800000u);
+            float f; std::memcpy(&f, &fb, 4);
+            if (rng() % 4 == 0) f = (float)(int64_t)(rng() % 20000) / (float)(1 + (rng() % 100));
+            std::memcpy(&fb, &f, 4);
+            const SoftFloat sf = soft_from_ieee_bits(F32, PF, fb);
+            auto tcf = [&](std::to_chars_result r, const std::string& mine, const char* what) {
+                if (r.ec != std::errc()) return;
+                *r.ptr = 0;
+                if (mine != buf) {
+                    if (bad < 24) std::printf("fmt f32 %s %a: soft [%.80s] host [%.80s]\n", what, (double)f, mine.c_str(), buf);
+                    ++bad;
+                }
+            };
+            tcf(std::to_chars(buf, buf + sizeof buf, f), soft_format(sf, 's', -1, 0), "to_chars");
+            tcf(std::to_chars(buf, buf + sizeof buf, f, std::chars_format::scientific), soft_format(sf, 'e', -1, 0), "to_chars sci");
+            tcf(std::to_chars(buf, buf + sizeof buf, f, std::chars_format::fixed), soft_format(sf, 'f', -1, 0), "to_chars fixed");
+            tcf(std::to_chars(buf, buf + sizeof buf, f, std::chars_format::general), soft_format(sf, 'g', -1, 0), "to_chars general");
+            tcf(std::to_chars(buf, buf + sizeof buf, f, std::chars_format::hex), soft_format(sf, 'a', -1, 0), "to_chars hex");
+            tcf(std::to_chars(buf, buf + sizeof buf, f, std::chars_format::hex, p % 7), soft_format(sf, 'a', p % 7, kSoftFmtHexRaw), "to_chars hex p");
+            tcf(std::to_chars(buf, buf + sizeof buf, f, std::chars_format::general, p), soft_format(sf, 'g', p, 0), "to_chars general p");
+        }
+    }
     // binary16 / bfloat16 NaN rules: on x86 their operations are SSE
     // `float` operations (the first NaN operand, quieted, its sign never
     // flipped by a subtraction), converted back. Checked where an operand
