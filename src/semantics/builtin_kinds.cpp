@@ -1,5 +1,10 @@
 #include "semantics/builtin_kinds.h"
 
+#include <cstring>
+#include <vector>
+
+#include "ir/softfloat.h"
+
 #include "parser/literal_value.h"
 
 #include <cstdio>
@@ -415,6 +420,40 @@ std::optional<FloatKind> floating_literal_kind_of(const Node& lit) {
     if (lit.keyword_id == KeywordId::Float) return FloatKind::Float;
     if (lit.type_modifiers & kTypeModLong) return FloatKind::LongDouble;
     return FloatKind::Double;
+}
+
+void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
+    std::vector<Node*> work{&root};
+    while (!work.empty()) {
+        Node* n = work.back();
+        work.pop_back();
+        if (n->kind == NodeKind::FloatLit && !n->float_spelling.empty()) {
+            if (const std::optional<FloatKind> k = floating_literal_kind_of(*n)) {
+                const target::FloatFormat f = ti.float_format(*k);
+                if (f != target::FloatFormat::IEEESingle
+                    && f != target::FloatFormat::IEEEDouble
+                    && ir::soft_supports(f)) {
+                    ir::SoftFloat v;
+                    if (ir::soft_parse(n->float_spelling, f, v)) {
+                        n->float_ext_sig = v.sig;
+                        n->float_ext_se = v.se;
+                        n->float_ext = true;
+                    }
+                }
+            }
+        }
+        for (auto& c : n->children)
+            if (c) work.push_back(c.get());
+    }
+}
+
+bool same_float_literal_value(const Node& a, const Node& b) {
+    if (a.float_ext != b.float_ext) return false;
+    if (a.float_ext)
+        return a.float_ext_sig == b.float_ext_sig && a.float_ext_se == b.float_ext_se;
+    // binary64 identity: the bits (so -0.0 and 0.0 are two values, as
+    // [temp.type] requires, and a NaN is not "unequal to itself").
+    return std::memcmp(&a.float_value, &b.float_value, sizeof(double)) == 0;
 }
 
 std::optional<IntKind> unfixed_enum_promoted_kind(std::int64_t lo,

@@ -1,3 +1,4 @@
+#include <cstring>
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/overload.h"
@@ -261,7 +262,8 @@ private:
     // `to_string` per field, then a string hash and compare) was most of
     // a question's cost. The size bound is still the text's: `len`
     // counts the characters `kind:text:kw,punct,mods,value,pin` + flags +
-    // `%f` + `(children)` would take, checked at each node's entry.
+    // the floating value's bits + `(children)` would take, checked at
+    // each node's entry.
     struct KeyBuilder {
         std::uint64_t a = 0x243f6a8885a308d3ULL;
         std::uint64_t b = 0x13198a2e03707344ULL;
@@ -299,10 +301,6 @@ private:
         const auto r = std::to_chars(buf, buf + sizeof buf, v);
         return static_cast<std::size_t>(r.ptr - buf);
     }
-    static std::size_t double_len(double v) {
-        if (v == 0.0 && !std::signbit(v)) return 8;   // "0.000000"
-        return std::to_string(v).size();
-    }
     static bool fingerprint(const Node& n, KeyBuilder& k) {
         if (k.len > 2048) return false;
         const auto kind = static_cast<int>(n.kind);
@@ -322,7 +320,7 @@ private:
                  + decimal_len(ival) + 1 + decimal_len(pin)
                  + (n.is_dependent ? 1u : 0u) + (n.is_pack ? 1u : 0u)
                  + (n.is_noexcept ? 1u : 0u) + (n.is_volatile_method ? 1u : 0u)
-                 + double_len(n.float_value) + 1;
+                 + 16 + 1 + (n.float_ext ? 21u : 0u);
         k.put(static_cast<std::uint64_t>(kind));
         k.put_text(n.text);
         k.put(static_cast<std::uint64_t>(kw));
@@ -331,10 +329,17 @@ private:
         k.put(static_cast<std::uint64_t>(ival));
         k.put(static_cast<std::uint64_t>(pin));
         k.put(flags);
-        if (n.float_value == 0.0 && !std::signbit(n.float_value)) {
-            k.put(0);
-        } else {
-            k.put_text(std::to_string(n.float_value));
+        // #2300 T5 — the value's exact bits (`std::to_string` printed six
+        // decimals: 1e-10 and 2e-10 shared a fingerprint), plus a soft
+        // literal's stamp.
+        {
+            std::uint64_t bits = 0;
+            std::memcpy(&bits, &n.float_value, sizeof bits);
+            k.put(bits);
+            if (n.float_ext) {
+                k.put(n.float_ext_se);
+                k.put(n.float_ext_sig);
+            }
         }
         k.put(0x28);   // '('
         for (const auto& c : n.children) {
@@ -8206,8 +8211,8 @@ bool types_equal_modulo_tparams(
     if (a.kind == NodeKind::IntegerLit && a.int_value != b.int_value) {
         return false;
     }
-    if (a.kind == NodeKind::FloatLit && a.float_value != b.float_value) {
-        return false;
+    if (a.kind == NodeKind::FloatLit && !semantics::same_float_literal_value(a, b)) {
+        return false;   // #2300 T5: the exact value, the soft stamp included
     }
     if (a.kind == NodeKind::FunctionType
         && a.is_noexcept != b.is_noexcept) return false;

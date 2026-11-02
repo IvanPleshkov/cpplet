@@ -1,0 +1,42 @@
+// #2300 T5 — a floating template argument's identity is its exact value in
+// its type's format ([temp.type]/2: template-argument-equivalent floating
+// values are identical): `X<1.0L>` and `X<1.0000000000000000001L>` are two
+// specialisations with two statics, because the x87 values differ although
+// one binary64 cannot tell them apart; two spellings of ONE value share a
+// specialisation; a float argument is keyed by its binary32 value. The
+// registry key, `types_equal` (is_same) and the overload fingerprint all
+// read the literal's stamped value (Node::float_ext_*). Expected values:
+// g++ 13 and clang++ 18, -m64 and -m32 (compiled and run). No header.
+// Returns 42 when every check held; a failing check returns its number
+// (50 upward).
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+template <long double V> struct X {
+    static constexpr long double v = V;
+    static int count() { static int c = 0; return ++c; }
+};
+template <float F> struct Y { static int count() { static int c = 0; return ++c; } };
+template <double D> struct Z { static int count() { static int c = 0; return ++c; } };
+
+static_assert(!same<X<1.0L>, X<1.0000000000000000001L>>::value, "two x87 values");
+static_assert(same<X<1.0L>, X<1.000000000000000000000001L>>::value, "one x87 value");
+static_assert(same<X<0.5L>, X<0x1p-1L>>::value, "one value, two spellings");
+static_assert(!same<Y<1.0f>, Y<1.0000001f>>::value, "two binary32 values");
+static_assert(same<Y<1.0f>, Y<1.00000001f>>::value, "one binary32 value");
+static_assert(same<Z<0.1>, Z<0.10000000000000001>>::value, "one binary64 value");
+static_assert(!same<Z<1e-10>, Z<2e-10>>::value, "two binary64 values");
+
+int main() {
+    X<1.0L>::count();
+    if (X<1.0000000000000000001L>::count() != 1) return 50;   // its own static
+    if (X<1.000000000000000000000001L>::count() != 2) return 51;  // X<1.0L>'s
+    if (X<1.0000000000000000001L>::v == 1.0L) return 52;
+    Y<1.0f>::count();
+    if (Y<1.0000001f>::count() != 1) return 53;
+    if (Y<1.00000001f>::count() != 2) return 54;
+    Z<1e-10>::count();
+    if (Z<2e-10>::count() != 1) return 55;
+    return 42;
+}

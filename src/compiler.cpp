@@ -1228,6 +1228,10 @@ int Compiler::run_pipeline(Stage stop) {
     // and `SourceLocation` can't answer that across `#include`s.
     STEP("stamp_tu_order", stamp_tu_order(*root));
     STEP("parser_rescue", semantics::parser_rescue(*root));
+    // #2300 T5 — a soft-format (x87) literal's exact value, for its value
+    // identity (template arguments): stamped once, with this target.
+    STEP("stamp_float_literal_values",
+         semantics::stamp_float_literal_values(*root, target_->info));
     // `template <class T> T C<T>::f() { … }` — fold the out-of-line
     // definition back into the primary template's ClassBody so every
     // later phase sees an ordinary in-class member (see the header).

@@ -172,6 +172,15 @@ target::IntKind character_literal_kind_of(const Node& lit);
 // user-defined literal.
 std::optional<target::FloatKind> floating_literal_kind_of(const Node& lit);
 
+// #2300 T5 — stamp every floating literal under `root` whose type's format
+// on `ti` is a soft (wider than binary64) format with its exact value in
+// that format, rounded once from its spelling (Node::float_ext_*). The
+// value identity of such a literal compares the stamp.
+void stamp_float_literal_values(Node& root, const target::TargetInfo& ti);
+// Do two floating literals denote the same value? `float_value` and, for
+// a stamped (soft-format) literal, the exact stamp.
+bool same_float_literal_value(const Node& a, const Node& b);
+
 // [dcl.enum]/7 for an enumeration WITHOUT a fixed underlying type, given
 // the least and greatest enumerator values (`hi_is_u64`: `hi` is the bit
 // pattern of a value above INT64_MAX; an empty list passes 0, 0): the

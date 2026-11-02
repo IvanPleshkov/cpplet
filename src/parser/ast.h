@@ -940,6 +940,19 @@ struct NodePayload {
     // executor rounds ONCE from this text. `float_value` stays the
     // binary64 reading every other consumer uses.
     std::string_view float_spelling;              // TokenFloatLit, FloatLit
+    // #2300 T5 — a FloatLit's value in its type's format when that format
+    // is wider than binary64 can hold (x87 `long double`): the soft
+    // encoding (sig, sign|exponent), stamped from `float_spelling` with
+    // the compilation's target by `stamp_float_literal_values`
+    // (run_pipeline, right after parsing). Every value identity of a
+    // floating literal — a template argument's registry key, `types_equal`,
+    // the overload fingerprint — compares it with `float_value`, so
+    // `X<1.0L>` and `X<1.0000000000000000001L>` are two specialisations.
+    // Zero / false when the format is binary32 / binary64 (then
+    // `float_value` is the exact value).
+    std::uint64_t float_ext_sig = 0;
+    std::uint16_t float_ext_se = 0;
+    bool float_ext = false;
     // C++ user-defined-literal suffix (e.g. `_kg` on `42_kg`). Set
     // on `TokenIntLit` / `TokenFloatLit` / `TokenStringLit` /
     // `TokenCharLit` (and propagated to the corresponding parser

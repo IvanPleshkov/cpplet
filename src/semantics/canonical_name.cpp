@@ -3012,6 +3012,14 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             out += "0f";
             text_format::append_hex(
                 out, __builtin_bit_cast(std::uint64_t, n.float_value), 16);
+            // #2300 T5 — a literal of a soft format (x87 `long double`)
+            // is keyed by its exact value in that format too: two values
+            // one binary64 cannot tell apart are two arguments.
+            if (n.float_ext) {
+                out += "x";
+                text_format::append_hex(out, n.float_ext_se, 4);
+                text_format::append_hex(out, n.float_ext_sig, 16);
+            }
             return true;
         }
         case NodeKind::BoolLit:

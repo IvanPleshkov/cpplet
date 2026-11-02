@@ -9961,7 +9961,7 @@ bool types_equal(const Node& a, const Node& b) {
     if (a.kind == NodeKind::IntegerLit
         && a.int_value != b.int_value) return false;
     if (a.kind == NodeKind::FloatLit
-        && a.float_value != b.float_value) return false;
+        && !semantics::same_float_literal_value(a, b)) return false;   // #2300 T5
     // `noexcept` is part of the function type per [dcl.fct]/13.
     // Without this, an overload picker can't distinguish a fn-ptr to
     // a noexcept function from one to a non-noexcept function with
