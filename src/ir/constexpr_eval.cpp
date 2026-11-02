@@ -20,6 +20,7 @@ bool value_to_bool(const Value& v) {
     if (auto* i = std::get_if<Wide>(&v.payload))         return !i->is_zero();
     if (auto* f = std::get_if<double>(&v.payload))       return *f != 0.0;
     if (auto* f = std::get_if<float>(&v.payload))        return *f != 0.0f;
+    if (auto* x = std::get_if<SoftFloat>(&v.payload))    return !soft_is_zero(*x);
     return false;
 }
 

@@ -1,0 +1,1 @@
+#2294 — `_Float128 d = 4.0;` (a namespace-scope binary128 value) is a loud "floating format not implemented: IEEEQuad" since #2300 T5: binary128 has no implementation yet and is never carried as another format. The _Float16 / __bf16 / _Float32 / _Float64 lines run on the soft engine.

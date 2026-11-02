@@ -1908,6 +1908,16 @@ private:
                     std::memcpy(&b, d, sizeof(b));
                     return make_int_value(tinfo(), t, Wide::from_u64(b));
                 }
+                // A soft format's object representation: x87's 80-bit
+                // encoding is the storage itself; an IEEE interchange
+                // format drops the explicit leading bit.
+                if (auto* x = std::get_if<SoftFloat>(&v.payload)) {
+                    const Wide b =
+                        x->fmt == ::target::FloatFormat::X87DoubleExtended
+                            ? soft_x87_bits(*x)
+                            : Wide::from_u64(soft_ieee_bits(*x, soft_params(x->fmt)));
+                    return make_int_value(tinfo(), t, b);
+                }
             } else if (t->kind == TypeKind::Float) {
                 if (auto* i = std::get_if<Wide>(&v.payload)) {
                     switch (tinfo().float_format(t->float_.kind)) {
@@ -1924,8 +1934,23 @@ private:
                             out.payload = d;
                             return out;
                         }
-                        default:
-                            refuse_float_format(tinfo(), t, fail);
+                        default: {
+                            const ::target::FloatFormat f =
+                                tinfo().float_format(t->float_.kind);
+                            if (float_carrier(f) != FloatCarrier::Soft)
+                                refuse_float_format(tinfo(), t, fail);
+                            if (f == ::target::FloatFormat::X87DoubleExtended) {
+                                SoftFloat x;
+                                x.fmt = f;
+                                x.sig = i->lo;
+                                x.se = static_cast<std::uint16_t>(i->hi & 0xffff);
+                                out.payload = x;
+                            } else {
+                                out.payload = soft_from_ieee_bits(
+                                    f, soft_params(f), i->lo);
+                            }
+                            return out;
+                        }
                     }
                 }
             }
@@ -1985,7 +2010,8 @@ private:
         if (!std::holds_alternative<Wide>(v.payload)
             && !std::holds_alternative<bool>(v.payload)
             && !std::holds_alternative<float>(v.payload)
-            && !std::holds_alternative<double>(v.payload))
+            && !std::holds_alternative<double>(v.payload)
+            && !std::holds_alternative<SoftFloat>(v.payload))
             return v;
         // The hot case, integer -> integer, in place: under the
         // representation invariant (ir/wide.h) the value is its own
@@ -2426,6 +2452,52 @@ private:
             }
             out = Value{};
             out.payload = v;
+            return true;
+        }
+        if (nm == "__cpplet_parse_long_double") {
+            // signature (#2300 T5):
+            //   long double __cpplet_parse_long_double(const char* text,
+            //       long long len, long long* result)
+            // strtold's conversion in the FORMAT of the return type: the
+            // host's strtod decides the subject sequence (how many bytes
+            // are the number — the grammar is the same for every
+            // format), and that text is rounded ONCE to the target's
+            // `long double` by the soft engine (x87 on both
+            // descriptions). `result` as for `__cpplet_parse_double`;
+            // ERANGE = overflow, or a tiny inexact result (glibc's rule).
+            auto* ph = shared_->runtime_host;
+            if (!ph || args.size() < 3
+                || !std::holds_alternative<Value*>(args[2].payload))
+                return false;
+            const std::string text = read_str(args[0], args[1]);
+            std::int64_t consumed = 0;
+            int range_error = 0;
+            const double hv = ph->parse_double(
+                text.data(), static_cast<std::int64_t>(text.size()), 1,
+                &consumed, &range_error);
+            const TypePtr rt = fn.return_type;
+            out = Value{};
+            out.type = rt;
+            if (consumed > 0 && float_carrier_of(tinfo(), rt) == FloatCarrier::Soft) {
+                SoftFloat x;
+                SoftFlags fl;
+                const std::string_view span(text.data(),
+                                            static_cast<std::size_t>(consumed));
+                if (!soft_parse(span, tinfo().float_format(rt->float_.kind), x, &fl))
+                    boom("__cpplet_parse_long_double: `" + std::string(span)
+                         + "` is not a floating spelling");
+                out.payload = x;
+                range_error = (fl.overflow || (fl.tiny && fl.inexact)) ? 1 : 0;
+            } else {
+                out = make_float_value(tinfo(), rt, consumed > 0 ? hv : 0.0,
+                                       boom_fail());
+            }
+            if (Value* res = std::get<Value*>(args[2].payload)) {
+                res[0].payload = Wide::from_i64(consumed);
+                res[0].set_indeterminate(false);
+                res[1].payload = Wide::from_i64(static_cast<std::int64_t>(range_error));
+                res[1].set_indeterminate(false);
+            }
             return true;
         }
         if (nm == "__cpplet_env_get") {
@@ -5424,7 +5496,8 @@ private:
         const bool is_float_slot =
             (st && st->kind == TypeKind::Float)
             || std::holds_alternative<double>(p.slot->payload)
-            || std::holds_alternative<float>(p.slot->payload);
+            || std::holds_alternative<float>(p.slot->payload)
+            || std::holds_alternative<SoftFloat>(p.slot->payload);
         if (is_float_slot && st && st->kind == TypeKind::Float) {
             const Value prev = narrow_arith(*p.slot, st);
             Value next; next.type = st;
@@ -5432,6 +5505,10 @@ private:
                 next.payload = static_cast<float>(*f + static_cast<float>(delta));
             else if (auto* d = std::get_if<double>(&prev.payload))
                 next.payload = *d + static_cast<double>(delta);
+            else if (auto* x = std::get_if<SoftFloat>(&prev.payload))
+                next.payload = soft_add(x->fmt, *x,
+                                        soft_from_wide(x->fmt, Wide::from_i64(delta), true),
+                                        false);
             else
                 refuse_float_format(tinfo(), st, fail);
             *p.slot = next;
@@ -6131,7 +6208,19 @@ private:
             // binary32 (the lexer parsed it as one), a `long double`
             // one is refused until its format has an implementation.
             case IrKind::FloatConst:
-                if (n.type && n.type->kind == TypeKind::Float) {
+                // A soft format (x87 `long double`) reads the literal's
+                // SPELLING, rounded once to the format: its binary64
+                // reading would already have lost the extra digits.
+                if (n.type && n.type->kind == TypeKind::Float && !n.text.empty()
+                    && float_carrier_of(tinfo(), n.type) == FloatCarrier::Soft) {
+                    SoftFloat x;
+                    if (!soft_parse(n.text, tinfo().float_format(n.type->float_.kind), x))
+                        boom("floating literal `" + std::string(n.text)
+                             + "` has no value in its format");
+                    reg_ = Value{};
+                    reg_.type = n.type;
+                    reg_.payload = x;
+                } else if (n.type && n.type->kind == TypeKind::Float) {
                     reg_ = make_float_value(
                         tinfo(), n.type, n.float_value,
                         boom_fail());

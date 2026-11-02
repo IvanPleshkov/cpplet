@@ -1,6 +1,8 @@
 #pragma once
 
 #include "lexer/source_location.h"
+#include "ir/softfloat.h"
+#include "ir/softfloat.h"
 #include "ir/wide.h"
 #include "target/cxx_abi.h"
 
@@ -312,11 +314,13 @@ private:
 // invariant documented there), and a floating value is `{FloatFormat,
 // bits}` with the FORMAT spelled by the alternative itself: `float` is
 // IEEE binary32 and `double` IEEE binary64, each held in the host type
-// of that exact format (asserted `is_iec559` in interp_ops.cpp). A format
-// with no alternative (x87 double-extended, binary128, binary16,
-// bfloat16, double-double) has no value at all: the executor refuses it
-// loudly ("floating format not implemented") instead of carrying it as
-// some other format. T6 adds the soft x87 / binary128 alternatives here.
+// of that exact format (asserted `is_iec559` in interp_ops.cpp); x87
+// double-extended, binary16 and bfloat16 are a `SoftFloat` (ir/
+// softfloat.h: the format's own encoding plus its FloatFormat, computed in
+// pure integer arithmetic). A format with no implementation (binary128,
+// double-double) has no value at all: the executor refuses it loudly
+// ("floating format not implemented") instead of carrying it as some
+// other format.
 using ValuePayload = std::variant<
     std::monostate,
     Wide,
@@ -325,7 +329,8 @@ using ValuePayload = std::variant<
     ValueListBox,
     Value*,
     Function*,
-    float
+    float,
+    SoftFloat
 >;
 
 // Issue #2048 — the pointer-only metadata a `Value` carries (#452
@@ -358,6 +363,7 @@ struct Value {
     //                extended per the kind's signedness (ir/wide.h)
     //   - float:     a Float of format IEEE binary32
     //   - double:    a Float of format IEEE binary64
+    //   - SoftFloat: a Float of a soft format (x87, binary16, bfloat16)
     //   - bool:      Bool
     //   - ValueList: Struct (fields by declaration index) or Array
     //                (elements by index)

@@ -55,11 +55,14 @@ IntShape int_shape(const ::target::TargetInfo& ti, TypePtr t);
 // representation invariant's one producer). `t` must be an Int type.
 Value make_int_value(const ::target::TargetInfo& ti, TypePtr t, Wide v);
 
-// The host carrier that implements a floating FORMAT exactly: IEEESingle
-// is the host `float`, IEEEDouble the host `double`; `None` is a format
+// The carrier that implements a floating FORMAT exactly: IEEESingle is
+// the host `float`, IEEEDouble the host `double`, the soft formats the
+// integer engine of ir/softfloat.h; `None` is a format
 // the executor refuses loudly. Every floating operation asks this ONE
 // function, so the formats an implementation covers are decided here.
-enum class FloatCarrier : std::uint8_t { None, Single, Double };
+// `Soft`: the soft engine of ir/softfloat.h (x87 double-extended,
+// binary16, bfloat16), a `SoftFloat` payload.
+enum class FloatCarrier : std::uint8_t { None, Single, Double, Soft };
 FloatCarrier float_carrier(::target::FloatFormat f);
 FloatCarrier float_carrier_of(const ::target::TargetInfo& ti, TypePtr t);
 
