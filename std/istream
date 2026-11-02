@@ -528,7 +528,8 @@ private:
     // caller stores ±numeric_limits<F>::max() and sets failbit, the
     // standard's rule since LWG 23); an underflow stores what the
     // conversion returned (0 or a denormal) without failbit.
-    ios_base::iostate __scan_float(double& v, bool& range, int kind) {
+    template<class F>
+    ios_base::iostate __scan_float(F& v, bool& range) {
         basic_streambuf<CharT, Traits>* sb = this->rdbuf();
         ios_base::iostate err = ios_base::goodbit;
         range = false;
@@ -589,7 +590,8 @@ private:
             return err | ios_base::failbit;
         }
         long long res[2] = {0, 0};
-        double r = __cpplet_parse_double(text.data(), static_cast<long long>(text.size()), kind, res);
+        F r = __strtod_detail::__parse_as(static_cast<F*>(nullptr), text.data(),
+                                          static_cast<long long>(text.size()), res);
         if (res[0] != static_cast<long long>(text.size())) {
             v = 0;
             return err | ios_base::failbit;
@@ -605,10 +607,9 @@ private:
         ios_base::iostate err = ios_base::goodbit;
         sentry s(*this);
         if (s) {
-            double v = 0;
+            F v = 0;
             bool range = false;
-            const int kind = sizeof(F) == sizeof(float) ? 0 : (sizeof(F) == sizeof(double) ? 1 : 2);
-            err = __scan_float(v, range, kind);
+            err = __scan_float(v, range);
             if ((err & ios_base::failbit) != 0) {
                 f = 0;
             } else if (range) {

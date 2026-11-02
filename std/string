@@ -1343,12 +1343,13 @@ inline unsigned long long stoull(const string& s, size_t* pos = nullptr, int bas
 // errno is restored when the call succeeds. #1975: the conversion is
 // the ONE correctly rounded host capability behind std/cstdlib.
 namespace __stod_detail {
-inline double __sto(const string& s, size_t* pos, int kind, const char* name) {
+template<class F>
+inline F __sto(const string& s, size_t* pos, const char* name) {
     const char* begin = s.c_str();
     char* end = nullptr;
     const int saved = errno;
     errno = 0;
-    double n = __strtod_detail::__strto(begin, &end, kind);
+    F n = __strtod_detail::__strto<F>(begin, &end);
     const bool range = (errno == ERANGE);
     if (!range) errno = saved;
     if (end == begin) throw invalid_argument(name);
@@ -1358,13 +1359,13 @@ inline double __sto(const string& s, size_t* pos, int kind, const char* name) {
 }
 }  // namespace __stod_detail
 inline float stof(const string& s, size_t* pos = nullptr) {
-    return static_cast<float>(__stod_detail::__sto(s, pos, 0, "stof"));
+    return __stod_detail::__sto<float>(s, pos, "stof");
 }
 inline double stod(const string& s, size_t* pos = nullptr) {
-    return __stod_detail::__sto(s, pos, 1, "stod");
+    return __stod_detail::__sto<double>(s, pos, "stod");
 }
 inline long double stold(const string& s, size_t* pos = nullptr) {
-    return static_cast<long double>(__stod_detail::__sto(s, pos, 2, "stold"));
+    return __stod_detail::__sto<long double>(s, pos, "stold");
 }
 
 // https://en.cppreference.com/w/cpp/string/basic_string/to_string

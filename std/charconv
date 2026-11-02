@@ -328,8 +328,9 @@ inline bool __fc_word(const char* p, const char* last, const char* w) {
     }
     return true;
 }
+template<class F>
 inline from_chars_result __fc_float(const char* first, const char* last,
-                                    chars_format fmt, int kind, double& out) {
+                                    chars_format fmt, F& out) {
     from_chars_result r;
     r.ptr = first;
     r.ec = errc::invalid_argument;
@@ -384,7 +385,8 @@ inline from_chars_result __fc_float(const char* first, const char* last,
     if (hex && !special) { text.push_back('0'); text.push_back('x'); }
     for (const char* c = body; c != p; ++c) text.push_back(*c);
     long long res[2] = {0, 0};
-    double v = __cpplet_parse_double(text.data(), static_cast<long long>(text.size()), kind, res);
+    F v = __strtod_detail::__parse_as(static_cast<F*>(nullptr), text.data(),
+                                      static_cast<long long>(text.size()), res);
     if (res[0] == 0) return r;
     r.ptr = p;
     // The host reports ERANGE for overflow (inf), for total underflow
@@ -403,21 +405,21 @@ inline from_chars_result __fc_float(const char* first, const char* last,
 }
 }  // namespace __charconv_detail
 inline from_chars_result from_chars(const char* first, const char* last, float& value, chars_format fmt = chars_format::general) {
-    double v = 0;
-    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, 0, v);
-    if (r.ec == static_cast<errc>(0)) value = static_cast<float>(v);
+    float v = 0;
+    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, v);
+    if (r.ec == static_cast<errc>(0)) value = v;
     return r;
 }
 inline from_chars_result from_chars(const char* first, const char* last, double& value, chars_format fmt = chars_format::general) {
     double v = 0;
-    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, 1, v);
+    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, v);
     if (r.ec == static_cast<errc>(0)) value = v;
     return r;
 }
 inline from_chars_result from_chars(const char* first, const char* last, long double& value, chars_format fmt = chars_format::general) {
-    double v = 0;
-    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, 2, v);
-    if (r.ec == static_cast<errc>(0)) value = static_cast<long double>(v);
+    long double v = 0;
+    from_chars_result r = __charconv_detail::__fc_float(first, last, fmt, v);
+    if (r.ec == static_cast<errc>(0)) value = v;
     return r;
 }
 

@@ -25,6 +25,13 @@ extern "C" long long __cpplet_env_get(const char* name, long long name_len,
 // (std/charconv) and the floating extractor (std/istream).
 extern "C" double __cpplet_parse_double(const char* text, long long len,
                                         int kind, long long* result);
+// #2300 T5 — the same conversion into the target's `long double` FORMAT
+// (x87 double-extended on every description), rounded once from the
+// text by the executor's soft engine: strtold / stold / from_chars /
+// the istream extractor for `long double`. Never through `double`.
+extern "C" long double __cpplet_parse_long_double(const char* text,
+                                                  long long len,
+                                                  long long* result);
 
 namespace std {
 
@@ -327,10 +334,10 @@ inline unsigned long strtoul(const char* str, char** str_end, int base) {
 // without digits left unconsumed. A pure-C++ conversion may replace
 // the capability later behind this same API. `strtof` is rounded to
 // float DIRECTLY (kind 0) — double-then-float rounds some inputs
-// differently. cpplet's `long double` is carried as a double, so
-// `strtold` is the double conversion. ERANGE (overflow → ±HUGE_VAL,
-// underflow) is reported through `errno` exactly as the host libc
-// reports it.
+// differently — and `strtold` to the target's `long double` format
+// directly (`__cpplet_parse_long_double`, #2300 T5). ERANGE (overflow →
+// ±HUGE_VAL, underflow) is reported through `errno` as the host libc
+// reports it (for `long double`: overflow, or a tiny inexact result).
 namespace __strtod_detail {
 // A superset of the characters any strtod subject sequence can
 // contain — the span handed to the host is cut at the first byte
@@ -340,17 +347,29 @@ inline bool __subject_char(char c) {
         || (c >= 'A' && c <= 'Z') || c == '.' || c == '+' || c == '-'
         || c == '(' || c == ')' || c == '_';
 }
-inline double __strto(const char* str, char** str_end, int kind) {
+// The conversion of text[0..len) to F, rounded ONCE in F's own format;
+// one overload per floating type (the type decides, never its size).
+inline float __parse_as(float*, const char* t, long long n, long long* res) {
+    return static_cast<float>(__cpplet_parse_double(t, n, 0, res));
+}
+inline double __parse_as(double*, const char* t, long long n, long long* res) {
+    return __cpplet_parse_double(t, n, 1, res);
+}
+inline long double __parse_as(long double*, const char* t, long long n, long long* res) {
+    return __cpplet_parse_long_double(t, n, res);
+}
+template<class F>
+inline F __strto(const char* str, char** str_end) {
     size_t i = 0;
     while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
            str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
     size_t n = 0;
     while (str[i + n] != '\0' && __subject_char(str[i + n])) ++n;
     long long res[2] = {0, 0};
-    double v = __cpplet_parse_double(str + i, static_cast<long long>(n), kind, res);
+    F v = __parse_as(static_cast<F*>(nullptr), str + i, static_cast<long long>(n), res);
     if (res[0] == 0) {
         if (str_end != nullptr) *str_end = const_cast<char*>(str);
-        return 0.0;
+        return F(0);
     }
     if (res[1] != 0) errno = ERANGE;
     if (str_end != nullptr)
@@ -359,13 +378,13 @@ inline double __strto(const char* str, char** str_end, int kind) {
 }
 }  // namespace __strtod_detail
 inline double strtod(const char* str, char** str_end) {
-    return __strtod_detail::__strto(str, str_end, 1);
+    return __strtod_detail::__strto<double>(str, str_end);
 }
 inline float strtof(const char* str, char** str_end) {
-    return static_cast<float>(__strtod_detail::__strto(str, str_end, 0));
+    return __strtod_detail::__strto<float>(str, str_end);
 }
 inline long double strtold(const char* str, char** str_end) {
-    return static_cast<long double>(__strtod_detail::__strto(str, str_end, 2));
+    return __strtod_detail::__strto<long double>(str, str_end);
 }
 // https://en.cppreference.com/w/cpp/string/byte/atof
 // C 7.24.1.1: atof(s) is strtod(s, nullptr) except for the error
