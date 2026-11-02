@@ -1414,48 +1414,21 @@ inline string to_string(unsigned long long v) {
 }
 inline string to_string(unsigned v)       { return to_string((unsigned long long)v); }
 inline string to_string(unsigned long v)  { return to_string((unsigned long long)v); }
-inline string to_string(double v) {
-    bool neg = v < 0.0;
-    if (neg) v = -v;
-    long long ip = (long long)v;
-    double frac = v - (double)ip;
-    char buf[64];
-    int o = 0;
-    if (neg) buf[o++] = '-';
-    // Convert integer part.
-    char ibuf[32];
-    int ic = 0;
-    unsigned long long u = (unsigned long long)ip;
-    if (u == 0) {
-        ibuf[ic++] = '0';
-    } else {
-        while (u > 0) { ibuf[ic++] = (char)('0' + (u % 10)); u /= 10; }
-    }
-    for (int i = ic - 1; i >= 0; --i) buf[o++] = ibuf[i];
-    buf[o++] = '.';
-    for (int i = 0; i < 6; ++i) {
-        frac *= 10.0;
-        int d = (int)frac;
-        if (d > 9) d = 9;
-        buf[o++] = (char)('0' + d);
-        frac -= (double)d;
-    }
-    buf[o] = '\0';
-    const char* p = buf;
-    string r(p);
-    return r;
-}
-inline string to_string(float v)       { return to_string((double)v); }
-// [string.conversions]/7: as if by sprintf("%Lf") — in `long double`'s
-// own format (#2300 T5 review B1), however long.
-inline string to_string(long double v) {
+// [string.conversions]/7: as if by sprintf("%f") / ("%Lf") — exact, in
+// the value's own format (#2300 T5 review B1; round 2 B5 for float /
+// double), however long.
+template<class F>
+inline string __to_string_fp(F v) {
     char small[64];
-    long long n = __cpplet_format_long_double(v, 'f', 6, 0, small, 64);
+    long long n = __cpplet_fmt(v, 'f', 6, 0, small, 64);
     if (n <= 64) return string(small, (size_t)n);
     string r((size_t)n, '\0');
-    __cpplet_format_long_double(v, 'f', 6, 0, &r[0], n);
+    __cpplet_fmt(v, 'f', 6, 0, &r[0], n);
     return r;
 }
+inline string to_string(double v) { return __to_string_fp(v); }
+inline string to_string(float v) { return __to_string_fp((double)v); }
+inline string to_string(long double v) { return __to_string_fp(v); }
 
 int stoi(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
 long stol(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }

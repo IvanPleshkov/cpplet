@@ -405,141 +405,6 @@ inline string __fmt_uint_ull(unsigned long long u, const __fmt_spec& spec) {
     return __fmt_pad(prefix + digits, spec, '>');
 }
 
-inline string __fmt_double(double v, const __fmt_spec& spec) {
-    bool neg = v < 0.0;
-    if (neg) v = -v;
-    // Non-finite values have no digit expansion: the 'e'/'g' exponent
-    // normalisation loops below never terminate on infinity, and the
-    // `(long long)` fixed-point cast is UB for both inf and NaN (it
-    // then overruns the 64-byte digit buffer). Emit the standard
-    // spellings instead — uppercase for the uppercase presentation
-    // types, and note that the zero-fill flag does NOT apply to a
-    // non-finite value ("{:08.2f}" of inf pads with spaces).
-    if (v != v || v > __DBL_MAX__) {  // the target's largest double (#2300)
-        bool is_nan = v != v;
-        char nt = spec.type;
-        bool upper = (nt == 'E' || nt == 'G' || nt == 'F' || nt == 'A');
-        string body;
-        if (is_nan) {
-            body.push_back(upper ? 'N' : 'n');
-            body.push_back(upper ? 'A' : 'a');
-            body.push_back(upper ? 'N' : 'n');
-        } else {
-            body.push_back(upper ? 'I' : 'i');
-            body.push_back(upper ? 'N' : 'n');
-            body.push_back(upper ? 'F' : 'f');
-        }
-        string sgn;
-        // A NaN produced here carries no sign (cpplet has no way to
-        // read the sign bit of a NaN), so only an explicit '+' / ' '
-        // sign option prefixes it.
-        if (neg && !is_nan) sgn.push_back('-');
-        else if (spec.sign == '+') sgn.push_back('+');
-        else if (spec.sign == ' ') sgn.push_back(' ');
-        return __fmt_pad(sgn + body, spec, '>');
-    }
-    int prec = spec.precision;
-    if (prec < 0) prec = 6;
-    char t = spec.type;
-    string digits;
-    if (t == 'e' || t == 'E') {
-        int exp = 0;
-        if (v > 0.0) {
-            double tmp = v;
-            while (tmp >= 10.0) { tmp = tmp / 10.0; exp = exp + 1; }
-            while (tmp < 1.0) { tmp = tmp * 10.0; exp = exp - 1; }
-            v = tmp;
-        }
-        double mult = 1.0;
-        for (int i = 0; i < prec; ++i) mult = mult * 10.0;
-        long long ip = (long long)((v * mult) + 0.5);
-        long long pow10 = 1;
-        for (int i = 0; i < prec + 1; ++i) pow10 = pow10 * 10;
-        if (ip >= pow10) { ip = ip / 10; exp = exp + 1; }
-        char buf[64];
-        int n = 0;
-        long long u = ip;
-        if (u == 0) { buf[n++] = '0'; }
-        else while (u > 0) { buf[n++] = (char)('0' + (int)(u % 10)); u = u / 10; }
-        for (int i = 0; i < (n / 2); ++i) {
-            char c = buf[i]; buf[i] = buf[n - 1 - i]; buf[n - 1 - i] = c;
-        }
-        digits.push_back(buf[0]);
-        if (prec > 0) {
-            digits.push_back('.');
-            for (int i = 0; i < prec; ++i) {
-                digits.push_back((i + 1) < n ? buf[i + 1] : '0');
-            }
-        }
-        digits.push_back(t == 'E' ? 'E' : 'e');
-        if (exp >= 0) digits.push_back('+');
-        else { digits.push_back('-'); exp = -exp; }
-        if (exp < 10) digits.push_back('0');
-        char ebuf[16];
-        int en = 0;
-        if (exp == 0) ebuf[en++] = '0';
-        else while (exp > 0) { ebuf[en++] = (char)('0' + (exp % 10)); exp = exp / 10; }
-        for (int i = en - 1; i >= 0; --i) digits.push_back(ebuf[i]);
-    } else if (t == 'g' || t == 'G') {
-        int p = prec;
-        if (p <= 0) p = 1;
-        int exp = 0;
-        double tmp = v;
-        if (tmp > 0.0) {
-            while (tmp >= 10.0) { tmp = tmp / 10.0; exp = exp + 1; }
-            while (tmp < 1.0) { tmp = tmp * 10.0; exp = exp - 1; }
-        }
-        if (exp < -4 || exp >= p) {
-            __fmt_spec esp = spec;
-            esp.type = (t == 'G') ? 'E' : 'e';
-            esp.precision = p - 1;
-            return __fmt_double(neg ? -v : v, esp);
-        }
-        __fmt_spec fsp = spec;
-        fsp.type = 'f';
-        int fp = (p - 1) - exp;
-        if (fp < 0) fp = 0;
-        fsp.precision = fp;
-        return __fmt_double(neg ? -v : v, fsp);
-    } else {
-        double mult = 1.0;
-        for (int i = 0; i < prec; ++i) mult = mult * 10.0;
-        long long rounded = (long long)((v * mult) + 0.5);
-        long long divisor = 1;
-        for (int i = 0; i < prec; ++i) divisor = divisor * 10;
-        long long int_part = rounded / divisor;
-        long long frac_part = rounded - (int_part * divisor);
-        char buf[64];
-        int n = 0;
-        long long u = int_part;
-        if (u == 0) buf[n++] = '0';
-        else while (u > 0) { buf[n++] = (char)('0' + (int)(u % 10)); u = u / 10; }
-        for (int i = n - 1; i >= 0; --i) digits.push_back(buf[i]);
-        if (prec > 0) {
-            digits.push_back('.');
-            char fbuf[64];
-            int fn = 0;
-            long long fu = frac_part;
-            if (fu == 0) fbuf[fn++] = '0';
-            else while (fu > 0) { fbuf[fn++] = (char)('0' + (int)(fu % 10)); fu = fu / 10; }
-            for (int i = 0; i < (prec - fn); ++i) digits.push_back('0');
-            for (int i = fn - 1; i >= 0; --i) digits.push_back(fbuf[i]);
-        }
-    }
-    string prefix;
-    if (neg) prefix.push_back('-');
-    else if (spec.sign == '+') prefix.push_back('+');
-    else if (spec.sign == ' ') prefix.push_back(' ');
-    int total = (int)prefix.size() + (int)digits.size();
-    if (spec.zero && spec.align == 0 && spec.width > total) {
-        int pad = spec.width - total;
-        string zeros;
-        for (int i = 0; i < pad; ++i) zeros.push_back('0');
-        return prefix + zeros + digits;
-    }
-    return __fmt_pad(prefix + digits, spec, '>');
-}
-
 inline string __fmt_format(int v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
 inline string __fmt_format(unsigned int v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
 inline string __fmt_format(long v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
@@ -548,15 +413,17 @@ inline string __fmt_format(long long v, const __fmt_spec& spec) { return __fmt_i
 inline string __fmt_format(unsigned long long v, const __fmt_spec& spec) { return __fmt_uint_ull(v, spec); }
 inline string __fmt_format(short v, const __fmt_spec& spec) { return __fmt_int_ll((long long)v, spec); }
 inline string __fmt_format(unsigned short v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
-inline string __fmt_format(float v, const __fmt_spec& spec) { return __fmt_double((double)v, spec); }
-inline string __fmt_format(double v, const __fmt_spec& spec) { return __fmt_double(v, spec); }
-// `long double` ([format.string.std]), exact in its own format (#2300 T5
-// review B1): no type — to_chars(v) (with a precision, its 'g' form); a /
+inline string __fmt_format(float v, const __fmt_spec& spec) { return __fmt_fp(v, spec); }
+inline string __fmt_format(double v, const __fmt_spec& spec) { return __fmt_fp(v, spec); }
+// A floating value ([format.string.std]), exact in its own format (#2300
+// T5 review B1; round 2 B5 for float / double, whose hand-rolled
+// formatter trapped on "{:.30g}" and printed "{:a}" as fixed): no type — to_chars(v) (with a precision, its 'g' form); a /
 // A — to_chars(v, hex[, p]); e / f / g (6 by default) — to_chars(v, fmt,
 // p); upper-case types spell "INF" / "NAN" / "E" / "P" / hex digits.
 // '#' keeps a decimal point (and %g's trailing zeros); '0' pads after the
 // sign, never a non-finite value.
-inline string __fmt_long_double(long double v, const __fmt_spec& spec) {
+template<class F>
+inline string __fmt_fp(F v, const __fmt_spec& spec) {
     char t = spec.type;
     int prec = spec.precision;
     int flags = 0;
@@ -571,12 +438,12 @@ inline string __fmt_long_double(long double v, const __fmt_spec& spec) {
     else if (t == 'f' || t == 'F') { conv = 'f'; if (prec < 0) prec = 6; }
     else if (t == 'g' || t == 'G') { conv = 'g'; if (prec < 0) prec = 6; }
     char small[96];
-    long long n = __cpplet_format_long_double(v, conv, prec, flags, small, 96);
+    long long n = __cpplet_fmt(v, conv, prec, flags, small, 96);
     string s;
     if (n <= 96) s = string(small, (size_t)n);
     else {
         s = string((size_t)n, '\0');
-        __cpplet_format_long_double(v, conv, prec, flags, &s[0], n);
+        __cpplet_fmt(v, conv, prec, flags, &s[0], n);
     }
     size_t lead = (!s.empty() && (s[0] == '-' || s[0] == '+' || s[0] == ' ')) ? 1 : 0;
     bool finite = true;
@@ -597,7 +464,7 @@ inline string __fmt_long_double(long double v, const __fmt_spec& spec) {
     }
     return __fmt_pad(s, spec, '>');
 }
-inline string __fmt_format(long double v, const __fmt_spec& spec) { return __fmt_long_double(v, spec); }
+inline string __fmt_format(long double v, const __fmt_spec& spec) { return __fmt_fp(v, spec); }
 inline string __fmt_format(bool v, const __fmt_spec& spec) {
     if (spec.type == 'd' || spec.type == 'x' || spec.type == 'X' ||
         spec.type == 'o' || spec.type == 'b' || spec.type == 'B') {

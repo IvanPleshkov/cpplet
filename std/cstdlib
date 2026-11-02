@@ -43,8 +43,26 @@ extern "C" long double __cpplet_parse_long_double(const char* text,
 extern "C" long long __cpplet_format_long_double(long double v, int conv,
                                                  int prec, int flags,
                                                  char* out, long long cap);
+// The same for `double` and `float` in THEIR formats (review round 2,
+// B5): every floating text of std/ is this one engine.
+extern "C" long long __cpplet_format_double(double v, int conv, int prec,
+                                            int flags, char* out, long long cap);
+extern "C" long long __cpplet_format_float(float v, int conv, int prec,
+                                           int flags, char* out, long long cap);
 
 namespace std {
+
+// The floating text intrinsic of a value's own type (overloaded, so a
+// template body names one function).
+inline long long __cpplet_fmt(float v, int conv, int prec, int flags, char* out, long long cap) {
+    return __cpplet_format_float(v, conv, prec, flags, out, cap);
+}
+inline long long __cpplet_fmt(double v, int conv, int prec, int flags, char* out, long long cap) {
+    return __cpplet_format_double(v, conv, prec, flags, out, cap);
+}
+inline long long __cpplet_fmt(long double v, int conv, int prec, int flags, char* out, long long cap) {
+    return __cpplet_format_long_double(v, conv, prec, flags, out, cap);
+}
 
 // https://en.cppreference.com/w/cpp/numeric/math/div
 struct div_t   { int quot; int rem; };

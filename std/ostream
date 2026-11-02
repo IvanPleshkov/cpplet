@@ -109,9 +109,11 @@ public:
     basic_ostream& operator<<(unsigned long long v) {
         return __put_integer(0LL, v, true);
     }
-    basic_ostream& operator<<(float v) { return __put_floating(static_cast<double>(v)); }
-    basic_ostream& operator<<(double v) { return __put_floating(v); }
-    basic_ostream& operator<<(long double v) { return __put_long_double(v); }
+    // [ostream.inserters.arithmetic]/1: a `float` is inserted as the
+    // `double` of its value (num_put has no float overload).
+    basic_ostream& operator<<(float v) { return __put_fp(static_cast<double>(v)); }
+    basic_ostream& operator<<(double v) { return __put_fp(v); }
+    basic_ostream& operator<<(long double v) { return __put_fp(v); }
     // `%p`. cpplet does not expose host addresses (reproducible test
     // output): a null pointer prints `0x0`, any other `0x?`.
     basic_ostream& operator<<(const void* p) {
@@ -244,33 +246,15 @@ private:
         }
         return __put_chars(buf, len, split);
     }
-    basic_ostream& __put_floating(double v) {
-        ios_base::fmtflags fl = this->flags();
-        ios_base::fmtflags ff = fl & ios_base::floatfield;
-        char buf[420];
-        int len = 0;
-        bool plain = (fl & (ios_base::showpoint | ios_base::showpos | ios_base::uppercase)) == 0;
-        if ((ff == 0 && this->precision() == 6 && plain) || ff == ios_base::floatfield) {
-            // The default format (see `__format_double`); `hexfloat`
-            // is not implemented and prints the same way.
-            len = __format_double(v, buf);
-        } else {
-            int prec = static_cast<int>(this->precision());
-            if (prec > 350) prec = 350;
-            len = __format_float(v, prec, ff == ios_base::fixed, ff == ios_base::scientific,
-                                 (fl & ios_base::showpoint) != 0,
-                                 (fl & ios_base::showpos) != 0,
-                                 (fl & ios_base::uppercase) != 0, buf);
-        }
-        int split = (buf[0] == '-' || buf[0] == '+') ? 1 : 0;
-        return __put_chars(buf, len, split);
-    }
 
-    // [ostream.inserters.arithmetic] for `long double`: num_put's
-    // printf conversion in the "C" locale — %.<precision>Lg / Lf / Le, and
-    // %La for fixed | scientific; showpos '+', showpoint '#', uppercase
-    // — computed in `long double`'s own format (#2300 T5 review B1).
-    basic_ostream& __put_long_double(long double v) {
+    // [ostream.inserters.arithmetic] for a floating value: num_put's
+    // printf conversion in the "C" locale — %.<precision>g / f / e, and
+    // %a for fixed | scientific; showpos '+', showpoint '#', uppercase
+    // — computed in the value's own format, exactly (#2300 T5 review B1,
+    // round 2 B5: `double` used a hand-rolled formatter that printed
+    // 8.9e-17 as 0 and ignored hexfloat).
+    template<class F>
+    basic_ostream& __put_fp(F v) {
         ios_base::fmtflags fl = this->flags();
         ios_base::fmtflags ff = fl & ios_base::floatfield;
         int flags = 0;
@@ -288,14 +272,14 @@ private:
             flags |= 16 | 32;
         }
         char small[128];
-        long long n = __cpplet_format_long_double(v, conv, prec, flags, small, 128);
+        long long n = __cpplet_fmt(v, conv, prec, flags, small, 128);
         int split = 0;
         if (n <= 128) {
             split = (small[0] == '-' || small[0] == '+') ? 1 : 0;
             return __put_chars(small, static_cast<int>(n), split);
         }
         char* big = new char[static_cast<unsigned long>(n)];
-        __cpplet_format_long_double(v, conv, prec, flags, big, n);
+        __cpplet_fmt(v, conv, prec, flags, big, n);
         split = (big[0] == '-' || big[0] == '+') ? 1 : 0;
         __put_chars(big, static_cast<int>(n), split);
         delete[] big;

@@ -1,0 +1,90 @@
+// #2300 T5 review round 2 (B5) — <cmath> for `double` and `float` runs on
+// the same engine as `long double` (src/ir/softmath, the softtrans
+// evaluator), rounded ONCE into binary64 / binary32: each expected value
+// is the correctly rounded result (mpmath at 600 bits), spelled as an
+// exact hexadecimal literal. Before: std::sin(1e300) trapped (a Taylor
+// series on an unreduced argument), float functions double-rounded
+// through double, and the hand-rolled series were off by many ulps. Then
+// the edge semantics glibc gives binary64. Returns 42; a failing check
+// returns its number (50 upward).
+#include <cmath>
+
+int main() {
+    // ---- double: correctly rounded binary64
+    // 50: sin(1.0e+300) = -0.81788191211590859705
+    if (std::sin(0x17e43c8800759cp944) != -0x1a2c16b010e385p-53) return 50;
+    // 51: cos(1.07150860719e+301) = 0.98724607759891348424
+    if (std::cos(0x10000000000000p948) != 0x1f9785160c8815p-53) return 51;
+    // 52: tan(1.0e+22) = -1.6287782256068988785
+    if (std::tan(0x10f0cf064dd592p21) != -0x1a0f79c1b6b257p-52) return 52;
+    // 53: sin(3.14159265359) = 1.2246467991473531772e-16
+    if (std::sin(0x1921fb54442d18p-51) != 0x11a62633145c07p-105) return 53;
+    // 54: exp(709.5) = 1.3549863193146328309e+308
+    if (std::exp(0x162c0000000000p-43) != 0x181e9b4b52d0c9p971) return 54;
+    // 55: exp(-744.2) = 6.2812570652256233839e-324
+    if (std::exp(-0x1741999999999ap-43) != 0x1p-1074) return 55;
+    // 56: log(1.0) = 2.2204460492503128343e-16
+    if (std::log(0x10000000000001p-52) != 0x1fffffffffffffp-105) return 56;
+    // 57: pow(1.0000001, 1000000000.0) = 2.6881038582144646055e+43
+    if (std::pow(0x1000001ad7f29bp-52, 0x1dcd6500000000p-23) != 0x1349445c228792p92) return 57;
+    // 58: cbrt(10.0) = 2.1544346900318837218
+    if (std::cbrt(0x14000000000000p-49) != 0x113c484138704fp-51) return 58;
+    // 59: atan2(1.0, -3.0) = 2.8198420991931510451
+    if (std::atan2(0x10000000000000p-52, -0x18000000000000p-51) != 0x168f095fdf593cp-51) return 59;
+    // 60: erfc(26.0) = 5.6631924088561428465e-296
+    if (std::erfc(0x1a000000000000p-48) != 0x1284bfe1cdea24p-1033) return 60;
+    // 61: tgamma(170.5) = 5.5620924145599996107e+305
+    if (std::tgamma(0x15500000000000p-45) != 0x19589f849167a8p963) return 61;
+    // 62: lgamma(-2.5) = -0.056243716497674050673
+    if (std::lgamma(-0x14000000000000p-51) != -0x1ccbf9f5ed0f16p-57) return 62;
+    // 63: expm1(1.0e-10) = 1.0000000000500000364e-10
+    if (std::expm1(0x1b7cdfd9d7bdbbp-86) != 0x1b7cdfd9dda4e3p-86) return 63;
+    // 64: log1p(-0.25) = -0.28768207245178092744
+    if (std::log1p(-0x10000000000000p-54) != -0x1269621134db92p-54) return 64;
+    // 65: asinh(1.0e+300) = 691.46867507877365057
+    if (std::asinh(0x17e43c8800759cp944) != 0x159bbfd8b83e44p-43) return 65;
+    // 66: erf(0.3) = 0.32862675945912741619
+    if (std::erf(0x13333333333333p-54) != 0x150838881dea0fp-54) return 66;
+    // 67: hypot(1.0e+300, 1.0e+300) = 1.4142135623730951231e+300
+    if (std::hypot(0x17e43c8800759cp944, 0x17e43c8800759cp944) != 0x10e4d50f99b211p945) return 67;
+    // ---- float: correctly rounded binary32 (not double rounded)
+    // 68: sin(1.00000001505e+30) = -0.7911634385219836678
+    if (std::sin(0xc9f2cap76f) != -0xca89b0p-24f) return 68;
+    // 69: cos(100000.0) = -0.99936080743821245189
+    if (std::cos(0xc35000p-7f) != -0xffd61cp-24f) return 69;
+    // 70: exp(88.5) = 2.7230878250681116121e+38
+    if (std::exp(0xb10000p-17f) != 0xccdcc4p104f) return 70;
+    // 71: exp(-103.5) = 1.1233656060805690838e-45
+    if (std::exp(-0xcf0000p-17f) != 0x1p-149f) return 71;
+    // 72: log(3.0) = 1.0986122886681096914
+    if (std::log(0xc00000p-22f) != 0x8c9f54p-23f) return 72;
+    // 73: pow(1.5, 17.25) = 1090.3708152713961914
+    if (std::pow(0xc00000p-23f, 0x8a0000p-19f) != 0x884bdep-13f) return 73;
+    // 74: erfc(9.0) = 4.1370317465138102381e-37
+    if (std::erfc(0x900000p-20f) != 0x8cc6a1p-144f) return 74;
+    // 75: tgamma(34.5) = 5.0446208683494513399e+37
+    if (std::tgamma(0x8a0000p-18f) != 0x97ce58p102f) return 75;
+    // 76: lgamma(-0.5) = 1.2655121234846453965
+    if (std::lgamma(-0x800000p-24f) != 0xa1fc4dp-23f) return 76;
+    // 77: atan2(1.0, 1.00000000317e-30) = 1.5707963267948966192
+    if (std::atan2(0x800000p-23f, 0xa24260p-123f) != 0xc90fdbp-23f) return 77;
+
+    // ---- edge semantics (glibc, binary64 / binary32)
+    const double inf = __builtin_huge_val();
+    // 78: sin(1e300) is finite (it trapped), sin(inf) a NaN
+    if (!std::isfinite(std::sin(1e300)) || !std::isnan(std::sin(inf))) return 78;
+    // 79: fmod by zero, sqrt of a negative: NaN; log(0) = -inf
+    if (!std::isnan(std::fmod(5.0, 0.0)) || !std::isnan(std::sqrt(-1.0)) || std::log(0.0) != -inf) return 79;
+    // 80: ties to even, signed zeros
+    if (std::rint(2.5) != 2.0 || std::nearbyint(-2.5) != -2.0 || !std::signbit(std::trunc(-0.5))) return 80;
+    // 81: exact ops across binary64's range: subnormals, frexp, nextafter, fma
+    int e = 0;
+    if (std::frexp(0x1p-1074, &e) != 0.5 || e != -1073 || std::nextafter(0.0, 1.0) != 0x1p-1074
+        || std::fma(1.0 + 0x1p-52, 1.0 - 0x1p-52, -1.0) != -0x1p-104) return 81;
+    // 82: float in float: nextafter steps binary32's ulp, fpclassify knows
+    // its subnormals
+    if (std::nextafter(1.0f, 2.0f) != 1.0f + 0x1p-23f || std::fpclassify(0x1p-140f) != FP_SUBNORMAL) return 82;
+    // 84: nan(s) carries glibc's payload, a NaN either way
+    if (!std::isnan(std::nan("5")) || !std::isnan(std::nanf(""))) return 84;
+    return 42;
+}

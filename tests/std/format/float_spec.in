@@ -1,12 +1,13 @@
 // `std::format` — float specs: precision, fixed/scientific/general,
-// sign, zero-pad. Result strings depend on round-half-up.
+// sign, zero-pad. Every expectation is libstdc++'s (g++ 13).
 
 #include <format>
 #include <string>
 
 int main() {
-    // Default fixed precision (6)
-    if (std::format("{}", 3.14) != "3.140000") return 1;
+    // No precision, no type: the shortest round-trip form ([format.string.std];
+    // this pinned "3.140000" before #2300 T5 review round 2)
+    if (std::format("{}", 3.14) != "3.14") return 1;
 
     // Explicit fixed precision
     if (std::format("{:.2f}", 3.14159) != "3.14") return 2;

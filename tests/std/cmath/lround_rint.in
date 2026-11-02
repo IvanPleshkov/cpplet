@@ -13,8 +13,10 @@ int main() {
     if (std::llround(1000000000.5) != 1000000001LL) return 7;
     if (std::llround(-1000000000.5) != -1000000001LL) return 8;
 
-    if (std::nearbyint(2.5) != 3.0) return 9;
-    if (std::nearbyint(-2.5) != -3.0) return 10;
+    // to nearest, ties to EVEN (the default rounding mode; this pinned
+    // ties-away before #2300 T5 review round 2)
+    if (std::nearbyint(2.5) != 2.0) return 9;
+    if (std::nearbyint(-2.5) != -2.0) return 10;
     if (std::nearbyint(1.0) != 1.0) return 11;
 
     if (std::rint(3.7) != 4.0) return 12;

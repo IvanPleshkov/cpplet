@@ -2596,25 +2596,25 @@ private:
             }
             return true;
         }
-        if (nm == "__cpplet_ldmath" || nm == "__cpplet_ldmath_i") {
-            // signatures (#2300 T5 review B1):
-            //   long double __cpplet_ldmath(int op, long double a,
-            //       long double b, long double c, long long n)
-            //   long long __cpplet_ldmath_i(int op, long double a,
-            //       long double b, long long n)
-            // std/cmath's `long double` functions, computed in the
-            // target's `long double` FORMAT by ir/softmath.h (op = a
-            // SoftMathOp number; `_i` returns the integer result). Pure
+        const int mk = math_intrinsic_kind(nm);
+        if (mk >= 0) {
+            // signatures (#2300 T5 review B1, round 2 B5), F = float /
+            // double / long double for the f / d / ld prefix:
+            //   F __cpplet_<p>math(int op, F a, F b, F c, long long n)
+            //   long long __cpplet_<p>math_i(int op, F a, F b, long long n)
+            // std/cmath's functions of F, computed in the target's FORMAT
+            // of F by ir/softmath.h (op = a SoftMathOp number; `_i`
+            // returns the integer result) and rounded once. Pure
             // computation: no host needed, so constant evaluation works.
-            const bool ires = nm == "__cpplet_ldmath_i";
+            const bool ires = (mk & 4) != 0;
+            const ::target::FloatKind fk = math_kind(mk & 3);
             if (args.size() < (ires ? 4u : 5u)) return false;
-            const ::target::FloatKind ldk = ::target::FloatKind::LongDouble;
-            const ::target::FloatFormat ldf = tinfo().float_format(ldk);
-            if (float_carrier(ldf) == FloatCarrier::None)
-                refuse_float_kind(tinfo(), ldk, boom_fail());
-            const SoftFloat a = float_value_as_soft(args[1], ldf);
-            const SoftFloat b = float_value_as_soft(args[2], ldf);
-            const SoftFloat c = ires ? a : float_value_as_soft(args[3], ldf);
+            const ::target::FloatFormat ff = tinfo().float_format(fk);
+            if (float_carrier(ff) == FloatCarrier::None)
+                refuse_float_kind(tinfo(), fk, boom_fail());
+            const SoftFloat a = float_value_as_soft(args[1], ff);
+            const SoftFloat b = float_value_as_soft(args[2], ff);
+            const SoftFloat c = ires ? a : float_value_as_soft(args[3], ff);
             const std::int64_t n = to_int(args[ires ? 3 : 4]);
             SoftMathResult r;
             if (!soft_math(static_cast<int>(to_int(args[0])), a, b, c, n, r))
@@ -2629,21 +2629,25 @@ private:
             }
             return true;
         }
-        if (nm == "__cpplet_format_long_double") {
-            // signature (#2300 T5 review B1):
-            //   long long __cpplet_format_long_double(long double v,
-            //       int conv, int prec, int flags, char* out, long long cap)
+        if (nm == "__cpplet_format_float" || nm == "__cpplet_format_double"
+            || nm == "__cpplet_format_long_double") {
+            // signature (#2300 T5 review B1, round 2 B5):
+            //   long long __cpplet_format_<F>(F v, int conv, int prec,
+            //       int flags, char* out, long long cap)
             // The text of `v` IN ITS OWN FORMAT (ir/softfloat.h
             // `soft_format`): conv 'e' 'f' 'g' 'a' with prec >= 0 is
-            // printf's %.<prec>L<conv>, prec < 0 the shortest round-trip
+            // printf's %.<prec><conv>, prec < 0 the shortest round-trip
             // form of that style (to_chars), conv 's' to_chars' plain
             // shortest; flags = kSoftFmt*. Returns the full length.
             if (args.size() < 6) return false;
-            const ::target::FloatKind ldk = ::target::FloatKind::LongDouble;
-            const ::target::FloatFormat ldf = tinfo().float_format(ldk);
-            if (float_carrier(ldf) == FloatCarrier::None)
-                refuse_float_kind(tinfo(), ldk, boom_fail());
-            const SoftFloat v = float_value_as_soft(args[0], ldf);
+            const ::target::FloatKind fk =
+                nm == "__cpplet_format_float" ? ::target::FloatKind::Float
+                : nm == "__cpplet_format_double" ? ::target::FloatKind::Double
+                : ::target::FloatKind::LongDouble;
+            const ::target::FloatFormat ff = tinfo().float_format(fk);
+            if (float_carrier(ff) == FloatCarrier::None)
+                refuse_float_kind(tinfo(), fk, boom_fail());
+            const SoftFloat v = float_value_as_soft(args[0], ff);
             const std::string text = soft_format(
                 v, static_cast<char>(to_int(args[1])),
                 static_cast<int>(to_int(args[2])),
@@ -2704,6 +2708,22 @@ private:
     // NUL-terminated.
     //   read_str  — (ptr, len) → std::string  for path-style args.
     //   write_str — write `s` into (ptr, cap), returning actual length.
+    // The <cmath> intrinsics: -1 for another name, else bits 0-1 the
+    // type (0 float, 1 double, 2 long double), bit 2 the `_i` form.
+    static int math_intrinsic_kind(std::string_view nm) {
+        if (nm == "__cpplet_fmath") return 0;
+        if (nm == "__cpplet_dmath") return 1;
+        if (nm == "__cpplet_ldmath") return 2;
+        if (nm == "__cpplet_fmath_i") return 4;
+        if (nm == "__cpplet_dmath_i") return 5;
+        if (nm == "__cpplet_ldmath_i") return 6;
+        return -1;
+    }
+    static ::target::FloatKind math_kind(int k) {
+        return k == 0 ? ::target::FloatKind::Float
+             : k == 1 ? ::target::FloatKind::Double
+                      : ::target::FloatKind::LongDouble;
+    }
     std::string read_str(const Value& p, const Value& l) {
         if (!std::holds_alternative<Value*>(p.payload)) return {};
         Value* base = std::get<Value*>(p.payload);

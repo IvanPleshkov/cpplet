@@ -1,0 +1,32 @@
+// #2300 T5 review round 2 (B5) — double TEXT is exact in binary64, through
+// the same engine as long double (soft_format): ostream (every floatfield,
+// precision 0..40, showpoint / uppercase, hexfloat), to_chars (plain,
+// scientific, hex, fixed / general with a precision) and its from_chars
+// round trip, std::format and std::to_string, over subnormals, huge values,
+// halfway cases and the reviewer's random binary64 values. The golden is
+// libstdc++'s output (g++ 13, x86-64). Before: 8.9e-17 printed 0, "{:a}"
+// and "{}" printed fixed, "{:.30g}" trapped. Returns 42.
+#include <iostream>
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <charconv>
+#include <format>
+#include <limits>
+static const double V[] = {(double)0xcda4f9fc3c6da5d7p-117,(double)0xe6ceab360512bd13p-3,0.0,(double)0xa4042bb3d4341aadp-77,(double)0xde08caa1a0817910p-10825,(double)0xbfb62d2c81862fc9p-300,(double)0xd160c5d0ef412ed6p3168,(double)0xcfcfa583e1df8af9p-3721,(double)0xf38d243a6e58d5cap-1224,(double)0x94c15c910b11ad28p13813,(double)0xf8a330a1a5e333cbp-56,(double)0xa2909cb633e238b4p1599,(double)0xd2175b7a96b98b5fp-1,0.1,(double)0x8692b534758240dfp6893,1e-5,(double)0xf17ca82cdc82f252p-65,9.5,(double)0x8267ce8c92b607d5p-50,(double)0xdcdb7f4ccde9d231p-69,(double)0x9d1615ad353a09cfp-80,(double)0xf87a7976ad448abdp-13829,(double)0xff651b9052496e1ep-8495,(double)0xa6d00e3468c946b0p-92,(double)0x8970425b7defb12bp-87,(double)0xd4bf81156d86b88dp-88,1e4932,-0.0,1.18973149535723176502e4932,(double)0xcbd411e6562abc30p-57,(double)0xaf9b1084cd285f3bp5677,1e4932,(double)0xf7f1e857c44e5540p-73,(double)0xf8e100a991b77af5p-40,(double)0x835b31e4282046a9p356,(double)0xe18ec2d9c870b446p-87,(double)0xd184933d54a506fep14392,1e4932,(double)0xdcd15df00a97a27dp-15817,(double)0xf5b9e8e715cbcd0bp-4,(double)0xe37d4bf44fa8cbd5p-84,(double)0x9ef7590eea6ef21ap-57,(double)0xa0eb6fc11121879ap3303,(double)0xaad937878eec2b7ap-72,(double)0xdc1d41417e8782b3p-57,(double)0xa5ea2a22016c84e1p-64,(double)0x99dae697b730afe8p-20,(double)0xdb56a0604b1f9ac5p-85,999999.5,(double)0x9e11d1449ced8925p9169,(double)0xfc63adaf5cb7cc8bp-56,(double)0xcf1c152eace631cbp-4865,(double)0xd9b67dfdcb3cb2eep-10383,(double)0xadff38dae77f3fbfp-59,(double)0x9a90a0b905ee8f05p-138,(double)0xfcae7b91958c1623p-17,(double)0xe2e645b0ace6c937p-58,(double)0xb41e70d17d65dfc7p-87,(double)0xa075c01d8987af02p-58,(double)0xd0290c45d1471c0ep-57};
+int main(){
+ for (double v : V) {
+   std::cout << v << '|' << std::setprecision(0) << v << '|' << std::setprecision(3) << v << '|' << std::setprecision(21) << v << '|' << std::setprecision(40) << v << '\n';
+   std::cout << std::fixed << std::setprecision(0) << (v < 1e30 && v > -1e30 ? v : 0.0) << '|' << std::setprecision(25) << (v < 1e30 && v > -1e30 ? v : 0.0) << '|' << std::scientific << std::setprecision(0) << v << '|' << std::setprecision(30) << v << '|' << std::hexfloat << v << '|' << std::defaultfloat << std::setprecision(6) << '\n';
+   std::cout << std::showpoint << std::uppercase << std::setprecision(4) << v << std::noshowpoint << std::nouppercase << std::setprecision(6) << '\n';
+   char buf[200]; auto r = std::to_chars(buf, buf+200, v); std::cout << std::string(buf, r.ptr) << '|';
+   double back = 0; std::from_chars(buf, r.ptr, back); std::cout << (back == v) << '|';
+   r = std::to_chars(buf, buf+200, v, std::chars_format::scientific); std::cout << std::string(buf, r.ptr) << '|';
+   r = std::to_chars(buf, buf+200, v, std::chars_format::hex); std::cout << std::string(buf, r.ptr) << '|';
+   r = std::to_chars(buf, buf+200, v, std::chars_format::fixed, 3); std::cout << (r.ec == std::errc{} ? std::string(buf, r.ptr) : std::string("ERR")) << '|';
+   r = std::to_chars(buf, buf+200, v, std::chars_format::general, 25); std::cout << std::string(buf, r.ptr) << '\n';
+   std::cout << std::format("{} {:.3} {:e} {:a} {:.30g} {:20.5f}", v, v, v, v, v, (v < 1e30 && v > -1e30 ? v : 0.0)) << '\n';
+   std::cout << ((v < 1e30 && v > -1e30) ? std::to_string(v) : std::string("-")) << '\n';
+ }
+ return 42;
+}

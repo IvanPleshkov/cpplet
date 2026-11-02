@@ -7,6 +7,8 @@ int main() {
     if (std::fmod(10.0, 3.0) != 1.0) return 1;
     if (std::fmod(10.5, 2.5) != 0.5) return 2;
     if (std::fmod(0.0, 3.0) != 0.0) return 3;
-    if (std::fmod(5.0, 0.0) != 0.0) return 4;
+    // a zero divisor is a domain error: a NaN (this pinned a 0.0 stand-in
+    // before #2300 T5 review round 2)
+    if (!std::isnan(std::fmod(5.0, 0.0))) return 4;
     return 0;
 }
