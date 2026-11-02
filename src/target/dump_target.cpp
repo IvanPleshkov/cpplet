@@ -67,19 +67,6 @@ void absent_probe(std::ostream& out, const std::string& type) {
         << "#endif\n";
 }
 
-const char* format_name(FloatFormat f) {
-    switch (f) {
-    case FloatFormat::IEEEHalf: return "IEEEHalf";
-    case FloatFormat::BFloat16: return "BFloat16";
-    case FloatFormat::IEEESingle: return "IEEESingle";
-    case FloatFormat::IEEEDouble: return "IEEEDouble";
-    case FloatFormat::X87DoubleExtended: return "X87DoubleExtended";
-    case FloatFormat::IEEEQuad: return "IEEEQuad";
-    case FloatFormat::PPCDoubleDouble: return "PPCDoubleDouble";
-    }
-    return "?";
-}
-
 // One assertion per line, tagged, so a failing line names its fact.
 void check(std::ostream& out, const std::string& cond, const std::string& fact) {
     out << "static_assert(" << cond << "); // fact:" << fact << '\n';

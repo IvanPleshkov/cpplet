@@ -57,6 +57,9 @@ enum class FloatFormat : std::uint8_t {
 // kind's `width_bits`: the registry derives it, so a description cannot
 // claim a width its format does not have.
 std::uint16_t format_width_bits(FloatFormat f);
+// The format's name (`X87DoubleExtended`) — `--dump-target`'s comments
+// and the executor's "floating format not implemented" refusal (T5).
+const char* format_name(FloatFormat f);
 // The decimal parameters of a binary format in C's <float.h> convention
 // ([c.limits]/C 5.2.4.2.2): `mant_dig` significand digits p (the hidden
 // bit included), `max_exp` = emax + 1 and `min_exp` = emin + 1, so the

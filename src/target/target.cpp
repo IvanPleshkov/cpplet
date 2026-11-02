@@ -180,6 +180,19 @@ bool split_triple(std::string_view triple, std::string_view& arch,
 
 }  // namespace
 
+const char* format_name(FloatFormat f) {
+    switch (f) {
+    case FloatFormat::IEEEHalf: return "IEEEHalf";
+    case FloatFormat::BFloat16: return "BFloat16";
+    case FloatFormat::IEEESingle: return "IEEESingle";
+    case FloatFormat::IEEEDouble: return "IEEEDouble";
+    case FloatFormat::X87DoubleExtended: return "X87DoubleExtended";
+    case FloatFormat::IEEEQuad: return "IEEEQuad";
+    case FloatFormat::PPCDoubleDouble: return "PPCDoubleDouble";
+    }
+    return "?";
+}
+
 std::uint16_t format_width_bits(FloatFormat f) {
     switch (f) {
     case FloatFormat::IEEEHalf: return 16;
