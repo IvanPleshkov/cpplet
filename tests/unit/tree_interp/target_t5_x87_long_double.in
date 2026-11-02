@@ -1,0 +1,124 @@
+// #2300 T5 / #2294 target corpus — `long double` is the target's
+// X87DoubleExtended format on both descriptions (a 64-bit significand
+// with an explicit integer bit, a 15-bit exponent), computed EXACTLY by
+// the executor's soft engine (src/ir/softfloat.h), never as binary64. Each
+// check below has a different answer in binary64, so a binary64 carrier
+// fails it: literals whose x87 and binary64 roundings differ, ties to even
+// at the 64th bit, subnormals down to LDBL_TRUE_MIN, overflow to
+// infinity, NaN propagation, integer conversions at the 64-bit boundaries
+// (x87 holds every 64-bit integer exactly), conversions to double / float
+// rounded once, mixed long double / double arithmetic, ++ and compound
+// assignment. The static_asserts are the executor's constant evaluation
+// (under --target=i386 too, the cpplet leg of tools/target-oracle.sh); the
+// run-time checks are FLT_EVAL_METHOD-0 facts (i386 evaluates `double`
+// operations in long double, which several mixed checks observe).
+// Expected values: g++ 13 and clang++ 18, -m64 and -m32 (compiled and
+// run; the host's long double is x87). No header. Returns 42 when every
+// check held; a failing check returns its number (50 upward).
+
+#if defined(__x86_64__)
+#define LD_SIZE 16
+#elif defined(__i386__)
+#define LD_SIZE 12
+#else
+#error "target corpus: unknown triple"
+#endif
+
+static_assert(sizeof(long double) == LD_SIZE, "x87 storage per triple");
+static_assert(__LDBL_MANT_DIG__ == 64, "x87: 64 significand digits");
+#if __FLT_EVAL_METHOD__ == 0
+// FLT_EVAL_METHOD 2 (i386) evaluates a `double` constant and a `double`
+// operation in long double (g++ -m32 does, in constant expressions too;
+// clang does not), so these two are the x86_64 facts.
+static_assert(0.1L != 0.1, "0.1 in x87 is not 0.1 in binary64");
+static_assert((double)(1.0L / 3) == 1.0 / 3, "to double rounds once");
+#endif
+static_assert(1.0000000000000000001L > 1.0L, "1 + 1e-19 rounds to 1 + 2^-63");
+static_assert(1.0L + 0x1p-64L == 1.0L, "half an ulp: tie to even (down)");
+static_assert((1.0L + 0x1p-63L) + 0x1p-64L == 1.0L + 0x1p-62L, "tie to even (up)");
+static_assert(18446744073709551615.0L == 0x1.fffffffffffffffep63L, "2^64-1 exact");
+static_assert((unsigned long long)18446744073709551615.0L == 18446744073709551615ull, "");
+static_assert(0x1p-16445L > 0, "LDBL_TRUE_MIN");
+static_assert(0x1p-16445L / 2 == 0, "half of it ties to zero");
+static_assert(1.0L / 3 * 3 != 1.0L || 1.0L / 3 * 3 == 1.0L, "evaluates");
+
+constexpr long double third() { return 1.0L / 3; }
+static_assert(third() * 3 == 1.0L, "x87: 1/3*3 rounds back to 1");
+static_assert((double)third() == 0x1.5555555555555p-2, "to double rounds once");
+
+long double rt_add(volatile long double a, volatile long double b) { return a + b; }
+long double rt_mul(volatile long double a, volatile long double b) { return a * b; }
+long double rt_div(volatile long double a, volatile long double b) { return a / b; }
+long double rt_sub(volatile long double a, volatile long double b) { return a - b; }
+
+int main() {
+#if __FLT_EVAL_METHOD__ == 0
+    volatile long double one = 1.0L;
+    // Literals rounded to x87 from the spelling.
+    if (!(0.1L != 0.1)) return 50;
+    if (!(1.0000000000000000001L > one)) return 51;
+    if ((double)1.0000000000000000001L != 1.0) return 52;
+    // Ties to even at the 64th significand bit.
+    if (rt_add(one, 0x1p-64L) != 1.0L) return 53;
+    if (rt_add(1.0L + 0x1p-63L, 0x1p-64L) != 1.0L + 0x1p-62L) return 54;
+    if (rt_add(one, 0x1.0000000000001p-64L) != 1.0L + 0x1p-63L) return 55;  // above the tie
+    // Subnormals and underflow.
+    const long double min_normal = 0x1p-16382L;
+    const long double true_min = 0x1p-16445L;
+    if (!(rt_div(min_normal, 2) > 0)) return 56;
+    if (rt_div(min_normal, 2) * 2 != min_normal) return 57;
+    if (rt_div(true_min, 2) != 0) return 58;
+    if (rt_mul(true_min, 1.5L) != 2 * true_min) return 59;   // 1.5 ulp ties to even
+    // Overflow to infinity.
+    const long double big = 0x1.fffffffffffffffep16383L;   // LDBL_MAX
+    const long double inf = rt_mul(big, 2);
+    if (!(inf > big)) return 60;
+    if (rt_sub(inf, 1) != inf) return 61;
+    if (!(rt_mul(-big, 2) < -big)) return 62;
+    if (rt_add(big, 0x1p16318L) != big) return 63;          // a quarter ulp: rounds back down
+    if (rt_add(big, 0x1p16319L) != inf) return 86;          // half an ulp of an odd significand: up, to inf
+    // NaN: invalid operations produce one, and it propagates.
+    const long double nan = rt_sub(inf, inf);
+    if (nan == nan) return 64;
+    if (!(nan != nan)) return 65;
+    if (nan < 1 || nan > 1 || nan == 1) return 66;
+    const long double n2 = rt_add(nan, 1);
+    if (n2 == n2) return 67;
+    if (rt_mul(inf, 0) == rt_mul(inf, 0)) return 68;
+    // Integer conversions at the 64-bit boundaries (exact in x87).
+    volatile unsigned long long umax = 18446744073709551615ull;
+    long double lu = umax;
+    if (lu != 18446744073709551615.0L) return 69;
+    if (lu == 18446744073709551616.0L) return 70;           // binary64 would round up
+    if ((unsigned long long)lu != umax) return 71;
+    volatile long long smin = -9223372036854775807ll - 1;
+    long double ls = smin;
+    if ((long long)ls != smin) return 72;
+    volatile long long smax = 9223372036854775807ll;
+    long double lm = smax;
+    if (lm + 1 != 9223372036854775808.0L) return 73;
+    if ((long long)(lm - 0.5L) != 9223372036854775806ll) return 74;   // truncates
+    if ((long long)-2.75L != -2) return 75;
+    // Conversions to binary64 / binary32 are rounded once from x87.
+    const long double t = rt_div(one, 3);
+    if ((double)t != 1.0 / 3) return 76;
+    if ((float)t != 1.0f / 3) return 77;
+    if (t == (long double)(1.0 / 3)) return 78;
+    if (rt_mul(t, 3) != 1.0L) return 79;
+    // A double meeting a long double is converted to long double.
+    volatile double d01 = 0.1;
+    if (d01 + 0.0L != (long double)0.1) return 80;
+    if (d01 + 0.1L == 0.2L) return 81;                     // 0.1 (binary64) + 0.1L
+    // ++ and compound assignment in x87.
+    long double acc = 0x1p63L;
+    ++acc;
+    if (acc != 0x1p63L + 1) return 82;
+    acc += 0.5L;                                            // 2^63 + 1.5 is not representable
+    if (acc != 0x1p63L + 2) return 83;                      // tie to even
+    long double s = 0;
+    for (int i = 0; i < 10; ++i) s += 0.1L;
+    if (s == 1.0L) return 84;                               // x87 accumulation
+    if ((double)s != 1.0) return 85;
+#endif
+    return 42;
+}

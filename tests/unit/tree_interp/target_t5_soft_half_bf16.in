@@ -1,0 +1,44 @@
+// #2300 T5 target corpus — `_Float16` (IEEE binary16) and `__bf16`
+// (bfloat16) are their own formats on both descriptions, computed by the
+// executor's soft engine like x87 (src/ir/softfloat.h), never as binary64:
+// conversions round once to 11 / 8 significand bits, ties to even, with
+// overflow to infinity and subnormals. Expected values: g++ 13 and
+// clang++ 18 at -m64 (compiled and run; neither accepts the types for
+// i386, so the checks are the x86_64 description's). Only conversions and
+// comparisons are checked: both compilers evaluate `_Float16` arithmetic
+// in float (excess precision), which a binary16 operation need not equal.
+// No header. Returns 42 when every check held; a failing check returns its
+// number (50 upward).
+
+#if defined(__x86_64__)
+// i386 (no SSE2 in the baseline): neither oracle accepts `_Float16` /
+// `__bf16` there, so the file is the x86_64 description's.
+_Float16 h(volatile float f) { return (_Float16)f; }
+__bf16 b(volatile float f) { return (__bf16)f; }
+
+#endif
+
+int main() {
+#if defined(__x86_64__)
+    // binary16: 11 significand bits.
+    if ((float)h(2049.0f) != 2048.0f) return 50;             // tie to even (down)
+    if ((float)h(2051.0f) != 2052.0f) return 51;             // tie to even (up)
+    if ((float)h(2049.5f) != 2050.0f) return 52;             // above the tie
+    if ((float)h(65504.0f) != 65504.0f) return 53;           // the largest finite
+    if (!((float)h(65520.0f) > 65504.0f)) return 54;         // rounds to infinity
+    if ((float)h(65519.0f) != 65504.0f) return 55;           // just below: finite
+    if ((float)h(0x1p-24f) != 0x1p-24f) return 56;           // the smallest subnormal
+    if ((float)h(0x1p-25f) != 0.0f) return 57;               // half of it: to zero
+    if ((float)h(0x1.8p-25f) != 0x1p-24f) return 58;         // above half
+    if ((float)h(0.1f) != 0.0999755859375f) return 59;
+    if (!(h(1.0f) < h(1.001f))) return 60;                   // 1 + 2^-10 > 1
+    if (h(1.0f) != h(1.0004f)) return 61;                    // below half an ulp
+    // bfloat16: 8 significand bits, binary32's exponent range.
+    if ((float)b(257.0f) != 256.0f) return 62;               // tie to even
+    if ((float)b(259.0f) != 260.0f) return 63;
+    if ((float)b(0.1f) != 0.10009765625f) return 64;
+    if ((float)b(3.0e38f) != 0x1.c400000000000p+127f) return 65;            // 3.004e38
+    if ((float)b(0x1p-133f) != 0x1p-133f) return 66;         // the smallest subnormal
+#endif
+    return 42;
+}
