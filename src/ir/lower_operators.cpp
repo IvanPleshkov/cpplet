@@ -2098,26 +2098,25 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                          || t->kind == TypeKind::Float);
         };
         const bool arith_operands = is_arith(elem_t) && is_arith(rhs_t);
-        // Usual arithmetic conversions, narrowed to what this IR
-        // models: a floating operand makes the operation floating.
-        // The bitwise / shift operators have integral operands only
-        // and never take the LHS out of its own type.
+        // [expr.ass]/7 + [expr.arith.conv]: `E1 op= E2` is `E1 = E1 op
+        // E2`, so the operation runs in the operands' COMMON type (the
+        // floating one, the wider of two floating types, the usual
+        // arithmetic conversions of two integers) and only the result is
+        // converted back to E1's type at the store below. Typing it with
+        // E1's own type converted E2 FIRST: `float op= double` rounded
+        // the RHS, and (#2300 T5, #2315) `b &= 2` on a `bool` made the 2
+        // `true` and kept `b`, `uc /= 300` on an `unsigned char` divided
+        // by 44 and `uc %= 256` by zero. A shift is the exception
+        // ([expr.shift]/1): its operands are promoted SEPARATELY and the
+        // result has the promoted left operand's type.
         TypePtr op_t = elem_t;
         if (arith_operands) {
-            const bool integral_only =
-                compound_op == BinOp::BitAnd || compound_op == BinOp::BitOr
-                || compound_op == BinOp::BitXor || compound_op == BinOp::BitShl
-                || compound_op == BinOp::BitShr || compound_op == BinOp::Mod;
-            // [expr.ass]/7 + [expr.arith.conv]/1.3: with a floating
-            // operand the operation runs in the operands' COMMON type —
-            // the floating one, or the wider of two floating types
-            // (`float op= double` computes in double; the result is
-            // narrowed to E1's type only at the store below). Typing it
-            // with E1's `float` rounded the RHS before the operation.
-            if (!integral_only && (rhs_t->kind == TypeKind::Float
-                                   || elem_t->kind == TypeKind::Float)) {
-                op_t = usual_arith_type(module_->types, module_->target.info, elem_t, rhs_t);
-            }
+            if (compound_op == BinOp::BitShl || compound_op == BinOp::BitShr)
+                op_t = promoted_int_type(module_->types, module_->target.info,
+                                         elem_t);
+            else
+                op_t = usual_arith_type(module_->types, module_->target.info,
+                                        elem_t, rhs_t);
         }
 
         // A scratch POINTER holding the compound assignment's
