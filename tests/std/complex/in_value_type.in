@@ -1,0 +1,34 @@
+// #2300 T5 review round 2 (B1) — complex<T>'s functions compute IN T:
+// complex<long double> through the x87 long double overloads (they went
+// through double: abs(1 + i) was sqrt(2.0) rounded to binary64), and
+// complex<float> through the float ones. Each value is compared with the
+// real function of T it is built from. g++ 13 / libstdc++ agree on every
+// check. Returns 42; a failing check returns its number (50 upward).
+#include <cmath>
+#include <complex>
+
+int main() {
+    using C = std::complex<long double>;
+    const C one_one(1.0L, 1.0L);
+    // 50..53: abs / arg / exp / log in x87
+    if (std::abs(one_one) != std::sqrt(2.0L)) return 50;
+    if (std::arg(one_one) != std::atan2(1.0L, 1.0L)) return 51;
+    if (std::exp(C(1.0L, 0.0L)).real() != std::exp(1.0L)) return 52;
+    if (std::log(C(2.0L, 0.0L)).real() != std::log(2.0L)) return 53;
+    // 54..57: polar, sqrt, the trigonometric and hyperbolic functions
+    if (std::polar(2.0L, 0.5L).real() != 2.0L * std::cos(0.5L)) return 54;
+    if (std::sqrt(C(4.0L, 0.0L)).real() != 2.0L) return 55;
+    if (std::sin(C(0.5L, 0.0L)).real() != std::sin(0.5L)) return 56;
+    if (std::cosh(C(0.25L, 0.0L)).real() != std::cosh(0.25L)) return 57;
+    // 58: the x87 result is not the binary64 one
+    if (std::abs(one_one) == (long double)std::sqrt(2.0)) return 58;
+    // 59..61: complex<float> in float
+    using F = std::complex<float>;
+    if (std::abs(F(1.0f, 1.0f)) != std::sqrt(2.0f)) return 59;
+    if (std::arg(F(1.0f, 2.0f)) != std::atan2(2.0f, 1.0f)) return 60;
+    if (std::exp(F(1.5f, 0.0f)).real() != std::exp(1.5f)) return 61;
+    // 62: proj of an infinite part
+    if (std::proj(C(__builtin_huge_vall(), -1.0L)).real() != __builtin_huge_vall()
+        || !std::signbit(std::proj(C(__builtin_huge_vall(), -1.0L)).imag())) return 62;
+    return 42;
+}

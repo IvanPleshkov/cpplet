@@ -1,0 +1,50 @@
+// #2300 T5 review round 2 (B2) — every <numbers> constant in all three
+// floating types is the value libstdc++ gives it on x86-64: spelled as a
+// long double literal, so pi_v<long double> is the x87 value of pi (it
+// was binary64's, an unsuffixed literal) and float / double round that
+// once. Expected values: g++ 13 printing each constant with %La / %a.
+// Returns 42; a failing check returns its number (50 upward).
+#include <numbers>
+
+int main() {
+    if (std::numbers::e_v<long double> != 0xa.df85458a2bb4a9bp-2L) return 50;
+    if (std::numbers::e_v<double> != 0x1.5bf0a8b145769p+1) return 51;
+    if (std::numbers::e_v<float> != 0x1.5bf0a8p+1f) return 52;
+    if (std::numbers::log2e_v<long double> != 0xb.8aa3b295c17f0bcp-3L) return 53;
+    if (std::numbers::log2e_v<double> != 0x1.71547652b82fep+0) return 54;
+    if (std::numbers::log2e_v<float> != 0x1.715476p+0f) return 55;
+    if (std::numbers::log10e_v<long double> != 0xd.e5bd8a937287195p-5L) return 56;
+    if (std::numbers::log10e_v<double> != 0x1.bcb7b1526e50ep-2) return 57;
+    if (std::numbers::log10e_v<float> != 0x1.bcb7b2p-2f) return 58;
+    if (std::numbers::pi_v<long double> != 0xc.90fdaa22168c235p-2L) return 59;
+    if (std::numbers::pi_v<double> != 0x1.921fb54442d18p+1) return 60;
+    if (std::numbers::pi_v<float> != 0x1.921fb6p+1f) return 61;
+    if (std::numbers::inv_pi_v<long double> != 0xa.2f9836e4e44152ap-5L) return 62;
+    if (std::numbers::inv_pi_v<double> != 0x1.45f306dc9c883p-2) return 63;
+    if (std::numbers::inv_pi_v<float> != 0x1.45f306p-2f) return 64;
+    if (std::numbers::inv_sqrtpi_v<long double> != 0x9.06eba8214db688dp-4L) return 65;
+    if (std::numbers::inv_sqrtpi_v<double> != 0x1.20dd750429b6dp-1) return 66;
+    if (std::numbers::inv_sqrtpi_v<float> != 0x1.20dd76p-1f) return 67;
+    if (std::numbers::ln2_v<long double> != 0xb.17217f7d1cf79acp-4L) return 68;
+    if (std::numbers::ln2_v<double> != 0x1.62e42fefa39efp-1) return 69;
+    if (std::numbers::ln2_v<float> != 0x1.62e43p-1f) return 70;
+    if (std::numbers::ln10_v<long double> != 0x9.35d8dddaaa8ac17p-2L) return 71;
+    if (std::numbers::ln10_v<double> != 0x1.26bb1bbb55516p+1) return 72;
+    if (std::numbers::ln10_v<float> != 0x1.26bb1cp+1f) return 73;
+    if (std::numbers::sqrt2_v<long double> != 0xb.504f333f9de6484p-3L) return 74;
+    if (std::numbers::sqrt2_v<double> != 0x1.6a09e667f3bcdp+0) return 75;
+    if (std::numbers::sqrt2_v<float> != 0x1.6a09e6p+0f) return 76;
+    if (std::numbers::sqrt3_v<long double> != 0xd.db3d742c265539ep-3L) return 77;
+    if (std::numbers::sqrt3_v<double> != 0x1.bb67ae8584caap+0) return 78;
+    if (std::numbers::sqrt3_v<float> != 0x1.bb67aep+0f) return 79;
+    if (std::numbers::inv_sqrt3_v<long double> != 0x9.3cd3a2c8198e269p-4L) return 80;
+    if (std::numbers::inv_sqrt3_v<double> != 0x1.279a74590331cp-1) return 81;
+    if (std::numbers::inv_sqrt3_v<float> != 0x1.279a74p-1f) return 82;
+    if (std::numbers::egamma_v<long double> != 0x9.3c467e37db0c7a5p-4L) return 83;
+    if (std::numbers::egamma_v<double> != 0x1.2788cfc6fb619p-1) return 84;
+    if (std::numbers::egamma_v<float> != 0x1.2788dp-1f) return 85;
+    if (std::numbers::phi_v<long double> != 0xc.f1bbcdcbfa53e0bp-3L) return 86;
+    if (std::numbers::phi_v<double> != 0x1.9e3779b97f4a8p+0) return 87;
+    if (std::numbers::phi_v<float> != 0x1.9e377ap+0f) return 88;
+    return 42;
+}

@@ -4,6 +4,8 @@
 
 #include "cstddef"
 #include "cstdio"
+#include "cstdlib"
+#include "cerrno"
 
 namespace std {
 
@@ -101,31 +103,47 @@ inline unsigned long long wcstoull(const wchar_t* str, wchar_t** str_end, int ba
 inline unsigned long wcstoul(const wchar_t* str, wchar_t** str_end, int base) {
     return (unsigned long)wcstoull(str, str_end, base);
 }
-inline double wcstod(const wchar_t* str, wchar_t** str_end) {
+// wcstod / wcstof / wcstold (C 7.29.4.1.1): the wide subject sequence is
+// the narrow one (its characters are all in the basic character set), so
+// it is narrowed and handed to the ONE exact conversion of std/cstdlib
+// (`__strtod_detail::__parse_as`: rounded once in the result's own
+// format — #2300 T5 review round 2, B3; this was a hand-rolled decimal
+// accumulator that rounded at every digit, and wcstold went through it).
+namespace __wcstod_detail {
+template<class F>
+inline F __wcsto(const wchar_t* str, wchar_t** str_end) {
     size_t i = 0;
-    while (str[i] == (wchar_t)' ' || str[i] == (wchar_t)'\t' || str[i] == (wchar_t)'\n') ++i;
-    bool neg = false;
-    if (str[i] == (wchar_t)'+') ++i;
-    else if (str[i] == (wchar_t)'-') { neg = true; ++i; }
-    double n = 0.0;
-    while (str[i] >= (wchar_t)'0' && str[i] <= (wchar_t)'9') {
-        n = n * 10.0 + (double)(str[i] - (wchar_t)'0');
-        ++i;
+    while (str[i] == (wchar_t)' ' || str[i] == (wchar_t)'\t' || str[i] == (wchar_t)'\n' ||
+           str[i] == (wchar_t)'\v' || str[i] == (wchar_t)'\f' || str[i] == (wchar_t)'\r') ++i;
+    size_t n = 0;
+    while (str[i + n] > (wchar_t)0 && str[i + n] < (wchar_t)128
+           && __strtod_detail::__subject_char((char)str[i + n])) ++n;
+    char* narrow = new char[n + 1];
+    for (size_t k = 0; k < n; ++k) narrow[k] = (char)str[i + k];
+    narrow[n] = '\0';
+    long long res[2] = {0, 0};
+    F v = __strtod_detail::__parse_as(static_cast<F*>(nullptr), narrow,
+                                      static_cast<long long>(n), res);
+    delete[] narrow;
+    if (res[0] == 0) {
+        if (str_end != nullptr) *str_end = const_cast<wchar_t*>(str);
+        return F(0);
     }
-    if (str[i] == (wchar_t)'.') {
-        ++i;
-        double frac = 0.1;
-        while (str[i] >= (wchar_t)'0' && str[i] <= (wchar_t)'9') {
-            n = n + (double)(str[i] - (wchar_t)'0') * frac;
-            frac = frac * 0.1;
-            ++i;
-        }
-    }
-    if (str_end != nullptr) *str_end = const_cast<wchar_t*>(str) + i;
-    return neg ? -n : n;
+    if (res[1] != 0) errno = ERANGE;
+    if (str_end != nullptr)
+        *str_end = const_cast<wchar_t*>(str) + i + static_cast<size_t>(res[0]);
+    return v;
 }
-inline float wcstof(const wchar_t* str, wchar_t** str_end) { return (float)wcstod(str, str_end); }
-inline long double wcstold(const wchar_t* str, wchar_t** str_end) { return (long double)wcstod(str, str_end); }
+}  // namespace __wcstod_detail
+inline double wcstod(const wchar_t* str, wchar_t** str_end) {
+    return __wcstod_detail::__wcsto<double>(str, str_end);
+}
+inline float wcstof(const wchar_t* str, wchar_t** str_end) {
+    return __wcstod_detail::__wcsto<float>(str, str_end);
+}
+inline long double wcstold(const wchar_t* str, wchar_t** str_end) {
+    return __wcstod_detail::__wcsto<long double>(str, str_end);
+}
 
 inline wchar_t* wcscpy(wchar_t* dest, const wchar_t* src) {
     wchar_t* d = dest;

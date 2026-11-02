@@ -217,25 +217,32 @@ template<class T> constexpr T norm(const complex<T>& z) {
 template<class T> constexpr complex<T> conj(const complex<T>& z) {
     return complex<T>(z.real(), 0 - z.imag());
 }
-// Free math fns on complex<T>. cmath calls go through `std::` and
-// the cast back to T uses `static_cast<T>` (both required to dodge
-// CB-124's "call target unresolved" / "unsupported statement kind"
-// for unqualified-call + C-style-cast in template bodies).
+// Free math fns on complex<T>, computed IN T (#2300 T5 review round 2,
+// B1): every real function is the std:: overload of T itself — for
+// complex<long double> the x87 one, for complex<float> the binary32 one —
+// never a detour through double. cmath calls go through `std::` and a
+// constant becomes T through `static_cast<T>` (both required to dodge
+// CB-124's "call target unresolved" / "unsupported statement kind" for
+// unqualified-call + C-style-cast in template bodies).
 template<class T> T abs(const complex<T>& z) {
-    double re = (double)z.real();
-    double im = (double)z.imag();
-    return static_cast<T>(std::sqrt(re * re + im * im));
+    return std::hypot(z.real(), z.imag());
 }
 template<class T> T arg(const complex<T>& z) {
-    return static_cast<T>(std::atan2((double)z.imag(), (double)z.real()));
+    return std::atan2(z.imag(), z.real());
 }
-// proj is identity for finite values (cpplet has no infinities to
-// project to the real axis).
-template<class T> complex<T> proj(const complex<T>& z) { return z; }
+// proj: a value with an infinite part projects to (inf, ±0)
+// ([complex.value.ops]/9, C G.6.4); every other value is itself.
+template<class T> complex<T> proj(const complex<T>& z) {
+    if (std::isinf(z.real()) || std::isinf(z.imag())) {
+        complex<T> r(__builtin_huge_vall(), std::copysign(static_cast<T>(0), z.imag()));
+        return r;
+    }
+    return z;
+}
 // polar(rho, theta) = rho * (cos(theta) + i*sin(theta))
 template<class T> complex<T> polar(const T& rho, const T& theta = T()) {
-    T c = static_cast<T>(std::cos((double)theta));
-    T s = static_cast<T>(std::sin((double)theta));
+    T c = std::cos(theta);
+    T s = std::sin(theta);
     T re = rho * c;
     T im = rho * s;
     complex<T> r(re, im);
@@ -244,9 +251,9 @@ template<class T> complex<T> polar(const T& rho, const T& theta = T()) {
 
 // e^z = e^re * (cos(im) + i*sin(im))
 template<class T> complex<T> exp(const complex<T>& z) {
-    T er = static_cast<T>(std::exp((double)z.real()));
-    T c = static_cast<T>(std::cos((double)z.imag()));
-    T s = static_cast<T>(std::sin((double)z.imag()));
+    T er = std::exp(z.real());
+    T c = std::cos(z.imag());
+    T s = std::sin(z.imag());
     T re = er * c;
     T im = er * s;
     complex<T> r(re, im);
@@ -254,13 +261,13 @@ template<class T> complex<T> exp(const complex<T>& z) {
 }
 // log(z) = log|z| + i*arg(z)
 template<class T> complex<T> log(const complex<T>& z) {
-    T lr = static_cast<T>(std::log((double)abs(z)));
+    T lr = std::log(abs(z));
     T ai = arg(z);
     complex<T> r(lr, ai);
     return r;
 }
 template<class T> complex<T> log10(const complex<T>& z) {
-    T ten_log = static_cast<T>(std::log(10.0));
+    T ten_log = std::log(static_cast<T>(10));
     complex<T> denom(ten_log, T());
     return log(z) / denom;
 }
@@ -279,9 +286,10 @@ template<class T> complex<T> pow(const T& x, const complex<T>& y) {
 template<class T> complex<T> sqrt(const complex<T>& z) {
     T r = abs(z);
     T t = arg(z);
-    T sr = static_cast<T>(std::sqrt((double)r));
-    T c = static_cast<T>(std::cos((double)t / 2));
-    T s = static_cast<T>(std::sin((double)t / 2));
+    T sr = std::sqrt(r);
+    T half = t / static_cast<T>(2);
+    T c = std::cos(half);
+    T s = std::sin(half);
     T re = sr * c;
     T im = sr * s;
     complex<T> out(re, im);
@@ -290,35 +298,35 @@ template<class T> complex<T> sqrt(const complex<T>& z) {
 
 // Trig identities via cmath sin/cos/sinh/cosh.
 template<class T> complex<T> sin(const complex<T>& z) {
-    double re = (double)z.real();
-    double im = (double)z.imag();
-    T r = static_cast<T>(std::sin(re) * std::cosh(im));
-    T i = static_cast<T>(std::cos(re) * std::sinh(im));
+    T re = z.real();
+    T im = z.imag();
+    T r = std::sin(re) * std::cosh(im);
+    T i = std::cos(re) * std::sinh(im);
     complex<T> out(r, i);
     return out;
 }
 template<class T> complex<T> cos(const complex<T>& z) {
-    double re = (double)z.real();
-    double im = (double)z.imag();
-    T r = static_cast<T>(std::cos(re) * std::cosh(im));
-    T i = static_cast<T>(T() - std::sin(re) * std::sinh(im));
+    T re = z.real();
+    T im = z.imag();
+    T r = std::cos(re) * std::cosh(im);
+    T i = T() - std::sin(re) * std::sinh(im);
     complex<T> out(r, i);
     return out;
 }
 template<class T> complex<T> tan(const complex<T>& z) { return sin(z) / cos(z); }
 template<class T> complex<T> sinh(const complex<T>& z) {
-    double re = (double)z.real();
-    double im = (double)z.imag();
-    T r = static_cast<T>(std::sinh(re) * std::cos(im));
-    T i = static_cast<T>(std::cosh(re) * std::sin(im));
+    T re = z.real();
+    T im = z.imag();
+    T r = std::sinh(re) * std::cos(im);
+    T i = std::cosh(re) * std::sin(im);
     complex<T> out(r, i);
     return out;
 }
 template<class T> complex<T> cosh(const complex<T>& z) {
-    double re = (double)z.real();
-    double im = (double)z.imag();
-    T r = static_cast<T>(std::cosh(re) * std::cos(im));
-    T i = static_cast<T>(std::sinh(re) * std::sin(im));
+    T re = z.real();
+    T im = z.imag();
+    T r = std::cosh(re) * std::cos(im);
+    T i = std::sinh(re) * std::sin(im);
     complex<T> out(r, i);
     return out;
 }
