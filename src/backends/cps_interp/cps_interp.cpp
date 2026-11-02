@@ -25,6 +25,7 @@
 #endif
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
+#include "ir/softmath.h"
 #include "ir/dump.h"
 
 namespace ir {
@@ -2574,6 +2575,63 @@ private:
                 res[1].payload = Wide::from_i64(static_cast<std::int64_t>(range_error));
                 res[1].set_indeterminate(false);
             }
+            return true;
+        }
+        if (nm == "__cpplet_ldmath" || nm == "__cpplet_ldmath_i") {
+            // signatures (#2300 T5 review B1):
+            //   long double __cpplet_ldmath(int op, long double a,
+            //       long double b, long double c, long long n)
+            //   long long __cpplet_ldmath_i(int op, long double a,
+            //       long double b, long long n)
+            // std/cmath's `long double` functions, computed in the
+            // target's `long double` FORMAT by ir/softmath.h (op = a
+            // SoftMathOp number; `_i` returns the integer result). Pure
+            // computation: no host needed, so constant evaluation works.
+            const bool ires = nm == "__cpplet_ldmath_i";
+            if (args.size() < (ires ? 4u : 5u)) return false;
+            const ::target::FloatKind ldk = ::target::FloatKind::LongDouble;
+            const ::target::FloatFormat ldf = tinfo().float_format(ldk);
+            if (float_carrier(ldf) == FloatCarrier::None)
+                refuse_float_kind(tinfo(), ldk, boom_fail());
+            const SoftFloat a = float_value_as_soft(args[1], ldf);
+            const SoftFloat b = float_value_as_soft(args[2], ldf);
+            const SoftFloat c = ires ? a : float_value_as_soft(args[3], ldf);
+            const std::int64_t n = to_int(args[ires ? 3 : 4]);
+            SoftMathResult r;
+            if (!soft_math(static_cast<int>(to_int(args[0])), a, b, c, n, r))
+                boom(std::string(nm) + ": unknown op "
+                     + std::to_string(to_int(args[0])));
+            if (ires) {
+                out = Value{};
+                out.type = fn.return_type;
+                out.payload = Wide::from_i64(r.i);
+            } else {
+                out = make_float_from_soft(tinfo(), fn.return_type, r.f, boom_fail());
+            }
+            return true;
+        }
+        if (nm == "__cpplet_format_long_double") {
+            // signature (#2300 T5 review B1):
+            //   long long __cpplet_format_long_double(long double v,
+            //       int conv, int prec, int flags, char* out, long long cap)
+            // The text of `v` IN ITS OWN FORMAT (ir/softfloat.h
+            // `soft_format`): conv 'e' 'f' 'g' 'a' with prec >= 0 is
+            // printf's %.<prec>L<conv>, prec < 0 the shortest round-trip
+            // form of that style (to_chars), conv 's' to_chars' plain
+            // shortest; flags = kSoftFmt*. Returns the full length.
+            if (args.size() < 6) return false;
+            const ::target::FloatKind ldk = ::target::FloatKind::LongDouble;
+            const ::target::FloatFormat ldf = tinfo().float_format(ldk);
+            if (float_carrier(ldf) == FloatCarrier::None)
+                refuse_float_kind(tinfo(), ldk, boom_fail());
+            const SoftFloat v = float_value_as_soft(args[0], ldf);
+            const std::string text = soft_format(
+                v, static_cast<char>(to_int(args[1])),
+                static_cast<int>(to_int(args[2])),
+                static_cast<unsigned>(to_int(args[3])));
+            out = Value{};
+            out.type = fn.return_type;
+            out.payload = Wide::from_i64(write_str(text, args[4], args[5]));
             return true;
         }
         if (nm == "__cpplet_env_get") {

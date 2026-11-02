@@ -32,6 +32,17 @@ extern "C" double __cpplet_parse_double(const char* text, long long len,
 extern "C" long double __cpplet_parse_long_double(const char* text,
                                                   long long len,
                                                   long long* result);
+// #2300 T5 review B1 — the converse: the text of a `long double` IN ITS
+// OWN FORMAT, exactly (the executor's ir/softfloat.h `soft_format`).
+// conv 'e' 'f' 'g' 'a' with prec >= 0: printf's %.<prec>L<conv>; prec < 0:
+// the shortest round-trip form of that style (to_chars(v, fmt)); conv 's':
+// to_chars(v)'s plain shortest. flags: 1 '#', 2 '+', 4 ' ', 8 uppercase,
+// 16 the "0x" prefix of %La, 32 a subnormal's raw significand (%La /
+// to_chars with a precision). Writes at most `cap` bytes to `out` and
+// returns the full length (the caller retries with more room).
+extern "C" long long __cpplet_format_long_double(long double v, int conv,
+                                                 int prec, int flags,
+                                                 char* out, long long cap);
 
 namespace std {
 

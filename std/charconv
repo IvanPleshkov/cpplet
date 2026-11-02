@@ -169,6 +169,27 @@ inline to_chars_result _double_to_chars(char* first, char* last, double value) {
     return r;
 }
 
+inline char _ld_conv(chars_format fmt) {
+    if (fmt == chars_format::scientific) return 'e';
+    if (fmt == chars_format::fixed) return 'f';
+    if (fmt == chars_format::hex) return 'a';
+    return 'g';
+}
+inline to_chars_result _ld_to_chars(char* first, char* last, long double value,
+                                    char conv, int prec, int flags) {
+    const ptrdiff_t cap = last - first;
+    const long long n = __cpplet_format_long_double(value, conv, prec, flags, first, cap);
+    to_chars_result r;
+    if (n > static_cast<long long>(cap)) {
+        r.ptr = last;
+        r.ec = errc::value_too_large;
+        return r;
+    }
+    r.ptr = first + n;
+    r.ec = static_cast<errc>(0);
+    return r;
+}
+
 }  // namespace __charconv_detail
 
 inline to_chars_result to_chars(char* first, char* last, float value) {
@@ -177,8 +198,13 @@ inline to_chars_result to_chars(char* first, char* last, float value) {
 inline to_chars_result to_chars(char* first, char* last, double value) {
     return __charconv_detail::_double_to_chars(first, last, value);
 }
+// `long double` ([charconv.to.chars]): exact, in its own format (#2300
+// T5 review B1) — plain: the shortest round-trip text, fixed or
+// scientific whichever is shorter; with a format: that style's shortest
+// form; with a precision: printf's %.<p>L<e|f|g|a> (a hexadecimal one
+// without "0x"). value_too_large when it does not fit [first, last).
 inline to_chars_result to_chars(char* first, char* last, long double value) {
-    return __charconv_detail::_double_to_chars(first, last, (double)value);
+    return __charconv_detail::_ld_to_chars(first, last, value, 's', -1, 0);
 }
 inline to_chars_result to_chars(char* first, char* last, float value, chars_format) {
     return __charconv_detail::_double_to_chars(first, last, (double)value);
@@ -186,8 +212,9 @@ inline to_chars_result to_chars(char* first, char* last, float value, chars_form
 inline to_chars_result to_chars(char* first, char* last, double value, chars_format) {
     return __charconv_detail::_double_to_chars(first, last, value);
 }
-inline to_chars_result to_chars(char* first, char* last, long double value, chars_format) {
-    return __charconv_detail::_double_to_chars(first, last, (double)value);
+inline to_chars_result to_chars(char* first, char* last, long double value, chars_format fmt) {
+    return __charconv_detail::_ld_to_chars(first, last, value,
+                                           __charconv_detail::_ld_conv(fmt), -1, 0);
 }
 inline to_chars_result to_chars(char* first, char* last, float value, chars_format, int) {
     return __charconv_detail::_double_to_chars(first, last, (double)value);
@@ -195,8 +222,12 @@ inline to_chars_result to_chars(char* first, char* last, float value, chars_form
 inline to_chars_result to_chars(char* first, char* last, double value, chars_format, int) {
     return __charconv_detail::_double_to_chars(first, last, value);
 }
-inline to_chars_result to_chars(char* first, char* last, long double value, chars_format, int) {
-    return __charconv_detail::_double_to_chars(first, last, (double)value);
+inline to_chars_result to_chars(char* first, char* last, long double value, chars_format fmt, int precision) {
+    // a negative precision is the default, 6 (libstdc++)
+    return __charconv_detail::_ld_to_chars(first, last, value,
+                                           __charconv_detail::_ld_conv(fmt),
+                                           precision < 0 ? 6 : precision,
+                                           fmt == chars_format::hex ? 32 : 0);
 }
 
 namespace __charconv_detail {

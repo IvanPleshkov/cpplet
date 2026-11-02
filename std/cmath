@@ -4,7 +4,115 @@
 
 #include "cstdint"
 
+// #2300 T5 review round 1 (B1): every `long double` function below is
+// computed IN `long double`'s format by the executor (ir/softmath.h —
+// exact operations on the encoding, and an extended-precision evaluator
+// for the transcendentals, rounded once; never through `double`). The
+// op numbers are ir/softmath.h's `SoftMathOp`: renumber both or neither.
+extern "C" long double __cpplet_ldmath(int op, long double a, long double b,
+                                       long double c, long long n);
+extern "C" long long __cpplet_ldmath_i(int op, long double a, long double b,
+                                       long long n);
+
 namespace std {
+
+namespace __cpplet_ldm {
+enum : int {
+    k_floor = 1,
+    k_ceil = 2,
+    k_trunc = 3,
+    k_round = 4,
+    k_rint = 5,
+    k_ldexp = 6,
+    k_frexp = 7,
+    k_logb = 8,
+    k_ilogb = 9,
+    k_modf = 10,
+    k_nextafter = 11,
+    k_sqrt = 12,
+    k_fma = 13,
+    k_fmod = 14,
+    k_remainder = 15,
+    k_remquo = 16,
+    k_copysign = 17,
+    k_fabs = 18,
+    k_fmin = 19,
+    k_fmax = 20,
+    k_fdim = 21,
+    k_fpclassify = 22,
+    k_signbit = 23,
+    k_lrint = 24,
+    k_lround = 25,
+    k_nextup = 26,
+    k_nextdown = 27,
+    k_fmaximum = 28,
+    k_fminimum = 29,
+    k_fmaximum_num = 30,
+    k_fminimum_num = 31,
+    k_fmaximum_mag = 32,
+    k_fminimum_mag = 33,
+    k_fmaximum_mag_num = 34,
+    k_fminimum_mag_num = 35,
+    k_nan = 36,
+    k_exp = 50,
+    k_exp2 = 51,
+    k_expm1 = 52,
+    k_log = 53,
+    k_log10 = 54,
+    k_log2 = 55,
+    k_log1p = 56,
+    k_pow = 57,
+    k_cbrt = 58,
+    k_hypot = 59,
+    k_hypot3 = 60,
+    k_sin = 61,
+    k_cos = 62,
+    k_tan = 63,
+    k_asin = 64,
+    k_acos = 65,
+    k_atan = 66,
+    k_atan2 = 67,
+    k_sinh = 68,
+    k_cosh = 69,
+    k_tanh = 70,
+    k_asinh = 71,
+    k_acosh = 72,
+    k_atanh = 73,
+    k_erf = 74,
+    k_erfc = 75,
+    k_tgamma = 76,
+    k_lgamma = 77,
+};
+inline long double m1(int op, long double a) { return __cpplet_ldmath(op, a, 0.0L, 0.0L, 0); }
+inline long double m2(int op, long double a, long double b) { return __cpplet_ldmath(op, a, b, 0.0L, 0); }
+inline long double m3(int op, long double a, long double b, long double c) { return __cpplet_ldmath(op, a, b, c, 0); }
+inline long double mn(int op, long double a, long long n) { return __cpplet_ldmath(op, a, 0.0L, 0.0L, n); }
+inline long long mi(int op, long double a, long long n) { return __cpplet_ldmath_i(op, a, 0.0L, n); }
+// nan(const char* s) = strtold("NAN(s)"): glibc's payload — the sequence
+// as strtoull(s, 0) when ALL of it is that number, else 0 (saturating).
+inline unsigned long long nan_payload(const char* s) {
+    if (s == nullptr || *s == 0) return 0;
+    unsigned base = 10;
+    const char* p = s;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { base = 16; p += 2; }
+    else if (p[0] == '0') base = 8;
+    if (*p == 0 && base == 16) return 0;
+    unsigned long long v = 0;
+    bool sat = false;
+    for (; *p; ++p) {
+        const char c = *p;
+        unsigned d = 99;
+        if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'z') d = (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'Z') d = (unsigned)(c - 'A' + 10);
+        if (d >= base) return 0;
+        const unsigned long long nv = v * base + d;
+        if ((nv - d) / base != v) sat = true;
+        v = nv;
+    }
+    return sat ? ~0ULL : v;
+}
+}  // namespace __cpplet_ldm
 
 // https://en.cppreference.com/w/cpp/numeric/math/float_t
 using float_t = float;
@@ -13,10 +121,10 @@ using double_t = double;
 // https://en.cppreference.com/w/cpp/numeric/math/fabs
 inline float abs(float x) { return x < 0 ? -x : x; }
 inline double abs(double x) { return x < 0 ? -x : x; }
-inline long double abs(long double x) { return x < 0 ? -x : x; }
+inline long double abs(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
 inline float fabs(float x) { return x < 0 ? -x : x; }
 inline double fabs(double x) { return x < 0 ? -x : x; }
-inline long double fabs(long double x) { return x < 0 ? -x : x; }
+inline long double fabs(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
 // Every double of magnitude >= 2^53 is already an exact integer, and
 // casting one to `long long` is UB once it passes 2^63. The functions
 // below that route through an integer quotient guard on this (#362).
@@ -52,7 +160,7 @@ inline double fmod(double x, double y) {
     return x < 0 ? -r : r;
 }
 inline float fmod(float x, float y) { return (float)fmod((double)x, (double)y); }
-inline long double fmod(long double x, long double y) { return (long double)fmod((double)x, (double)y); }
+inline long double fmod(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmod, x, y); }
 // IEEE 754 remainder: x - n*y where n = nearest int (round-half-even) to x/y.
 inline double remainder(double x, double y) {
     double q = x / y;
@@ -65,7 +173,7 @@ inline double remainder(double x, double y) {
     return x - (double)n * y;
 }
 inline float remainder(float x, float y) { return (float)remainder((double)x, (double)y); }
-inline long double remainder(long double x, long double y) { return (long double)remainder((double)x, (double)y); }
+inline long double remainder(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_remainder, x, y); }
 inline double remquo(double x, double y, int* quo) {
     double q = x / y;
     long long n = (long long)(q + (q >= 0 ? 0.5 : -0.5));
@@ -73,25 +181,31 @@ inline double remquo(double x, double y, int* quo) {
     return x - (double)n * y;
 }
 inline float remquo(float x, float y, int* quo) { return (float)remquo((double)x, (double)y, quo); }
-inline long double remquo(long double x, long double y, int* quo) { return (long double)remquo((double)x, (double)y, quo); }
+inline long double remquo(long double x, long double y, int* quo) {
+    *quo = (int)__cpplet_ldmath_i(__cpplet_ldm::k_remquo, x, y, 0);
+    return __cpplet_ldm::m2(__cpplet_ldm::k_remquo, x, y);
+}
 inline float fma(float x, float y, float z) { return x * y + z; }
 inline double fma(double x, double y, double z) { return x * y + z; }
-inline long double fma(long double x, long double y, long double z) { return x * y + z; }
+inline long double fma(long double x, long double y, long double z) { return __cpplet_ldm::m3(__cpplet_ldm::k_fma, x, y, z); }
 inline float fmax(float a, float b) { return a > b ? a : b; }
 inline double fmax(double a, double b) { return a > b ? a : b; }
-inline long double fmax(long double a, long double b) { return a > b ? a : b; }
+inline long double fmax(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmax, a, b); }
 inline float fmin(float a, float b) { return a < b ? a : b; }
 inline double fmin(double a, double b) { return a < b ? a : b; }
-inline long double fmin(long double a, long double b) { return a < b ? a : b; }
+inline long double fmin(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmin, a, b); }
 inline float fdim(float a, float b) { return a > b ? a - b : 0.0f; }
 inline double fdim(double a, double b) { return a > b ? a - b : 0.0; }
-inline long double fdim(long double a, long double b) { return a > b ? a - b : 0.0; }
-// cpplet runtime has no NaN representation, so these return 0.0 —
-// not a true NaN. Departure from [c.math.fpclass]: callers can't
-// detect "NaN" via the returned value. Provided for source-compat.
-inline double nan(const char*) { return 0.0; }
-inline float nanf(const char*) { return 0.0f; }
-inline long double nanl(const char*) { return (long double)0; }
+inline long double fdim(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fdim, a, b); }
+// A quiet NaN. `nanl` carries glibc's payload (strtold("NAN(s)"), #2300
+// T5); `nan` / `nanf` return the payload-free quiet NaN (their payload
+// lives in the low fraction bits a `long double` NaN does not reach —
+// a departure for a non-empty `s`).
+inline double nan(const char*) { return __builtin_nan(""); }
+inline float nanf(const char*) { return __builtin_nanf(""); }
+inline long double nanl(const char* s) {
+    return __cpplet_ldm::mn(__cpplet_ldm::k_nan, 0.0L, (long long)__cpplet_ldm::nan_payload(s));
+}
 
 // Helpers for transcendentals (Taylor series + range reduction).
 // Defined in namespace `std` rather than a `_detail` sub-namespace
@@ -141,13 +255,13 @@ inline double exp(double x) {
     return __cpplet_pow2_int(k) * __cpplet_exp_taylor(r);
 }
 inline float exp(float x) { return (float)exp((double)x); }
-inline long double exp(long double x) { return (long double)exp((double)x); }
+inline long double exp(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp, x); }
 inline double exp2(double x) { return exp(x * __cpplet_ln2); }
 inline float exp2(float x) { return (float)exp2((double)x); }
-inline long double exp2(long double x) { return (long double)exp2((double)x); }
+inline long double exp2(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp2, x); }
 inline double expm1(double x) { return exp(x) - 1.0; }
 inline float expm1(float x) { return (float)expm1((double)x); }
-inline long double expm1(long double x) { return (long double)expm1((double)x); }
+inline long double expm1(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_expm1, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/log
 // Scale `x` into [0.5, 1), `log(x) = k*ln(2) + log(1+u)` with
 // `log(1+u)` from the Mercator series.
@@ -162,20 +276,20 @@ inline double log(double x) {
     return ((double)k * __cpplet_ln2) + __cpplet_log_taylor(u);
 }
 inline float log(float x) { return (float)log((double)x); }
-inline long double log(long double x) { return (long double)log((double)x); }
+inline long double log(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log, x); }
 // `log10(x) = log(x) / log(10)`; same shape for log2.
 inline constexpr double __cpplet_ln10 = 2.302585092994046;
 inline double log10(double x) { return log(x) / __cpplet_ln10; }
 inline float log10(float x) { return (float)log10((double)x); }
-inline long double log10(long double x) { return (long double)log10((double)x); }
+inline long double log10(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log10, x); }
 inline double log2(double x) { return log(x) / __cpplet_ln2; }
 inline float log2(float x) { return (float)log2((double)x); }
-inline long double log2(long double x) { return (long double)log2((double)x); }
+inline long double log2(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log2, x); }
 // `log1p(x) = log(1 + x)`. For small x the direct form loses
 // precision; libm uses a specialised series. cpplet uses straight log.
 inline double log1p(double x) { return log(1.0 + x); }
 inline float log1p(float x) { return (float)log1p((double)x); }
-inline long double log1p(long double x) { return (long double)log1p((double)x); }
+inline long double log1p(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log1p, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/pow
 // `pow(x, y) = exp(y * log(x))` for `x > 0`. Integer-`y` fast path
@@ -196,7 +310,7 @@ inline double pow(double x, double y) {
     return exp(y * log(x));
 }
 inline float pow(float x, float y) { return (float)pow((double)x, (double)y); }
-inline long double pow(long double x, long double y) { return (long double)pow((double)x, (double)y); }
+inline long double pow(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_pow, x, y); }
 // https://en.cppreference.com/w/cpp/numeric/math/sqrt
 // Newton-Raphson iteration: `x_{n+1} = (x_n + a / x_n) / 2`.
 // Started from `x = a` the iteration is only quadratic once it is
@@ -234,7 +348,7 @@ inline double sqrt(double a) {
     return x * scale;
 }
 inline float sqrt(float a) { return (float)sqrt((double)a); }
-inline long double sqrt(long double a) { return (long double)sqrt((double)a); }
+inline long double sqrt(long double a) { return __cpplet_ldm::m1(__cpplet_ldm::k_sqrt, a); }
 // `cbrt(x) = sign(x) * pow(|x|, 1/3)` — preserves sign for negative inputs.
 inline double cbrt(double x) {
     if (x == 0.0) return 0.0;
@@ -242,17 +356,17 @@ inline double cbrt(double x) {
     return pow(x, 1.0 / 3.0);
 }
 inline float cbrt(float x) { return (float)cbrt((double)x); }
-inline long double cbrt(long double x) { return (long double)cbrt((double)x); }
+inline long double cbrt(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cbrt, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/hypot
 // Computes `sqrt(x*x + y*y)`. Standard requires overflow-safe
 // scaling for huge / tiny inputs; cpplet uses the straightforward
 // form which is fine for the moderate-range domain we exercise.
 inline double hypot(double x, double y) { return sqrt(x * x + y * y); }
 inline float hypot(float x, float y) { return (float)hypot((double)x, (double)y); }
-inline long double hypot(long double x, long double y) { return (long double)hypot((double)x, (double)y); }
+inline long double hypot(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }
 inline double hypot(double x, double y, double z) { return sqrt(x * x + y * y + z * z); }
 inline float hypot(float x, float y, float z) { return (float)hypot((double)x, (double)y, (double)z); }
-inline long double hypot(long double x, long double y, long double z) { return (long double)hypot((double)x, (double)y, (double)z); }
+inline long double hypot(long double x, long double y, long double z) { return __cpplet_ldm::m3(__cpplet_ldm::k_hypot3, x, y, z); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/sin
 // https://en.cppreference.com/w/cpp/numeric/math/sin
@@ -282,17 +396,17 @@ inline double sin(double x) {
     return __cpplet_sin_taylor(x);
 }
 inline float sin(float x) { return (float)sin((double)x); }
-inline long double sin(long double x) { return (long double)sin((double)x); }
+inline long double sin(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/cos
 // https://en.cppreference.com/w/cpp/numeric/math/cos
 // `cos(x) = sin(x + pi/2)`.
 inline double cos(double x) { return sin(x + __cpplet_pi / 2.0); }
 inline float cos(float x) { return (float)cos((double)x); }
-inline long double cos(long double x) { return (long double)cos((double)x); }
+inline long double cos(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cos, x); }
 // `tan(x) = sin(x) / cos(x)`.
 inline double tan(double x) { return sin(x) / cos(x); }
 inline float tan(float x) { return (float)tan((double)x); }
-inline long double tan(long double x) { return (long double)tan((double)x); }
+inline long double tan(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tan, x); }
 // `atan` via Taylor on reduced range. The naive series converges
 // as O(1/n) near |x|=1, so we use two reductions:
 //   1. `atan(x) = pi/2 - atan(1/x)` for |x| > 1
@@ -327,7 +441,7 @@ inline double atan(double x) {
     return __cpplet_atan_taylor(x);
 }
 inline float atan(float x) { return (float)atan((double)x); }
-inline long double atan(long double x) { return (long double)atan((double)x); }
+inline long double atan(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atan, x); }
 // `asin(x) = atan(x / sqrt(1 - x^2))` for |x| < 1; +/-pi/2 at the edges.
 inline double asin(double x) {
     if (x >= 1.0) return __cpplet_pi / 2.0;
@@ -335,11 +449,11 @@ inline double asin(double x) {
     return atan(x / sqrt(1.0 - x * x));
 }
 inline float asin(float x) { return (float)asin((double)x); }
-inline long double asin(long double x) { return (long double)asin((double)x); }
+inline long double asin(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asin, x); }
 // `acos(x) = pi/2 - asin(x)`.
 inline double acos(double x) { return __cpplet_pi / 2.0 - asin(x); }
 inline float acos(float x) { return (float)acos((double)x); }
-inline long double acos(long double x) { return (long double)acos((double)x); }
+inline long double acos(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acos, x); }
 // `atan2(y, x)` per [c.math]/13: 4-quadrant arctangent.
 inline double atan2(double y, double x) {
     if (x > 0.0) return atan(y / x);
@@ -353,7 +467,7 @@ inline double atan2(double y, double x) {
     return 0.0;
 }
 inline float atan2(float y, float x) { return (float)atan2((double)y, (double)x); }
-inline long double atan2(long double y, long double x) { return (long double)atan2((double)y, (double)x); }
+inline long double atan2(long double y, long double x) { return __cpplet_ldm::m2(__cpplet_ldm::k_atan2, y, x); }
 
 // Hyperbolic — defined in terms of exp/log per their canonical identities.
 inline double sinh(double x) {
@@ -362,14 +476,14 @@ inline double sinh(double x) {
     return (ex - enx) / 2.0;
 }
 inline float sinh(float x) { return (float)sinh((double)x); }
-inline long double sinh(long double x) { return (long double)sinh((double)x); }
+inline long double sinh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sinh, x); }
 inline double cosh(double x) {
     double ex = exp(x);
     double enx = exp(-x);
     return (ex + enx) / 2.0;
 }
 inline float cosh(float x) { return (float)cosh((double)x); }
-inline long double cosh(long double x) { return (long double)cosh((double)x); }
+inline long double cosh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cosh, x); }
 inline double tanh(double x) {
     // tanh(x) = (e^x - e^-x) / (e^x + e^-x). For large |x|, saturates.
     double ex = exp(x);
@@ -377,23 +491,23 @@ inline double tanh(double x) {
     return (ex - enx) / (ex + enx);
 }
 inline float tanh(float x) { return (float)tanh((double)x); }
-inline long double tanh(long double x) { return (long double)tanh((double)x); }
+inline long double tanh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tanh, x); }
 // Inverse hyperbolic via canonical log forms.
 inline double asinh(double x) { return log(x + sqrt(x * x + 1.0)); }
 inline float asinh(float x) { return (float)asinh((double)x); }
-inline long double asinh(long double x) { return (long double)asinh((double)x); }
+inline long double asinh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asinh, x); }
 inline double acosh(double x) {
     if (x < 1.0) return 0.0;
     return log(x + sqrt(x * x - 1.0));
 }
 inline float acosh(float x) { return (float)acosh((double)x); }
-inline long double acosh(long double x) { return (long double)acosh((double)x); }
+inline long double acosh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acosh, x); }
 inline double atanh(double x) {
     if (x <= -1.0 || x >= 1.0) return 0.0;
     return 0.5 * log((1.0 + x) / (1.0 - x));
 }
 inline float atanh(float x) { return (float)atanh((double)x); }
-inline long double atanh(long double x) { return (long double)atanh((double)x); }
+inline long double atanh(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atanh, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/erf
 // A&S 7.1.26 approximation. Max error ~1.5e-7 — good enough for V1.
@@ -416,10 +530,10 @@ inline double erf(double x) {
     return sign * y;
 }
 inline float erf(float x) { return (float)erf((double)x); }
-inline long double erf(long double x) { return (long double)erf((double)x); }
+inline long double erf(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erf, x); }
 inline double erfc(double x) { return 1.0 - erf(x); }
 inline float erfc(float x) { return (float)erfc((double)x); }
-inline long double erfc(long double x) { return (long double)erfc((double)x); }
+inline long double erfc(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erfc, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/tgamma
 // Lanczos approximation, g=7. For x < 0.5 use reflection formula
@@ -456,7 +570,7 @@ inline double tgamma(double x) {
     return ((sqrt_two_pi * pow(t, x + 0.5)) * exp(-t)) * a;
 }
 inline float tgamma(float x) { return (float)tgamma((double)x); }
-inline long double tgamma(long double x) { return (long double)tgamma((double)x); }
+inline long double tgamma(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/lgamma
 // log of |tgamma(x)|. Use Stirling for large x, log(|tgamma|) for small.
@@ -475,7 +589,7 @@ inline double lgamma(double x) {
     return (((((x - 0.5) * log(x)) - x) + (0.5 * ln_two_pi)) + series);
 }
 inline float lgamma(float x) { return (float)lgamma((double)x); }
-inline long double lgamma(long double x) { return (long double)lgamma((double)x); }
+inline long double lgamma(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/ceil
 inline double ceil(double x) {
@@ -485,7 +599,7 @@ inline double ceil(double x) {
     return (double)n;
 }
 inline float ceil(float x) { return (float)ceil((double)x); }
-inline long double ceil(long double x) { return (long double)ceil((double)x); }
+inline long double ceil(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/floor
 inline double floor(double x) {
     if (__cpplet_integral_magnitude(x)) return x;
@@ -494,30 +608,30 @@ inline double floor(double x) {
     return (double)n;
 }
 inline float floor(float x) { return (float)floor((double)x); }
-inline long double floor(long double x) { return (long double)floor((double)x); }
+inline long double floor(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_floor, x); }
 inline double trunc(double x) {
     if (__cpplet_integral_magnitude(x)) return x;
     return (double)(long long)x;
 }
 inline float trunc(float x) { return (float)trunc((double)x); }
-inline long double trunc(long double x) { return (long double)trunc((double)x); }
+inline long double trunc(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x); }
 inline double round(double x) {
     if (x >= 0) return floor(x + 0.5);
     return ceil(x - 0.5);
 }
 inline float round(float x) { return (float)round((double)x); }
-inline long double round(long double x) { return (long double)round((double)x); }
+inline long double round(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_round, x); }
 // `lround`/`llround` — round-half-away-from-zero, return integer.
 inline long lround(double x) {
     return (long)(x >= 0 ? x + 0.5 : x - 0.5);
 }
 inline long lround(float x) { return lround((double)x); }
-inline long lround(long double x) { return lround((double)x); }
+inline long lround(long double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 8 * (long long)sizeof(long)); }
 inline long long llround(double x) {
     return (long long)(x >= 0 ? x + 0.5 : x - 0.5);
 }
 inline long long llround(float x) { return llround((double)x); }
-inline long long llround(long double x) { return llround((double)x); }
+inline long long llround(long double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 64); }
 // `nearbyint`/`rint` — round to int using current rounding mode (default:
 // round-half-to-even). cpplet uses round-half-away-from-zero for simplicity.
 inline double nearbyint(double x) {
@@ -525,16 +639,16 @@ inline double nearbyint(double x) {
     return (double)(long long)(x >= 0 ? x + 0.5 : x - 0.5);
 }
 inline float nearbyint(float x) { return (float)nearbyint((double)x); }
-inline long double nearbyint(long double x) { return (long double)nearbyint((double)x); }
+inline long double nearbyint(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
 inline double rint(double x) { return nearbyint(x); }
 inline float rint(float x) { return (float)rint((double)x); }
-inline long double rint(long double x) { return (long double)rint((double)x); }
+inline long double rint(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }
 inline long lrint(double x) { return lround(x); }
 inline long lrint(float x) { return lrint((double)x); }
-inline long lrint(long double x) { return lrint((double)x); }
+inline long lrint(long double x) { return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 8 * (long long)sizeof(long)); }
 inline long long llrint(double x) { return llround(x); }
 inline long long llrint(float x) { return llrint((double)x); }
-inline long long llrint(long double x) { return llrint((double)x); }
+inline long long llrint(long double x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 64); }
 
 // `frexp(x, *exp)`: produces (m, e) such that x = m * 2^e, |m| in [0.5, 1).
 // Halve/double until in [0.5, 1) while tracking the exponent. Doesn't
@@ -549,11 +663,14 @@ inline double frexp(double x, int* exp) {
     return x < 0 ? -a : a;
 }
 inline float frexp(float x, int* exp) { return (float)frexp((double)x, exp); }
-inline long double frexp(long double x, int* exp) { return (long double)frexp((double)x, exp); }
+inline long double frexp(long double x, int* exp) {
+    *exp = (int)__cpplet_ldm::mi(__cpplet_ldm::k_frexp, x, 0);
+    return __cpplet_ldm::m1(__cpplet_ldm::k_frexp, x);
+}
 // ldexp(x, n) = x * 2^n. Composed via the existing exp2 helper.
 inline double ldexp(double x, int n) { return x * exp2((double)n); }
 inline float ldexp(float x, int n) { return (float)ldexp((double)x, n); }
-inline long double ldexp(long double x, int n) { return (long double)ldexp((double)x, n); }
+inline long double ldexp(long double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
 // modf(x, *iptr): splits into integer and fractional parts (same sign as x).
 inline double modf(double x, double* iptr) {
     double ipart = trunc(x);
@@ -566,19 +683,18 @@ inline float modf(float x, float* iptr) {
     return x - ipart;
 }
 inline long double modf(long double x, long double* iptr) {
-    long double ipart = trunc(x);
-    *iptr = ipart;
-    return x - ipart;
+    *iptr = __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x);
+    return __cpplet_ldm::m1(__cpplet_ldm::k_modf, x);
 }
 // scalbn(x, n) ≡ ldexp(x, n) for binary FLT_RADIX (the typical case).
 inline double scalbn(double x, int n) { return ldexp(x, n); }
 inline float scalbn(float x, int n) { return (float)ldexp((double)x, n); }
-inline long double scalbn(long double x, int n) { return (long double)ldexp((double)x, n); }
+inline long double scalbn(long double x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
 // scalbln is scalbn with `long` exponent; cpplet's ldexp takes int —
 // the long is narrowed (in practice the exponent fits in int range).
 inline double scalbln(double x, long n) { return ldexp(x, (int)n); }
 inline float scalbln(float x, long n) { return (float)ldexp((double)x, (int)n); }
-inline long double scalbln(long double x, long n) { return (long double)ldexp((double)x, (int)n); }
+inline long double scalbln(long double x, long n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }
 // ilogb(x) returns floor(log2(|x|)) as int. Derived from frexp:
 // frexp gives x = m·2^e with m ∈ [0.5, 1), so floor(log2|x|) = e-1.
 // x == 0 returns 0 (spec says FP_ILOGB0 / INT_MIN; cpplet has no
@@ -590,10 +706,10 @@ inline int ilogb(double x) {
     return e - 1;
 }
 inline int ilogb(float x) { return ilogb((double)x); }
-inline int ilogb(long double x) { return ilogb((double)x); }
+inline int ilogb(long double x) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_ilogb, x, 0); }
 inline double logb(double x) { return (double)ilogb(x); }
 inline float logb(float x) { return (float)ilogb(x); }
-inline long double logb(long double x) { return (long double)ilogb(x); }
+inline long double logb(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_logb, x); }
 // nextafter(x, y): the next representable value of x's type in the
 // direction of y. Computed via 1 ulp ≈ 2^(ilogb(x) - 52). Subnormals
 // (cpplet has none) and ±inf/NaN not handled. For x == 0 we step
@@ -613,7 +729,7 @@ inline float nextafter(float x, float y) {
     return (float)nextafter((double)x, (double)y);
 }
 inline long double nextafter(long double x, long double y) {
-    return (long double)nextafter((double)x, (double)y);
+    return __cpplet_ldm::m2(__cpplet_ldm::k_nextafter, x, y);
 }
 // nexttoward differs from nextafter only in that y is long double.
 // C 7.12.11.4: the direction is decided by comparing x with y IN `long
@@ -630,7 +746,7 @@ inline float nexttoward(float x, long double y) {
                                            : -(float)__builtin_huge_val());
 }
 inline long double nexttoward(long double x, long double y) {
-    return (long double)nextafter((double)x, (double)y);
+    return __cpplet_ldm::m2(__cpplet_ldm::k_nextafter, x, y);
 }
 // https://en.cppreference.com/w/cpp/numeric/math/copysign
 // Returns a value with the magnitude of `x` and the sign of `y`.
@@ -639,36 +755,44 @@ inline double copysign(double x, double y) {
     return y < 0 ? -mag : mag;
 }
 inline float copysign(float x, float y) { return (float)copysign((double)x, (double)y); }
-inline long double copysign(long double x, long double y) { return (long double)copysign((double)x, (double)y); }
+inline long double copysign(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); }
 
-// FP classification: cpplet's runtime never produces NaN, infinity,
-// or subnormals (division-by-zero traps; no signalling intrinsics
-// build non-finite values). Treat every finite-or-zero input as
-// FP_NORMAL/FP_ZERO; isnan/isinf return false unconditionally.
-// Per the standard the classification macros are at global scope.
-
-// Match FP_ZERO (0) / FP_NORMAL (4) macro values declared below.
-inline int fpclassify(float v) { return v == 0.0f ? 0 : 4; }
-inline int fpclassify(double v) { return v == 0.0 ? 0 : 4; }
-inline int fpclassify(long double v) { return v == (long double)0 ? 0 : 4; }
-inline bool isfinite(float) { return true; }
-inline bool isfinite(double) { return true; }
-inline bool isfinite(long double) { return true; }
-inline bool isinf(float) { return false; }
-inline bool isinf(double) { return false; }
-inline bool isinf(long double) { return false; }
-inline bool isnan(float) { return false; }
-inline bool isnan(double) { return false; }
-inline bool isnan(long double) { return false; }
-inline bool isnormal(float v) { return v != 0.0f; }
-inline bool isnormal(double v) { return v != 0.0; }
-inline bool isnormal(long double v) { return v != (long double)0; }
-inline bool signbit(float v) { return v < 0.0f; }
-inline bool signbit(double v) { return v < 0.0; }
-inline bool signbit(long double v) { return v < (long double)0; }
-// Per [c.math]: these are spec'd to avoid spurious FE_INVALID when
-// either arg is NaN. cpplet's runtime never produces NaN, so the
-// builtin operators behave identically.
+// FP classification (#2300 T5 review B1): the executor's floating
+// values are real IEEE / x87 values — infinities, NaNs, signed zeros and
+// subnormals included — so each is classified from its encoding: a
+// `float` / `double` is converted to `long double` (exact: x87 holds
+// every binary32 / binary64 value, a NaN stays a NaN with its sign) and
+// classified there, a value below the type's own smallest normal being
+// its subnormal. The FP_* values are the macros at the end of this file.
+inline int fpclassify(long double v) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_fpclassify, v, 0); }
+inline int fpclassify(double v) {
+    const int c = fpclassify((long double)v);
+    if (c == 4 && (v < 0 ? -v : v) < __DBL_MIN__) return 3;
+    return c;
+}
+inline int fpclassify(float v) {
+    const int c = fpclassify((long double)v);
+    if (c == 4 && (v < 0 ? -v : v) < __FLT_MIN__) return 3;
+    return c;
+}
+inline bool isfinite(float v) { const int c = fpclassify(v); return c != 1 && c != 2; }
+inline bool isfinite(double v) { const int c = fpclassify(v); return c != 1 && c != 2; }
+inline bool isfinite(long double v) { const int c = fpclassify(v); return c != 1 && c != 2; }
+inline bool isinf(float v) { return fpclassify(v) == 1; }
+inline bool isinf(double v) { return fpclassify(v) == 1; }
+inline bool isinf(long double v) { return fpclassify(v) == 1; }
+inline bool isnan(float v) { return fpclassify(v) == 2; }
+inline bool isnan(double v) { return fpclassify(v) == 2; }
+inline bool isnan(long double v) { return fpclassify(v) == 2; }
+inline bool isnormal(float v) { return fpclassify(v) == 4; }
+inline bool isnormal(double v) { return fpclassify(v) == 4; }
+inline bool isnormal(long double v) { return fpclassify(v) == 4; }
+inline bool signbit(long double v) { return __cpplet_ldm::mi(__cpplet_ldm::k_signbit, v, 0) != 0; }
+inline bool signbit(double v) { return signbit((long double)v); }
+inline bool signbit(float v) { return signbit((long double)v); }
+// [c.math.fpclass]: quiet comparisons — false (not an error) for an
+// unordered pair, which is what the executor's relational operators
+// give a NaN operand.
 inline bool isgreater(float a, float b) { return a > b; }
 inline bool isgreater(double a, double b) { return a > b; }
 inline bool isgreaterequal(float a, float b) { return a >= b; }
@@ -679,10 +803,15 @@ inline bool islessequal(float a, float b) { return a <= b; }
 inline bool islessequal(double a, double b) { return a <= b; }
 inline bool islessgreater(float a, float b) { return a < b || a > b; }
 inline bool islessgreater(double a, double b) { return a < b || a > b; }
-// isunordered(a, b) is true iff at least one is NaN. cpplet has no
-// NaNs, so always false.
-inline bool isunordered(float, float) { return false; }
-inline bool isunordered(double, double) { return false; }
+inline bool isgreater(long double a, long double b) { return a > b; }
+inline bool isgreaterequal(long double a, long double b) { return a >= b; }
+inline bool isless(long double a, long double b) { return a < b; }
+inline bool islessequal(long double a, long double b) { return a <= b; }
+inline bool islessgreater(long double a, long double b) { return a < b || a > b; }
+// isunordered(a, b): at least one is a NaN.
+inline bool isunordered(float a, float b) { return isnan(a) || isnan(b); }
+inline bool isunordered(double a, double b) { return isnan(a) || isnan(b); }
+inline bool isunordered(long double a, long double b) { return isnan(a) || isnan(b); }
 
 // --- C++17 special mathematical functions ---
 // All return `double`. Reference: [sf.cmath]. V1: textbook recurrences
@@ -1171,7 +1300,7 @@ inline double nextup(double x) {
     return x + eps;
 }
 inline float nextup(float x) { return (float)nextup((double)x); }
-inline long double nextup(long double x) { return (long double)nextup((double)x); }
+inline long double nextup(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_nextup, x); }
 // https://en.cppreference.com/w/cpp/numeric/math/nextdown
 inline double nextdown(double x) {
     double ax = x < 0 ? -x : x;
@@ -1180,26 +1309,26 @@ inline double nextdown(double x) {
     return x - eps;
 }
 inline float nextdown(float x) { return (float)nextdown((double)x); }
-inline long double nextdown(long double x) { return (long double)nextdown((double)x); }
+inline long double nextdown(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_nextdown, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/fmaximum
 // fmaximum: NaN-propagating max. cpplet has no NaN → just max.
 inline double fmaximum(double a, double b) { return a > b ? a : b; }
 inline float fmaximum(float a, float b) { return a > b ? a : b; }
-inline long double fmaximum(long double a, long double b) { return a > b ? a : b; }
+inline long double fmaximum(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmaximum, a, b); }
 // https://en.cppreference.com/w/cpp/numeric/math/fminimum
 inline double fminimum(double a, double b) { return a < b ? a : b; }
 inline float fminimum(float a, float b) { return a < b ? a : b; }
-inline long double fminimum(long double a, long double b) { return a < b ? a : b; }
+inline long double fminimum(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fminimum, a, b); }
 // https://en.cppreference.com/w/cpp/numeric/math/fmaximum_num
 // fmaximum_num / fminimum_num: NaN-quiet — treat NaN as missing. cpplet
 // no NaN, equivalent to fmaximum / fminimum.
 inline double fmaximum_num(double a, double b) { return a > b ? a : b; }
 inline float fmaximum_num(float a, float b) { return a > b ? a : b; }
-inline long double fmaximum_num(long double a, long double b) { return a > b ? a : b; }
+inline long double fmaximum_num(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmaximum_num, a, b); }
 inline double fminimum_num(double a, double b) { return a < b ? a : b; }
 inline float fminimum_num(float a, float b) { return a < b ? a : b; }
-inline long double fminimum_num(long double a, long double b) { return a < b ? a : b; }
+inline long double fminimum_num(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fminimum_num, a, b); }
 // https://en.cppreference.com/w/cpp/numeric/math/fmaximum_mag
 // _mag variants: compare by |a|, |b|; tie-break by max/min.
 inline double fmaximum_mag(double a, double b) {
@@ -1210,7 +1339,7 @@ inline double fmaximum_mag(double a, double b) {
     return a > b ? a : b;
 }
 inline float fmaximum_mag(float a, float b) { return (float)fmaximum_mag((double)a, (double)b); }
-inline long double fmaximum_mag(long double a, long double b) { return (long double)fmaximum_mag((double)a, (double)b); }
+inline long double fmaximum_mag(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmaximum_mag, a, b); }
 inline double fminimum_mag(double a, double b) {
     double aa = a < 0 ? -a : a;
     double ab = b < 0 ? -b : b;
@@ -1219,35 +1348,35 @@ inline double fminimum_mag(double a, double b) {
     return a < b ? a : b;
 }
 inline float fminimum_mag(float a, float b) { return (float)fminimum_mag((double)a, (double)b); }
-inline long double fminimum_mag(long double a, long double b) { return (long double)fminimum_mag((double)a, (double)b); }
+inline long double fminimum_mag(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fminimum_mag, a, b); }
 inline double fmaximum_mag_num(double a, double b) { return fmaximum_mag(a, b); }
 inline float fmaximum_mag_num(float a, float b) { return fmaximum_mag(a, b); }
-inline long double fmaximum_mag_num(long double a, long double b) { return fmaximum_mag(a, b); }
+inline long double fmaximum_mag_num(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmaximum_mag_num, a, b); }
 inline double fminimum_mag_num(double a, double b) { return fminimum_mag(a, b); }
 inline float fminimum_mag_num(float a, float b) { return fminimum_mag(a, b); }
-inline long double fminimum_mag_num(long double a, long double b) { return fminimum_mag(a, b); }
+inline long double fminimum_mag_num(long double a, long double b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fminimum_mag_num, a, b); }
 
 // C-suffix variants — just forward to the `double` overload with cast.
 inline float sinf(float x) { return (float)sin((double)x); }
-inline long double sinl(long double x) { return (long double)sin((double)x); }
+inline long double sinl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); }
 inline float cosf(float x) { return (float)cos((double)x); }
-inline long double cosl(long double x) { return (long double)cos((double)x); }
+inline long double cosl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cos, x); }
 inline float tanf(float x) { return (float)tan((double)x); }
-inline long double tanl(long double x) { return (long double)tan((double)x); }
+inline long double tanl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tan, x); }
 inline float expf(float x) { return (float)exp((double)x); }
-inline long double expl(long double x) { return (long double)exp((double)x); }
+inline long double expl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp, x); }
 inline float logf(float x) { return (float)log((double)x); }
-inline long double logl(long double x) { return (long double)log((double)x); }
+inline long double logl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log, x); }
 inline float sqrtf(float x) { return (float)sqrt((double)x); }
-inline long double sqrtl(long double x) { return (long double)sqrt((double)x); }
+inline long double sqrtl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sqrt, x); }
 inline float powf(float x, float y) { return (float)pow((double)x, (double)y); }
-inline long double powl(long double x, long double y) { return (long double)pow((double)x, (double)y); }
+inline long double powl(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_pow, x, y); }
 inline float fabsf(float x) { return x < 0 ? -x : x; }
-inline long double fabsl(long double x) { return x < 0 ? -x : x; }
+inline long double fabsl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }
 inline float ceilf(float x) { return (float)ceil((double)x); }
-inline long double ceill(long double x) { return (long double)ceil((double)x); }
+inline long double ceill(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); }
 inline float floorf(float x) { return (float)floor((double)x); }
-inline long double floorl(long double x) { return (long double)floor((double)x); }
+inline long double floorl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_floor, x); }
 inline float lerpf(float a, float b, float t) noexcept { return a + (t * (b - a)); }
 inline long double lerpl(long double a, long double b, long double t) noexcept { return a + (t * (b - a)); }
 

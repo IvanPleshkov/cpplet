@@ -199,4 +199,10 @@ CPPLET=$cpplet CPPLET_UNTYPED_STRICT=${CPPLET_UNTYPED_STRICT-1} \
 echo "soft x87 engine (tools/softfloat-oracle.sh):"
 tools/softfloat-oracle.sh | sed 's/^/  /'
 [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+
+# T5 review B1: the soft <cmath> — exact ops and specials bit for bit
+# against glibc's x87 libm, the transcendentals' ulp error against mpmath.
+echo "soft <cmath> (tools/softmath-oracle.sh):"
+tools/softmath-oracle.sh | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 exit $status

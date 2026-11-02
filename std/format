@@ -550,7 +550,54 @@ inline string __fmt_format(short v, const __fmt_spec& spec) { return __fmt_int_l
 inline string __fmt_format(unsigned short v, const __fmt_spec& spec) { return __fmt_uint_ull((unsigned long long)v, spec); }
 inline string __fmt_format(float v, const __fmt_spec& spec) { return __fmt_double((double)v, spec); }
 inline string __fmt_format(double v, const __fmt_spec& spec) { return __fmt_double(v, spec); }
-inline string __fmt_format(long double v, const __fmt_spec& spec) { return __fmt_double((double)v, spec); }
+// `long double` ([format.string.std]), exact in its own format (#2300 T5
+// review B1): no type — to_chars(v) (with a precision, its 'g' form); a /
+// A — to_chars(v, hex[, p]); e / f / g (6 by default) — to_chars(v, fmt,
+// p); upper-case types spell "INF" / "NAN" / "E" / "P" / hex digits.
+// '#' keeps a decimal point (and %g's trailing zeros); '0' pads after the
+// sign, never a non-finite value.
+inline string __fmt_long_double(long double v, const __fmt_spec& spec) {
+    char t = spec.type;
+    int prec = spec.precision;
+    int flags = 0;
+    if (spec.sign == '+') flags |= 2;
+    else if (spec.sign == ' ') flags |= 4;
+    if (spec.alt) flags |= 1;
+    if (t == 'A' || t == 'E' || t == 'F' || t == 'G') flags |= 8;
+    char conv = 'g';
+    if (t == 0) conv = prec < 0 ? 's' : 'g';
+    else if (t == 'a' || t == 'A') { conv = 'a'; if (prec >= 0) flags |= 32; }
+    else if (t == 'e' || t == 'E') { conv = 'e'; if (prec < 0) prec = 6; }
+    else if (t == 'f' || t == 'F') { conv = 'f'; if (prec < 0) prec = 6; }
+    else if (t == 'g' || t == 'G') { conv = 'g'; if (prec < 0) prec = 6; }
+    char small[96];
+    long long n = __cpplet_format_long_double(v, conv, prec, flags, small, 96);
+    string s;
+    if (n <= 96) s = string(small, (size_t)n);
+    else {
+        s = string((size_t)n, '\0');
+        __cpplet_format_long_double(v, conv, prec, flags, &s[0], n);
+    }
+    size_t lead = (!s.empty() && (s[0] == '-' || s[0] == '+' || s[0] == ' ')) ? 1 : 0;
+    bool finite = true;
+    for (size_t i = lead; i < s.size(); ++i)
+        if (s[i] == 'n' || s[i] == 'N' || s[i] == 'i' || s[i] == 'I') finite = false;
+    if (spec.alt && finite && (conv == 's' || conv == 'e' || conv == 'f')) {
+        bool point = false;
+        size_t ex = s.size();
+        for (size_t i = lead; i < s.size(); ++i) {
+            if (s[i] == '.') point = true;
+            if (s[i] == 'e' || s[i] == 'E') { ex = i; break; }
+        }
+        if (!point) s = s.substr(0, ex) + "." + s.substr(ex);
+    }
+    if (spec.zero && spec.align == 0 && finite && spec.width > (int)s.size()) {
+        s = s.substr(0, lead) + string((size_t)(spec.width - (int)s.size()), '0') + s.substr(lead);
+        return s;
+    }
+    return __fmt_pad(s, spec, '>');
+}
+inline string __fmt_format(long double v, const __fmt_spec& spec) { return __fmt_long_double(v, spec); }
 inline string __fmt_format(bool v, const __fmt_spec& spec) {
     if (spec.type == 'd' || spec.type == 'x' || spec.type == 'X' ||
         spec.type == 'o' || spec.type == 'b' || spec.type == 'B') {

@@ -48,11 +48,12 @@ int main() {
     double n4 = std::nexttoward(2.0, 3.0L);
     if (n4 <= 2.0) return 15;
 
-    // nan returns 0 in cpplet (no NaN representation).
+    // nan returns a quiet NaN (#2300 T5: the executor's values are real
+    // IEEE values; this used to pin a 0.0 stand-in).
     double nz = std::nan("");
-    if (nz != 0.0) return 16;
+    if (!std::isnan(nz) || nz == nz) return 16;
     float nzf = std::nanf("");
-    if (nzf != 0.0f) return 17;
+    if (!std::isnan(nzf) || nzf == nzf) return 17;
 
     return 0;
 }

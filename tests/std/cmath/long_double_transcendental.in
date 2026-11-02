@@ -1,0 +1,150 @@
+// #2300 T5 review round 1 (B1) — the `long double` transcendentals of
+// <cmath> are computed IN x87 double-extended (the executor's
+// extended-precision evaluator, src/ir/softtrans.cpp, rounded once), not
+// through `double`. Each expected value is the CORRECTLY ROUNDED x87
+// result, computed with mpmath at 600 bits (the reference of
+// tools/softmath-oracle.py) and spelled as an exact hexadecimal literal;
+// the arguments are exact x87 values too. Through binary64 every check
+// fails (53 bits). Hard cases: a huge trigonometric argument (2^16000,
+// Payne-Hanek), arguments next to pi and pi/2, subnormal and near-max
+// results of exp / cosh / tgamma, the erfc tail at 100, a zero of lgamma
+// and lgamma next to 1. Then edge semantics (Annex F / glibc): poles,
+// domain errors (which NaN: glibc's x87 sign), signed zeros, infinities.
+#include <cmath>
+
+int main() {
+    // 50: exp(1.0) = 2.71828182845904523536
+    if (std::exp(0x8000000000000000p-63L) != 0xadf85458a2bb4a9bp-62L) return 50;
+    // 51: exp(-11355.5) = 2.33889511932563737314e-4932
+    if (std::exp(-0xb16e000000000000p-50L) != 0x590b8716326fa3c1p-16445L) return 51;
+    // 52: exp(11356.5) = 1.162207662070283274314e+4932
+    if (std::exp(0xb172000000000000p-50L) != 0xfa13dba329dd768dp16320L) return 52;
+    // 53: exp2(-16444.5) = 5.155090615544252870256e-4951
+    if (std::exp2(-0x8079000000000000p-49L) != 0x1p-16445L) return 53;
+    // 54: expm1(9.31322574615e-10) = 9.313225750491593847538e-10
+    if (std::expm1(0x8000000000000000p-93L) != 0x8000000100000001p-93L) return 54;
+    // 55: expm1(-0.75) = -0.527633447258985292862
+    if (std::expm1(-0xc000000000000000p-64L) != -0x8712fc5040ca06b4p-64L) return 55;
+    // 56: log(3.0) = 1.098612288668109691395
+    if (std::log(0xc000000000000000p-62L) != 0x8c9f53d5681854bbp-63L) return 56;
+    // 57: log10(2.0) = 0.3010299956639811952137
+    if (std::log10(0x8000000000000000p-62L) != 0x9a209a84fbcff799p-65L) return 57;
+    // 58: log2(10.0) = 3.32192809488736234787
+    if (std::log2(0xa000000000000000p-60L) != 0xd49a784bcd1b8afep-62L) return 58;
+    // 59: log1p(9.09494701773e-13) = 9.094947017725146476088e-13
+    if (std::log1p(0x8000000000000000p-103L) != 0xffffffffff800000p-104L) return 59;
+    // 60: pow(3.0, 0.5) = 1.732050807568877293527
+    if (std::pow(0xc000000000000000p-62L, 0x8000000000000000p-64L) != 0xddb3d742c265539ep-63L) return 60;
+    // 61: pow(2.5, -1000.5) = 7.261416097238728269306e-399
+    if (std::pow(0xa000000000000000p-62L, -0xfa20000000000000p-54L) != 0xaa2ec934a92c057fp-1386L) return 61;
+    // 62: cbrt(10.0) = 2.154434690031883721759
+    if (std::cbrt(0xa000000000000000p-60L) != 0x89e24209c3827654p-62L) return 62;
+    // 63: hypot(3.0, 4.0) = 5.0
+    if (std::hypot(0xc000000000000000p-62L, 0x8000000000000000p-61L) != 0xa000000000000000p-61L) return 63;
+    // 64: sin(3.01946933724e+4816) = 0.6992458822072964750244
+    if (std::sin(0x8000000000000000p15937L) != 0xb301c733f168e24ep-64L) return 64;
+    // 65: cos(1.26765060023e+30) = 0.4891786569747214499058
+    if (std::cos(0x8000000000000000p37L) != 0xfa759ffb371b6697p-65L) return 65;
+    // 66: tan(10000000000.0) = -0.5583496378112418465619
+    if (std::tan(0x9502f90000000000p-30L) != -0x8ef0007a21fa82f2p-64L) return 66;
+    // 67: sin(3.14159265359) = -5.016557612668332023557e-20
+    if (std::sin(0xc90fdaa22168c235p-62L) != -0xece675d1fc8f8cbbp-128L) return 67;
+    // 68: cos(1.57079632679) = -2.508278806334166011779e-20
+    if (std::cos(0xc90fdaa22168c235p-63L) != -0xece675d1fc8f8cbbp-129L) return 68;
+    // 69: asin(0.5) = 0.5235987755982988730771
+    if (std::asin(0x8000000000000000p-64L) != 0x860a91c16b9b2c23p-64L) return 69;
+    // 70: acos(-0.75) = 2.418858405776377627284
+    if (std::acos(-0xc000000000000000p-64L) != 0x9ace937c9db6192bp-62L) return 70;
+    // 71: atan(1000.0) = 1.569796327128229752565
+    if (std::atan(0xfa00000000000000p-54L) != 0xc8ef160732c5e60ap-63L) return 71;
+    // 72: atan2(-1.0, -2.0) = -2.677945044588987122248
+    if (std::atan2(-0x8000000000000000p-63L, -0x8000000000000000p-62L) != -0xab63739cbfad72ccp-62L) return 72;
+    // 73: sinh(0.5) = 0.5210953054937473616224
+    if (std::sinh(0x8000000000000000p-64L) != 0x8566807f31dcb652p-64L) return 73;
+    // 74: cosh(11357.0) = 9.580782467129712829928e+4931
+    if (std::cosh(0xb174000000000000p-50L) != 0xce2773666cc8cc68p16320L) return 74;
+    // 75: tanh(0.25) = 0.2449186624037091292778
+    if (std::tanh(0x8000000000000000p-65L) != 0xfacbf534d0e42f8ap-66L) return 75;
+    // 76: asinh(-3.0) = -1.818446459232066823484
+    if (std::asinh(-0xc000000000000000p-62L) != -0xe8c2da83f6e06ff0p-63L) return 76;
+    // 77: acosh(1.0) = 6.585445079827192466595e-10
+    if (std::acosh(0x8000000000000002p-63L) != 0xb504f333f9de6484p-94L) return 77;
+    // 78: atanh(0.75) = 0.9729550745276566525527
+    if (std::atanh(0xc000000000000000p-64L) != 0xf913957192d2baa3p-64L) return 78;
+    // 79: erf(0.5) = 0.5204998778130465376827
+    if (std::erf(0x8000000000000000p-64L) != 0x853f7ae0c76e915fp-64L) return 79;
+    // 80: erf(3.5) = 0.9999992569016276585873
+    if (std::erf(0xe000000000000000p-62L) != 0xfffff3886ab2f394p-64L) return 80;
+    // 81: erfc(5.0) = 1.537459794428034850188e-12
+    if (std::erfc(0xa000000000000000p-61L) != 0xd860d3acfbb9c49bp-103L) return 81;
+    // 82: erfc(100.0) = 6.405961424921732039021e-4346
+    if (std::erfc(0xc800000000000000p-57L) != 0xbf54533bddd43962p-14498L) return 82;
+    // 83: erfc(-1.5) = 1.966105146475310727067
+    if (std::erfc(-0xc000000000000000p-63L) != 0xfba9555c4deb7ec8p-63L) return 83;
+    // 84: tgamma(0.5) = 1.772453850905516027298
+    if (std::tgamma(0x8000000000000000p-64L) != 0xe2dfc48da77b553dp-63L) return 84;
+    // 85: tgamma(-0.5) = -3.544907701811032054596
+    if (std::tgamma(-0x8000000000000000p-64L) != -0xe2dfc48da77b553dp-62L) return 85;
+    // 86: tgamma(1755.25) = 1.281000626610771460748e+4931
+    if (std::tgamma(0xdb68000000000000p-53L) != 0xdc82d375e9100cf2p16317L) return 86;
+    // 87: tgamma(-170.5) = -3.31273952153860731481e-308
+    if (std::tgamma(-0xaa80000000000000p-56L) != -0xbe91ba6fe6d3ce39p-1085L) return 87;
+    // 88: lgamma(-2.45702473822) = 5.619192358950096450913e-17
+    if (std::lgamma(-0x9d3fe4b007c36000p-62L) != 0x8191db68ff4366a1p-117L) return 88;
+    // 89: lgamma(1.23023192216e+903) = 2.55696513292030029627e+906
+    if (std::lgamma(0x8000000000000000p2937L) != 0x81e7108e022b759dp2948L) return 89;
+    // 90: lgamma(1.0) = -6.258184778789068581905e-20
+    if (std::lgamma(0x8000000000000001p-63L) != -0x93c467e37db0c7a3p-127L) return 90;
+
+    // ---- edge semantics -------------------------------------------------
+    const long double inf = __builtin_huge_vall();
+    // 91: a domain error is a NaN, with glibc's sign: log(-1) +nan,
+    // sqrt(-1) / acosh(0.5) / sin(inf) the x87 real indefinite (-nan)
+    if (!std::isnan(std::log(-1.0L)) || std::signbit(std::log(-1.0L))) return 91;
+    // 92
+    if (!std::isnan(std::sqrt(-1.0L)) || !std::signbit(std::sqrt(-1.0L))) return 92;
+    // 93
+    if (!std::isnan(std::acosh(0.5L)) || !std::signbit(std::acosh(0.5L))) return 93;
+    // 94
+    if (!std::isnan(std::sin(inf)) || !std::signbit(std::cos(-inf))) return 94;
+    // 95: poles
+    if (std::log(0.0L) != -inf || std::tgamma(-0.0L) != -inf || std::tgamma(0.0L) != inf) return 95;
+    // 96
+    if (std::lgamma(-3.0L) != inf || std::lgamma(0.0L) != inf || std::atanh(-1.0L) != -inf) return 96;
+    // 97: tgamma of a negative integer is a domain error (+nan)
+    if (!std::isnan(std::tgamma(-3.0L)) || std::signbit(std::tgamma(-3.0L))) return 97;
+    // 98: pow's Annex F table
+    if (std::pow(-0.0L, -3.0L) != -inf || std::pow(-0.0L, -2.0L) != inf) return 98;
+    // 99
+    if (!std::signbit(std::pow(-0.0L, 3.0L)) || std::signbit(std::pow(-0.0L, 2.0L))) return 99;
+    // 100
+    if (std::pow(-1.0L, inf) != 1.0L || std::pow(std::nanl(""), 0.0L) != 1.0L
+        || std::pow(1.0L, std::nanl("")) != 1.0L) return 100;
+    // 101
+    if (std::pow(0.5L, -inf) != inf || std::pow(-inf, -3.0L) != 0.0L
+        || !std::signbit(std::pow(-inf, -3.0L)) || std::pow(-inf, 3.0L) != -inf) return 101;
+    // 102: x < 0 to a non-integer power: -nan
+    if (!std::isnan(std::pow(-8.0L, 1.0L / 3)) || !std::signbit(std::pow(-8.0L, 1.0L / 3))) return 102;
+    // 103: atan2's signed zeros
+    if (std::atan2(0.0L, -0.0L) != 0xc90fdaa22168c235p-62L || !std::signbit(std::atan2(-0.0L, 0.0L))) return 103;
+    // 104: odd functions keep a signed zero
+    if (!std::signbit(std::sin(-0.0L)) || !std::signbit(std::tanh(-0.0L)) || !std::signbit(std::erf(-0.0L))
+        || !std::signbit(std::cbrt(-0.0L)) || !std::signbit(std::expm1(-0.0L))) return 104;
+    // 105: limits at infinity
+    if (std::erfc(-inf) != 2.0L || std::erf(-inf) != -1.0L || std::tanh(inf) != 1.0L
+        || std::atan(-inf) != -0xc90fdaa22168c235p-63L || std::exp(-inf) != 0.0L) return 105;
+    // 106: hypot(inf, nan) = inf; a NaN otherwise propagates
+    if (std::hypot(inf, std::nanl("")) != inf || !std::isnan(std::hypot(1.0L, std::nanl("")))) return 106;
+    // 107: overflow and underflow
+    if (std::exp(11357.0L) != inf || std::exp(-11400.0L) != 0.0L || std::tgamma(1756.0L) != inf) return 107;
+    // 108: tgamma far below zero underflows to a signed zero, the sign of
+    // Gamma: negative on (-3001, -3000), positive on (-3002, -3001)
+    if (std::tgamma(-3000.5L) != 0.0L || !std::signbit(std::tgamma(-3000.5L))
+        || std::signbit(std::tgamma(-3001.5L))) return 108;
+    // 109: exact results: integral powers, logs of powers, exp2 of integers
+    if (std::pow(3.0L, 40.0L) != 12157665459056928801.0L || std::log2(0x1p-16000L) != -16000.0L
+        || std::exp2(-16445.0L) != 0x1p-16445L || std::exp2(-16446.0L) != 0.0L) return 109;
+    // 110: lgamma(1) = lgamma(2) = +0, tgamma of an integer is exact
+    if (std::lgamma(1.0L) != 0.0L || std::signbit(std::lgamma(2.0L)) || std::tgamma(21.0L) != 2432902008176640000.0L) return 110;
+    return 42;
+}

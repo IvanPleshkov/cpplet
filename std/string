@@ -1446,7 +1446,16 @@ inline string to_string(double v) {
     return r;
 }
 inline string to_string(float v)       { return to_string((double)v); }
-inline string to_string(long double v) { return to_string((double)v); }
+// [string.conversions]/7: as if by sprintf("%Lf") — in `long double`'s
+// own format (#2300 T5 review B1), however long.
+inline string to_string(long double v) {
+    char small[64];
+    long long n = __cpplet_format_long_double(v, 'f', 6, 0, small, 64);
+    if (n <= 64) return string(small, (size_t)n);
+    string r((size_t)n, '\0');
+    __cpplet_format_long_double(v, 'f', 6, 0, &r[0], n);
+    return r;
+}
 
 int stoi(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }
 long stol(const wstring& s, size_t* pos = nullptr, int base = 10) { throw 0; }

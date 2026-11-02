@@ -111,7 +111,7 @@ public:
     }
     basic_ostream& operator<<(float v) { return __put_floating(static_cast<double>(v)); }
     basic_ostream& operator<<(double v) { return __put_floating(v); }
-    basic_ostream& operator<<(long double v) { return __put_floating(static_cast<double>(v)); }
+    basic_ostream& operator<<(long double v) { return __put_long_double(v); }
     // `%p`. cpplet does not expose host addresses (reproducible test
     // output): a null pointer prints `0x0`, any other `0x?`.
     basic_ostream& operator<<(const void* p) {
@@ -264,6 +264,42 @@ private:
         }
         int split = (buf[0] == '-' || buf[0] == '+') ? 1 : 0;
         return __put_chars(buf, len, split);
+    }
+
+    // [ostream.inserters.arithmetic] for `long double`: num_put's
+    // printf conversion in the "C" locale — %.<precision>Lg / Lf / Le, and
+    // %La for fixed | scientific; showpos '+', showpoint '#', uppercase
+    // — computed in `long double`'s own format (#2300 T5 review B1).
+    basic_ostream& __put_long_double(long double v) {
+        ios_base::fmtflags fl = this->flags();
+        ios_base::fmtflags ff = fl & ios_base::floatfield;
+        int flags = 0;
+        if ((fl & ios_base::showpoint) != 0) flags |= 1;
+        if ((fl & ios_base::showpos) != 0) flags |= 2;
+        if ((fl & ios_base::uppercase) != 0) flags |= 8;
+        int prec = static_cast<int>(this->precision());
+        if (prec < 0) prec = 6;
+        char conv = 'g';
+        if (ff == ios_base::fixed) conv = 'f';
+        else if (ff == ios_base::scientific) conv = 'e';
+        else if (ff == (ios_base::fixed | ios_base::scientific)) {
+            conv = 'a';
+            prec = -1;
+            flags |= 16 | 32;
+        }
+        char small[128];
+        long long n = __cpplet_format_long_double(v, conv, prec, flags, small, 128);
+        int split = 0;
+        if (n <= 128) {
+            split = (small[0] == '-' || small[0] == '+') ? 1 : 0;
+            return __put_chars(small, static_cast<int>(n), split);
+        }
+        char* big = new char[static_cast<unsigned long>(n)];
+        __cpplet_format_long_double(v, conv, prec, flags, big, n);
+        split = (big[0] == '-' || big[0] == '+') ? 1 : 0;
+        __put_chars(big, static_cast<int>(n), split);
+        delete[] big;
+        return *this;
     }
 
 protected:
