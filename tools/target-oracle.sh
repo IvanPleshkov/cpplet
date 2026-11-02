@@ -193,4 +193,10 @@ echo "target corpus under cpplet (tools/target-corpus-cpplet.sh):"
 CPPLET=$cpplet CPPLET_UNTYPED_STRICT=${CPPLET_UNTYPED_STRICT-1} \
     tools/target-corpus-cpplet.sh | sed 's/^/  /'
 [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+
+# T5: the soft x87 engine bit-for-bit against the host's x87 long double
+# (skipped, and passing, on a host without one).
+echo "soft x87 engine (tools/softfloat-oracle.sh):"
+tools/softfloat-oracle.sh | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 exit $status
