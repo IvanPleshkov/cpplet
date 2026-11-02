@@ -2205,10 +2205,13 @@ IrNodePtr Lowerer::finish_scalar_functional_cast(IrNodePtr inner,
         // (stored in `unsigned int`, promoting to `int`) has to carry
         // `unsigned int`, and `E1(u)` the enumeration's promotion.
         || (to_int && from_int && from != target)
-        // #1834 — fp -> fp of another kind: `float(d)` rounds to
-        // single precision at the backend's Convert (a relabel kept
-        // every bit of the double).
-        || (to_fp && from_fp && from->float_.kind != target->float_.kind);
+        // #1834 — fp -> fp: `float(d)` rounds to single precision at
+        // the backend's Convert (a relabel kept every bit of the
+        // double). #2300 T5: of the SAME kind too — a cast removes any
+        // extra range and precision an evaluation method above 0 left
+        // in the value (C 6.3.1.8/2, [expr.pre]/6): `double(1.0 / 3)`
+        // under i386's FLT_EVAL_METHOD 2 is a binary64 value.
+        || (to_fp && from_fp);
     if (needs_convert) {
         auto cv = make_node(IrKind::Convert, n);
         cv->type = target;

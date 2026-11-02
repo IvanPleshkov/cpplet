@@ -1,0 +1,20 @@
+(Module
+  (Function third constexpr
+    (Returns (Float double))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Div
+            (FloatConst 1)
+            (IntConst 3))))))
+  (Function main
+    (Returns (Int int))
+    (Body
+      (Block
+        (Return
+          (IntConst 42)))))
+  (GlobalVar d_third (Float double)
+    (BinaryOp Div
+      (FloatConst 1)
+      (IntConst 3)))
+  (Entry main))

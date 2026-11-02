@@ -1,0 +1,10 @@
+// #2300 T5 review N6 — [bit.cast]/1: `__builtin_bit_cast(To, from)` needs
+// sizeof(To) == sizeof(From). Both are asked of the target's layout:
+// `long double` is 16 bytes on x86_64 (the x87 80 bits plus padding), so
+// casting it to an 8-byte integer is ill-formed; so is a double to a
+// 4-byte unsigned. g++ 13 and clang++ 18 reject both lines; cpplet
+// diagnoses each at its line, and a same-size cast is accepted.
+unsigned long long a = __builtin_bit_cast(unsigned long long, 1.0L);
+unsigned b = __builtin_bit_cast(unsigned, 1.0);
+unsigned long long ok = __builtin_bit_cast(unsigned long long, 1.0);
+int main() { return 42; }

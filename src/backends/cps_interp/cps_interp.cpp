@@ -802,6 +802,10 @@ struct Shared {
     // compares. Name char blocks live in `string_pool` alongside the
     // literal blocks.
     std::unordered_map<std::string, Value*> typeinfo_cells;
+    // #2300 T5 — a soft-format literal's value, parsed from its spelling
+    // ONCE per run (the decimal conversion is an arbitrary-precision
+    // division; a literal in a loop must not repeat it).
+    std::unordered_map<const IrNode*, SoftFloat> soft_literals;
     std::vector<std::unique_ptr<Value>> typeinfo_pool;
     std::int64_t typeinfo_next_id = 1;
     // Issue #452 — element count of every contiguous block the
@@ -1891,6 +1895,19 @@ private:
         Value out; out.type = t;
         if (!t) { out = v; out.type = t; return out; }
         const FailFn& fail = boom_fail();
+        if (bitcast && from && from->kind == TypeKind::Float) {
+            // #2300 T5 — the object representation is the VALUE of the
+            // source's type: a `double` carrying excess precision (an
+            // x87 payload under FLT_EVAL_METHOD 2) is rounded to binary64
+            // first, as storing it would.
+            ::target::FloatFormat pf;
+            if (float_payload_format(v, pf)
+                && pf != tinfo().float_format(from->float_.kind)) {
+                Value rounded;
+                if (convert_scalar(tinfo(), v, nullptr, from, rounded, boom_fail()))
+                    return convert(rounded, t, true, from);
+            }
+        }
         if (bitcast) {
             // The object representation of a floating value of format
             // IEEESingle / IEEEDouble is its 32 / 64 encoding bits; an
@@ -1957,7 +1974,8 @@ private:
         }
         if (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
             || t->kind == TypeKind::Float) {
-            if (convert_scalar(tinfo(), v, from, t, out, fail)) return out;
+            if (convert_scalar(tinfo(), v, from, t, out, fail, eval_mode()))
+                return out;
             out = Value{}; out.type = t;
         }
         out.payload = v.payload;
@@ -2031,6 +2049,64 @@ private:
             }
         }
         return convert(v, t);
+    }
+
+    // #2300 T5 — a floating literal's value. It is EVALUATED in the
+    // target's evaluation format (C 5.2.4.2.2/9: FLT_EVAL_METHOD 2
+    // evaluates "all operations and constants" of `float` / `double` in
+    // `long double`, 1 those of `float` in `double`), so on i386 `0.1`
+    // carries the x87 value of 0.1 under its `double` type until a
+    // binding point or a cast rounds it. A value in a format the spelling
+    // can say more precisely than binary64 (x87 `long double`, or the
+    // excess format) is read from the SPELLING, rounded once, and cached
+    // per literal (the decimal conversion is an arbitrary-precision
+    // division — B3 of the T5 review: a literal in a loop re-parsed it).
+    Value float_const_value(const IrNode& n) {
+        const ::target::TargetInfo& ti = tinfo();
+        const ::target::FloatKind tk = n.type->float_.kind;
+        ::target::FloatKind ek = tk;
+        if (ti.flt_eval_method == 2
+            && (tk == ::target::FloatKind::Float || tk == ::target::FloatKind::Double))
+            ek = ::target::FloatKind::LongDouble;
+        if (ti.flt_eval_method == 1 && tk == ::target::FloatKind::Float)
+            ek = ::target::FloatKind::Double;
+        const ::target::FloatFormat ef = ti.float_format(ek);
+        const FloatCarrier car = float_carrier(ef);
+        if (car == FloatCarrier::None) refuse_float_kind(ti, ek, boom_fail());
+        if (ek == tk && car != FloatCarrier::Soft)
+            return make_float_value(ti, n.type, n.float_value, boom_fail());
+        SoftFloat x;
+        if (!n.text.empty()) {
+            auto it = shared_->soft_literals.find(&n);
+            if (it == shared_->soft_literals.end()) {
+                SoftFloat parsed;
+                if (!soft_parse(n.text, ef, parsed))
+                    boom("floating literal `" + std::string(n.text)
+                         + "` has no value in its format");
+                it = shared_->soft_literals.emplace(&n, parsed).first;
+            }
+            x = it->second;
+        } else {
+            // A synthesised constant: its binary64 value, exactly.
+            std::uint64_t b = 0;
+            std::memcpy(&b, &n.float_value, sizeof b);
+            x = soft_from_ieee(ef, b, soft_binary64_params(),
+                               ::target::FloatFormat::IEEEDouble);
+        }
+        Value v;
+        v.type = n.type;   // the literal's type; the payload may be wider
+        if (car == FloatCarrier::Soft) {
+            v.payload = x;
+        } else if (car == FloatCarrier::Double) {
+            const std::uint64_t b = soft_ieee_bits(x, soft_params(ef));
+            double d = 0; std::memcpy(&d, &b, sizeof d);
+            v.payload = d;
+        } else {
+            const std::uint32_t b = static_cast<std::uint32_t>(soft_ieee_bits(x, soft_params(ef)));
+            float f = 0; std::memcpy(&f, &b, sizeof f);
+            v.payload = f;
+        }
+        return v;
     }
 
     void push(Ctrl c) { ctrl_.push_back(std::move(c)); }
@@ -5500,17 +5576,15 @@ private:
             || std::holds_alternative<SoftFloat>(p.slot->payload);
         if (is_float_slot && st && st->kind == TypeKind::Float) {
             const Value prev = narrow_arith(*p.slot, st);
-            Value next; next.type = st;
-            if (auto* f = std::get_if<float>(&prev.payload))
-                next.payload = static_cast<float>(*f + static_cast<float>(delta));
-            else if (auto* d = std::get_if<double>(&prev.payload))
-                next.payload = *d + static_cast<double>(delta);
-            else if (auto* x = std::get_if<SoftFloat>(&prev.payload))
-                next.payload = soft_add(x->fmt, *x,
-                                        soft_from_wide(x->fmt, Wide::from_i64(delta), true),
-                                        false);
-            else
-                refuse_float_format(tinfo(), st, fail);
+            // `x + 1` through THE binary operation (T5 review N10): the
+            // same format dispatch, evaluation method and constant-mode
+            // rules as `x += 1`; then stored, i.e. rounded to x's type.
+            Value one;
+            one.payload = Wide::from_i64(delta);   // an untyped integer: signed
+            const Value sum = apply_bin_op(module_->target, BinOp::Add, prev, one,
+                                           st, nullptr, st, eval_mode(), fail);
+            Value next = narrow_arith(sum, st);
+            next.type = st;
             *p.slot = next;
             Value out; out.payload = (is_pre ? next : prev).payload;   // a fresh value: no slot bits
             out.type = resultType;
@@ -6208,19 +6282,11 @@ private:
             // binary32 (the lexer parsed it as one), a `long double`
             // one is refused until its format has an implementation.
             case IrKind::FloatConst:
-                // A soft format (x87 `long double`) reads the literal's
-                // SPELLING, rounded once to the format: its binary64
-                // reading would already have lost the extra digits.
-                if (n.type && n.type->kind == TypeKind::Float && !n.text.empty()
-                    && float_carrier_of(tinfo(), n.type) == FloatCarrier::Soft) {
-                    SoftFloat x;
-                    if (!soft_parse(n.text, tinfo().float_format(n.type->float_.kind), x))
-                        boom("floating literal `" + std::string(n.text)
-                             + "` has no value in its format");
-                    reg_ = Value{};
-                    reg_.type = n.type;
-                    reg_.payload = x;
-                } else if (n.type && n.type->kind == TypeKind::Float) {
+                if (n.type && n.type->kind == TypeKind::Float) {
+                    reg_ = float_const_value(n);
+                    return;
+                }
+                if (n.type && n.type->kind == TypeKind::Float) {
                     reg_ = make_float_value(
                         tinfo(), n.type, n.float_value,
                         boom_fail());

@@ -1,0 +1,52 @@
+// #2300 T5 target corpus — the target's evaluation method in constant
+// evaluation. x86_64 publishes FLT_EVAL_METHOD 0 (every operation and
+// constant in its own type); i386 publishes 2 (x87: "all operations and
+// constants" of `float` / `double` in `long double` — C 5.2.4.2.2/9), and
+// cpplet's executor evaluates constants and operations that way, rounding
+// the excess away at every binding point and cast (C 6.3.1.8/2): a cast
+// or conversion to the SAME type strips it, a `double` object holds a
+// binary64 value, and `__builtin_bit_cast` sees binary64 bits.
+//
+// The oracles disagree on i386: g++ -m32 applies the method in constant
+// expressions too (constants and operations); clang -m32 evaluates
+// constant expressions without excess precision. Facts both share are
+// unguarded; the method-2 facts are g++'s, the published semantics, and
+// are guarded `!defined(__clang__)` (cpplet's i386 leg checks them; so
+// does tests/unit/driver/target_i386_flt_eval_method_2). Checked with
+// g++ 13 and clang++ 18 for both triples. No header. Returns 42.
+
+constexpr double third() { return 1.0 / 3; }      // a return rounds
+constexpr double d_third = 1.0 / 3;                // so does an initialiser
+
+// Shared by every oracle and both triples.
+static_assert((double)(1.0 / 3) != 1.0L / 3, "a cast strips the excess");
+static_assert(static_cast<double>(1.0 / 3) != 1.0L / 3, "");
+static_assert(double(1.0 / 3) != 1.0L / 3, "functional cast too");
+static_assert(!(static_cast<double>(0.1) == 0.1L), "");
+static_assert((float)(1.0f / 3) != 1.0L / 3, "");
+static_assert(third() != 1.0L / 3, "a return holds binary64");
+static_assert(d_third != 1.0L / 3, "an object holds binary64");
+static_assert(third() == (double)(1.0L / 3), "");
+static_assert(__builtin_bit_cast(unsigned long long, (double)(1.0 / 3)) == 0x3fd5555555555555ull, "");
+static_assert(__builtin_bit_cast(unsigned long long, 1.0 / 3) == 0x3fd5555555555555ull,
+              "bit_cast sees the binary64 value of a double");
+static_assert(__builtin_bit_cast(unsigned long long, 0.1) == 0x3fb999999999999aull, "");
+
+#if __FLT_EVAL_METHOD__ == 2 && !defined(__clang__)
+// FLT_EVAL_METHOD 2: a `double` / `float` constant and operation carry
+// long double's range and precision until a binding point or a cast.
+static_assert(0.1 == 0.1L, "a double constant in long double precision");
+static_assert(0.1f == 0.1L, "a float constant too");
+static_assert(0.1 + 0.2 == 0.3, "the sum in x87, then compared");
+static_assert(1.0 / 3 == 1.0L / 3, "the quotient in x87");
+static_assert(1.0f / 3 == 1.0L / 3, "");
+static_assert((16777216.0f + 1.0f) - 16777216.0f == 1.0f, "no binary32 rounding inside");
+static_assert(-(1.0 / 3) == -(1.0L / 3), "negation keeps the excess");
+#elif __FLT_EVAL_METHOD__ == 0
+static_assert(0.1 != 0.1L, "");
+static_assert(0.1 + 0.2 != 0.3, "");
+static_assert(1.0 / 3 != 1.0L / 3, "");
+static_assert((16777216.0f + 1.0f) - 16777216.0f == 0.0f, "");
+#endif
+
+int main() { return 42; }

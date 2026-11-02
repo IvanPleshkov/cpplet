@@ -40,5 +40,16 @@ int main() {
     if (!(s.u < -1)) return 60;
     auto lam = [&]() -> unsigned { return e; };
     if (!(lam() < -1)) return 61;
+    // The operation's TYPE is the operand node's, not the type the
+    // value's cell was written with (review N8): an `int` cell read as
+    // `unsigned` through a pointer / reference of the unsigned variant
+    // ([basic.lval]/11 allows that alias) compares and converts unsigned.
+    int i = -1;
+    unsigned& ur = reinterpret_cast<unsigned&>(i);
+    if (!(ur > 0u)) return 62;
+    if (!(ur > 1)) return 63;
+    if (ur / 2 != 2147483647u) return 64;
+    if (*reinterpret_cast<unsigned*>(&i) >> 31 != 1u) return 65;
+    if ((unsigned long long)ur != 4294967295ull) return 66;
     return 42;
 }

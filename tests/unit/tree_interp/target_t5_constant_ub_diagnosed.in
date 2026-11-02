@@ -1,0 +1,23 @@
+// #2300 T5 review N9 — every operation whose behaviour is undefined makes
+// a constant expression non-constant ([expr.const]/5.8), and the executor
+// reports each one alike: signed overflow (#2319), a floating division by
+// zero, an integer division and modulo by zero, a float -> int conversion
+// whose truncation does not fit, an out-of-range shift. g++ 13 and clang++
+// 18 reject every static_assert below as non-constant, for both triples
+// (`int` is 32 bits on both, so the diagnostics are the same); the last is
+// a valid neighbour. cpplet reports each as "condition is not a constant
+// expression".
+
+constexpr double dzero() { return 0.0; }
+constexpr int izero() { return 0; }
+
+static_assert(1.0 / dzero() > 0, "");
+static_assert(7 / izero() == 0, "");
+static_assert(7 % izero() == 0, "");
+static_assert((int)3e9 != 0, "");
+static_assert((unsigned)-1.5 != 0, "");
+static_assert((1 << 40) != 0, "");
+static_assert(2147483647 * 2 != 0, "");
+static_assert((int)2147483647.0 == 2147483647, "fits");
+
+int main() { return 42; }

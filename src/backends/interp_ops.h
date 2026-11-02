@@ -83,6 +83,29 @@ bool float_payload_format(const Value& v, ::target::FloatFormat& fmt);
 Value make_float_value(const ::target::TargetInfo& ti, TypePtr t, double d,
                        const FailFn& fail);
 
+// The soft-format view of a floating payload, and back (#2300 T5 review
+// B1 — the <cmath> and text intrinsics compute in the operand's own
+// format through ir/softmath.h on every carrier): `x` in format `f`
+// (exact when `f` is at least as wide, else rounded once), and a Value of
+// floating type `t` holding `x` rounded once to `t`'s format.
+SoftFloat float_value_as_soft(const Value& v, ::target::FloatFormat f);
+Value make_float_from_soft(const ::target::TargetInfo& ti, TypePtr t,
+                           const SoftFloat& x, const FailFn& fail);
+
+// How strict an evaluation is about undefined behaviour that has an
+// obvious wrapped answer: a CONSTANT evaluation ([expr.const]/5.8) must
+// refuse signed overflow and an out-of-range shift (#2319); a run time
+// one wraps signed overflow as two's complement (the interpreter's
+// documented convention) and traps an out-of-range shift. Every
+// undefined operation the executor traps (division by zero, a float ->
+// int conversion out of range, an out-of-range shift, signed overflow)
+// says "undefined behaviour in a constant expression" under a constant
+// evaluation, which evaluate_static_asserts reports as a non-constant
+// condition (#2319, T5 review N9).
+struct EvalMode {
+    bool constant = false;
+};
+
 // The standard conversions between arithmetic types ([conv.integral],
 // [conv.bool], [conv.fpint], [conv.double]) of scalar value `v` to the
 // arithmetic type `to` (Int, Bool or Float). `from` is the static type
@@ -95,16 +118,7 @@ Value make_float_value(const ::target::TargetInfo& ti, TypePtr t, double d,
 // carries no arithmetic payload (the caller keeps it as is).
 bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
                     TypePtr from, TypePtr to, Value& out,
-                    const FailFn& fail);
-
-// How strict an evaluation is about undefined behaviour that has an
-// obvious wrapped answer: a CONSTANT evaluation ([expr.const]/5.8) must
-// refuse signed overflow and an out-of-range shift (#2319); a run time
-// one wraps signed overflow as two's complement (the interpreter's
-// documented convention) and traps an out-of-range shift.
-struct EvalMode {
-    bool constant = false;
-};
+                    const FailFn& fail, EvalMode mode = EvalMode{});
 
 // Pure binary-op compute over two already-evaluated operands. Handles
 // the function-pointer equality shape, data-pointer arithmetic /

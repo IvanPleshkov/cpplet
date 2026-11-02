@@ -743,6 +743,21 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // is enforced at sema time by the user — here we just
             // thread the marker through.
             if (n.int_value == 1) {
+                // [bit.cast]/1: `To` and `From` must have the same size
+                // (`bit_cast<unsigned long long>(1.0L)` is ill-formed:
+                // 8 vs 16 bytes on x86_64) — asked of the target's
+                // layout, so the answer is per target (#2300 T5).
+                const std::int64_t to_size =
+                    type_byte_size(module_->target, target_type);
+                const std::int64_t from_size =
+                    inner->type ? type_byte_size(module_->target, inner->type) : -1;
+                if (to_size > 0 && from_size > 0 && to_size != from_size) {
+                    diag_.error(diag_loc(n),
+                        "__builtin_bit_cast: the source type's size ("
+                        + std::to_string(from_size)
+                        + ") is not the destination type's ("
+                        + std::to_string(to_size) + ")");
+                }
                 auto cv = make_node(IrKind::Convert, n);
                 cv->type = target_type;
                 cv->int_value = 1;
@@ -790,12 +805,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             if ((target_is_fp && inner_is_int)
                 || (target_is_int && inner_is_fp)
-                // #1834 — fp -> fp of another kind
-                // (`static_cast<float>(d)`, `(float)d`): the Convert
-                // is where the backend rounds to single precision.
-                || (target_is_fp && inner_is_fp
-                    && inner->type->float_.kind
-                           != target_type->float_.kind)
+                // #1834 — fp -> fp (`static_cast<float>(d)`,
+                // `(float)d`): the Convert is where the backend rounds
+                // to single precision. #2300 T5: of the SAME kind too —
+                // a cast removes the extra range and precision an
+                // evaluation method above 0 leaves (C 6.3.1.8/2,
+                // [expr.pre]/6): `(double)(1.0 / 3)` under i386's
+                // FLT_EVAL_METHOD 2 is a binary64 value.
+                || (target_is_fp && inner_is_fp)
                 || (target_is_int_strict && inner_is_bool_strict)
                 || (target_is_bool_strict && inner_is_int_strict)) {
                 // Bool ↔ Int crossings need the Convert too —

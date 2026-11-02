@@ -1,0 +1,8 @@
+// #2300 T5 — the i386 leg of tests/unit/tree_interp/target_t5_flt_eval_method.in
+// in the unit suite: the whole invocation is in the .args (the driver kind
+// runs it as written). Under --target=i386-unknown-linux-gnu every
+// static_assert of that file — FLT_EVAL_METHOD 2: constants and operations
+// of float / double in x87, stripped by binding points and casts, bit_cast
+// of the binary64 value — is cpplet's own constant evaluation, so a
+// regression of the evaluation method fails here (exit 1 + diagnostics)
+// and not only in tools/target-oracle.sh.

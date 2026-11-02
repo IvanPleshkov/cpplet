@@ -1,0 +1,7 @@
+<unknown>:14:1: error: static_assert: condition is not a constant expression — division by zero, so not allowed in a constant expression ([expr.const]/5.8) (near 11:28)
+<unknown>:15:1: error: static_assert: condition is not a constant expression — division by zero, so not allowed in a constant expression ([expr.const]/5.8) (near 12:25)
+<unknown>:16:1: error: static_assert: condition is not a constant expression — modulo by zero, so not allowed in a constant expression ([expr.const]/5.8) (near 12:25)
+<unknown>:17:1: error: static_assert: condition is not a constant expression — floating value 3e+09 is out of the range of `int` ([conv.fpint]/1: undefined behaviour, so not allowed in a constant expression ([expr.const]/5.8)) (near 17:20)
+<unknown>:18:1: error: static_assert: condition is not a constant expression — floating value -1.5 is out of the range of `unsigned int` ([conv.fpint]/1: undefined behaviour, so not allowed in a constant expression ([expr.const]/5.8)) (near 18:26)
+<unknown>:19:1: error: static_assert: condition is not a constant expression — shift count 40 is out of range for a 32-bit operand ([expr.shift]/1: undefined behaviour, so not allowed in a constant expression ([expr.const]/5.8)) (near 19:21)
+<unknown>:20:1: error: static_assert: condition is not a constant expression — signed integer overflow in a constant expression: the product does not fit a 32-bit signed integer ([expr.pre]/4, [expr.const]/5.8) (near 20:28)
