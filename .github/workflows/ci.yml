@@ -31,10 +31,16 @@ jobs:
       # runs the corpus under cpplet itself for i386 in every mode the
       # driver accepts (tools/target-corpus-cpplet.sh — the corpus's third
       # leg, every i386 static_assert held to cpplet's answer).
+      # Since T5 it also runs tools/softmath-oracle.sh, whose mpmath pass
+      # holds every soft-format transcendental to the documented 0.501-ulp
+      # bound: mpmath is installed (pinned) here, and a missing mpmath
+      # FAILS under $CI instead of skipping.
       - name: Target description oracle
         run: |
           sudo apt-get update
           sudo apt-get install -y libc6-dev-i386 g++-multilib
+          python3 -m pip install --user --break-system-packages mpmath==1.4.1
+          python3 -c 'import mpmath; print("mpmath", mpmath.__version__)'
           clang++ --version | head -1
           g++ --version | head -1
           tools/target-oracle.sh

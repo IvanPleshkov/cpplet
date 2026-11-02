@@ -15,7 +15,8 @@
 #                 320 bits over random and hard arguments
 #                 (tools/softmath-oracle.py), held to the documented bound.
 # Defaults: 20000 glibc cases per op, 400 mpmath cases per function.
-# A host without x87 long double skips 2; without mpmath skips 3 (said so).
+# A host without x87 long double skips 2. Without mpmath, 3 is a FAILURE
+# when $CI is set (CI installs it, pinned) and a loud SKIPPED otherwise.
 # Env: CXX (g++), PYTHON (python3). Exit 0 all pass; 1 a failure.
 set -u
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
@@ -46,7 +47,10 @@ fi
 if "$py" -c 'import mpmath' 2>/dev/null; then
     "$tmp/oracle" dump "$mcases" > "$tmp/dump.txt"
     "$py" tools/softmath-oracle.py -j "$jobs" < "$tmp/dump.txt" || rc=1
+elif [ -n "${CI:-}" ]; then
+    echo "softmath oracle: FAIL — mpmath is not installed, and under \$CI the 0.501-ulp bound must be checked (pip install mpmath==1.4.1)"
+    rc=1
 else
-    echo "softmath oracle: mpmath is not installed (pip install mpmath) — no ulp measurement"
+    echo "softmath oracle: mpmath pass SKIPPED — NOT CHECKED: mpmath is not installed (pip install mpmath==1.4.1); the ulp bound was not measured"
 fi
 exit $rc

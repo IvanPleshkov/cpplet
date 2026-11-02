@@ -12,7 +12,8 @@ checked as infinity, an exact zero as a signed zero.
 Prints per function the number of cases, the maximum error and its
 argument, and FAILs any function above its bound (`--bound`, default
 0.501 ulp — the documented bound of docs/design/target-abi.md §6).
-Needs mpmath (`pip install mpmath`; `PYTHONPATH` may point at it).
+Needs mpmath (`pip install mpmath==1.4.1`; `PYTHONPATH` may point at it);
+without it: a failure when $CI is set, a loud SKIPPED otherwise.
 """
 import argparse
 import sys
@@ -21,7 +22,12 @@ try:
     import mpmath
     from mpmath import mp, mpf
 except ImportError:
-    print("softmath oracle: mpmath is not installed — no reference on this host")
+    import os
+    if os.environ.get("CI"):
+        print("softmath oracle: FAIL — mpmath is not installed (pip install mpmath==1.4.1); "
+              "under $CI the bound must be checked")
+        sys.exit(1)
+    print("softmath oracle: SKIPPED — NOT CHECKED: mpmath is not installed (pip install mpmath==1.4.1)")
     sys.exit(0)
 
 EMAX = 16383
