@@ -73,6 +73,13 @@ std::function<std::string()> g_frame_dump;
     throw std::runtime_error(s);
 }
 
+// `boom` as the interp_ops `FailFn` — ONE std::function for the process,
+// so a hot call site does not build one per operation.
+const FailFn& boom_fail() {
+    static const FailFn f = [](const std::string& m) { boom(m); };
+    return f;
+}
+
 // An lvalue: the cell it designates, plus (issue #645) where that cell
 // sits in BYTES inside the complete object it belongs to. `root` is the
 // cell of that complete object and `off` the byte offset reached from
@@ -1656,7 +1663,7 @@ private:
         // unimplemented format is refused, never a host double).
         else if (t && t->kind == TypeKind::Float)
             return make_float_value(tinfo(), t, 0.0,
-                                    [](const std::string& m) { boom(m); });
+                                    boom_fail());
         else if (t && t->kind == TypeKind::Pointer && t->pointee
                  && t->pointee->kind == TypeKind::Function)
             v.payload = static_cast<Function*>(nullptr);
@@ -1883,7 +1890,7 @@ private:
                   TypePtr from = nullptr) {
         Value out; out.type = t;
         if (!t) { out = v; out.type = t; return out; }
-        const auto fail = [](const std::string& m) { boom(m); };
+        const FailFn& fail = boom_fail();
         if (bitcast) {
             // The object representation of a floating value of format
             // IEEESingle / IEEEDouble is its 32 / 64 encoding bits; an
@@ -1980,6 +1987,23 @@ private:
             && !std::holds_alternative<float>(v.payload)
             && !std::holds_alternative<double>(v.payload))
             return v;
+        // The hot case, integer -> integer, in place: under the
+        // representation invariant (ir/wide.h) the value is its own
+        // kind's, so [conv.integral] is the wrap to `t`'s shape. A
+        // 128-bit source (whose unsigned upper half reads differently
+        // signed) takes the general path.
+        if (t->kind == TypeKind::Int) {
+            if (Wide* w = std::get_if<Wide>(&v.payload)) {
+                const TypePtr st = v.type;
+                if (!st || st->kind != TypeKind::Int
+                    || tinfo().int_rep(st->int_.kind).width_bits < 128) {
+                    const IntShape s = int_shape(tinfo(), t);
+                    *w = wide_wrap(*w, s.bits, s.sgn);
+                    v.type = t;
+                    return v;
+                }
+            }
+        }
         return convert(v, t);
     }
 
@@ -4064,7 +4088,7 @@ private:
         // Each iteration honours `suspended_` — a sync-intrinsic (yield /
         // join) sets it and the loop exits; the scheduler can then schedule
         // another thread or resume this one later.
-        auto fail = [](const std::string& m) { boom(m); };
+        const FailFn& fail = boom_fail();
         while (!ctrl_.empty() && !suspended_) {
             // #906 — the one liveness probe. Counted here because this is
             // THE step of the machine: nothing the guest does advances
@@ -5354,7 +5378,7 @@ private:
             // stays legal — check_ptr_bounds accepts offset == count —
             // so the ordinary `for (it = p; it != e; ++it)` walk is
             // untouched and only the step BEYOND that traps.
-            const auto fail = [](const std::string& m) { boom(m); };
+            const FailFn& fail = boom_fail();
             check_ptr_bounds(*p.slot, before, delta, "pointer arithmetic", fail);
             Value* after = before + delta;
             // #645 — the step moves one element, i.e. `sizeof(*p)`
@@ -5391,7 +5415,7 @@ private:
         // a `+= 1` can never compute differently. The static type of the
         // expression (`resultType`, the operand's type) is the authority;
         // the payload decides only for an untyped slot.
-        const auto fail = [](const std::string& m) { boom(m); };
+        const FailFn& fail = boom_fail();
         TypePtr st = resultType;
         while (st && st->kind == TypeKind::Reference) st = st->pointee;
         if (!st || (st->kind != TypeKind::Int && st->kind != TypeKind::Float
@@ -5411,7 +5435,7 @@ private:
             else
                 refuse_float_format(tinfo(), st, fail);
             *p.slot = next;
-            Value out = is_pre ? next : prev;
+            Value out; out.payload = (is_pre ? next : prev).payload;   // a fresh value: no slot bits
             out.type = resultType;
             return out;
         }
@@ -5452,7 +5476,7 @@ private:
         stored.type = p.slot->type ? p.slot->type : wt;
         // Keep the slot's provenance-free shape: a whole-value store.
         *p.slot = stored;
-        Value out = is_pre ? next : prev;
+        Value out; out.payload = (is_pre ? next : prev).payload;   // a fresh value: no slot bits
         out.type = resultType;
         return out;
     }
@@ -6110,7 +6134,7 @@ private:
                 if (n.type && n.type->kind == TypeKind::Float) {
                     reg_ = make_float_value(
                         tinfo(), n.type, n.float_value,
-                        [](const std::string& m) { boom(m); });
+                        boom_fail());
                 } else {
                     reg_.type = n.type;
                     reg_.payload = n.float_value;

@@ -110,10 +110,18 @@ std::int64_t to_int(const Value& v) {
 
 IntShape int_shape(const ::target::TargetInfo& ti, TypePtr t) {
     t = peel_reference(t);
+    // `int_value_bits` / `int_value_signed` (ir.h), spelled out: this is
+    // the executor's hottest type question.
     IntShape s;
-    if (!is_int_or_bool(t)) return s;
-    s.bits = int_value_bits(ti, t);
-    s.sgn = int_value_signed(ti, t);
+    if (!t) return s;
+    if (t->kind == TypeKind::Bool) {
+        s.bits = 1;
+        return s;
+    }
+    if (t->kind != TypeKind::Int) return s;
+    s.bits = t->int_.field_bits ? t->int_.field_bits
+                                : ti.int_rep(t->int_.kind).width_bits;
+    s.sgn = ti.is_signed(t->int_.kind);
     return s;
 }
 
@@ -392,9 +400,31 @@ namespace {
 
 // The promoted kind's shape of an integer operand typed `t` ([conv.prom],
 // the ONE semantics rule through arith_conv.h).
+// The promoted kind of an integer type ([conv.prom]). The hot case is
+// answered here: a plain (undecorated) integer of conversion rank at
+// least `int`'s is its own promotion — [conv.prom] promotes only the
+// kinds ranked below `int`, a fact of the language on every target; the
+// rest asks the ONE semantics rule.
+std::optional<::target::IntKind> promoted_kind_of(
+        const ::target::TargetInfo& ti, TypePtr t) {
+    if (t && t->kind == TypeKind::Int && !t->int_.field_bits
+        && !t->int_.has_enum_promotion) {
+        switch (t->int_.kind) {
+            case ::target::IntKind::Int: case ::target::IntKind::UInt:
+            case ::target::IntKind::Long: case ::target::IntKind::ULong:
+            case ::target::IntKind::LongLong: case ::target::IntKind::ULongLong:
+            case ::target::IntKind::Int128: case ::target::IntKind::UInt128:
+                return t->int_.kind;
+            default:
+                break;
+        }
+    }
+    return promoted_int_kind_of(ti, t);
+}
+
 bool promoted_shape(const ::target::TargetInfo& ti, TypePtr t, IntShape& s,
                     ::target::IntKind& k) {
-    const std::optional<::target::IntKind> pk = promoted_int_kind_of(ti, t);
+    const std::optional<::target::IntKind> pk = promoted_kind_of(ti, t);
     if (!pk) return false;
     k = *pk;
     s.bits = ti.int_rep(k).width_bits;
@@ -492,7 +522,7 @@ bool int_operand(const ::target::TargetInfo& ti, const Value& v,
     if (!is_int_or_bool(t)) t = peel_reference(v.type);
     if (is_int_or_bool(t)) {
         out.v = operand_int(ti, v, t);
-        const std::optional<::target::IntKind> pk = promoted_int_kind_of(ti, t);
+        const std::optional<::target::IntKind> pk = promoted_kind_of(ti, t);
         if (!pk) return false;
         out.promoted = *pk;
         return true;
@@ -785,8 +815,11 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
     }
     // Usual arithmetic conversions: convert BOTH operands to their common
     // type, then let that type decide signed vs. unsigned (#245).
+    // [expr.arith.conv]/1.5.1: two operands of one type need no rule.
     const ::target::IntKind ck =
-        semantics::usual_arithmetic_int_kind(lo.promoted, ro.promoted, ti);
+        lo.promoted == ro.promoted
+            ? lo.promoted
+            : semantics::usual_arithmetic_int_kind(lo.promoted, ro.promoted, ti);
     const IntShape cs = shape_of_kind(ti, ck);
     const Wide lc = wide_wrap(li, cs.bits, cs.sgn);
     const Wide rc = wide_wrap(ri, cs.bits, cs.sgn);
