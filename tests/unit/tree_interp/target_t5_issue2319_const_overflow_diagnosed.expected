@@ -1,0 +1,10 @@
+<unknown>:19:1: error: static_assert: condition is not a constant expression — signed integer overflow in a constant expression: the product does not fit a 32-bit signed integer ([expr.pre]/4, [expr.const]/5.8) (near 19:27)
+<unknown>:20:1: error: static_assert: condition is not a constant expression — signed integer overflow in a constant expression: the sum does not fit a 32-bit signed integer ([expr.pre]/4, [expr.const]/5.8) (near 20:28)
+<unknown>:21:1: error: static_assert: condition is not a constant expression — signed integer overflow in a constant expression: the product does not fit a 32-bit signed integer ([expr.pre]/4, [expr.const]/5.8) (near 14:38)
+  #0 sq called from 21:15
+<unknown>:22:1: error: static_assert: condition is not a constant expression — signed integer overflow in a constant expression: the increment does not fit a 32-bit signed integer ([expr.pre]/4, [expr.const]/5.8) (near 15:30)
+  #0 inc called from 22:15
+<unknown>:23:1: error: static_assert: condition is not a constant expression — signed integer overflow in a constant expression: the negation does not fit a 32-bit signed integer ([expr.pre]/4, [expr.const]/5.8) (near 16:36)
+  #0 neg called from 23:15
+<unknown>:24:1: error: static_assert: condition is not a constant expression — signed integer overflow in a constant expression: the quotient does not fit a 32-bit signed integer ([expr.pre]/4, [expr.const]/5.8) (near 17:47)
+  #0 quot called from 24:15

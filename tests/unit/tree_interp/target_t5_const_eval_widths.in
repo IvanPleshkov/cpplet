@@ -1,0 +1,72 @@
+// #2300 T5 target corpus — constant evaluation IS the executor (the
+// static_assert conditions and `constexpr` calls below run in the same
+// cps_interp that `--execute` runs), so it computes at the TARGET's
+// widths: under `--target=i386-unknown-linux-gnu --dump-tree-ir` (the
+// cpplet i386 leg of tools/target-oracle.sh) `long` and `unsigned long`
+// are 32-bit and wrap there, `long + unsigned` is `unsigned long`, and a
+// 64-bit unsigned value converts to floating point by its unsigned value
+// (#2293). Every expectation is spelled per triple and checked by g++ 13
+// and clang++ 18 for both (tools/target-corpus-oracle.sh); the run-time
+// half repeats a few through the executor proper. No header. Returns 42
+// when every check held; a failing check returns its number (50 upward).
+
+#if defined(__x86_64__)
+#define LBITS 64
+#define ULMAX 18446744073709551615ul
+#define LMAX 9223372036854775807l
+#elif defined(__i386__)
+#define LBITS 32
+#define ULMAX 4294967295ul
+#define LMAX 2147483647l
+#else
+#error "target corpus: unknown triple"
+#endif
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+constexpr unsigned long ul_wrap(unsigned long a) { return a + 1; }
+constexpr unsigned long ul_from_long(long v) { return v; }
+constexpr long l_from_ul(unsigned long v) { return (long)v; }
+constexpr bool l_lt_u(long a, unsigned b) { return a < b; }      // usual arith
+constexpr unsigned long ul_shr(unsigned long a, int n) { return a >> n; }
+constexpr long l_shr(long a, int n) { return a >> n; }
+constexpr unsigned long ul_div(unsigned long a, unsigned long b) { return a / b; }
+constexpr double ull_to_d(unsigned long long v) { return (double)v; }
+constexpr double ul_to_d(unsigned long v) { return (double)v; }
+constexpr unsigned long d_to_ul(double d) { return (unsigned long)d; }
+constexpr long long ll_mix(long a, unsigned long b) { return (long long)(a + b); }
+
+static_assert(ul_wrap(ULMAX) == 0, "unsigned long wraps at its width");
+static_assert(ul_from_long(-1) == ULMAX, "-1 to unsigned long");
+static_assert(l_from_ul(ULMAX) == -1, "the max to long is -1 (mod 2^N)");
+static_assert(l_from_ul(LMAX) == LMAX, "the signed max survives");
+// `long < unsigned`: on LP64 `long` holds every unsigned value (signed
+// comparison, -1 < 1u); on ILP32 both are 32-bit and the common type is
+// `unsigned long` (-1 is ULONG_MAX, not less).
+static_assert(l_lt_u(-1, 1u) == (LBITS == 64), "the common type is the data model's");
+#if defined(__x86_64__)
+static_assert(same<decltype(1l + 1u), long>::value, "");
+#else
+static_assert(same<decltype(1l + 1u), unsigned long>::value, "");
+#endif
+static_assert(ul_shr(ULMAX, LBITS - 1) == 1, "the top bit of the kind");
+static_assert(l_shr(-1, LBITS - 1) == -1, "arithmetic shift at the kind's width");
+static_assert(ul_div(ULMAX, 2) == LMAX, "unsigned division at the width");
+static_assert(ull_to_d(18446744073709551615ull) == 18446744073709551616.0, "#2293 on both");
+static_assert(ul_to_d(ULMAX) == (LBITS == 64 ? 18446744073709551616.0 : 4294967295.0), "");
+static_assert(d_to_ul(4294967295.0) == 4294967295ul, "fits on both");
+static_assert(ll_mix(-1, 1ul) == (LBITS == 64 ? 0ll : 0ll), "-1 + 1ul is 0 on both");
+static_assert(ll_mix(-2, 1ul) == (LBITS == 64 ? -1ll : 4294967295ll),
+              "-2 + 1ul is ULONG_MAX as unsigned long, then as long long");
+static_assert(sizeof(long) * 8 == LBITS, "");
+
+unsigned long rt_wrap(volatile unsigned long a) { return a + 1; }
+long long rt_mix(volatile long a, volatile unsigned long b) { return (long long)(a + b); }
+
+int main() {
+    if (rt_wrap(ULMAX) != 0) return 50;
+    if (rt_mix(-2, 1ul) != (LBITS == 64 ? -1ll : 4294967295ll)) return 51;
+    if (ull_to_d(18446744073709551615ull) != 18446744073709551616.0) return 52;
+    return 42;
+}

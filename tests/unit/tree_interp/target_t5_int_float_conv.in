@@ -1,0 +1,91 @@
+// #2300 T5 target corpus — conversions between integer and floating
+// register values ([conv.fpint], docs/design/target-abi.md §6): an
+// integer converts to floating point by ITS signedness (#2293: an
+// `unsigned long` of 2^63 or more was converted as a negative int64), to
+// the nearest value of the destination FORMAT, rounded once (a 64-bit
+// integer straight to binary32, never through binary64); a floating value
+// converts to an integer by truncation toward zero at the destination
+// kind's width; a negative integer converts to an unsigned one modulo
+// 2^N. Run time through `volatile` and out-of-line functions; the same
+// conversions as constant expressions in the static_asserts. Expected
+// values: g++ 13 and clang++ 18, -m64 and -m32 (compiled and run). No
+// header. Returns 42 when every check held; a failing check returns its
+// number (50 upward).
+
+#if defined(__x86_64__)
+#define ULONG_MAX_V 18446744073709551615ul
+#elif defined(__i386__)
+#define ULONG_MAX_V 4294967295ul
+#else
+#error "target corpus: unknown triple"
+#endif
+
+constexpr double ull_to_d(unsigned long long v) { return (double)v; }
+constexpr float ull_to_f(unsigned long long v) { return (float)v; }
+constexpr double ul_to_d(unsigned long v) { return v; }
+constexpr long long d_to_ll(double d) { return (long long)d; }
+constexpr unsigned long long d_to_ull(double d) { return (unsigned long long)d; }
+constexpr unsigned u_from_neg(int v) { return v; }
+
+static_assert(ull_to_d(18446744073709551615ull) == 18446744073709551616.0, "2^64-1 rounds to 2^64");
+static_assert(ull_to_d(9223372036854775808ull) == 9223372036854775808.0, "2^63");
+static_assert(ull_to_f(18446744073709551615ull) == 18446744073709551616.0f, "2^64-1 to float");
+static_assert(ul_to_d(ULONG_MAX_V) > 0, "unsigned long max is positive");
+static_assert(d_to_ll(-2.75) == -2, "truncation toward zero");
+static_assert(d_to_ull(9223372036854775808.0) == 9223372036854775808ull, "2^63 fits unsigned");
+static_assert(d_to_ull(18446744073709549568.0) == 18446744073709549568ull, "largest double below 2^64");
+static_assert(u_from_neg(-1) == 4294967295u, "negative to unsigned is modulo 2^32");
+constexpr float ll_to_f(long long v) { return (float)v; }
+static_assert(ll_to_f(1152921573326323713ll) == 1152921642045800448.0f,
+              "a 64-bit integer is rounded to binary32 once");
+
+double rt_ull_to_d(volatile unsigned long long v) { return (double)v; }
+float rt_ull_to_f(volatile unsigned long long v) { return (float)v; }
+double rt_ul_to_d(volatile unsigned long v) { return v; }
+double rt_mixed(volatile unsigned long long v) { return v * 1.0; }   // usual arith
+float rt_ll_to_f(volatile long long v) { return (float)v; }
+long long rt_d_to_ll(volatile double d) { return (long long)d; }
+unsigned long long rt_d_to_ull(volatile double d) { return (unsigned long long)d; }
+int rt_f_to_i(volatile float f) { return (int)f; }
+unsigned char rt_d_to_uc(volatile double d) { return (unsigned char)d; }
+unsigned long rt_neg_to_ul(volatile long v) { return v; }
+
+int main() {
+    // #2293: unsigned 64-bit -> floating by the unsigned value.
+    if (rt_ull_to_d(18446744073709551615ull) != 18446744073709551616.0) return 50;
+    if (rt_ull_to_d(9223372036854775808ull) != 9223372036854775808.0) return 51;
+    if (rt_ull_to_f(18446744073709551615ull) != 18446744073709551616.0f) return 52;
+    if (rt_ul_to_d(ULONG_MAX_V) <= 0) return 53;
+    if (rt_mixed(9223372036854775808ull) != 9223372036854775808.0) return 54;
+    unsigned long h = ULONG_MAX_V / 2 + 1;      // the top bit of the kind
+    double dh = h;
+    if (dh <= 0) return 55;
+    // Rounded ONCE to binary32: 2^60 + 2^36 + 1 is just above the binary32
+    // midpoint 2^60 + 2^36 (round up to 2^60 + 2^37); through binary64 it
+    // would first become exactly that midpoint and then round to even
+    // (2^60). Under FLT_EVAL_METHOD 2 (i386's x87) the returned `float`
+    // may keep its excess precision (clang -m32 compares the exact
+    // integer), so the check is the FLT_EVAL_METHOD 0 targets'.
+#if __FLT_EVAL_METHOD__ == 0
+    if (rt_ll_to_f(1152921573326323713ll) != 1152921642045800448.0f) return 56;
+    if (rt_ll_to_f(-1152921573326323713ll) != -1152921642045800448.0f) return 57;
+#endif
+    // float -> int: truncation toward zero at the destination's width.
+    if (rt_d_to_ll(-2.75) != -2) return 58;
+    if (rt_d_to_ll(9.2233720368547748e18) != 9223372036854774784ll) return 59;
+    if (rt_d_to_ull(9223372036854775808.0) != 9223372036854775808ull) return 60;
+    if (rt_d_to_ull(18446744073709549568.0) != 18446744073709549568ull) return 61;
+    if (rt_f_to_i(-0.9f) != 0) return 62;
+    if (rt_f_to_i(16777217.0f) != 16777216) return 63;   // the literal is binary32
+    if (rt_d_to_uc(255.9) != 255) return 64;
+    if (rt_d_to_uc(-0.5) != 0) return 65;              // (-1, 0) truncates to 0
+    // negative -> unsigned: modulo 2^N of the destination.
+    if (rt_neg_to_ul(-1) != ULONG_MAX_V) return 66;
+    volatile int m1 = -1;
+    unsigned short us = m1;
+    if (us != 65535) return 67;
+    unsigned long long ull = m1;
+    if (ull != 18446744073709551615ull) return 68;
+    if ((double)ull != 18446744073709551616.0) return 69;
+    return 42;
+}

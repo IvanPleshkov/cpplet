@@ -54,6 +54,7 @@ target_t2_enum_underlying|*|*|std/|std/type_traits is written over the cpplet in
 target_t3_issue2314_enum|*|*|std/|std/type_traits is written over the cpplet intrinsics (`__is_void(T)`, …), which neither oracle defines — the hosted configuration (libstdc++) checks this file
 target_t4_review_n2_offsetof_reference_diagnosed|*|*|*|ill-formed by design: it pins the cpplet diagnostics of an offsetof through a reference member (g++ rejects it; clang accepts it under -Winvalid-offsetof) and of a bit-field (both reject it)
 target_t4_review2_ne_incomplete_alignas_diagnosed|*|*|*|ill-formed by design: alignas of an incomplete class, which both oracles reject; it pins the cpplet refusal
+target_t5_issue2319_const_overflow_diagnosed|*|*|*|ill-formed by design: six static_asserts whose conditions overflow a signed type, which both oracles reject as non-constant (#2319); it pins the cpplet diagnostics
 '
 
 tmp=$(mktemp -d)

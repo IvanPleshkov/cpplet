@@ -1,0 +1,52 @@
+// #2315 (#2300 T5) — a compound assignment to a `bool` converts the
+// result back to `bool` ([expr.ass]/7: `b += 1` is `b = b + 1`, and the
+// `int` 2 converts to `true`, [conv.bool]); so does a `bool` bit-field.
+// The executor's binding point (the store) converts every arithmetic value
+// to its slot's type, `bool` included; before, it narrowed only integer
+// destinations and left the `int` 2 in the `bool`. Expected values: g++ 13
+// and clang++ 18, -m64 and -m32 (compiled and run). No header. Returns 42
+// when every check held; a failing check returns its number (50 upward).
+
+struct B { bool f : 1; };
+
+constexpr bool c_add(bool b) { b += 1; return b; }
+constexpr bool c_sub(bool b) { b -= 1; return b; }
+static_assert(c_add(true) == true, "true + 1 is true");
+static_assert(c_sub(true) == false, "true - 1 is false");
+static_assert(c_sub(false) == true, "false - 1 is -1, true");
+
+int main() {
+    bool b = true;
+    b += 1;
+    if (b != true) return 50;
+    int as_int = b;
+    if (as_int != 1) return 51;
+    b *= 2;
+    if (b != true || (int)b != 1) return 52;
+    b -= 1;
+    if (b != false) return 53;
+    b |= 6;
+    if ((int)b != 1) return 54;
+    b &= 2;                       // 1 & 2 == 0
+    if (b) return 55;
+    B bf{};
+    bf.f = true;
+    bf.f += 1;
+    if (bf.f != true) return 56;
+    if ((int)bf.f + 1 != 2) return 57;
+    // The same rule for every narrow E1: the operation runs in the common
+    // type, E2 is not converted to E1's type first.
+    unsigned char uc = 200;
+    uc /= 300;                    // 200 / 300 == 0, not 200 / 44
+    if (uc != 0) return 58;
+    uc = 255;
+    uc %= 256;                    // 255 % 256, not a modulo by zero
+    if (uc != 255) return 59;
+    short sh = 1000;
+    sh /= 65537;                  // 1000 / 65537 == 0, not 1000 / 1
+    if (sh != 0) return 60;
+    float fl = 1.0f;
+    fl += 1e-10;                  // computed in double, then rounded
+    if (fl != 1.0f) return 61;
+    return 42;
+}

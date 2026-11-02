@@ -1,0 +1,44 @@
+// #2325 (#2300 T5) — the executor takes an operation's signedness and
+// width from the IR TYPE, never from the runtime type a value happens to
+// carry. Two binding points used to keep the initialiser's type: a
+// namespace-scope `unsigned g = e;` and the taken arm of `c ? e : 1u`,
+// so a comparison against -1 read an enumeration's `int` promotion and
+// compared signed. Both are binding points now (the value is converted to
+// the global's / the conditional's type), and every binary operation
+// reads its operands in their operand nodes' static types. Also the
+// conversion of an `unsigned` global to a wider type (the value must be
+// the unsigned one), an aggregate member and a lambda return. Expected
+// values: g++ 13 and clang++ 18, -m64 and -m32 (compiled and run). No
+// header. Returns 42 when every check held; a failing check returns its
+// number (50 upward).
+
+enum E1 { a1 = 1 };
+enum E2 { m2 = -1 };
+
+unsigned g_u = a1;                  // namespace-scope initialiser
+unsigned g_m = m2;                  // -1 converted to unsigned: UINT_MAX
+unsigned long long g_wide = g_m;    // from the unsigned value
+long long g_sll = m2;
+struct S { unsigned u; };
+
+int main() {
+    if (!(g_u < -1)) return 50;                     // unsigned comparison
+    if (g_m != 4294967295u) return 51;
+    if (!(g_m > 0)) return 52;
+    if (g_wide != 4294967295ull) return 53;
+    if ((unsigned long long)g_m != 4294967295ull) return 54;
+    if (g_sll != -1) return 55;
+    E1 e = a1;
+    volatile bool c = true;
+    if (!((c ? e : 1u) < -1)) return 56;           // the conditional's type
+    volatile bool f = false;
+    if (!((f ? 1u : e) < -1)) return 57;           // the other arm
+    E2 n = m2;
+    if ((c ? n : 0u) != 4294967295u) return 58;
+    if ((unsigned long long)(c ? n : 0u) != 4294967295ull) return 59;
+    S s = {e};                                      // aggregate member
+    if (!(s.u < -1)) return 60;
+    auto lam = [&]() -> unsigned { return e; };
+    if (!(lam() < -1)) return 61;
+    return 42;
+}

@@ -1,0 +1,129 @@
+// #2300 T5 target corpus — integer register values wrap at their KIND's
+// width on the target (docs/design/target-abi.md §6 "Scalars"): every
+// operation of `long` / `unsigned long` wraps at 64 bits on LP64 and at 32
+// on ILP32, `char` / `short` operands promote to `int` and their stores
+// wrap back, and the 64-bit kinds are computed without the host carrier
+// leaking into the result. The run-time half goes through `volatile`
+// operands and out-of-line functions so the executor, not a folder,
+// computes it; the constant half (the static_asserts) is the executor's
+// constant evaluation, which the cpplet i386 leg of tools/target-oracle.sh
+// runs under `--target=i386-unknown-linux-gnu --dump-tree-ir`. Expected
+// values: g++ 13 and clang++ 18, -m64 and -m32 (each compiled and run).
+// No header. Returns 42 when every check held; a failing check returns
+// its number (50 upward).
+
+#if defined(__x86_64__)
+#define ULONG_BITS 64
+#define ULONG_MAX_V 18446744073709551615ul
+#define LONG_MIN_V (-9223372036854775807l - 1)
+#elif defined(__i386__)
+#define ULONG_BITS 32
+#define ULONG_MAX_V 4294967295ul
+#define LONG_MIN_V (-2147483647l - 1)
+#else
+#error "target corpus: unknown triple"
+#endif
+
+constexpr unsigned long ul_add(unsigned long a, unsigned long b) { return a + b; }
+constexpr unsigned long ul_mul(unsigned long a, unsigned long b) { return a * b; }
+constexpr unsigned long ul_neg(unsigned long a) { return -a; }
+constexpr unsigned ui_sub(unsigned a, unsigned b) { return a - b; }
+constexpr unsigned long long ull_mul(unsigned long long a, unsigned long long b) { return a * b; }
+constexpr unsigned char uc_inc(unsigned char c) { ++c; return c; }
+constexpr unsigned short us_add(unsigned short a, unsigned short b) {
+    unsigned short r = a + b;          // int sum, stored back at 16 bits
+    return r;
+}
+constexpr unsigned long ul_shl(unsigned long a, int n) { return a << n; }
+constexpr unsigned long ul_compound(unsigned long a) { a *= 3; a += 1; return a; }
+
+// Constant evaluation, per triple.
+static_assert(ul_add(ULONG_MAX_V, 1) == 0, "unsigned long wraps at its width");
+static_assert(ul_add(4294967295ul, 1) == (ULONG_BITS == 64 ? 4294967296ul : 0ul),
+              "2^32 - 1 + 1: 2^32 on LP64, 0 on ILP32");
+static_assert(ul_mul(65536ul, 65536ul) == (ULONG_BITS == 64 ? 4294967296ul : 0ul),
+              "2^16 * 2^16");
+static_assert(ul_neg(1) == ULONG_MAX_V, "-1ul");
+static_assert(ui_sub(0u, 1u) == 4294967295u, "unsigned wraps at 32 on both");
+static_assert(ull_mul(4294967296ull, 4294967296ull) == 0, "2^64 wraps to 0");
+static_assert(ull_mul(4294967297ull, 4294967297ull) == 8589934593ull,
+              "(2^32+1)^2 mod 2^64");
+static_assert(uc_inc(255) == 0, "unsigned char ++ wraps at 8");
+static_assert(us_add(65535, 2) == 1, "the store wraps at 16");
+static_assert(ul_shl(1ul, ULONG_BITS - 1) == ULONG_MAX_V / 2 + 1, "top bit");
+static_assert(ul_compound(ULONG_MAX_V) == ULONG_MAX_V - 1,
+              "3 * max + 1 == max - 1 (mod 2^N)");
+static_assert(sizeof(long) * 8 == ULONG_BITS, "the data model");
+
+// Run time: the same operations, executed.
+unsigned long rt_ul_add(volatile unsigned long a, volatile unsigned long b) { return a + b; }
+unsigned long rt_ul_mul(volatile unsigned long a, volatile unsigned long b) { return a * b; }
+long rt_l_add(volatile long a, volatile long b) {
+    // Signed overflow is undefined; the executor's documented run-time
+    // convention is the two's-complement wrap at the kind's width, which
+    // is what both oracles produce at -O0 (checked with -fwrapv too).
+    return (long)((unsigned long)a + (unsigned long)b);
+}
+int rt_i_mul(volatile int a, volatile int b) { return (int)((unsigned)a * (unsigned)b); }
+unsigned rt_u_div(volatile unsigned a, volatile unsigned b) { return a / b; }
+unsigned long rt_ul_div(volatile unsigned long a, volatile unsigned long b) { return a / b; }
+long rt_l_rem(volatile long a, volatile long b) { return a % b; }
+unsigned long long rt_ull_mul(volatile unsigned long long a,
+                              volatile unsigned long long b) { return a * b; }
+long long rt_ll_div(volatile long long a, volatile long long b) { return a / b; }
+
+int main() {
+    if (rt_ul_add(ULONG_MAX_V, 1) != 0) return 50;
+    if (rt_ul_add(4294967295ul, 1) != (ULONG_BITS == 64 ? 4294967296ul : 0ul)) return 51;
+    if (rt_ul_mul(65536ul, 65536ul) != (ULONG_BITS == 64 ? 4294967296ul : 0ul)) return 52;
+    if (rt_l_add(LONG_MIN_V, -1) <= 0) return 53;             // wraps to LONG_MAX
+    if (rt_i_mul(65536, 65536) != 0) return 54;
+    if (rt_u_div(4294967295u, 2u) != 2147483647u) return 55;
+    if (rt_ul_div(ULONG_MAX_V, 3ul) != ULONG_MAX_V / 3) return 56;
+    if (rt_l_rem(-7, 2) != -1) return 57;                     // sign of the dividend
+    if (rt_ull_mul(4294967297ull, 4294967297ull) != 8589934593ull) return 58;
+    if (rt_ll_div(-9223372036854775807ll - 1, 2) != -4611686018427387904ll) return 59;
+    // A narrow store wraps; the operation before it does not.
+    volatile unsigned char uc = 200;
+    unsigned char uc2 = uc + uc;                              // 400 -> 144
+    if (uc2 != 144) return 60;
+    if (uc + uc != 400) return 61;                            // int arithmetic
+    volatile signed char sc = 127;
+    signed char sc2 = sc + 1;                                 // 128 -> -128
+    if (sc2 != -128) return 62;
+    volatile unsigned short us = 65535;
+    us += 1;
+    if (us != 0) return 63;
+    volatile unsigned long ul = ULONG_MAX_V;
+    ++ul;
+    if (ul != 0) return 64;
+    --ul;
+    if (ul != ULONG_MAX_V) return 65;
+    // The ULONG_MAX value survives a variable, a parameter and a return
+    // at the kind's width.
+    unsigned long m = ULONG_MAX_V;
+    if (m / 2 + 1 != (1ul << (ULONG_BITS - 1))) return 66;
+    if (sizeof(long) * 8 != ULONG_BITS) return 67;
+    // A character cell holds a value OF ITS KIND: `char` is signed on both
+    // targets, so the byte 0xFF of a string literal is -1 (the pre-T5
+    // executor held the zero-extended byte, 255, and compared it as such).
+    const char* s = "\xff\x80";
+    if (!(s[0] < 0)) return 68;
+    if (s[1] != -128) return 69;
+    if ("\xff"[0] != -1) return 70;
+    // The 64-bit kinds at their full width.
+    volatile unsigned long long a = 18446744073709551615ull;
+    if ((a >> 63) != 1) return 71;
+    volatile long long mn = -9223372036854775807ll - 1;
+    if ((mn >> 63) != -1) return 72;
+    volatile unsigned long long one = 1;
+    if ((one << 63) != 9223372036854775808ull) return 73;
+    if (a % 3 != 0) return 74;
+    if (!(a > 0x7fffffffffffffffull)) return 75;
+    // A bit-field wider than 32 bits wraps at its own width.
+    struct BF { unsigned long long v : 40; } bf{};
+    bf.v = 1099511627775ull;
+    bf.v += 1;
+    if (bf.v != 0) return 76;
+    return 42;
+}

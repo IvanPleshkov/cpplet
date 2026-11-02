@@ -1,0 +1,28 @@
+// #2319 (#2300 T5) — signed overflow in a constant expression makes it
+// non-constant ([expr.pre]/4, [expr.const]/5.8); it is never folded to
+// the wrapped value. Each static_assert below is one shape: the product
+// of two promoted `char16_t` (int) values, an addition, a negation, a
+// division of INT_MIN by -1, an increment and a `constexpr` function
+// evaluated by the executor. g++ 13 and clang++ 18 reject every one
+// ("non-constant condition" / "not an integral constant expression"),
+// for both triples; cpplet diagnoses each, at its line, as a
+// non-constant condition, and the program never runs. The last two
+// static_asserts are the valid neighbours (unsigned arithmetic wraps;
+// INT_MAX itself is fine) and must hold. `int` is 32 bits on both
+// triples, so the diagnostics are the same for each.
+
+constexpr int sq(int a) { return a * a; }
+constexpr int inc(int a) { ++a; return a; }
+constexpr int neg(int a) { return -a; }
+constexpr int quot(int a, int b) { return a / b; }
+
+static_assert(u'\xFFFF' * u'\xFFFF' > 0, "");
+static_assert(2147483647 + 1 < 0, "");
+static_assert(sq(65536) != 7, "");
+static_assert(inc(2147483647) < 0, "");
+static_assert(neg(-2147483647 - 1) < 0, "");
+static_assert(quot(-2147483647 - 1, -1) < 0, "");
+static_assert(4294967295u + 1u == 0u, "unsigned wraps");
+static_assert(sq(46340) == 2147395600, "fits");
+
+int main() { return 42; }
