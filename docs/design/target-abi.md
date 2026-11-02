@@ -1077,8 +1077,8 @@ operation dispatches on the format. `IEEESingle`/`IEEEDouble` use host
 `float`/`double` (asserted `is_iec559`), and a `float` operation is
 computed in `float` — no excess precision, matching the published
 `FLT_EVAL_METHOD 0`. `X87DoubleExtended` and `IEEEQuad` use an own soft
-implementation (T6, fixes #2294); until it lands those formats are a loud
-"floating format not implemented" error, not double.
+implementation (x87 landed in T5; binary128 is T6, #2294); until it lands
+a format is a loud "floating format not implemented" error, not double.
 
 **As landed (T5).** The executor's scalars are target values; the host's
 64-bit carrier and host `double` are gone as semantics.
@@ -1159,18 +1159,69 @@ implementation (T6, fixes #2294); until it lands those formats are a loud
   corpus's i386 static_asserts are cpplet's own answers
   (tools/target-corpus-cpplet.sh). `--execute` under i386 stays refused
   (T7).
-- **T5-INTERIM — the formats with no implementation.** Measured before
-  switching: making X87DoubleExtended a loud refusal regresses 17 unit and
-  7 std tests that pass on 3cb6f6e6 (every cooked floating UDL takes a
-  `long double`; `<cfloat>`'s `LDBL_*`; `strtold` / `from_chars` /
-  `stold`; long double members default-initialised), and no self-interp
-  TU (src/ never computes a `long double`). Pending the owner's decision
-  (pull T6's soft x87 forward, or land the refusal with those tests
-  skipped), `float_carrier`'s T5-INTERIM arm still carries
-  X87DoubleExtended, IEEEQuad, IEEEHalf and BFloat16 as binary64, exactly
-  as before T5; switching that one arm to `None` is the refusal,
-  everywhere at once. PPCDoubleDouble (no description names it) is
-  refused.
+- **The soft formats — T6's x87 pulled into T5 (owner's decision).**
+  Measured first: making X87DoubleExtended a loud refusal would have
+  regressed 17 unit and 7 std tests that pass on 3cb6f6e6 (every cooked
+  floating UDL takes a `long double`; `<cfloat>`'s `LDBL_*`; `strtold` /
+  `from_chars` / `stold` / the istream extractor; long double members
+  default-initialised) and no self-interp TU. So x87 is implemented
+  exactly instead: src/ir/softfloat.h is ONE integer engine for every
+  binary format of at most 64 significand digits, parameterised by the
+  target's `format_params` (p, emin, emax — never spelled per format):
+  `soft_unpack` / `soft_round_pack` (any exact value m · 2^e, m up to 128
+  bits plus a sticky bit, to the nearest value of the format — ties to
+  even, subnormals, overflow to infinity, the inexact / tiny / overflow
+  flags), `+ - * /` (the quotient by 67-bit long division with the
+  remainder as sticky), comparison (unordered NaN, ±0 equal), negation,
+  integer (up to 128-bit `Wide`) ↔ soft, soft ↔ soft, and binary32 /
+  binary64 ↔ soft through the same rounding (a `long double` converted to
+  `double` is rounded ONCE by the engine; the host receives the bits). No
+  host `long double` and no host floating operation anywhere in it, so
+  it is exact on every host and under cpplet itself. NaN rules are x86's:
+  an invalid operation (`inf - inf`, `0 * inf`, `0 / 0`) gives the
+  "real indefinite" (sign set, quiet), a NaN operand propagates quieted
+  (of two, the larger significand). A floating division by zero traps,
+  as it does for `float` / `double`. The storage, `SoftFloat {sig, se,
+  FloatFormat}`, is the x87 encoding made uniform (explicit leading bit,
+  sign and biased exponent), so an x87 value is held bit-for-bit as the
+  hardware holds it (`__builtin_bit_cast` / a union read see those 80
+  bits); IEEEHalf and BFloat16 use the same engine (their IEEE bits drop
+  the leading bit). The payload is 16 bytes: `sizeof(Value)` stays 40.
+  `float_carrier` maps X87DoubleExtended / IEEEHalf / BFloat16 to `Soft`;
+  IEEEQuad (113 significand bits, beyond the engine's 128-bit products —
+  #2294, which stays open for it) and PPCDoubleDouble are the loud
+  "floating format not implemented" refusal.
+- **Exact text.** A `long double` literal is rounded ONCE from its
+  spelling (`FloatingValue::spelling` → `Node::float_spelling` →
+  `FloatConst::text`; `soft_parse`: decimal through an exact
+  arbitrary-precision quotient, hexadecimal exactly, digit separators),
+  never from its binary64 reading — `0.1L != 0.1`. strtold / stold /
+  `from_chars(long double&)` / `istream >> long double` reach the new
+  intrinsic `__cpplet_parse_long_double` (std/cstdlib's `__parse_as`
+  overloads pick the conversion by TYPE, not by `sizeof`): the host's
+  strtod decides the subject sequence, the engine rounds the span into
+  the return type's format; ERANGE = overflow, or a tiny inexact result
+  (glibc's rule). std/cmath's `nexttoward(double / float, long double)`
+  compares in `long double` now; its other `long double` overloads still
+  compute in binary64 (#2346, filed — a pre-existing std/ debt the exact
+  format exposes).
+- **Verified against hardware.** tools/softfloat-oracle.sh (run by
+  tools/target-oracle.sh, so by CI) bit-compares the engine with the
+  host's x87 `long double` over random operands of every class — +, -,
+  *, /, comparison, to / from binary64 and binary32, to / from 64-bit
+  integers, strtold of boundary and random spellings: 3 million operand
+  pairs with 0 differences at landing (300 000 per CI run). The corpus
+  file `target_t5_x87_long_double` holds the cases whose binary64 answer
+  differs (literals, ties at bit 64, subnormals to LDBL_TRUE_MIN,
+  overflow, NaN propagation, integers at 2^64 - 1 and -2^63, conversions
+  rounded once, mixed `long double` / `double`, `++` and `+=`) under g++
+  and clang at -m64 and -m32.
+- **The evaluation method uses it.** i386's `flt_eval_method` of 2
+  evaluates `float` / `double` operations in `long double`'s format,
+  which is now the exact x87 engine (so a constant expression under
+  `--target=i386` rounds as g++ -m32 does; clang does not apply excess
+  precision to constant expressions — the corpus asserts only facts both
+  oracles share).
 - **Cost** (4-core container, 3cb6f6e6 vs T5): the unit suite through
   `cpplet-test -j 4` 133.1 s vs 133.0 s (best of two; compile-bound);
   the `execute` rung (cpplet's whole pipeline interpreting a guest under
@@ -1309,8 +1360,8 @@ both triples from the first consumer step on.
 | **T2** ✓ | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. *Landed (§3.1 "As landed (T2)"): src/semantics/builtin_kinds.{h,cpp}; the IR asks the same rules through `ir::int_type_of_kind` without changing IR identity; corpus `tests/unit/tree_interp/target_t2_*.in`; the driver gate stays closed for i386.* | #2289 (semantics half — and the IR's literal typing, which no longer needs T3), #2290, #2299 |
 | **T3** ✓ | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. *Landed (§5 "As landed (T3)"): the kind is the IR identity (a bit-field's width and an unfixed enumeration's promotion are decorations); every width, size, alignment and format is the module's target's, the executor's included; the IR-side rule copies (arith_conv.h, `second_standard_conversion_rank`, the shift / unary / compound-assignment arms, the IR → AST reading) call the §3.1 rules; an unfixed enumeration is stored as the ABI does and promoted by its range; corpus `tests/unit/tree_interp/target_t3_*.in`; the driver gate stays closed for i386.* | #2292, #2289 (IR identity), #2314, #2321 |
 | **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
-| **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; the formats with no implementation stay binary64 behind one T5-INTERIM arm pending the owner's decision; corpus `tests/unit/tree_interp/target_t5_*.in`.* | #2293, #2323, #2325, #2315, #2319 |
-| **T6** | Soft x87-80 and binary128. | #2294 |
+| **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; x87 double-extended, binary16 and bfloat16 are exact on the soft integer engine src/ir/softfloat.h (T6's x87 pulled forward), binary128 is a loud refusal; corpus `tests/unit/tree_interp/target_t5_*.in`.* | #2293, #2323, #2325, #2315, #2319, #2294 (x87; binary128 remains) |
+| **T6** | Soft binary128 (x87-80 landed in T5). | #2294 |
 | **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |
 
 T1 and T2 are independent after T0; T5 needs T3; T7 needs T4 and T5.
