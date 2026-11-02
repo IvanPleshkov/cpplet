@@ -934,6 +934,12 @@ struct NodePayload {
                                                  // numeric UDL source body (#2214)
     std::int64_t int_value = 0;                   // TokenIntLit, IntegerLit
     double float_value = 0.0;                     // TokenFloatLit, FloatLit
+    // #2300 T5 — a floating literal's numeric spelling (digits, `.`,
+    // exponent, digit separators; no suffix): the source of its value in
+    // a format wider than binary64 (x87 `long double`), which the
+    // executor rounds ONCE from this text. `float_value` stays the
+    // binary64 reading every other consumer uses.
+    std::string_view float_spelling;              // TokenFloatLit, FloatLit
     // C++ user-defined-literal suffix (e.g. `_kg` on `42_kg`). Set
     // on `TokenIntLit` / `TokenFloatLit` / `TokenStringLit` /
     // `TokenCharLit` (and propagated to the corresponding parser

@@ -280,6 +280,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::FloatLit: {
             auto out = make_node(IrKind::FloatConst, n);
             out->float_value = n.float_value;
+            out->text = n.float_spelling;   // #2300 T5: a wider format's value
             // [lex.fcon]/1 — `1.0f` is a float, `1.0L` a long double
             // (#2289: every floating literal was Float(64)).
             out->type = literal_type(n);
@@ -2942,6 +2943,7 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
         if (!t) return nullptr;
         auto out = make_node(IrKind::FloatConst, loc_src);
         out->float_value = init.float_value;
+        out->text = init.float_spelling;   // #2300 T5
         out->type = t;
         return out;
     }
@@ -3873,6 +3875,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                 if (!t) return nullptr;
                 auto out = make_node(IrKind::FloatConst, n);
                 out->float_value = init->float_value;
+                out->text = init->float_spelling;   // #2300 T5
                 out->type = t;
                 return out;
             }

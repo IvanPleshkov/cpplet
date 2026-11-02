@@ -368,6 +368,7 @@ std::optional<FloatingValue> parse_floating_literal(std::string_view lexeme) {
     result.value = value;
     result.single_value =
         static_cast<double>(std::strtof(clean.c_str(), nullptr));
+    result.spelling = lexeme.substr(0, numeric_end);
     result.width = width;
     result.ud_suffix = ud_suffix;
     if (!ud_suffix.empty())

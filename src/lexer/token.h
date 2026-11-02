@@ -171,6 +171,9 @@ struct FloatingValue {
     // to binary32 instead would round twice, and a spelling just past a
     // binary32 halfway point would land on the wrong neighbour.
     double single_value = 0.0;
+    // #2300 T5 — the numeric body as spelled (no suffix), a view into the
+    // source like `ud_suffix`: a wider format's value is read from it.
+    std::string_view spelling;
     Width width = Width::Double;
     std::string_view ud_suffix;      // empty when no UDL suffix
     const char* ud_spelling_begin = nullptr; // body ends at ud_suffix.data()
