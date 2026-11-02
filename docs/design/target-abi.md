@@ -1177,15 +1177,27 @@ a format is a loud "floating format not implemented" error, not double.
   binary64 ↔ soft through the same rounding (a `long double` converted to
   `double` is rounded ONCE by the engine; the host receives the bits). No
   host `long double` and no host floating operation anywhere in it, so
-  it is exact on every host and under cpplet itself. NaN rules are x86's:
-  an invalid operation (`inf - inf`, `0 * inf`, `0 / 0`) gives the
-  "real indefinite" (sign set, quiet), a NaN operand propagates quieted
-  (of two, the larger significand). A floating division by zero traps,
-  as it does for `float` / `double`. The storage, `SoftFloat {sig, se,
+  it is exact on every host and under cpplet itself. NaN results are
+  bit-exact with x87 (`soft_propagate_nan`, Intel SDM vol. 1 table 4-7,
+  measured on the host): an invalid operation (`inf - inf`, `0 * inf`,
+  `0 / 0`) gives the "real indefinite" (sign set, quiet, no payload); an
+  INVALID ENCODING of the explicit-leading-bit format (unnormal,
+  pseudo-zero, pseudo-NaN, pseudo-infinity — `SoftClass::Invalid`) is an
+  invalid operand: the indefinite again, and unordered in a comparison;
+  one NaN operand propagates quieted, sign and payload kept (`a - b`
+  never flips a NaN subtrahend's sign); an SNaN and a QNaN give the QNaN;
+  two of a kind give the larger significand, of two equal significands
+  the positive one. binary16 / bfloat16 (computed in SSE on x86) take the
+  first NaN operand. A floating division by zero traps, as it does for
+  `float` / `double`. The storage, `SoftFloat {sig, se,
   FloatFormat}`, is the x87 encoding made uniform (explicit leading bit,
   sign and biased exponent), so an x87 value is held bit-for-bit as the
-  hardware holds it (`__builtin_bit_cast` / a union read see those 80
-  bits); IEEEHalf and BFloat16 use the same engine (their IEEE bits drop
+  hardware holds it: `__builtin_bit_cast` between `long double` and a
+  scalar of the same size sees those bits, and a size mismatch
+  (`bit_cast<unsigned long long>(1.0L)`, 16 vs 8 bytes) is the
+  compile-time error g++ and clang give. A union member or a bit_cast
+  of CLASS type over a `long double` is not observable until objects are
+  bytes (T7): #2347; IEEEHalf and BFloat16 use the same engine (their IEEE bits drop
   the leading bit). The payload is 16 bytes: `sizeof(Value)` stays 40.
   `float_carrier` maps X87DoubleExtended / IEEEHalf / BFloat16 to `Soft`;
   IEEEQuad (113 significand bits, beyond the engine's 128-bit products —
@@ -1201,10 +1213,65 @@ a format is a loud "floating format not implemented" error, not double.
   overloads pick the conversion by TYPE, not by `sizeof`): the host's
   strtod decides the subject sequence, the engine rounds the span into
   the return type's format; ERANGE = overflow, or a tiny inexact result
-  (glibc's rule). std/cmath's `nexttoward(double / float, long double)`
-  compares in `long double` now; its other `long double` overloads still
-  compute in binary64 (#2346, filed — a pre-existing std/ debt the exact
-  format exposes).
+  (glibc's rule). `nan(seq)` carries glibc's payload (the sequence as
+  strtoull(seq, 0) when all of it is that number, else 0): strtold
+  ("nan(5)") is 7fff:c000000000000005; `nanXYZ` is not a spelling. A
+  soft-format `FloatConst` is parsed once per node and cached
+  (`Shared::soft_literals`; re-parsing per evaluation cost 22.8 s on a
+  loop that now takes 0.037 s).
+- **Exact text out (review B1).** `__cpplet_format_long_double` →
+  `soft_format` (softfloat.h): the exact decimal expansion of the value
+  in its own format, printf's %e / %f / %g / %a with every flag and
+  precision, and to_chars' shortest round-trip forms, spelled as glibc /
+  libstdc++ spell x87 (hex leads with the 64-bit significand's top
+  nibble, `0xa.aaaaaaaaaaaaaabp-5`; a subnormal's raw form under %La).
+  ostream's `<< long double` (every floatfield, precision, showpos /
+  showpoint / uppercase, hexfloat), `to_chars(long double[, fmt[,
+  precision]])`, std::format's long double and std::to_string use it;
+  tests/std/iostream/long_double_text is byte-identical to libstdc++.
+  `float` / `double` text keeps its #1961 implementation.
+- **<cmath> in the format (review B1, #2346).** Every `long double`
+  function of std/cmath calls `__cpplet_ldmath` / `__cpplet_ldmath_i` →
+  `ir::soft_math` (src/ir/softmath.h; op numbers are a contract with
+  std/cmath's `__cpplet_ldm::k_*`). The EXACT operations (softmath.cpp —
+  rounding to integers, ldexp / frexp / logb / ilogb / modf, nextafter /
+  nexttoward / nextup / nextdown, sqrt, fma with one rounding, fmod /
+  remainder / remquo, copysign / fabs, fmin / fmax / fdim, the C23
+  fmaximum family, fpclassify / signbit, lrint / lround) work on the
+  encoding and are bit-identical to glibc. The TRANSCENDENTALS
+  (softtrans.cpp — exp exp2 expm1 log log10 log2 log1p pow cbrt hypot
+  sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh erf
+  erfc tgamma lgamma) are evaluated by an integer-only extended-precision
+  evaluator, `XF`: a 256-bit significand, an int64 exponent (no overflow
+  or underflow inside), truncating operations that keep an exact result
+  exact and carry a sticky bit, rounded ONCE into the format. Reductions:
+  exp by ln 2 then 2^-8 and squaring; log as k ln 2 + 2 atanh((m-1)/(m+1));
+  atan by argument halving; sin / cos / tan through 2/pi held to 16832
+  bits (computed once by Machin and long division — Payne-Hanek, so
+  `sin(0x1p16000L)` is right); erf by the positive series below 3,
+  erfc by Laplace's continued fraction above; tgamma / lgamma by
+  Stirling at z >= 200 (B2..B30, first omitted term < 2^-213) after the
+  recurrence, the reflection formula below 0. Edge semantics are glibc's
+  x87 libm, i.e. Annex F: poles (`log(0)`, `tgamma(±0)`, `lgamma` of a
+  non-positive integer, `atanh(±1)`), domain errors return the default
+  NaN with the sign glibc leaves (`log` / `log10` / `log2` / `asin` /
+  `acos` / `tgamma`: +nan; `sqrt` / `log1p` / `acosh` / `atanh` / trig of
+  an infinity / `pow` / `fmod` / `remainder` / `fma`: the real
+  indefinite), signed zeros kept, `pow`'s full table (a quiet NaN to the
+  0th power is 1, a signalling one propagates), `hypot(inf, qNaN)` =
+  inf. No errno (math_errhandling stays MATH_ERREXCEPT) and no floating-
+  point exception flags. MEASURED bound: every transcendental is within
+  0.5 ulp — correctly rounded — on every case of the mpmath oracle
+  (tools/softmath-oracle.sh: random and hard arguments — 2^16000
+  trigonometric arguments, neighbours of multiples of pi/2, the poles
+  and the zeros of tgamma / lgamma, overflow and underflow edges of exp
+  / exp2 / expm1 / pow / sinh / cosh / tgamma / erfc, the erf / erfc
+  tails to 110 — 1500 draws per function at landing, 35 000 cases after the infinities and zeros the glibc pass checks: the largest error of any function 0.500000 ulp, at underflow / near-tie cases, the typical maximum 0.4995); the documented bound is 0.501 ulp,
+  the evaluator's own error being far below 2^-128 relative. glibc's
+  x87 libm, the second check, is up to 1–4 ulp away on the same inputs
+  (it is not correctly rounded). `fpclassify` & co. classify float and
+  double from their encoding too (they returned FP_NORMAL / false);
+  nan / nanf return a NaN.
 - **Verified against hardware.** tools/softfloat-oracle.sh (run by
   tools/target-oracle.sh, so by CI) bit-compares the engine with the
   host's x87 `long double` over random operands of every class — +, -,
@@ -1216,12 +1283,33 @@ a format is a loud "floating format not implemented" error, not double.
   overflow, NaN propagation, integers at 2^64 - 1 and -2^63, conversions
   rounded once, mixed `long double` / `double`, `++` and `+=`) under g++
   and clang at -m64 and -m32.
-- **The evaluation method uses it.** i386's `flt_eval_method` of 2
-  evaluates `float` / `double` operations in `long double`'s format,
-  which is now the exact x87 engine (so a constant expression under
-  `--target=i386` rounds as g++ -m32 does; clang does not apply excess
-  precision to constant expressions — the corpus asserts only facts both
-  oracles share).
+- **The evaluation method uses it (review B2).** i386's
+  `flt_eval_method` of 2 is C 5.2.4.2.2/9: "all operations AND
+  constants" of `float` / `double` are evaluated in `long double`'s
+  format, the exact x87 engine — `float_const_value` reads a literal's
+  spelling in x87, so `0.1 == 0.1L` and `0.1 + 0.2 == 0.3` — and, by C
+  6.3.1.8/2, every binding point and every cast or conversion, to the
+  SAME type included, strips the excess (an fp -> fp cast is always a
+  `Convert`); `__builtin_bit_cast` of such a `double` sees its binary64
+  bits; negation keeps the excess. The oracles disagree: g++ -m32
+  applies the method inside constant expressions, clang -m32 evaluates
+  them without excess precision. cpplet follows the published method
+  (g++); the corpus (target_t5_flt_eval_method, and its i386 leg
+  tests/unit/driver/target_i386_flt_eval_method_2) pins the facts both
+  share unguarded and g++'s method-2 facts under `!defined(__clang__)`.
+- **Constant-evaluation diagnostics (review N9).** Every undefined
+  operation the executor traps — integer or floating division / modulo
+  by zero, a float -> int conversion out of range, an out-of-range
+  shift, signed overflow — says "…, so not allowed in a constant
+  expression ([expr.const]/5.8)" under constant evaluation, so a
+  static_assert reports each as a non-constant condition. Floating `++`
+  / `--` is `x + 1` through `apply_bin_op` (review N10).
+- **Floating template arguments (review B5).** A floating NTTP is
+  identified by its value in its type's format ([temp.type]/2):
+  `stamp_float_literal_values` stamps a soft literal's exact x87 bits
+  on its node, the registry key appends them, and `types_equal` / the
+  overload fingerprint compare them (`same_float_literal_value`):
+  `X<1.0L>` and `X<1.0000000000000000001L>` are two specialisations.
 - **Cost** (4-core container, 3cb6f6e6 vs T5): the unit suite through
   `cpplet-test -j 4` 133.1 s vs 133.0 s (best of two; compile-bound);
   the `execute` rung (cpplet's whole pipeline interpreting a guest under
@@ -1229,6 +1317,13 @@ a format is a loud "floating format not implemented" error, not double.
   pure integer / floating arithmetic
   loop (run/local/2300-t5/bench.cpp) +12.7 % — the 40-byte `Value` and the
   per-operand kind reads (instructions +5.6 %, the rest is memory).
+  After review round 1 (e74c4364, back-to-back on an otherwise idle
+  container): the `execute` rung 1471 s (3cb6f6e6) vs 1541 s, +4.8 %
+  (round 0 measured +0.7 %; the new costs are the literal-stamping pass
+  and the evaluation-format literal path, which cpplet runs on its own
+  source under self-interpretation); the reviewer's soft-literal loop
+  (B3) 22.8 s -> 0.034 s (3cb6f6e6, which computed it in binary64:
+  0.032 s); its other two repros 283 / 1355 ms vs 300 / 1392 ms.
 - Corpus: `tests/unit/tree_interp/target_t5_*.in` — each fails on
   3cb6f6e6 and returns 42 (or, for the `_diagnosed` file, is refused
   with its pinned diagnostics) now; every expectation was compiled AND
@@ -1360,7 +1455,7 @@ both triples from the first consumer step on.
 | **T2** ✓ | Semantics: one `IntKind` mapping from `BuiltinType`; the five AST width tables, literal typing, promotions, arithmetic conversions, enum underlying type become the §3.1 rules over `TargetInfo`. *Landed (§3.1 "As landed (T2)"): src/semantics/builtin_kinds.{h,cpp}; the IR asks the same rules through `ir::int_type_of_kind` without changing IR identity; corpus `tests/unit/tree_interp/target_t2_*.in`; the driver gate stays closed for i386.* | #2289 (semantics half — and the IR's literal typing, which no longer needs T3), #2290, #2299 |
 | **T3** ✓ | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. *Landed (§5 "As landed (T3)"): the kind is the IR identity (a bit-field's width and an unfixed enumeration's promotion are decorations); every width, size, alignment and format is the module's target's, the executor's included; the IR-side rule copies (arith_conv.h, `second_standard_conversion_rank`, the shift / unary / compound-assignment arms, the IR → AST reading) call the §3.1 rules; an unfixed enumeration is stored as the ABI does and promoted by its range; corpus `tests/unit/tree_interp/target_t3_*.in`; the driver gate stays closed for i386.* | #2292, #2289 (IR identity), #2314, #2321 |
 | **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
-| **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; x87 double-extended, binary16 and bfloat16 are exact on the soft integer engine src/ir/softfloat.h (T6's x87 pulled forward), binary128 is a loud refusal; corpus `tests/unit/tree_interp/target_t5_*.in`.* | #2293, #2323, #2325, #2315, #2319, #2294 (x87; binary128 remains) |
+| **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; x87 double-extended, binary16 and bfloat16 are exact on the soft integer engine src/ir/softfloat.h (T6's x87 pulled forward), binary128 is a loud refusal; review round 1: exact `long double` text and <cmath> (softmath / the XF evaluator, correctly rounded transcendentals), x87 NaN rules, FLT_EVAL_METHOD 2 as C specifies, floating NTTP identity; corpus `tests/unit/tree_interp/target_t5_*.in`, tests/std/cmath/long_double_*, tests/std/iostream/long_double_text.* | #2293, #2323, #2325, #2315, #2319, #2346, #2294 (x87; binary128 remains); #2347 (object representation, T7) |
 | **T6** | Soft binary128 (x87-80 landed in T5). | #2294 |
 | **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |
 
