@@ -1222,21 +1222,35 @@ a format is a loud "floating format not implemented" error, not double.
   soft-format `FloatConst` is parsed once per node and cached
   (`Shared::soft_literals`; re-parsing per evaluation cost 22.8 s on a
   loop that now takes 0.037 s).
-- **Exact text out (review B1).** `__cpplet_format_long_double` →
-  `soft_format` (softfloat.h): the exact decimal expansion of the value
-  in its own format, printf's %e / %f / %g / %a with every flag and
-  precision, and to_chars' shortest round-trip forms, spelled as glibc /
-  libstdc++ spell x87 (hex leads with the 64-bit significand's top
-  nibble, `0xa.aaaaaaaaaaaaaabp-5`; a subnormal's raw form under %La).
-  ostream's `<< long double` (every floatfield, precision, showpos /
-  showpoint / uppercase, hexfloat), `to_chars(long double[, fmt[,
-  precision]])`, std::format's long double and std::to_string use it;
-  tests/std/iostream/long_double_text is byte-identical to libstdc++.
-  `float` / `double` text keeps its #1961 implementation.
-- **<cmath> in the format (review B1, #2346).** Every `long double`
-  function of std/cmath calls `__cpplet_ldmath` / `__cpplet_ldmath_i` →
-  `ir::soft_math` (src/ir/softmath.h; op numbers are a contract with
-  std/cmath's `__cpplet_ldm::k_*`). The EXACT operations (softmath.cpp —
+- **Exact text out (review B1; round 2 B5 for float / double).**
+  `__cpplet_format_{float,double,long_double}` → `soft_format`
+  (softfloat.h): the exact decimal expansion of the value in its own
+  format, printf's %e / %f / %g / %a with every flag and precision, and
+  to_chars' shortest round-trip forms of that format, spelled as glibc /
+  libstdc++ spell them (x87 hex leads with the 64-bit significand's top
+  nibble, `0xa.aaaaaaaaaaaaaabp-5`, binary32 / binary64 with `1.`; %La /
+  %a keep a subnormal raw, to_chars' shortest hex normalises it; glibc's
+  `%#.Pg` whose rounding carries a fixed-style value into the exponential
+  style keeps no fraction digit, `1.e+02`, and so does cpplet). ostream
+  (`float` is inserted as its `double`), `to_chars` of all three types,
+  std::format and std::to_string all call it through one overloaded
+  `__cpplet_fmt`; the hand-rolled double formatters (std/ios
+  `__format_double` / `__format_float`, std/format `__fmt_double`, the
+  to_chars-through-to_string path, to_string(double)) are gone — they
+  printed 8.9e-17 as 0, `{}` / `{:a}` as fixed, and trapped on
+  `{:.30g}`. tests/std/iostream/long_double_text and double_text are
+  byte-identical to libstdc++; tools/softfloat-oracle.sh compares the
+  engine with glibc's printf and libstdc++'s to_chars in all three
+  formats.
+- **<cmath> in the format (review B1, #2346; round 2 B5).** Every
+  function of std/cmath — for `float`, `double` and `long double` alike —
+  calls `__cpplet_{f,d,ld}math` / `__cpplet_{f,d,ld}math_i` (through the
+  type-overloaded helpers of `__cpplet_ldm`) → `ir::soft_math` in the
+  type's own format (src/ir/softmath.h; op numbers are a contract with
+  std/cmath's `__cpplet_ldm::k_*`). The hand-rolled binary64 series
+  (Taylor sin without reduction — `sin(1e300)` trapped —, Lanczos gamma,
+  A&S erf, ties-away nearbyint, a `fmod(x, 0)` of 0) are gone, and
+  `float` no longer detours through `double`. The EXACT operations (softmath.cpp —
   rounding to integers, ldexp / frexp / logb / ilogb / modf, nextafter /
   nexttoward / nextup / nextdown, sqrt, fma with one rounding, fmod /
   remainder / remquo, copysign / fabs, fmin / fmax / fdim, the C23
@@ -1262,8 +1276,18 @@ a format is a loud "floating format not implemented" error, not double.
   an infinity / `pow` / `fmod` / `remainder` / `fma`: the real
   indefinite), signed zeros kept, `pow`'s full table (a quiet NaN to the
   0th power is 1, a signalling one propagates), `hypot(inf, qNaN)` =
-  inf. No errno (math_errhandling stays MATH_ERREXCEPT) and no floating-
-  point exception flags. MEASURED bound: every transcendental is within
+  inf. binary32 / binary64 follow glibc's SSE code where it differs
+  from x87: `log` / `log2` of a negative number give -nan (`log10` +nan);
+  `floor` / `ceil` / `trunc` / `rint` return a signalling NaN unquieted;
+  `fmin` / `fmax` of equal operands return the second; a two-operand
+  function with two NaNs returns the second (`soft_lib_nan2`); `fma(inf,
+  0, sNaN)` returns the NaN quieted. Which NaN's sign and payload glibc's
+  SSE code keeps otherwise depends on its compiled operand order (pow
+  keeps or drops the sign by path, nearbyint quiets where rint does not):
+  IEEE 754 leaves it unspecified (6.2.3), and the oracle checks only
+  that a binary32 / binary64 NaN result is a NaN carrying one NaN
+  operand's payload. No errno (math_errhandling stays MATH_ERREXCEPT) and
+  no floating-point exception flags. MEASURED bound: every transcendental is within
   0.5 ulp — correctly rounded — on every case of the mpmath oracle
   (tools/softmath-oracle.sh: random and hard arguments — 2^16000
   trigonometric arguments, neighbours of multiples of pi/2, the poles
@@ -1272,9 +1296,38 @@ a format is a loud "floating format not implemented" error, not double.
   tails to 110 — 1500 draws per function at landing, 35 000 cases after the infinities and zeros the glibc pass checks: the largest error of any function 0.500000 ulp, at underflow / near-tie cases, the typical maximum 0.4995); the documented bound is 0.501 ulp,
   the evaluator's own error being far below 2^-128 relative. glibc's
   x87 libm, the second check, is up to 1–4 ulp away on the same inputs
-  (it is not correctly rounded). `fpclassify` & co. classify float and
-  double from their encoding too (they returned FP_NORMAL / false);
-  nan / nanf return a NaN.
+  (it is not correctly rounded). Round 2 extends both checks to
+  binary64 and binary32: the exact ops bit-identical to glibc's double /
+  float functions (NaNs as above), and the mpmath pass over the same
+  hard cases scaled to each format: 600 draws per function and format,
+  42 813 measured cases, every function in every format within 0.5 ulp
+  (largest 0.500000, at near-tie cases). `fpclassify` & co.
+  classify every type from its encoding (they returned FP_NORMAL /
+  false); nan / nanf / nanl return a NaN with glibc's payload.
+- **The other std/ paths through double (review round 2).** std/complex
+  computes complex<T> in T (abs = hypot, arg = atan2, every function the
+  std:: overload of T — it built abs in binary64 and called std::f((double)
+  x)); std/numbers spells its constants as `long double` literals, as
+  libstdc++ does (pi_v<long double> was binary64's pi); wcstod / wcstof /
+  wcstold narrow the wide subject sequence and use strtod's exact
+  conversion (they were a per-digit double accumulator). CI installs
+  mpmath==1.4.1 for tools/target-oracle.sh, and a missing mpmath fails
+  the oracle under $CI (a loud SKIPPED locally).
+- **Census (round 1 measurements, explained in round 2).** The
+  ownership census's "skipped untyped value slots" grew 281 -> 545 on the
+  tree_interp corpus: +33 per <iostream> TU (8 files), all in the
+  uninstantiated primary of the member template
+  `basic_istream::__scan_float<F>` that round 0 made generic over the
+  floating type — exempt by construction (the untyped census skips an
+  uninstantiated primary; STRICT unit / std and the ratchet are clean).
+  The key-stat surplus (instances minus distinct keys) 100 -> 102 is two
+  instances in tests/unit/tree_interp/static_assert_format_msg{,_pass}:
+  std/format's floating formatter concatenates strings with two different
+  `operator+` templates (`basic_string + const CharT*` and `basic_string +
+  basic_string`) whose template arguments, hence registry keys
+  (`operator+<char, char_traits<char>, allocator<char>>`), coincide —
+  two overloads of a function template, not one entity filed twice, so
+  not a decoy.
 - **Verified against hardware.** tools/softfloat-oracle.sh (run by
   tools/target-oracle.sh, so by CI) bit-compares the engine with the
   host's x87 `long double` over random operands of every class — +, -,
