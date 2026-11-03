@@ -2,8 +2,8 @@
 // rejected:
 //  * A1 — an init-capture `[c = ci]` deduces like `auto`, so in a
 //    mutable lambda `c` is a plain non-const `int` (or `P`) that `f(int&)`
-//    binds; the closure field cpplet builds keeps `ci`'s `const`, which
-//    the CvDrop proof must not trust (a capture's cv is no proof);
+//    binds; #2281 now deduces the field correctly, so the binding
+//    proof no longer needs to exclude closure fields;
 //  * A2 — the comma-less C variadic `f(int...)` (= `f(int, ...)`,
 //    [dcl.fct]/3) is a pack-flagged ParamDecl in a non-template
 //    function; the too-many-arguments proof must read it as unbounded.

@@ -6,6 +6,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
@@ -1925,13 +1926,11 @@ void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
         // the field if it's still auto-shaped or a stale dependent
         // pin from an earlier `resolve_auto` pass.
         if (NodePtr inferred = infer_type(*cap.children[1], st, enclosing)) {
-            // Apply the same "decay" rule resolve_auto uses for
-            // bare `auto`: strip top-level reference, leave the
-            // value type. Mirrors `decay_auto_inference` without
-            // exporting that helper.
+            // Reference init-captures preserve the referent's cv/array
+            // type; value init-captures deduce exactly like bare auto.
             if (inferred->kind == NodeKind::ReferenceType
                 && !inferred->children.empty()) {
-                inferred = deep_copy(*inferred->children[0]);
+                inferred = std::move(inferred->children[0]);
             }
             Node& field_type = *field.children[0];
             const bool is_auto =
@@ -1946,7 +1945,7 @@ void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
                 field_type.kind == NodeKind::NameRef
                 && field_type.is_dependent;
             if (is_auto || is_dep_name) {
-                field.children[0] = std::move(inferred);
+                field.children[0] = decay_auto_inference(std::move(inferred));
             } else if (is_ref_auto) {
                 field.children[0]->children[0] = std::move(inferred);
             }

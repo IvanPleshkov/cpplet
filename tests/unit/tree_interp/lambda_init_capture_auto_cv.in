@@ -1,0 +1,18 @@
+// #2281: value init-captures drop top-level cv, including class values.
+int rank(int&) { return 1; }
+int rank(const int&) { return 2; }
+struct P { int n; };
+int rank(P&) { return 3; }
+int rank(const P&) { return 4; }
+int main() {
+    const int ci = 5;
+    const P cp{7};
+    auto l = [c = ci, p = cp]() mutable {
+        if (rank(c) != 1) return 50;
+        if (rank(p) != 3) return 51;
+        c = 6;
+        p.n = 8;
+        return c + p.n + 28;
+    };
+    return l();
+}

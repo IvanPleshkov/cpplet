@@ -1,0 +1,14 @@
+// #2281 controls: reference init-capture and plain copy retain const.
+int rank(int&) { return 1; }
+int rank(const int&) { return 2; }
+int main() {
+    const int ci = 5;
+    auto ref = [&c = ci]() mutable { return rank(c); };
+    auto copy = [ci]() mutable { return rank(ci); };
+    if (ref() != 2) return 50;
+    if (copy() != 2) return 51;
+    int n = 1;
+    auto mutable_ref = [&c = n] { c = 42; };
+    mutable_ref();
+    return n;
+}

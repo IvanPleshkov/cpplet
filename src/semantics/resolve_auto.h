@@ -47,6 +47,11 @@ struct DecltypeCategoryContext {
 NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
                                 const DecltypeCategoryContext& ctx = {});
 
+// Bare-auto deduction shared by local/return deduction, early inference,
+// and by-value init-captures. Removes top-level references/cv and decays
+// arrays/functions once; array element qualifiers and dimensions survive.
+NodePtr decay_auto_inference(NodePtr inferred);
+
 // M5 (narrow): infer `auto` types from initializers and rewrite the
 // type slots in place. Runs after overload resolution so call sites
 // have their `resolved_decl` populated and `infer_type` can see

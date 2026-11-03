@@ -1,0 +1,12 @@
+// Shared auto decay removes exactly one array dimension and keeps cv.
+int rank(const int*) { return 1; }
+int rank(int*) { return 2; }
+int main() {
+    const int a[2][3] = {{1,2,3},{4,5,6}};
+    auto p = a;
+    if (sizeof(*p) != 3 * sizeof(int)) return 50;
+    if (rank(p[0]) != 1) return 51;
+    auto q = a[1];
+    if (rank(q) != 1) return 52;
+    return q[2] + 36;
+}

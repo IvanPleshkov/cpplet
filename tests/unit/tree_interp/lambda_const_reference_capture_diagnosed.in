@@ -1,0 +1,7 @@
+// #2281: removing the closure-field exception restores cv diagnostics.
+int f(int&) { return 42; }
+int main() {
+    const int ci = 5;
+    auto l = [&] { return f(ci); };
+    return l();
+}

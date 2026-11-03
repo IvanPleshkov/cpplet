@@ -1450,36 +1450,6 @@ bool type_mentions_dependent(const Node& n) {
     return false;
 }
 
-// [dcl.spec.auto.deduct]/(5.1) for bare `auto`: strip top-level
-// references and cv, decay arrays / functions. Mirrors
-// resolve_auto.cpp's `decay_auto_inference` so the answer this file
-// gives before that pass runs matches the one it writes later.
-NodePtr decay_bare_auto(NodePtr t) {
-    if (!t) return t;
-    if ((t->kind == NodeKind::ReferenceType
-          || t->kind == NodeKind::QualifiedType)
-        && t->children.size() == 1) {
-        return decay_bare_auto(std::move(t->children[0]));
-    }
-    if (t->kind == NodeKind::ArrayType && !t->children.empty()) {
-        auto ptr = std::make_unique<Node>();
-        ptr->kind = NodeKind::PointerType;
-        ptr->start_loc = t->start_loc;
-        ptr->end_loc = t->end_loc;
-        ptr->children.push_back(decay_bare_auto(std::move(t->children[0])));
-        return ptr;
-    }
-    if (t->kind == NodeKind::FunctionType) {
-        auto ptr = std::make_unique<Node>();
-        ptr->kind = NodeKind::PointerType;
-        ptr->start_loc = t->start_loc;
-        ptr->end_loc = t->end_loc;
-        ptr->children.push_back(std::move(t));
-        return ptr;
-    }
-    return t;
-}
-
 // The reference-wrapper spelling of a still-unresolved `auto` slot:
 // `auto&`, `auto&&`, `const auto&` — a Reference/Qualified wrapper
 // chain that bottoms out in bare `auto` and contains at least one
@@ -1562,7 +1532,7 @@ NodePtr infer_through_auto_init(const Declaration& d,
     if (!inferred) return nullptr;
     if (type_mentions_dependent(*inferred)) return nullptr;
     if (bare) {
-        inferred = decay_bare_auto(std::move(inferred));
+        inferred = decay_auto_inference(std::move(inferred));
         if (!inferred || is_bare_auto_slot(*inferred)) return nullptr;
         return inferred;
     }
@@ -4492,7 +4462,7 @@ NodePtr infer_type(const Node& expr,
                     NodePtr operand =
                         infer_type(*args.children[0], st, scope, registry);
                     if (!operand) return nullptr;
-                    return decay_bare_auto(std::move(operand));
+                    return decay_auto_inference(std::move(operand));
                 }
                 if (callee_is_type
                     && (args.kind == NodeKind::InitList

@@ -331,34 +331,6 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
     return ref;
 }
 
-namespace {
-
-// True iff the `auto`-anchor wrapper chain contains a
-// `ReferenceType`, i.e. the user wrote `auto&` / `auto&&` /
-// `const auto&` etc. — anything where the wrapper supplies the
-// reference binding. Used to decide which deduction-decay strength
-// applies before splicing.
-bool wrapper_chain_has_reference(const Node& t) {
-    if (t.kind == NodeKind::ReferenceType) return true;
-    if (t.kind == NodeKind::QualifiedType
-        && !t.children.empty()) {
-        return wrapper_chain_has_reference(*t.children[0]);
-    }
-    return false;
-}
-
-// Strip exactly one top-level `ReferenceType` wrapper from a type.
-// Used when splicing into an `auto&` / `const auto&` anchor: the
-// wrapper supplies the reference, so the deduced T should be the
-// referent (cv preserved per the reference-binding rules).
-NodePtr strip_top_reference(NodePtr t) {
-    if (t && t->kind == NodeKind::ReferenceType
-        && t->children.size() == 1) {
-        return std::move(t->children[0]);
-    }
-    return t;
-}
-
 // Apply [dcl.spec.auto.deduct]/(5.1) deduction rules to a freshly-
 // inferred initializer type when the user wrote bare `auto` (no
 // reference / cv-qualifier wrappers around it). Strip top-level
@@ -385,8 +357,7 @@ NodePtr decay_auto_inference(NodePtr t) {
         ptr->kind = NodeKind::PointerType;
         ptr->start_loc = t->start_loc;
         ptr->end_loc = t->end_loc;
-        ptr->children.push_back(decay_auto_inference(
-            std::move(t->children[0])));
+        ptr->children.push_back(std::move(t->children[0]));
         return ptr;
     }
     // Function R(Args) → pointer-to-function R(*)(Args).
@@ -397,6 +368,34 @@ NodePtr decay_auto_inference(NodePtr t) {
         ptr->end_loc = t->end_loc;
         ptr->children.push_back(std::move(t));
         return ptr;
+    }
+    return t;
+}
+
+namespace {
+
+// True iff the `auto`-anchor wrapper chain contains a
+// `ReferenceType`, i.e. the user wrote `auto&` / `auto&&` /
+// `const auto&` etc. — anything where the wrapper supplies the
+// reference binding. Used to decide which deduction-decay strength
+// applies before splicing.
+bool wrapper_chain_has_reference(const Node& t) {
+    if (t.kind == NodeKind::ReferenceType) return true;
+    if (t.kind == NodeKind::QualifiedType
+        && !t.children.empty()) {
+        return wrapper_chain_has_reference(*t.children[0]);
+    }
+    return false;
+}
+
+// Strip exactly one top-level `ReferenceType` wrapper from a type.
+// Used when splicing into an `auto&` / `const auto&` anchor: the
+// wrapper supplies the reference, so the deduced T should be the
+// referent (cv preserved per the reference-binding rules).
+NodePtr strip_top_reference(NodePtr t) {
+    if (t && t->kind == NodeKind::ReferenceType
+        && t->children.size() == 1) {
+        return std::move(t->children[0]);
     }
     return t;
 }

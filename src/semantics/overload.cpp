@@ -9408,17 +9408,6 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
     if (e->kind == NodeKind::InitList || e->kind == NodeKind::StringLit) {
         return false;
     }
-    // review A1 — a lambda capture, read as a field of its closure class:
-    // the field's type is the one `bind_capture_types` gave it, and an
-    // init-capture `[c = ci]` keeps `ci`'s `const` there although `c`
-    // deduces like `auto` (a plain `int`). Its cv is not a proof.
-    if (e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName) {
-        const Declaration* d = e->resolved_decl;
-        if (d && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
-            && verdict_is_closure_class(d->owning_scope->owning_decl)) {
-            return false;
-        }
-    }
     if (tree_has_dependent_name_ref(pt) || tree_has_dependent_name_ref(at)
         || tree_has_dependent_name_ref(arg)) {
         return false;
@@ -12636,16 +12625,6 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
     // type is the ranker's business.
     if (e->kind == NodeKind::InitList || e->kind == NodeKind::StringLit) {
         return nullptr;
-    }
-    // S4 review A1 — a lambda capture read as a field of its closure
-    // class carries the cv `bind_capture_types` gave it, which for an
-    // init-capture is not the variable's (#2281): no proof.
-    if (e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName) {
-        const Declaration* d = e->resolved_decl;
-        if (d && d->owning_scope && d->owning_scope->kind == ScopeKind::Class
-            && verdict_is_closure_class(d->owning_scope->owning_decl)) {
-            return nullptr;
-        }
     }
     if (tree_has_dependent_name_ref(arg)) return nullptr;
     NodePtr at = infer_operand_type(arg, st, scope, registry);

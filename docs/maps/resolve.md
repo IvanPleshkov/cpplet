@@ -4,6 +4,9 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 
 ## Entry points & flow
 
+- `decay_auto_inference` (resolve_auto.h/.cpp) owns bare-auto type adjustment for early inference, local/return deduction and value init-captures (#2281). It strips only top-level reference/cv and decays one array dimension while preserving the element type; reference init-captures and ordinary captures preserve cv. Closure fields now participate in the reference-binding proofs.
+
+
 - `validate_requires_placement` (#1517) checks parsed function declarations before lambda hoisting. A trailing requires-clause needs a templated entity: nonempty template heads, placeholder parameters (shared with abbreviated-template rewriting), and their lexical descendants qualify; explicit specializations with empty heads do not introduce a template context. The rule is structural and does not depend on whether the function is instantiated or called. Unsupported parser shapes are not inferred from raw tokens.
 
 

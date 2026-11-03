@@ -1,0 +1,15 @@
+// #2281: array capture deduces a pointer, preserving element cv.
+int rank(const int*) { return 1; }
+int rank(int*) { return 2; }
+int answer() { return 42; }
+int main() {
+    const int a[2] = {1, 2};
+    auto l = [c = a]() mutable {
+        if (sizeof(c) != sizeof(const int*)) return 50;
+        if (rank(c) != 1) return 51;
+        return c[1] + 40;
+    };
+    if (l() != 42) return 52;
+    auto f = [p = answer] { return p(); };
+    return f();
+}
