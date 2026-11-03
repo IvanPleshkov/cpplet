@@ -1309,6 +1309,15 @@ inline bool left_is_pending_prefix_unary(const Node& p, std::size_t i) {
     return true;
 }
 
+// A new-type-id starts after `new` or its placement argument list.
+inline bool left_is_new_type(const Node& p, std::size_t i) {
+    const Node* prev = peek(p, i, -1);
+    return is_kw(prev, KeywordId::New)
+        || (prev && (prev->kind == NodeKind::ParenGroup
+                     || prev->kind == NodeKind::ParenExpr)
+            && is_kw(peek(p, i, -2), KeywordId::New));
+}
+
 // True when the sibling immediately left of `i` is the `->` of a
 // TRAILING RETURN TYPE — i.e. `i` holds the return type of
 // `(params) [specifiers] -> T`, not the right-hand side of a member

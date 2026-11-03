@@ -1,0 +1,8 @@
+struct W { int v; };
+struct S { W w{10};
+  operator W&() { return w; }
+  operator W() const { return W{20}; } };
+int main() { S s;
+  W& r = s.operator W&();  r.v = 5; if (s.w.v != 5) return 50;
+  W v = s.operator W();    if (v.v != 20) return 51;
+  return 42; }

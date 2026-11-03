@@ -61,9 +61,12 @@ bool declared_as_variable_earlier(const Node& p, std::size_t i,
                                   std::string_view n) {
     if (n.empty()) return false;
     const Node* prev_live = nullptr;
+    bool in_typedef = false;
     for (std::size_t j = 0; j < i; ++j) {
         const Node* c = p.children[j].get();
         if (!c) continue;
+        if (is_kw(c, KeywordId::Typedef)) in_typedef = true;
+        if (is_punct(c, PunctuatorId::Semicolon)) in_typedef = false;
         if (c->kind == NodeKind::VarDecl
             && c->children.size() >= 2
             && c->children[1]
@@ -71,7 +74,7 @@ bool declared_as_variable_earlier(const Node& p, std::size_t i,
             && c->children[1]->text == n) {
             return true;
         }
-        if (c->kind == NodeKind::NameRef && c->text == n
+        if (!in_typedef && c->kind == NodeKind::NameRef && c->text == n
             && prev_live && is_type_kind(prev_live->kind)) {
             return true;
         }
@@ -217,6 +220,13 @@ public:
         const Node* name = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
+        // New declarators have no name; `*` precedes an initializer or
+        // an array bound, and cannot be multiplication here.
+        if (left_is_new_type(p, i) || angle::starts_template_parameter(p, i)) {
+            auto rep = fresh(NodeKind::PointerType, *t, *star);
+            rep->children.push_back(std::move(p.children[i]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        }
         // A comma tail in a statement cannot introduce a new type
         // specifier. Parameter lists and template arguments have their
         // own grammar and keep the declarator reading.
@@ -815,7 +825,8 @@ class LatePointerTypeRule : public PointerTypeRule {
 public:
     std::string_view name() const override { return "late-pointer-type"; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!can_compose_late_type(p, peek(p, i))) return {};
+        if (!can_compose_late_type(p, peek(p, i))
+            && !left_is_new_type(p, i)) return {};
         return PointerTypeRule::apply(p, i);
     }
 };

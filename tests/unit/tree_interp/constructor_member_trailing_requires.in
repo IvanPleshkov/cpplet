@@ -1,0 +1,2 @@
+template<class T> struct S { int v = 0; S(int x) requires (sizeof(T) > 0) : v(x) {} };
+int main() { S<int> s(5); return s.v == 5 ? 42 : 50; }

@@ -29,6 +29,7 @@ public:
         const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};
         if (!tail || tail->kind != NodeKind::BracketGroup) return {};
+        if (left_is_new_type(p, i)) return {};
         // The index operands: `Expr` or `Expr , Expr [, Expr]*`. Walk
         // the alive slots only — the group may still carry tombstones
         // from an earlier firing in this step.

@@ -1,0 +1,2 @@
+struct S { int v = 0; S(int x) requires true : v(x) {} };
+int main() { S s(5); return s.v == 5 ? 42 : 50; }

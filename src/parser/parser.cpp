@@ -299,7 +299,8 @@ bool paren_opens_lambda_declarator(const std::vector<NodePtr>& sibs) {
             // the `f.operator[](k)` call form) and the explicit member
             // call (#622), whose parens hold ARGUMENTS. Neither is a
             // lambda introducer.
-            if (head->keyword_id == KeywordId::Operator) return false;
+            if (head->keyword_id == KeywordId::Operator
+                || head->keyword_id == KeywordId::Delete) return false;
             // `this[i](…)`, and the array-new initialiser
             // `new int[n]()` — whose element type is a keyword, so the
             // `new` sits one slot further back. Every other keyword —
@@ -318,7 +319,8 @@ bool paren_opens_lambda_declarator(const std::vector<NodePtr>& sibs) {
 }
 
 // Close the top frame and merge into the parent frame as a group node.
-void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
+void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
+                 const Node* next) {
     PrefoldFrame top = std::move(stack.back());
     stack.pop_back();
     NodeKind kind = top.close_kind;
@@ -1228,6 +1230,27 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                 }
             }
         }
+        // A guide has no return type before its name. At declaration
+        // scope its trailing arrow supplies that proof, even without a
+        // template head. An initializer's call retains expression parens.
+        if (!decl_context && prev
+            && (prev->kind == NodeKind::TokenId || prev->kind == NodeKind::NameRef)
+            && (stack.back().opener == nullptr || stack.back().is_decl_body)
+            && rules::is_punct(next, PunctuatorId::Arrow)) {
+            bool initializer = false;
+            for (std::size_t j = sibs.size(); j-- > 0;) {
+                const Node* left = sibs[j].get();
+                if (!left) continue;
+                if (rules::is_punct(left, PunctuatorId::Semicolon)
+                    || left->kind == NodeKind::ClassBody || left->kind == NodeKind::Block)
+                    break;
+                if (rules::is_punct(left, PunctuatorId::Assign)) {
+                    initializer = true;
+                    break;
+                }
+            }
+            if (!initializer) decl_context = true;
+        }
         if (decl_context) group->is_pack = true;
     }
     stack.back().children.push_back(std::move(group));
@@ -1313,7 +1336,7 @@ void prefold_groups(Node& root) {
                 continue;
             }
             if (stack.size() > 1 && pid == stack.back().expected_close) {
-                close_frame(stack, *nd);
+                close_frame(stack, *nd, i + 1 < n_input ? original[i + 1].get() : nullptr);
                 continue;
             }
         }

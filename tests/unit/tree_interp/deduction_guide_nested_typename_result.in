@@ -1,0 +1,1 @@
+template<class A,class B> struct Pr {static constexpr int value=42;}; template<class T> struct W { W(int) {} int get(){return T::value;} }; struct It{using first=int; operator int() {return 1;}}; template<class It> W(It) -> W<Pr<typename It::first,int>>; int main(){W w(It{}); return w.get();}

@@ -584,13 +584,16 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (ctor->kind == NodeKind::DeclModifierList && !ctor->children.empty()) {
         ctor = ctor->children.back().get();
     }
+    const std::size_t req_slot = ctor && ctor->children.size() > 2
+        ? ctor->children.size() - (ctor->kind == NodeKind::CtorDef ? 2 : 1)
+        : 0;
     if (ctor && (ctor->kind == NodeKind::CtorDef
                  || ctor->kind == NodeKind::CtorDecl)
-        && ctor->children.size() > 2 && ctor->children.back()
-        && ctor->children.back()->kind == NodeKind::RequiresClause
-        && !ctor->children.back()->children.empty()) {
-        NodePtr trail = std::move(ctor->children.back());
-        ctor->children.pop_back();
+        && req_slot >= 2 && ctor->children[req_slot]
+        && ctor->children[req_slot]->kind == NodeKind::RequiresClause
+        && !ctor->children[req_slot]->children.empty()) {
+        NodePtr trail = std::move(ctor->children[req_slot]);
+        ctor->children.erase(ctor->children.begin() + req_slot);
         if (!rc) {
             rc = std::move(trail);
         } else {

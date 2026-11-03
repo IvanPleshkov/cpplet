@@ -1,0 +1,8 @@
+namespace N { int value=42; }
+template<int* P> int& slot() { static int n=0; return n; }
+namespace N { int& same() {return slot<&value>();} }
+int main() {
+    N::same() = 42;
+    if (slot<&N::value>() != 42) return 50;
+    return 42;
+}

@@ -40,6 +40,7 @@ bool is_lambda_declarator_paren(const Node& p, std::size_t i) {
     }
     if (!before || before->kind != NodeKind::BracketGroup) return false;
     const Node* head = peek(p, i, back - 1);
+    if (is_kw(head, KeywordId::Delete)) return false;
     if (head && is_expr_kind(head->kind)) return false;          // subscript
     if (head && is_type_kind(head->kind)
         && is_kw(peek(p, i, back - 2), KeywordId::New)) return false;

@@ -842,6 +842,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
         // string view points to the class identifier in source either way.
         decl = st.make_declaration(nm, DeclKind::Function, parent, &cd);
         decl->location = cd.start_loc;
+        decl->constraint_expr = trailing_requires_of(cd);
         decl->is_noexcept = cd.is_noexcept;
         decl->is_deleted = cd.is_deleted;
         decl->deleted_reason = cd.deleted_reason;
@@ -2118,13 +2119,14 @@ void register_concept_decl(SymbolTable& st, const Node& cd, Scope* parent) {
 // Returns the Expr inside the clause, or null. Borrowed pointer into
 // the AST.
 const Node* trailing_requires_of(const Node& wrapped) {
-    if (wrapped.kind != NodeKind::FuncDecl
-        && wrapped.kind != NodeKind::FuncDef) return nullptr;
-    if (wrapped.children.empty()) return nullptr;
-    const Node& last = *wrapped.children.back();
-    if (last.kind != NodeKind::RequiresClause) return nullptr;
-    if (last.children.empty()) return nullptr;
-    return last.children[0].get();
+    if (wrapped.kind != NodeKind::FuncDecl && wrapped.kind != NodeKind::FuncDef
+        && wrapped.kind != NodeKind::CtorDecl && wrapped.kind != NodeKind::CtorDef)
+        return nullptr;
+    for (const auto& child : wrapped.children) {
+        if (child && child->kind == NodeKind::RequiresClause
+            && !child->children.empty()) return child->children[0].get();
+    }
+    return nullptr;
 }
 
 // Walk the scope chain looking for a name that resolves to a

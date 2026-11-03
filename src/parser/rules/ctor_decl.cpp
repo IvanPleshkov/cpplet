@@ -33,13 +33,12 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     bool spec_noexcept = false;
     after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
-    // #2010 — trailing requires-clause on a ctor-template declaration;
-    // parked as the last child for `template-decl` to hoist (see
-    // `under_template_head`, and ctor-def's twin).
+    // Keep a trailing clause on the declaration. `template-decl`
+    // hoists it for constructor templates; class-template members
+    // retain it here, as in ctor-def (#2010, #2270).
     std::size_t req_kw_idx = static_cast<std::size_t>(-1);
     std::size_t req_last_idx = static_cast<std::size_t>(-1);
-    if (is_kw(p.children[after_pg].get(), KeywordId::Requires)
-        && under_template_head(p, i)) {
+    if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
         const std::size_t last = scan_requires_clause(p, after_pg);
         if (last == static_cast<std::size_t>(-1)) return std::nullopt;
         req_kw_idx = after_pg;

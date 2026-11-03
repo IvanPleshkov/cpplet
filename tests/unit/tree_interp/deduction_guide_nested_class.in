@@ -1,0 +1,7 @@
+struct O {
+    template<class T> struct W { T v; };
+    template<class T> W(const T&) -> W<long>;
+};
+int tag(const O::W<int>&) { return 50; }
+int tag(const O::W<long>& w) { return w.v; }
+int main() { O::W w{42}; return tag(w); }

@@ -79,6 +79,7 @@ struct LambdaParts {
     Node* param_list = nullptr;
     Node* body = nullptr;
     Node* explicit_ret = nullptr;
+    Node* requires_clause = nullptr;
     Node* tparams = nullptr;
 };
 
@@ -94,10 +95,11 @@ LambdaParts inspect_lambda(Node& le) {
     out.param_list = le.children[idx].get();
     ++idx;
     out.body = le.children.back().get();
-    // Anything between the ParamList and the body is the explicit
-    // return type (Type-shape node).
-    if (idx + 1 < le.children.size()) {
-        out.explicit_ret = le.children[idx].get();
+    // Optional middle slots carry the return type and trailing constraint.
+    for (; idx + 1 < le.children.size(); ++idx) {
+        Node* child = le.children[idx].get();
+        if (child->kind == NodeKind::RequiresClause) out.requires_clause = child;
+        else out.explicit_ret = child;
     }
     return out;
 }
@@ -639,6 +641,7 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
         }
     }
     fd->children.push_back(std::move(op_body));
+    if (parts.requires_clause) fd->children.push_back(deep_copy(*parts.requires_clause));
 
     // ClassBody — capture fields first so the body's lookup of a
     // captured name finds the member before the param-list (params

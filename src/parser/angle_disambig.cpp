@@ -261,6 +261,14 @@ std::size_t skip_angle_span_back(const std::vector<NodePtr>& sibs,
     return depth == 0 ? back : static_cast<std::size_t>(-1);
 }
 
+bool starts_template_parameter(const Node& p, std::size_t i) {
+    const Node* prev = rules::peek_prev_alive(p, i);
+    if (!rules::is_punct(prev, PunctuatorId::Less)
+        && !rules::is_punct(prev, PunctuatorId::Comma)) return false;
+    const auto enclosing = find_enclosing_angle(p, i, kBackTypenameArgument);
+    return enclosing.found && head_matches(enclosing.head, kHeadTemplateHead);
+}
+
 bool closes_template_head(const Node& p, std::size_t gt_idx) {
     if (p.kind != NodeKind::Root && p.kind != NodeKind::NamespaceBody
         && p.kind != NodeKind::ClassBody) {

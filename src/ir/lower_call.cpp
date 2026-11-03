@@ -300,7 +300,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     // the placement-pointer expression as the first child. The
     // user provided the storage; we skip allocation and run the
     // ctor (or scalar assign) at that pointer. CB-128.
-    if (n.is_pack && n.int_value == 4 && n.children.size() >= 2) {
+    const bool placement = n.is_pack && n.int_value == 4
+        && n.children.size() >= 2;
+    if (placement && n.children[1]->kind != NodeKind::ArrayType) {
         const Node& place_n = *n.children[0];
         const Node& place_type = *n.children[1];
         const Node* place_init = n.children.size() >= 3
@@ -907,7 +909,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         }
         return place_ir;
     }
-    const Node& type_n = *n.children[0];
+    const std::size_t type_index = placement ? 1 : 0;
+    const Node& type_n = *n.children[type_index];
     // Array form `new T[N]` — type_n is `ArrayType(T, N)`. The
     // result type is `Pointer(T)` (decayed), and N rides along as
     // a child expression so the count can in principle be
@@ -944,6 +947,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         }
         const IrNode* count_ir = count.get();
         out->children.push_back(std::move(count));
+        if (placement) {
+            const Node& place = *n.children[0];
+            auto address = decay(contextual_convert(lower_expr(place),
+                BuiltinOperand::Pointer, "placement-new address", place),
+                "placement-new address", place);
+            if (!address) return placeholder(n, "placement-new: place didn't lower");
+            out->int_value = 6;
+            out->children.push_back(std::move(address));
+        }
         // #687 — a braced initializer on array-new: `new int[3]{7,8,9}`
         // / `new S[2]{{4},{5}}`. There is no interpreter mode for
         // "allocate AND fill", so build the fill explicitly: park the
@@ -952,8 +964,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // list keep what the allocation gave them — zero for a scalar,
         // the default ctor above for a class — which is what
         // value-initialising the tail amounts to here.
-        const Node* init_n = (n.children.size() >= 2 && n.children[1])
-                                 ? n.children[1].get()
+        const Node* init_n = (n.children.size() > type_index + 1)
+                                 ? n.children[type_index + 1].get()
                                  : nullptr;
         if (!init_n || (init_n->kind != NodeKind::InitList
                          && init_n->kind != NodeKind::Block)) {

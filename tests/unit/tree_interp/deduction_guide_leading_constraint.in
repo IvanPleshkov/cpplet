@@ -1,0 +1,1 @@
+template<class T> struct W { T v; }; template<class T> requires (sizeof(T)==1) W(T) -> W<long>; template<class T> requires (sizeof(T)>1) W(T) -> W<int>; int tag(const W<long>&){return 1;} int tag(const W<int>&){return 2;} int main(){char c=42; W a{c}; W b{42}; return tag(a)==1 && tag(b)==2 && a.v==42 && b.v==42 ? 42:50;}

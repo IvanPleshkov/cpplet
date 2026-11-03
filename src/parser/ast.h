@@ -44,7 +44,7 @@ enum class NodeKind {
 
     // Refined leaves.
     BuiltinType,
-    NameRef,
+    NameRef,       // Explicit conversion members retain an OperatorName child.
     OperatorName,  // `operator+`, `operator<<`, `operator()`, … — function name for an overloaded operator. punct_id holds the operator punctuator; `()`/`[]` use LeftParen/LeftBracket; `operator new` / `operator delete` use keyword_id.
     IntegerLit,
     StringLit,     // "hello" — text holds the decoded content
@@ -158,7 +158,7 @@ enum class NodeKind {
                    // a `Concept<__auto_N>` constraint atom.
     LambdaExpr,    // `[captures](params) [-> R] { body }`. Children:
                    //   CaptureList, ParamList, optional return-type Type slot,
-                   //   then the body Block (or function-try-block).
+                   //   optional RequiresClause, then the body Block (or function-try-block).
     CaptureList,   // children = Capture entries (may be empty). The
                    //   list-level keyword_id holds the default capture
                    //   mode: KeywordId::Invalid (no default), `=` →
@@ -207,8 +207,8 @@ enum class NodeKind {
     DeclModifierList, // `static/virtual/inline/extern/explicit/friend …` prefix wrapping a decl.
                       // Children: [TokenKw, …, inner-decl]. Inner-decl is the last child.
     FuncDecl,      // function declaration (no body). Children mirror FuncDef minus the trailing Block.
-    CtorDecl,      // `Name ( params ) ;` inside ClassBody. Children = (NameRef, ParamList).
-    CtorDef,       // `Name ( params ) [MemInitList] Block`. Children = (NameRef, ParamList, [MemInitList], Block).
+    CtorDecl,      // Children = (NameRef, ParamList, [RequiresClause]).
+    CtorDef,       // Children = (NameRef, ParamList, [MemInitList], [RequiresClause], Block).
     MemInitList,   // `: name(args), name(args), …` between ctor head and body.
     MemInit,       // `name(args)` — children = (NameRef, ArgList).
     DtorDecl,      // `~ Name () ;` inside ClassBody. Children = (NameRef).
@@ -265,10 +265,10 @@ enum class NodeKind {
     Enumerator,    // `Name [= Expr]` inside EnumDecl. Children = (NameRef, [Expr]?).
 
     // Templates (slice 1 — parser-only).
-    DeductionGuide, // `template<…> Tmpl(args) -> Tmpl<…>;` — a C++17
+    DeductionGuide, // `[template<…>] Tmpl(args) -> Tmpl<…>;` — a C++17
                     // explicit class-template argument deduction guide.
-                    // Children = (TemplateParamList, ArgList of guide
-                    // param-type NameRefs/types, TemplateId result).
+                    // Children = (TemplateParamList, ParamList,
+                    // TemplateId result, [RequiresClause]).
                     // `apply_ctad` consumes these when picking an
                     // instantiation for `Tmpl name{call_args}` / `Tmpl
                     // name(call_args)` shapes.

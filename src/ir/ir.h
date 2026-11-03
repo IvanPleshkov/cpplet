@@ -723,13 +723,14 @@ enum class IrKind {
                      // computed at lowering time from the static
                      // class — runtime indexes dyn->vtable[slot].
     Construct,       // children: [args...], payload: class_ref
-    New,             // children: [(count?)]; `type` = `Pointer(T)`.
-                     // Scalar form (children empty): allocates one cell
-                     // of `type->pointee`. Array form (one child = the
-                     // count expression): allocates `count` contiguous
-                     // cells and returns a pointer to element 0. Ctor
-                     // args still deferred — cells start default-
-                     // initialised.
+    New,             // `type` = Pointer(T); int_value selects the mode:
+                     // 0: scalar, or array with child[0] = count;
+                     // 2: scalar init (child[0]); 3: ctor (args);
+                     // 4: placement (address, ctor args);
+                     // 5: implicit class copy (child[0]);
+                     // 6: placement array (count, address).
+                     // Array modes share the per-element callee and
+                     // new_array_init_count; mode 6 reuses storage.
     Delete,          // children: [ptr]; `int_value == 1` marks the
                      // array form (`delete[]`). Runs the dtor of the
                      // pointee's dynamic class (with most-derived vbase
@@ -1341,6 +1342,8 @@ struct Class {
     // `class_needs_ctor_call` until the #882 measurement lands.
     signed char aggregate_verdict = 0;
     bool is_aggregate() const { return aggregate_verdict == 1; }
+    // Prevent implicit construction when every matching user ctor was pruned.
+    bool has_unsatisfied_constructor = false;
     // Flattened fields in C++ layout order: each direct base's
     // flattened fields (in BaseSpec declaration order) come first,
     // then this class's own fields. Diamond inheritance (two paths to

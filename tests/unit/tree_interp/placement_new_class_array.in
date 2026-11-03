@@ -1,0 +1,12 @@
+// #2104: array placement new of a class into a byte block
+#include <new>
+struct S { int a = 4; int b = 5; };
+int main() {
+    char* buf = new char[2 * sizeof(S)];
+    S* s = new (buf) S[2];
+    if (s[0].a != 4 || s[1].b != 5) return 50;
+    s[1].a = 9;
+    if (s[1].a != 9) return 51;
+    delete[] buf;
+    return 42;
+}

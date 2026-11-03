@@ -1188,6 +1188,16 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             mark_walk(st, *node.children[i], here, node.kind, i, &node);
         }
     }
+    // Explicit conversion calls keep an OperatorName under the member
+    // NameRef so substituting `s.operator T()` cannot freeze a primary
+    // template's spelling. Use the declaration speller on every walk.
+    if (node.kind == NodeKind::NameRef && node.children.size() == 1
+        && node.children[0]) {
+        if (const Node* target = conv_target_of_operator_name(*node.children[0])) {
+            std::string name = "operator ";
+            if (spell_conversion_target(*target, name)) node.text = st.intern(name);
+        }
+    }
     // A decltype nested-name-specifier denotes a class, just like a
     // written class name. Reduce only after its operand's names are
     // pinned, using the same concrete-type contract as template args.

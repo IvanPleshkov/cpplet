@@ -1669,6 +1669,32 @@ bool qualifier_is_namespace(const Node& qname, SymbolTable& st,
 
 }  // namespace
 
+namespace {
+struct MemberConstraint {
+    bool satisfied = false;
+    bool dependent = false;
+    bool rejected = false;
+};
+MemberConstraint check_member_constraint(const Node& member, SymbolTable& st,
+                                         const Scope* scope) {
+    MemberConstraint result;
+    for (const auto& child : member.children) {
+        if (!child || child->kind != NodeKind::RequiresClause
+            || child->children.empty() || !child->children[0]) continue;
+        const Node& expr = *child->children[0];
+        if (::tree_has_dependent_name_ref(expr)) result.dependent = true;
+        else {
+            ConstraintResult cr = evaluate_constraint(expr, {}, {}, st,
+                scope ? scope : &st.root());
+            result.rejected = !cr.satisfied;
+            result.satisfied = cr.satisfied && !cr.undecided;
+            result.dependent = cr.undecided;
+        }
+    }
+    return result;
+}
+} // namespace
+
 void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::DeclMods mods) {
     if (fn_ast.children.size() < 3) return;
     const Node* name_p = fn_ast.children[1].get();
@@ -2176,34 +2202,9 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         }
     }
 
-    // #569 — a trailing requires-clause on a member of a class
-    // template (the clause is the FuncDef/FuncDecl's LAST child).
-    // Non-dependent clause (an instance's substituted copy, or a
-    // non-template class): evaluate it now — FALSE means the member
-    // does not exist in this class at all, so don't collect it.
-    // Still-dependent clause (the primary's speculative lowering):
-    // undecidable — collect, but mark it so `find_method` prefers an
-    // unconstrained same-name sibling over an ambiguity error.
-    bool req_satisfied = false;
-    bool req_dependent = false;
-    if (!fn_ast.children.empty()
-        && fn_ast.children.back()
-        && fn_ast.children.back()->kind == NodeKind::RequiresClause
-        && !fn_ast.children.back()->children.empty()
-        && fn_ast.children.back()->children[0]) {
-        const Node& req_expr = *fn_ast.children.back()->children[0];
-        if (::tree_has_dependent_name_ref(req_expr)) {
-            req_dependent = true;
-        } else {
-            const SubstitutionMap no_map;
-            const SubstitutionPackMap no_packs;
-            ConstraintResult cr = evaluate_constraint(
-                req_expr, no_map, no_packs, st_,
-                current_scope_ ? current_scope_ : &st_.root());
-            if (!cr.satisfied) return;
-            req_satisfied = true;
-        }
-    }
+    const MemberConstraint requirement =
+        check_member_constraint(fn_ast, st_, current_scope_);
+    if (requirement.rejected) return;
 
     auto fn = std::make_unique<Function>();
     fn->name = fn_name;
@@ -2219,8 +2220,8 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         fn->home_scope = out_of_line_namespace_fn ? qualified_ns_scope
                                                   : collect_ns_scope_;
     }
-    fn->constraint_satisfied = req_satisfied;
-    fn->constraint_dependent = req_dependent;
+    fn->constraint_satisfied = requirement.satisfied;
+    fn->constraint_dependent = requirement.dependent;
     fn->return_type = lower_type(*fn_ast.children[0]);
     // #1283 C2 (b) — keep the node the return type came from: the
     // `Returns` declaration route reads "is this a reference?" off it,
@@ -2346,6 +2347,13 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
     const Node& params_n = *ctor_ast.children[1];
     if (params_n.kind != NodeKind::ParamList) return;
 
+    const MemberConstraint requirement = check_member_constraint(
+        ctor_ast, st_, st_.scope_for(&ctor_ast));
+    if (requirement.rejected) {
+        owning->has_unsatisfied_constructor = true;
+        return;
+    }
+
     auto fn = std::make_unique<Function>();
     // Use just the class's bare name — IR dump prefixes the
     // owning-class name when present, yielding `ClassName::
@@ -2367,6 +2375,8 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
     fn->is_inline    = mods.is_inline;
     fn->is_noexcept  = ctor_ast.is_noexcept;
     fn->is_explicit  = mods.is_explicit;
+    fn->constraint_satisfied = requirement.satisfied;
+    fn->constraint_dependent = requirement.dependent;
     fn->is_constructor = true;
     fn->start_loc = ctor_ast.start_loc;
     fn->ast_back = &ctor_ast;

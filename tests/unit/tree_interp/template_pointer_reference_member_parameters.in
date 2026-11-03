@@ -1,0 +1,12 @@
+int g = 7;
+struct M { int im() const { return 2; } };
+template <int* P>                 int np(int) { return *P; }
+template <const int& N>           int nr()    { return N; }
+template <int (M::*PM)() const>   int nt(const M& m) { return (m.*PM)(); }
+int main() {
+    M m;
+    if (np<&g>(0) != 7) return 50;
+    if (nr<g>() != 7) return 51;
+    if (nt<&M::im>(m) != 2) return 52;
+    return 42;                     // clang / g++: 42
+}

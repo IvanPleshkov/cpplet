@@ -1,0 +1,5 @@
+template<class T> struct W { T v; };
+W(int) -> W<long>;
+int tag(const W<int>&) { return 50; }
+int tag(const W<long>& w) { return w.v; }
+int main() { W w{42}; return tag(w); }

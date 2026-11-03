@@ -158,6 +158,23 @@ public:
         // canonical std-side shape for `explicit operator bool()
         // const noexcept { return has_value_; }` ships as a
         // definition; the DECL-only path was insufficient.
+        bool is_deleted = false;
+        std::string_view deleted_reason;
+        if (is_punct(p.children[after_pg].get(), PunctuatorId::Assign)
+            && is_kw(peek(p, after_pg, 1), KeywordId::Delete)) {
+            is_deleted = true;
+            after_pg = index_alive_offset(p, after_pg, 2);
+            if (after_pg == SIZE_MAX) return {};
+            const Node* reason = p.children[after_pg].get();
+            if (reason && (reason->kind == NodeKind::ParenGroup
+                           || reason->kind == NodeKind::ParenExpr)
+                && reason->children.size() == 1 && reason->children[0]
+                && reason->children[0]->kind == NodeKind::StringLit) {
+                deleted_reason = reason->children[0]->text;
+                after_pg = index_alive_offset(p, after_pg, 1);
+                if (after_pg == SIZE_MAX) return {};
+            }
+        }
         const Node* term = p.children[after_pg].get();
         const bool is_def = (term && term->kind == NodeKind::Block);
         if (!is_def && !is_punct(term, PunctuatorId::Semicolon)) return {};
@@ -213,6 +230,8 @@ public:
         rep->punct_id = ref_qual;
         rep->is_volatile_method = is_volatile;
         rep->is_noexcept = spec_noexcept;
+        rep->is_deleted = is_deleted;
+        rep->deleted_reason = deleted_reason;
         rep->children.push_back(std::move(ret));
         if (folded) {
             // Unfuse the call into (QualifiedName, empty ParamList) —

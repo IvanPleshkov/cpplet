@@ -3862,6 +3862,20 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
 // pack does not wrap at 32 bits.
 namespace {
 NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type, const target::TargetInfo& ti) {
+    if (type.kind == NodeKind::MemberPointerType
+        && arg.kind == NodeKind::UnaryOp && arg.punct_id == PunctuatorId::Amp) {
+        // The NTTP's declared type selects an overloaded member address.
+        // Keep that target in the substituted body through the ordinary
+        // static-cast path, just as numeric arguments keep their type.
+        auto cast = std::make_unique<Node>();
+        cast->kind = NodeKind::NamedCast;
+        cast->keyword_id = KeywordId::StaticCast;
+        cast->start_loc = arg.start_loc;
+        cast->end_loc = arg.end_loc;
+        cast->children.push_back(deep_copy(type));
+        cast->children.push_back(deep_copy(arg));
+        return cast;
+    }
     if (arg.kind == NodeKind::IntegerLit) {
         NodePtr lit = deep_copy(arg);
         if (!semantics::stamp_literal_as_type(*lit, type, ti)) return nullptr;
@@ -3902,6 +3916,14 @@ void stamp_nttp_arguments(const std::vector<const Node*>& param_lists,
                 }
             }
             if (!type) continue;
+            NodePtr concrete_type;
+            if (type->kind == NodeKind::MemberPointerType) {
+                SubstitutionResult sub = substitute(*type, mapping, ti);
+                if (sub.ok && sub.tree) {
+                    concrete_type = std::move(sub.tree);
+                    type = concrete_type.get();
+                }
+            }
             auto it = mapping.find(nm);
             if (it != mapping.end() && it->second) {
                 NodePtr lit = stamp_one_nttp_argument(*it->second, *type, ti);

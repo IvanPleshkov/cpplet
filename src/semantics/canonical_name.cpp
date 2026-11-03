@@ -1259,6 +1259,37 @@ namespace {
 bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 Pos pos);
 
+// Address and reference NTTPs name an entity. Use its declaration's
+// scope, so qualified and unqualified spellings share an identity and
+// same-named objects in different namespaces never share an instance.
+bool spell_value_entity(const Node& n, std::string& out) {
+    const Declaration* d = n.resolved_decl;
+    if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+        && n.children.back()) d = n.children.back()->resolved_decl;
+    if (!d || (d->kind != DeclKind::Variable && d->kind != DeclKind::Function)
+        || d->is_dependent) return false;
+    std::vector<const Scope*> owners;
+    for (const Scope* s = d->owning_scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams || s->kind == ScopeKind::Global
+            || s->is_inline_namespace || s->is_unnamed_namespace) continue;
+        // Local entities need a lexical identity even in unnamed blocks.
+        if (s->kind == ScopeKind::Block || s->kind == ScopeKind::Function) {
+            if (!d->ast_node) return false;
+            out += "$local" + std::to_string(d->ast_node->tu_order) + "::";
+            break;
+        }
+        if (!s->name.empty()) owners.push_back(s);
+    }
+    const std::uint32_t tu = tu_local_ordinal(*d);
+    if (tu) out += "$tu" + std::to_string(tu) + "::";
+    for (std::size_t i = owners.size(); i-- > 0;) {
+        out.append(owners[i]->name.data(), owners[i]->name.size());
+        out += "::";
+    }
+    out.append(d->name.data(), d->name.size());
+    return true;
+}
+
 // #657 — a class-NESTED type takes its enclosing-class qualification
 // everywhere except the non-first components of a QualifiedName,
 // where the preceding components already spell it (`Task::
@@ -2243,6 +2274,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
         case NodeKind::BuiltinType:
             return spell_builtin_type(n, out);
         case NodeKind::NameRef: {
+            if (pos == Pos::Arg && spell_value_entity(n, out)) return true;
             // Attempt-and-rollback: if peeling produces a target
             // shape the canonicaliser can't spell (e.g.
             // `using size_t = decltype(sizeof(0));` — DecltypeExpr
@@ -2313,6 +2345,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             return true;
         }
         case NodeKind::QualifiedName: {
+            if (pos == Pos::Arg && spell_value_entity(n, out)) return true;
             // Try peeling the LEAF: if the qualified chain
             // ultimately resolves to a `using` / `typedef` alias
             // (`std::chrono::seconds`, `std::vector<int>::iterator`),
@@ -3072,6 +3105,18 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     || n.int_value != 0) ? "true" : "false";
             return true;
         case NodeKind::UnaryOp:
+            // An address constant has entity identity, not an integer
+            // value. Recurse through the same qualified-name contract
+            // used by all registry and lookup callers.
+            if (n.punct_id == PunctuatorId::Amp && n.children.size() == 1
+                && n.children[0]
+                && (n.children[0]->kind == NodeKind::NameRef
+                    || n.children[0]->kind == NodeKind::QualifiedName)) {
+                out += '&';
+                if (spell_value_entity(*n.children[0], out)) return true;
+                return spell_impl(*n.children[0], out, c, pos);
+            }
+            [[fallthrough]];
         case NodeKind::BinaryOp:
         case NodeKind::ParenExpr:
         case NodeKind::SizeofType:

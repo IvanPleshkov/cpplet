@@ -719,6 +719,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 }
                 return ref;
             }
+            TargetTypeScope cast_target(*this, target_type);
             IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
             if (!inner) return placeholder(n, "cast: operand didn't lower");
             if (!target_type) return inner;

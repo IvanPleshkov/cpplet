@@ -63,3 +63,5 @@ Intrinsics dispatch has no table: `fold_intrinsics` (intrinsics.cpp:2863-2882) w
 - main.cpp:34-114 argv parser — flat if/else-if chain; usage string (116-144) now lists the full flag set (fixed in the #289 refactor).
 
 - **Integral unary results share the binary arithmetic normalization**: `apply_unary_op` in `backends/interp_ops.cpp` wraps `-` and `~` to the promoted result type's shape (`promoted_shape`, the ONE semantics promotion rule over the module's `TargetInfo`). Negation is computed in the 128-bit `Wide` carrier, so `-1u` is UINT_MAX, never a negative value a wider consumer would read as such; under constant evaluation `-INT_MIN` is refused (#2319). A floating negation stays in its format. Runtime and backend constant evaluation use the same helper.
+
+- **Placement array new (#2104):** IR New mode 6 holds count and placement address. `KNewArrayPlace` evaluates the address once and passes it into the shared `KNewAlloc` array path; existing cells are reconstructed through `construct_in_place`, then the ordinary per-element constructor loop runs. This path preserves the storage's allocation bookkeeping instead of creating a heap allocation.

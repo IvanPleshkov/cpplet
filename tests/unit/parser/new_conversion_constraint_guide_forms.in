@@ -1,0 +1,28 @@
+struct M { int f() const; };
+template<int* P, const int& N, int (M::*PM)() const> int values();
+struct C {
+    operator int() &;
+    operator int() const = delete;
+    template<class U> C(U&&) requires (sizeof(U) == 1);
+};
+template<class T> struct S {
+    S(int x) requires (sizeof(T) > 0) : v(x) {}
+    int v;
+};
+template<class T> struct W { T v; };
+W(int) -> W<long>;
+template<class T> requires (sizeof(T) > 1) W(T) -> W<T>;
+struct Outer {
+    template<class T> struct Inner { T v; };
+    template<class T> Inner(const T&) -> Inner<T>;
+};
+int main() {
+    int value = 42;
+    int* q = &value;
+    int** p = new int*(q);
+    int** a = new int*[2];
+    delete[] (a);
+    delete (p);
+    auto f = [](auto y) requires (sizeof(y) > 0) { return y; };
+    return f(42);
+}

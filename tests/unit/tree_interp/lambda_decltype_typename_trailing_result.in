@@ -1,0 +1,1 @@
+template<class A,class B> struct Pr { B b; }; struct S { using key=int; }; int main(){auto m=[](auto p) -> Pr<typename decltype(p)::key,int> {return {42};}; return m(S{}).b;}

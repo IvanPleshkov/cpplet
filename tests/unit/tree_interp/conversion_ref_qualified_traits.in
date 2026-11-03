@@ -1,0 +1,5 @@
+struct DC { operator int() const = delete; operator long() const { return 1; } };
+struct RQ { operator int() & { return 1; } };
+static_assert(!__is_convertible_to(DC, int), "1");
+static_assert(__is_convertible_to(RQ&, int), "2");
+int main() { return 42; }

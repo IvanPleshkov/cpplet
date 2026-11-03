@@ -1,0 +1,1 @@
+template<class T> struct S { S(int) requires (sizeof(T)==1) {} }; int main(){S<int> s(42); return 42;}

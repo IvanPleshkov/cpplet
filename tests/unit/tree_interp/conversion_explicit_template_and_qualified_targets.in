@@ -1,0 +1,11 @@
+namespace N { template<int V> struct W { int v; }; }
+struct S {
+    operator N::W<3>() const { return {20}; }
+    operator N::W<-1>() const { return {22}; }
+};
+int main() {
+    S s;
+    auto a = s.operator N::W<3>();
+    auto b = s.operator N::W<-1>();
+    return a.v + b.v;
+}

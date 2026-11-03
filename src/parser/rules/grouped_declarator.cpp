@@ -273,13 +273,16 @@ public:
                     || is_kw(arg, KeywordId::Volatile)) type_evidence = true;
             if (!type_evidence) return {}; // g(M, K) is also an NTTP call.
         }
-        const bool param_context = p.kind == NodeKind::ParenGroup && p.is_pack;
+        const bool template_parameter = angle::starts_template_parameter(p, i);
+        const bool param_context = (p.kind == NodeKind::ParenGroup && p.is_pack)
+            || template_parameter;
         if (d.name) {
             // Decl-specifier boundary AND declaration continuation.
             // A call such as consume(T(*p)(x)) must remain an expression.
             bool boundary = left_is_declaration_boundary(prev)
                 || is_kw(prev, KeywordId::Typedef) || (prev && prev->kind == NodeKind::AccessSpec);
-            if (param_context) boundary = !prev || is_punct(prev, PunctuatorId::Comma);
+            if (param_context) boundary = template_parameter || !prev
+                || is_punct(prev, PunctuatorId::Comma);
             if (!boundary || (p.kind == NodeKind::ParenGroup && !param_context)) return {};
             if (p.kind == NodeKind::Block && is_punct(term, PunctuatorId::Semicolon)
                 && (base->kind == NodeKind::NameRef || base->kind == NodeKind::QualifiedName)) {
@@ -297,6 +300,7 @@ public:
             if (term && !(is_punct(term, PunctuatorId::Assign)
                            || is_punct(term, PunctuatorId::Semicolon)
                            || (param_context && is_punct(term, PunctuatorId::Comma))
+                           || (template_parameter && is_punct(term, PunctuatorId::Greater))
                            || term->kind == NodeKind::Block
                            || term->kind == NodeKind::TryStmt)) return {};
             // The multi-declarator rules retain the original base type

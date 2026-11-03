@@ -502,6 +502,8 @@ bool head_matches(const Node* head, const HeadMask& mask);
 // so that `>` is never a relational operator and the `Name ( … )`
 // after it is never a call.
 bool closes_template_head(const Node& p, std::size_t gt_idx);
+// The decl-specifier position of an NTTP, excluding its default.
+bool starts_template_parameter(const Node& p, std::size_t i);
 
 // ------------------------------------------------------------
 //  COMMA CONTEXT — three predicates, one judgement (#482)

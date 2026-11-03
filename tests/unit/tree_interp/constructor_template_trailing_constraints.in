@@ -1,0 +1,1 @@
+struct S {int v; template<class U> S(U) requires (sizeof(U)==1) :v(41){} template<class U> S(U) requires (sizeof(U)>1) :v(42){} }; int main(){char c=0; S a(c); S b(0); return a.v==41 && b.v==42 ?42:50;}

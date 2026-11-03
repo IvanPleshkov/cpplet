@@ -1,0 +1,1 @@
+template<class T,class U> struct V {T v;}; template<class T,class U> struct S {operator V<T,U>() const{return V<T,U>{42};}}; int main(){S<int,char> s; V<int,char> v=s; return v.v;}

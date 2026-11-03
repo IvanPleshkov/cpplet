@@ -1,0 +1,1 @@
+struct M {int x=20; int y=22; int a() const{return x;} int b() const{return y;}}; template<int M::* P> int get(M& m){return m.*P;} template<int (M::* P)() const> int call(const M& m){return (m.*P)();} int main(){M m; return get<&M::x>(m)==20 && get<&M::y>(m)==22 && call<&M::a>(m)+call<&M::b>(m)==42 ?42:50;}

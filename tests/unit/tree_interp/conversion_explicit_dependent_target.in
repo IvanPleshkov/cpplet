@@ -1,0 +1,1 @@
+struct S { operator int() const { return 42; } }; template<class T,class S> T f(S s){ return s.operator T(); } int main(){return f<int>(S{});}

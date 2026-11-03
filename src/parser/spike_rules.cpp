@@ -69,7 +69,7 @@ RuleSet build_rules() {
     rs.add(make_bool_literal_rule());
     rs.add(make_nullptr_literal_rule());
     rs.add(make_name_ref_rule());
-    rs.skeleton_only(make_operator_name_rule());
+    rs.add(make_operator_name_rule());
     rs.add(make_this_expr_rule());
 
     // paren-group / bracket-group / block all pre-folded — see
@@ -103,7 +103,7 @@ RuleSet build_rules() {
     // when followed by a type-shape node in arg / template-arg
     // contexts. Lets `__is_convertible_to(A, typename T::nested)`
     // and similar shapes fold to a clean CallExpr.
-    rs.skeleton_only(make_typename_prefix_rule());
+    rs.add(make_typename_prefix_rule());
     // `designated-init` recognises `.name = expr` entries inside a
     // not-yet-classified Block (or an InitList). MUST run before
     // `binary-op` so the `=` between field-name and value isn't

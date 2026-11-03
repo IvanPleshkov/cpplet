@@ -4415,6 +4415,10 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             report_lowering_error(diag_loc(loc_src), std::move(msg));
         }
     }
+    if (!out.ctor && cls->has_unsatisfied_constructor) {
+        report_lowering_error(diag_loc(loc_src),
+            "no viable constructor: associated constraints are not satisfied");
+    }
     return out;
 }
 

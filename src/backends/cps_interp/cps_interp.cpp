@@ -709,7 +709,7 @@ struct Ctrl {
         KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
         KConstructArg, KConstructFinish,
         KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy,
-        KNewArrayCtor, KDelete, KCallTarget,
+        KNewArrayCtor, KNewArrayPlace, KDelete, KCallTarget,
         KVCallThis, KVCallArg, KCallPlace, KContract,
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
@@ -4726,6 +4726,14 @@ private:
                         reg_ = envs_.back().vars[c.node->var_ref];
                     }
                     break;
+                case Ctrl::KNewArrayPlace: {
+                    Ctrl k = mk(Ctrl::KNewAlloc);
+                    k.node = c.node; k.idx = 1; k.flag = true;
+                    k.held = std::move(reg_);
+                    push(std::move(k));
+                    push(ev(c.node->children[0].get()));
+                    break;
+                }
                 case Ctrl::KNewAlloc: {
                     const IrNode& nn = *c.node;
                     if (c.idx == 1) {   // new T[count]
@@ -4743,12 +4751,24 @@ private:
                         std::int64_t skip =
                             static_cast<std::int64_t>(nn.new_array_init_count);
                         if (skip > cnt) skip = cnt;
-                        Value* base = alloc_block(nn.type->pointee,
-                                                  static_cast<std::size_t>(cnt),
-                                                  nn.callee && nn.callee->body
-                                                      && cnt > skip,
-                                                  static_cast<std::size_t>(skip));
-                        shared_->heap_array_count[base] = static_cast<std::size_t>(cnt);
+                        Value* base = nullptr;
+                        if (c.flag) {
+                            auto* ptr = std::get_if<Value*>(&c.held.payload);
+                            if (!ptr || !*ptr) boom("placement-new: null place pointer");
+                            base = *ptr;
+                            for (std::int64_t j = 0; j < cnt; ++j) {
+                                construct_in_place(base[j],
+                                    default_value(nn.type->pointee,
+                                        j < skip || (nn.callee && nn.callee->body)),
+                                    shared_->placement_park);
+                            }
+                        } else {
+                            base = alloc_block(nn.type->pointee,
+                                static_cast<std::size_t>(cnt),
+                                nn.callee && nn.callee->body && cnt > skip,
+                                static_cast<std::size_t>(skip));
+                            shared_->heap_array_count[base] = static_cast<std::size_t>(cnt);
+                        }
                         // #426 — array-of-class with a user default
                         // ctor: run it per element (KNewArrayCtor
                         // loop), then yield the base pointer.
@@ -6638,6 +6658,11 @@ private:
                 if (!n.type || n.type->kind != TypeKind::Pointer
                     || !n.type->pointee) boom("new: missing pointee type");
                 const int mode = static_cast<int>(n.int_value);
+                if (mode == 6) {   // placement array: address before count
+                    Ctrl k = mk(Ctrl::KNewArrayPlace); k.node = &n;
+                    push(std::move(k)); push(ev(n.children[1].get()));
+                    return;
+                }
                 if (mode == 4) {   // placement
                     Ctrl k = mk(Ctrl::KNewPlace); k.node = &n;
                     push(std::move(k)); push(ev(n.children[0].get()));

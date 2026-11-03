@@ -1,6 +1,7 @@
 #include "semantics/apply_ctad.h"
 
 #include "semantics/ast_helpers.h"
+#include "semantics/constraint.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -641,6 +642,12 @@ NodePtr try_apply_guide(SymbolTable& st,
         mapping[nm->text] = owned.back().get();
     }
 
+    for (const auto& child : guide.children) {
+        if (child && child->kind == NodeKind::RequiresClause
+            && !child->children.empty()
+            && !evaluate_constraint(*child->children[0], mapping, pack_mapping,
+                                     st, scope).satisfied) return nullptr;
+    }
     SubstitutionResult sr = substitute(result_tid, mapping, pack_mapping, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
     // [temp.deduct]/8 — a substitution failure in the guide's signature

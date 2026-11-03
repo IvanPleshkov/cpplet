@@ -202,35 +202,6 @@ public:
                 rep->punct_id = PunctuatorId::LeftBracket;
                 alive = 3;
             }
-        } else if (is_kw(arg, KeywordId::Decltype)) {
-            // #1223 r3 — `operator decltype(auto)()` ([class.conv.fct]/8,
-            // [dcl.spec.auto]): a deduced conversion-type-id. This rule
-            // runs in the SKELETON composer, before the main pass's
-            // `decltype-expr` folds `[decltype, (auto)]`, so the target
-            // is still the keyword + its ParenGroup here; no branch
-            // claimed it before r3, the declaration stayed raw tokens
-            // in the ClassBody and the class silently had no conversion
-            // function. The DecltypeExpr built here is the shape
-            // `decltype-expr` builds (its placeholder arm), so resolve_
-            // auto deduces the synthesised return type as for any
-            // `decltype(auto) f()`. `operator decltype(expr)()` is
-            // valid C++ too, but the shared speller cannot put an
-            // expression in a key: it stays unfolded, as before.
-            const Node* grp = peek(p, i, 2);
-            if (!grp || grp->kind != NodeKind::ParenGroup
-                || grp->children.size() != 1 || !grp->children[0]) {
-                return {};
-            }
-            const Node& only = *grp->children[0];
-            if (only.kind != NodeKind::BuiltinType
-                || only.keyword_id != KeywordId::Auto) {
-                return {};
-            }
-            auto dt = fresh(NodeKind::DecltypeExpr, *arg, *grp);
-            dt->children.push_back(deep_copy(only));
-            rep->children.push_back(std::move(dt));
-            rep->end_loc = grp->end_loc;
-            alive = 3;
         } else if (arg->kind == NodeKind::BuiltinType) {
             // Conversion operator with builtin target: `operator int()`,
             // `operator unsigned long()`, ... #1223 r2 — the target
@@ -294,7 +265,10 @@ public:
             if (target_still_growing(p, i)) return {};
             if (!spellable_conversion_target(*arg)) return {};
             rep->children.push_back(deep_copy(*arg));
-        } else if (arg->kind == NodeKind::QualifiedType) {
+        } else if (arg->kind == NodeKind::QualifiedType
+                   || arg->kind == NodeKind::DecltypeExpr
+                   || arg->kind == NodeKind::PointerType
+                   || arg->kind == NodeKind::ReferenceType) {
             // #814 — cv-QUALIFIED conversion target: `operator const
             // char*()`, `operator const MyClass&()`. The whole target
             // type rides as the OperatorName's ONE child — the encoding
@@ -347,6 +321,24 @@ public:
             alive = 3;
         } else {
             return {};
+        }
+        // The conversion declarator belongs to the name at both a
+        // declaration and an explicit member call (`s.operator T&()`).
+        if (!rep->children.empty()) {
+            while (const Node* tail = peek(p, i, alive)) {
+                NodeKind kind;
+                if (is_punct(tail, PunctuatorId::Star)) kind = NodeKind::PointerType;
+                else if (is_punct(tail, PunctuatorId::Amp)
+                         || is_punct(tail, PunctuatorId::LogicalAnd))
+                    kind = NodeKind::ReferenceType;
+                else break;
+                auto wrapped = fresh(kind, *rep->children[0], *tail);
+                wrapped->punct_id = tail->punct_id;
+                wrapped->children.push_back(std::move(rep->children[0]));
+                rep->children[0] = std::move(wrapped);
+                rep->end_loc = tail->end_loc;
+                ++alive;
+            }
         }
         const std::size_t consumed = raw_span(p, i, alive);
         if (!consumed) return {};

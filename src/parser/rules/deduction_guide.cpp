@@ -47,10 +47,12 @@ class DeductionGuideRule : public Rule {
 public:
     std::string_view name() const override { return "deduction-guide"; }
     bool accepts_first_kind(NodeKind k) const override {
-        return k == NodeKind::TemplateParamList;
+        return k == NodeKind::TemplateParamList || k == NodeKind::NameRef
+            || k == NodeKind::CallExpr;
     }
     bool accepts_parent_kind(NodeKind k) const override {
-        return k == NodeKind::Root || k == NodeKind::NamespaceBody;
+        return k == NodeKind::Root || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody;
     }
 
     // The trailing `Tmpl<…>` result type, in either of the two shapes
@@ -89,18 +91,28 @@ public:
 
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* tpl = peek(p, i);
-        if (!tpl || tpl->kind != NodeKind::TemplateParamList) return {};
+        if (!tpl) return {};
+        const bool has_template = tpl->kind == NodeKind::TemplateParamList;
+        std::size_t head_off = has_template ? 1 : 0;
+        std::size_t req_kw = SIZE_MAX;
+        std::size_t req_last = SIZE_MAX;
+        if (has_template && is_kw(peek(p, i, head_off), KeywordId::Requires)) {
+            req_kw = index_alive_offset(p, i, head_off);
+            req_last = scan_requires_clause(p, req_kw);
+            if (req_last == SIZE_MAX) return {};
+            while (index_alive_offset(p, i, head_off) <= req_last) ++head_off;
+        }
 
         // Slot 1 is either the folded declarator (`NameRef` +
         // `ParenGroup(ParamList)`, two siblings) or the legacy
         // expression fold (`CallExpr(NameRef, ArgList)`, one).
-        const Node* second = peek(p, i, 1);
+        const Node* second = peek(p, i, head_off);
         if (!second) return {};
         std::size_t decl_slots = 0;   // siblings the declarator occupies
         const Node* gname = nullptr;  // the guide's NAME
         const Node* clause = nullptr; // ParamList or legacy ArgList
         if (second->kind == NodeKind::NameRef) {
-            const Node* pg = peek(p, i, 2);
+            const Node* pg = peek(p, i, head_off + 1);
             if (!pg || pg->kind != NodeKind::ParenGroup) return {};
             // An empty parameter clause is a ParenGroup with no
             // children — `param-list` has nothing to fold there.
@@ -125,9 +137,9 @@ public:
             return {};
         }
 
-        const Node* arrow = peek(p, i, 1 + decl_slots);
+        const Node* arrow = peek(p, i, head_off + decl_slots);
         if (!is_punct(arrow, PunctuatorId::Arrow)) return {};
-        const Node* tail = peek(p, i, 2 + decl_slots);
+        const Node* tail = peek(p, i, head_off + 1 + decl_slots);
         const Node* tid = result_tid(tail);
         if (!tid) return {};
         // [temp.deduct.guide]: the guide's name is the class
@@ -141,7 +153,7 @@ public:
         // nothing left; otherwise it is still a sibling and must be
         // consumed here — leaving it behind stranded a stray
         // `(TokenPunct ;)` at Root for every guide (#1191).
-        long last_off = 2 + static_cast<long>(decl_slots);
+        long last_off = head_off + 1 + static_cast<long>(decl_slots);
         if (is_punct(peek(p, i, last_off + 1), PunctuatorId::Semicolon)) {
             ++last_off;
         } else if (tail->kind != NodeKind::ExprStmt) {
@@ -159,13 +171,13 @@ public:
         if (!consumed) return {};
 
         auto rep = fresh(NodeKind::DeductionGuide, *tpl, *tail);
-        rep->children.push_back(
-            std::move(p.children[index_alive_offset(p, i, 0)]));
+        if (has_template) rep->children.push_back(std::move(p.children[i]));
+        else rep->children.push_back(fresh(NodeKind::TemplateParamList, *tpl, *tpl));
         // ONE representation for the parameter clause: a ParamList of
         // ParamDecls, whether it arrived folded by `param-list` or as
         // the legacy ArgList.
         if (clause && clause->kind == NodeKind::ParamList) {
-            Node& pg = *p.children[index_alive_offset(p, i, 2)];
+            Node& pg = *p.children[index_alive_offset(p, i, head_off + 1)];
             rep->children.push_back(std::move(pg.children[0]));
         } else {
             auto pl = clause ? fresh(NodeKind::ParamList, *clause, *clause)
@@ -179,13 +191,16 @@ public:
         }
         // The result TemplateId, out of whichever wrapper holds it.
         Node& tail_owner =
-            *p.children[index_alive_offset(p, i, 2 + decl_slots)];
+            *p.children[index_alive_offset(p, i, head_off + 1 + decl_slots)];
         if (tail_owner.kind == NodeKind::ExprStmt) {
             rep->children.push_back(std::move(tail_owner.children[0]));
         } else {
             rep->children.push_back(
                 std::move(p.children[index_alive_offset(p, i,
-                                                        2 + decl_slots)]));
+                                                        head_off + 1 + decl_slots)]));
+        }
+        if (req_kw != SIZE_MAX) {
+            rep->children.push_back(take_requires_clause(p, req_kw, req_last));
         }
         return {consumed, std::move(rep)};
     }

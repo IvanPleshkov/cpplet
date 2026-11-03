@@ -136,13 +136,12 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     // #2010 — a trailing requires-clause (`template<class U> S(U u)
     // requires C<U> : v(u) {}`), the same `expr ((&&||) expr)*` chain
-    // func-def scans (#569). Only under a template head: the clause is
-    // parked as the CtorDef's last child for `template-decl` to hoist
-    // (see `under_template_head`).
+    // func-def scans (#569). Keep the clause before the final body.
+    // `template-decl` hoists it for a constructor template; otherwise
+    // it remains the constraint of a class-template member (#2270).
     std::size_t req_kw_idx = static_cast<std::size_t>(-1);
     std::size_t req_last_idx = static_cast<std::size_t>(-1);
-    if (is_kw(p.children[body_idx].get(), KeywordId::Requires)
-        && under_template_head(p, i)) {
+    if (is_kw(p.children[body_idx].get(), KeywordId::Requires)) {
         const std::size_t last = scan_requires_clause(p, body_idx);
         if (last == static_cast<std::size_t>(-1)) return std::nullopt;
         req_kw_idx = body_idx;
@@ -211,14 +210,14 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (mil_idx != static_cast<std::size_t>(-1)) {
         rep->children.push_back(std::move(p.children[mil_idx]));
     }
+    if (req_kw_idx != static_cast<std::size_t>(-1)) {
+        rep->children.push_back(
+            take_requires_clause(p, req_kw_idx, req_last_idx));
+    }
     if (is_defaulted) {
         rep->children.push_back(fresh(NodeKind::Block, end_node, end_node));
     } else {
         rep->children.push_back(std::move(p.children[body_idx]));
-    }
-    if (req_kw_idx != static_cast<std::size_t>(-1)) {
-        rep->children.push_back(
-            take_requires_clause(p, req_kw_idx, req_last_idx));
     }
     const std::size_t last_idx = is_defaulted ? defaulted_semi : body_idx;
     return Match{std::move(rep), last_idx + 1 - i};

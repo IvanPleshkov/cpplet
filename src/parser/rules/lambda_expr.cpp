@@ -235,6 +235,15 @@ public:
             ret_idx = body_idx + 1;
             body_idx += 2;
         }
+        std::size_t req_kw = SIZE_MAX;
+        std::size_t req_last = SIZE_MAX;
+        if (is_kw(peek(p, body_idx), KeywordId::Requires)) {
+            req_kw = body_idx;
+            req_last = scan_requires_clause(p, req_kw);
+            if (req_last == SIZE_MAX) return {};
+            body_idx = index_alive_offset(p, req_last, 1);
+            if (body_idx == SIZE_MAX) return {};
+        }
         const Node* body = peek(p, body_idx);
         if (!body
             || (body->kind != NodeKind::Block
@@ -509,6 +518,9 @@ public:
         rep->children.push_back(std::move(param_list));
         if (ret_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[ret_idx]));
+        }
+        if (req_kw != SIZE_MAX) {
+            rep->children.push_back(take_requires_clause(p, req_kw, req_last));
         }
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};

@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 args: <IntegerLit>)" (at 1:76)
+  #0 main called from <entry>

@@ -1,0 +1,5 @@
+template <class T> struct C { operator typename T::type() const { return 42; } };
+struct Tr { using type = int; };
+struct S { int z = 42; operator decltype(z)() const { return z; } };
+int main() { C<Tr> c; int y = c; if (y != 42) return 52;
+  S s; int x = s; return x; }

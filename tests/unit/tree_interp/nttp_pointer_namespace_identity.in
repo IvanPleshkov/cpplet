@@ -1,0 +1,1 @@
+template<int* P> int get(){return *P;} namespace A{int g=20; int run(){return get<&g>();}} namespace B{int g=22; int run(){return get<&g>();}} int main(){return A::run()+B::run();}

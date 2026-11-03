@@ -1,0 +1,4 @@
+int a=20;
+int b=22;
+template<auto P> int get(){return *P;}
+int main(){return get<&a>()+get<&b>();}

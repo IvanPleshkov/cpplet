@@ -901,6 +901,20 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     // `IntegerLit` → `int_value`, `CharLit` → its code-unit value,
     // `BoolLit` → `true` / `false`), so `W<3>` / `W<'A'>` / `W<true>`
     // read the same here as in a registry key.
+    if (t->kind == NodeKind::UnaryOp && t->children.size() == 1
+        && t->children[0]) {
+        std::string_view op = punct_spelling(t->punct_id);
+        if (op.empty()) return false;
+        out.append(op.data(), op.size());
+        return spell_conversion_target(*t->children[0], out);
+    }
+    if (t->kind == NodeKind::ParenExpr && t->children.size() == 1
+        && t->children[0]) {
+        out += '(';
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        out += ')';
+        return true;
+    }
     if (t->kind == NodeKind::IntegerLit) {
         out += std::to_string(t->int_value);
         return true;
@@ -933,14 +947,12 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     // Before r2 lower_collect spelled the RETURN type's `auto` keyword
     // (its local `spell_builtin` had the arm); r2 routed every target
     // here, and the missing arm DROPPED the function from the class.
+    // Ordinary decltype targets also retain their written expression.
     if (t->kind == NodeKind::DecltypeExpr) {
         if (t->children.size() != 1 || !t->children[0]) return false;
-        const Node& in = *t->children[0];
-        if (in.kind != NodeKind::BuiltinType
-            || in.keyword_id != KeywordId::Auto || in.type_modifiers != 0) {
-            return false;
-        }
-        out += "decltype(auto)";
+        out += "decltype(";
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        out += ')';
         return true;
     }
     if (t->kind != NodeKind::BuiltinType) return false;

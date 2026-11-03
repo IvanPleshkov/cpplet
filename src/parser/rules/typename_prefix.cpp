@@ -53,6 +53,7 @@ bool is_decl_specifier_kw(const Node* n) {
         case KeywordId::Virtual:
         case KeywordId::Explicit:
         case KeywordId::Friend:
+        case KeywordId::Operator:
             return true;
         default:
             return false;
@@ -68,7 +69,7 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override {
         return kid == KeywordId::Typename;
     }
-    std::size_t lookforward() const override { return 1; }
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* t = peek(p, i, 1);
@@ -706,6 +707,7 @@ public:
             && !in_named_targs
             && !in_template_decl_targs
             && !in_trailing_result_targs
+            && !left_is_trailing_return_arrow(p, i)
             && !in_named_cast_type) {
             return {};
         }
@@ -730,7 +732,8 @@ public:
                 || is_kw(prev, KeywordId::Const)
                 || is_kw(prev, KeywordId::Volatile)
                 || after_template_head
-                || after_decl_specifiers;
+                || after_decl_specifiers
+                || left_is_trailing_return_arrow(p, i);
             if (!ok_prev) return {};
         }
 

@@ -1962,18 +1962,35 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
 // alias, a real expression operand) are left alone — `try_fold_constant`
 // then fails on the enclosing atom and the caller keeps its fail-open
 // default.
-void fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope) {
+void fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
+                          const SubstitutionMap& mapping,
+                          const SubstitutionPackMap& packs) {
     for (auto& c : n.children) {
-        if (c) fold_sizeof_in_place(*c, st, scope);
+        if (c) fold_sizeof_in_place(*c, st, scope, mapping, packs);
     }
     if (n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType) {
         return;
     }
     if (n.children.size() != 1 || !n.children[0]) return;
+    const Node* operand = n.children[0].get();
+    NodePtr inferred;
+    // Function-parameter expressions keep their declaration's dependent
+    // type. Deduce that type, then apply this candidate's mapping before
+    // asking the same layout authority used for explicit type operands.
+    if (operand->kind == NodeKind::NameRef && operand->resolved_decl
+        && operand->resolved_decl->kind == DeclKind::Variable) {
+        if (NodePtr type = infer_type(*operand, st, scope)) {
+            SubstitutionResult sub = substitute(*type, mapping, packs, st.target_info());
+            if (sub.ok && sub.tree) {
+                inferred = std::move(sub.tree);
+                operand = inferred.get();
+            }
+        }
+    }
     const std::int64_t v =
         n.keyword_id == KeywordId::Alignof
-            ? semantics::ast_alignof(*n.children[0], st, scope)
-            : semantics::ast_sizeof(*n.children[0], st, scope);
+            ? semantics::ast_alignof(*operand, st, scope)
+            : semantics::ast_sizeof(*operand, st, scope);
     if (v < 0) return;
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
@@ -2402,7 +2419,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         || expr.kind == NodeKind::NameRef) {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         if (sub.ok && sub.tree) {
-            fold_sizeof_in_place(*sub.tree, st, scope);
+            fold_sizeof_in_place(*sub.tree, st, scope, mapping, pack_mapping);
             NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {

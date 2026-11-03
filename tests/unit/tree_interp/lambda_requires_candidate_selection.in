@@ -1,0 +1,6 @@
+int main() {
+    auto narrow = [](auto y) requires (sizeof(y) == 1) { return 20; };
+    auto wide = []<class T>(T y) requires (sizeof(T) > 1) { return 22; };
+    if (narrow('a') + wide(42) != 42) return 50;
+    return 42;
+}

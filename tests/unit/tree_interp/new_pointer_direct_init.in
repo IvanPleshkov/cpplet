@@ -1,0 +1,1 @@
+int main() { int v = 40; int* q = &v; int** pp = new int*(q); return **pp + 2; }

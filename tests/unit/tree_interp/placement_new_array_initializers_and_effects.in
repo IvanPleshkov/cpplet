@@ -1,0 +1,24 @@
+#include <new>
+int calls = 0;
+int constructed = 0;
+int destroyed = 0;
+void* place(char* p) { ++calls; return p; }
+struct S {
+    int v;
+    S() : v(++constructed) {}
+    S(int x) : v(x) { ++constructed; }
+    ~S() { ++destroyed; }
+};
+int main() {
+    char* buf = new char[3 * sizeof(S)];
+    int n = 3;
+    S* a = new (place(buf)) S[n];
+    if (calls != 1 || constructed != 3 || a[0].v != 1 || a[2].v != 3) return 50;
+    for (int i = 0; i < n; ++i) a[i].~S();
+    S* b = new (place(buf)) S[3]{20, 22};
+    if (calls != 2 || constructed != 6 || b[0].v + b[1].v != 42) return 51;
+    for (int i = 0; i < n; ++i) b[i].~S();
+    if (destroyed != 6) return 52;
+    delete[] buf;
+    return 42;
+}

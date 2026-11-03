@@ -1,0 +1,1 @@
+int main(){ auto f=[](auto y) requires (sizeof(y)==1) {return 42;}; return f(42); }

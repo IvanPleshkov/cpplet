@@ -1,0 +1,12 @@
+int calls = 0;
+int destroyed = 0;
+struct S { ~S() { ++destroyed; } };
+S* pass(S* p) { ++calls; return p; }
+int main() {
+    S* a = new S[2];
+    delete[] (pass(a));
+    S* b = new S;
+    delete (pass(b));
+    if (calls != 2 || destroyed != 3) return 50;
+    return 42;
+}

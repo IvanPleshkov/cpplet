@@ -1,0 +1,20 @@
+int main() {
+    int value = 42;
+    int n = 3;
+    int** a = new int*[n]{};
+    if (a[0] != nullptr || a[2] != nullptr) return 50;
+    a[1] = &value;
+    if (*a[1] != 42) return 51;
+    delete[] a;
+    typedef int* IP;
+    IP* b = new IP[2];
+    b[0] = &value;
+    b[1] = nullptr;
+    if (*b[0] != 42 || b[1] != nullptr) return 52;
+    delete[] b;
+    const char** c = new const char*[3]{};
+    c[1] = "answer";
+    if (c[0] != nullptr || c[1][0] != 'a') return 53;
+    delete[] c;
+    return 42;
+}

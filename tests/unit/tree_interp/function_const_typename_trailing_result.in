@@ -1,0 +1,1 @@
+template<class A,class B> struct Pr {B b;}; template<class T> struct W {using type=T;}; struct S{using first=int;}; template<class T> auto f(T) -> Pr<const typename W<typename T::first>::type,int>{return {42};} int main(){return f(S{}).b;}

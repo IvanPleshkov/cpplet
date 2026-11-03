@@ -26,7 +26,9 @@ bool introduces_template_context(const Node& node) {
 void walk(const Node& node, Diagnostics& diagnostics, bool templated) {
     templated = templated || introduces_template_context(node);
     if (!templated
-        && (node.kind == NodeKind::FuncDecl || node.kind == NodeKind::FuncDef)) {
+        && (node.kind == NodeKind::FuncDecl || node.kind == NodeKind::FuncDef
+            || node.kind == NodeKind::CtorDecl || node.kind == NodeKind::CtorDef
+            || node.kind == NodeKind::LambdaExpr)) {
         for (const auto& child : node.children) {
             if (!child || child->kind != NodeKind::RequiresClause) continue;
             DiagnosticLocation location;

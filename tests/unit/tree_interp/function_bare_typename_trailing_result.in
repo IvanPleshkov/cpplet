@@ -1,0 +1,1 @@
+struct S {using first=int;}; template<class T> auto k(T) -> typename T::first {return 42;} int main(){return k(S{});}

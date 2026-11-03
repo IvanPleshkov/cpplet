@@ -1,0 +1,13 @@
+struct S {
+    operator int() const { return 7; }
+    operator signed char() const { return 13; }
+    operator unsigned long() const { return 22; }
+};
+int main() {
+    S s;
+    S* p = &s;
+    if (s.operator int() != 7) return 50;
+    if (p->operator signed char() != 13) return 51;
+    if (s.operator unsigned long() != 22) return 52;
+    return 42;
+}

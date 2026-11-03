@@ -1,0 +1,1 @@
+template<const int& N> const int* get(){return &N;} namespace A{int g=20; const int* run(){return get<g>();}} namespace B{int g=22; const int* run(){return get<g>();}} int main(){return A::run()==&A::g && B::run()==&B::g ? 42:50;}

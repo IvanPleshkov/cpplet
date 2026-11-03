@@ -13,8 +13,8 @@ namespace {
 // path key on a NameRef's `text`. So spell the operator here and hand
 // the rest of the pipeline the NameRef it already knows how to
 // resolve. Only the punctuator operators are spelled — a conversion
-// operator (`obj.operator int()`) needs an interned composite string
-// the parser has no pool for, and is left unfolded.
+// operator retains its target tree in a NameRef wrapper; the resolver
+// interns its composite spelling after substitution.
 std::string_view spell_member_operator(const Node& n) {
     // `operator new[]` / `operator delete[]` set punct_id=LeftBracket
     // as their array-form marker alongside keyword_id — never an
@@ -106,7 +106,8 @@ public:
         }
         if (member->kind == NodeKind::OperatorName) {
             op_member_text = spell_member_operator(*member);
-            if (op_member_text.empty()) return {};
+            if (op_member_text.empty()
+                && !conv_target_of_operator_name(*member)) return {};
         }
         // Guard against eating a function-call argument tail.
         // For chains like `a.foo(5).bar()`, after `(5)` has folded to
@@ -175,6 +176,14 @@ public:
             rep->is_destructor_name = true;
             rep->children.push_back(std::move(p.children[name_idx]));
             return {name_idx + 1 - i, std::move(rep)};
+        }
+        if (conv_target_of_operator_name(*member)) {
+            // Retain the target tree for substitution. The resolver
+            // interns its spelling after resolving the target's names.
+            auto name = fresh(NodeKind::NameRef, *member, *member);
+            name->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+            rep->children.push_back(std::move(name));
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         if (!op_member_text.empty()) {
             // Replace the OperatorName with the NameRef spelling every
