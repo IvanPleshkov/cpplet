@@ -1,8 +1,6 @@
 // #2300 T5 review round 1 (B1) — the extended-precision evaluator
 // (ir/softtrans.h) and the soft-format transcendentals of <cmath>.
-// Integer-only; see the header for the contract. (A `x |= (T{1} << n)`
-// keeps its parentheses: cpplet leaves the bare shape unparsed, #2345,
-// and this file must compile under cpplet.)
+// Integer-only; see the header for the contract.
 
 #include "ir/softtrans.h"
 
@@ -545,12 +543,12 @@ Big compute_two_over_pi() {
     Big R = big_pow2(G + 2, words);
     big_sub(R, piB);
     Big tp(static_cast<std::size_t>(Nb / 32), 0);
-    tp[static_cast<std::size_t>((Nb - 1) / 32)] |= (std::uint32_t{1} << ((Nb - 1) % 32));
+    tp[static_cast<std::size_t>((Nb - 1) / 32)] |= std::uint32_t{1} << ((Nb - 1) % 32);
     for (int bit = Nb - 2; bit >= 0; --bit) {
         shl1_n(R.data(), static_cast<int>(R.size()));
         if (cmp_n(R.data(), piB.data(), static_cast<int>(R.size())) >= 0) {
             sub_n(R.data(), piB.data(), static_cast<int>(R.size()));
-            tp[static_cast<std::size_t>(bit / 32)] |= (std::uint32_t{1} << (bit % 32));
+            tp[static_cast<std::size_t>(bit / 32)] |= std::uint32_t{1} << (bit % 32);
         }
     }
     return tp;
@@ -591,7 +589,7 @@ int xf_reduce_pi2(const SoftUnpacked& u, XF& r) {
     Big W(nw, 0);
     for (std::int64_t i = 0; i < width; ++i)
         if (big_bit(TP, i_lo + i))
-            W[static_cast<std::size_t>(i / 32)] |= (std::uint32_t{1} << (i % 32));
+            W[static_cast<std::size_t>(i / 32)] |= std::uint32_t{1} << (i % 32);
     // Pm = W * m
     Big Pm(nw + 3, 0);
     const std::uint32_t ml[2] = {static_cast<std::uint32_t>(u.sig),
@@ -618,7 +616,7 @@ int xf_reduce_pi2(const SoftUnpacked& u, XF& r) {
     Big frac(fw, 0);
     for (std::int64_t i = 0; i < s; ++i)
         if (big_bit(Pm, i))
-            frac[static_cast<std::size_t>(i / 32)] |= (std::uint32_t{1} << (i % 32));
+            frac[static_cast<std::size_t>(i / 32)] |= std::uint32_t{1} << (i % 32);
     bool rneg = false;
     if (big_bit(Pm, s - 1)) {     // frac >= 1/2: round j up, r' = frac - 1
         j += 1;

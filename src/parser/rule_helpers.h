@@ -357,6 +357,8 @@ inline bool paren_group_may_start_cast(const Node* before) {
         switch (before->keyword_id) {
             case KeywordId::Return:
             case KeywordId::Throw:
+            case KeywordId::Else:
+            case KeywordId::Do:
             case KeywordId::Delete:
             case KeywordId::CoReturn:
             case KeywordId::CoYield:

@@ -1,0 +1,3 @@
+int calls=0;
+struct L { L(int x) {calls+=x;} };
+int main(){ if (false) calls=1; else (void)L{9}; return calls==9 ? 42:50; }

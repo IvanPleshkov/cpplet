@@ -10,8 +10,7 @@ namespace {
 // anywhere, so it can't collide with the expression interpretation
 // of `(name)(args)`. Used to keep cast-builtin's wide-paren-form
 // safe: `(void*)v`, `(const char*)"x"`, `(int*)p` all qualify;
-// `(MyClass*)p` does NOT (it still needs cast-unary-ambig / named
-// cast handling).
+// `(MyClass*)p` uses the decorated-named-type path below.
 bool is_pure_builtin_type_spec(const Node& n) {
     if (n.kind == NodeKind::BuiltinType) return true;
     if (n.kind == NodeKind::QualifiedType
@@ -43,7 +42,7 @@ bool is_type_spec_leaf(const Node& n) {
     }
 }
 
-// A type spec whose OUTERMOST node is a pointer / reference
+// A type spec whose OUTERMOST node is a cv qualifier or pointer / reference
 // declarator, e.g. `N*`, `const N*`, `N**`, `N&`. Unlike a bare
 // NameRef, such a shape has no expression reading at all — `(N*)` is
 // never a parenthesised value — so a following operand makes it an
@@ -51,15 +50,14 @@ bool is_type_spec_leaf(const Node& n) {
 // `(MyClass)p` is deliberately NOT covered: that one is genuinely
 // ambiguous and belongs to cast-named-primary-ambig.
 //
-// `at_root` enforces the outermost-must-be-decorated part: a cv layer
-// (`QualifiedType`) is only accepted once we are already inside a
-// pointer / reference, so `(const N)x` keeps going to the ambiguous
-// rule.
-bool is_decorated_named_type_spec(const Node& n, bool at_root) {
+// A cv qualifier also proves a type-id: `(const N)` and `(N* const)`
+// cannot be parenthesised values, even when N still needs lookup.
+bool is_decorated_named_type_spec(const Node& n) {
     const bool decorated = n.kind == NodeKind::PointerType
                         || n.kind == NodeKind::ReferenceType
-                        || n.kind == NodeKind::MemberPointerType;
-    if (!decorated && !(!at_root && n.kind == NodeKind::QualifiedType)) {
+                        || n.kind == NodeKind::MemberPointerType
+                        || n.kind == NodeKind::QualifiedType;
+    if (!decorated) {
         return false;
     }
     // Walk down through the declarator / cv layers; every node on the
@@ -69,7 +67,7 @@ bool is_decorated_named_type_spec(const Node& n, bool at_root) {
         if (c->kind == NodeKind::PointerType
             || c->kind == NodeKind::ReferenceType
             || c->kind == NodeKind::QualifiedType) {
-            if (!is_decorated_named_type_spec(*c, /*at_root=*/false)) return false;
+            if (!is_decorated_named_type_spec(*c)) return false;
             continue;
         }
         // A pointer / reference to FUNCTION — `(int (*)(int))p`,
@@ -105,7 +103,7 @@ public:
         if (!lhs->children[0]) return {};
         const bool pure_builtin = is_pure_builtin_type_spec(*lhs->children[0]);
         if (!pure_builtin
-            && !is_decorated_named_type_spec(*lhs->children[0], /*at_root=*/true)) {
+            && !is_decorated_named_type_spec(*lhs->children[0])) {
             return {};
         }
         // The named-leaf form needs the extra left-context gate; the

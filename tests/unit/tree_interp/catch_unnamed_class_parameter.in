@@ -1,0 +1,2 @@
+struct E {int n;};
+int main(){ try {throw E{42};} catch(E) {return 42;} return 50;}

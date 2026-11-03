@@ -33,9 +33,6 @@
 // significand WITH its leading (integer) bit explicit, as x87 stores it
 // (for binary16 / bfloat16 the IEEE bits drop that bit: `soft_to_bits`).
 // NaN: the leading bit set, the quiet bit (p - 2) set for a quiet NaN.
-// (A `x |= (T{1} << n)` below keeps its parentheses: cpplet leaves the
-// unparenthesised shape unparsed, #2345, and this header must compile
-// under cpplet.)
 // An x87 value is therefore stored bit-for-bit as the hardware stores it.
 
 #include <cstdint>
@@ -143,7 +140,7 @@ inline SoftUnpacked soft_unpack(const SoftFloat& x, const SoftParams& P) {
         } else {
             u.cls = SoftClass::NaN;
             u.sig = x.sig << (64 - P.p);
-            u.sig |= (std::uint64_t{1} << 63);
+            u.sig |= std::uint64_t{1} << 63;
         }
         return u;
     }
@@ -184,7 +181,7 @@ inline SoftFloat soft_zero(::target::FloatFormat f, bool neg) {
 inline SoftFloat soft_default_nan(::target::FloatFormat f,
                                   const SoftParams& P) {
     SoftFloat r = soft_inf(f, P, true);
-    r.sig |= (std::uint64_t{1} << (P.p - 2));
+    r.sig |= std::uint64_t{1} << (P.p - 2);
     return r;
 }
 // A NaN of format f carrying `u`'s payload, made quiet.
@@ -193,7 +190,7 @@ inline SoftFloat soft_pack_nan(::target::FloatFormat f, const SoftParams& P,
     SoftFloat r = soft_inf(f, P, u.neg);
     const std::uint64_t frac = (u.sig << 1) >> (64 - (P.p - 1));
     r.sig |= frac;
-    r.sig |= (std::uint64_t{1} << (P.p - 2));    // quiet
+    r.sig |= std::uint64_t{1} << (P.p - 2);    // quiet
     return r;
 }
 
@@ -711,7 +708,7 @@ inline bool soft_parse(std::string_view s, ::target::FloatFormat f,
             if (all) payload = sat ? ~std::uint64_t{0} : v;
         }
         SoftFloat q = soft_inf(f, P, neg);
-        q.sig |= (std::uint64_t{1} << (P.p - 2));
+        q.sig |= std::uint64_t{1} << (P.p - 2);
         const std::uint64_t frac_mask =
             P.p - 1 >= 64 ? ~std::uint64_t{0}
                           : ((std::uint64_t{1} << (P.p - 1)) - 1);

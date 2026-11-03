@@ -1,0 +1,27 @@
+using U = unsigned long long;
+template<class T> struct P {
+    T a;
+    T b;
+    bool operator<(const P& p) const { return b < p.b; }
+};
+template<class T> bool less(T a, T b) {
+    return P<T>{a, a} < P<T>{b, b};
+}
+struct C { int v = 42; };
+int f() { return 2; }
+int main() {
+    U bits = 0;
+    bits |= U{1} << 3;
+    int n = 0;
+    n += P<int>{20, 22}.b;
+    C c;
+    C* p = &c;
+    C* q = (C* const)p;
+    const C d = (const C)c;
+    if (false) n = 0;
+    else (void)P<int>{};
+    do (void)P<int>{}; while (false);
+    auto v = ((P<int>)(P<int>{1, 42})).b;
+    try { throw C{}; } catch (C) {}
+    return (int)::f() + 40;
+}

@@ -1,0 +1,11 @@
+template<class T> T f(T x) { return x; }
+struct Fn { int operator()(int x) const { return x; } };
+using Name = int;
+int main() {
+    Fn Name;
+    if ((Name)(42) != 42) return 50;
+    if ((f<int>)(42) != 42) return 51;
+    int (*p)(int) = f<int>;
+    if (((p))(42) != 42) return 52;
+    return 42;
+}

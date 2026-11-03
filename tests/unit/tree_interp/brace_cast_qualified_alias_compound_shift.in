@@ -1,0 +1,7 @@
+#include <cstdint>
+int main() {
+    std::uint64_t bits = 0;
+    unsigned tu = 3;
+    bits |= std::uint64_t{1} << (tu & 63u);
+    return bits == 8 ? 42 : 50;
+}

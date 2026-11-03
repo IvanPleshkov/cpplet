@@ -1,0 +1,9 @@
+#include <vector>
+struct P { std::vector<int> v = std::vector<int>{20, 22}; };
+int main() {
+    P p;
+    if (p.v.size() != 2 || p.v[0] + p.v[1] != 42) return 50;
+    p.v.push_back(3);
+    if (p.v.size() != 3 || p.v[2] != 3) return 51;
+    return 42;
+}

@@ -1,0 +1,17 @@
+using I = int;
+template<class T> struct Box { T v; };
+int main() {
+    int x = 10;
+    x += I{2}; if (x != 12) return 50;
+    x -= I{2}; if (x != 10) return 51;
+    x *= I{3}; if (x != 30) return 52;
+    x /= I{5}; if (x != 6) return 53;
+    x %= I{4}; if (x != 2) return 54;
+    x |= I{1} << 3; if (x != 10) return 55;
+    x &= I{3}; if (x != 2) return 56;
+    x ^= I{1}; if (x != 3) return 57;
+    x <<= I{2}; if (x != 12) return 58;
+    x >>= I{1}; if (x != 6) return 59;
+    x += Box<int>{36}.v;
+    return x;
+}

@@ -1,0 +1,8 @@
+int calls = 0;
+struct I { int n; operator int() const { ++calls; return n; } };
+int main() {
+    if (false) calls = 100;
+    else (int)I{5};
+    if (calls != 1) return 50;
+    return 42;
+}

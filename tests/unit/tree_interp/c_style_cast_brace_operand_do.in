@@ -1,0 +1,3 @@
+int calls=0;
+struct L { L() {++calls;} };
+int main(){ do (void)L{}; while(false); return calls==1 ? 42:50; }

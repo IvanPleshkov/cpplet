@@ -1,0 +1,6 @@
+template<class T> struct M { T v; bool operator<(const M& o) const { return v < o.v; } };
+template<class T> struct Outer {
+  T t;
+  template<class U> bool lt(U u) const { return M<T>{t} < M<T>{u}; }
+};
+int main() { Outer<int> o{4}; return o.lt(5) ? 42 : 50; }

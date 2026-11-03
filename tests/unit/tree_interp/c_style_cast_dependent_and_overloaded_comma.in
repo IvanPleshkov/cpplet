@@ -1,0 +1,15 @@
+int calls = 0;
+struct Arg { int v; };
+template<class T> struct P { T v; };
+P<int> operator,(Arg a, P<int> p) {
+    ++calls;
+    return P<int>{a.v + p.v};
+}
+template<class T> T cast(T value) { return (T)(value); }
+int main() {
+    P<int> p{22};
+    auto q = (P<int>)(Arg{20}, p);
+    if (q.v != 42 || calls != 1) return 50;
+    if (cast(p).v != 22 || cast(42) != 42) return 51;
+    return 42;
+}

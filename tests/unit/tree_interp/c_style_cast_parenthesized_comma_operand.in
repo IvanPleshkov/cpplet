@@ -1,0 +1,10 @@
+int calls = 0;
+int bump() { ++calls; return 1; }
+using I = int;
+template<class A, class B> struct P { A a; B b; };
+int main() {
+    P<int, int> p{1, 42};
+    if (((P<int, int>)(bump(), p)).b != 42) return 50;
+    if ((I)(bump(), 42) != 42 || calls != 2) return 51;
+    return 42;
+}

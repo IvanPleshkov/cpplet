@@ -1188,6 +1188,40 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             mark_walk(st, *node.children[i], here, node.kind, i, &node);
         }
     }
+    // `(T)(expr)` shares the parser's parenthesised-callee shape with
+    // `(callable)(args)`. Once lookup proves T is a type, expose it to
+    // the ordinary construction path before deduction and overloads,
+    // including class-template ids whose declaration is on the head.
+    if (node.kind == NodeKind::CallExpr && node.children.size() == 2
+        && node.children[0] && node.children[1]
+        && node.children[1]->kind == NodeKind::ArgList
+        && !node.children[1]->children.empty()) {
+        Node* callee = node.children[0].get();
+        if (callee->kind == NodeKind::ParenExpr
+            && callee->children.size() == 1 && callee->children[0]) {
+            callee = callee->children[0].get();
+        }
+        if (callee != node.children[0].get()
+            && names_type_only(*callee, here, st)) {
+            NodePtr type = deep_copy(*callee);
+            node.children[0] = std::move(type);
+            node.resolved_decl = nullptr;
+            // These parentheses enclose ONE cast operand. Commas are
+            // operators, not constructor-argument separators.
+            Node& args = *node.children[1];
+            if (args.children.size() > 1) {
+                auto comma = std::make_unique<Node>();
+                copy_node_payload(*comma, args);
+                comma->kind = NodeKind::CommaExpr;
+                comma->children = std::move(args.children);
+                auto paren = std::make_unique<Node>();
+                copy_node_payload(*paren, args);
+                paren->kind = NodeKind::ParenExpr;
+                paren->children.push_back(std::move(comma));
+                args.children.push_back(std::move(paren));
+            }
+        }
+    }
     // Explicit conversion calls keep an OperatorName under the member
     // NameRef so substituting `s.operator T()` cannot freeze a primary
     // template's spelling. Use the declaration speller on every walk.

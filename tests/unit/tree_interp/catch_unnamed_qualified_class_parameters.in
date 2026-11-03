@@ -1,0 +1,8 @@
+struct E { int n; };
+int main() {
+    int seen = 0;
+    try { throw E{7}; } catch (const E&) { seen += 20; }
+    E e{9};
+    try { throw &e; } catch (E*) { seen += 22; }
+    return seen;
+}

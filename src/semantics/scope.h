@@ -42,11 +42,7 @@ struct TuSet {
         }
         const std::size_t w = tu >> 6;
         if (bits.size() <= w) bits.resize(w + 1, 0);
-        // Spelled through a named constant: cpplet's own parser does not
-        // fold `std::uint64_t{1} << …` as a statement (#1829), and this
-        // header is on the self-interpretation ladder.
-        const std::uint64_t one = 1;
-        bits[w] |= one << (tu & 63u);
+        bits[w] |= std::uint64_t{1} << (tu & 63u);
     }
     void remove(std::uint32_t tu) {
         const std::size_t w = tu >> 6;

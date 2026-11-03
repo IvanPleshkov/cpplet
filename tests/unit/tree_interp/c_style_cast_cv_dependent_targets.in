@@ -1,0 +1,12 @@
+struct C { int v = 42; };
+template<class T> T copy(T x) { return (const T)x; }
+template<class T> T* pointer(T* p) { return (T* const)p; }
+int main() {
+    C c;
+    C* p = pointer(&c);
+    C d = copy(c);
+    volatile C& r = (volatile C&)c;
+    r.v = 20;
+    if (p != &c || p->v != 20 || d.v != 42) return 50;
+    return 42;
+}

@@ -1,0 +1,15 @@
+int copies = 0;
+namespace N {
+    template<class A, class B> struct P {
+        A a; B b;
+        P(A x, B y) : a(x), b(y) {}
+        P(const P& p) : a(p.a), b(p.b) { ++copies; }
+        B get() const { return b; }
+    };
+}
+int main() {
+    N::P<int, int> p(1, 42);
+    if (((N::P<int, int>)(p)).get() != 42) return 50;
+    if (copies != 1) return 51;
+    return 42;
+}

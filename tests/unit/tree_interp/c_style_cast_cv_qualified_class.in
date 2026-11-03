@@ -1,0 +1,2 @@
+struct C { int v = 42; };
+int main() { C c; C* p = &c; C* q = (C* const)p; const C d = (const C)c; return q->v == 42 && d.v == 42 ? 42 : 50; }

@@ -1,0 +1,16 @@
+// #2068: a braced-cast NSDMI must preserve all neighboring fields.
+#include <cstdint>
+struct S {
+    std::uint64_t a = 0;
+    std::uint64_t n = std::uint64_t{1} << 16;
+    std::uint64_t b = 0;
+    void g();
+};
+void S::g() { n *= 2; }
+void f(S& s) { ++s.a; s.n *= 2; ++s.b; }
+int main() {
+    S s;
+    f(s);
+    s.g();
+    return (s.a == 1 && s.n == 262144 && s.b == 1) ? 42 : 50;
+}

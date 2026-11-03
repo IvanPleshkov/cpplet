@@ -204,12 +204,8 @@ inline void wide_udivmod(Wide a, Wide b, Wide& q, Wide& r) {
         r.lo |= bit;
         if (!wide_ult(r, b)) {
             r = wide_sub(r, b);
-            // The quotient bit as a named word: `q.hi |= T{1} << n` is
-            // left unparsed by cpplet's own parser (#2345), and this
-            // header must compile under cpplet.
-            const std::uint64_t one = 1;
-            if (i >= 64) q.hi |= one << (i - 64);
-            else         q.lo |= one << i;
+            if (i >= 64) q.hi |= std::uint64_t{1} << (i - 64);
+            else         q.lo |= std::uint64_t{1} << i;
         }
     }
 }

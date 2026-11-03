@@ -100,12 +100,12 @@ bool brace_init_trailing_context(const Node& p, std::size_t i,
         return true;
     }
     if (before->kind != NodeKind::TokenPunct) return false;
+    if (is_assign_punct(before->punct_id)) return true;
     switch (before->punct_id) {
-        // Expression introducers. `<`, `>`, `>>`, `<=`, `>=` and `<=>`
-        // are all left OUT: they are the tokens angle_disambig counts
-        // towards an angle span (tables A and B), so accepting one here
-        // would let this signal fire on a half-folded OUTER
-        // template-arg list.
+        // A relational RHS can also be a braced temporary (#1868).
+        // The completed inner `<Args>{...}` supplies its own type proof;
+        // it does not decide whether an enclosing `<` opens arguments.
+        // Keep the outer template closers `>` / `>>` on their existing path.
         case PunctuatorId::Assign:
         case PunctuatorId::LeftParen:
         case PunctuatorId::Comma:
@@ -119,6 +119,10 @@ bool brace_init_trailing_context(const Node& p, std::size_t i,
         case PunctuatorId::Pipe:
         case PunctuatorId::Caret:
         case PunctuatorId::LeftShift:
+        case PunctuatorId::Less:
+        case PunctuatorId::LessEqual:
+        case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Spaceship:
         case PunctuatorId::LogicalAnd:
         case PunctuatorId::LogicalOr:
         case PunctuatorId::LogicalNot:

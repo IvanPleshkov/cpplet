@@ -1,0 +1,2 @@
+template<class T, class U> struct P { T a; U b; };
+int main() { P<int, int> p{1, 42}; return ((P<int, int>)(p)).b; }

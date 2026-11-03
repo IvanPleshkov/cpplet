@@ -1,0 +1,13 @@
+template<class T> struct M {
+    T v;
+    bool operator<(const M& b) const { return v < b.v; }
+    bool operator<=(const M& b) const { return v <= b.v; }
+    bool operator>=(const M& b) const { return v >= b.v; }
+};
+template<class T> bool less(T a, T b) { return M<T>{a} < M<T>{b}; }
+int main() {
+    if (!less(4, 5) || less(5, 4)) return 50;
+    if (!(M<int>{4} <= M<int>{4})) return 51;
+    if (!(M<int>{5} >= M<int>{4})) return 52;
+    return 42;
+}

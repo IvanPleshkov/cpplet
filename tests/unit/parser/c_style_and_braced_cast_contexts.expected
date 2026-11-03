@@ -1,0 +1,207 @@
+(Root
+  (UsingAliasDecl
+    (NameRef U)
+    (BuiltinType unsigned long long int))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef P)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef a))
+        (VarDecl
+          (NameRef T)
+          (NameRef b))
+        (FuncDef const
+          (BuiltinType bool)
+          (OperatorName operator<)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (QualifiedType const
+                  (NameRef P)))
+              (NameRef p)))
+          (Block
+            (ReturnStmt
+              (BinaryOp <
+                (NameRef b)
+                (MemberAccess .
+                  (NameRef p)
+                  (NameRef b)))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType bool)
+      (NameRef less)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef a))
+        (ParamDecl
+          (NameRef T)
+          (NameRef b)))
+      (Block
+        (ReturnStmt
+          (BinaryOp <
+            (CallExpr
+              (TemplateId
+                (NameRef P)
+                (TemplateArgList
+                  (NameRef T)))
+              (InitList
+                (NameRef a)
+                (NameRef a)))
+            (CallExpr
+              (TemplateId
+                (NameRef P)
+                (TemplateArgList
+                  (NameRef T)))
+              (InitList
+                (NameRef b)
+                (NameRef b))))))))
+  (ClassDecl struct
+    (NameRef C)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 42))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (IntegerLit 2))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef U)
+        (NameRef bits)
+        (IntegerLit 0))
+      (ExprStmt
+        (BinaryOp |=
+          (NameRef bits)
+          (BinaryOp <<
+            (CallExpr
+              (NameRef U)
+              (InitList
+                (IntegerLit 1)))
+            (IntegerLit 3))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n)
+        (IntegerLit 0))
+      (ExprStmt
+        (BinaryOp +=
+          (NameRef n)
+          (MemberAccess .
+            (CallExpr
+              (TemplateId
+                (NameRef P)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (InitList
+                (IntegerLit 20)
+                (IntegerLit 22)))
+            (NameRef b))))
+      (VarDecl
+        (NameRef C)
+        (NameRef c))
+      (VarDecl
+        (PointerType
+          (NameRef C))
+        (NameRef p)
+        (UnaryOp &
+          (NameRef c)))
+      (VarDecl
+        (PointerType
+          (NameRef C))
+        (NameRef q)
+        (CastExpr
+          (QualifiedType const
+            (PointerType
+              (NameRef C)))
+          (NameRef p)))
+      (VarDecl
+        (QualifiedType const
+          (NameRef C))
+        (NameRef d)
+        (CastExpr
+          (QualifiedType const
+            (NameRef C))
+          (NameRef c)))
+      (IfStmt
+        (BoolLit false)
+        (ExprStmt
+          (BinaryOp =
+            (NameRef n)
+            (IntegerLit 0)))
+        (ExprStmt
+          (CastExpr
+            (BuiltinType void)
+            (CallExpr
+              (TemplateId
+                (NameRef P)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (InitList)))))
+      (DoStmt
+        (ExprStmt
+          (CastExpr
+            (BuiltinType void)
+            (CallExpr
+              (TemplateId
+                (NameRef P)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (InitList))))
+        (BoolLit false))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef v)
+        (MemberAccess .
+          (ParenExpr
+            (CallExpr
+              (ParenExpr
+                (TemplateId
+                  (NameRef P)
+                  (TemplateArgList
+                    (BuiltinType int))))
+              (ArgList
+                (CallExpr
+                  (TemplateId
+                    (NameRef P)
+                    (TemplateArgList
+                      (BuiltinType int)))
+                  (InitList
+                    (IntegerLit 1)
+                    (IntegerLit 42))))))
+          (NameRef b)))
+      (TryStmt
+        (Block
+          (ExprStmt
+            (ThrowExpr
+              (CallExpr
+                (NameRef C)
+                (InitList)))))
+        (CatchClause
+          (ParamDecl
+            (NameRef C))
+          (Block)))
+      (ReturnStmt
+        (BinaryOp +
+          (CastExpr
+            (BuiltinType int)
+            (CallExpr
+              (NameRef f global-qualified)
+              (ArgList)))
+          (IntegerLit 40))))))

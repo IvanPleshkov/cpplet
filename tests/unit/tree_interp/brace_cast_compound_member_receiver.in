@@ -1,0 +1,6 @@
+struct Point { int x, y; int sum() const { return x + y; } };
+int main() {
+    int r = 0;
+    r += Point{2, 3}.sum();
+    return r == 5 ? 42 : 50;
+}

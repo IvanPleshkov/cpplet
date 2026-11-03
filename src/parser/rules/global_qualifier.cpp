@@ -47,13 +47,13 @@ bool is_nested_name_head(const Node* prev) {
         case NodeKind::SpliceExpr:
         case NodeKind::DecltypeExpr:
         // Unfolded heads: a leaf identifier the leaf pass has not
-        // canonicalised yet, and `decltype`'s operand group. A
-        // `BracketGroup` can only be a subscript or an attribute,
+        // canonicalised yet. The decltype operand group is checked at the
+        // call site with its preceding keyword. A `BracketGroup` can
+        // only be a subscript or an attribute,
         // neither of which may head a nested-name-specifier — it is
         // listed for symmetry with the closing-punctuator cases below,
         // where the cost of standing down is only a missed strip.
         case NodeKind::TokenId:
-        case NodeKind::ParenGroup:
         case NodeKind::BracketGroup:
             return true;
         case NodeKind::TokenPunct:
@@ -99,7 +99,13 @@ public:
                 && rhs->kind != NodeKind::TemplateId)) {
             return {};
         }
-        if (is_nested_name_head(peek(p, i, -1))) return {};
+        const Node* before = peek(p, i, -1);
+        if (is_nested_name_head(before)) return {};
+        // Only decltype's operand group can head a nested-name-specifier.
+        // Other groups include C-style cast types: `(int)::f()` must
+        // retain the global lookup stamp on its operand.
+        if (before && before->kind == NodeKind::ParenGroup
+            && is_kw(peek(p, i, -2), KeywordId::Decltype)) return {};
 
         // Replace the 2-slot `[::, name]` window with just the name,
         // STAMPED with the qualifier the window carried (#1242): the

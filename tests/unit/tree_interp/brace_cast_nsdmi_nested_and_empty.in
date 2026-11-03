@@ -1,0 +1,10 @@
+struct U { int a; U(int x = 0) : a(x) {} };
+struct P { U m = U{7}; U empty = U{}; };
+struct Outer { P p = P{U{42}}; };
+int main() {
+    P p;
+    Outer o;
+    if (p.m.a != 7 || p.empty.a != 0) return 50;
+    if (o.p.m.a != 42 || o.p.empty.a != 0) return 51;
+    return 42;
+}

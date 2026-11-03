@@ -1,0 +1,15 @@
+int f() { return 40; }
+namespace n { int k = 2; }
+namespace local {
+    int f() { return 5; }
+    namespace n { int k = 7; }
+    using I = int;
+    int run() { return (I)::f() + (const I)::n::k; }
+}
+struct S { static constexpr int value = 42; };
+S object;
+int main() {
+    if (local::run() != 42) return 50;
+    if (decltype(object)::value != 42) return 51;
+    return 42;
+}

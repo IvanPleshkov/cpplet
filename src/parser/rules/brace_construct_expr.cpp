@@ -138,7 +138,7 @@ public:
                  || block_is_function_body);
             bool ok_prev =
                 is_punct(prev, PunctuatorId::Semicolon)
-                || is_punct(prev, PunctuatorId::Assign)
+                || (prev->kind == NodeKind::TokenPunct && is_assign_punct(prev->punct_id))
                 || (is_punct(prev, PunctuatorId::Comma) && !comma_is_decl_sep)
                 || is_punct(prev, PunctuatorId::LeftBrace)
                 || is_punct(prev, PunctuatorId::LeftParen)
