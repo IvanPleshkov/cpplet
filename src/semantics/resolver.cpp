@@ -1,3 +1,4 @@
+#include "semantics/value_category.h"
 #include "semantics/resolver.h"
 
 #include "parser/ast.h"
@@ -1239,7 +1240,9 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             denoted = reduce_decltype_template_arg(*target, st);
             if (denoted) target = denoted.get();
         }
-        if (target->kind == NodeKind::ReferenceType) {
+        const auto category = value_category::return_type_category(target);
+        if (category == value_category::OpCallCategory::LValue
+            || category == value_category::OpCallCategory::XValue) {
             NodePtr operand = std::move(node.children[1]->children[0]);
             node.kind = NodeKind::CastExpr;
             node.resolved_decl = nullptr;

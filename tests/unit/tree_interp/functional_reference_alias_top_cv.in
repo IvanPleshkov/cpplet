@@ -1,0 +1,15 @@
+// Review #2199: cv applied to a reference alias is ignored.
+struct S { int v; };
+using R = S&;
+using C = const R;
+using V = volatile R;
+using RR = S&&;
+using CR = const RR;
+int main() {
+    S s{1};
+    C(s).v = 20;
+    V(s).v += 10;
+    S&& r = CR(s);
+    r.v += 12;
+    return s.v;
+}

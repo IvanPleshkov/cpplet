@@ -339,17 +339,31 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
 // variants (`auto&` / `const auto` / `const auto&`) bypass this —
 // the wrapper itself supplies the binding/qualification.
 NodePtr decay_auto_inference(NodePtr t) {
+    // Alias qualification belongs to the denoted type: `using P = T*
+    // const; auto p = P{...};` must drop the const behind the name too.
+    // Keep ordinary aliases intact unless adjustment is actually needed.
+    std::vector<const Node*> seen_aliases;
+    while (t) {
+        if ((t->kind == NodeKind::ReferenceType
+             || t->kind == NodeKind::QualifiedType)
+            && t->children.size() == 1) {
+            t = std::move(t->children[0]);
+            continue;
+        }
+        const Node* alias = canonical::peel_alias_target(*t);
+        if (!alias || (alias->kind != NodeKind::ReferenceType
+                       && alias->kind != NodeKind::QualifiedType
+                       && alias->kind != NodeKind::ArrayType
+                       && alias->kind != NodeKind::FunctionType)) break;
+        bool seen = false;
+        for (const Node* previous : seen_aliases) {
+            if (previous == alias) { seen = true; break; }
+        }
+        if (seen) return t;  // malformed cyclic alias: leave unresolved
+        seen_aliases.push_back(alias);
+        t = deep_copy(*alias);
+    }
     if (!t) return t;
-    // Reference → referent.
-    if (t->kind == NodeKind::ReferenceType
-        && t->children.size() == 1) {
-        return decay_auto_inference(std::move(t->children[0]));
-    }
-    // CV qualifier → unqualified.
-    if (t->kind == NodeKind::QualifiedType
-        && t->children.size() == 1) {
-        return decay_auto_inference(std::move(t->children[0]));
-    }
     // Array T[N] → T*.
     if (t->kind == NodeKind::ArrayType
         && !t->children.empty()) {
