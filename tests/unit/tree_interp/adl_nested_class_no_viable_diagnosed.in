@@ -1,0 +1,2 @@
+// #2256 / #2277: associated entities follow the underlying type.
+struct O{struct I{};}; int f(int&){return 42;}int main(){O::I i;return f(i);}

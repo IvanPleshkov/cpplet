@@ -1,0 +1,3 @@
+// #2256 / #2277: associated entities follow the underlying type.
+namespace N{struct R{int v[2];};int* begin(R&r){return r.v;} int*end(R&r){return r.v+2;}}
+typedef N::R RT;int main(){RT r{{20,22}};int s=0;for(int x:r)s+=x;return s;}

@@ -9379,54 +9379,6 @@ bool verdict_type_is_class(const Node* t) {
     return t && verdict_class_of(t) != nullptr;
 }
 
-// review B1 — may argument-dependent lookup reach a class the candidate
-// collection does not walk? [basic.lookup.argdep]/3 makes the class of
-// which an argument's class is a MEMBER an associated class (its hidden
-// friends join the set), and cpplet's ADL does not collect it. A verdict
-// on an unqualified call must not rest on that set: true when any
-// argument's class — through references, cv and pointers, or any of its
-// bases — is nested in a class.
-bool verdict_adl_set_may_be_incomplete(const std::vector<NodePtr>& types) {
-    std::function<bool(const Declaration*, int)> nested =
-        [&](const Declaration* c, int depth) -> bool {
-        if (!c || depth > 32) return true;
-        if (c->owning_scope && c->owning_scope->kind == ScopeKind::Class) {
-            return true;
-        }
-        for (const Declaration* b : c->bases) {
-            if (nested(b, depth + 1)) return true;
-        }
-        return false;
-    };
-    for (const NodePtr& t : types) {
-        const Node* x = t.get();
-        while (x && (x->kind == NodeKind::ReferenceType
-                     || x->kind == NodeKind::QualifiedType
-                     || x->kind == NodeKind::PointerType)
-               && !x->children.empty()) {
-            x = x->children[0].get();
-        }
-        if (!x) return true;
-        if (const Declaration* c = verdict_class_of(x)) {
-            if (nested(c, 0)) return true;
-        } else if ((x->kind == NodeKind::NameRef
-                    || x->kind == NodeKind::QualifiedName)) {
-            // An enumeration that is a class member (/3.3) likewise.
-            const Node* leaf = x;
-            if (x->kind == NodeKind::QualifiedName && !x->resolved_decl
-                && !x->children.empty() && x->children.back()) {
-                leaf = x->children.back().get();
-            }
-            const Declaration* d = leaf->resolved_decl;
-            if (d && d->owning_scope
-                && d->owning_scope->kind == ScopeKind::Class) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 // refbind S4 — does argument `arg` (type `at`) PROVABLY not initialise
 // parameter `pt` of candidate `cand`? On true, `why` says why, in words.
 bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
@@ -9941,11 +9893,6 @@ void note_unviable_call(Node& callee,
     // whose inputs are themselves proven, or too many arguments. A
     // candidate whose refusal is Unknown, unmodelled or dependent keeps
     // the whole call silent, as before.
-    // An unqualified callee's set is complete only where ADL's is.
-    if (callee.kind == NodeKind::NameRef
-        && verdict_adl_set_may_be_incomplete(probe.arg_types)) {
-        return;
-    }
     std::vector<std::pair<std::string, std::string>> proven;
     for (const Declaration* d : functions) {
         if (!d || d->kind != DeclKind::Function) return;
@@ -10224,8 +10171,6 @@ void note_unviable_operator(const Node& op_node,
         types.push_back(std::move(t));
     }
     if (!any_class) return;
-    // The non-member half is complete only where ADL's set is.
-    if (verdict_adl_set_may_be_incomplete(types)) return;
     std::vector<std::pair<std::string, std::string>> proven;
     // The member candidates of the left operand's class.
     if (const Declaration* lc = verdict_class_of(types[0].get())) {

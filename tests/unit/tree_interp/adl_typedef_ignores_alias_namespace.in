@@ -1,0 +1,12 @@
+// #2256: typedef/using namespaces do not contribute candidates to ADL.
+namespace N { struct R { int v; }; int f(R& r) { return r.v; } }
+namespace Alias {
+    typedef N::R R;
+    using RA = N::R;
+    int f(R&) { return 50; }
+}
+int main() {
+    Alias::R a{20};
+    Alias::RA b{22};
+    return f(a) + f(b);
+}

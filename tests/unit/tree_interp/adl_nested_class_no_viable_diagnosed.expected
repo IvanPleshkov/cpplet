@@ -1,0 +1,1 @@
+<unknown>:2:72: error: no matching function for call to 'f' with argument types (O::I); candidates: f(int&) [argument 1: no implicit conversion from 'O::I' to 'int']

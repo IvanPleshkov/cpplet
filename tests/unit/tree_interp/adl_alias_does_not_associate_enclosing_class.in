@@ -1,0 +1,3 @@
+// #2256 / #2277: associated entities follow the underlying type.
+namespace N{struct R{};}struct O{using R=N::R;friend int f(N::R&){return 50;}};
+int f(...){return 42;}int main(){O::R r;return f(r);}

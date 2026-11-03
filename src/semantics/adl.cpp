@@ -1,4 +1,5 @@
 #include "semantics/adl.h"
+#include "semantics/ast_helpers.h"
 
 
 #include "parser/ast.h"
@@ -180,26 +181,28 @@ void collect_from_type(const Node& t,
     for (const Declaration* d : res.candidates) {
         if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) continue;
         if (!seen_decls.insert(d).second) continue;
+        // Aliases name the target's associated entities; the alias's own
+        // namespace/class does not participate ([basic.lookup.argdep]).
+        // Share the target accessor for `using` and `typedef` (#2256).
+        if (d->ast_node) {
+            if (const Node* target = ast_helpers::alias_target_of(*d->ast_node)) {
+                collect_from_type(*target, st, d->owning_scope,
+                                  out, out_classes, seen_decls);
+                continue;
+            }
+        }
         if (d->owning_scope) {
             add_associated_namespaces(d->owning_scope, out);
         }
-        // Non-template `using` aliases — recurse into the alias's
-        // target so the target's own associated entities (the
-        // underlying class's namespace, its template-arg classes,
-        // its bases, its hidden friends) contribute too. Without
-        // this, `using IntS = ns::S<int>;` declared OUTSIDE `ns`
-        // leaves `ns` out of the associated namespaces, and ADL
-        // for `a == b` where `a, b : IntS` can't reach `ns`'s
-        // free `operator==<T>(const S<T>&, const S<T>&)`.
-        // Template aliases (`template<T> using foo = bar<T>`) are
-        // expanded elsewhere by `scan_for_requests` and have a
-        // TemplateDecl-wrapped ast_node — skip them here.
-        if (d->ast_node
-            && d->ast_node->kind == NodeKind::UsingAliasDecl
-            && d->ast_node->children.size() >= 2
-            && d->ast_node->children[1]) {
-            collect_from_type(*d->ast_node->children[1], st, call_scope,
-                                out, out_classes, seen_decls);
+        // A member class or enumeration associates its immediate owning
+        // class (#2277). This is not a recursive walk: grandparents and
+        // bases of the owner do not become associated entities.
+        const Scope* owner = d->owning_scope;
+        while (owner && owner->kind == ScopeKind::TemplateParams) {
+            owner = owner->parent;
+        }
+        if (owner && owner->kind == ScopeKind::Class && owner->owning_decl) {
+            add_class_unique(owner->owning_decl);
         }
         // CB-211: when `d` is a class TEMPLATE primary AND it has
         // implicit instances with hidden_friends, contribute the
