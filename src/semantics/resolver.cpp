@@ -1188,6 +1188,20 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             mark_walk(st, *node.children[i], here, node.kind, i, &node);
         }
     }
+    // A decltype nested-name-specifier denotes a class, just like a
+    // written class name. Reduce only after its operand's names are
+    // pinned, using the same concrete-type contract as template args.
+    // This also exposes member template names to the ordinary scanner.
+    if (node.kind == NodeKind::QualifiedName && !node.children.empty()
+        && node.children[0] && node.children[0]->kind == NodeKind::DecltypeExpr) {
+        if (NodePtr type = reduce_decltype_template_arg(*node.children[0], st)) {
+            if (type->kind == NodeKind::NameRef || type->kind == NodeKind::TemplateId
+                || type->kind == NodeKind::QualifiedName) {
+                node.children[0] = std::move(type);
+                mark_walk(st, node, here, parent_kind, index_in_parent, parent_node);
+            }
+        }
+    }
 }
 
 }  // namespace

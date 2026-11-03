@@ -1,0 +1,8 @@
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+int main() {
+    int h = 0;
+    if (!same<int, int>::value) return 50;
+    if (!same<decltype(h), int>::value) return 51;
+    return 42;
+}

@@ -807,44 +807,15 @@ public:
 // prefold stamps on a function-declarator's parameter list, CB-178 /
 // CB-194 / #484).
 //
-// `pointer-type` is `skeleton_only`: it runs once, in the skeleton's
-// `compose_types_at_scope`, and never again. That is fine for every
-// type the skeleton can already compose, but a parameter type that
-// only becomes type-shaped DURING the main fixpoint can never get its
-// `*` attached — nothing is left to claim it:
-//
-//   template <class T> int f(decltype(&T::foo)* = nullptr);
-//   template <class T> int g(typename E<sizeof(T) == 1>::type* = nullptr);
-//
-// `decltype-expr` (priority 302) and the `<…>` fold both live in the
-// main fixpoint, so at skeleton time the first is still `[TokenKw
-// decltype, ParenGroup]` and the second still an unfolded angle span.
-// By the time they ARE types the composer pass is long gone, the `*`
-// stays a loose `TokenPunct`, `param-list` refuses the slot, and the
-// whole function template stays as loose siblings under `Root` — no
-// declaration at all (#747 repro 2 Placeholders, #748 reports `use of
-// undeclared identifier`). This is the same class of failure #661
-// documents for `const fn<int(int)>&`, solved there by folding the
-// type EARLIER; a `decltype(&T::foo)` operand cannot fold earlier
-// (its `&T::foo` needs `unary-prefix`, main-fixpoint only), so the
-// composer has to run LATER instead.
-//
-// Why this is safe: the gate is the prefold silhouette, i.e. the one
-// piece of evidence that says "these parens are a parameter list, not
-// an expression". Inside it `Type * Name` has no multiplication
-// reading. And the delegate is `PointerTypeRule::apply` verbatim —
-// every guard it grew (#230, #533, #713's lone-param refusal, #813's
-// call-argument proof, the op-precedence left guard) still decides,
-// so this rule can only fire where the skeleton's own pointer-type
-// WOULD have fired had the type been composed in time.
-class ParamPointerTypeRule : public PointerTypeRule {
+// Reuse the skeleton composer for types discovered in the fixpoint.
+// A marked parameter list or a definite type (such as decltype, or its
+// cv/ptr/ref wrappers) has no multiplication alternative. The delegate
+// retains all of the ordinary composer's left/right-context guards.
+class LatePointerTypeRule : public PointerTypeRule {
 public:
-    std::string_view name() const override { return "param-pointer-type"; }
-    bool accepts_parent_kind(NodeKind k) const override {
-        return k == NodeKind::ParenGroup;
-    }
+    std::string_view name() const override { return "late-pointer-type"; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind != NodeKind::ParenGroup || !p.is_pack) return {};
+        if (!can_compose_late_type(p, peek(p, i))) return {};
         return PointerTypeRule::apply(p, i);
     }
 };
@@ -853,6 +824,6 @@ public:
 
 RulePtr make_pointer_type_rule() { return std::make_unique<PointerTypeRule>(); }
 
-RulePtr make_param_pointer_type_rule() {
-    return std::make_unique<ParamPointerTypeRule>();
+RulePtr make_late_pointer_type_rule() {
+    return std::make_unique<LatePointerTypeRule>();
 }

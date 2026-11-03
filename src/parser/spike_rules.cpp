@@ -116,7 +116,8 @@ RuleSet build_rules() {
     // an unfolded `C auto const&` presents a bare NameRef there
     // (#539).
     rs.add(make_constrained_auto_rule());
-    rs.skeleton_only(make_qualified_type_const_rule());
+    // cv qualifiers also attach to types that form after the skeleton.
+    rs.add(make_qualified_type_const_rule());
     // `access-spec` MUST precede `pointer-type` (and the unary-prefix
     // cluster): a class-body member like `T* p;` sitting right after
     // `private :` would otherwise see the raw colon to the left,
@@ -275,17 +276,12 @@ RuleSet build_rules() {
     // the following ParenGroup; body is the trailing Block.
     rs.add(make_lambda_expr_rule());
 
-    // #747/#748 — `param-pointer-type` is `pointer-type` re-registered
-    // for the main fixpoint, fenced to a `ParenGroup` carrying the
-    // prefold declarator silhouette (`is_pack`). It sits immediately
-    // ahead of `param-list` because it exists purely to feed it: a
-    // parameter whose TYPE only folds in this fixpoint (`decltype(&T::
-    // foo)*`, `typename E<sizeof(T)==1>::type*`) reaches the skeleton's
-    // composer pass too late for the real `pointer-type` to claim its
-    // `*`. It must also outrank `unary-prefix` (which would read the
-    // `*` as a deref) and `binary-op` (which would read it as a
-    // multiply). See rules/pointer_type.cpp.
-    rs.add(make_param_pointer_type_rule());
+    // Types may become definite only in this fixpoint (decltype and
+    // expression-bearing template arguments). Reuse the skeleton's
+    // pointer/reference composers under a shared type/parameter gate.
+    // They must precede param-list and unary/binary expression rules.
+    rs.add(make_late_pointer_type_rule());
+    rs.add(make_late_reference_type_rule());
     rs.add(make_param_list_rule());
     rs.add(make_arg_list_rule());
 
@@ -562,7 +558,7 @@ RuleSet build_rules() {
 //
 // Dropped via `skeleton_only()` at their registration sites (the
 // skeleton composer handles them fully): operator-name, typename-
-// prefix, qualified-type-const, access-spec, member-pointer-type,
+// prefix, access-spec, member-pointer-type,
 // pointer-type, reference-type, template-disambiguator,
 // elaborated-type-spec — see each site for why. Dropped by property:
 // the `is_leaf_conversion()` rules (name-ref, the 6 literals,

@@ -1,0 +1,6 @@
+template<class U> struct box { using type = U; };
+box<long> mk();
+int main() {
+    using Y = decltype(mk())::type;
+    return sizeof(Y) == sizeof(long) ? 42 : 50;
+}

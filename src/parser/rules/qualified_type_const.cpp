@@ -119,7 +119,9 @@ public:
             // In both cases, the qualified-name rule will run again
             // and produce the full QualifiedName before we wrap it.
             if ((b->kind == NodeKind::NameRef
-                  || b->kind == NodeKind::QualifiedName)
+                  || b->kind == NodeKind::QualifiedName
+                  || b->kind == NodeKind::TemplateId
+                  || b->kind == NodeKind::DecltypeExpr)
                 && is_punct(peek(p, i, 2), PunctuatorId::ScopeResolution)) {
                 return {};
             }

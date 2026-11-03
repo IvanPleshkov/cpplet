@@ -20,6 +20,9 @@ public:
         const Node* operand = peek(p, i);
         const Node* op = peek(p, i, 1);
         if (!operand || !is_expr_kind(operand->kind)) return {};
+        // The member of a late-folding nested-name-specifier is not
+        // a complete operand yet: X<decltype(e)>::n++.
+        if (is_punct(peek_prev_alive(p, i), PunctuatorId::ScopeResolution)) return {};
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (op->punct_id != PunctuatorId::PlusPlus
             && op->punct_id != PunctuatorId::MinusMinus) return {};

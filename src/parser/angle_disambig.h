@@ -437,6 +437,10 @@ inline constexpr BackPolicy kBackFuncCallDeclarator{
 // W5 — pointer-type's "inside an unfolded template-arg list?" gate.
 inline constexpr BackPolicy kBackPointerTypeInTemplate{
     0, Boundary::OpenStmt, Shift::Ignore, Step::Raw, HeadLookup::None};
+// A typename-specifier inside a named template argument list, including
+// nested arguments and later bases in a base-specifier-list.
+inline constexpr BackPolicy kBackTypenameArgument{
+    0, Boundary::FullStmt, Shift::Count, Step::Raw, HeadLookup::Alive};
 
 // ---- head-kind masks (D3) ----
 

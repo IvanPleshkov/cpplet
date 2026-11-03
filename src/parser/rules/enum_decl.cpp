@@ -229,10 +229,11 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     }
     std::size_t under_idx = SIZE_MAX;
     if (is_punct(peek(p, cur), PunctuatorId::Colon)) {
-        const Node* under = peek(p, cur + 1);
+        ++cur;
+        if (is_kw(peek(p, cur), KeywordId::Typename)) ++cur;
+        const Node* under = peek(p, cur);
         if (!under || !is_type_kind(under->kind)) return std::nullopt;
-        under_idx = cur + 1;
-        cur += 2;
+        under_idx = cur++;
     }
     // Forward-declaration form: no body, just `;`.
     if (is_punct(peek(p, cur), PunctuatorId::Semicolon)) {

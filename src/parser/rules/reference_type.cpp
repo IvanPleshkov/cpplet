@@ -364,6 +364,19 @@ public:
     }
 };
 
+class LateReferenceTypeRule : public ReferenceTypeRule {
+public:
+    std::string_view name() const override { return "late-reference-type"; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (!can_compose_late_type(p, peek(p, i))) return {};
+        return ReferenceTypeRule::apply(p, i);
+    }
+};
+
 }  // namespace
 
 RulePtr make_reference_type_rule() { return std::make_unique<ReferenceTypeRule>(); }
+
+RulePtr make_late_reference_type_rule() {
+    return std::make_unique<LateReferenceTypeRule>();
+}

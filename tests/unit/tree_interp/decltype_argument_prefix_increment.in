@@ -1,0 +1,3 @@
+template<class T> struct X { static int n; };
+template<class T> int X<T>::n = 41;
+int main() { ++X<decltype(1)>::n; return X<int>::n; }

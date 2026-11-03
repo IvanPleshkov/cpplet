@@ -1,0 +1,5 @@
+template<class T> struct X { static int bump() { return 4; } };
+int e = 0;
+using A0 = X<decltype(e)>;
+using A1 = X<decltype(e)&>;
+int main() { return A0::bump() + A1::bump() + X<decltype(e)&>::bump() == 12 ? 42 : 50; }

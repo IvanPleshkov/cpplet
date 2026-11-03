@@ -21,6 +21,7 @@ public:
             // template initializers (`is_class<T>::value`) and
             // dependent member access (`Container<U>::iterator`).
             || k == NodeKind::TemplateId
+            || k == NodeKind::DecltypeExpr
             // C++26 reflection: `[: r :]::member` — splicer at the
             // head of a nested-name-specifier. `fold_splicer`
             // rewrites the inner SpliceExpr to a NameRef-of-entity
@@ -38,6 +39,7 @@ public:
         if (lhs->kind != NodeKind::NameRef
             && lhs->kind != NodeKind::QualifiedName
             && lhs->kind != NodeKind::TemplateId
+            && lhs->kind != NodeKind::DecltypeExpr
             && lhs->kind != NodeKind::SpliceExpr) return {};
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
         // Standard `[lhs, ::, NameRef]` fold OR the multi-segment
@@ -109,6 +111,20 @@ public:
         } else {
             rep->children.push_back(
                 std::move(p.children[index_alive_offset(p, i, 2)]));
+        }
+        // A member template-id has the same shape regardless of which
+        // side finished first: TemplateId(QualifiedName(head, member),
+        // args). In particular a late decltype head must not leave a
+        // different tree from the ordinary X<T>::member<U> spelling.
+        Node* last = rep->children.back().get();
+        if (last && last->kind == NodeKind::TemplateId
+            && last->children.size() == 2 && last->children[0]
+            && last->children[0]->kind == NodeKind::NameRef) {
+            NodePtr tid = std::move(rep->children.back());
+            rep->children.back() = std::move(tid->children[0]);
+            tid->start_loc = rep->start_loc;
+            tid->children[0] = std::move(rep);
+            rep = std::move(tid);
         }
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }

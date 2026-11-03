@@ -614,6 +614,13 @@ NodePtr Lowerer::member_pointer_type_of(const Node& expr,
             cur = cur->children.empty() ? nullptr : cur->children[0].get();
             continue;
         }
+        if (cur->kind == NodeKind::DecltypeExpr) {
+            NodePtr denoted = infer_decltype_type(*cur, st_, current_scope_, &reg_);
+            if (!denoted || denoted->kind == NodeKind::DecltypeExpr) break;
+            owner = std::move(denoted);
+            cur = owner.get();
+            continue;
+        }
         if (cur->kind != NodeKind::NameRef) break;
         const Node* target =
             member_ptr_alias_target(*cur, st_, current_scope_);

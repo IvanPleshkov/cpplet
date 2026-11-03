@@ -96,6 +96,15 @@ inline bool is_type_kind(NodeKind k) {
         || k == NodeKind::SpliceExpr;
 }
 
+// The fixpoint may discover a type after the skeleton's composer ran.
+// Reuse that composer only for a definite type or a marked parameter
+// list; bare expression names must retain their operator reading.
+inline bool can_compose_late_type(const Node& parent, const Node* type) {
+    return type && is_type_kind(type->kind)
+        && ((parent.kind == NodeKind::ParenGroup && parent.is_pack)
+            || !is_expr_kind(type->kind));
+}
+
 // Where ordinary top-level-shaped declarations may appear: at file
 // scope (Root) and inside a namespace body. Used by func-def /
 // class-decl / namespace-decl / var-decl (which additionally permits

@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -51,6 +52,16 @@ public:
         // needs a control-flow keyword immediately left of its
         // operand, and our prefix operator occupies that slot.
         const Node* after = peek(p, i, 2);
+        // A late-folding template argument (notably decltype) must
+        // finish before the prefix consumes the qualified operand.
+        if (operand->kind == NodeKind::NameRef
+            || operand->kind == NodeKind::QualifiedName
+            || operand->kind == NodeKind::TemplateId) {
+            if (is_punct(after, PunctuatorId::ScopeResolution)
+                || (is_punct(after, PunctuatorId::Less)
+                    && angle::match_forward(p, index_alive_offset(p, i, 2),
+                         angle::kFwdExpressionAngle).matched)) return {};
+        }
         if (after && (after->kind == NodeKind::ParenGroup
                        || after->kind == NodeKind::ParenExpr
                        || after->kind == NodeKind::BracketGroup)) {

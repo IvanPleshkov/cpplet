@@ -1,0 +1,5 @@
+template<class T, T v> struct ic { static constexpr T value = v; };
+struct Fl { ic<int, 0> F(double); ic<int, 1> F(int); };
+static_assert(decltype(Fl{}.F(2.0))::value == 0);
+static_assert(decltype(Fl{}.F(2.0))::value == 7);
+int main() { return 42; }

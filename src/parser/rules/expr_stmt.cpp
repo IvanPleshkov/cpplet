@@ -28,6 +28,7 @@ public:
         if (!is_expr_kind(e->kind)
             && e->kind != NodeKind::AttributeList) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+        if (is_punct(peek_prev_alive(p, i), PunctuatorId::ScopeResolution)) return {};
         // Don't claim a `NameRef ;` whose preceding live sibling is a
         // class-key keyword — that's a forward class declaration
         // (`struct Foo;` / `class Bar;` / `union U;` / `enum E;`)

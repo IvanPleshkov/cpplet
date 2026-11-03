@@ -1,0 +1,175 @@
+(Root
+  (ClassDecl struct
+    (NameRef X)
+    (ClassBody struct
+      (UsingAliasDecl
+        (NameRef type)
+        (BuiltinType int))
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef f)
+        (ParamList))))
+  (FuncDecl
+    (NameRef X)
+    (NameRef make)
+    (ParamList))
+  (UsingAliasDecl
+    (NameRef R)
+    (QualifiedName
+      (DecltypeExpr
+        (CallExpr
+          (NameRef make)
+          (ArgList)))
+      (NameRef type)))
+  (UsingAliasDecl
+    (NameRef C)
+    (QualifiedType const
+      (QualifiedName
+        (DecltypeExpr
+          (CallExpr
+            (NameRef make)
+            (ArgList)))
+        (NameRef type))))
+  (UsingAliasDecl
+    (NameRef P)
+    (PointerType
+      (DecltypeExpr
+        (IntegerLit 1))))
+  (UsingAliasDecl
+    (NameRef L)
+    (ReferenceType
+      (DecltypeExpr
+        (IntegerLit 1))))
+  (UsingAliasDecl
+    (NameRef V)
+    (ReferenceType
+      (DecltypeExpr
+        (IntegerLit 1))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDecl
+      (BuiltinType void)
+      (NameRef refs)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (DecltypeExpr
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef T)
+                  (NameRef f)))))
+          (NameRef a))
+        (ParamDecl
+          (ReferenceType
+            (DecltypeExpr
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef T)
+                  (NameRef f)))))
+          (NameRef b)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef value)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef S)
+      (BaseSpecList
+        (BaseSpec
+          (TemplateId
+            (NameRef Box)
+            (TemplateArgList
+              (QualifiedName
+                (NameRef T)
+                (NameRef type)))))
+        (BaseSpec
+          (TemplateId
+            (NameRef Box)
+            (TemplateArgList
+              (QualifiedName
+                (NameRef T)
+                (NameRef other))))))
+      (ClassBody struct
+        (VarDecl
+          (TemplateId
+            (NameRef Box)
+            (TemplateArgList
+              (QualifiedName
+                (NameRef T)
+                (NameRef type))))
+          (NameRef member))
+        (EnumDecl
+          (NameRef E)
+          (QualifiedName
+            (NameRef T)
+            (NameRef type))
+          (Enumerator
+            (NameRef value)
+            (IntegerLit 1))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (UsingAliasDecl
+      (NameRef Rebind)
+      (TemplateId
+        (QualifiedName
+          (DecltypeExpr
+            (CallExpr
+              (NameRef make)
+              (ArgList)))
+          (NameRef rebind))
+        (TemplateArgList
+          (NameRef T)))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef use)
+    (ParamList)
+    (Block
+      (ExprStmt
+        (UnaryOp ++
+          (QualifiedName
+            (TemplateId
+              (NameRef Box)
+              (TemplateArgList
+                (DecltypeExpr
+                  (IntegerLit 1))))
+            (NameRef n))))
+      (ExprStmt
+        (PostfixUnaryOp ++
+          (QualifiedName
+            (TemplateId
+              (NameRef Box)
+              (TemplateArgList
+                (DecltypeExpr
+                  (IntegerLit 1))))
+            (NameRef n))))
+      (IfStmt
+        (UnaryOp !
+          (QualifiedName
+            (TemplateId
+              (NameRef Box)
+              (TemplateArgList
+                (DecltypeExpr
+                  (IntegerLit 1))))
+            (NameRef value)))
+        (ReturnStmt))
+      (IfStmt
+        (QualifiedName
+          (DecltypeExpr
+            (CallExpr
+              (NameRef make)
+              (ArgList)))
+          (NameRef value))
+        (ReturnStmt)))))

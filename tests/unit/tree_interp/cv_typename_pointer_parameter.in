@@ -1,0 +1,4 @@
+template <bool B, class T = void> struct E {};
+template <class T> struct E<true, T> { using type = T; };
+template <class T> int cq(T, const typename E<sizeof(T)==1>::type* p) { return p ? 7 : 8; }
+int main() { return cq((char)0, nullptr) == 8 ? 42 : 50; }

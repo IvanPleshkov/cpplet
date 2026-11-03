@@ -1,0 +1,20 @@
+template<class T> struct Box {
+    using type = T;
+    static constexpr int value = sizeof(T);
+    template<class U> using rebind = Box<U>;
+};
+template<class T> Box<T> make();
+template<class T> int size(T t) {
+    using R = typename decltype(t)::type;
+    return sizeof(R) + decltype(t)::value;
+}
+template<class T> int rebound() {
+    using R = typename decltype(make<T>())::template rebind<long>;
+    return sizeof(typename R::type);
+}
+int main() {
+    if (size(Box<char>{}) != 2) return 50;
+    if (size(Box<long>{}) != 16) return 51;
+    if (rebound<int>() != sizeof(long)) return 52;
+    return 42;
+}

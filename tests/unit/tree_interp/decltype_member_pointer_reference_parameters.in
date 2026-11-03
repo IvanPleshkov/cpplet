@@ -1,0 +1,9 @@
+struct X { int foo() { return 21; } };
+template<class T> int lref(int, decltype(&T::foo)& r) { T x; return (x.*r)(); }
+template<class T> int rref(int, decltype(&T::foo)&& r) { T x; return (x.*r)(); }
+int main() {
+    auto p = &X::foo;
+    if (lref<X>(0, p) != 21) return 50;
+    if (rref<X>(0, &X::foo) != 21) return 51;
+    return 42;
+}

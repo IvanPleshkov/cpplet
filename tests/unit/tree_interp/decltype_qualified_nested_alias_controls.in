@@ -1,0 +1,13 @@
+template<class T> struct X { static int n; template<class U> using rebind = X<U>; using type = T; };
+template<class T> int X<T>::n = 40;
+X<int> mk();
+int main() {
+    X<decltype(1)>::n++;
+    --X<decltype(1)>::n;
+    ++X<decltype(1)>::n;
+    using Y = typename decltype(mk())::template rebind<long>;
+    using Z = const decltype(mk())::type;
+    if (sizeof(typename Y::type) != sizeof(long)) return 50;
+    Z z = 1;
+    return X<int>::n + z;
+}

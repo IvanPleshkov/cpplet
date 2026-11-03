@@ -1,0 +1,7 @@
+template<class T, T v> struct ic { static constexpr T value = v; };
+template<class T> T&& dv();
+template<class T> struct pq { static ic<int, 5> G(T); };
+pq<int> force;
+template<class T> using bq = const decltype(pq<T>::G(dv<T>()))&;
+template<class T> int own3(T) { using R = bq<T>; return sizeof(R) == sizeof(ic<int, 5>) ? 5 : 0; }
+int main() { return own3(1) == 5 ? 42 : 50; }

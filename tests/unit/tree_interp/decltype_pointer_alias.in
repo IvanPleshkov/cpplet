@@ -1,0 +1,7 @@
+long G(int);
+int main() {
+    int k = 1;
+    using R = decltype(k)*;
+    R p = &k; *p = 42;
+    return k;
+}

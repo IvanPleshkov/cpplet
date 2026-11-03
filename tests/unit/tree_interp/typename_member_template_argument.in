@@ -1,0 +1,4 @@
+template<class C> struct PC { C c; };
+template<class X> struct Arg { PC<typename X::type> pc; };
+struct T { using type = int; };
+int main() { Arg<T> a; a.pc.c = 42; return a.pc.c; }

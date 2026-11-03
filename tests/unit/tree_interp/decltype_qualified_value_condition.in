@@ -1,0 +1,3 @@
+template <int N> struct I { static const int value = N; };
+I<5> gi;
+int main() { if (decltype(gi)::value != 5) return 50; return 42; }

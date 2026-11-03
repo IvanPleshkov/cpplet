@@ -1,0 +1,8 @@
+template<class T> struct traits { using diff = long; };
+template<class T> using diff_of = typename traits<T>::diff;
+template<class V> struct S {
+    typename traits<typename V::iterator>::diff d = 20;
+    diff_of<typename V::iterator> e = 22;
+};
+struct V { using iterator = int*; };
+int main() { S<V> s; return s.d + s.e == 42 ? 42 : 50; }

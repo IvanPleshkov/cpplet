@@ -1,0 +1,2 @@
+long G(int);
+int main() { const decltype(G(1)) x = 42; return (int)x; }

@@ -1,0 +1,16 @@
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+int e = 0;
+template<class T> int tag() { return 0; }
+template<> int tag<int&>() { return 1; }
+template<> int tag<int&&>() { return 2; }
+int main() {
+    using L = decltype(e)&;
+    using R = decltype(e)&&;
+    using P = const decltype(e)*;
+    using C = decltype(e)* const;
+    if (!same<L, int&>::value || !same<R, int&&>::value) return 50;
+    if (!same<P, const int*>::value || !same<C, int* const>::value) return 51;
+    if (tag<decltype(e)&>() != 1 || tag<decltype(e)&&>() != 2) return 52;
+    return 42;
+}

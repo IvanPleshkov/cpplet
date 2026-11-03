@@ -1,0 +1,8 @@
+template<class T> struct Id { using type = T; };
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+template<class T> struct S {
+  enum F : typename Id<T>::type { B = 2 };
+  int run() { return pick(B + 1) * 10 + (int)sizeof(F); }
+};
+int main() { S<long> s; S<char> c; return (s.run() == 28 && c.run() == 11) ? 42 : 50; }

@@ -1,0 +1,12 @@
+template<bool B, class T> struct E {};
+template<class T> struct E<true, T> { using type = T; };
+template<class T> void change(T, typename E<sizeof(T)==1, int>::type& r) { r = 42; }
+template<class T> int read(T, const typename E<sizeof(T)==1, int>::type& r) { return r; }
+template<class T> int temporary(T, typename E<sizeof(T)==1, int>::type&& r) { return r; }
+int main() {
+    int n = 0;
+    change('a', n);
+    if (read('a', n) != 42) return 50;
+    if (temporary('a', 42) != 42) return 51;
+    return 42;
+}

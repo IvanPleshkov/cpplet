@@ -1,0 +1,14 @@
+// control: two bases in a template, NO typename (is d4.b reachable at all?)
+template<class... T> struct B { static constexpr int n = sizeof...(T); int b = 1; };
+template<class T> struct W { T w{}; };
+struct Tr { using x = long; using y = char; };
+template<class T> struct D4 : B<long>, W<char> {};
+template<class T> struct D4t : B<typename T::x>, W<typename T::y> {};
+template<class T> struct D4a : B<T>, W<T> {};
+int main() {
+    D4<Tr> d4; if (d4.b != 1 || d4.w != 0) return 50;
+    D4a<char> da; if (da.b != 1 || da.w != 0) return 51;
+    D4t<Tr> dt; if (dt.w != 0) return 52;
+    if (dt.b != 1) return 53;
+    return 42;
+}

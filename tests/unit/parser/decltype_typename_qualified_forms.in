@@ -1,0 +1,20 @@
+struct X { using type = int; int f(); };
+X make();
+using R = decltype(make())::type;
+using C = const decltype(make())::type;
+using P = decltype(1)*;
+using L = decltype(1)&;
+using V = decltype(1)&&;
+template<class T> void refs(decltype(&T::f)& a, decltype(&T::f)&& b);
+template<class T> struct Box { T value; };
+template<class T> struct S : Box<typename T::type>, Box<typename T::other> {
+    Box<typename T::type> member;
+    enum E : typename T::type { value = 1 };
+};
+template<class T> using Rebind = typename decltype(make())::template rebind<T>;
+void use() {
+    ++Box<decltype(1)>::n;
+    Box<decltype(1)>::n++;
+    if (!Box<decltype(1)>::value) return;
+    if (decltype(make())::value) return;
+}
