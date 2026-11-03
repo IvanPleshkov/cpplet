@@ -180,29 +180,32 @@ void collect_from_type(const Node& t,
 
     for (const Declaration* d : res.candidates) {
         if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) continue;
+        const Node* alias_target = d->ast_node
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        // A directly supplied member type associates its immediate owner,
+        // even if an earlier argument already visited it as a base. Bases
+        // do not associate their owners, so the shared recursion guard must
+        // not suppress this direct-argument contribution (#2277 review).
+        if (!alias_target) {
+            const Scope* owner = d->owning_scope;
+            while (owner && owner->kind == ScopeKind::TemplateParams) {
+                owner = owner->parent;
+            }
+            if (owner && owner->kind == ScopeKind::Class && owner->owning_decl) {
+                add_class_unique(owner->owning_decl);
+            }
+        }
         if (!seen_decls.insert(d).second) continue;
         // Aliases name the target's associated entities; the alias's own
         // namespace/class does not participate ([basic.lookup.argdep]).
         // Share the target accessor for `using` and `typedef` (#2256).
-        if (d->ast_node) {
-            if (const Node* target = ast_helpers::alias_target_of(*d->ast_node)) {
-                collect_from_type(*target, st, d->owning_scope,
-                                  out, out_classes, seen_decls);
-                continue;
-            }
+        if (alias_target) {
+            collect_from_type(*alias_target, st, d->owning_scope,
+                              out, out_classes, seen_decls);
+            continue;
         }
         if (d->owning_scope) {
             add_associated_namespaces(d->owning_scope, out);
-        }
-        // A member class or enumeration associates its immediate owning
-        // class (#2277). This is not a recursive walk: grandparents and
-        // bases of the owner do not become associated entities.
-        const Scope* owner = d->owning_scope;
-        while (owner && owner->kind == ScopeKind::TemplateParams) {
-            owner = owner->parent;
-        }
-        if (owner && owner->kind == ScopeKind::Class && owner->owning_decl) {
-            add_class_unique(owner->owning_decl);
         }
         // CB-211: when `d` is a class TEMPLATE primary AND it has
         // implicit instances with hidden_friends, contribute the

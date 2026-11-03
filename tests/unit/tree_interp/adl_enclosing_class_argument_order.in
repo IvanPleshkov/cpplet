@@ -1,0 +1,17 @@
+// #2277 review: visiting a type as a base must not consume its direct ADL role.
+struct D;
+struct O {
+    struct I {};
+    friend int first(D&, I&) { return 20; }
+    friend int second(I&, D&) { return 22; }
+};
+struct D : O::I {};
+int first(int&, int&) { return 50; }
+int second(int&, int&) { return 51; }
+int main() {
+    D d;
+    O::I i;
+    if (first(d, i) != 20) return 50;
+    if (second(i, d) != 22) return 51;
+    return 42;
+}
