@@ -1,0 +1,16 @@
+// #2093: the comma result retains the right operand's identity.
+int deaths = 0;
+struct P {
+    int n;
+    P(int v) : n(v) {}
+    ~P() { ++deaths; }
+    void set(int v) { n = v; }
+};
+int main() {
+    int hits = 0;
+    (++hits, P(1)).set(2);
+    if (hits != 1 || deaths != 1) return 50;
+    (++hits, P(3)) = P(4);
+    if (hits != 2 || deaths != 3) return 51;
+    return 42;
+}

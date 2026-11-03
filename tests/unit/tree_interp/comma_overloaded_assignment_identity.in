@@ -1,0 +1,9 @@
+// #2093: the comma result retains the right operand's identity.
+// Control: an overloaded comma retains its declared reference result.
+struct P { int n; };
+P& operator,(int, P& p) { return p; }
+int main() {
+    P p{1};
+    (0, p) = P{42};
+    return p.n;
+}

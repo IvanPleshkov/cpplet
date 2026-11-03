@@ -2,6 +2,9 @@
 
 ## Entry points & flow
 
+- `materialize_if_class_prvalue` recurses into an `ExprBlock`'s yielded tail (#2093): a comma ending in an lvalue keeps its identity; a prvalue tail gets one materialization. Prefix effects stay outside that materialization and execute once.
+
+
 Public entry `ir::lower_to_ir()` (lower.cpp:70-76) constructs a `detail::Lowerer` and calls `Lowerer::lower(root)` (lower_internal.h:54-189). Three-sweep-plus-body structure:
 - **Phase A — classes** (lower_internal.h:193-437, bodies in lower_collect.cpp): A1 `collect_classes` (empty `ir::Class` per ClassDecl, incl. template-instance trees from `InstanceRegistry`) → A2 `resolve_class_bases` → A3 `flatten_class_fields`. `build_vtables`/`flatten_class_methods`/`synthesize_implicit_destructors` run later (lower_internal.h:140-148) after Phase B so overrides and inherited-dtor wiring see every method.
 - **Phase B — functions** (lower_internal.h:229-437, lower_collect.cpp): `collect_functions` walks source AST + instance-registry trees (member templates need `outer_class_inst` scope-walk to attach `owning_class`, lower.cpp/lower_internal.h:86-134); `collect_globals`; `register_cpplet_intrinsic_stubs` (empty-body stubs the interpreter dispatches by name).

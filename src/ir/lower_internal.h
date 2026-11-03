@@ -4532,6 +4532,15 @@ private:
         if (expr->kind == IrKind::UnaryOp
             && expr->un_op == UnOp::Deref) return expr;
         if (is_glvalue_ternary(*expr)) return expr;
+        // #2093: a sequencing block has its tail's value category.
+        // Materialize a prvalue tail in place; an lvalue tail keeps
+        // naming the original object, with prefix effects run once.
+        if (expr->kind == IrKind::ExprBlock && !expr->children.empty()
+            && expr->children.back()) {
+            expr->children.back() = materialize_if_class_prvalue(
+                std::move(expr->children.back()), src);
+            return expr;
+        }
         TypePtr underlying = expr->type;
         return make_materialize(std::move(expr), underlying, src);
     }

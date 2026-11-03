@@ -1,0 +1,14 @@
+// #2093: the comma result retains the right operand's identity.
+struct P { int x; int y; };
+int main() {
+    P a{1, 2};
+    int* pa = &a.y;
+    (0, a) = P{11, 12};
+    if (a.y != 12) return 50;
+    if (*pa != 12) return 51;
+    int i = 0;
+    (0, i) = 5;
+    if (i != 5) return 52;
+    return 42;
+}
+

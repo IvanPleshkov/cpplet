@@ -1,0 +1,18 @@
+// #2093: the comma result retains the right operand's identity.
+struct P {
+    int n;
+    int& get() { return n; }
+    void set(int v) { n = v; }
+};
+int main() {
+    P p{1};
+    int hits = 0;
+    (++hits, p).set(20);
+    if (p.n != 20 || hits != 1) return 50;
+    (++hits, (++hits, p)).n = 40;
+    if (p.n != 40 || hits != 3) return 51;
+    int& r = (++hits, p).get();
+    r += 2;
+    if (hits != 4) return 52;
+    return p.n;
+}
