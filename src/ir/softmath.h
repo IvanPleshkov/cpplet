@@ -112,10 +112,14 @@ bool soft_math(int op, const SoftFloat& a, const SoftFloat& b,
                const SoftFloat& c, std::int64_t n, SoftMathResult& out);
 
 // The NaN a two-operand <cmath> function returns when an operand is a
-// NaN (glibc's `x + y`): x87's propagation rule for the explicit-leading-
-// bit format; for binary32 / binary64 glibc's SSE code returns the
-// SECOND operand if it is a NaN, else the first, quieted (measured:
-// nextafter, fmod, remainder, remquo, atan2 — tools/softmath-oracle).
+// NaN: x87's propagation rule for the explicit-leading-bit format (glibc's
+// x87 code, bit-exact); for binary32 / binary64 ONE of the input NaNs,
+// quieted — the second if it is a NaN, else the first. Which one is not a
+// rule: IEEE 754 (6.2.3) leaves the choice open and glibc varies by
+// function, build and version (fmod returns the first on glibc 2.39, the
+// second on the build the oracle first measured; fma, pow and remainder
+// differ again), so the oracle only checks that the payload is an
+// input's. The ARITHMETIC operators are different: see soft_propagate_nan.
 inline SoftFloat soft_lib_nan2(::target::FloatFormat f, const SoftParams& P,
                                const SoftUnpacked& a, const SoftUnpacked& b) {
     if (P.explicit_lead) return soft_propagate_nan(f, P, a, b);

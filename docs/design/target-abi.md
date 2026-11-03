@@ -1279,14 +1279,26 @@ a format is a loud "floating format not implemented" error, not double.
   inf. binary32 / binary64 follow glibc's SSE code where it differs
   from x87: `log` / `log2` of a negative number give -nan (`log10` +nan);
   `floor` / `ceil` / `trunc` / `rint` return a signalling NaN unquieted;
-  `fmin` / `fmax` of equal operands return the second; a two-operand
-  function with two NaNs returns the second (`soft_lib_nan2`); `fma(inf,
-  0, sNaN)` returns the NaN quieted. Which NaN's sign and payload glibc's
-  SSE code keeps otherwise depends on its compiled operand order (pow
-  keeps or drops the sign by path, nearbyint quiets where rint does not):
-  IEEE 754 leaves it unspecified (6.2.3), and the oracle checks only
-  that a binary32 / binary64 NaN result is a NaN carrying one NaN
-  operand's payload. No errno (math_errhandling stays MATH_ERREXCEPT) and
+  `fmin` / `fmax` of equal operands return the second; `fma(inf, 0,
+  sNaN)` returns the NaN quieted. A binary32 / binary64 function with
+  NaN operands returns ONE OF THE INPUT NaNs (`soft_lib_nan2`: the
+  second if it is a NaN, else the first): IEEE 754 leaves the choice
+  open (6.2.3), and glibc varies — by function, by compiled operand
+  order and by version (fmod picks the first on glibc 2.39, the second
+  on the glibc the oracle first ran on; pow keeps or drops the sign by
+  path, nearbyint quiets where rint does not). So for these the oracle
+  checks only that the result is a NaN carrying one NaN operand's
+  payload; x87 results stay bit-exact with glibc. The ARITHMETIC
+  operators are not left open, and cpplet relies on that (a NaN's
+  payload and sign are observable through bit_cast, signbit and the
+  text): `float` / `double` arithmetic is the host's float / double
+  operation, i.e. SSE's rule on x86-64 (the first operand that is a
+  NaN, quieted, sign and payload kept) — pinned against g++ and clang by
+  tests/unit/tree_interp/nan_arith_operand_rule; the soft formats
+  implement the rule themselves (`soft_propagate_nan`: x87's for the
+  explicit-leading-bit format, SSE's first-operand rule for binary16 /
+  bfloat16), bit-compared with the host hardware by
+  tools/softfloat-oracle.sh on every CI run. No errno (math_errhandling stays MATH_ERREXCEPT) and
   no floating-point exception flags. MEASURED bound: every transcendental is within
   0.5 ulp — correctly rounded — on every case of the mpmath oracle
   (tools/softmath-oracle.sh: random and hard arguments — 2^16000
