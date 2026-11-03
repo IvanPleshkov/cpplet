@@ -1,0 +1,71 @@
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c))))
+  (FuncDecl
+    (BuiltinType char)
+    (NameRef f)
+    (ParamList))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDecl
+      (BuiltinType char)
+      (NameRef g)
+      (ParamList)))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef S)
+        (NameRef s))
+      (VarDecl
+        (PointerType
+          (NameRef S))
+        (NameRef p))
+      (VarDecl
+        (ArrayType
+          (BuiltinType char)
+          (IntegerLit 3))
+        (NameRef a))
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (BinaryOp +
+                (BinaryOp +
+                  (SizeofExpr
+                    (MemberAccess .
+                      (NameRef s)
+                      (NameRef c)))
+                  (SizeofExpr
+                    (MemberAccess ->
+                      (NameRef p)
+                      (NameRef c))))
+                (SizeofExpr
+                  (SubscriptExpr
+                    (NameRef a)
+                    (IntegerLit 0))))
+              (SizeofExpr
+                (CallExpr
+                  (NameRef f)
+                  (ArgList))))
+            (SizeofExpr
+              (PostfixUnaryOp ++
+                (NameRef c))))
+          (SizeofExpr
+            (CallExpr
+              (TemplateId
+                (NameRef g)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (ArgList))))))))

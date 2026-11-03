@@ -1,0 +1,17 @@
+// Keep unary/binary boundaries and the early sizeof(type) interpretation.
+template<class T> int bits() { return sizeof(T) * 8; }
+struct S { char c; int padding; };
+int main() {
+    char c = 0;
+    int y = 2;
+    S s{};
+    if (sizeof c + 2 != 3) return 50;
+    if (sizeof c * 4 != 4) return 51;
+    if (!(sizeof c < 2)) return 52;
+    if (!(sizeof c < y > 0)) return 53;
+    if (sizeof +c != sizeof(int)) return 54;
+    if (sizeof !c != sizeof(bool)) return 55;
+    if (sizeof(c) != 1) return 56;
+    if (sizeof(s.c) * 8 != 8 || bits<char>() != 8) return 57;
+    return 42;
+}

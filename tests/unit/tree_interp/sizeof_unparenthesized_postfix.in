@@ -1,0 +1,24 @@
+// #2119: postfix chains are inside the unevaluated sizeof operand.
+int hits = 0;
+struct S { char c; int padding; };
+char get() { ++hits; return 0; }
+template<class T> char make() { ++hits; return 0; }
+namespace N { char value; }
+int main() {
+    S s{};
+    S* p = &s;
+    char a[3]{};
+    char c = 0;
+    char (*fp)() = get;
+    if (sizeof s.c != 1) return 50;
+    if (sizeof p->c != 1) return 51;
+    if (sizeof a[0] != 1) return 52;
+    if (sizeof get() != 1) return 53;
+    if (sizeof fp() != 1) return 54;
+    if (sizeof c++ != 1 || sizeof c-- != 1) return 55;
+    if (sizeof make<int>() != 1) return 56;
+    if (sizeof N::value != 1) return 57;
+    if (sizeof *p++ != sizeof(S)) return 58;
+    if (hits != 0 || c != 0 || p != &s) return 59;
+    return 42;
+}

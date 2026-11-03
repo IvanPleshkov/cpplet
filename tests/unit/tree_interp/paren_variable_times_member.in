@@ -1,0 +1,9 @@
+// #2120: this already passed after the ambiguity fixes; pin the lookup choice.
+struct C { int c; };
+int main() {
+    C s{3};
+    int x = 2;
+    if ((x) * s.c != 6) return 50;
+    if ((x + 1) * s.c != 9) return 51;
+    return 42;
+}

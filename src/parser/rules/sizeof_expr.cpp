@@ -11,8 +11,10 @@ namespace {
 // `SizeofType`). The resulting node's `keyword_id` carries Sizeof
 // vs Alignof so downstream consumers can distinguish.
 class SizeofRule : public Rule {
+    bool unary_;
 public:
-    std::string_view name() const override { return "sizeof"; }
+    explicit SizeofRule(bool unary = false) : unary_(unary) {}
+    std::string_view name() const override { return unary_ ? "sizeof-unary" : "sizeof"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_first_keyword_id(KeywordId k) const override {
         return k == KeywordId::Sizeof || k == KeywordId::Alignof;
@@ -83,8 +85,9 @@ public:
         }
         // `sizeof <unary-operand>` without parens — `sizeof x`,
         // `sizeof *p`, etc. Only allowed for `sizeof`, not `alignof`
-        // per the standard. Accept any is_expr_kind operand.
-        if (k->keyword_id == KeywordId::Sizeof
+        // per the standard. This rule runs after postfix/unary composition;
+        // the early parenthesized rule must not claim a bare primary.
+        if (unary_ && k->keyword_id == KeywordId::Sizeof
             && is_expr_kind(wrap->kind)) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
             rep->keyword_id = k->keyword_id;
@@ -98,3 +101,4 @@ public:
 }  // namespace
 
 RulePtr make_sizeof_rule() { return std::make_unique<SizeofRule>(); }
+RulePtr make_sizeof_unary_rule() { return std::make_unique<SizeofRule>(true); }

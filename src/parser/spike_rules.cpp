@@ -319,6 +319,9 @@ RuleSet build_rules() {
     rs.add(make_global_new_prefix_rule());
     rs.add(make_new_expr_rule());
     rs.add(make_delete_expr_rule());
+    // The unparenthesized operand must finish its postfix/unary chain,
+    // including template calls, before sizeof binds (#2119).
+    rs.add(make_sizeof_unary_rule());
     // `sizeof` is registered at higher priority above (ahead of
     // `cast-unary-ambig`) so it can claim `sizeof(NameRef)` before a
     // trailing `*` / `&` gets pulled into a C-style cast ambiguity.

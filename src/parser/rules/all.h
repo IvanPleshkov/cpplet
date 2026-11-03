@@ -90,6 +90,7 @@ RulePtr make_comma_stmt_rule();
 RulePtr make_static_assert_decl_rule();
 RulePtr make_contract_assert_stmt_rule();
 RulePtr make_sizeof_rule();
+RulePtr make_sizeof_unary_rule();
 RulePtr make_reflection_expr_rule();
 RulePtr make_splice_expr_rule();
 RulePtr make_typename_splice_rule();
