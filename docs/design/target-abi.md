@@ -1407,7 +1407,17 @@ a format is a loud "floating format not implemented" error, not double.
   Lanczos series are gone); the reviewer's repros perf1 421 -> 281 ms,
   perf3 1312 -> 1302 ms, and a 5000-iteration long double sin / exp /
   lgamma / pow / erfc loop with 2^15000-scaled arguments 0.94 s (on
-  3cb6f6e6 it does not finish in 600 s).
+  3cb6f6e6 it does not finish in 600 s). Round 3 (N3): perf3, a pure
+  int / double loop, was +7.8 % instructions over 3cb6f6e6 (callgrind)
+  — the integer arm's per-operand kind lookups, convert_scalar on every
+  float store and ++, the 40-byte Value; `fast_int_bin_op` (plain kinds
+  of rank >= int, <= 64 bits, at run time), an in-place integer ->
+  integer convert, the same-format float store and the own-promotion ++
+  bring it to +2.9 % (the rest is the wider Value's copies); wall time
+  over 11 interleaved runs: base 1215 ms, before 1348 ms, after 1265 ms
+  (medians). std/random (N4) computes every real distribution in its
+  RealType and generate_canonical makes [rand.util.canonical]'s k draws
+  (libstdc++'s values, draw for draw).
 - Corpus: `tests/unit/tree_interp/target_t5_*.in` — each fails on
   3cb6f6e6 and returns 42 (or, for the `_diagnosed` file, is refused
   with its pinned diagnostics) now; every expectation was compiled AND
