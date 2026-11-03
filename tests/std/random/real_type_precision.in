@@ -1,0 +1,60 @@
+// #2300 T5 review round 3 (N4) — <random> computes in RealType and
+// generate_canonical follows [rand.util.canonical]: k = max(1, ceil(b /
+// log2 R)) draws for b = min(digits, bits). The expected canonical values
+// are libstdc++'s (g++ 13) from the same default-seeded engines; the old
+// generate_canonical made ONE draw whatever the type (32 random bits for
+// a long double) and every real distribution computed in double. Returns
+// 42; a failing check returns its number (50 upward).
+#include <random>
+
+static bool beyond_double(long double x) { return (long double)(double)x != x; }
+
+int main() {
+    std::mt19937 g;
+    // 50..53: values and draw counts (2 draws of 32 bits for 64 / 53 bits,
+    // 1 for 24 / 1 bit)
+    if (std::generate_canonical<long double, 64>(g) != 0x8.aba7bdb4246ed7p-6L) return 50;
+    if (std::generate_canonical<double, 53>(g) != 0x1.ab863ef3cfc3fp-1) return 51;
+    if (std::generate_canonical<float, 24>(g) != 0x1.0411aap-3f) return 52;
+    if (std::generate_canonical<double, 1>(g) != 0x1.f00f6fbep-1) return 53;
+    // 54: the draws consumed: 2 + 2 + 1 + 1
+    std::mt19937 g2, g3;
+    std::generate_canonical<long double, 64>(g2);
+    g3.discard(2);
+    if (g2() != g3()) return 54;
+    // 55, 56: a 64-bit engine, one draw each
+    std::mt19937_64 h;
+    if (std::generate_canonical<long double, 64>(h) != 0xc.96d191cf6f6aea6p-4L) return 55;
+    if (std::generate_canonical<double, 53>(h) != 0x1.007deb1e2f204p-2) return 56;
+    // 57..62: the real distributions of long double carry x87 precision
+    // (through double every value would be a binary64 one)
+    std::mt19937 e;
+    bool b57 = false, b58 = false, b59 = false, b60 = false, b61 = false, b62 = false;
+    std::exponential_distribution<long double> ex(1.5L);
+    std::normal_distribution<long double> nd(0.0L, 1.0L);
+    std::gamma_distribution<long double> gd(2.5L, 1.0L);
+    std::weibull_distribution<long double> wd(1.5L, 1.0L);
+    std::cauchy_distribution<long double> cd(0.0L, 1.0L);
+    std::uniform_real_distribution<long double> ud(0.0L, 1.0L);
+    for (int i = 0; i < 8; ++i) {
+        b57 = b57 || beyond_double(ex(e));
+        b58 = b58 || beyond_double(nd(e));
+        b59 = b59 || beyond_double(gd(e));
+        b60 = b60 || beyond_double(wd(e));
+        b61 = b61 || beyond_double(cd(e));
+        b62 = b62 || beyond_double(ud(e));
+    }
+    if (!b57) return 57;
+    if (!b58) return 58;
+    if (!b59) return 59;
+    if (!b60) return 60;
+    if (!b61) return 61;
+    if (!b62) return 62;
+    // 63: exponential is -log(1 - U) / lambda with U the canonical draw, in
+    // long double
+    std::mt19937 x1, x2;
+    std::exponential_distribution<long double> e1(2.0L);
+    const long double u = std::generate_canonical<long double, 64>(x2);
+    if (e1(x1) != -std::log(1.0L - u) / 2.0L) return 63;
+    return 42;
+}

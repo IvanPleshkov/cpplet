@@ -351,19 +351,44 @@ private:
 
 // https://en.cppreference.com/w/cpp/numeric/random/generate_canonical
 //
-// Spec collects (bits + URBG::word_size - 1) / URBG::word_size URBG
-// outputs to build a [0, 1) RealType. cpplet V1: one URBG call
-// mapped linearly into [0, 1) — full bits-budget version is heavier
-// and not needed for the supported tests. Skipping the `min()`
-// adjustment (calling URBG::min() static method on template-typed
-// type doesn't lower); produces correct results for engines with
-// min() == 0 (mt19937, ranlux*-base).
-template<class RealType, class URBG> RealType generate_canonical(URBG& g) {
-    auto v = g();
-    auto span = URBG::max();
-    RealType num = static_cast<RealType>(v);
-    RealType den = static_cast<RealType>(span) + static_cast<RealType>(1);
-    return num / den;
+// [rand.util.canonical] (#2300 T5 review round 3, N4): b = min(digits of
+// RealType, bits) bits of randomness from k = max(1, ceil(b / log2 R))
+// draws, R = g.max() - g.min() + 1, S = sum of (g() - g.min()) R^i, the
+// result S / R^k, all computed in RealType — the arithmetic of libstdc++,
+// whose truncated log2 R and "nextafter(1, 0) if S / R^k rounds to 1" it
+// follows, so the values match draw for draw. (V1 made one draw whatever
+// the type: 32 random bits for a double, 32 for a long double.)
+// `g.min()` / `g.max()` are called on the OBJECT: `URBG::min()` on a
+// template-typed type does not lower.
+// The algorithm with `bits` as a value (a template-argument expression
+// like `numeric_limits<RealType>::digits` does not resolve in cpplet yet).
+template<class RealType, class URBG> RealType __generate_canonical_bits(URBG& g, size_t bits) {
+    const size_t digits = static_cast<size_t>(numeric_limits<RealType>::digits);
+    const size_t b = digits < bits ? digits : bits;
+    const long double r = static_cast<long double>(g.max()) - static_cast<long double>(g.min()) + 1.0L;
+    // floor(log2 R), exactly: R is an integer held exactly in long double
+    // (libstdc++'s log(R) / log(2), exact for the power-of-two ranges of
+    // every engine here)
+    const size_t log2r = static_cast<size_t>(std::ilogb(r));
+    size_t k = (b + log2r - 1) / log2r;
+    if (k < 1) k = 1;
+    RealType sum = RealType(0);
+    RealType mult = RealType(1);
+    for (size_t i = 0; i < k; ++i) {
+        sum += static_cast<RealType>(g() - g.min()) * mult;
+        mult *= static_cast<RealType>(r);
+    }
+    RealType ret = sum / mult;
+    if (ret >= RealType(1)) ret = std::nextafter(RealType(1), RealType(0));
+    return ret;
+}
+template<class RealType, size_t bits, class URBG> RealType generate_canonical(URBG& g) {
+    return __generate_canonical_bits<RealType>(g, bits);
+}
+// The canonical value with every digit of RealType (what each
+// distribution draws).
+template<class RealType, class URBG> RealType __canonical(URBG& g) {
+    return __generate_canonical_bits<RealType>(g, static_cast<size_t>(numeric_limits<RealType>::digits));
 }
 
 // Unbiased draw of an integer in `[lo, hi]` from a URBG, shared by
@@ -491,11 +516,11 @@ public:
     explicit uniform_real_distribution(const param_type& p) : lo_(p.a()), hi_(p.b()) {}
     // lo + (hi - lo) * U where U ∈ [0, 1) via generate_canonical.
     template<class URBG> result_type operator()(URBG& g) {
-        RealType u = generate_canonical<RealType>(g);
+        RealType u = __canonical<RealType>(g);
         return lo_ + (hi_ - lo_) * u;
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& p) {
-        RealType u = generate_canonical<RealType>(g);
+        RealType u = __canonical<RealType>(g);
         return p.a() + (p.b() - p.a()) * u;
     }
     result_type min() const { return lo_; }
@@ -530,10 +555,10 @@ public:
     explicit bernoulli_distribution(double p) : p_(p) {}
     explicit bernoulli_distribution(const param_type& pp) : p_(pp.p()) {}
     template<class URBG> result_type operator()(URBG& g) {
-        return generate_canonical<double>(g) < p_;
+        return __canonical<double>(g) < p_;
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        return generate_canonical<double>(g) < pp.p();
+        return __canonical<double>(g) < pp.p();
     }
     double p() const { return p_; }
     param_type param() const { return param_type(p_); }
@@ -568,7 +593,7 @@ public:
     template<class URBG> result_type operator()(URBG& g) {
         IntType count = 0;
         for (IntType i = 0; i < t_; ++i) {
-            if (generate_canonical<double>(g) < p_) ++count;
+            if (__canonical<double>(g) < p_) ++count;
         }
         return count;
     }
@@ -577,7 +602,7 @@ public:
         IntType tv = pp.t();
         double pv = pp.p();
         for (IntType i = 0; i < tv; ++i) {
-            if (generate_canonical<double>(g) < pv) ++count;
+            if (__canonical<double>(g) < pv) ++count;
         }
         return count;
     }
@@ -612,11 +637,11 @@ public:
     explicit geometric_distribution(const param_type& pp) : p_(pp.p()) {}
     // Number of failures before first success: floor(log(1-U) / log(1-p)).
     template<class URBG> result_type operator()(URBG& g) {
-        double u = generate_canonical<double>(g);
+        double u = __canonical<double>(g);
         return static_cast<result_type>(std::log(1.0 - u) / std::log(1.0 - p_));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        double u = generate_canonical<double>(g);
+        double u = __canonical<double>(g);
         return static_cast<result_type>(std::log(1.0 - u) / std::log(1.0 - pp.p()));
     }
     double p() const { return p_; }
@@ -653,7 +678,7 @@ public:
         result_type total = 0;
         double log_q = std::log(1.0 - p_);
         for (IntType i = 0; i < k_; ++i) {
-            double u = generate_canonical<double>(g);
+            double u = __canonical<double>(g);
             total += static_cast<result_type>(std::log(1.0 - u) / log_q);
         }
         return total;
@@ -663,7 +688,7 @@ public:
         IntType kv = pp.k();
         double log_q = std::log(1.0 - pp.p());
         for (IntType i = 0; i < kv; ++i) {
-            double u = generate_canonical<double>(g);
+            double u = __canonical<double>(g);
             total += static_cast<result_type>(std::log(1.0 - u) / log_q);
         }
         return total;
@@ -706,7 +731,7 @@ public:
         double p = 1.0;
         while (true) {
             ++k;
-            p *= generate_canonical<double>(g);
+            p *= __canonical<double>(g);
             if (p <= L) break;
         }
         return k - 1;
@@ -717,7 +742,7 @@ public:
         double p = 1.0;
         while (true) {
             ++k;
-            p *= generate_canonical<double>(g);
+            p *= __canonical<double>(g);
             if (p <= L) break;
         }
         return k - 1;
@@ -751,12 +776,12 @@ public:
     explicit exponential_distribution(const param_type& pp) : lambda_(pp.lambda()) {}
     // Inverse-CDF: -log(1 - U) / lambda.
     template<class URBG> result_type operator()(URBG& g) {
-        double u = generate_canonical<double>(g);
-        return static_cast<RealType>(-std::log(1.0 - u) / static_cast<double>(lambda_));
+        RealType u = __canonical<RealType>(g);
+        return static_cast<RealType>(-std::log(1.0 - u) / static_cast<RealType>(lambda_));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        double u = generate_canonical<double>(g);
-        return static_cast<RealType>(-std::log(1.0 - u) / static_cast<double>(pp.lambda()));
+        RealType u = __canonical<RealType>(g);
+        return static_cast<RealType>(-std::log(1.0 - u) / static_cast<RealType>(pp.lambda()));
     }
     RealType lambda() const { return lambda_; }
     result_type min() const { return 0; }
@@ -791,10 +816,10 @@ public:
     // normals + a uniform per acceptance test. V1 simplification: no
     // caching of normals.
     template<class URBG> result_type operator()(URBG& g) {
-        return _gamma_sample(g, static_cast<double>(alpha_), static_cast<double>(beta_));
+        return _gamma_sample(g, static_cast<RealType>(alpha_), static_cast<RealType>(beta_));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        return _gamma_sample(g, static_cast<double>(pp.alpha()), static_cast<double>(pp.beta()));
+        return _gamma_sample(g, static_cast<RealType>(pp.alpha()), static_cast<RealType>(pp.beta()));
     }
     RealType alpha() const { return alpha_; }
     RealType beta() const { return beta_; }
@@ -805,27 +830,27 @@ public:
     void reset() {}
     friend bool operator==(const gamma_distribution&, const gamma_distribution&) = default;
 private:
-    template<class URBG> static RealType _gamma_sample(URBG& g, double alpha, double beta) {
+    template<class URBG> static RealType _gamma_sample(URBG& g, RealType alpha, RealType beta) {
         // For alpha < 1: y = gamma(alpha+1) and result = y * U^(1/alpha).
-        double scale_factor = 1.0;
+        RealType scale_factor = 1.0;
         if (alpha < 1.0) {
-            double u = generate_canonical<double>(g);
+            RealType u = __canonical<RealType>(g);
             scale_factor = std::pow(u, 1.0 / alpha);
             alpha = alpha + 1.0;
         }
-        double d = alpha - 1.0 / 3.0;
-        double c = 1.0 / std::sqrt(9.0 * d);
+        RealType d = alpha - RealType(1) / RealType(3);
+        RealType c = 1.0 / std::sqrt(9.0 * d);
         while (true) {
             // Standard normal via Box-Muller.
-            double u1 = generate_canonical<double>(g);
-            double u2 = generate_canonical<double>(g);
-            if (u1 < 1e-300) u1 = 1e-300;
-            double r = std::sqrt(-2.0 * std::log(u1));
-            double x = r * std::cos(2.0 * 3.141592653589793 * u2);
-            double v = 1.0 + c * x;
+            RealType u1 = __canonical<RealType>(g);
+            RealType u2 = __canonical<RealType>(g);
+            if (u1 < numeric_limits<RealType>::min()) u1 = numeric_limits<RealType>::min();
+            RealType r = std::sqrt(-2.0 * std::log(u1));
+            RealType x = r * std::cos(2.0 * numbers::pi_v<RealType> * u2);
+            RealType v = 1.0 + c * x;
             if (v <= 0.0) continue;
             v = v * v * v;
-            double u = generate_canonical<double>(g);
+            RealType u = __canonical<RealType>(g);
             if (u < 1.0 - 0.0331 * (x * x) * (x * x)) {
                 return static_cast<RealType>(d * v * scale_factor * beta);
             }
@@ -856,12 +881,12 @@ public:
     explicit weibull_distribution(const param_type& pp) : a_(pp.a()), b_(pp.b()) {}
     // Inverse-CDF: b * (-log(1 - U))^(1/a).
     template<class URBG> result_type operator()(URBG& g) {
-        double u = generate_canonical<double>(g);
-        return static_cast<RealType>(static_cast<double>(b_) * std::pow(-std::log(1.0 - u), 1.0 / static_cast<double>(a_)));
+        RealType u = __canonical<RealType>(g);
+        return static_cast<RealType>(static_cast<RealType>(b_) * std::pow(-std::log(1.0 - u), 1.0 / static_cast<RealType>(a_)));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        double u = generate_canonical<double>(g);
-        return static_cast<RealType>(static_cast<double>(pp.b()) * std::pow(-std::log(1.0 - u), 1.0 / static_cast<double>(pp.a())));
+        RealType u = __canonical<RealType>(g);
+        return static_cast<RealType>(static_cast<RealType>(pp.b()) * std::pow(-std::log(1.0 - u), 1.0 / static_cast<RealType>(pp.a())));
     }
     RealType a() const { return a_; }
     RealType b() const { return b_; }
@@ -894,14 +919,14 @@ public:
     explicit extreme_value_distribution(const param_type& pp) : a_(pp.a()), b_(pp.b()) {}
     // Inverse-CDF: a - b * log(-log(U)).
     template<class URBG> result_type operator()(URBG& g) {
-        double u = generate_canonical<double>(g);
-        if (u < 1e-300) u = 1e-300;
-        return static_cast<RealType>(static_cast<double>(a_) - static_cast<double>(b_) * std::log(-std::log(u)));
+        RealType u = __canonical<RealType>(g);
+        if (u < numeric_limits<RealType>::min()) u = numeric_limits<RealType>::min();
+        return static_cast<RealType>(static_cast<RealType>(a_) - static_cast<RealType>(b_) * std::log(-std::log(u)));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        double u = generate_canonical<double>(g);
-        if (u < 1e-300) u = 1e-300;
-        return static_cast<RealType>(static_cast<double>(pp.a()) - static_cast<double>(pp.b()) * std::log(-std::log(u)));
+        RealType u = __canonical<RealType>(g);
+        if (u < numeric_limits<RealType>::min()) u = numeric_limits<RealType>::min();
+        return static_cast<RealType>(static_cast<RealType>(pp.a()) - static_cast<RealType>(pp.b()) * std::log(-std::log(u)));
     }
     RealType a() const { return a_; }
     RealType b() const { return b_; }
@@ -935,20 +960,20 @@ public:
     // Box-Muller (basic form). V1: no caching of the second value,
     // so we waste it.
     template<class URBG> result_type operator()(URBG& g) {
-        double u1 = generate_canonical<double>(g);
-        double u2 = generate_canonical<double>(g);
-        if (u1 < 1e-300) u1 = 1e-300;
-        double r = std::sqrt(-2.0 * std::log(u1));
-        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
-        return static_cast<RealType>(static_cast<double>(mean_) + z * static_cast<double>(stddev_));
+        RealType u1 = __canonical<RealType>(g);
+        RealType u2 = __canonical<RealType>(g);
+        if (u1 < numeric_limits<RealType>::min()) u1 = numeric_limits<RealType>::min();
+        RealType r = std::sqrt(-2.0 * std::log(u1));
+        RealType z = r * std::cos(2.0 * numbers::pi_v<RealType> * u2);
+        return static_cast<RealType>(static_cast<RealType>(mean_) + z * static_cast<RealType>(stddev_));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        double u1 = generate_canonical<double>(g);
-        double u2 = generate_canonical<double>(g);
-        if (u1 < 1e-300) u1 = 1e-300;
-        double r = std::sqrt(-2.0 * std::log(u1));
-        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
-        return static_cast<RealType>(static_cast<double>(pp.mean()) + z * static_cast<double>(pp.stddev()));
+        RealType u1 = __canonical<RealType>(g);
+        RealType u2 = __canonical<RealType>(g);
+        if (u1 < numeric_limits<RealType>::min()) u1 = numeric_limits<RealType>::min();
+        RealType r = std::sqrt(-2.0 * std::log(u1));
+        RealType z = r * std::cos(2.0 * numbers::pi_v<RealType> * u2);
+        return static_cast<RealType>(static_cast<RealType>(pp.mean()) + z * static_cast<RealType>(pp.stddev()));
     }
     RealType mean() const { return mean_; }
     RealType stddev() const { return stddev_; }
@@ -981,20 +1006,20 @@ public:
     explicit lognormal_distribution(const param_type& pp) : m_(pp.m()), s_(pp.s()) {}
     // exp(normal(m, s)) — same Box-Muller body as normal.
     template<class URBG> result_type operator()(URBG& g) {
-        double u1 = generate_canonical<double>(g);
-        double u2 = generate_canonical<double>(g);
-        if (u1 < 1e-300) u1 = 1e-300;
-        double r = std::sqrt(-2.0 * std::log(u1));
-        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
-        return static_cast<RealType>(std::exp(static_cast<double>(m_) + z * static_cast<double>(s_)));
+        RealType u1 = __canonical<RealType>(g);
+        RealType u2 = __canonical<RealType>(g);
+        if (u1 < numeric_limits<RealType>::min()) u1 = numeric_limits<RealType>::min();
+        RealType r = std::sqrt(-2.0 * std::log(u1));
+        RealType z = r * std::cos(2.0 * numbers::pi_v<RealType> * u2);
+        return static_cast<RealType>(std::exp(static_cast<RealType>(m_) + z * static_cast<RealType>(s_)));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        double u1 = generate_canonical<double>(g);
-        double u2 = generate_canonical<double>(g);
-        if (u1 < 1e-300) u1 = 1e-300;
-        double r = std::sqrt(-2.0 * std::log(u1));
-        double z = r * std::cos(2.0 * 3.141592653589793 * u2);
-        return static_cast<RealType>(std::exp(static_cast<double>(pp.m()) + z * static_cast<double>(pp.s())));
+        RealType u1 = __canonical<RealType>(g);
+        RealType u2 = __canonical<RealType>(g);
+        if (u1 < numeric_limits<RealType>::min()) u1 = numeric_limits<RealType>::min();
+        RealType r = std::sqrt(-2.0 * std::log(u1));
+        RealType z = r * std::cos(2.0 * numbers::pi_v<RealType> * u2);
+        return static_cast<RealType>(std::exp(static_cast<RealType>(pp.m()) + z * static_cast<RealType>(pp.s())));
     }
     RealType m() const { return m_; }
     RealType s() const { return s_; }
@@ -1026,10 +1051,10 @@ public:
     explicit chi_squared_distribution(const param_type& pp) : n_(pp.n()) {}
     // chi^2(n) = 2 * gamma(n/2, 1). Spec equivalence.
     template<class URBG> result_type operator()(URBG& g) {
-        return _sample(g, static_cast<double>(n_));
+        return _sample(g, static_cast<RealType>(n_));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        return _sample(g, static_cast<double>(pp.n()));
+        return _sample(g, static_cast<RealType>(pp.n()));
     }
     RealType n() const { return n_; }
     result_type min() const { return 0; }
@@ -1039,10 +1064,10 @@ public:
     void reset() {}
     friend bool operator==(const chi_squared_distribution&, const chi_squared_distribution&) = default;
 private:
-    template<class URBG> static RealType _sample(URBG& g, double n) {
+    template<class URBG> static RealType _sample(URBG& g, RealType n) {
         // chi^2(n) = 2 * gamma(n/2, 1). Use a local gamma sample.
         gamma_distribution<RealType> gd(static_cast<RealType>(n / 2.0), static_cast<RealType>(1.0));
-        return static_cast<RealType>(2.0 * static_cast<double>(gd(g)));
+        return static_cast<RealType>(2.0 * static_cast<RealType>(gd(g)));
     }
     RealType n_;
 };
@@ -1066,12 +1091,12 @@ public:
     explicit cauchy_distribution(const param_type& pp) : a_(pp.a()), b_(pp.b()) {}
     // Inverse-CDF: a + b * tan(pi * (U - 0.5)).
     template<class URBG> result_type operator()(URBG& g) {
-        double u = generate_canonical<double>(g);
-        return static_cast<RealType>(static_cast<double>(a_) + static_cast<double>(b_) * std::tan(3.141592653589793 * (u - 0.5)));
+        RealType u = __canonical<RealType>(g);
+        return static_cast<RealType>(static_cast<RealType>(a_) + static_cast<RealType>(b_) * std::tan(numbers::pi_v<RealType> * (u - 0.5)));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        double u = generate_canonical<double>(g);
-        return static_cast<RealType>(static_cast<double>(pp.a()) + static_cast<double>(pp.b()) * std::tan(3.141592653589793 * (u - 0.5)));
+        RealType u = __canonical<RealType>(g);
+        return static_cast<RealType>(static_cast<RealType>(pp.a()) + static_cast<RealType>(pp.b()) * std::tan(numbers::pi_v<RealType> * (u - 0.5)));
     }
     RealType a() const { return a_; }
     RealType b() const { return b_; }
@@ -1104,10 +1129,10 @@ public:
     explicit fisher_f_distribution(const param_type& pp) : m_(pp.m()), n_(pp.n()) {}
     // F(m, n) = (chi2(m)/m) / (chi2(n)/n).
     template<class URBG> result_type operator()(URBG& g) {
-        return _sample(g, static_cast<double>(m_), static_cast<double>(n_));
+        return _sample(g, static_cast<RealType>(m_), static_cast<RealType>(n_));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        return _sample(g, static_cast<double>(pp.m()), static_cast<double>(pp.n()));
+        return _sample(g, static_cast<RealType>(pp.m()), static_cast<RealType>(pp.n()));
     }
     RealType m() const { return m_; }
     RealType n() const { return n_; }
@@ -1118,11 +1143,11 @@ public:
     void reset() {}
     friend bool operator==(const fisher_f_distribution&, const fisher_f_distribution&) = default;
 private:
-    template<class URBG> static RealType _sample(URBG& g, double m, double n) {
+    template<class URBG> static RealType _sample(URBG& g, RealType m, RealType n) {
         chi_squared_distribution<RealType> c1(static_cast<RealType>(m));
         chi_squared_distribution<RealType> c2(static_cast<RealType>(n));
-        double x = static_cast<double>(c1(g));
-        double y = static_cast<double>(c2(g));
+        RealType x = static_cast<RealType>(c1(g));
+        RealType y = static_cast<RealType>(c2(g));
         return static_cast<RealType>((x / m) / (y / n));
     }
     RealType m_, n_;
@@ -1146,10 +1171,10 @@ public:
     explicit student_t_distribution(const param_type& pp) : n_(pp.n()) {}
     // T(n) = Normal(0, 1) / sqrt(chi2(n) / n).
     template<class URBG> result_type operator()(URBG& g) {
-        return _sample(g, static_cast<double>(n_));
+        return _sample(g, static_cast<RealType>(n_));
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& pp) {
-        return _sample(g, static_cast<double>(pp.n()));
+        return _sample(g, static_cast<RealType>(pp.n()));
     }
     RealType n() const { return n_; }
     result_type min() const { return numeric_limits<result_type>::lowest(); }
@@ -1159,11 +1184,11 @@ public:
     void reset() {}
     friend bool operator==(const student_t_distribution&, const student_t_distribution&) = default;
 private:
-    template<class URBG> static RealType _sample(URBG& g, double n) {
+    template<class URBG> static RealType _sample(URBG& g, RealType n) {
         normal_distribution<RealType> nd(static_cast<RealType>(0), static_cast<RealType>(1));
         chi_squared_distribution<RealType> cd(static_cast<RealType>(n));
-        double z = static_cast<double>(nd(g));
-        double y = static_cast<double>(cd(g));
+        RealType z = static_cast<RealType>(nd(g));
+        RealType y = static_cast<RealType>(cd(g));
         return static_cast<RealType>(z / std::sqrt(y / n));
     }
     RealType n_;
@@ -1238,7 +1263,7 @@ public:
         const vector<double>& probs = p_.__probs();
         double sum = 0;
         for (size_t i = 0; i < probs.size(); ++i) sum += probs[i];
-        double raw_u = generate_canonical<double>(g);
+        double raw_u = __canonical<double>(g);
         double u = raw_u * sum;
         double acc = 0;
         for (size_t i = 0; i < probs.size(); ++i) {
@@ -1251,7 +1276,7 @@ public:
         const vector<double>& probs = pp.__probs();
         double sum = 0;
         for (size_t i = 0; i < probs.size(); ++i) sum += probs[i];
-        double raw_u = generate_canonical<double>(g);
+        double raw_u = __canonical<double>(g);
         double u = raw_u * sum;
         double acc = 0;
         for (size_t i = 0; i < probs.size(); ++i) {
@@ -1284,7 +1309,7 @@ public:
     using result_type = RealType;
     class param_type {
         vector<RealType> bounds_;
-        vector<double> densities_;
+        vector<RealType> densities_;
     public:
         using distribution_type = piecewise_constant_distribution;
         // Default ctor leaves both arrays empty; the outer
@@ -1295,7 +1320,7 @@ public:
         template<class InputIt1, class InputIt2>
         param_type(InputIt1 bfirst, InputIt1 blast, InputIt2 dfirst) {
             while (bfirst != blast) { bounds_.push_back(static_cast<RealType>(*bfirst)); ++bfirst; }
-            for (size_t i = 0; i + 1 < bounds_.size(); ++i) { densities_.push_back(static_cast<double>(*dfirst)); ++dfirst; }
+            for (size_t i = 0; i + 1 < bounds_.size(); ++i) { densities_.push_back(static_cast<RealType>(*dfirst)); ++dfirst; }
             if (bounds_.size() < 2) { bounds_.clear(); bounds_.push_back(0); bounds_.push_back(1); densities_.clear(); densities_.push_back(1.0); }
         }
         // UnaryOp-functor ctors stay stubbed (picker eagerly
@@ -1305,13 +1330,13 @@ public:
         // Friend-style appenders used by the outer ctors (see CB notes
         // on discrete_distribution for the same pattern).
         void __push_bound(RealType b) { bounds_.push_back(b); }
-        void __push_density(double d) { densities_.push_back(d); }
+        void __push_density(RealType d) { densities_.push_back(d); }
         vector<RealType> intervals() const { return bounds_; }
         vector<RealType> densities() const {
             vector<RealType> out;
-            double sum = 0;
+            RealType sum = 0;
             for (size_t i = 0; i < densities_.size(); ++i) {
-                double w = densities_[i] * (static_cast<double>(bounds_[i + 1]) - static_cast<double>(bounds_[i]));
+                RealType w = densities_[i] * (static_cast<RealType>(bounds_[i + 1]) - static_cast<RealType>(bounds_[i]));
                 sum += w;
             }
             if (sum <= 0) sum = 1;
@@ -1319,7 +1344,7 @@ public:
             return out;
         }
         const vector<RealType>& __bounds() const { return bounds_; }
-        const vector<double>& __densities() const { return densities_; }
+        const vector<RealType>& __densities() const { return densities_; }
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     piecewise_constant_distribution() : p_() {
@@ -1338,7 +1363,7 @@ public:
             p_.__push_density(1.0);
         } else {
             for (size_t i = 0; i + 1 < n_intervals; ++i) {
-                p_.__push_density(static_cast<double>(*df));
+                p_.__push_density(static_cast<RealType>(*df));
                 ++df;
             }
         }
@@ -1365,20 +1390,20 @@ public:
 private:
     template<class URBG> static RealType _sample(URBG& g, const param_type& pp) {
         const vector<RealType>& b = pp.__bounds();
-        const vector<double>& d = pp.__densities();
-        double total = 0;
+        const vector<RealType>& d = pp.__densities();
+        RealType total = 0;
         for (size_t i = 0; i < d.size(); ++i) {
-            total += d[i] * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+            total += d[i] * (static_cast<RealType>(b[i + 1]) - static_cast<RealType>(b[i]));
         }
-        double raw_u = generate_canonical<double>(g);
-        double u = raw_u * total;
-        double acc = 0;
+        RealType raw_u = __canonical<RealType>(g);
+        RealType u = raw_u * total;
+        RealType acc = 0;
         for (size_t i = 0; i < d.size(); ++i) {
-            double w = d[i] * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+            RealType w = d[i] * (static_cast<RealType>(b[i + 1]) - static_cast<RealType>(b[i]));
             if (u < acc + w) {
                 // Uniform within [b[i], b[i+1]).
-                double remain = (u - acc) / d[i];
-                return static_cast<RealType>(static_cast<double>(b[i]) + remain);
+                RealType remain = (u - acc) / d[i];
+                return static_cast<RealType>(static_cast<RealType>(b[i]) + remain);
             }
             acc += w;
         }
@@ -1398,7 +1423,7 @@ public:
     using result_type = RealType;
     class param_type {
         vector<RealType> bounds_;
-        vector<double> densities_;
+        vector<RealType> densities_;
     public:
         using distribution_type = piecewise_linear_distribution;
         // Default ctor leaves arrays empty; outer ctors push spec
@@ -1407,7 +1432,7 @@ public:
         template<class InputIt1, class InputIt2>
         param_type(InputIt1 bfirst, InputIt1 blast, InputIt2 dfirst) {
             while (bfirst != blast) { bounds_.push_back(static_cast<RealType>(*bfirst)); ++bfirst; }
-            for (size_t i = 0; i < bounds_.size(); ++i) { densities_.push_back(static_cast<double>(*dfirst)); ++dfirst; }
+            for (size_t i = 0; i < bounds_.size(); ++i) { densities_.push_back(static_cast<RealType>(*dfirst)); ++dfirst; }
             if (bounds_.size() < 2) {
                 bounds_.clear(); bounds_.push_back(0); bounds_.push_back(1);
                 densities_.clear(); densities_.push_back(1.0); densities_.push_back(1.0);
@@ -1418,14 +1443,14 @@ public:
         template<class UnaryOp> param_type(initializer_list<RealType>, UnaryOp) { throw 0; }
         template<class UnaryOp> param_type(size_t, RealType, RealType, UnaryOp) { throw 0; }
         void __push_bound(RealType b) { bounds_.push_back(b); }
-        void __push_density(double d) { densities_.push_back(d); }
+        void __push_density(RealType d) { densities_.push_back(d); }
         vector<RealType> intervals() const { return bounds_; }
         vector<RealType> densities() const {
             vector<RealType> out;
-            double sum = 0;
+            RealType sum = 0;
             for (size_t i = 0; i + 1 < bounds_.size(); ++i) {
-                double w = (densities_[i] + densities_[i + 1]) / 2.0
-                    * (static_cast<double>(bounds_[i + 1]) - static_cast<double>(bounds_[i]));
+                RealType w = (densities_[i] + densities_[i + 1]) / 2.0
+                    * (static_cast<RealType>(bounds_[i + 1]) - static_cast<RealType>(bounds_[i]));
                 sum += w;
             }
             if (sum <= 0) sum = 1;
@@ -1433,7 +1458,7 @@ public:
             return out;
         }
         const vector<RealType>& __bounds() const { return bounds_; }
-        const vector<double>& __densities() const { return densities_; }
+        const vector<RealType>& __densities() const { return densities_; }
         friend bool operator==(const param_type&, const param_type&) = default;
     };
     piecewise_linear_distribution() : p_() {
@@ -1453,7 +1478,7 @@ public:
             p_.__push_density(1.0);
         } else {
             for (size_t i = 0; i < nb; ++i) {
-                p_.__push_density(static_cast<double>(*df));
+                p_.__push_density(static_cast<RealType>(*df));
                 ++df;
             }
         }
@@ -1480,39 +1505,39 @@ public:
 private:
     template<class URBG> static RealType _sample(URBG& g, const param_type& pp) {
         const vector<RealType>& b = pp.__bounds();
-        const vector<double>& d = pp.__densities();
+        const vector<RealType>& d = pp.__densities();
         // Trapezoid weight per interval.
-        double total = 0;
+        RealType total = 0;
         for (size_t i = 0; i + 1 < b.size(); ++i) {
             total += (d[i] + d[i + 1]) / 2.0
-                * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+                * (static_cast<RealType>(b[i + 1]) - static_cast<RealType>(b[i]));
         }
-        double raw_u = generate_canonical<double>(g);
-        double u = raw_u * total;
-        double acc = 0;
+        RealType raw_u = __canonical<RealType>(g);
+        RealType u = raw_u * total;
+        RealType acc = 0;
         for (size_t i = 0; i + 1 < b.size(); ++i) {
-            double w = (d[i] + d[i + 1]) / 2.0 * (static_cast<double>(b[i + 1]) - static_cast<double>(b[i]));
+            RealType w = (d[i] + d[i + 1]) / 2.0 * (static_cast<RealType>(b[i + 1]) - static_cast<RealType>(b[i]));
             if (u < acc + w) {
                 // Inverse-CDF within trapezoid via linear interpolation of density.
-                double lo = static_cast<double>(b[i]);
-                double hi = static_cast<double>(b[i + 1]);
-                double dl = d[i];
-                double dh = d[i + 1];
-                double remain = u - acc;
+                RealType lo = static_cast<RealType>(b[i]);
+                RealType hi = static_cast<RealType>(b[i + 1]);
+                RealType dl = d[i];
+                RealType dh = d[i + 1];
+                RealType remain = u - acc;
                 // Quadratic in t: dl * t + (dh - dl) * t^2 / 2 = remain * 2 / (hi - lo) ... simplified.
                 // Easier: sample uniform t in [0,1] then accept-reject. V1 fallback to centroid.
-                double t;
+                RealType t;
                 if (dh + dl <= 0) {
                     t = 0.5;
                 } else {
                     // Use linear-CDF inverse: solve a*t + (b-a)*t*t/2 = q  where q = remain * 2 / (hi - lo).
-                    double aa = dl;
-                    double bb = (dh - dl);
-                    double q = 2.0 * remain / (hi - lo);
+                    RealType aa = dl;
+                    RealType bb = (dh - dl);
+                    RealType q = 2.0 * remain / (hi - lo);
                     if (bb == 0.0) {
                         t = q / aa;
                     } else {
-                        double disc = aa * aa + 2.0 * bb * q;
+                        RealType disc = aa * aa + 2.0 * bb * q;
                         if (disc < 0) disc = 0;
                         t = (-aa + std::sqrt(disc)) / bb;
                     }
@@ -1525,7 +1550,7 @@ private:
             acc += w;
         }
         // Spec returns in [xmin, xmax); nudge below xmax.
-        return static_cast<RealType>(static_cast<double>(b.back()) - 1e-15 * (static_cast<double>(b.back()) - static_cast<double>(b.front()) + 1.0));
+        return static_cast<RealType>(static_cast<RealType>(b.back()) - 1e-15 * (static_cast<RealType>(b.back()) - static_cast<RealType>(b.front()) + 1.0));
     }
     param_type p_;
 };
