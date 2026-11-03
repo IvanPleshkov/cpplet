@@ -1,0 +1,7 @@
+// Declaration ambiguity must not become an executable cast-assignment.
+using R = int&;
+int main() {
+    int c = 1;
+    R(c) = 42;
+    return c;
+}

@@ -765,7 +765,8 @@ LookupResult lookup_before_enumerator(const SymbolTable& st,
 // `resolve_ambiguous` so the tree shape is stable.
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
-               const Node* parent_node = nullptr) {
+               const Node* parent_node = nullptr,
+               bool declaration_head = false) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
     // #1660 — entering an enumerator-definition: its initialiser sees
@@ -1186,8 +1187,29 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
 
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (node.children[i]) {
-            mark_walk(st, *node.children[i], here, node.kind, i, &node);
+            const bool child_declaration_head = node.kind == NodeKind::ExprStmt
+                || (declaration_head && i == 0
+                    && ((node.kind == NodeKind::BinaryOp
+                         && node.punct_id == PunctuatorId::Assign)
+                        || node.kind == NodeKind::CommaExpr));
+            mark_walk(st, *node.children[i], here, node.kind, i, &node,
+                      child_declaration_head);
         }
+    }
+    // `R(name) = init;` at the head of a statement is a declaration,
+    // not a reference cast assignment. Do not make the parser's still
+    // unresolved declarator shape executable as a cast. An extra outer
+    // paren or parenthesized callee makes the expression reading explicit.
+    bool parenthesized_declarator = false;
+    if (declaration_head && node.kind == NodeKind::CallExpr
+        && node.children.size() == 2 && node.children[0]
+        && node.children[0]->kind != NodeKind::ParenExpr
+        && node.children[1] && node.children[1]->kind == NodeKind::ArgList
+        && node.children[1]->children.size() == 1) {
+        const Node* arg = node.children[1]->children[0].get();
+        while (arg && arg->kind == NodeKind::ParenExpr
+               && arg->children.size() == 1) arg = arg->children[0].get();
+        parenthesized_declarator = arg && arg->kind == NodeKind::NameRef;
     }
     // `(T)(expr)` shares the parser's parenthesised-callee shape with
     // `(callable)(args)`. Once lookup proves T is a type, expose it to
@@ -1228,7 +1250,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     // prvalue. Normalize before inference/category analysis and lowering,
     // also after substitution has exposed a ReferenceType callee (#2199).
     // Empty/multiple operands and braced initialization keep their own rules.
-    if (node.kind == NodeKind::CallExpr && node.children.size() == 2
+    if (!parenthesized_declarator && node.kind == NodeKind::CallExpr
+        && node.children.size() == 2
         && node.children[0] && node.children[1]
         && node.children[1]->kind == NodeKind::ArgList
         && node.children[1]->children.size() == 1

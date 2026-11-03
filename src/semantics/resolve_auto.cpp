@@ -343,10 +343,16 @@ NodePtr decay_auto_inference(NodePtr t) {
     // const; auto p = P{...};` must drop the const behind the name too.
     // Keep ordinary aliases intact unless adjustment is actually needed.
     std::vector<const Node*> seen_aliases;
+    std::vector<KeywordId> array_cv;
     while (t) {
         if ((t->kind == NodeKind::ReferenceType
              || t->kind == NodeKind::QualifiedType)
             && t->children.size() == 1) {
+            if (t->kind == NodeKind::QualifiedType) {
+                array_cv.push_back(t->keyword_id);
+            } else {
+                array_cv.clear();  // cv applied to a reference is ignored
+            }
             t = std::move(t->children[0]);
             continue;
         }
@@ -371,7 +377,19 @@ NodePtr decay_auto_inference(NodePtr t) {
         ptr->kind = NodeKind::PointerType;
         ptr->start_loc = t->start_loc;
         ptr->end_loc = t->end_loc;
-        ptr->children.push_back(std::move(t->children[0]));
+        NodePtr element = std::move(t->children[0]);
+        // A cv-qualified array typedef qualifies its elements, unlike
+        // top-level cv on a scalar/pointer. Keep it after array decay.
+        for (KeywordId cv : array_cv) {
+            auto q = std::make_unique<Node>();
+            q->kind = NodeKind::QualifiedType;
+            q->keyword_id = cv;
+            q->start_loc = t->start_loc;
+            q->end_loc = t->end_loc;
+            q->children.push_back(std::move(element));
+            element = std::move(q);
+        }
+        ptr->children.push_back(std::move(element));
         return ptr;
     }
     // Function R(Args) → pointer-to-function R(*)(Args).

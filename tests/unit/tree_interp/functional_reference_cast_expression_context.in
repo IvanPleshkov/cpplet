@@ -1,0 +1,10 @@
+// Parentheses force the expression reading, unlike R(c) = ...;.
+using R = int&;
+int& identity(int& n) { return n; }
+int main() {
+    int c = 1;
+    (R(c)) = 20;
+    (R)(c) = 30;
+    R(identity(c)) = 42;
+    return c;
+}
