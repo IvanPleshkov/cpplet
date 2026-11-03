@@ -1,0 +1,3 @@
+// #2199: a reference functional cast designates the operand, without a copy.
+struct O{int v=7;int h() & {return 1;}int h() const & {return 2;}int h() && {return 3;}};
+namespace N{typedef O& R;}int main(){O g;N::R(g).v=42;return g.v;}

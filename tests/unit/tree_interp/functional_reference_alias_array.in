@@ -1,0 +1,2 @@
+// #2199: a reference functional cast designates the operand, without a copy.
+using A=int(&)[2];int main(){int a[2]={20,22};auto& r=A(a);r[0]=21;return a[0]+a[1]-1;}

@@ -1222,6 +1222,30 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             }
         }
     }
+    // A one-expression functional cast to a reference alias is the same
+    // cast as `(R)expr` ([expr.type.conv]); it does not construct a class
+    // prvalue. Normalize before inference/category analysis and lowering,
+    // also after substitution has exposed a ReferenceType callee (#2199).
+    // Empty/multiple operands and braced initialization keep their own rules.
+    if (node.kind == NodeKind::CallExpr && node.children.size() == 2
+        && node.children[0] && node.children[1]
+        && node.children[1]->kind == NodeKind::ArgList
+        && node.children[1]->children.size() == 1
+        && node.children[1]->children[0]) {
+        const Node* target = node.children[0].get();
+        if (const Node* alias = canonical::peel_alias_target(*target)) target = alias;
+        NodePtr denoted;
+        if (target->kind == NodeKind::DecltypeExpr) {
+            denoted = reduce_decltype_template_arg(*target, st);
+            if (denoted) target = denoted.get();
+        }
+        if (target->kind == NodeKind::ReferenceType) {
+            NodePtr operand = std::move(node.children[1]->children[0]);
+            node.kind = NodeKind::CastExpr;
+            node.resolved_decl = nullptr;
+            node.children[1] = std::move(operand);
+        }
+    }
     // Explicit conversion calls keep an OperatorName under the member
     // NameRef so substituting `s.operator T()` cannot freeze a primary
     // template's spelling. Use the declaration speller on every walk.

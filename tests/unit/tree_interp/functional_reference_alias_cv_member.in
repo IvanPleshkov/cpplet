@@ -1,0 +1,3 @@
+// #2199: a reference functional cast designates the operand, without a copy.
+struct O{int v=7;int h() & {return 1;}int h() const & {return 2;}int h() && {return 3;}};
+using OR=O&;using CR=const O&;using RR=O&&;int main(){O g;if(OR(g).h()!=1||CR(g).h()!=2||RR(g).h()!=3)return 50;OR(g).v=42;return g.v;}

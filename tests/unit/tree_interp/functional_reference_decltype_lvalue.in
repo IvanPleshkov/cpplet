@@ -1,0 +1,8 @@
+// #1642: decltype-named reference casts preserve object identity.
+int main() {
+    long a = 5; long& ra = a;
+    auto& c = decltype(ra)(ra);
+    c = 8;
+    if (a != 8) return 52;
+    return 42;
+}

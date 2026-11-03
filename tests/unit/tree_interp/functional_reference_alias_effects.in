@@ -1,0 +1,17 @@
+// #2199: one evaluation, user conversion, and callable shadowing.
+int calls = 0;
+struct O { int v; };
+O object{0};
+O& get() { ++calls; return object; }
+struct V { operator O&() { ++calls; return object; } };
+using R = O&;
+struct Fn { int operator()(int n) { return n; } };
+int shadow() { Fn R; return R(42); }
+int main() {
+    R(get()).v = 20;
+    V v;
+    R(v).v += 22;
+    if (calls != 2 || object.v != 42) return 50;
+    if (shadow() != 42) return 51;
+    return 42;
+}
