@@ -136,6 +136,14 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/substitute.cpp
              src/semantics/symbol_table.cpp
              src/ir/ir.cpp
+             src/ir/callable_select.cpp
+             src/semantics/key_id.cpp
+             src/semantics/abbreviated_templates.cpp
+             src/semantics/resolve_auto.cpp
+             src/semantics/bind_capture_types.cpp
+             src/semantics/lower_lambdas.cpp
+             src/semantics/validate_narrowing.cpp
+             src/semantics/validate_member_access.cpp
              src/diagnostics/diagnostics.cpp
              src/lexer/token_lexer.cpp
              src/lexer/named_character_table.cpp
@@ -181,6 +189,8 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/resolve_auto.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp
+             src/semantics/validate_narrowing.cpp
+             src/semantics/validate_member_access.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
              src/target/target.cpp
@@ -221,6 +231,8 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/resolve_auto.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp
+             src/semantics/validate_narrowing.cpp
+             src/semantics/validate_member_access.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
              src/target/target.cpp

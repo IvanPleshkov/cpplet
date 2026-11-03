@@ -22,6 +22,8 @@ jobs:
         run: tests/run-harness-selftest.sh
       - name: Tool self-tests
         run: python3 -m unittest discover -s tools/tests
+      - name: Rung host self-test
+        run: tests/run-rung-host-selftest.sh
       # #2300 — every fact of src/target/ against the real compilers:
       # `cpplet --target=T --dump-target` and `--dump-predefined-macros`
       # compiled by clang++ --target=T and g++ (-m32 for i386), and the
