@@ -1320,6 +1320,10 @@ a format is a loud "floating format not implemented" error, not double.
   `basic_istream::__scan_float<F>` that round 0 made generic over the
   floating type — exempt by construction (the untyped census skips an
   uninstantiated primary; STRICT unit / std and the ratchet are clean).
+  Round 2 adds +4 per <iostream> TU (545 -> 577): the primary of the
+  member template `basic_ostream::__put_fp<F>` that now formats every
+  floating type — exempt the same way (CPPLET_DBG_UNTYPED on
+  iostream_cout_basic: 107 untyped operands, all exempt, 0 non-exempt).
   The key-stat surplus (instances minus distinct keys) 100 -> 102 is two
   instances in tests/unit/tree_interp/static_assert_format_msg{,_pass}:
   std/format's floating formatter concatenates strings with two different
@@ -1382,6 +1386,16 @@ a format is a loud "floating format not implemented" error, not double.
   source under self-interpretation); the reviewer's soft-literal loop
   (B3) 22.8 s -> 0.034 s (3cb6f6e6, which computed it in binary64:
   0.032 s); its other two repros 283 / 1355 ms vs 300 / 1392 ms.
+  After review round 2 (4c560417, back-to-back, idle): the `execute`
+  rung 1427 s (3cb6f6e6) vs 1546 s (+8.3 %; head 1541 s after round 1,
+  so routing float / double through the engine costs the rung nothing
+  measurable — the base's own run-to-run spread is 1427-1525 s); the
+  unit suite through cpplet-test -j 4 in 168 s and the std suite in
+  523 s (both faster than round 1's runs: the guest-side Taylor /
+  Lanczos series are gone); the reviewer's repros perf1 421 -> 281 ms,
+  perf3 1312 -> 1302 ms, and a 5000-iteration long double sin / exp /
+  lgamma / pow / erfc loop with 2^15000-scaled arguments 0.94 s (on
+  3cb6f6e6 it does not finish in 600 s).
 - Corpus: `tests/unit/tree_interp/target_t5_*.in` — each fails on
   3cb6f6e6 and returns 42 (or, for the `_diagnosed` file, is refused
   with its pinned diagnostics) now; every expectation was compiled AND
