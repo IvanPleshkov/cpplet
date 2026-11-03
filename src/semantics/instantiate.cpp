@@ -8325,21 +8325,13 @@ Instance* materialize_one(const Node& template_decl,
             }
             const Node& pack_type_raw = *pd.children[0];
             const Node* pack_type_ptr = &pack_type_raw;
-            const Node* pack_ref_wrap = nullptr;
-            const Node* pack_cv_wrap = nullptr;
-            if (pack_type_ptr->kind == NodeKind::ReferenceType
-                && !pack_type_ptr->children.empty()) {
-                pack_ref_wrap = pack_type_ptr;
-                pack_type_ptr = pack_type_ptr->children[0].get();
-            }
-            // `const Args&...` lands on a `QualifiedType const` once the
-            // reference is peeled — capture it so each expanded element
-            // is re-wrapped as `const int&` (not `int&`). Without this
-            // the `!= NameRef` check below leaves the pack unexpanded.
-            if (pack_type_ptr
-                && pack_type_ptr->kind == NodeKind::QualifiedType
-                && !pack_type_ptr->children.empty()) {
-                pack_cv_wrap = pack_type_ptr;
+            std::vector<const Node*> pack_wrappers;
+            while (pack_type_ptr
+                   && (pack_type_ptr->kind == NodeKind::ReferenceType
+                       || pack_type_ptr->kind == NodeKind::QualifiedType
+                       || pack_type_ptr->kind == NodeKind::PointerType)
+                   && !pack_type_ptr->children.empty()) {
+                pack_wrappers.push_back(pack_type_ptr);
                 pack_type_ptr = pack_type_ptr->children[0].get();
             }
             if (!pack_type_ptr
@@ -8366,26 +8358,14 @@ Instance* materialize_one(const Node& template_decl,
                 npd->start_loc = pd.start_loc;
                 npd->end_loc = pd.end_loc;
                 NodePtr elem_type = deep_copy(*elements[e]);
-                // Re-wrap inner-to-outer: cv first (`const int`), then
-                // the reference (`const int&`).
-                if (pack_cv_wrap) {
-                    auto cv = std::make_unique<Node>();
-                    cv->kind = NodeKind::QualifiedType;
-                    cv->keyword_id = pack_cv_wrap->keyword_id;
-                    cv->type_modifiers = pack_cv_wrap->type_modifiers;
-                    cv->start_loc = pack_cv_wrap->start_loc;
-                    cv->end_loc = pack_cv_wrap->end_loc;
-                    cv->children.push_back(std::move(elem_type));
-                    elem_type = std::move(cv);
-                }
-                if (pack_ref_wrap) {
-                    auto ref = std::make_unique<Node>();
-                    ref->kind = NodeKind::ReferenceType;
-                    ref->punct_id = pack_ref_wrap->punct_id;
-                    ref->start_loc = pack_ref_wrap->start_loc;
-                    ref->end_loc = pack_ref_wrap->end_loc;
-                    ref->children.push_back(std::move(elem_type));
-                    elem_type = std::move(ref);
+                // Replay the complete declarator, including Ts*&...
+                // and deeper pointer/cv layers, with the shared payload
+                // copy contract (in particular the & versus && stamp).
+                for (auto it = pack_wrappers.rbegin(); it != pack_wrappers.rend(); ++it) {
+                    auto wrap = std::make_unique<Node>();
+                    copy_node_payload(*wrap, **it, CopyResolvedDecl::No);
+                    wrap->children.push_back(std::move(elem_type));
+                    elem_type = std::move(wrap);
                 }
                 npd->children.push_back(std::move(elem_type));
                 if (!func_pack_name.empty()) {

@@ -1,0 +1,6 @@
+// Declarator batch: #1812. Success is 42; failures start at 50.
+int acc = 0;
+void noop(int k) { acc = k; }
+struct C { static void (*ms(int))(int); };
+void (*C::ms(int))(int) { return noop; }
+int main() { C::ms(1)(42); return acc; }

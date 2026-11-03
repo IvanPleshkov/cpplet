@@ -1,32 +1,8 @@
-// Per-rule probe (#322) for `member-func-pointer-param` (#835), the
-// rule that folds a pointer-to-member-FUNCTION parameter declarator
-// `Type (Class::*Name)(Params)` into a ParamDecl. With only this rule
-// enabled, every `[fire]` line below is attributable to it.
-//
-// What the goldens pin, in order of the four declarations:
-//
-//   named    — the #835 repro. One firing at the slot inside the
-//              parameter ParenGroup, `consumed=3` (base type +
-//              declarator group + parameter paren). The enclosing
-//              function does NOT fold, because `param-list`, `func-def`
-//              and friends are out of the set — the ParamDecl simply
-//              replaces three raw siblings in place.
-//   cv_tail  — the trailing `const` ENDS the parameter ParenGroup, so
-//              the suffix scan has no sibling past it to report;
-//              `consumed=4` proves the tail was absorbed rather than
-//              abandoned.
-//   nx_tail  — same for a bare `noexcept`.
-//   unnamed  — the spelling that never needed this rule: with no name
-//              after the `*` the declarator is a 3-child
-//              `[S, ::, *]` group `member-func-pointer-type` owns, so
-//              this rule must produce NO firing for it. That absence
-//              is the assertion. Since #1395 that sibling rule is a
-//              skeleton COMPOSER too, so the parameter arrives here
-//              already folded into a `MemberPointerType` instead of
-//              three raw siblings; the absence of a firing — and the
-//              fact that this rule leaves the shape alone — is
-//              unchanged, and the full-rule parse of this file is
-//              byte-identical to the pre-#1395 one.
+// #835 / #1463: skeleton composition consumes member-pointer groups,
+// including named parameters and const/noexcept suffixes. The selected
+// legacy member-func-pointer-param rule must leave those products alone.
+// Generic param-list is deliberately absent: type + name remains in
+// the enclosing parameter group. Trace the owner with CPPLET_SKEL_TRACE.
 
 struct S { int v; int bump(); int get() const; };
 

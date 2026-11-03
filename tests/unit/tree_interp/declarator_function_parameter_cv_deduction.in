@@ -1,0 +1,4 @@
+// Declarator batch: #1461. Success is 42; failures start at 50.
+int id(int n){return n;}
+template<class T> int use(int (*p)(const T)){return p(42);}
+int main(){return use(id);}

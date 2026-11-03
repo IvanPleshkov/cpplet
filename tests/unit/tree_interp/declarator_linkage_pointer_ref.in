@@ -1,0 +1,5 @@
+// Declarator batch: #1956. Success is 42; failures start at 50.
+struct C { int k = 42; };
+extern "C++" C* ext(C*& o) { return o; }
+typedef C* (*Y)(C*&);
+int main() { C c; C* p = &c; Y y = ext; return y(p)->k; }

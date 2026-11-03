@@ -1,0 +1,4 @@
+// Declarator batch: #1813. Success is 42; failures start at 50.
+int arr[3] = {42, 2, 3};
+struct C { int (&cget() const)[3] { return arr; } };
+int main() { C c; return c.cget()[0]; }

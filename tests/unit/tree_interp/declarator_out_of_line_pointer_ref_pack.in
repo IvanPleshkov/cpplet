@@ -1,0 +1,5 @@
+// Declarator batch: #1956. Success is 42; failures start at 50.
+struct C { int k = 42; };
+struct L { template<class... Ts> C* f6(Ts*&... ts); };
+template<class... Us> C* L::f6(Us*&... ts) { return (ts, ...); }
+int main() { L l; C c; C* p = &c; return l.f6(p)->k; }

@@ -1,0 +1,13 @@
+// Declarator batch: #1480. Success is 42; failures start at 50.
+int g = 0;
+int& retr(int x) { g = x; return g; }
+struct Box { int v; };
+Box mk(int x) { return Box{x}; }
+int by_ref(int (*&fp)(int), int x) { return fp(x); }
+int reti(int x) { return x; }
+int main() {
+    int& (*fr)(int) = &retr;
+    Box (*fb)(int) = &mk;
+    int (*fi)(int) = &reti;
+    return by_ref(fi, 3) == 3 && fr(5) == 5 && fb(7).v == 7 ? 42 : 50;
+}

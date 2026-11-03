@@ -1,0 +1,3 @@
+// Declarator batch: #1480. Success is 42; failures start at 50.
+long long id(long long x) { return x; }
+int main() { long long (&rf)(long long) = id; return (int)rf(42); }

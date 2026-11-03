@@ -2830,6 +2830,28 @@ bool structural_equality_is_type_identity(const Node& a, const Node& b, const ta
     return sa == sb;
 }
 
+// Function pointer conversions compare type identity, not ParamDecl
+// syntax (names and top-level cv are absent from a function type).
+// The shared speller performs [dcl.fct]/5 adjustment; noexcept is ranked
+// separately by the two conversion callers below.
+bool same_function_signature(const Node& a, const Node& b,
+                             const target::TargetInfo& ti) {
+    std::string sa, sb;
+    if (canonical::spell(a, canonical::registry_key(ti), sa, canonical::Pos::Arg)
+        && canonical::spell(b, canonical::registry_key(ti), sb, canonical::Pos::Arg)
+        && sa.find("<expr>") == std::string::npos
+        && sb.find("<expr>") == std::string::npos
+        && sa.find(canonical::kAliasDepthExceeded) == std::string::npos
+        && sb.find(canonical::kAliasDepthExceeded) == std::string::npos) {
+        if (a.is_noexcept && sa.size() >= 9) sa.resize(sa.size() - 9);
+        if (b.is_noexcept && sb.size() >= 9) sb.resize(sb.size() - 9);
+        return sa == sb;
+    }
+    return a.children.size() >= 2 && b.children.size() >= 2
+        && types_equal(*a.children[0], *b.children[0])
+        && types_equal(*a.children[1], *b.children[1]);
+}
+
 // #1394's resolver, used by the #1396 base walk below; defined after
 // `conversion_rank` because its TemplateId leg belongs with the other
 // registry probes.
@@ -4622,10 +4644,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // [conv.fctptr] allowed conversion.
         if (a_pointee.kind == NodeKind::FunctionType
             && p_pointee.kind == NodeKind::FunctionType) {
-            // Signature (return + param list) must match structurally.
-            if (a_pointee.children.size() == p_pointee.children.size()
-                && types_equal(*a_pointee.children[0], *p_pointee.children[0])
-                && types_equal(*a_pointee.children[1], *p_pointee.children[1])) {
+            // Signature identity includes parameter adjustments.
+            if (same_function_signature(a_pointee, p_pointee, st.target_info())) {
                 if (a_pointee.is_noexcept == p_pointee.is_noexcept) {
                     return kRankExact;
                 }
@@ -4737,9 +4757,7 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         && p.children[0]->kind == NodeKind::FunctionType) {
         const Node& a_fn = a;
         const Node& p_fn = *p.children[0];
-        if (a_fn.children.size() == p_fn.children.size()
-            && types_equal(*a_fn.children[0], *p_fn.children[0])
-            && types_equal(*a_fn.children[1], *p_fn.children[1])) {
+        if (same_function_signature(a_fn, p_fn, st.target_info())) {
             if (a_fn.is_noexcept == p_fn.is_noexcept) return kRankExact;
             if (a_fn.is_noexcept && !p_fn.is_noexcept) {
                 return kRankCvAdjust + kSubCvFnPtrDropNoexcept;
@@ -6820,7 +6838,8 @@ int rank_template_candidate(const Declaration& cand,
     }
     // #2206 — an explicitly bound pack can accept a braced argument,
     // which must receive the same list-conversion rank as a fixed
-    // parameter. Keep ordinary pack calls on their existing path.
+    // parameter. Pointer-pattern packs also need concrete per-element
+    // conversion checks: deduction alone does not validate T*& binding.
     if (pack_idx != SIZE_MAX) {
         const std::size_t pack_end = args.size() - tail_count;
         bool has_braced_pack_arg = false;
@@ -6828,7 +6847,14 @@ int rank_template_candidate(const Declaration& cand,
             if (args[i] && args[i]->kind == NodeKind::InitList)
                 has_braced_pack_arg = true;
         }
-        if (has_braced_pack_arg) {
+        const Node* pack_pattern = param_decls[pack_idx]->children.empty()
+            ? nullptr : param_decls[pack_idx]->children[0].get();
+        while (pack_pattern && (pack_pattern->kind == NodeKind::ReferenceType
+                               || pack_pattern->kind == NodeKind::QualifiedType)
+               && !pack_pattern->children.empty())
+            pack_pattern = pack_pattern->children[0].get();
+        const bool pointer_pack = pack_pattern && pack_pattern->kind == NodeKind::PointerType;
+        if (has_braced_pack_arg || pointer_pack) {
             // The shared FunctionType substitution arm expands each
             // ParamDecl pack into concrete parameter slots. A bare
             // ParamList substitution does not perform that expansion.
@@ -6865,6 +6891,17 @@ int rank_template_candidate(const Declaration& cand,
                         return kRankIncompat;
                     r = list_argument_rank(seq.rank,
                         initializer_list_element(pt, st, param_scope, registry));
+                } else if (pointer_pack) {
+                    if (params[i]->children.empty() || !params[i]->children[0])
+                        return kRankIncompat;
+                    auto inferred = infer_operand_type(*args[i], st, scope);
+                    if (!inferred) return kRankIncompat;
+                    const refbind::Category cat = arg_category(*args[i], inferred.get(), st, scope);
+                    const Node* at = inferred.get();
+                    const Node* pt = params[i]->children[0].get();
+                    by_value_param_views(at, pt);
+                    r = conversion_rank(*at, *pt, st, scope, param_scope, true, cat);
+                    if (r == kRankIncompat) return kRankIncompat;
                 }
                 if (out_ranks) out_ranks->push_back(r);
                 total += r;
@@ -6892,8 +6929,8 @@ int rank_template_candidate(const Declaration& cand,
             total += rank;
         }
     }
-    // Pack-position args contribute zero cost (any types accepted
-    // as long as deduction bound them into the pack).
+    // Other pack-position args retain the historical zero cost once
+    // deduction has bound them.
     return total;
 }
 

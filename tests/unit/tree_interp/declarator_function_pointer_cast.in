@@ -1,0 +1,3 @@
+// Declarator batch: #1463. Success is 42; failures start at 50.
+int g1(int a, int b) { return a + b; }
+int main() { return ((int (*)(int, int))g1)(40, 2); }

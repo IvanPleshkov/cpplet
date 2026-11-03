@@ -1,0 +1,6 @@
+// #1463: a grouped abstract pointer declarator in a C-style cast.
+int main() {
+    int n = 42;
+    void* p = &n;
+    return *((int (*))(p));
+}

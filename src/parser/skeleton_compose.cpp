@@ -81,6 +81,7 @@ const LeafRules& leaf_rules() {
 // would otherwise trip pointer-type / reference-type's prev-context
 // guards.
 struct ComposerRules {
+    RulePtr grouped_declarator;
     RulePtr constrained_auto;
     RulePtr qualified_type_const;
     RulePtr qualified_name;
@@ -107,6 +108,7 @@ struct ComposerRules {
 
 const ComposerRules& composer_rules() {
     static const ComposerRules r {
+        make_grouped_declarator_rule(),
         make_constrained_auto_rule(),
         make_qualified_type_const_rule(),
         make_qualified_name_rule(),
@@ -266,14 +268,16 @@ void compose_types_at_scope(Node& parent) {
         // `[…, >, UnaryOp(&, s)]` (unary-prefix sees a `>`, not an
         // Expr, to the left) and the whole declaration
         // `int g(S<int(*)(int)>& s) { … }` stayed loose tokens: the
-        // overload was never declared at all. Only the three ABSTRACT
-        // (name-less) members of the family are composers — they key
+        // overload was never declared at all. The legacy ABSTRACT
+        // (name-less) composers key
         // on `(*)` / `(Cls::*)`, which is not a well-formed
         // expression in ANY context (`is_abstract_fn_ptr_declarator`,
         // func_pointer.cpp), so no expression reading competes for
-        // the shape; the NAMED declarators stay in the fixpoint,
-        // where the declaration-vs-expression ambiguity is resolved.
-        // Return-type composer first, as everywhere else (#1118).
+        // the shape. The grouped composer now handles raw named and
+        // abstract forms first, checking declaration boundaries and
+        // expression controls before building a type. Legacy composers
+        // and fixpoint rules retain shapes it cannot yet decide.
+        cr.grouped_declarator.get(),
         cr.func_pointer_return_type.get(),
         cr.func_pointer_type.get(),
         cr.member_func_pointer_type.get(),

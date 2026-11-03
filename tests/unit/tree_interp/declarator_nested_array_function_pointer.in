@@ -1,0 +1,5 @@
+// Declarator batch: #1463. Success is 42; failures start at 50.
+int f0(int k) { return k; } int f1(int k) { return k; } int f2(int k) { return k + 37; }
+int (*fa[3])(int) = {f0, f1, f2};
+int (*(*pp)[3])(int);
+int main() { pp = &fa; return (*pp)[2](5); }

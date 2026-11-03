@@ -1,0 +1,152 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef W)
+      (ClassBody struct)))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))))
+    (NameRef plain))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (QualifiedType const
+                  (BuiltinType int))))))))
+    (NameRef same))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (VariadicEllipsis))))))
+    (NameRef variadic))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (PointerType
+          (FunctionType noexcept
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))))
+    (NameRef nonthrowing))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (FunctionType
+          (BuiltinType int)
+          (ParamList
+            (ParamDecl
+              (ArrayType
+                (BuiltinType int)
+                (IntegerLit 3)))))))
+    (NameRef array))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (FunctionType
+          (BuiltinType int)
+          (ParamList
+            (ParamDecl
+              (PointerType
+                (BuiltinType int)))))))
+    (NameRef adjusted))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (FunctionType
+          (BuiltinType int)
+          (ParamList))))
+    (NameRef empty))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (FunctionType
+          (BuiltinType int)
+          (ParamList))))
+    (NameRef empty_same))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (FunctionType
+          (BuiltinType int)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (QualifiedType const
+                  (BuiltinType int))))))))
+    (NameRef cref))
+  (VarDecl
+    (TemplateId
+      (NameRef W -> W@3:19)
+      (TemplateArgList
+        (FunctionType
+          (BuiltinType int)
+          (ParamList
+            (ParamDecl
+              (ReferenceType
+                (BuiltinType int)))))))
+    (NameRef ref)))
+
+== Instance: W<int(int)*> ==
+(ClassDecl struct
+  (NameRef W<int(int)*>)
+  (ClassBody struct))
+
+== Instance: W<int(int, ...)*> ==
+(ClassDecl struct
+  (NameRef W<int(int, ...)*>)
+  (ClassBody struct))
+
+== Instance: W<int(int) noexcept*> ==
+(ClassDecl struct
+  (NameRef W<int(int) noexcept*>)
+  (ClassBody struct))
+
+== Instance: W<int(int*)> ==
+(ClassDecl struct
+  (NameRef W<int(int*)>)
+  (ClassBody struct))
+
+== Instance: W<int()> ==
+(ClassDecl struct
+  (NameRef W<int()>)
+  (ClassBody struct))
+
+== Instance: W<int(const int&)> ==
+(ClassDecl struct
+  (NameRef W<int(const int&)>)
+  (ClassBody struct))
+
+== Instance: W<int(int&)> ==
+(ClassDecl struct
+  (NameRef W<int(int&)>)
+  (ClassBody struct))
+

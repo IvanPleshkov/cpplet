@@ -1,0 +1,8 @@
+// Declarator batch: #1480. Success is 42; failures start at 50.
+struct X { int n = 0; };
+X& inc(X& x) { ++x.n; return x; }
+int main() {
+  X& (*pf)(X&) = inc;
+  X x; pf(x); pf(x);
+  return x.n == 2 ? 42 : 50;
+}

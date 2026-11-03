@@ -1,0 +1,14 @@
+// Declarator batch: #1461. Success is 42; failures start at 50.
+template<class T> int tick(){ static int n=0; return ++n; }
+int main(){
+ if(tick<int(*)(int)>() != 1) return 50;
+ if(tick<int(*)(int,...)>() != 1) return 51;
+ if(tick<int(*)(int) noexcept>() != 1) return 52;
+ if(tick<int(*)(const int)>() != 2) return 53;
+ if(tick<int(int[3])>() != 1) return 54;
+ if(tick<int(int*)>() != 2) return 55;
+ if(tick<int(int)>() != 1) return 56;
+ if(tick<int(int,...)>() != 1) return 57;
+ if(tick<int(int) noexcept>() != 1) return 58;
+ return 42;
+}

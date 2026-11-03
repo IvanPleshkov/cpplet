@@ -1,0 +1,4 @@
+// #1461: void is only the sole unnamed parameter, including function types.
+template<class T> struct W {};
+W<int(void, int)> invalid;
+int main() { return 50; }

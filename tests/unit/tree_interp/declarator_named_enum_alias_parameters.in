@@ -1,0 +1,10 @@
+// Declarator batch: #1480. Success is 42; failures start at 50.
+enum class Color { red = 1, green = 7 };
+int take(Color c) { return int(c); }
+using i64 = long long;
+i64 fa(i64 x) { return x; }
+int main() {
+    int (*fp)(Color) = take;
+    i64 (*fp7)(i64) = fa;
+    return fp(Color::green) + (int)fp7(35) == 42 ? 42 : 50;
+}

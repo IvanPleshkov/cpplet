@@ -13,9 +13,8 @@
           (FunctionType
             (NameRef R)
             (ParamList
-              (ParamDecl
-                (PackExpansion
-                  (NameRef Args))))))))
+              (ParamDecl pack
+                (NameRef Args)))))))
     (TemplateId
       (NameRef F)
       (TemplateArgList

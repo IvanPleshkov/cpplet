@@ -1,0 +1,7 @@
+// #1956: pointer-reference packs bind lvalues and reject pointer prvalues.
+template<class... T> int pick(T*&... p) { return 51; }
+int pick(...) { return 42; }
+int main() {
+    int n = 0;
+    return pick(&n);
+}

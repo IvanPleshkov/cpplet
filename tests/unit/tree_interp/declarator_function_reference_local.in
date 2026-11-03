@@ -1,0 +1,10 @@
+// Declarator batch: #1461. Success is 42; failures start at 50.
+int g(int x) { return x * 2; }
+int main() {
+  int (&r)(int) = g;
+  typedef int (&FR)(int);
+  FR second = g;
+  if (r(21) != 42) return 50;
+  if (second(21) != 42) return 51;
+  return 42;
+}

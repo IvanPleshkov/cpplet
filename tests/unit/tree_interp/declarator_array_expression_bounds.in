@@ -1,0 +1,4 @@
+// Declarator batch: #1811. Success is 42; failures start at 50.
+constexpr int M = 2;
+int (&bnd(int (&a)[M + 1]))[M + 1] { return a; }
+int main() { int a[3] = {0, 0, 42}; return bnd(a)[2]; }

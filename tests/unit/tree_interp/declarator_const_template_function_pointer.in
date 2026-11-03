@@ -1,0 +1,4 @@
+// Declarator batch: #1463. Success is 42; failures start at 50.
+template<class F> struct S { int n; };
+int read(const S<int(*)(int,long)>& s) { return s.n; }
+int main(){ S<int(*)(int,long)> s{42}; return read(s); }

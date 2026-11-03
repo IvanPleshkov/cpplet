@@ -1,0 +1,4 @@
+// Declarator batch: #1138. Success is 42; failures start at 50.
+int* g(int* a) { return a; }
+int* (*fp)(int*) = g;
+int main() { int n = 0; return fp(&n) ? 42 : 50; }

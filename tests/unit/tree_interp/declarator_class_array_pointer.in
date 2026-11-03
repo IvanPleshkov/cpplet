@@ -1,0 +1,13 @@
+// Declarator batch: #1463. Success is 42; failures start at 50.
+struct P { int x; int y; };
+int main() {
+    P arr[2][2] = {{{1, 1}, {2, 2}}, {{3, 3}, {4, 4}}};
+    int* pe = &arr[1][1].y;
+    P* pp = &arr[1][0];
+    pp[1] = P{5, 55};
+    if (*pe != 55) return 50;
+    P (*row)[2] = &arr[1];
+    (*row)[1] = P{6, 66};
+    if (*pe != 66) return 51;
+    return 42;
+}

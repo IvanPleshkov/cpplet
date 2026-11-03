@@ -1,0 +1,134 @@
+(Root
+  (ClassDecl struct
+    (NameRef M)
+    (ClassBody struct
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef im)
+        (ParamList))
+      (FuncDecl const
+        (ReferenceType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 3)))
+        (NameRef row)
+        (ParamList))
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDecl
+          (PointerType
+            (FunctionType
+              (BuiltinType void)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)))))
+          (NameRef factory)
+          (ParamList
+            (ParamDecl
+              (BuiltinType int)))))))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (BuiltinType int))
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (BuiltinType int))))))
+    (NameRef fp))
+  (DeclModifierList
+    (TokenKw extern)
+    (VarDecl
+      (ReferenceType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))))))
+      (NameRef rfp)))
+  (DeclModifierList
+    (TokenKw extern)
+    (VarDecl
+      (ReferenceType
+        (ArrayType
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 3))
+          (IntegerLit 2)))
+      (NameRef matrix)))
+  (VarDecl
+    (ArrayType
+      (MemberPointerType
+        (FunctionType const
+          (BuiltinType int)
+          (ParamList))
+        (NameRef M))
+      (IntegerLit 2))
+    (NameRef members))
+  (VarDecl
+    (MemberPointerType
+      (FunctionType const
+        (BuiltinType int)
+        (ParamList))
+      (NameRef M))
+    (NameRef trailing))
+  (FuncDef
+    (PointerType
+      (FunctionType
+        (BuiltinType void)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (QualifiedName
+      (NameRef M)
+      (NameRef factory))
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)))
+    (Block
+      (ReturnStmt
+        (NullPtrLit))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef F)))
+    (ClassDecl struct
+      (NameRef S)
+      (ClassBody struct)))
+  (DeclModifierList
+    (TokenKw extern)
+    (VarDecl
+      (ReferenceType
+        (QualifiedType const
+          (TemplateId
+            (NameRef S)
+            (TemplateArgList
+              (PointerType
+                (FunctionType
+                  (BuiltinType int)
+                  (ParamList
+                    (ParamDecl
+                      (BuiltinType int))
+                    (ParamDecl
+                      (BuiltinType long int)))))))))
+      (NameRef callbacks)))
+  (UsingAliasDecl
+    (NameRef Fn)
+    (PointerType
+      (FunctionType
+        (ReferenceType
+          (QualifiedType const
+            (BuiltinType int)))
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (BuiltinType int))))))))
+  (FuncDecl
+    (ReferenceType
+      (ArrayType
+        (BuiltinType int)
+        (IntegerLit 3)))
+    (NameRef row)
+    (ParamList)))

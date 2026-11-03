@@ -1,0 +1,4 @@
+// Declarator batch: #1461. Success is 42; failures start at 50.
+template<class F> struct Arity;
+template<class R,class... A> struct Arity<R(A...)>{static constexpr int n=sizeof...(A);};
+int main(){return Arity<int(void)>::n==0 ? 42:50;}

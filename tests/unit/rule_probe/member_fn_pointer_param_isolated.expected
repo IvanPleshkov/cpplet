@@ -1,6 +1,3 @@
-[fire] member-func-pointer-param parent=ParenGroup pos=4 consumed=3 -> ParamDecl
-[fire] member-func-pointer-param parent=ParenGroup pos=5 consumed=4 -> ParamDecl
-[fire] member-func-pointer-param parent=ParenGroup pos=4 consumed=4 -> ParamDecl
 (Root
   (ClassDecl struct
     (NameRef S)
@@ -23,13 +20,12 @@
       (NameRef S))
     (NameRef s)
     (TokenPunct ,)
-    (ParamDecl
-      (MemberPointerType
-        (FunctionType
-          (BuiltinType int)
-          (ParamList))
-        (NameRef S))
-      (NameRef f)))
+    (MemberPointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList))
+      (NameRef S))
+    (NameRef f))
   (TokenPunct ;)
   (BuiltinType int)
   (NameRef cv_tail)
@@ -39,13 +35,12 @@
         (NameRef S)))
     (NameRef s)
     (TokenPunct ,)
-    (ParamDecl
-      (MemberPointerType
-        (FunctionType const
-          (BuiltinType int)
-          (ParamList))
-        (NameRef S))
-      (NameRef f)))
+    (MemberPointerType
+      (FunctionType const
+        (BuiltinType int)
+        (ParamList))
+      (NameRef S))
+    (NameRef f))
   (TokenPunct ;)
   (BuiltinType int)
   (NameRef nx_tail)
@@ -54,13 +49,12 @@
       (NameRef S))
     (NameRef s)
     (TokenPunct ,)
-    (ParamDecl
-      (MemberPointerType
-        (FunctionType noexcept
-          (BuiltinType int)
-          (ParamList))
-        (NameRef S))
-      (NameRef f)))
+    (MemberPointerType
+      (FunctionType noexcept
+        (BuiltinType int)
+        (ParamList))
+      (NameRef S))
+    (NameRef f))
   (TokenPunct ;)
   (BuiltinType int)
   (NameRef unnamed)

@@ -1,0 +1,4 @@
+// Declarator batch: #1805. Success is 42; failures start at 50.
+int g[3] = {1, 2, 42};
+auto tr() -> int (&)[3] { return g; }
+int main() { return tr()[2]; }

@@ -1,0 +1,3 @@
+// Declarator batch: #1806. Success is 42; failures start at 50.
+void gm(int (&m)[2][3]) { m[1][2] = 42; }
+int main() { int a[2][3] = {}; gm(a); return a[1][2]; }

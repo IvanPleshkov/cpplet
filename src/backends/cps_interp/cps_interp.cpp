@@ -4665,6 +4665,19 @@ private:
                 case Ctrl::KDerefPlace: {
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
+                    // An array and its first element have the same
+                    // address, but distinct interpreter cells. Casting
+                    // the decayed element pointer back to that array
+                    // must recover its object cell before subscripting.
+                    Value* root = reg_.obj_root();
+                    if (c.type && c.type->kind == TypeKind::Array
+                        && root && root->type == c.type && reg_.obj_off() == 0) {
+                        auto* elems = get_list_if(&root->payload);
+                        if (elems && elems->data() == *p) {
+                            reg_place_ = Place{root, root, 0};
+                            break;
+                        }
+                    }
                     reg_place_ = place_at(*p, reg_); break;
                 }
                 case Ctrl::KReadPlace:
@@ -6771,6 +6784,7 @@ private:
             case IrKind::UnaryOp:
                 if (n.un_op == UnOp::Deref) {
                     Ctrl k = mk(Ctrl::KDerefPlace);
+                    k.type = n.type;
                     push(std::move(k)); push(ev(n.children[0].get())); return;
                 }
                 // A Reference-typed `AddrOf` is `bind_ref`'s synthetic

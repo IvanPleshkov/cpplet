@@ -1,0 +1,4 @@
+// Declarator batch: #1463. Success is 42; failures start at 50.
+long long idll(long long x) { return x + 1; }
+template<class T> struct Box { T (*fp)(T); T run(T s) const { return this->fp(s); } };
+int main() { Box<long long> b{idll}; return b.run(41) == 42 ? 42 : 50; }

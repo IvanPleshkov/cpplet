@@ -207,6 +207,25 @@ void walk(Node& n, Scope* current, bool in_void_fn, SymbolTable& st,
     Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
 
+    if (n.kind == NodeKind::FunctionType && n.children.size() >= 2
+        && n.children[1] && n.children[1]->kind == NodeKind::ParamList) {
+        const Node& params = *n.children[1];
+        for (const auto& p : params.children) {
+            if (!p || p->kind != NodeKind::ParamDecl || p->children.empty()) continue;
+            const Node* t = p->children[0].get();
+            bool qualified = false;
+            while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+                qualified = true;
+                t = t->children[0].get();
+            }
+            if (is_void_type(t) && (params.children.size() != 1
+                || p->children.size() != 1 || qualified || p->is_pack)) {
+                diag.error(loc_of(*p),
+                    "parameter of type 'void' must be the only unnamed parameter");
+            }
+        }
+    }
+
     // [stmt.return]/2 — `return expr;` in a void function.
     if (in_void_fn && n.kind == NodeKind::ReturnStmt && !n.children.empty()
         && n.children[0]

@@ -2193,6 +2193,45 @@ std::string apply_cv_to_spelling(std::string inner, CvSet add) {
     return q;
 }
 
+// [dcl.fct]/5: parameter type identity discards only TOP-LEVEL cv and
+// adjusts arrays/functions to pointers. Work on the engine's completed
+// spelling so aliases use the same reduction and cv placement as every
+// other type position (apply_cv_to_spelling above).
+bool spell_function_parameter(const Node& n, std::string& out,
+                              const Contract& c, Pos pos) {
+    std::string type;
+    if (!spell_arg_via_hook(n, type, c, pos) || type.empty()) return false;
+    std::string unqualified = type;
+    while (strip_suffix_word(unqualified, "const")
+           || strip_suffix_word(unqualified, "volatile")) {}
+    const char last = unqualified.empty() ? '\0' : unqualified.back();
+    if (last == '*') {
+        type = std::move(unqualified);
+    } else if (last == ']') {
+        // ArrayType spells the outermost dimension last. Preserve all
+        // element qualifiers and inner dimensions when removing it.
+        int depth = 0;
+        for (std::size_t k = type.size(); k-- > 0;) {
+            if (type[k] == ']') ++depth;
+            else if (type[k] == '[' && --depth == 0) {
+                type.erase(k);
+                type += '*';
+                break;
+            }
+        }
+    } else if (last != '&') {
+        std::string function = unqualified;
+        strip_suffix_word(function, "noexcept");
+        if (!function.empty() && function.back() == ')') type += '*';
+        else {
+            while (strip_prefix_word(type, "const")
+                   || strip_prefix_word(type, "volatile")) {}
+        }
+    }
+    out += type;
+    return true;
+}
+
 bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 Pos pos) {
     SpellEntry entry;  // mem2 — see `SpellEntry`
@@ -2820,13 +2859,14 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // `int (M::*)() const` and `int (M::*)()` are two types,
             // two keys. Stamped by the parser's member-pointer
             // declarator rules on the FuncDef carriers. (The exception
-            // spec is NOT spelled yet — #1461 item 3.)
+            // spec is likewise part of identity (#1461).
             const auto close_params = [&]() {
                 out += ')';
                 if (n.keyword_id == KeywordId::Const) out += " const";
                 if (n.is_volatile_method) out += " volatile";
                 if (n.punct_id == PunctuatorId::Amp) out += " &";
                 else if (n.punct_id == PunctuatorId::LogicalAnd) out += " &&";
+                if (n.is_noexcept) out += " noexcept";
             };
             out += '(';
             if (n.children.size() >= 2 && n.children[1]
@@ -2856,7 +2896,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     if (pc->children.empty() || !pc->children[0]) continue;
                     if (!first) out += ", ";
                     first = false;
-                    if (!spell_arg_via_hook(*pc->children[0], out, c, pos)) {
+                    if (!spell_function_parameter(*pc->children[0], out, c, pos)) {
                         return false;
                     }
                 }

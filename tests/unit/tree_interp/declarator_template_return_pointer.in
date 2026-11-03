@@ -1,0 +1,4 @@
+// Declarator batch: #1772. Success is 42; failures start at 50.
+template <class T> struct V { int k = 42; };
+V<int> mk() { return V<int>{}; }
+int main() { V<int> (*fp)() = &mk; return fp().k; }

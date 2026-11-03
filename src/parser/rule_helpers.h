@@ -961,6 +961,11 @@ inline bool ends_requires_clause(const Node& parent, std::size_t term_idx) {
 // the `&` stayed raw and ctor-def took `set(U u) {…}` as a CONSTRUCTOR).
 inline bool left_is_expr_operand(const Node& parent, std::size_t i,
                                  const Node* prev) {
+    // A linkage language string is a declaration specifier, not the
+    // left operand of the pointer/reference in `extern "C++" T* f()`.
+    if (prev && prev->kind == NodeKind::StringLit
+        && is_decl_scope_kind(parent.kind)
+        && is_kw(peek(parent, i, -2), KeywordId::Extern)) return false;
     return prev && is_expr_kind(prev->kind)
         && !ends_requires_clause(parent, index_alive_offset(parent, i, -1));
 }

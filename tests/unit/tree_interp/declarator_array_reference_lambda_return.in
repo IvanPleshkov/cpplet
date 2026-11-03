@@ -1,0 +1,2 @@
+// Declarator batch: #1805. Success is 42; failures start at 50.
+int g[3]={1,2,42}; int main(){auto f=[]()->int(&)[3]{return g;};return f()[2];}

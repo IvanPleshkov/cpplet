@@ -1,0 +1,4 @@
+// Declarator batch: #1810. Success is 42; failures start at 50.
+struct P { int v; };
+P (&pp(P (&a)[2], int k))[2] { a[0].v = k; return a; }
+int main() { P a[2] = {}; return pp(a, 42)[0].v; }

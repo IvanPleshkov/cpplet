@@ -34,14 +34,13 @@ std::string_view template_param_name(const Node& p) {
     }
 }
 
-// Parameter names of a TemplateParamList, in order. Empty vector when
-// any parameter is unnamed or a pack (a pack can't be restated as a
-// bare `C<Ts>` qualifier anyway).
+// Member template parameter names, in order, for renaming a definition
+// into its declaration. Packs participate in renaming just like a
+// scalar parameter; the class-owner matcher uses HeadParams instead.
 std::vector<std::string_view> param_names(const Node& tpl) {
     std::vector<std::string_view> out;
     for (const auto& p : tpl.children) {
         if (!p) return {};
-        if (p->is_pack) return {};
         const std::string_view n = template_param_name(*p);
         if (n.empty()) return {};
         out.push_back(n);
@@ -616,7 +615,7 @@ void carry_default_args(Node& decl, Node& def) {
 // parameter. Matched on name + template-parameter arity + function
 // arity; anything short of a unique hit leaves the definition alone.
 bool find_member_template_target(Node& body, const Node& name,
-                                 std::size_t nparams, std::size_t ntparams,
+                                 std::size_t nparams, const Node& template_params,
                                  Slot& out,
                                  std::vector<std::string_view>& mem_names_out) {
     Slot found;
@@ -627,7 +626,15 @@ bool find_member_template_target(Node& body, const Node& name,
         if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
         std::vector<std::string_view> here = param_names(*d->children[0]);
-        if (here.size() != ntparams) continue;
+        if (here.size() != template_params.children.size()) continue;
+        bool same_head = true;
+        for (std::size_t k = 0; k < here.size(); ++k) {
+            const Node* a = d->children[0]->children[k].get();
+            const Node* b = template_params.children[k].get();
+            if (!a || !b || a->kind != b->kind || a->is_pack != b->is_pack)
+                same_head = false;
+        }
+        if (!same_head) continue;
         Slot slot;
         if (!inner_decl_slot(d->children, 1, slot)) continue;
         const Node* fn = slot.node();
@@ -720,7 +727,7 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     std::vector<std::string_view> mem_to;
     if (!find_member_template_target(*body, *qn.children[member_idx],
                                      param_count(def),
-                                     mem_from.size(), target, mem_to)) {
+                                     *mem.children[0], target, mem_to)) {
         return false;
     }
 

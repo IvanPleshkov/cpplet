@@ -1,0 +1,343 @@
+#include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
+#include "parser/rule_helpers.h"
+#include "parser/skeleton_internal.h"
+
+#include <vector>
+
+using namespace rules;
+
+namespace {
+
+// Decode [dcl.decl] before expression rewriting consumes (*name) as
+// a call operand. A derivation is replayed from the base type towards
+// the name: suffixes right-to-left, then the parenthesised declarator.
+// The plan borrows nodes and never mutates the input on a failed match.
+struct Step {
+    NodeKind kind;
+    const Node* source;
+    const Node* owner = nullptr;
+    bool is_const = false;
+    bool is_volatile = false;
+    bool is_noexcept = false;
+    PunctuatorId ref = PunctuatorId::Invalid;
+    const Node* trailing_return = nullptr;
+};
+
+struct Declarator {
+    std::vector<Step> steps;
+    const Node* name = nullptr;
+    bool grouped = false;
+};
+
+using Nodes = std::vector<const Node*>;
+
+Nodes live_children(const Node& n) {
+    Nodes r;
+    for (const auto& c : n.children) if (c) r.push_back(c.get());
+    return r;
+}
+
+bool ptr_op(const Node* n) {
+    return is_punct(n, PunctuatorId::Star)
+        || is_punct(n, PunctuatorId::Amp)
+        || is_punct(n, PunctuatorId::LogicalAnd);
+}
+
+bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth) {
+    if (depth > 32) return false;
+    std::vector<Step> prefix;
+    while (at < ns.size()) {
+        const Node* op = ns[at];
+        const Node* owner = nullptr;
+        if (at + 2 < ns.size() && is_type_kind(op->kind)
+            && is_punct(ns[at + 1], PunctuatorId::ScopeResolution)
+            && is_punct(ns[at + 2], PunctuatorId::Star)) {
+            owner = op;
+            at += 2;
+            op = ns[at];
+        }
+        if (!ptr_op(op)) break;
+        Step step{owner ? NodeKind::MemberPointerType
+                        : is_punct(op, PunctuatorId::Star)
+                            ? NodeKind::PointerType : NodeKind::ReferenceType, op};
+        step.owner = owner;
+        ++at;
+        while (at < ns.size() && (is_kw(ns[at], KeywordId::Const)
+                                  || is_kw(ns[at], KeywordId::Volatile))) {
+            if (is_kw(ns[at], KeywordId::Const)) step.is_const = true;
+            else step.is_volatile = true;
+            ++at;
+        }
+        prefix.push_back(step);
+    }
+    Declarator inner;
+    if (at < ns.size() && (ns[at]->kind == NodeKind::NameRef
+                           || ns[at]->kind == NodeKind::QualifiedName)) {
+        inner.name = ns[at++];
+    } else if (at < ns.size() && ns[at]->kind == NodeKind::ParenGroup) {
+        const Nodes children = live_children(*ns[at]);
+        // A grouping paren starts with ptr-operators (or another
+        // grouping paren), never a parameter's decl-specifiers.
+        const bool group = !children.empty()
+            && (ptr_op(children[0]) || children[0]->kind == NodeKind::ParenGroup
+                || (children.size() >= 3 && is_type_kind(children[0]->kind)
+                    && is_punct(children[1], PunctuatorId::ScopeResolution)
+                    && is_punct(children[2], PunctuatorId::Star)));
+        if (group) {
+            std::size_t sub = 0;
+            if (!decode(children, sub, inner, depth + 1)
+                || sub != children.size()) return false;
+            inner.grouped = true;
+            ++at;
+        }
+    }
+    std::vector<Step> suffix;
+    while (at < ns.size()) {
+        const Node* n = ns[at];
+        if (n->kind == NodeKind::BracketGroup) {
+            suffix.push_back(Step{NodeKind::ArrayType, n});
+            ++at;
+        } else if (n->kind == NodeKind::ParenGroup) {
+            Step step{NodeKind::FunctionType, n};
+            ++at;
+            while (at < ns.size()) {
+                const Node* q = ns[at];
+                if (is_kw(q, KeywordId::Const)) step.is_const = true;
+                else if (is_kw(q, KeywordId::Volatile)) step.is_volatile = true;
+                else if (is_punct(q, PunctuatorId::Amp)
+                         || is_punct(q, PunctuatorId::LogicalAnd)) step.ref = q->punct_id;
+                else if (is_kw(q, KeywordId::Noexcept)) {
+                    // Leave conditional exception specifications to the
+                    // existing exception-spec parser until folded.
+                    if (at + 1 < ns.size() && ns[at + 1]->kind == NodeKind::ParenGroup)
+                        return false;
+                    step.is_noexcept = true;
+                } else break;
+                ++at;
+            }
+            if (at + 1 < ns.size() && is_punct(ns[at], PunctuatorId::Arrow)
+                && is_type_kind(ns[at + 1]->kind)) {
+                step.trailing_return = ns[at + 1];
+                at += 2;
+            }
+            suffix.push_back(step);
+        } else break;
+    }
+    if (prefix.empty() && suffix.empty() && !inner.name && !inner.grouped) return false;
+    out.name = inner.name;
+    out.grouped = inner.grouped;
+    out.steps.insert(out.steps.end(), prefix.begin(), prefix.end());
+    out.steps.insert(out.steps.end(), suffix.rbegin(), suffix.rend());
+    out.steps.insert(out.steps.end(), inner.steps.begin(), inner.steps.end());
+    return true;
+}
+
+NodePtr parameters(const Node& source) {
+    auto pg = deep_copy(source);
+    pg->is_pack = true;
+    // The enclosing declarator supplies the parameter context which
+    // prefold cannot infer from a name inside (*C::f(...)). Reuse the
+    // actual type composers and parameter rule, including T*& and packs.
+    skel::compose_types_at_scope(*pg);
+    pg->children.compact();
+    if (pg->children.empty()) return fresh(NodeKind::ParamList, *pg, *pg);
+    if (pg->children.size() == 1 && pg->children[0]->kind == NodeKind::ParamList)
+        return take_param_list_from(*pg);
+    static const RulePtr rule = make_param_list_rule();
+    auto result = rule->apply(*pg, 0);
+    if (!result.replacement || result.consumed != pg->children.size()) return nullptr;
+    pg->children.clear();
+    pg->children.push_back(std::move(result.replacement));
+    return take_param_list_from(*pg);
+}
+
+NodePtr derive(const Node& base, const Declarator& d) {
+    NodePtr type = deep_copy(base);
+    for (const Step& s : d.steps) {
+        auto next = fresh(s.kind, *type, *s.source);
+        if (s.kind == NodeKind::FunctionType) {
+            auto params = parameters(*s.source);
+            if (!params) return nullptr;
+            next->children.push_back(s.trailing_return ? deep_copy(*s.trailing_return)
+                                                       : std::move(type));
+            next->children.push_back(std::move(params));
+            if (s.is_const) next->keyword_id = KeywordId::Const;
+            next->is_volatile_method = s.is_volatile;
+            next->is_noexcept = s.is_noexcept;
+            next->punct_id = s.ref;
+        } else {
+            next->children.push_back(std::move(type));
+            if (s.kind == NodeKind::ReferenceType) next->punct_id = s.source->punct_id;
+            if (s.owner) next->children.push_back(deep_copy(*s.owner));
+            if (s.kind == NodeKind::ArrayType) {
+                auto bound = deep_copy(*s.source);
+                bound->children.compact();
+                if (bound->children.size() == 1) {
+                    next->children.push_back(std::move(bound->children[0]));
+                } else if (!bound->children.empty()) {
+                    // Keep the complete expression for the normal
+                    // fixpoint; never discard all but the first token.
+                    bound->kind = NodeKind::ParenExpr;
+                    next->children.push_back(std::move(bound));
+                }
+            }
+            for (KeywordId cv : {KeywordId::Const, KeywordId::Volatile}) {
+                if ((cv == KeywordId::Const && !s.is_const)
+                    || (cv == KeywordId::Volatile && !s.is_volatile)) continue;
+                auto qualified = fresh(NodeKind::QualifiedType, *next, *next);
+                qualified->keyword_id = cv;
+                qualified->children.push_back(std::move(next));
+                next = std::move(qualified);
+            }
+        }
+        type = std::move(next);
+    }
+    return type;
+}
+
+class GroupedDeclaratorRule : public Rule {
+public:
+    std::string_view name() const override { return "grouped-declarator"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root || k == NodeKind::NamespaceBody
+            || k == NodeKind::ClassBody || k == NodeKind::Block
+            || k == NodeKind::ParenGroup;
+    }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* base = peek(p, i);
+        if (!base || !is_type_kind(base->kind)) return {};
+        const Node* second = peek(p, i, 1);
+        if (!second || (!ptr_op(second) && second->kind != NodeKind::ParenGroup)) return {};
+        int group_offset = 1;
+        while (ptr_op(peek(p, i, group_offset))) ++group_offset;
+        const Node* group = peek(p, i, group_offset);
+        if (!group || group->kind != NodeKind::ParenGroup) return {};
+        Nodes ns;
+        std::vector<std::size_t> indices;
+        for (std::size_t k = i + 1; k < p.children.size(); ++k) {
+            const Node* n = p.children[k].get();
+            if (!n) continue;
+            ns.push_back(n);
+            indices.push_back(k);
+            if (is_punct(n, PunctuatorId::Semicolon) || is_punct(n, PunctuatorId::Assign)
+                || is_punct(n, PunctuatorId::Comma) || is_punct(n, PunctuatorId::Greater)
+                || is_punct(n, PunctuatorId::RightShift) || n->kind == NodeKind::Block
+                || n->kind == NodeKind::TryStmt) break;
+        }
+        Declarator d;
+        std::size_t count = 0;
+        if (!decode(ns, count, d, 0) || d.steps.empty()) return {};
+        bool has_suffix = false, has_pointer = false;
+        for (const Step& step : d.steps)
+            if (step.kind == NodeKind::FunctionType || step.kind == NodeKind::ArrayType)
+                has_suffix = true;
+            else has_pointer = true;
+        // A nameless (*) / (&) is unambiguously an abstract declarator
+        // even without a suffix, e.g. the cast `(int (*))(p)`.
+        if (!has_suffix && (d.name || !d.grouped)) return {};
+        if (d.grouped && !has_pointer) return {}; // T value((a, b)).
+        if (d.grouped && (d.name || has_suffix)) {
+            const Node* after_group = peek(p, i, group_offset + 1);
+            if (!after_group || (after_group->kind != NodeKind::ParenGroup
+                                && after_group->kind != NodeKind::BracketGroup))
+                return {}; // f(&a[n]) has no declarator suffix outside its group.
+        }
+        const Node* term = count < ns.size() ? ns[count] : nullptr;
+        const Node* prev = peek_prev_alive(p, i);
+        if (!d.grouped) {
+            // A bare function type is only claimed in a template type
+            // argument, with parameter evidence beyond a call's names.
+            if (d.name || (!is_punct(prev, PunctuatorId::Less)
+                           && !is_punct(prev, PunctuatorId::Comma))) return {};
+            const auto enclosing = angle::find_enclosing_angle(
+                p, i, angle::kBackBinaryOpPrecedence);
+            if (!enclosing.found || !angle::head_matches(
+                    enclosing.head, angle::kHeadNameQualifiedOrTemplateId)) return {};
+            if (!term || (!is_punct(term, PunctuatorId::Greater)
+                          && !is_punct(term, PunctuatorId::RightShift)
+                          && !is_punct(term, PunctuatorId::Comma))) return {};
+            const Step& fn = d.steps.back();
+            if (fn.kind != NodeKind::FunctionType) return {};
+            const Nodes args = live_children(*fn.source);
+            if (base->kind == NodeKind::NameRef
+                && base->text.size() > 1 && base->text[0] == '_'
+                && base->text[1] == '_') return {};
+            bool type_evidence = false;
+            for (const Node* arg : args)
+                if ((is_type_kind(arg->kind) && !is_expr_kind(arg->kind))
+                    || arg->kind == NodeKind::ParamList
+                    || arg->kind == NodeKind::ParamDecl
+                    || is_kw(arg, KeywordId::Const)
+                    || is_kw(arg, KeywordId::Volatile)) type_evidence = true;
+            if (!type_evidence) return {}; // g(M, K) is also an NTTP call.
+        }
+        const bool param_context = p.kind == NodeKind::ParenGroup && p.is_pack;
+        if (d.name) {
+            // Decl-specifier boundary AND declaration continuation.
+            // A call such as consume(T(*p)(x)) must remain an expression.
+            bool boundary = left_is_declaration_boundary(prev)
+                || is_kw(prev, KeywordId::Typedef) || (prev && prev->kind == NodeKind::AccessSpec);
+            if (param_context) boundary = !prev || is_punct(prev, PunctuatorId::Comma);
+            if (!boundary || (p.kind == NodeKind::ParenGroup && !param_context)) return {};
+            if (p.kind == NodeKind::Block && is_punct(term, PunctuatorId::Semicolon)
+                && (base->kind == NodeKind::NameRef || base->kind == NodeKind::QualifiedName)) {
+                bool type_evidence = false;
+                for (const Step& step : d.steps) {
+                    if (step.kind != NodeKind::FunctionType) continue;
+                    for (const auto& a : step.source->children)
+                        if (a && ((is_type_kind(a->kind) && !is_expr_kind(a->kind))
+                                  || a->kind == NodeKind::ParamList
+                                  || a->kind == NodeKind::ParamDecl)) type_evidence = true;
+                }
+                if (!type_evidence) return {}; // h(&x)(y); / h(*x)[n];
+            }
+            if (!term && !param_context) return {};
+            if (term && !(is_punct(term, PunctuatorId::Assign)
+                           || is_punct(term, PunctuatorId::Semicolon)
+                           || (param_context && is_punct(term, PunctuatorId::Comma))
+                           || term->kind == NodeKind::Block
+                           || term->kind == NodeKind::TryStmt)) return {};
+            // The multi-declarator rules retain the original base type
+            // for the following declarator. Do not hand them a derived
+            // pointer-to-function type as that base (`int (*p)(), n`).
+            if (!param_context && is_punct(term, PunctuatorId::Assign)) {
+                for (std::size_t k = indices[count] + 1; k < p.children.size(); ++k) {
+                    const Node* n = p.children[k].get();
+                    if (is_punct(n, PunctuatorId::Semicolon)) break;
+                    if (is_punct(n, PunctuatorId::Comma)) return {};
+                }
+            }
+        }
+        auto type = derive(*base, d);
+        if (!type) return {};
+        RuleResult r;
+        r.consumed = indices[count - 1] + 1 - i;
+        if (d.name && type->kind == NodeKind::FunctionType) {
+            const bool body = term && (term->kind == NodeKind::Block || term->kind == NodeKind::TryStmt);
+            if (!body && !is_punct(term, PunctuatorId::Semicolon)) return {};
+            auto fn = fresh(body ? NodeKind::FuncDef : NodeKind::FuncDecl, *base, *term);
+            fn->keyword_id = type->keyword_id;
+            fn->punct_id = type->punct_id;
+            fn->is_volatile_method = type->is_volatile_method;
+            fn->is_noexcept = type->is_noexcept;
+            fn->children.push_back(std::move(type->children[0]));
+            fn->children.push_back(deep_copy(*d.name));
+            fn->children.push_back(std::move(type->children[1]));
+            if (body) fn->children.push_back(deep_copy(*term));
+            r.consumed = indices[count] + 1 - i;
+            r.replacement = std::move(fn);
+        } else {
+            r.replacement = std::move(type);
+            if (d.name) r.trailing = deep_copy(*d.name);
+        }
+        return r;
+    }
+};
+
+} // namespace
+
+RulePtr make_grouped_declarator_rule() {
+    return std::make_unique<GroupedDeclaratorRule>();
+}

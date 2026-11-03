@@ -1,16 +1,3 @@
-[fire] func-call parent=ParenGroup pos=1 consumed=2 -> CallExpr
-[fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
-[fire] param-list parent=ParenGroup pos=0 consumed=2 -> ParamList
-[fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
-[fire] func-call parent=ParenGroup pos=3 consumed=2 -> CallExpr
-[fire] unary-prefix parent=ParenGroup pos=2 consumed=2 -> UnaryOp
-[fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
-[fire] param-list parent=ParenGroup pos=0 consumed=1 -> ParamList
-[fire] paren-expr parent=Root pos=5 consumed=1 -> ParenExpr
-[fire] paren-expr parent=Root pos=18 consumed=1 -> ParenExpr
-[fire] func-pointer-return-decl parent=Root pos=4 consumed=4 -> FuncDecl
-[fire] func-pointer-return-decl parent=Root pos=8 consumed=4 -> FuncDecl
-[fire] func-pointer-return-decl parent=Root pos=12 consumed=5 -> FuncDecl
 (Root
   (ClassDecl struct
     (NameRef S)
@@ -51,12 +38,11 @@
       (NameRef S))
     (NameRef take)
     (ParamList))
-  (BuiltinType int)
-  (ParenExpr
-    (UnaryOp *
-      (NameRef plain)))
-  (ParenGroup pack
-    (ParamList
-      (ParamDecl
-        (BuiltinType int))))
-  (TokenPunct ;))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef plain)))

@@ -1,0 +1,6 @@
+// Declarator batch: #1956. Success is 42; failures start at 50.
+struct C {};
+int inc(int v) { return v + 1; }
+struct L { int (*f7(C*&))(int); };
+int (*L::f7(C*&))(int) { return inc; }
+int main() { L l; C* p = nullptr; return l.f7(p)(41); }

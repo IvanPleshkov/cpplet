@@ -1,0 +1,3 @@
+// Declarator batch: #2007. Success is 42; failures start at 50.
+template<class F> struct K { static const int v = 42; };
+int main() { return K<const int&(const int&)>::v; }

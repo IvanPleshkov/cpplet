@@ -1,31 +1,7 @@
-// Per-rule probe (#322) for `nested-func-pointer-decl` (#858), the rule
-// that folds a DOUBLY-nested function-pointer declarator —
-// `int (*(*f())())(int);` and its variable spelling
-// `int (*(*h)())(int);`.
-//
-// Like `func_pointer_return_decl_isolated`, the rule under test cannot
-// be probed alone: its input does not exist until the expression rules
-// have shaped the declarator group. `--rule=` names the minimal
-// enabling set, plus the TWO single-level owners of the family, because
-// what this golden is really about is the boundary between the three:
-//
-//   func-pointer-decl        owns `int (*p)(int);`      (bare name)
-//   func-pointer-return-decl owns `int (*pick())(int);` (name + own params)
-//   nested-func-pointer-decl owns everything where the slot holds
-//                            ANOTHER declarator group
-//
-// The new rule's gate is the exact complement of the other two: it
-// requires a grouping paren INSIDE the declarator group (`groups >= 2`
-// in the decoder). The trace below is the proof — every single-level
-// declaration is claimed by its existing owner and every nested one by
-// the new rule, with no overlap. Registration order (nested last)
-// therefore cannot change what the first two claim.
-//
-// Note the firing ORDER of the last five lines: priority-first means
-// the two single-level owners drain their matches before the nested
-// rule gets a turn, and each declaration is claimed exactly once, by
-// exactly one of the three (`consumed=4` each — base type, declarator
-// group, trailing paren, `;`).
+// #858 / #1463: the skeleton's grouped-declarator composer owns raw
+// single and doubly nested declarators. The selected legacy fixpoint
+// rules must not fire again. Pin both variable and return positions,
+// with each function's parameters attached to the correct level.
 
 int (*plain)(int);
 int (*pick())(int);

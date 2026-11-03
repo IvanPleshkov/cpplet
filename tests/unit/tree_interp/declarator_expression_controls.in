@@ -1,0 +1,7 @@
+// Declarator batch: #1463 expression controls. Success is 42; failures start at 50.
+int g(int n){return n+1;} using F=int(*)(int);
+F h(int*){return g;}
+int calls=0; void consume(int*){++calls;}
+int main(){int a[2]={1,2}; int y=41; h(&a[0])(y); consume(&a[1]);
+if(calls!=1)return 50; if(h(&a[0])(y)!=42)return 51;
+int *p=a; int n=0; n=2 * *p; if(n!=2)return 52; return 42;}

@@ -1,0 +1,11 @@
+struct M { int im() const; int (&row() const)[3]; static void (*factory(int))(int); };
+int* (*fp)(int*);
+extern int (*&rfp)(int);
+extern int (&matrix)[2][3];
+int (M::*members[2])() const;
+auto (M::*trailing)() const -> int;
+void (*M::factory(int))(int) { return nullptr; }
+template<class F> struct S {};
+extern const S<int(*)(int,long)>& callbacks;
+using Fn = const int&(*)(const int&);
+auto row() -> int(&)[3];

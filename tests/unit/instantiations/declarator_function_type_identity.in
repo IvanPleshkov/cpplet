@@ -1,0 +1,13 @@
+// #1461: canonical keys merge adjusted parameter types, but retain
+// ellipsis, noexcept and reference cv. Behaviour is pinned separately.
+template<class T> struct W {};
+W<int(*)(int)> plain;
+W<int(*)(const int)> same;
+W<int(*)(int, ...)> variadic;
+W<int(*)(int) noexcept> nonthrowing;
+W<int(int[3])> array;
+W<int(int*)> adjusted;
+W<int(void)> empty;
+W<int()> empty_same;
+W<int(const int&)> cref;
+W<int(int&)> ref;

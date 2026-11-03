@@ -1,0 +1,3 @@
+// Declarator batch: #1810. Success is 42; failures start at 50.
+template<class T,int N> T (&two(T (&a)[N], int k))[N]{a[0]=k;return a;}
+int main(){int a[2]={}; return two(a,42)[0];}

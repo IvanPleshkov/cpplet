@@ -57,6 +57,7 @@ RulePtr make_unary_logical_sign_rule();
 RulePtr make_postfix_inc_dec_rule();
 RulePtr make_subscript_expr_rule();
 RulePtr make_lambda_expr_rule();
+RulePtr make_grouped_declarator_rule();
 RulePtr make_func_pointer_decl_rule();
 RulePtr make_func_pointer_type_rule();
 // Skeleton-composer twin: declines a parameter group `param-list` /

@@ -1,0 +1,3 @@
+// Declarator batch: #1956. Success is 42; failures start at 50.
+template<class... T> int count(T*&... p){return sizeof...(T);}
+int main(){int a=0;long b=0;int* x=&a;long* y=&b;return count(x,y)==2 ? 42:50;}

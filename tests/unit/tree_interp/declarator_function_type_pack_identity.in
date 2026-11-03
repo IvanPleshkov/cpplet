@@ -1,0 +1,4 @@
+// Declarator batch: #1461. Success is 42; failures start at 50.
+template<class T> int tick(){static int n=0;return ++n;}
+template<class... A> int via(){return tick<int(A...)>();}
+int main(){if(via<int,long>()!=1)return 50;if(tick<int(int,long)>()!=2)return 51;return 42;}

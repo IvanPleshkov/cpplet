@@ -1,0 +1,2 @@
+// Declarator batch: #2007. Success is 42; failures start at 50.
+struct M{int f()const{return 42;}}; int main(){M m;return (m.*((int(M::*)()const)&M::f))();}

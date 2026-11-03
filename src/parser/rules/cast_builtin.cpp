@@ -57,7 +57,8 @@ bool is_type_spec_leaf(const Node& n) {
 // rule.
 bool is_decorated_named_type_spec(const Node& n, bool at_root) {
     const bool decorated = n.kind == NodeKind::PointerType
-                        || n.kind == NodeKind::ReferenceType;
+                        || n.kind == NodeKind::ReferenceType
+                        || n.kind == NodeKind::MemberPointerType;
     if (!decorated && !(!at_root && n.kind == NodeKind::QualifiedType)) {
         return false;
     }

@@ -1,51 +1,7 @@
-// Per-rule probe (#322) for `func-pointer-return-decl` (#850), the rule
-// that folds a function whose RETURN type is a function pointer /
-// pointer-to-member-function — `int (*pick())(int)`.
-//
-// Unlike `member_fn_pointer_param_isolated`, the rule under test cannot
-// be probed ALONE: its input does not exist until four main-fixpoint
-// rules have run over the declarator group. `--rule=` therefore names
-// the minimal enabling set, and the last three lines of the trace are
-// the only firings this test is about:
-//
-//   func-call    folds `pick ( )` → CallExpr(pick, ArgList)
-//   unary-prefix folds `* CallExpr` / `* NameRef` → UnaryOp(*, …)
-//   paren-expr   lifts a single-Expr ParenGroup → ParenExpr
-//   param-list   folds the SPLIT spelling's own parameter list; without
-//                it `choose`'s `(int n)` reaches the rule as two raw
-//                siblings and `take_param_list_from` keeps only the
-//                type, which would make the golden lie about arity
-//
-// (Run `--rule=func-pointer-return-decl` alone and the declarator stays
-// the raw `ParenGroup{*, pick, ParenGroup}` the pre-fold sweep produced,
-// so the rule correctly does nothing — the "its input never arrived"
-// case src/parser/README.md warns about.)
-//
-// What the goldens pin, in order:
-//
-//   pick   — the #850 repro. `func-call` claims the empty own-parameter
-//            list, so the declarator reaches the rule as
-//            ParenExpr{UnaryOp(*, CallExpr(pick, ArgList))} and
-//            `consumed=4` covers base type + declarator + trailing
-//            paren + `;`.
-//   choose — a declarator inside the own-parameter list makes
-//            `func-call` decline, so the SPLIT spelling
-//            ParenGroup{UnaryOp(*, choose), ParenGroup{…}} arrives
-//            instead. Same rule, same product.
-//   take   — the member spelling: the group gains a `S ::` prefix and
-//            the product's return type is a MemberPointerType.
-//            `consumed=5` includes the trailing `const`, which belongs
-//            to the POINTED-TO function type.
-//   plain  — the declarator `func-pointer-decl` owns (a bare NameRef
-//            inside the `(*…)` slot, no own parameter list). That rule
-//            is deliberately OUT of the set, so the declaration stays
-//            unfolded: the absence of a `func-pointer-return-decl`
-//            firing here is the assertion that the return-position rule
-//            does not poach its sibling's shape. Its trailing `(int)`
-//            does fold to a ParamList — #988 taught `close_frame` that
-//            a paren pair after a `( * Name )` pointer declarator is a
-//            parameter list, so `param-list` claims it even with
-//            `func-pointer-decl` absent.
+// #850 / #1463: skeleton composition owns these raw return declarators.
+// The selected legacy fixpoint rules are fallbacks and must not fire
+// again on the composed types. Pin own parameters, member cv, and the
+// plain pointer variable beside functions returning pointers.
 
 struct S { int v; int get() const; };
 

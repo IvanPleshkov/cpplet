@@ -1,6 +1,6 @@
+[fire] param-list parent=ParenGroup pos=0 consumed=4 -> ParamList
 [fire] binary-op parent=Root pos=8 consumed=3 -> BinaryOp
 [fire] template-id-typed parent=Root pos=4 consumed=8 -> TemplateId
-[fire] func-param-rescue parent=Root pos=2 consumed=1 -> ParenGroup
 [fire] deduction-guide parent=Root pos=0 consumed=13 -> DeductionGuide
 (Root
   (DeductionGuide

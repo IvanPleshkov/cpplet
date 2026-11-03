@@ -8249,6 +8249,56 @@ bool deduce_pattern(const Node& pattern,
         if (p_ellipsis != a_ellipsis) return false;
         const std::size_t pn = p_list.size();
         const std::size_t an = a_list.size();
+        const auto adjusted_parameter = [](const Node& source) -> NodePtr {
+            const Node* t = &source;
+            std::vector<KeywordId> array_cv;
+            for (int depth = 0; depth < 32; ++depth) {
+                if (const Node* alias = value_category::alias_hop_through_pin(t)) {
+                    t = alias;
+                    continue;
+                }
+                if (t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+                    array_cv.push_back(t->keyword_id);
+                    t = t->children[0].get();
+                    continue;
+                }
+                break;
+            }
+            // [dcl.fct]/5 adjusts these parameter types before the
+            // function type participates in deduction. References keep
+            // their referent's qualifiers and array extent intact.
+            if ((t->kind == NodeKind::ArrayType && !t->children.empty())
+                || t->kind == NodeKind::FunctionType) {
+                auto ptr = std::make_unique<Node>();
+                ptr->kind = NodeKind::PointerType;
+                ptr->start_loc = t->start_loc;
+                ptr->end_loc = t->end_loc;
+                auto pointee = deep_copy(t->kind == NodeKind::ArrayType ? *t->children[0] : *t);
+                if (t->kind == NodeKind::ArrayType) {
+                    for (KeywordId cv : array_cv) {
+                        auto q = std::make_unique<Node>();
+                        q->kind = NodeKind::QualifiedType;
+                        q->keyword_id = cv;
+                        q->children.push_back(std::move(pointee));
+                        pointee = std::move(q);
+                    }
+                }
+                ptr->children.push_back(std::move(pointee));
+                return ptr;
+            }
+            return deep_copy(*t);
+        };
+        const auto deduce_parameter = [&](const Node& p, const Node& a) {
+            auto pt = adjusted_parameter(p);
+            auto at = adjusted_parameter(a);
+            const Node* pp = pt.get();
+            const Node* ap = at.get();
+            owned_storage.push_back(std::move(pt));
+            owned_storage.push_back(std::move(at));
+            return deduce_pattern(*pp, *ap, type_param_names, mapping,
+                                  owned_storage, ti, false, strict_partial_spec,
+                                  false, pack_mapping);
+        };
         // Helper: the pack name if a ParamDecl's type is a trailing
         // `PackExpansion(NameRef PackName)` (`Args...`); empty otherwise.
         auto param_pack_name = [](const Node* pd) -> std::string_view {
@@ -8286,11 +8336,7 @@ bool deduce_pattern(const Node& pattern,
                     || pp->children.empty() || ap->children.empty()) {
                     return false;
                 }
-                if (!deduce_pattern(*pp->children[0], *ap->children[0],
-                                     type_param_names, mapping, owned_storage, ti,
-                                     /*arg_is_lvalue=*/false,
-                                     strict_partial_spec,
-                                     /*under_reference=*/false, pack_mapping)) {
+                if (!deduce_parameter(*pp->children[0], *ap->children[0])) {
                     return false;
                 }
             }
@@ -8299,7 +8345,7 @@ bool deduce_pattern(const Node& pattern,
                 const Node* ap = a_list[k];
                 if (!ap || ap->kind != NodeKind::ParamDecl
                     || ap->children.empty() || !ap->children[0]) return false;
-                owned_storage.push_back(deep_copy(*ap->children[0]));
+                owned_storage.push_back(adjusted_parameter(*ap->children[0]));
                 slot.push_back(owned_storage.back().get());
             }
             return true;
@@ -8312,10 +8358,7 @@ bool deduce_pattern(const Node& pattern,
             if (pp->kind != NodeKind::ParamDecl
                 || ap->kind != NodeKind::ParamDecl) return false;
             if (pp->children.empty() || ap->children.empty()) return false;
-            if (!deduce_pattern(*pp->children[0], *ap->children[0],
-                                 type_param_names, mapping, owned_storage, ti,
-                                 /*arg_is_lvalue=*/false, strict_partial_spec,
-                                 /*under_reference=*/false, pack_mapping)) {
+            if (!deduce_parameter(*pp->children[0], *ap->children[0])) {
                 return false;
             }
         }
@@ -9777,13 +9820,16 @@ bool deduce_template_args(const Node& template_decl,
         // the `!= NameRef` check below would reject the whole call.
         const Node* pack_param_type = pd.children[0].get();
         bool pack_via_ref = false;
+        bool pack_via_pointer = false;
         while (pack_param_type
                && (pack_param_type->kind == NodeKind::ReferenceType
-                   || pack_param_type->kind == NodeKind::QualifiedType)
+                   || pack_param_type->kind == NodeKind::QualifiedType
+                   || pack_param_type->kind == NodeKind::PointerType)
                && !pack_param_type->children.empty()) {
             if (pack_param_type->kind == NodeKind::ReferenceType) {
                 pack_via_ref = true;
             }
+            if (pack_param_type->kind == NodeKind::PointerType) pack_via_pointer = true;
             pack_param_type = pack_param_type->children[0].get();
         }
         if (!pack_param_type
@@ -9832,6 +9878,23 @@ bool deduce_template_args(const Node& template_decl,
             // form takes the by-value adjustment, exactly as before.
             inferred = adjust_arg_for_param(call_arg, std::move(inferred),
                                             pd.children[0].get(), st, scope);
+            if (pack_via_pointer) {
+                // Ts*&... deduces the pointee Ts, not the whole C*
+                // argument. Use the ordinary structural deduction for
+                // each element. The overload ranker checks binding
+                // against the expanded concrete parameter afterward.
+                SubstitutionMap element_mapping;
+                if (!deduce_pattern(written_pack_type, *inferred,
+                        type_param_names, element_mapping, owned_storage,
+                        st.target_info(), elem_is_lvalue, false, false, nullptr))
+                    return false;
+                auto bound = element_mapping.find(pack_name);
+                if (bound == element_mapping.end() || !bound->second) return false;
+                auto element = deep_copy(*bound->second);
+                owned_storage.push_back(std::move(element));
+                pack_list.push_back(owned_storage.back().get());
+                continue;
+            }
             if (pack_is_forwarding_ref && inferred) {
                 // [temp.deduct.call]/3, per element: an lvalue argument
                 // binds `Args_i = arg&` (`arg& &&` collapses to `arg&`

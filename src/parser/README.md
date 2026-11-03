@@ -38,6 +38,10 @@ composition), the rule engine owns the parts that need deferred
 resolution (`(T)*x` cast-vs-multiply, `a<b,c>(d)` template-id-vs-
 comparison).
 
+The grouped-declarator composer can also produce a function declaration
+while composing its nested return type, including a block-scope prototype.
+The general declaration walk described above still excludes blocks.
+
 Both phase 2 and phase 3 install a firing through the *same* commit
 path, `commit_rule_result` (rule.h) — mutate the pivot, tombstone the
 consumed window, splice `trailing` / `trailing_extra` (#320). Don't
@@ -79,11 +83,11 @@ post-parse rescue pass `semantics::parser_rescue`
   and rationale in the priority list) and drops it, because the
   skeleton composer covers that shape completely. Leaf-conversion
   rules are dropped automatically via `is_leaf_conversion()`.
-* 132 factories are declared in `rules/all.h`, 128 are registered.
-  The gap is deliberate: `paren-group`, `bracket-group` and `block`
+* Some factories in `rules/all.h` are deliberately not registered:
+  `paren-group`, `bracket-group` and `block`
   were replaced by the pre-fold sweep, and
-  `func-type-template-arg-composer` is instantiated only by the
-  skeleton composer (skeleton_compose.cpp).
+  `func-type-template-arg-composer` and `grouped-declarator` are
+  instantiated only by the skeleton composer (skeleton_compose.cpp).
 * The skeleton composer keeps its **own** ordered array of composer
   rules (`compose_types_at_scope`, skeleton_compose.cpp) — a
   hand-maintained mirror of the same priority intent. Nothing checks
@@ -194,7 +198,14 @@ Two limits worth knowing before you read a probe result as a finding:
   composer set are dispatched inline by the skeleton
   (`skeleton_only()` / `is_leaf_conversion()`), and `[fire]` lines
   cover the fixpoint only — skeleton firings are traced by
-  `CPPLET_SKEL_TRACE=1` instead.
+  `CPPLET_SKEL_TRACE=1` instead. In particular, `grouped-declarator`
+  composes raw nested pointer/reference/member declarators before the
+  expression rules can consume their parentheses. The older
+  `func-pointer-return-decl`, `nested-func-pointer-decl` and
+  `member-func-pointer-param` rules remain fallbacks; no `[fire]` line
+  for them is expected when the skeleton has already built the type.
+  The `*_isolated` pointer-declarator fixtures pin this phase boundary,
+  including preserved parameter lists and member-function qualifiers.
 * With `--no-skeleton` the leaves are never canonicalised, so any rule
   that wants `NameRef` / `IntegerLit` / `BuiltinType` operands finds
   none and correctly does nothing. "Didn't fire" in that mode usually
