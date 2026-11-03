@@ -1308,6 +1308,11 @@ int Compiler::run_pipeline(Stage stop) {
 
     // ---- PRELUDE: ambiguity + dependent-name + reflection/splice folding ----
     STEP("resolve_ambiguous", resolve_ambiguous(st, *root));
+    STEP("validate_resolved_call_arity", validate_resolved_call_arity(st, diagnostics_, *root));
+    if (diagnostics_.has_errors()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
     STEP("mark_dependent_names", mark_dependent_names(st, *root));
     // `fold_reflection_operator` runs before `fold_intrinsics` so that `^^X`
     // operand NameRefs (already resolved by `mark_dependent_names`) propagate
@@ -1702,6 +1707,10 @@ int Compiler::run_pipeline(Stage stop) {
     });
     timed("enforce_consteval_calls", [&] {
         any_folded = semantics::enforce_consteval_calls(*root, *module, backend, diagnostics_) || any_folded;
+    });
+    timed("fold_enum_constants_with_backend", [&] {
+        any_folded = semantics::fold_enum_constants_with_backend(
+            *root, registry, *module, backend, diagnostics_) || any_folded;
     });
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });

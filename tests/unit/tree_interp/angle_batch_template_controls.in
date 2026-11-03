@@ -1,0 +1,28 @@
+// #2263 / #1955 — angle/declarator ambiguity regression.
+template<int A,int B> int f(int x){return A+B+x;}
+template<int A,int B,int C> int h(int x){return A+B+C+x;}
+template<class T> struct W{int n;};
+template<class T> concept Has = requires(W<T> w) { w.n; };
+template<class T> bool requirement() {
+ if constexpr (requires(W<T> w) { w.n; }) return true;
+ else return false;
+}
+template<class T> struct R {
+ int f() && requires (sizeof(T) > 0) { return 42; }
+};
+struct S { public: int* p(int* q) { return q; } };
+template<class T> requires (sizeof(T) > 0) int leading() { return 42; }
+int main(){
+ if(leading<int>()!=42) return 59;
+ if(f<3,4>(35)!=42) return 50;
+ if(h<1,2,3>(36)!=42) return 51;
+ int a=1,b=2,c=3,d=0;
+ if((a<b,c>(d))!=1) return 52;
+ if((a<b,c>(d)&1)!=1) return 53;
+ if((a<b,c, d>(0))!=0) return 54;
+ if(!Has<int> || !requirement<int>()) return 55;
+ if(R<int>{}.f()!=42) return 58;
+ S s; int n=42; if(*s.p(&n)!=42) return 56;
+ for(W<int>* p; false;) return 57;
+ return 42;
+}

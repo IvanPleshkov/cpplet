@@ -1,0 +1,2 @@
+// #2125 — angle/declarator ambiguity regression.
+int main() { int a = 1; return a < int(2) ? 42 : 50; }

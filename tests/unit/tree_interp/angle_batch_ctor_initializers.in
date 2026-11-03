@@ -1,0 +1,7 @@
+// #2263 / #1955 — angle/declarator ambiguity regression.
+template<class T, class U> struct B { int n; B(int x):n(x){} };
+template<class T, class U> struct C { int m; C(int x):m(x){} };
+template<class T, class U> struct D : B<T,U>, C<T,U> {
+ D(int x) noexcept : B<T,U>(x), C<T,U>(x+1) {}
+};
+int main() { D<int,long> d(20); return d.n+d.m==41?42:50; }

@@ -1,0 +1,4 @@
+// #2144 — angle/declarator ambiguity regression.
+template<class T> constexpr int sz_v = int(sizeof(T));
+template<class T> struct S { int v = 0; void f() { v = sz_v<T> / 2; } };
+int main() { S<int> s; s.f(); return s.v == 2 ? 42 : 50; }

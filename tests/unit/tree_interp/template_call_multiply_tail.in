@@ -1,0 +1,3 @@
+// #2263 — angle/declarator ambiguity regression.
+template <int K> int nk(int z) { return K + z; }
+int main() { int z = 1; return nk<3>(z) * 2 + 34; }   // g++ 42

@@ -1,0 +1,7 @@
+// #2125 — angle/declarator ambiguity regression.
+// w108 other bug: a functional cast spelled with a KEYWORD type, `char(-1)`,
+// inside a constexpr static member function body becomes a Placeholder
+// "unsupported statement kind: TokenKw" (static_cast<char>(-1) works).
+// clang 42; cpplet d3d311aa traps.
+struct S { static constexpr bool f() { return char(-1) < char(0) || true; } };
+int main() { return S::f() ? 42 : 50; }

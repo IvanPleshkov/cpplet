@@ -156,6 +156,18 @@ public:
                         in_class_init = in_class_init || !comma_pending;
                         break;
                     }
+                    // A bit-field width is an expression too. Access
+                    // labels have a keyword, not a declarator name,
+                    // immediately before their colon.
+                    if (is_punct(prev, PunctuatorId::Colon)) {
+                        const Node* field = peek(p, k, -2);
+                        const Node* type = peek(p, k, -3);
+                        if (field && field->kind == NodeKind::NameRef
+                            && type && is_type_kind(type->kind)) {
+                            in_class_init = true;
+                            break;
+                        }
+                    }
                     if (is_punct(prev, PunctuatorId::Semicolon)
                         || is_punct(prev, PunctuatorId::LeftBrace)
                         || is_punct(prev, PunctuatorId::RightBrace)) {

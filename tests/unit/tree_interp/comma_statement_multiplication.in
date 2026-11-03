@@ -1,0 +1,6 @@
+// #1097 — angle/declarator ambiguity regression.
+int calls = 0;
+struct M { int n; };
+int operator*(const M& a, int b) { ++calls; return a.n * b; }
+int f(M a, int b) { int r = 0; r = b, a * b; return r; }
+int main() { M a{6}; return f(a, 7) == 7 && calls == 1 ? 42 : 50; }

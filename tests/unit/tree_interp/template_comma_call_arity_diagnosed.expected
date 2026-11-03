@@ -1,0 +1,2 @@
+<unknown>:7:12: error: too few arguments to function 'two': expected 2, have 1
+<unknown>:7:30: error: too many arguments to function 'one': expected 1, have 2

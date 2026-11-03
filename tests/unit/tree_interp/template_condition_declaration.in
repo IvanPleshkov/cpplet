@@ -1,0 +1,17 @@
+// #1577 — a condition declaration still owns its template type.
+#include <optional>
+enum class K { value = 42 };
+std::optional<K> get() { return K::value; }
+int value(K k) { return static_cast<int>(k); }
+using N = int;
+template<class T> struct Box { T n = 42; };
+int main() {
+    Box<N> values[1] = {{42}};
+    int sum = 0;
+    for (Box<N> v : values) sum += v.n;
+    if (sum != 42) return 52;
+    for (Box<N> a, b; false;) return 53;
+    for (std::optional<K> empty; false;) return 50;
+    if (const std::optional<K> k = get()) return value(*k);
+    return 51;
+}

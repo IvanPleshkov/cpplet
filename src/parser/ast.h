@@ -1000,32 +1000,14 @@ struct NodePayload {
     // It lives in the PAYLOAD because an instantiated template body is
     // a COPY of the primary's body and must keep asking for `::f`.
     bool is_global_qualified = false;
-    // #1494 — set on an `Ambiguous` the `cast-unary-ambig` rule built
-    // with a PREFIX operator immediately to its LEFT (`~(T)*q`,
-    // `-(a)*n`). The prefix binds TIGHTER than the `*` / `&` the rule
-    // claims, so only the CAST reading is valid as built
-    // (`~((T)(*q))`, [expr.cast]/4); the VALUE reading needs the
-    // prefix INSIDE the binary node (`(~a)*n`), which the rule cannot
-    // express because the operator sits outside its own match window.
-    // resolver.cpp's walk therefore ROTATES after a value collapse —
-    // `UnaryOp(op, BinaryOp(x, (a), n))` becomes
-    // `BinaryOp(x, UnaryOp(op, (a)), n)`. Payload, because an
-    // instantiated body is a COPY of a pattern that may still carry
-    // the unresolved ambiguity.
-    bool ambig_prefix_left = false;
-    // #2055 — set on the `Ambiguous` `template-id-ambig` builds for
-    // `nm < arg > ( tail )`. Its relational alternative
-    // `(nm < arg) > (tail)` is a closed subtree, but the whole node sits
-    // in the tree where the CALL reading belongs — a postfix-expression,
-    // so every operator around it (`… > (c) - 1`, `x + nm < …`,
-    // `a > nm < …`, `-nm < …`, `… > (c).x`) took the Ambiguous as ONE
-    // operand. resolver.cpp's walk (`settle_rel_chain`) rebuilds after a
-    // relational collapse: the flag stays on the collapsed `>` node, and
-    // the maximal run of relational-or-tighter binary operators around
-    // it is flattened and re-folded by precedence, left-associatively;
-    // the rebuild clears it. A CALL collapse clears it too. Payload,
-    // because an instantiated body is a COPY of a pattern that may still
-    // carry the unresolved node.
+    // #2055 / #2263 — an expression alternative whose precedence must
+    // be rebuilt after lookup. Template/comparison ambiguities stamp the
+    // choice, named-cast ambiguities stamp their binary alternative.
+    // The selected comparison, comma or binary chain occupies the slot
+    // of a postfix/cast expression until resolver.cpp's settle_rel_chain
+    // restores operator precedence across prefix/postfix wrappers. Explicit
+    // ParenExpr nodes are fences. The rebuild clears the stamp; payload
+    // copies preserve it for choices deferred until template instantiation.
     bool ambig_rel_chain = false;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it

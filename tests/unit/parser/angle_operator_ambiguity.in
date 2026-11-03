@@ -1,0 +1,30 @@
+// #1577, #1799, #2125, #2263: preserve choices and operator boundaries.
+using T = int;
+int compare(int a, int b, int c) { return (a < b > c); }
+int comma(int a, int b, int c, int d) { return (a < b, c > (d)); }
+int tail(int a, int b, int c) { return a < b > (c) & 3; }
+int cast(int x, int q, int b, int c) { return x + (T) - q < b > (c); }
+int builtin(int a) { return a < int(2); }
+int address(int x) { return *&x < 3; }
+int product(int a, int b) { return a, a * b; }
+// #1230: the for-condition is an expression, even when execution recovers
+// from the old erroneous PointerType/VarDecl shape.
+void loop(int m, int y) { for (int i = 0; m * y; ++i) { m = 0; } }
+
+// Requires parameters at the start of an expression group remain declarations.
+template<class T> struct W { int n; };
+template<class T> bool requirement() {
+    if constexpr (requires(W<T> w) { w.n; }) return true;
+    else return false;
+}
+template<class T> struct R {
+    int f() && requires (sizeof(T) > 0) { return 42; }
+};
+template<class T> requires (sizeof(T) > 0) int leading() { return 42; }
+template<class T> int condition() {
+    for (W<T> first; false;) return 50;
+    for (W<T> first, second; false;) return 50;
+    for (W<T> value : values) use(value);
+    if (const W<T> value = make()) return 42;
+    return 51;
+}

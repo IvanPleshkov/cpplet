@@ -1,0 +1,2 @@
+// #2144 — angle/declarator ambiguity regression.
+template<class T> constexpr bool big_v=sizeof(T)>4; template<class T> struct S{int n;S(){int i=big_v<T> ? 1:2;n=i;}};int main(){S<int>s;return s.n==2?42:50;}

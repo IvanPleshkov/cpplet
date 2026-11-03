@@ -1,0 +1,14 @@
+// #1230 — angle/declarator ambiguity regression.
+int calls = 0;
+struct M { int n; };
+int operator*(const M& m, int y) { ++calls; return m.n * y; }
+int main() {
+    M m{1}; int y = 3, hits = 0;
+    for (int i = 0; m * y; ++i) {
+        ++hits; m.n = 0;
+        if (hits > 2) return 50;
+    }
+    if (hits != 1) return 51;
+    if (calls != 2) return 52;
+    return 42;
+}

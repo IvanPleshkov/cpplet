@@ -30,3 +30,7 @@ class SymbolTable;
 // Runs right after `validate_ambiguous_calls`, i.e. on the post-desugar,
 // post-`build_scopes` AST and before any instantiation.
 void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root);
+
+// Repeat only call arity after resolve_ambiguous: a selected comma
+// alternative can contribute more than one argument to a call.
+void validate_resolved_call_arity(SymbolTable& st, Diagnostics& diag, Node& root);

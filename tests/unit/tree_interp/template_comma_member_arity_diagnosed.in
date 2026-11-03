@@ -1,0 +1,4 @@
+// #1799 — member arity is rechecked after choosing the template reading.
+template<int A, int B> int f(int x) { return A + B + x; }
+struct S { int two(int x, int y) { return x + y; } };
+int main() { S s; return s.two(f<1, 2>(3)); }

@@ -85,6 +85,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 
     auto rep = fresh(NodeKind::RequiresExpr, *k, *body);
     if (has_params) {
+        p.children[index_alive_offset(p, i, 1)]->is_pack = false;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
     }
     rep->children.push_back(std::move(p.children[cur]));

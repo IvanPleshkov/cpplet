@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/angle_disambig.h"
 
 using namespace rules;
 
@@ -73,6 +74,9 @@ bool is_unary_only_punct(PunctuatorId pid) {
 bool sign_operand_tail_pending(const Node& p, std::size_t i) {
     const Node* after = peek(p, i, 3);
     if (!after) return false;
+    if (is_punct(after, PunctuatorId::Less)
+        && angle::match_forward(p, index_alive_offset(p, i, 3),
+             angle::kFwdBinaryOpArgList).matched) return true;
     if (after->kind == NodeKind::ParenGroup
         || after->kind == NodeKind::ParenExpr
         || after->kind == NodeKind::BracketGroup) {
@@ -177,98 +181,6 @@ bool named_type_group_before_prefix(const Node& p, std::size_t i,
     return true;
 }
 
-// The LEFT-context refusal, and the one real limit of the sign arm.
-//
-// Both alternatives are built as ONE node starting at our ParenGroup,
-// so whatever precedes it binds to that node AS A WHOLE. That is right
-// only while the operator to our left binds LOOSER than the sign we
-// claim (`x == (T)-1`, `x << (T)-1`, `x & (T)-1`, `x = (T)-1`,
-// `return (T)-1`, `f(a, (T)-1)`): then folding ours first is correct
-// under BOTH readings. Two families make it wrong, and both must be
-// refused:
-//
-//  (1) a BINARY operator at least as tight as a sign, with a live left
-//      operand. The value reading is left-associative and its left
-//      operand is not ours to fold: `(a)-(b)-1` is `((a)-(b))-1`, and
-//      claiming `(b)-1` as a unit made it `(a)-((b)-1)` (3, not 1).
-//  (2) a PREFIX operator. It binds TIGHTER than our sign, so the paren
-//      is ITS operand ALONE: `-(a)+n` is `(-a)+n`, `~(a)-1` is
-//      `(~a)-1`, `*(p)-1` is `(*p)-1`, `&(a)-1` is `(&a)-1`. Round 1
-//      had this BACKWARDS — it read "no live operand to the left of
-//      that operator" as "no association to preserve" and FIRED, which
-//      silently turned `-(a)+n` from -4 into -14 and `*(p)-1` from 7
-//      into 100 on programs the base parses CORRECTLY. `~` and `!`
-//      were not even in the switch.
-//
-// So the two families collapse into one table. `- + * / % .* ->*` are
-// refused unconditionally: with a live operand to their left they are
-// family (1), without one they are family (2) (or, for `/ % .* ->*`,
-// a malformed program either way). `& ++ --` are refused only in their
-// PREFIX use, because binary `&` is looser than additive and a postfix
-// `++` has already folded by then.
-//
-// The cost is the mirror sub-case — `x - (T)-1` with `T` a real type —
-// which keeps the pre-existing parse (a subtraction of an unresolved
-// name) rather than gaining a wrong one; it is the same trade the `*` /
-// `&` arms never had to make, because `*` and `&` are associative and
-// the mis-association is invisible there.
-//
-// `group_delta` is the offset from `base` to the ParenGroup, so the
-// operator-anchored predicate below can ask the same question.
-//
-// #1494 — the `*` / `&` arm asks the SAME question with
-// `prefix_use_only = true`, and that flag is the ONE datum the two arms
-// differ in. Family (1) — a BINARY operator to the left — is a real
-// mis-association only when it binds TIGHTER than the operator the arm
-// claims. For the sign arm that is `- + * / % .* ->*` (all of them),
-// which is why the table refuses them outright. For the `*` / `&` arm
-// the claimed operator is already at the multiplicative tier or below:
-// `x*(a)*n` and `x&(a)*n` re-associate to the SAME value, `x-(a)*n` and
-// `x+(a)*n` are what the arm builds anyway, and — decisively —
-// `x*(T)*p` / `x-(T)*p` are VALID CASTS the arm has folded correctly
-// since it landed. Refusing them would trade three silently wrong
-// values for a broken cast, so the binary use stays claimable and only
-// the PREFIX use — family (2), the F1 inversion #1494 is about — is
-// refused. `/ % .* ->*` have no prefix form, so with the flag set they
-// always find a live operand and never refuse: `x/(a)*n` keeps its
-// pre-existing (mis-associated) parse rather than gaining a new defect.
-bool sign_left_context_refuses(const Node& p, std::size_t base,
-                               long group_delta,
-                               bool prefix_use_only = false) {
-    const Node* before = peek(p, base, group_delta - 1);
-    if (!before || before->kind != NodeKind::TokenPunct) return false;
-    switch (before->punct_id) {
-        // Always prefix — nothing to the left can make them binary.
-        case PunctuatorId::Tilde:
-        case PunctuatorId::LogicalNot:
-            return true;
-        // Binary-at-least-as-tight-as-a-sign when a live operand sits
-        // to their left, prefix (tighter still) when none does.
-        case PunctuatorId::Plus:
-        case PunctuatorId::Minus:
-        case PunctuatorId::Star:
-        case PunctuatorId::Slash:
-        case PunctuatorId::Percent:
-        case PunctuatorId::DotStar:
-        case PunctuatorId::ArrowStar:
-            if (!prefix_use_only) return true;
-            break;
-        // Binary `&` binds LOOSER than additive and a `++` / `--` with
-        // an operand to its left is POSTFIX, so those uses are safe;
-        // the prefix use is family (2).
-        case PunctuatorId::Amp:
-        case PunctuatorId::PlusPlus:
-        case PunctuatorId::MinusMinus:
-            break;
-        default:
-            return false;
-    }
-    const Node* left = peek(p, base, group_delta - 2);
-    if (!left) return true;
-    return !(is_expr_kind(left->kind) || left->kind == NodeKind::ParenGroup
-             || left->kind == NodeKind::ParenExpr);
-}
-
 // The operators that bind TIGHTER than a cast-expression but LOOSER
 // than the postfix ones — the multiplicative tier plus the two
 // pointer-to-member ones. They are exactly the tails
@@ -321,8 +233,8 @@ bool sign_operand_unusable(const Node* rhs) {
 // The two arms are gated differently: the original `*` / `&` arm keeps
 // its hand-rolled left-context guards and takes a bare NameRef only;
 // the `-` / `+` arm (#1472) takes all three named spellings and runs
-// the four shared gates above (`named_type_group_before_prefix`,
-// `sign_left_context_refuses`, `sign_operand_tail_pending`,
+// the three shared gates above (`named_type_group_before_prefix`,
+// `sign_operand_tail_pending`,
 // `sign_operand_unusable`).
 //
 // Priority: must fire BEFORE `paren-expr` (which would lift the
@@ -350,6 +262,16 @@ public:
         if (!op || op->kind != NodeKind::TokenPunct) return {};
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
 
+        // The group after a pending template-id belongs to its call.
+        // Folding `(c) & n` here would destroy both readings of q<b>(c).
+        const Node* before_group = peek_prev_alive(p, i);
+        if (is_punct(before_group, PunctuatorId::Greater)) {
+            const auto enclosing = angle::find_enclosing_angle(
+                p, index_alive_offset(p, i, -1), angle::kBackBinaryOpCloser);
+            if (enclosing.found && angle::head_matches(
+                    enclosing.head, angle::kHeadNameOrQualified)) return {};
+        }
+
         // #1472 — the SIGN arm (`(N) - x` / `(N) + x`). It reuses the
         // two-alternative body below verbatim (the construction is
         // operator-agnostic) but carries its own gates: the shared
@@ -367,7 +289,6 @@ public:
             if (!named_type_group_before_prefix(p, i, is_sign_punct)) {
                 return {};
             }
-            if (sign_left_context_refuses(p, i, 0)) return {};
             if (sign_operand_tail_pending(p, i)) return {};
             if (sign_operand_unusable(rhs)) return {};
             return build(p, i, *lhs, *op, *rhs);
@@ -376,34 +297,9 @@ public:
         if (op->punct_id != PunctuatorId::Star
             && op->punct_id != PunctuatorId::Amp) return {};
         if (lhs->children[0]->kind != NodeKind::NameRef) return {};
-        // #1494 — the F1 inversion, unfixed here until now: a PREFIX
-        // operator immediately LEFT of the group binds tighter than the
-        // `*` / `&` this arm would claim, so `(p)` is ITS operand alone
-        // and there is nothing here to fold. The arm fired anyway and
-        // produced SILENTLY WRONG VALUES on programs the base parses
-        // correctly — `~(a)*n` −19 for clang's −20, `~(a)&n` 255 for 2,
-        // `-(a)&n` 0 for 2, `!(a)*n` — and a TRAP on `*(q)*n` (a
-        // prefix deref left of the group: `Ambiguous` swallowed `(q)*n`
-        // and the deref got a non-pointer), `++(a)*n`, `--(a)*n`.
-        // Refusing reverts the group to the base's own parse: paren-expr
-        // lifts it on this same pass and `unary-prefix` / `binary-op`
-        // fold the correct association. Same table as the #1472 sign
-        // arm, one function, prefix use only — see the comment there.
-        //
-        // ROUND 2 ([expr.cast]/4): the refusal kills only ONE
-        // ALTERNATIVE, not the rule. A prefix operator invalidates the
-        // VALUE reading as this rule can build it, but the CAST
-        // reading is untouched — `~(T)*q` IS `~((T)(*q))`, and a
-        // blanket refusal here lifted `(T)` to a ParenExpr and trapped
-        // with `ambiguous or unresolved name: T`. So both alternatives
-        // are still built and the node is STAMPED
-        // `ambig_prefix_left`; resolver.cpp's walk rotates the prefix
-        // INTO the binary node when the name turns out to be a value
-        // (`UnaryOp(~, BinaryOp(*, (a), n))` → `BinaryOp(*,
-        // UnaryOp(~, (a)), n)`), which is the association the rule's
-        // own 3-slot window cannot express.
-        const bool prefix_left =
-            sign_left_context_refuses(p, i, 0, /*prefix_use_only=*/true);
+        // The value alternative may need to share its left operand with
+        // operators outside this rule's window. The resolver's common
+        // precedence rebuild handles that after choosing the alternative.
         // `name (args) * x` — the leading `(args)` is a call's arg
         // list, not a cast-of-unary parens. Defer so func-call folds
         // first; the resulting CallExpr then participates as the
@@ -495,7 +391,7 @@ public:
             }
         }
 
-        return build(p, i, *lhs, *op, *rhs, prefix_left);
+        return build(p, i, *lhs, *op, *rhs);
     }
 
 private:
@@ -542,8 +438,7 @@ private:
     // `try_resolve_cast_ambig` (resolver.cpp) collapses it by looking
     // the inner name up — type → the cast, value → the binary op.
     static RuleResult build(Node& p, std::size_t i, const Node& lhs,
-                            const Node& op, const Node& rhs,
-                            bool prefix_left = false) {
+                            const Node& op, const Node& rhs) {
         const Node& inner = *lhs.children[0];
 
         // Alt 1 — cast: CastExpr(NameRef, UnaryOp(op, Expr)), with the
@@ -553,16 +448,13 @@ private:
         // Alt 2 — binary: BinaryOp(op, ParenExpr(NameRef), Expr).
         auto bin = fresh(NodeKind::BinaryOp, lhs, rhs);
         bin->punct_id = op.punct_id;
+        bin->ambig_rel_chain = true;
         auto paren = fresh(NodeKind::ParenExpr, lhs, lhs);
         paren->children.push_back(deep_copy(inner));
         bin->children.push_back(std::move(paren));
         bin->children.push_back(deep_copy(rhs));
 
         auto rep = fresh(NodeKind::Ambiguous, lhs, rhs);
-        // #1494 — "the VALUE alternative is mis-associated as built";
-        // see the stamp's comment in ast.h and the rotation in
-        // resolver.cpp's `walk`.
-        rep->ambig_prefix_left = prefix_left;
         rep->children.push_back(std::move(cast));
         rep->children.push_back(std::move(bin));
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
@@ -609,7 +501,6 @@ RulePtr make_cast_unary_ambig_rule() { return std::make_unique<CastUnaryAmbigRul
 bool cast_named_type_defers_to_pending_prefix_operand(const Node& p,
                                                       std::size_t i) {
     if (named_type_group_before_prefix(p, i, is_sign_punct, true)
-        && !sign_left_context_refuses(p, i, 0)
         && !sign_operand_unusable(peek(p, i, 2))) {
         return true;
     }
@@ -651,7 +542,6 @@ bool prefix_sign_defers_to_pending_named_cast(const Node& p,
     // The same refusals the rule applies, one slot further back —
     // whatever it will not claim, this must not hold back.
     if (before && before->kind == NodeKind::ParenGroup) return false;
-    if (sign_left_context_refuses(p, i, -1)) return false;
     if (sign_operand_unusable(rhs)) return false;
     return sign_group_left_context_ok(before);
 }

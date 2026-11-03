@@ -1,0 +1,4 @@
+// #2144 — angle/declarator ambiguity regression.
+template<class T> constexpr bool big_v = sizeof(T) > 4;
+template<class T> int f() { return 1 + (big_v<T> ? 10 : 20); }
+int main() { return f<int>() == 21 ? 42 : 50; }

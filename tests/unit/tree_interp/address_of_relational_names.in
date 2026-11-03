@@ -1,0 +1,5 @@
+// #905 — angle/declarator ambiguity regression.
+int a[2];
+int& g=a[0];
+int& h=a[1];
+int main() { return &g < &h ? 42 : 50; }

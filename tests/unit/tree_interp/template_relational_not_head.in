@@ -1,0 +1,6 @@
+// #2263 — angle/declarator ambiguity regression.
+struct P { int v; }; struct Q { int v; };
+int g;
+Q operator!(P) { return {3}; }
+int operator<(Q q, int*) { return q.v; }
+int main() { P p{0}; int k = !p < &g > (0); return k == 1 ? 42 : 50; }   // g++ 42

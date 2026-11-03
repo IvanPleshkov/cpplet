@@ -1,0 +1,5 @@
+// #1955 — angle/declarator ambiguity regression.
+namespace N { constexpr int g(int x) { return x; } }
+constexpr int b = 1, x = 3;
+struct S { unsigned bf : b * N::g(x); int k = 42; };
+int main() { S s; s.bf = 5; return s.k == 42 && s.bf == 5 ? 42 : 50; }

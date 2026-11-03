@@ -1,0 +1,14 @@
+// #2263 / #1955 — angle/declarator ambiguity regression.
+using T=int;
+template<class U> struct W { int n; };
+int main() {
+ int x=7,a=3,q=2;
+ if (x + (T) - q != 5) return 50;
+ if (x + (a) - q != 8) return 51;
+ if (x - (a) - q != 2) return 52;
+ if (x * (T) - q != -14) return 53;
+ if (x * (a) - q != 19) return 54;
+ W<T> w{42}; void* vp=&w; W<T>* p=(W<T>*)vp;
+ if(p->n!=42) return 55;
+ return 42;
+}

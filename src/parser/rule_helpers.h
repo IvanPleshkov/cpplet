@@ -2238,5 +2238,82 @@ inline std::vector<NodePtr> take_leading_declarator_specifiers(Node& p,
     return out;
 }
 
+// Is this colon anchored by a constructor signature? Shared by the
+// initializer-list rule and template-id disambiguation of later base entries.
+inline bool is_constructor_mem_init_colon(const Node& p, std::size_t i) {
+    if (i < 2) return false;
+    // Look-back via alive offsets — tombstones from prior firings
+    // are skipped transparently.
+    int back = 1;
+    const Node* one_back = peek(p, i, -1);
+    if (is_kw(one_back, KeywordId::Try)) {
+        back = 2;
+        one_back = peek(p, i, -back);
+    }
+    // #2010 — skip a trailing requires-clause between the ctor
+    // head and the `:` (`template<class U> S(U u) requires C<U>
+    // : v(u) {}`); it follows any exception specifier
+    // ([dcl.decl]/4), so it is peeled first. ctor-def absorbs it.
+    {
+        const std::size_t term = index_alive_offset(p, i, -back);
+        const std::size_t kw = requires_clause_start(p, term);
+        if (kw != static_cast<std::size_t>(-1)) {
+            int span = 0;
+            for (std::size_t k = kw; k < term; ++k) {
+                if (p.children.kind_at(k) < kNodeKindSlots) ++span;
+            }
+            back += span + 1;
+            one_back = peek(p, i, -back);
+        }
+    }
+    // Skip over a noexcept exception specifier sitting between
+    // the ctor parens and the `:`. The form is one of:
+    //   * `noexcept`                       — bare keyword
+    //   * `noexcept ( ParenGroup-or-Expr )` — keyword + a wrap
+    //   * `NoexceptExpr(true|0|1)`         — already folded
+    // Each step pushes `back` past one or two siblings. Without
+    // this peel, `vector() noexcept(noexcept(Allocator())) :
+    // _data(nullptr), …` fails to match the [Name, ParenGroup,
+    // `:`] shape — leaving the mem-inits as raw tokens which
+    // a downstream ctor-def rule eventually misreads as a
+    // separate inline CtorDef for `_data` / `_alloc` / etc.
+    auto is_paren_wrap = [](const Node* n) {
+        return n
+            && (n->kind == NodeKind::ParenGroup
+                 || n->kind == NodeKind::ParenExpr);
+    };
+    if (one_back && one_back->kind == NodeKind::NoexceptExpr) {
+        ++back;
+        one_back = peek(p, i, -back);
+    } else if (is_paren_wrap(one_back)) {
+        // Could be the params ParenGroup OR a noexcept-spec
+        // ParenGroup. Distinguish by what sits before it: if
+        // the next-back is `noexcept`, peel both.
+        const Node* maybe_noexcept = peek(p, i, -(back + 1));
+        if (is_kw(maybe_noexcept, KeywordId::Noexcept)) {
+            back += 2;
+            one_back = peek(p, i, -back);
+        }
+    } else if (is_kw(one_back, KeywordId::Noexcept)) {
+        ++back;
+        one_back = peek(p, i, -back);
+    }
+    const Node* head_pg = peek(p, i, -back);
+    const Node* head_name = peek(p, i, -(back + 1));
+    if (!head_name || (head_name->kind != NodeKind::NameRef
+                        && head_name->kind != NodeKind::QualifiedName)) return false;
+    // CB-183.b — accept ParenExpr too: `Cls(nullptr_t) :
+    // p_(nullptr) {}` had its `(nullptr_t)` folded by paren-expr
+    // before ctor-def fired, so the ctor-head is now
+    // `NameRef + ParenExpr` instead of `NameRef + ParenGroup`.
+    // is_func_param_paren / take_param_list_from already accept
+    // the same ParenExpr shape downstream.
+    if (!head_pg
+        || (head_pg->kind != NodeKind::ParenGroup
+             && head_pg->kind != NodeKind::ParenExpr)) return false;
+
+    return true;
+}
+
 }  // namespace rules
 

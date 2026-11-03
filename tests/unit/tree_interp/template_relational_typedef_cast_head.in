@@ -1,0 +1,2 @@
+// #2263 — angle/declarator ambiguity regression.
+using T=int; int main(){int x=4,q=3,b=2,c=0;int k=x + (T) - q < b > (c);return k==1?42:50;}

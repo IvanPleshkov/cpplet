@@ -289,6 +289,12 @@ bool fold_template_arg_constants_with_backend(Node& root,
                                                ir::Backend& backend,
                                                Diagnostics& diag);
 
+// Evaluate constexpr calls in enumerator initializers after function bodies
+// exist. Arithmetic and enum identity still go through enumerator_value.
+bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
+                                      ir::Module& module, ir::Backend& backend,
+                                      Diagnostics& diag);
+
 // c6f1p r2 — the same backend fold over every INSTANCE tree. A template
 // argument that is dependent in the pattern — a constexpr CALL
 // (`using t = ratio<__ratio_gcd(P1::num, P2::num), 3>;` in a class

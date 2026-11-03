@@ -416,6 +416,10 @@ inline constexpr FwdPolicy kFwdBinaryOpScopeAhead{Boundary::FullStmt,
 inline constexpr FwdPolicy kFwdBinaryOpArgList{Boundary::FullStmt,
                                                Shift::Close};
 
+// A `<` with no closing angle in this statement is a comparison, so
+// a following builtin functional cast / unary operand may fold (#2125, #905).
+inline constexpr FwdPolicy kFwdExpressionAngle{Boundary::FullStmt, Shift::Split};
+
 // W1 — template-id-typed's `unambig_leading` walk. The head read is
 // `Alive` since #978: a tombstone left by an earlier fold (notably
 // `qualified-name` on `ns :: vector`) is not a "missing head".

@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/angle_disambig.h"
 
 using namespace rules;
 
@@ -22,18 +23,16 @@ public:
         if (op->punct_id != PunctuatorId::Amp
             && op->punct_id != PunctuatorId::Star) return {};
         if (!operand || !is_expr_kind(operand->kind)) return {};
-        // CB-189(b) — defer unary `&`/`*` when operand is a NameRef
-        // (or QualifiedName) followed by `<`. The trailing `<` may
-        // open a TemplateId that template-id-typed should fold
-        // first; otherwise the operand is a stale Name and the
-        // template-id args dangle as raw tokens. If the shape is
-        // actually a comparison (`&foo < x`), template-id-ambig
-        // and downstream rules will resolve it on a later pass.
+        // `&Name<...>` must wait for the template choice, but an
+        // unmatched `<` is a comparison. Let address-of bind first in
+        // that case (#905), so binary-op never receives a bare Name.
         if ((operand->kind == NodeKind::NameRef
              || operand->kind == NodeKind::QualifiedName)
             && op->punct_id == PunctuatorId::Amp) {
             const Node* maybe_lt = peek(p, i, 2);
-            if (is_punct(maybe_lt, PunctuatorId::Less)) return {};
+            if (is_punct(maybe_lt, PunctuatorId::Less)
+                && angle::match_forward(p, index_alive_offset(p, i, 2),
+                     angle::kFwdExpressionAngle).matched) return {};
         }
         // Postfix `++`/`--` binds tighter than prefix `*`/`&` —
         // `*p++` is `*(p++)`, not `(*p)++` (#613). Defer when the

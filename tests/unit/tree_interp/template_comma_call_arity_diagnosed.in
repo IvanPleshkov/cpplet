@@ -1,0 +1,8 @@
+// #1799 — recheck arity for both selected template and comma readings.
+template<int A, int B> int f(int x) { return A + B + x; }
+int two(int x, int y) { return x + y; }
+int one(int x) { return x; }
+int main() {
+    int a = 1, b = 2, c = 3, d = 0;
+    return two(f<1, 2>(3)) + one(a < b, c > (d));
+}

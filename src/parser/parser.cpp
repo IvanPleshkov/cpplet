@@ -348,6 +348,46 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
         }
         bool decl_context = false;
         if (prev) {
+            // A handler introduces parameter declarations, never expressions.
+            if (prev->kind == NodeKind::TokenKw
+                && prev->keyword_id == KeywordId::Catch) decl_context = true;
+            // A requires-expression owns a parameter list. A preceding
+            // marked function/lambda signature instead makes this a
+            // trailing requires-clause's parenthesized constraint.
+            if (prev->kind == NodeKind::TokenKw
+                && prev->keyword_id == KeywordId::Requires) {
+                decl_context = true;
+                bool skipped = false;
+                for (std::size_t k = sibs.size(); k-- > 0;) {
+                    const Node* b = sibs[k].get();
+                    if (!b) continue;
+                    if (!skipped) { skipped = true; continue; }
+                    if (b->kind == NodeKind::ParenGroup && b->is_pack) {
+                        decl_context = false;
+                        break;
+                    }
+                    // A requires-clause may follow a template-head before
+                    // the function signature has appeared at all.
+                    if (rules::is_kw(b, KeywordId::Template)) {
+                        std::size_t next = k + 1;
+                        while (next < sibs.size() && !sibs[next]) ++next;
+                        if (next < sibs.size()
+                            && rules::is_punct(sibs[next].get(), PunctuatorId::Less)) {
+                            decl_context = false;
+                            break;
+                        }
+                    }
+                    if (b->kind == NodeKind::Block || b->kind == NodeKind::ClassBody
+                        || rules::is_punct(b, PunctuatorId::Assign)
+                        || rules::is_punct(b, PunctuatorId::Semicolon)
+                        || rules::is_punct(b, PunctuatorId::Comma)
+                        || rules::is_punct(b, PunctuatorId::Question)
+                        || rules::is_punct(b, PunctuatorId::Colon)
+                        || rules::is_kw(b, KeywordId::Return)
+                        || rules::is_kw(b, KeywordId::CoReturn)
+                        || rules::is_kw(b, KeywordId::Requires)) break;
+                }
+            }
             // Pre-formation: at prefold time the children list is
             // still raw tokens / pre-folded groups. Spot the
             // function-declarator shapes the parser canonicalises
@@ -732,6 +772,14 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                         const Node* b = sibs[k].get();
                         if (!b) continue;
                         if (b->kind == NodeKind::TokenPunct) {
+                            if (b->punct_id == PunctuatorId::Colon) {
+                                const Node* access = k > 0 ? sibs[k - 1].get() : nullptr;
+                                hopped_head_in_expression = !(access
+                                    && access->kind == NodeKind::TokenKw
+                                    && (access->keyword_id == KeywordId::Public
+                                        || access->keyword_id == KeywordId::Protected
+                                        || access->keyword_id == KeywordId::Private));
+                            }
                             switch (b->punct_id) {
                                 case PunctuatorId::Assign:
                                 case PunctuatorId::LogicalAnd:

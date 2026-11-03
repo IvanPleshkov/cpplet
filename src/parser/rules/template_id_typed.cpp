@@ -132,6 +132,24 @@ bool brace_init_trailing_context(const Node& p, std::size_t i,
     }
 }
 
+// Later constructor initializers need the same type reading as the first.
+// Stop at the signature's colon; expression initializers cannot supply it.
+bool mem_init_leading_context(const Node& p, std::size_t i) {
+    if (!(is_decl_scope_kind(p.kind) || p.kind == NodeKind::ClassBody)
+        || !is_punct(peek_prev_alive(p, i), PunctuatorId::Comma)) return false;
+    for (std::size_t k = i; k-- > 0;) {
+        const Node* n = p.children[k].get();
+        if (!n) continue;
+        if (n->kind == NodeKind::MemInitList) return true;
+        if (is_punct(n, PunctuatorId::Colon))
+            return is_constructor_mem_init_colon(p, k);
+        if (is_punct(n, PunctuatorId::Assign)
+            || is_punct(n, PunctuatorId::Semicolon)
+            || n->kind == NodeKind::Block || n->kind == NodeKind::VarDecl) return false;
+    }
+    return false;
+}
+
 // How far left the constraint-expression walk below looks before
 // giving up. A requires-clause that long does not occur in practice;
 // the cap only keeps the walk off the front of a large ClassBody.
@@ -442,19 +460,19 @@ public:
         // trailing context (the `d` of `c > d` looks exactly like a
         // declarator name). Decline and let binary-op fold the two
         // comparisons; arg-list and func-call then form the call.
-        // Narrow on purpose. The comma only becomes ambiguous when the
-        // slot after the closing `>` is ALSO declarator-shaped — i.e.
-        // when the span reads either as `Tmpl<A,B> name` or as
-        // `(x < A), (B > name)`. If a `(` follows instead, the
-        // template-call reading is the only one that parses
-        // (`scale<sec, milli>(2)` inside an `if (…)`, CB-48), and if a
-        // `&` / `*` / `::` / `;` follows, no comparison reading exists
-        // at all. Those keep the old behaviour.
+        // A following `(expr)` admits a comparison/comma reading too
+        // (#1799). Leave expression arguments to template-id-ambig;
+        // a definite type argument or declaration context still wins here.
         const bool comma_is_arg_separator =
             args.size() >= 2
             && angle::comma_is_call_separator(p, gt_idx);
+        const Node* after_args = peek(p, gt_idx, 1);
+        const bool ambiguous_call = after_args
+            && (after_args->kind == NodeKind::ParenGroup
+                || after_args->kind == NodeKind::ParenExpr)
+            && nm->kind == NodeKind::NameRef;
         const bool multiple_args =
-            args.size() >= 2 && !comma_is_arg_separator;
+            args.size() >= 2 && !comma_is_arg_separator && !ambiguous_call;
 
         // Look at what follows `>`. NameRef / `::` / declarator-
         // terminators / `*` / `&` mean type position.
@@ -477,7 +495,19 @@ public:
             unambig_trailing = true;
         }
         if (after) {
-            if ((!expr_only
+            // A bare `T<A> name` in expression parens is a comparison
+            // chain (#1577). Keep the declaration candidate when its name
+            // has an initializer or a declaration/list terminator: control
+            // headers can declare objects, including range-for variables.
+            const Node* after_name = peek(p, gt_idx, 2);
+            const bool declaration_tail = is_punct(after_name, PunctuatorId::Assign)
+                || is_punct(after_name, PunctuatorId::Semicolon)
+                || is_punct(after_name, PunctuatorId::Comma)
+                || is_punct(after_name, PunctuatorId::Colon)
+                || (after_name && (after_name->kind == NodeKind::Block
+                                  || after_name->kind == NodeKind::InitList));
+            if ((!expr_only && (!angle::in_expression_paren(p)
+                               || declaration_tail)
                   && (after->kind == NodeKind::NameRef
                        || after->kind == NodeKind::QualifiedName))
                 // `template<class T> X<T> operator+(...)` — the trailing
@@ -533,6 +563,11 @@ public:
                     case PunctuatorId::NotEqual:
                     case PunctuatorId::LessEqual:
                     case PunctuatorId::GreaterEqual:
+                    case PunctuatorId::Slash:
+                    case PunctuatorId::Percent:
+                    case PunctuatorId::Caret:
+                    case PunctuatorId::Pipe:
+                    case PunctuatorId::Question:
                         unambig_trailing = true;
                         break;
                     // Pointer / reference declarator suffix
@@ -564,7 +599,7 @@ public:
         // claim fires *before* binary-op (which is later in the
         // pipeline) so concept-id forms inside a trailing requires-
         // clause survive intact.
-        bool unambig_leading = false;
+        bool unambig_leading = mem_init_leading_context(p, i);
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (is_kw(before, KeywordId::Requires)) unambig_leading = true;
@@ -576,12 +611,8 @@ public:
             // non-type one had no signal and `template-id-ambig` (which
             // declines at the same pin) read `W<3>()` as a call.
             if (is_kw(before, KeywordId::Operator)) unambig_leading = true;
-            // `!P<T>` — boolean negation cannot apply to a
-            // comparison-chain `P < T > foo` either, so the
-            // template-id reading is unambiguous.
-            if (is_punct(before, PunctuatorId::LogicalNot)) {
-                unambig_leading = true;
-            }
+            // A prefix ! can also apply to the first comparison operand.
+            // Keep that reading until lookup (#2263).
             // `requires … && P<T>` / `… || P<T>` — same reasoning one
             // operand to the right. See
             // `constraint_expr_leading_context` (#490).
@@ -675,6 +706,8 @@ public:
             const angle::Enclosing enclosing = angle::find_enclosing_angle(
                 p, i, angle::kBackTemplateIdLeading);
             if (enclosing.found
+                && angle::match_forward(p, enclosing.lt_idx,
+                     angle::kFwdTemplateIdClose).matched
                 && angle::head_matches(enclosing.head,
                                        angle::kHeadTemplateIdLeading)) {
                 unambig_leading = true;

@@ -1,0 +1,6 @@
+// #1955 — angle/declarator ambiguity regression.
+int b = 6, c = 0;
+int g(int x) { return x; }
+int x = 7;
+int y = c ? 1 : b * g(x);
+int main() { return y == 42 ? 42 : 50; }

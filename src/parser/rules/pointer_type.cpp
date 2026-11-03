@@ -217,11 +217,37 @@ public:
         const Node* name = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
+        // A comma tail in a statement cannot introduce a new type
+        // specifier. Parameter lists and template arguments have their
+        // own grammar and keep the declarator reading.
+        if (is_expr_kind(t->kind) && p.kind == NodeKind::Block
+            && is_punct(peek_prev_alive(p, i), PunctuatorId::Comma)
+            && !angle::find_enclosing_angle(p, i,
+                    angle::kBackPointerTypeInTemplate).found) return {};
         // Multi-star: `[Type, *, *, ...]` — fold `[Type, *]` into a
         // PointerType so the next iteration can re-apply with the
         // PointerType as the new head. Left-context guards still
         // apply.
         if (is_punct(name, PunctuatorId::Star)) {
+            if (is_expr_kind(t->kind)) {
+                // An initializer's `=` does not introduce a type, except
+                // in a using-alias or an enclosing template argument.
+                if (is_punct(peek_prev_alive(p, i), PunctuatorId::Assign)
+                    && !is_kw(peek(p, i, -3), KeywordId::Using)
+                    && !angle::find_enclosing_angle(p, i,
+                        angle::kBackPointerTypeInTemplate).found) return {};
+                // Unmarked expression parens cannot contain a named
+                // pointer declaration. Abstract cast types `(T**)` have
+                // no operand after their stars and keep folding.
+                if (angle::in_expression_paren(p)) {
+                    int end = 2;
+                    while (is_punct(peek(p, i, end), PunctuatorId::Star)) ++end;
+                    const Node* operand = peek(p, i, end);
+                    if (operand && is_expr_kind(operand->kind)) return {};
+                }
+            }
+            if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
+                && declared_as_variable_earlier(p, i, t->text)) return {};
             if (i > 0) {
                 const Node* prev = peek(p, i, -1);
                 if (prev) {
@@ -244,6 +270,13 @@ public:
                     // folded `p *` into `PointerType(p)` and stranded
                     // the whole statement as unfolded tokens (#230).
                     if (is_punct(prev, PunctuatorId::Star)) return {};
+                    if (is_kw(prev, KeywordId::Return)
+                        || is_kw(prev, KeywordId::CoReturn)
+                        || is_kw(prev, KeywordId::Case)
+                        || is_punct(prev, PunctuatorId::Dot)
+                        || (is_punct(prev, PunctuatorId::Arrow)
+                            && peek(p, i, -2)
+                            && is_expr_kind(peek(p, i, -2)->kind))) return {};
                 }
             }
             auto rep = fresh(NodeKind::PointerType, *t, *star);
@@ -594,6 +627,10 @@ public:
                     right_ok = true;
                     break;
                 case PunctuatorId::Semicolon:
+                    right_ok = is_decl_scope_kind(p.kind)
+                        || p.kind == NodeKind::Block || p.kind == NodeKind::ClassBody
+                        || (p.kind == NodeKind::ParenGroup && !peek_prev_alive(p, i));
+                    break;
                 case PunctuatorId::Assign:
                 case PunctuatorId::RightParen:
                 // `:` after the name covers two cases:

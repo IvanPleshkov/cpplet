@@ -1,0 +1,2 @@
+// #1230 — angle/declarator ambiguity regression.
+struct M {int n;}; int mul(const M& m,int* q){return m.n * *q;} int main(){M m{6};int s=7;return mul(m,&s);}

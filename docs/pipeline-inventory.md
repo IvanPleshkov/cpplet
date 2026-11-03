@@ -17,13 +17,13 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 |---|---|
 | **LEX** | read source · Preprocessor · LiteralEscapeResolver · StringLiteralConcatenator · TokenLexer |
 | **PRE** | parse_tokens_spike · parser_rescue · validate_requires_placement · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits · validate_void_usage · validate_undeclared_names · validate_narrowing · validate_member_access · validate_const_correctness · validate_ambiguous_calls · validate_redefinitions · validate_out_of_line_defs · validate_subscript_arity · validate_fallthrough |
-| **PRELUDE** | resolve_ambiguous · mark_dependent_names · fold_reflection_operator · fold_splicer · mark_dependent_names · (complete_aggregates → mark_dependent_names) |
+| **PRELUDE** | resolve_ambiguous · validate_resolved_call_arity · mark_dependent_names · fold_reflection_operator · fold_splicer · mark_dependent_names · (complete_aggregates → mark_dependent_names) |
 | **INST** | validate_volatile_template_args · fold_variable_templates · rebind_constraint_exprs · fold_intrinsics · expand_template_for · expand_template_for_tuple_like · mark_dependent_names · apply_ctad · fold_intrinsics · fold_template_arg_constants · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · evaluate_if_constexpr |
 | **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]× to fixpoint (`--max-overload-hops`, default 32; hitting it = error) |
 | **CB200** | (instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · resolve_overloads · resolve_auto)× to fixpoint (`--max-resolve-rounds`, default 8; hitting it = error) |
 | **CORO** | resolve_coroutine_promise_types · lower_coroutines · resolve_auto_types_with_instances |
 | **FINAL** | mark_dependent_names · fold_intrinsics · evaluate_if_constexpr (#876 — the INST-segment run cannot see instances the picker materialises during CHAIN/CB200, so a deduced-arg function template's `if constexpr` is folded only here) |
-| **LOWER** | lower_to_ir · compile_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
+| **LOWER** | lower_to_ir · compile_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · fold_enum_constants_with_backend · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
 | **RUN** | backend.evaluate(main) |
 
 ### Error gates between segments (#299)

@@ -146,6 +146,7 @@ bool try_resolve_cast_ambig(Node& amb, Scope* current,
     } else {
         return true;
     }
+    amb.ambig_rel_chain = chosen->ambig_rel_chain;
     collapse_to(amb, std::move(chosen));
     return true;
 }
@@ -336,34 +337,33 @@ bool try_functype_template_arg(Node& call, Scope* current,
 // the right precedence, so re-folding them reproduces them exactly; the
 // rebuild only runs when the run holds a stamped chain.
 
-// Is `n` a relational chain a `template-id-ambig` collapse produced:
-// `>(<(L, arg), T)`, still stamped?
+// Does this selected expression alternative still need precedence repair?
+// Shared by template/comparison and named-cast/binary ambiguities.
 bool is_ambig_rel_chain(const Node* n) {
-    return n && n->ambig_rel_chain && n->kind == NodeKind::BinaryOp
-        && n->punct_id == PunctuatorId::Greater
-        && n->children.size() == 2 && n->children[0] && n->children[1];
+    return n && n->ambig_rel_chain && (n->kind == NodeKind::BinaryOp
+            || n->kind == NodeKind::CommaExpr)
+        && n->children.size() >= 2 && n->children[0] && n->children[1];
 }
 
 // Precedence of a binary operator that can share a run with `<` / `>`
 // (higher binds tighter); 0 for anything else.
 int rel_run_prec(PunctuatorId p) {
     switch (p) {
-        case PunctuatorId::DotStar: case PunctuatorId::ArrowStar:
-            return 6;
+        case PunctuatorId::DotStar: case PunctuatorId::ArrowStar: return 12;
         case PunctuatorId::Star: case PunctuatorId::Slash:
-        case PunctuatorId::Percent:
-            return 5;
-        case PunctuatorId::Plus: case PunctuatorId::Minus:
-            return 4;
-        case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
-            return 3;
-        case PunctuatorId::Spaceship:
-            return 2;
+        case PunctuatorId::Percent: return 11;
+        case PunctuatorId::Plus: case PunctuatorId::Minus: return 10;
+        case PunctuatorId::LeftShift: case PunctuatorId::RightShift: return 9;
+        case PunctuatorId::Spaceship: return 8;
         case PunctuatorId::Less: case PunctuatorId::Greater:
-        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
-            return 1;
-        default:
-            return 0;
+        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual: return 7;
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual: return 6;
+        case PunctuatorId::Amp: return 5;
+        case PunctuatorId::Caret: return 4;
+        case PunctuatorId::Pipe: return 3;
+        case PunctuatorId::LogicalAnd: return 2;
+        case PunctuatorId::LogicalOr: return 1;
+        default: return 0;
     }
 }
 
@@ -409,9 +409,13 @@ int postfix_operand_slot(const Node& n) {
 // relational chain — i.e. whether it needs the rebuild.
 bool settle_rel_run(Node& n, Scope* here, const SymbolTable& st) {
     if (n.kind == NodeKind::Ambiguous) {
-        if (!n.ambig_rel_chain) return false;
         resolve_one(n, here, st);
-        return is_ambig_rel_chain(&n);
+        if (n.kind == NodeKind::Ambiguous) return false;
+        return settle_rel_run(n, here, st);
+    }
+    if (is_ambig_rel_chain(&n) && n.kind == NodeKind::CommaExpr) {
+        for (auto& c : n.children) settle_rel_run(*c, here, st);
+        return true;
     }
     if (is_ambig_rel_chain(&n)) {
         // The chain's own operands may be wrapped / run nodes too.
@@ -448,13 +452,25 @@ bool holds_rel_chain(const Node& n) {
 }
 
 void flatten_rel_run(NodePtr n, std::vector<RelItem>& out) {
+    if (n->kind == NodeKind::CommaExpr && n->ambig_rel_chain) {
+        n->ambig_rel_chain = false;
+        for (std::size_t k = 0; k < n->children.size(); ++k) {
+            if (k) {
+                auto comma = std::make_unique<Node>();
+                copy_node_payload(*comma, *n, CopyResolvedDecl::Yes);
+                out.push_back({std::move(comma), 1});
+            }
+            flatten_rel_run(std::move(n->children[k]), out);
+        }
+        return;
+    }
     if (is_run_binary(*n)) {
         NodePtr l = std::move(n->children[0]);
         NodePtr r = std::move(n->children[1]);
         n->children.clear();
         n->ambig_rel_chain = false;
         flatten_rel_run(std::move(l), out);
-        const int prec = rel_run_prec(n->punct_id);
+        const int prec = rel_run_prec(n->punct_id) + 1;
         out.push_back({std::move(n), prec});
         flatten_rel_run(std::move(r), out);
         return;
@@ -509,7 +525,7 @@ thread_local bool t_rel_run_covered = false;
 // Rebuild the run rooted at `n` in place when it holds a relational
 // chain. `n` keeps its address (scope maps and parents point at it).
 void settle_rel_chain(Node& n, Scope* here, const SymbolTable& st) {
-    if (!is_run_binary(n) && prefix_operand_slot(n) < 0
+    if (n.kind != NodeKind::Ambiguous && !is_run_binary(n) && prefix_operand_slot(n) < 0
         && postfix_operand_slot(n) < 0 && !is_ambig_rel_chain(&n)) return;
     if (!settle_rel_run(n, here, st)) return;
     auto root = std::make_unique<Node>();
@@ -526,6 +542,16 @@ void settle_rel_chain(Node& n, Scope* here, const SymbolTable& st) {
     n.ambig_rel_chain = false;
 }
 
+// A selected multi-argument comparison contributes argument separators
+// when it is directly inside a call's ArgList. Parentheses remain fences.
+void append_call_arguments(NodePtr n, std::vector<NodePtr>& out) {
+    if (n->kind == NodeKind::CommaExpr) {
+        for (auto& c : n->children) append_call_arguments(std::move(c), out);
+    } else {
+        out.push_back(std::move(n));
+    }
+}
+
 void walk(SymbolTable& st, Node& node, Scope* current) {
     // Update the scope cursor when entering a scope-introducing node.
     Scope* here = current;
@@ -538,50 +564,6 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     const bool covered_by_parent = t_rel_run_covered;
     t_rel_run_covered = false;
     if (!covered_by_parent) settle_rel_chain(node, here, st);
-
-    // #1494 — the PREFIX-left rotation. `cast-unary-ambig`'s `*` / `&`
-    // arm matches `( Name ) * x` and cannot see the prefix operator
-    // immediately to the LEFT of the group, which sits outside its
-    // 3-slot window yet binds TIGHTER than the `*` / `&` it claims. Its
-    // CAST alternative is right as built (`~(T)*q` = `~((T)(*q))`,
-    // [expr.cast]/4 — the cast's operand is a cast-expression), but its
-    // VALUE alternative is not: `~(a)*n` is `(~a)*n`, never `~((a)*n)`
-    // (-20, not -19). So the rule stamps the `Ambiguous`
-    // `ambig_prefix_left` and the two readings are separated HERE,
-    // where the name lookup that picks one already happens: a value
-    // collapse is followed by the rotation the parser could not
-    // express — `UnaryOp(op, BinaryOp(x, ParenExpr(a), n))` becomes
-    // `BinaryOp(x, UnaryOp(op, ParenExpr(a)), n)`. A type collapse
-    // needs nothing: the prefix legitimately wraps the whole cast.
-    if (node.kind == NodeKind::UnaryOp && node.children.size() == 1
-        && node.children[0]
-        && node.children[0]->kind == NodeKind::Ambiguous
-        && node.children[0]->ambig_prefix_left) {
-        Node& amb = *node.children[0];
-        resolve_one(amb, here, st);
-        // The flag is consumed only by a COLLAPSE (round-2 review): an
-        // `Ambiguous` this round could not decide keeps it for the
-        // round that can, and falls through to the ordinary walk below
-        // (which re-dispatches nothing here — the branch needs the
-        // flag AND an Ambiguous child, and the generic path resolves
-        // the child without rotating).
-        if (amb.kind != NodeKind::Ambiguous) {
-            amb.ambig_prefix_left = false;
-            if (amb.kind == NodeKind::BinaryOp && amb.children.size() == 2
-                && amb.children[0] && amb.children[1]) {
-                NodePtr bin = std::move(node.children[0]);
-                NodePtr left = std::move(bin->children[0]);
-                auto un = std::make_unique<Node>();
-                copy_node_payload(*un, node, CopyResolvedDecl::Yes);
-                un->end_loc = left->end_loc;
-                un->children.push_back(std::move(left));
-                bin->children[0] = std::move(un);
-                collapse_to(node, std::move(bin));
-            }
-            walk(st, node, here);
-            return;
-        }
-    }
 
     if (node.kind == NodeKind::Ambiguous) {
         resolve_one(node, here, st);
@@ -608,6 +590,17 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
         walk(st, *node.children[i], here);
     }
     t_rel_run_covered = false;
+    if (node.kind == NodeKind::ArgList) {
+        bool has_comma = false;
+        for (const auto& c : node.children)
+            if (c && c->kind == NodeKind::CommaExpr) has_comma = true;
+        if (has_comma) {
+            std::vector<NodePtr> args;
+            for (auto& c : node.children) append_call_arguments(std::move(c), args);
+            node.children.clear();
+            for (auto& arg : args) node.children.push_back(std::move(arg));
+        }
+    }
 }
 
 // Returns true when `(parent, idx)` is the slot that *introduces* the

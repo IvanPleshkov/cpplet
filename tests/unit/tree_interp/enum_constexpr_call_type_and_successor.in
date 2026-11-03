@@ -1,0 +1,12 @@
+// #2263 / #1955 — angle/declarator ambiguity regression.
+namespace N {
+ constexpr unsigned char f(int x) { return x; }
+ constexpr int g(int x) { return x+1; }
+}
+enum E { A=N::f(258), B=A+N::g(2), C };
+template<class T> struct S { enum { n=N::g(sizeof(T)) }; };
+int main() {
+ if(A!=2 || B!=5 || C!=6) return 50;
+ if(S<int>::n!=sizeof(int)+1) return 51;
+ return 42;
+}

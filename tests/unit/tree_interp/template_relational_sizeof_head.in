@@ -1,0 +1,5 @@
+// #2263 — angle/declarator ambiguity regression.
+struct P {};
+P operator&(P p) { return p; }
+int operator<(unsigned long n, P) { return n == sizeof(int) ? 3 : 0; }
+int main() { int q=0; P g; int k=sizeof q < &g > (0); return k==1?42:50; }

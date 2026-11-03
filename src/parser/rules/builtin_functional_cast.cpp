@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -234,10 +235,15 @@ public:
             const Node* before = peek(p, i, -2);
             return before && is_expr_kind(before->kind);
         };
+        const Node* left = peek_prev_alive(p, i);
+        const bool unmatched_less = is_punct(left, PunctuatorId::Less)
+            && !angle::match_forward(p, index_alive_offset(p, i, -1),
+                   angle::kFwdExpressionAngle).matched;
         if (i > 0
             && (is_unary_prefix_punct(peek(p, i, -1))
                 || is_binary_infix_punct(peek(p, i, -1))
-                || is_infix_star_amp(peek(p, i, -1)))) {
+                || is_infix_star_amp(peek(p, i, -1))
+                || unmatched_less)) {
             ok_context = true;
         } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup

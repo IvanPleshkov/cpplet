@@ -94,15 +94,25 @@
     (ParamList)
     (Block
       (ReturnStmt
-        (CallExpr
-          (TemplateId
-            (NameRef npk)
-            (TemplateArgList
+        (Ambiguous
+          (CallExpr
+            (TemplateId
+              (NameRef npk)
+              (TemplateArgList
+                (UnaryOp &
+                  (NameRef g))
+                (IntegerLit 3)))
+            (ArgList
+              (IntegerLit 1)))
+          (CommaExpr
+            (BinaryOp <
+              (NameRef npk)
               (UnaryOp &
-                (NameRef g))
-              (IntegerLit 3)))
-          (ArgList
-            (IntegerLit 1))))))
+                (NameRef g)))
+            (BinaryOp >
+              (IntegerLit 3)
+              (ParenExpr
+                (IntegerLit 1))))))))
   (FuncDef
     (BuiltinType void)
     (NameRef f6)

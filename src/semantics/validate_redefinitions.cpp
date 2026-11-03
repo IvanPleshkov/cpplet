@@ -340,9 +340,21 @@ struct Checker {
 
     // The argument count is not a property of the call alone: a pack
     // expansion stands for an unknown number of arguments.
+    static bool has_ambiguous_separator(const Node& n) {
+        if (n.kind == NodeKind::ParenExpr || n.kind == NodeKind::ArgList
+            || n.kind == NodeKind::TemplateArgList) return false;
+        if (n.kind == NodeKind::Ambiguous && n.ambig_rel_chain
+            && n.children.size() == 2 && n.children[1]
+            && n.children[1]->kind == NodeKind::CommaExpr) return true;
+        for (const auto& c : n.children)
+            if (c && has_ambiguous_separator(*c)) return true;
+        return false;
+    }
+
     static bool arg_count_is_known(const Node& args) {
         for (const auto& a : args.children) {
-            if (!a || a->kind == NodeKind::PackExpansion) return false;
+            if (!a || a->kind == NodeKind::PackExpansion
+                || has_ambiguous_separator(*a)) return false;
         }
         return true;
     }
@@ -781,7 +793,7 @@ struct Checker {
 
     // ---- driver ------------------------------------------------------
 
-    void walk(Node& n, Scope* outer, bool in_template) {
+    void walk(Node& n, Scope* outer, bool in_template, bool arity_only = false) {
         Scope* inner = scope_in(n, outer);
         bool child_in_template = in_template;
         switch (n.kind) {
@@ -802,10 +814,10 @@ struct Checker {
                 case NodeKind::Root:
                 case NodeKind::NamespaceBody:
                 case NodeKind::Block:
-                    check_region(n);
+                    if (!arity_only) check_region(n);
                     break;
                 case NodeKind::SwitchStmt:
-                    check_switch(n, inner);
+                    if (!arity_only) check_switch(n, inner);
                     break;
                 case NodeKind::CallExpr:
                     check_call_arity(n, inner);
@@ -816,7 +828,7 @@ struct Checker {
         }
 
         for (auto& c : n.children) {
-            if (c) walk(*c, inner, child_in_template);
+            if (c) walk(*c, inner, child_in_template, arity_only);
         }
     }
 };
@@ -833,4 +845,12 @@ void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
     Checker ck{st, diag, {}};
     collect_multiply_declared_classes(root, ck.class_head_counts, st.target_info());
     ck.walk(root, &st.root(), /*in_template=*/false);
+}
+
+// The early pass cannot count commas hidden in an unresolved template
+// alternative. Reuse the same call checker once the resolver has chosen.
+void validate_resolved_call_arity(SymbolTable& st, Diagnostics& diag, Node& root) {
+    Checker ck{st, diag, {}};
+    collect_multiply_declared_classes(root, ck.class_head_counts, st.target_info());
+    ck.walk(root, &st.root(), /*in_template=*/false, /*arity_only=*/true);
 }

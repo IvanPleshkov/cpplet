@@ -1,0 +1,10 @@
+// #1799 — unparenthesized comma alternatives split call arguments.
+int one(int x) { return x; }
+int two(int x, int y) { return x + y; }
+int main() {
+ int a=1,b=2,c=3,d=0;
+ if(two(a<b,c>(d))!=2) return 50;
+ if(one((a<b,c>(d)))!=1) return 51;
+ if(one((a,b))!=2) return 52;
+ return 42;
+}

@@ -2353,7 +2353,8 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
         case NodeKind::CallExpr: {
             if (expr.children.size() < 2) return nullptr;
             const Node& callee = *expr.children[0];
-            if (callee.kind != NodeKind::NameRef
+            if ((callee.kind != NodeKind::NameRef
+                 && callee.kind != NodeKind::QualifiedName)
                 || !callee.resolved_decl
                 || !callee.resolved_decl->ast_node) return nullptr;
             ir::Function* target =
@@ -2567,6 +2568,60 @@ void validate_volatile_template_args(const Node& n, Diagnostics& diag,
     for (const auto& child : n.children) {
         if (child) validate_volatile_template_args(*child, diag, ti);
     }
+}
+
+namespace {
+
+// Fold only calls within an enumerator initializer. The typed AST folder
+// remains responsible for arithmetic, sibling references and enum promotion.
+bool fold_enum_calls(Node& n, ir::Module& module, ir::Backend& backend,
+                     Diagnostics& diag, bool in_initializer = false) {
+    if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr)
+        return false;
+    // Unevaluated operands and already-foldable short-circuit expressions
+    // must not make an otherwise unused call run during this pass.
+    if (in_initializer && (n.kind == NodeKind::SizeofExpr
+        || n.kind == NodeKind::SizeofType || n.kind == NodeKind::DecltypeExpr
+        || n.kind == NodeKind::NoexceptExpr
+        || try_fold_constant(n, module.target.info))) return false;
+    bool changed = false;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        auto& slot = n.children[i];
+        if (!slot) continue;
+        const bool inside = in_initializer
+            || (n.kind == NodeKind::Enumerator && i > 0);
+        changed = fold_enum_calls(*slot, module, backend, diag, inside) || changed;
+        if (inside && (slot->kind == NodeKind::SizeofExpr
+                       || slot->kind == NodeKind::SizeofType)) {
+            if (auto folded = try_fold_constant(*slot, module.target.info)) {
+                slot = std::move(folded);
+                changed = true;
+            }
+        }
+        if (!inside || slot->kind != NodeKind::CallExpr
+            || slot->children.empty() || !slot->children[0]) continue;
+        const Declaration* d = slot->children[0]->resolved_decl;
+        ir::Function* fn = d ? find_function_by_ast(module, d->ast_node) : nullptr;
+        if (!fn || (!fn->is_constexpr && !fn->is_consteval)) continue;
+        if (auto folded = try_fold_via_backend(*slot, module, backend, diag)) {
+            slot = std::move(folded);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+} // namespace
+
+bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
+                                      ir::Module& module, ir::Backend& backend,
+                                      Diagnostics& diag) {
+    bool changed = fold_enum_calls(root, module, backend, diag);
+    for (const auto& inst : registry.entries()) {
+        if (inst && !inst->pruned && inst->tree)
+            changed = fold_enum_calls(*inst->tree, module, backend, diag) || changed;
+    }
+    return changed;
 }
 
 bool fold_template_arg_constants_with_backend(Node& n,

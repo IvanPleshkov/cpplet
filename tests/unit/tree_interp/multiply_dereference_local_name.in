@@ -1,0 +1,14 @@
+// #904 — angle/declarator ambiguity regression.
+int parameter(int i, int* p) { int product = i * *p; return product; }
+int identity(int x) { return x; }
+int call_operand(int i, int* p) { return identity(i * *p); }
+int main() {
+    int i = 3;
+    int j = 4;
+    int* pi = &j;
+    int prod = i * *pi;      // <-- multiplication by a dereference
+    if (prod != 12) return 50;
+    if (parameter(i, pi) != 12) return 51;
+    if (call_operand(i, pi) != 12) return 52;
+    return 42;
+}
