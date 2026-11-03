@@ -60,13 +60,47 @@ tools/placeholder-census.sh — change BOTH.
 Function names in the dump contain SPACES (`vector<unique_ptr<T,
 default_delete<T>>, allocator<…>>::push_back`), so the header is parsed by
 stripping the trailing qualifier words, not by `\S+` (which truncated every
-templated name at its first `, ` and conflated unrelated functions)."""
-import re, sys, collections
+templated name at its first `, ` and conflated unrelated functions).
+
+TU-local names ($tuN::) are matched by source path when both dumps have a
+sibling tu-list.txt, as self-interp-ladder.sh writes. For other layouts pass
+--base-tus and --new-tus explicitly. Lists preserve the original command-line
+order, one path per line; use the same path spelling/root in both lists.
+Without either list, legacy ordinal matching is retained. A one-sided or
+incomplete list is an error: guessing could hide a real regression (#2348)."""
+import argparse, collections, posixpath, re, sys
+from pathlib import Path
+from urllib.parse import quote
 
 DEAD_REASON = re.compile(
     r'^(?:.* of )?(?P<cls>.+): (?:no callable copy constructor|deleted copy assignment)$')
 QUALIFIERS = re.compile(
     r'(?: (?:constexpr|consteval|inline|virtual|deleted|dependent-key|no-body-called|no-body-extern|no-body))+$')
+TU_REFERENCE = re.compile(r'\$tu([1-9][0-9]*)::')
+
+
+def read_tus(path):
+    paths = Path(path).read_text().splitlines()
+    if not paths or any(not p.strip() for p in paths):
+        raise ValueError(f'{path}: empty TU list or entry')
+    paths = [posixpath.normpath(p) for p in paths]
+    if len(set(paths)) != len(paths):
+        raise ValueError(f'{path}: duplicate TU paths')
+    return paths
+
+
+def stable_tus(text, paths):
+    if paths is None:
+        return text
+
+    def replace(match):
+        index = int(match[1]) - 1  # stamp_tu_index uses command-line index + 1
+        if index >= len(paths):
+            raise ValueError(f'{match[0]} has no entry in the TU list')
+        # Escape punctuation that the function/type-name readers interpret.
+        return '$tu{' + quote(paths[index], safe='/.-_') + '}::'
+
+    return TU_REFERENCE.sub(replace, text)
 
 
 def owner_of(fn):
@@ -155,7 +189,7 @@ def param_type(text):
                 return inner[:i + 1]
     return inner
 
-def load(path):
+def load(path, tu_paths=None):
     cur = None; dep = False; params = []; dele = False
     nobody = collections.Counter()  # #1938 — CALLED functions with no body
     nb_tokens = [0]                 # any ` no-body*` token at all (a #1938-aware dump)
@@ -191,7 +225,7 @@ def load(path):
             # A templated name carries spaces; strip the trailing qualifier
             # words instead of cutting at the first one — and read them,
             # they carry the ` deleted` fact.
-            raw = m.group(1)
+            raw = stable_tus(m.group(1), tu_paths)
             q = QUALIFIERS.search(raw)
             quals = q.group(0) if q else ''
             cur = QUALIFIERS.sub('', raw)
@@ -203,10 +237,10 @@ def load(path):
             continue
         t = line.strip()
         if t.startswith('(Param ') and t.endswith(')'):
-            params.append(param_type(t)); continue
+            params.append(stable_tus(param_type(t), tu_paths)); continue
         p = re.search(r'\(Placeholder "([^"]*)"(?: @(\S+?))?\)', line)
         if p and cur is not None and not dep:
-            recs.append((cur, params, p.group(1), p.group(2)))
+            recs.append((cur, params, stable_tus(p.group(1), tu_paths), p.group(2)))
     close()
 
     for fn, prm, reason, loc in recs:
@@ -221,10 +255,25 @@ def load(path):
     return per_fn, lam, sites, dead_fn, (nobody, nb_tokens[0] > 0)
 
 def main():
-    if len(sys.argv) != 3:
-        print(__doc__); sys.exit(2)
-    a_fn, a_lam, a_sites, a_dead, (a_nb, a_aware) = load(sys.argv[1])
-    b_fn, b_lam, b_sites, b_dead, (b_nb, b_aware) = load(sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('base')
+    parser.add_argument('new')
+    parser.add_argument('--base-tus', type=Path)
+    parser.add_argument('--new-tus', type=Path)
+    args = parser.parse_args()
+    base_tus = args.base_tus or Path(args.base).with_name('tu-list.txt')
+    new_tus = args.new_tus or Path(args.new).with_name('tu-list.txt')
+    use_base = args.base_tus is not None or base_tus.exists()
+    use_new = args.new_tus is not None or new_tus.exists()
+    if use_base != use_new:
+        parser.error('TU lists must be supplied for both dumps or neither')
+    try:
+        a_paths = read_tus(base_tus) if use_base else None
+        b_paths = read_tus(new_tus) if use_new else None
+        a_fn, a_lam, a_sites, a_dead, (a_nb, a_aware) = load(args.base, a_paths)
+        b_fn, b_lam, b_sites, b_dead, (b_nb, b_aware) = load(args.new, b_paths)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     tot = lambda d: sum(sum(c.values()) for c in d.values())
     print("concrete Placeholders: base=%d new=%d" % (tot(a_fn), tot(b_fn)))
     print("[temp.inst]/3-dead (excluded from the verdict): base=%d new=%d"

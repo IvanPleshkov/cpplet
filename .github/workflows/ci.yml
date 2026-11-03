@@ -20,6 +20,8 @@ jobs:
       # direction. It checks BOTH runners.
       - name: Harness self-test
         run: tests/run-harness-selftest.sh
+      - name: Tool self-tests
+        run: python3 -m unittest discover -s tools/tests
       # #2300 — every fact of src/target/ against the real compilers:
       # `cpplet --target=T --dump-target` and `--dump-predefined-macros`
       # compiled by clang++ --target=T and g++ (-m32 for i386), and the
