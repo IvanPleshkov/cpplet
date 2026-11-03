@@ -642,6 +642,92 @@ bool int_operand(const ::target::TargetInfo& ti, const Value& v,
     return false;
 }
 
+// The 64-bit fast path of apply_bin_op's integer arm (see there); false
+// when the shape is not one it handles (the general path then runs).
+bool own_promotion_kind(::target::IntKind k) {
+    switch (k) {
+        case ::target::IntKind::Int: case ::target::IntKind::UInt:
+        case ::target::IntKind::Long: case ::target::IntKind::ULong:
+        case ::target::IntKind::LongLong: case ::target::IntKind::ULongLong:
+            return true;
+        default:
+            return false;
+    }
+}
+bool plain_int(TypePtr t) {
+    return t && t->kind == TypeKind::Int && !t->int_.field_bits
+           && !t->int_.has_enum_promotion && own_promotion_kind(t->int_.kind);
+}
+std::uint64_t wrap64(std::uint64_t x, unsigned bits, bool sgn) {
+    if (bits >= 64) return x;
+    const unsigned sh = 64 - bits;
+    x <<= sh;
+    return sgn ? static_cast<std::uint64_t>(static_cast<std::int64_t>(x) >> sh) : (x >> sh);
+}
+bool fast_int_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
+                     const Value& r, TypePtr lt_in, TypePtr rt_in,
+                     TypePtr result_type, Value& out) {
+    const TypePtr lt = peel_reference(lt_in);
+    const TypePtr rt = peel_reference(rt_in);
+    if (!plain_int(lt) || !plain_int(rt)) return false;
+    const Wide* lw = std::get_if<Wide>(&l.payload);
+    const Wide* rw = std::get_if<Wide>(&r.payload);
+    if (!lw || !rw) return false;
+    const ::target::IntKind lk = lt->int_.kind, rk = rt->int_.kind;
+    const unsigned lbits = ti.int_rep(lk).width_bits, rbits = ti.int_rep(rk).width_bits;
+    if (lbits == 0 || lbits > 64 || rbits == 0 || rbits > 64) return false;
+    const bool lsgn = ti.is_signed(lk), rsgn = ti.is_signed(rk);
+    const std::uint64_t a0 = wrap64(lw->lo, lbits, lsgn);
+    const std::uint64_t b0 = wrap64(rw->lo, rbits, rsgn);
+    const bool shift = op == BinOp::BitShl || op == BinOp::BitShr;
+    const ::target::IntKind ck = shift ? lk
+        : (lk == rk ? lk : semantics::usual_arithmetic_int_kind(lk, rk, ti));
+    const bool cmp = op == BinOp::Lt || op == BinOp::Le || op == BinOp::Gt
+                     || op == BinOp::Ge || op == BinOp::Eq || op == BinOp::Ne;
+    const TypePtr res = peel_reference(result_type);
+    if (res) {
+        if (cmp) {
+            if (res->kind != TypeKind::Bool) return false;
+        } else if (res->kind != TypeKind::Int || res->int_.kind != ck || res->int_.field_bits) {
+            return false;
+        }
+    }
+    const unsigned bits = ti.int_rep(ck).width_bits;
+    if (bits == 0 || bits > 64) return false;
+    const bool sgn = ti.is_signed(ck);
+    auto put = [&](std::uint64_t x) {
+        const std::uint64_t w = wrap64(x, bits, sgn);
+        out.payload = sgn ? Wide::from_i64(static_cast<std::int64_t>(w)) : Wide::from_u64(w);
+    };
+    if (shift) {
+        // the count read in its own kind; out of range: the general
+        // path's diagnostic
+        if ((rsgn && static_cast<std::int64_t>(b0) < 0) || b0 >= lbits) return false;
+        const unsigned n = static_cast<unsigned>(b0);
+        if (op == BinOp::BitShl) put(a0 << n);
+        else put(lsgn ? static_cast<std::uint64_t>(static_cast<std::int64_t>(a0) >> n) : (a0 >> n));
+        return true;
+    }
+    const std::uint64_t a = wrap64(a0, bits, sgn), b = wrap64(b0, bits, sgn);
+    const bool lt_ab = sgn ? static_cast<std::int64_t>(a) < static_cast<std::int64_t>(b) : a < b;
+    const bool lt_ba = sgn ? static_cast<std::int64_t>(b) < static_cast<std::int64_t>(a) : b < a;
+    switch (op) {
+        case BinOp::Add: put(a + b); return true;
+        case BinOp::Sub: put(a - b); return true;
+        case BinOp::Mul: put(a * b); return true;
+        case BinOp::BitAnd: put(a & b); return true;
+        case BinOp::BitOr: put(a | b); return true;
+        case BinOp::BitXor: put(a ^ b); return true;
+        case BinOp::Lt: out.payload = lt_ab; return true;
+        case BinOp::Le: out.payload = !lt_ba; return true;
+        case BinOp::Gt: out.payload = lt_ba; return true;
+        case BinOp::Ge: out.payload = !lt_ab; return true;
+        case BinOp::Eq: out.payload = (a == b); return true;
+        case BinOp::Ne: out.payload = (a != b); return true;
+        default: return false;   // division: the general path
+    }
+}
+
 std::string type_text(TypePtr t) {
     if (!t) return "no type";
     std::ostringstream os;
@@ -912,6 +998,15 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
     // target's `uintptr_t` for an address an integer payload carries
     // (a null pointer constant lowered as `0`); a bare carrier has no
     // width (decision 7) and is refused.
+    // Fast path (T5 review round 3, N3): both operands of plain integer
+    // kinds of rank >= int (each its own promotion) and at most 64 bits,
+    // at run time, the result typed the operation's kind (the common
+    // kind; the promoted left one for a shift) or `bool` for a
+    // comparison. The general path below answers these identically —
+    // each operand read in its own shape, converted to the common kind —
+    // on the low 64 bits, without the per-operand kind lookups.
+    if (!mode.constant && fast_int_bin_op(ti, op, l, r, lt_in, rt_in, result_type, out))
+        return out;
     IntOperand lo, ro;
     if (!int_operand(ti, l, lt_in, lo) || !int_operand(ti, r, rt_in, ro)) {
         fail("integer operation on an operand with no integer type (left "

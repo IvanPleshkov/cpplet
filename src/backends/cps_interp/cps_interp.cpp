@@ -1973,6 +1973,28 @@ private:
                 }
             }
         }
+        // Integer -> integer of at most 64 bits, the hot implicit
+        // conversion (T5 review round 3, N3): [conv.integral] is the
+        // source read in ITS shape (the static type's, else the value's —
+        // as convert_scalar reads it) wrapped to the destination's.
+        if (!bitcast && t->kind == TypeKind::Int && !t->int_.field_bits) {
+            if (const Wide* w = std::get_if<Wide>(&v.payload)) {
+                TypePtr st = from;
+                while (st && st->kind == TypeKind::Reference) st = st->pointee;
+                if (!st || st->kind != TypeKind::Int) {
+                    st = v.type;
+                    while (st && st->kind == TypeKind::Reference) st = st->pointee;
+                }
+                if (st && st->kind == TypeKind::Int) {
+                    const IntShape ss = int_shape(tinfo(), st);
+                    const IntShape ds = int_shape(tinfo(), t);
+                    if (ss.bits >= 1 && ss.bits <= 64 && ds.bits >= 1 && ds.bits <= 64) {
+                        out.payload = wide_wrap(wide_wrap(*w, ss.bits, ss.sgn), ds.bits, ds.sgn);
+                        return out;
+                    }
+                }
+            }
+        }
         if (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
             || t->kind == TypeKind::Float) {
             if (convert_scalar(tinfo(), v, from, t, out, fail, eval_mode()))
@@ -2068,6 +2090,20 @@ private:
                 }
             }
         }
+        // A floating value already in `t`'s format is its own conversion
+        // (T5 review round 3, N3: the float -> same-float store went
+        // through convert_scalar). A payload in another format — an
+        // evaluation method's excess, a narrower source — converts.
+        if (t->kind == TypeKind::Float) {
+            const ::target::FloatFormat tf = tinfo().float_format(t->float_.kind);
+            const bool same =
+                (tf == ::target::FloatFormat::IEEEDouble && std::holds_alternative<double>(v.payload))
+                || (tf == ::target::FloatFormat::IEEESingle && std::holds_alternative<float>(v.payload));
+            if (same) {
+                v.type = t;
+                return v;
+            }
+        }
         return convert(v, t);
     }
 
@@ -2093,6 +2129,12 @@ private:
         const ::target::FloatFormat ef = ti.float_format(ek);
         const FloatCarrier car = float_carrier(ef);
         if (car == FloatCarrier::None) refuse_float_kind(ti, ek, boom_fail());
+        if (ek == tk && car == FloatCarrier::Double) {   // the hot case
+            Value v;
+            v.type = n.type;
+            v.payload = n.float_value;
+            return v;
+        }
         if (ek == tk && car != FloatCarrier::Soft)
             return make_float_value(ti, n.type, n.float_value, boom_fail());
         SoftFloat x;
@@ -5726,10 +5768,17 @@ private:
             boom("signed integer overflow in a constant expression: the "
                  "increment does not fit a " + std::to_string(ps.bits)
                  + "-bit signed integer ([expr.pre]/4, [expr.const]/5.8)");
-        Value sv; sv.payload = sum;
         Value next;
-        if (!convert_scalar(tinfo(), sv, nullptr, wt, next, fail))
-            boom("increment/decrement: no conversion back to the operand");
+        if (wt->kind == TypeKind::Int && !wt->int_.field_bits && *pk == wt->int_.kind) {
+            // its own promotion: the sum is already a value of the type
+            // (T5 review round 3, N3 — the hot `++i`)
+            next.payload = sum;
+            next.type = wt;
+        } else {
+            Value sv; sv.payload = sum;
+            if (!convert_scalar(tinfo(), sv, nullptr, wt, next, fail))
+                boom("increment/decrement: no conversion back to the operand");
+        }
         Value stored = next;
         stored.type = p.slot->type ? p.slot->type : wt;
         // Keep the slot's provenance-free shape: a whole-value store.
