@@ -4,6 +4,8 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 
 ## Entry points & flow
 
+- Early callable-object queries (#2045): `collect_object_call_operators` uses `infer_type` through an unresolved auto initializer; call-result inference asks the shared `infer_auto_return_type` engine for concrete functions whose return slot still contains auto. This keeps `decltype(lam(args))` from freezing an unresolved return before the normal auto pass.
+
 - `decay_auto_inference` (resolve_auto.h/.cpp) owns bare-auto type adjustment for early inference, local/return deduction and value init-captures (#2281). It strips only top-level reference/cv and decays one array dimension while preserving the element type; reference init-captures and ordinary captures preserve cv. Closure fields now participate in the reference-binding proofs.
 
 

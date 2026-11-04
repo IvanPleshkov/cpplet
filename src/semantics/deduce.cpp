@@ -4044,6 +4044,15 @@ NodePtr infer_type(const Node& expr,
                      || fn.kind == NodeKind::FuncDecl)
                     && !fn.children.empty()) {
                     NodePtr ret = resolved_return_type(*callee_decl, fn);
+                    // #2045 — unevaluated calls can ask before the auto
+                    // pass rewrites a closure's call operator. Use the same
+                    // return deduction engine, without mutating its AST.
+                    if (ret && type_contains_auto_anchor(*ret)
+                        && !callee_decl->is_template) {
+                        if (NodePtr inferred = infer_auto_return_type(
+                                fn, st, callee_decl->owning_scope, registry))
+                            ret = std::move(inferred);
+                    }
                     // c6f4 (#1496 family 4) — a declared return type
                     // `decltype(expr)` ([dcl.type.decltype]/1) denotes
                     // the type of `expr`, and `expr` belongs to the

@@ -10372,6 +10372,24 @@ bool collect_object_call_operators(SymbolTable& st,
              && !d.ast_node->children.empty()) {
         t = d.ast_node->children[0].get();
     }
+    // #2045 — decltype may query a call before resolve_auto has
+    // rewritten its variable. infer_type already owns deduction through
+    // an auto initializer; use that answer for the same candidate set.
+    NodePtr inferred;
+    const Node* anchor = t;
+    while (anchor && (anchor->kind == NodeKind::ReferenceType
+                       || anchor->kind == NodeKind::QualifiedType)
+           && !anchor->children.empty())
+        anchor = anchor->children[0].get();
+    if (anchor && anchor->kind == NodeKind::BuiltinType
+        && anchor->keyword_id == KeywordId::Auto) {
+        Node name;
+        name.kind = NodeKind::NameRef;
+        name.text = d.name;
+        name.resolved_decl = &d;
+        inferred = infer_type(name, st, scope, registry);
+        if (inferred) t = inferred.get();
+    }
     if (!t) return false;
     return collect_call_operators_of_type(
         st, t, d.owning_scope ? d.owning_scope : scope, registry, functions);

@@ -1,0 +1,17 @@
+// #2045: call-result deduction must not freeze auto as a wrong type.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+int main() {
+    auto plain = [](int) { return 1L; };
+    if (!same<decltype(plain(1)), long>::value) return 50;
+    int x = 42;
+    auto captured = [x](int) { return 1.0 + x; };
+    if (!same<decltype(captured(1)), double>::value) return 51;
+    auto ref = [&x]() -> int& { return x; };
+    if (!same<decltype(ref()), int&>::value) return 52;
+    auto& alias = plain;
+    if (!same<decltype(alias(1)), long>::value) return 53;
+    auto no_value = []() {};
+    if (!same<decltype(no_value()), void>::value) return 54;
+    return 42;
+}

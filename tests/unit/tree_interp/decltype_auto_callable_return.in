@@ -1,0 +1,14 @@
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+struct F { auto operator()(int x) const { return x + 1L; } };
+F make() { return {}; }
+int main() {
+    auto f = F{};
+    if (!same<decltype(f(1)), long>::value) return 50;
+    auto g = make();
+    if (!same<decltype(g(1)), long>::value) return 51;
+    auto lambda = [](bool b) { if (b) return 1L; return 2L; };
+    if (!same<decltype(lambda(true)), long>::value) return 52;
+    if (f(41) != 42 || g(41) != 42) return 53;
+    return 42;
+}
