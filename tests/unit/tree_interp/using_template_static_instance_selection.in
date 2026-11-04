@@ -1,0 +1,19 @@
+template<class T> struct Base { static int value; };
+template<class T> int Base<T>::value = 6;
+template<> struct Base<long> { static inline int value = 40; };
+struct Several : Base<int>, Base<char> {
+    using First = Base<char>;
+    using First::value;
+    int* get() { return &value; }
+};
+struct Specialized : Base<long> { using Base<long>::value; };
+struct Own : Base<int> { static inline int value = 2; };
+int main() {
+    Several s;
+    if (s.get() != &Base<char>::value) return 50;
+    if (&Several::value != &Base<char>::value) return 51;
+    Several::value = 42;
+    if (Base<char>::value != 42 || Base<int>::value != 6) return 52;
+    if (&Specialized::value != &Base<long>::value) return 53;
+    return Specialized::value + Own::value;
+}

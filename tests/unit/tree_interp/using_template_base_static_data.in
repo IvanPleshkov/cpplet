@@ -1,0 +1,22 @@
+template<class T> struct Base { static int value; };
+template<class T> int Base<T>::value = 6;
+struct Plain : Base<int> { using Base<int>::value; };
+template<class T> struct Derived : Base<T> {
+    using Base<T>::value;
+    int get() { return value; }
+    static int* address() { return &value; }
+    void set(int n) { value = n; }
+};
+template<class T> struct Further : Derived<T> { using Derived<T>::value; };
+int main() {
+    Derived<int> d;
+    if (Plain::value != 6 || d.get() != 6) return 50;
+    if (&Plain::value != &Base<int>::value) return 51;
+    if (Derived<int>::address() != &Base<int>::value) return 52;
+    d.set(40);
+    if (Plain::value != 40 || Further<int>::value != 40) return 53;
+    if (Base<char>::value != 6) return 54;
+    Further<int>::value += 2;
+    if (d.get() != 42) return 55;
+    return Plain::value;
+}

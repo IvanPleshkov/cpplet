@@ -3123,6 +3123,23 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         res = lookup(st_, req);
     }
 
+    // A using-declaration can pin a template primary's static before
+    // its base instance exists. Ask the shared class-member lookup set
+    // for the entity that entry denotes now, without rebinding ordinary
+    // non-dependent names at the template use site.
+    if (res.candidates.size() == 1 && current_class_
+        && current_class_->ast_back) {
+        const Declaration* pin = res.candidates.front();
+        if (pin && pin->kind == DeclKind::Variable && pin->is_static_member
+            && !global_var_map_.count(pin)) {
+            const Scope* cs = st_.scope_for(current_class_->ast_back);
+            std::vector<Declaration*> members;
+            class_own_member_set(cs, n.text, members);
+            if (members.size() == 1 && global_var_map_.count(members.front()))
+                res.candidates = {members.front()};
+        }
+    }
+
     // First-pass: a single ordinary-lookup hit that names a known
     // local / parameter or own class field.
     if (res.candidates.size() == 1) {
@@ -3771,10 +3788,10 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
         // Leaf lookup: find the static member by name.
         if (cur_scope) {
             const Node& leaf_n = *n.children.back();
-            const auto* hit =
-                cur_scope->find_direct(leaf_n.text);
-            if (hit && !hit->empty()) {
-                for (Declaration* dd : *hit) {
+            std::vector<Declaration*> members;
+            class_own_member_set(cur_scope, leaf_n.text, members);
+            if (!members.empty()) {
+                for (Declaration* dd : members) {
                     if (!dd) continue;
                     if (dd->kind == DeclKind::Variable
                         && dd->is_constexpr) {
@@ -3782,7 +3799,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                         break;
                     }
                 }
-                if (!d) d = hit->front();
+                if (!d && members.size() == 1) d = members.front();
             }
             // Not an own member — try the base classes. A
             // TemplateId base spec (`struct S : IC<int, 3>`,
