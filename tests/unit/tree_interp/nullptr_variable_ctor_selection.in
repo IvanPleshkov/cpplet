@@ -1,0 +1,23 @@
+// #2249: the AST type distinguishes nullptr_t from its void* IR carrier.
+using Null = decltype(nullptr);
+struct Box {
+    int which;
+    Box(Null) : which(1) {}
+    explicit Box(void*) : which(2) {}
+};
+Box make(Null n) { return n; }
+int take(Box x) { return x.which; }
+int main() {
+    Null n = nullptr;
+    const Null cn = nullptr;
+    Null& r = n;
+    Box a = n;
+    Box b = cn;
+    Box c = r;
+    if (a.which != 1 || b.which != 1 || c.which != 1) return 50;
+    if (make(n).which != 1 || take(n) != 1) return 51;
+    void* pointer = nullptr;
+    Box d(pointer);
+    if (d.which != 2) return 52;
+    return 42;
+}

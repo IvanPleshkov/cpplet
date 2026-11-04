@@ -4182,11 +4182,6 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // }; X x = nullptr;` must pick `X(int*)`), and silently RUN the
     // explicit one where the program is ill-formed. The diagnosis below
     // is what covers that second case now.
-    std::vector<bool> arg_is_null;
-    arg_is_null.reserve(arg_irs.size());
-    for (const auto& a : arg_irs) {
-        arg_is_null.push_back(a && a->kind == IrKind::NullPtrConst);
-    }
     // #1731 — the element count of each braced-init-list argument, for
     // [over.ics.list]/10 in the picker. Every caller builds `arg_types`
     // from the non-null children of `args_holder` in order; a holder
@@ -4207,6 +4202,13 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     std::vector<const Node*> holder_args;
     for (const auto& c : args_holder.children) {
         if (c) holder_args.push_back(c.get());
+    }
+    std::vector<bool> arg_is_null;
+    arg_is_null.reserve(arg_irs.size());
+    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+        const Node* ast = holder_args.size() == arg_irs.size()
+            ? holder_args[i] : nullptr;
+        arg_is_null.push_back(arg_irs[i] && is_nullptr_argument(*arg_irs[i], ast));
     }
     const std::vector<bool> arg_const_bits = arg_constness(holder_args);
     const std::vector<bool>* arg_is_const =

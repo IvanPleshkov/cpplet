@@ -1,0 +1,7 @@
+#include <memory>
+int main() {
+    std::nullptr_t n = nullptr;
+    std::unique_ptr<int> p = n;    // cpplet: "no viable conversion in copy-initialisation: the only constructor … is explicit"
+    std::unique_ptr<int> q(n);
+    return (p || q) ? 50 : 42;     // clang 42
+}

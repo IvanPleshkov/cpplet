@@ -1,0 +1,1 @@
+<unknown>:3:33: error: no viable conversion in copy-initialisation: the only constructor of 'Box' that matches is explicit

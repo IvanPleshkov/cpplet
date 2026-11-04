@@ -1,0 +1,3 @@
+using Null = decltype(nullptr);
+struct Box { Box(Null) {} explicit Box(void*) {} };
+int main() { void* p = nullptr; Box b = p; return 42; }

@@ -4819,25 +4819,48 @@ static bool ctor_signature_is_copy_or_move(const Function& f,
     return pt && pt->kind == TypeKind::Struct && pt->class_def == cls;
 }
 
-// #1500 - the `explicit` of the ctor TEMPLATE the #776 rescue
-// instantiated. `instantiate_member_template_late` collects the late
-// instance with an EMPTY `DeclMods`, so `Function::is_explicit` reads
-// false on it no matter what the template said; the instantiated
-// DECLARATION still carries the keyword, so read it from there.
-// #665's `explicit(false)` declares a NON-explicit constructor and is
-// honoured exactly as `collect_mods` honours it.
-// #1500 - the explicitness of the ctor TEMPLATE the rescue picked, read
-// where it is actually written: the class body. The late instance's own
-// declaration node carries no `DeclModifierList` (the wrapper is the
-// PARENT of the template's declaration, and the instance is minted from
-// the wrapped node), so `ctor_decl_is_explicit` alone reads false for
-// `template<class T> explicit Box(T)`. Deliberately one-sided in the
-// ACCEPTING direction: it answers true only when the class declares at
-// least one ctor template and EVERY one of them is `explicit`, so a
-// class mixing an explicit and a non-explicit ctor template keeps
-// today's behaviour instead of refusing a program the non-explicit one
-// makes well-formed. Mirrors `class_declares_ctor_template`'s walk
-// (callable_select.cpp) shape for shape.
+// #2249 — nullptr_t and void* share an IR carrier. Keep the AST type
+// proof shared by every constructor selection route.
+bool Lowerer::is_nullptr_argument(const IrNode& arg, const Node* ast) {
+    TypePtr type = arg.type;
+    while (type && type->kind == TypeKind::Reference) type = type->pointee;
+    bool arg_is_null_constant = arg.kind == IrKind::NullPtrConst;
+    if (!arg_is_null_constant && ast && type && type->kind == TypeKind::Pointer
+        && type->pointee && type->pointee->kind == TypeKind::Void) {
+        NodePtr t = infer_type(*ast, st_, current_scope_, &reg_);
+        NodePtr denoted;
+        const Node* ty = t.get();
+        for (int hops = 0; ty && hops < 8; ++hops) {
+            if ((ty->kind == NodeKind::ReferenceType
+                 || ty->kind == NodeKind::QualifiedType)
+                && !ty->children.empty()) {
+                ty = ty->children[0].get();
+                continue;
+            }
+            // A variable DECLARED `decltype(nullptr)` (std::nullptr_t's
+            // own alias) answers its declared type: resolve it the way
+            // `lower_type`'s DecltypeExpr arm does.
+            if (ty->kind == NodeKind::DecltypeExpr) {
+                denoted = infer_decltype_type(*ty, st_, current_scope_, &reg_);
+                ty = denoted.get();
+                continue;
+            }
+            // …and one spelled through the alias (`std::nullptr_t`).
+            if (const Node* aliased = value_category::alias_hop_through_pin(ty)) {
+                ty = aliased;
+                continue;
+            }
+            break;
+        }
+        arg_is_null_constant = ty && ty->kind == NodeKind::BuiltinType
+            && ty->keyword_id == KeywordId::Nullptr;
+    }
+    return arg_is_null_constant;
+}
+
+// #1500 — conservative fallback for a constructor that has no concrete
+// template-instance flag. #2021 instances carry the evaluated specifier
+// from their semantic declaration and bypass this class-wide estimate.
 static bool every_ctor_template_is_explicit(const Class* cls, const target::TargetInfo& ti) {
     std::size_t explicit_n = 0, plain_n = 0;
     callable_select::count_ctor_templates_by_explicitness(cls, explicit_n,
@@ -5148,45 +5171,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // ill-formed [over.match.copy]/1 program it is. Both are now right,
     // and the `blocked_explicit` machinery below is what reports the
     // second.
-    // A null pointer constant — or, #2185 review, any expression of type
-    // `std::nullptr_t` ([conv.ptr]/1: a prvalue of that type converts as a
-    // null pointer constant does, and it binds a `nullptr_t` parameter
-    // exactly). The IR cannot say which: `nullptr_t` lowers to the same
-    // `Pointer(Void)` carrier as `void*` (lower_type.cpp, #1314), so the
-    // AST type decides. Without it `A5 a(n)` / `: m(n)` with
-    // `std::nullptr_t n` found no ctor and stored the raw null into a
-    // `unique_ptr` slot ("FieldAccess parent is not a struct value").
-    bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
-    if (!arg_is_null_constant && probe_t->kind == TypeKind::Pointer
-        && probe_t->pointee && probe_t->pointee->kind == TypeKind::Void) {
-        NodePtr t = infer_type(deduce_src, st_, current_scope_, &reg_);
-        NodePtr denoted;
-        const Node* ty = t.get();
-        for (int hops = 0; ty && hops < 8; ++hops) {
-            if ((ty->kind == NodeKind::ReferenceType
-                 || ty->kind == NodeKind::QualifiedType)
-                && !ty->children.empty()) {
-                ty = ty->children[0].get();
-                continue;
-            }
-            // A variable DECLARED `decltype(nullptr)` (std::nullptr_t's
-            // own alias) answers its declared type: resolve it the way
-            // `lower_type`'s DecltypeExpr arm does.
-            if (ty->kind == NodeKind::DecltypeExpr) {
-                denoted = infer_decltype_type(*ty, st_, current_scope_, &reg_);
-                ty = denoted.get();
-                continue;
-            }
-            // …and one spelled through the alias (`std::nullptr_t`).
-            if (const Node* aliased = value_category::alias_hop_through_pin(ty)) {
-                ty = aliased;
-                continue;
-            }
-            break;
-        }
-        arg_is_null_constant = ty && ty->kind == NodeKind::BuiltinType
-            && ty->keyword_id == KeywordId::Nullptr;
-    }
+    const bool arg_is_null_constant = is_nullptr_argument(*arg, &deduce_src);
     // w21 r3 — under the probe a class that declares a constructor
     // TEMPLATE is Unknown unless a non-template ctor below proves the
     // sequence: a gate rejecting the non-template pick says nothing
