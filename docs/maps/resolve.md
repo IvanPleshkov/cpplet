@@ -89,3 +89,5 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 - **Reference functional casts (#2199 / #1642):** `mark_walk` normalizes a one-operand parenthesized `R(expr)` to CastExpr when the shared alias/decltype authorities prove R is a reference, including ReferenceType callees exposed by substitution. This preserves object identity and value category through the existing cast path. Empty/multi-argument calls and braced initialization are not rewritten.
 
 - Member operators and named/expression functor calls rank the implicit object with `expression_object_arg` and `object_param_rank`, shared with ordinary member calls (#2260). Instance retries and unevaluated named functor calls use the same receiver cv/category; unknown receivers retain the older fallback. Cast callees enter expression-object resolution.
+
+- Qualified receiver cv reads a pin on the whole QualifiedName as well as its leaf; `substitute_member_ret` normalizes the receiver with `infer_operand_type` before binding the owning class parameters (#2260 follow-up). This keeps `*std::move(ns::Box<T>)` concrete through alias-template return spellings.

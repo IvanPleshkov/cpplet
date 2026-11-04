@@ -2105,7 +2105,11 @@ NodePtr substitute_member_ret(const Declaration& member,
     // refuses via `mentions_dependent_name`. `auto& v = (*p)[0];` then
     // stayed `auto` forever and lowered to a half-typed
     // `(Reference ?)` whose every member call became a Placeholder.
-    NodePtr recv_t = infer_type(receiver, st, scope, registry);
+    // #2260 — use the normalized operand type here too. A call such
+    // as std::move(x) spells its return through remove_reference_t;
+    // substituting the owner's parameters from that alias template's
+    // arguments instead of the receiver class leaves the result dependent.
+    NodePtr recv_t = infer_operand_type(receiver, st, scope, registry);
     const Node* base_t = recv_t.get();
     // Strip wrappers to find the TemplateId.
     while (base_t

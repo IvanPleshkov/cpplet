@@ -11204,14 +11204,23 @@ RecvCv type_node_cv(const Node* t, int hops) {
         return cv ? static_cast<RecvCv>(cv) : inherited;
     }
     const Node* name = t;
-    if (name->kind == NodeKind::TemplateId && !name->children.empty()) {
-        name = name->children[0].get();
+    // #2260 — a qualified specialization can be represented with the
+    // TemplateId inside the QualifiedName, or around its head. Follow
+    // both layouts to the same class declaration before reading cv.
+    // QualifiedName may carry the pin itself while its leaf is unpinned.
+    while (name && !name->resolved_decl && !name->children.empty()) {
+        if (name->kind == NodeKind::TemplateId) {
+            name = name->children[0].get();
+        } else if (name->kind == NodeKind::QualifiedName) {
+            name = name->children.back().get();
+        } else {
+            break;
+        }
     }
-    if (name && name->kind == NodeKind::QualifiedName
-        && !name->children.empty()) {
-        name = name->children.back().get();
-    }
-    if (!name || name->kind != NodeKind::NameRef || !name->resolved_decl
+    if (!name || (name->kind != NodeKind::NameRef
+                  && name->kind != NodeKind::QualifiedName
+                  && name->kind != NodeKind::TemplateId)
+        || !name->resolved_decl
         || name->resolved_decl->kind != DeclKind::Type
         || !name->resolved_decl->ast_node) {
         return RecvCv::Unknown;

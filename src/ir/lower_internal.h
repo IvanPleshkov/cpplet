@@ -3213,7 +3213,9 @@ private:
     IrNodePtr sequence_static_receiver(const Node& n, IrNodePtr call,
                                        IrNodePtr recv);
 
-    Function* resolve_member_call_target_pinned(const Node& method_ast);
+    // Optional receiver maps a primary member pin to its instance clone.
+    Function* resolve_member_call_target_pinned(const Node& method_ast,
+                                                 Class* receiver = nullptr);
 
     Function* resolve_subscript_target(const Node& n);
 

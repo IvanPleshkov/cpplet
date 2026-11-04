@@ -4649,7 +4649,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
             // #2260 — expression-call resolution ranked operator() with
             // the receiver's cv/ref category. Preserve that winner here.
-            Function* method = resolve_member_call_target_pinned(n);
+            Function* method = resolve_member_call_target_pinned(n, cls);
             if (method && !method->owning_class) method = nullptr;
             if (!method) {
                 method = find_method(cls, std::string_view("operator()"),

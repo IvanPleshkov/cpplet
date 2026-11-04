@@ -2230,7 +2230,8 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
                         bool ambig = false;
                         target = find_method(recv_cls, op_name, ambig,
                                               operand_receiver_is_const(n),
-                                              /*call_arg_count=*/0);
+                                              /*call_arg_count=*/0,
+                                              ast_receiver_is_rvalue(*n.children[0]));
                     }
                 }
             }
@@ -2269,7 +2270,8 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
                 bool ambig = false;
                 Function* post = find_method(recv_cls, op_name, ambig,
                                               operand_receiver_is_const(n),
-                                              /*call_arg_count=*/1);
+                                              /*call_arg_count=*/1,
+                                              ast_receiver_is_rvalue(*n.children[0]));
                 if (post) target = post;
             }
         }
@@ -2313,9 +2315,15 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
                         // (PostfixUnaryOp's dummy `int` param is
                         // synthetic — the IR call passes just
                         // `this`).
-                        target = find_method(recv_cls, m_name, ambig,
-                                              operand_receiver_is_const(n),
-                                              /*call_arg_count=*/0);
+                        // #2260: retain the selected primary overload
+                        // when mapping it into the receiver instance.
+                        target = resolve_member_call_target_pinned(n, recv_cls);
+                        if (!target) {
+                            target = find_method(recv_cls, m_name, ambig,
+                                                  operand_receiver_is_const(n),
+                                                  /*call_arg_count=*/0,
+                                                  ast_receiver_is_rvalue(*n.children[0]));
+                        }
                     }
                 }
             }
@@ -2346,13 +2354,17 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
 // under a different ast_node) stays inline in
 // `lower_call_expr` — it needs the receiver class which is
 // only known after lowering the receiver expression.
-Function* Lowerer::resolve_member_call_target_pinned(const Node& method_ast) {
+Function* Lowerer::resolve_member_call_target_pinned(const Node& method_ast,
+                                                      Class* receiver) {
     if (!method_ast.resolved_decl
         || !method_ast.resolved_decl->ast_node) {
         return nullptr;
     }
     auto it = fn_ast_to_ir_.find(NodeKey{method_ast.resolved_decl->ast_node});
-    return (it != fn_ast_to_ir_.end()) ? it->second : nullptr;
+    if (it != fn_ast_to_ir_.end()) return it->second;
+    return receiver ? method_cloned_from(receiver, method_ast.resolved_decl->name,
+                                         *method_ast.resolved_decl->ast_node)
+                    : nullptr;
 }
 
 // Two-pass refactor (slice 4 — SubscriptExpr).

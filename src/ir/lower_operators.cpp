@@ -4597,9 +4597,13 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         // unset. Mirror lower_call_expr's member-access path —
         // find `operator[]` by name on the receiver's class.
         bool ambig = false;
-        if (Function* method =
-                find_method(probe->class_def, "operator[]", ambig,
-                             operand_receiver_is_const(n))) {
+        Function* method = resolve_member_call_target_pinned(n, probe->class_def);
+        if (!method) {
+            method = find_method(probe->class_def, "operator[]", ambig,
+                                 operand_receiver_is_const(n), 1,
+                                 ast_receiver_is_rvalue(*n.children[0]));
+        }
+        if (method) {
             // #692 — see the static branch on the resolved-target path.
             if (method->is_static) {
                 TypePtr spt = (!method->params.empty() && method->params[0])

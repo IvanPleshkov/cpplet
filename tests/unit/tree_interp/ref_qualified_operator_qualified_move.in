@@ -1,0 +1,23 @@
+// #2260 follow-up: cv proof must read qualified template receiver types.
+#include <utility>
+namespace ns {
+template<class T> struct F {
+    T x;
+    const T& operator*() const& noexcept { return x; }
+    T& operator*() & noexcept { return x; }
+    const T&& operator*() const&& noexcept { return static_cast<const T&&>(x); }
+    T&& operator*() && noexcept { return static_cast<T&&>(x); }
+};
+}
+int category(int&) { return 1; }
+int category(const int&) { return 2; }
+int category(int&&) { return 3; }
+int category(const int&&) { return 4; }
+int main() {
+    ns::F<int> f{42};
+    const ns::F<int> c{42};
+    if (category(*f) != 1 || category(*c) != 2) return 50;
+    if (category(*std::move(f)) != 3) return 51;
+    if (category(*std::move(c)) != 4) return 52;
+    return 42;
+}
