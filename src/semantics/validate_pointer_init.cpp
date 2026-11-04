@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/lookup.h"
@@ -223,8 +224,19 @@ struct Checker {
         return spell_type(st, child_at(*decl, 0), type_scope, out);
     }
 
-    // A pinned-down operand: a bare identifier, or `&` applied to one.
+    // A pinned-down operand: an identifier, its address, or an ordinary
+    // string literal after array-to-pointer conversion (#2327).
     bool spell_operand(const Node& e, Scope* s, PtrSpell& out) const {
+        if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
+            && e.children[0]) return spell_operand(*e.children[0], s, out);
+        if (e.kind == NodeKind::StringLit && e.ud_suffix.empty()) {
+            NodePtr element = semantics::int_kind_type_node(
+                semantics::character_literal_kind_of(e), e);
+            out.depth = 1;
+            out.kw = element->keyword_id;
+            out.mods = element->type_modifiers;
+            return true;
+        }
         if (e.kind == NodeKind::NameRef) return spell_var(e, s, out);
         if (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp
             && e.children.size() == 1 && e.children[0]) {

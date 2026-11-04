@@ -21,8 +21,10 @@ class Diagnostics;
 //
 //   * a side must be a bare identifier that ordinary lookup pins to
 //     exactly one non-dependent variable or parameter, or `&` applied to
-//     such an identifier. Literals, casts, calls, member chains, `this`
-//     and everything dependent are skipped;
+//     such an identifier, or an ordinary string literal (including its
+//     encoding prefix, #2327). Parentheses preserve these readings.
+//     User-defined literals, casts, calls, member chains, `this` and
+//     everything dependent are skipped;
 //   * its declared type must peel — behind any number of cv-qualifiers —
 //     to N pointer levels over either a builtin type or a bare
 //     identifier naming exactly one non-template, non-dependent class

@@ -1,0 +1,12 @@
+// #2327: distinct character types do not implicitly convert by pointer.
+int takes_char(const char* p) { return p != nullptr; }
+int main() {
+    const char* utf8 = u8"x";
+    const char16_t* wide = L"x";
+    const char32_t* utf16 = u"x";
+    const unsigned char* ordinary = "x";
+    const char* assigned = "ok";
+    assigned = (u8R"(raw)");
+    takes_char(u8"x");
+    return 42;
+}

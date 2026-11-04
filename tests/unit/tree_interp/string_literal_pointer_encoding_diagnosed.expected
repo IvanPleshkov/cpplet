@@ -1,0 +1,6 @@
+<unknown>:4:24: error: cannot convert 'char8_t*' to 'char*'
+<unknown>:5:28: error: cannot convert 'wchar_t*' to 'char16_t*'
+<unknown>:6:29: error: cannot convert 'char16_t*' to 'char32_t*'
+<unknown>:7:37: error: cannot convert 'char*' to 'unsigned char*'
+<unknown>:9:16: error: cannot convert 'char8_t*' to 'char*'
+<unknown>:10:16: error: cannot convert 'char8_t*' to 'char*'

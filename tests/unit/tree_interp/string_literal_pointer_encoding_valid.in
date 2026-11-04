@@ -1,0 +1,20 @@
+// #2327 controls: matching encoding, void pointer, explicit cast and UDL.
+const char* operator""_char(const char8_t*, unsigned long) { return "ok"; }
+int takes_char(const char* p) { return p[0]; }
+int main() {
+    const char* c = "a";
+    const char8_t* c8 = u8"b";
+    const char16_t* c16 = u"c";
+    const char32_t* c32 = U"d";
+    const wchar_t* wc = L"e";
+    if (*c != 'a' || *c8 != u8'b' || *c16 != u'c') return 50;
+    if (*c32 != U'd' || *wc != L'e') return 51;
+    const void* p = u8"void";
+    if (p == nullptr) return 52;
+    const char* cast = reinterpret_cast<const char*>(u8"f");
+    if (*cast != 'f') return 53;
+    const char* udl = u8"x"_char;
+    if (takes_char(udl) != 'o') return 54;
+    c8 = (u8R"(z)");
+    return *c8 == u8'z' ? 42 : 55;
+}
