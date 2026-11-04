@@ -5560,7 +5560,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // slot of the initializer_list's backing array.
         TypePtr pp = ctor_param_t;
         if (pp && pp->kind == TypeKind::Reference) pp = pp->pointee;
-        if (pp != probe_t
+        const bool function_conversion = pp && pp->kind == TypeKind::Pointer
+            && function_pointer_type_compatible(probe_t->pointee, pp->pointee);
+        if (pp != probe_t && !function_conversion
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {
             return false;
         }

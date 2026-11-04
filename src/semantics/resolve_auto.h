@@ -101,3 +101,8 @@ int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
 int resolve_auto_types_in_registry_tail(SymbolTable& st,
                                         InstanceRegistry& registry,
                                         std::size_t from);
+
+// The same function-return deduction as the auto walk, without rewriting
+// the function. Used when a closure conversion needs its return type early.
+NodePtr infer_auto_return_type(const Node& fn, SymbolTable& st,
+                               const Scope* scope, const InstanceRegistry* registry);

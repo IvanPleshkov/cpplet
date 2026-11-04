@@ -506,6 +506,8 @@ static bool has_converting_ctor(const ::target::TargetInfo& ti, Class* cls,
     // argument only feeds a ctor taking that EXACT pointer type, so a
     // catch-all `C(void*)` can't swallow every unrelated pointer.
     if (probe->kind == TypeKind::Pointer && cp != probe
+        && !(cp && cp->kind == TypeKind::Pointer
+             && function_pointer_type_compatible(probe->pointee, cp->pointee))
         && !(c->params.size() == 1 && ctor_has_c_ellipsis(*c))
         && !ctor_param_takes_pointer_as_bool(cp)) return false;
     return true;
@@ -1637,7 +1639,9 @@ bool closure_matches_function_type(const Class* cls, const Type* fnt) {
     if (!closure_has_function_pointer_conversion(cls)) return false;
     for (const Function* m : cls->methods) {
         if (!m || m->name != "operator()") continue;
-        if (m->params.size() != fnt->param_types.size() + 1) continue;
+        const std::size_t first = m->is_static ? 0 : 1;
+        if (m->params.size() != fnt->param_types.size() + first) continue;
+        if ((fnt->fn_quals & kFnQualNoexcept) && !m->is_noexcept) continue;
         // `m->return_type` may still be null here — the closure's
         // own body/return-type lowering can run after this call site
         // (the ambiguity recovery re-pick fires mid-`lower_call`).
@@ -1651,7 +1655,7 @@ bool closure_matches_function_type(const Class* cls, const Type* fnt) {
         }
         bool ok = true;
         for (std::size_t i = 0; i < fnt->param_types.size(); ++i) {
-            const Variable* pv = m->params[i + 1].get();
+            const Variable* pv = m->params[i + first].get();
             if (!pv || pv->type != fnt->param_types[i]) { ok = false; break; }
         }
         if (ok) return true;

@@ -778,6 +778,13 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
         || !callable_select::closure_has_function_pointer_conversion(source->class_def)) {
         return nullptr;
     }
+    if (target && !to_bool
+        && !callable_select::closure_matches_function_type(source->class_def,
+                                                            target->pointee)) {
+        const std::string reason = "lambda conversion has incompatible function pointer type";
+        report_lowering_error(diag_loc(src), reason);
+        return placeholder(src, reason);
+    }
     bool ambig = false;
     Function* method = find_method(source->class_def,
                                    std::string_view("operator()"), ambig,
@@ -792,7 +799,8 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
             params.push_back(method->params[i]->type);
         }
         out->type = module_->types.pointer_to(
-            module_->types.function_of(method->return_type, std::move(params)));
+            module_->types.function_of(method->return_type, std::move(params),
+                                      method->is_noexcept ? kFnQualNoexcept : 0));
     } else {
         out->type = target;
     }

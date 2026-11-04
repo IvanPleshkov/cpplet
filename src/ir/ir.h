@@ -85,6 +85,7 @@ enum class RefKind { LValue, RValue };
 inline constexpr std::uint8_t kFnQualConst = 1;
 inline constexpr std::uint8_t kFnQualLRef = 2;
 inline constexpr std::uint8_t kFnQualRRef = 4;
+inline constexpr std::uint8_t kFnQualNoexcept = 8;
 
 // Single canonical Type record. Built and owned by `TypeArena`.
 // Per-kind payload lives in the union plus the two trailing vectors
@@ -156,7 +157,8 @@ struct Type {
     // #1983 — a MEMBER function type's cv- / ref-qualifier
     // ([dcl.fct]/1): `int (M::*)() const` and `int (M::*)()` are two
     // types, so two interned `Function` types. `kFnQual*` bits; 0 for
-    // every non-member function type. `volatile` is not modelled
+    // throwing non-member function types; noexcept is retained too (#2278).
+    // `volatile` is not modelled
     // (cpplet has no volatile semantics — ast.h `is_volatile_method`).
     std::uint8_t fn_quals = 0;
 
@@ -1856,6 +1858,8 @@ struct Function {
 
 // #1983 — the function type `&fn` names (ret, params incl. `this`,
 // and a non-static member's cv- / ref-qualifier bits). ir.cpp.
+// Function-pointer conversion may drop noexcept, never cv/ref qualifiers.
+bool function_pointer_type_compatible(TypePtr from, TypePtr to);
 TypePtr function_type_of(TypeArena& a, const Function& fn);
 
 // A single `static_assert(cond, "msg")` at top-level or inside a

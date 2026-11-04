@@ -300,13 +300,24 @@ TypePtr TypeArena::function_of(TypePtr ret, std::vector<TypePtr> params,
 // a non-static member its cv- / ref-qualifier. Every FuncAddr site and
 // the [over.over] comparison build it here, so the target type a
 // member-pointer declarator spells and the candidate's type agree.
+bool function_pointer_type_compatible(TypePtr from, TypePtr to) {
+    if (!from || !to || from->kind != TypeKind::Function
+        || to->kind != TypeKind::Function) return false;
+    if (from->return_type != to->return_type || from->param_types != to->param_types) {
+        return false;
+    }
+    return from->fn_quals == to->fn_quals
+        || ((from->fn_quals & kFnQualNoexcept)
+            && (from->fn_quals & ~kFnQualNoexcept) == to->fn_quals);
+}
+
 TypePtr function_type_of(TypeArena& a, const Function& fn) {
     std::vector<TypePtr> params;
     params.reserve(fn.params.size());
     for (const auto& pv : fn.params) {
         if (pv) params.push_back(pv->type);
     }
-    std::uint8_t quals = 0;
+    std::uint8_t quals = fn.is_noexcept ? kFnQualNoexcept : 0;
     if (fn.owning_class && !fn.is_static) {
         if (fn.is_const_method) quals |= kFnQualConst;
         if (fn.ref_qualifier == Function::RefQualifier::Lvalue)

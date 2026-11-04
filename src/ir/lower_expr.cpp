@@ -3445,7 +3445,8 @@ IrNodePtr Lowerer::refuse_member_fn_qual_mismatch(const Node& n,
         return fa;
     }
     TypePtr have = fa->type->pointee;
-    if (have == want || have->fn_quals == want->fn_quals) return fa;
+    if (function_pointer_type_compatible(have, want)
+        || have->fn_quals == want->fn_quals) return fa;
     TypePtr requal = module_->types.function_of(
         have->return_type, have->param_types, want->fn_quals);
     if (requal != want) return fa;
@@ -3482,7 +3483,7 @@ IrNodePtr Lowerer::select_overload_by_target(
         // #1983: a member's cv- / ref-qualifier is part of that type,
         // so `int (M::*)() const` picks `im() const`, not `im()`.
         TypePtr cand_t = function_type_of(module_->types, *cand);
-        if (cand_t != want) continue;
+        if (!function_pointer_type_compatible(cand_t, want)) continue;
         // Two DIFFERENT functions with the same signature means the
         // target doesn't disambiguate; leave the Placeholder in place
         // rather than picking arbitrarily.

@@ -2263,7 +2263,13 @@ NodePtr closure_pointer_type(const Node& type, const Node& src,
     const auto* hit = body ? body->find_direct(std::string_view("operator()")) : nullptr;
     if (!hit || hit->size() != 1 || !(*hit)[0] || (*hit)[0]->is_template) return nullptr;
     NodePtr ft = synth_function_type(*(*hit)[0], src);
-    if (!ft || type_contains_auto_anchor(*ft->children[0])) return nullptr;
+    if (!ft) return nullptr;
+    if (type_contains_auto_anchor(*ft->children[0])) {
+        NodePtr ret = infer_auto_return_type(*(*hit)[0]->ast_node, st,
+                                             body, registry);
+        if (!ret || type_contains_auto_anchor(*ret)) return nullptr;
+        ft->children[0] = std::move(ret);
+    }
     auto ptr = std::make_unique<Node>();
     ptr->kind = NodeKind::PointerType;
     ptr->start_loc = src.start_loc;

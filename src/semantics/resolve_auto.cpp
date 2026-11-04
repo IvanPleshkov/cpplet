@@ -1154,11 +1154,12 @@ bool reduce_or_keep(NodePtr& inferred, const LocalAliasSet& s,
     return false;
 }
 
-bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
+NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* outer_scope,
                       const InstanceRegistry* reg) {
-    if (fd.children.size() < 4) return false;
-    Node& type = *fd.children[0];
-    if (!contains_auto_anchor(type)) return false;
+    if (fd.children.size() < 4) return nullptr;
+    if (!contains_auto_anchor(*fd.children[0])) return nullptr;
+    NodePtr type_copy = deep_copy(*fd.children[0]);
+    Node& type = *type_copy;
     const Node& body = *fd.children[3];
     const Scope* body_scope = st.scope_for(&body);
     if (!body_scope) body_scope = outer_scope;
@@ -1167,7 +1168,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
         scan_body_for_returns(body, st, body_scope, &returns);
     // A coroutine's return type is the promise's business, not
     // [dcl.spec.auto]'s — leave the slot exactly as written.
-    if (scan.coroutine) return false;
+    if (scan.coroutine) return nullptr;
     // Which of the collected sites are the ones the pre-widening walk
     // saw: the `return`s that are DIRECT children of the body Block.
     // Marked here rather than in the walk because that is exactly the
@@ -1194,7 +1195,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
             }
         }
     }
-    if (top_level_void && !returns.empty()) return false;
+    if (top_level_void && !returns.empty()) return nullptr;
     if (returns.empty()) {
         // [dcl.spec.auto]/8: a body with no value-returning `return`
         // deduces `void`. Before this the slot stayed `auto` forever,
@@ -1208,16 +1209,15 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
         // Only the bare placeholders can name `void`: `auto*` / `auto&`
         // / `Concept auto` around a returnless body are ill-formed, not
         // void, so they keep the unresolved slot.
-        if (body.kind != NodeKind::Block) return false;
-        if (!is_auto_builtin(type) && !is_decltype_auto(type)) return false;
+        if (body.kind != NodeKind::Block) return nullptr;
+        if (!is_auto_builtin(type) && !is_decltype_auto(type)) return nullptr;
         // A value return DOES exist, it just isn't one this deduction
         // may read (an undecided `if constexpr` branch). `void` is a
         // claim about the body, so it may not be made here either: the
         // slot stays unresolved, which is what the pre-widening walk's
         // recursive "has a value return anywhere" predicate did.
-        if (scan.undecidable || scan.has_value_return) return false;
-        fd.children[0] = make_void_type(type);
-        return true;
+        if (scan.undecidable || scan.has_value_return) return nullptr;
+        return make_void_type(type);
     }
     // [dcl.spec.auto]/9 — every return deduces the SAME type, so the
     // REFERENCE may be any of them, and taking the first TOP-LEVEL one
@@ -1235,10 +1235,10 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     // the body's returns are discarded is not known yet, so nothing
     // may be stamped (the pre-widening answer for such a body, and the
     // `pick<int>` miscompile's shape).
-    if (top_level_count == 0 && scan.undecidable) return false;
+    if (top_level_count == 0 && scan.undecidable) return nullptr;
     NodePtr inferred =
         infer_type(*returns[ref].expr, st, returns[ref].scope, reg);
-    if (!inferred) return false;
+    if (!inferred) return nullptr;
     // The deduced slot lives OUTSIDE the body — reduce every spelling
     // that only the body can see (see `reduce_body_local_aliases`).
     LocalAliasSet body_aliases;
@@ -1246,7 +1246,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     collect_body_local_aliases(body, body_aliases, body_types);
     if (!reduce_or_keep(inferred, body_aliases, body_types, st,
                         returns[ref].scope)) {
-        return false;
+        return nullptr;
     }
     // #1052 (from the #1122 review) — the same alias reduction the
     // var-decl leg applies to its inferred slot, before the decay reads
@@ -1258,7 +1258,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     // own `auto` return isn't deduced yet infers to `auto` — splicing
     // that is a self-confirming no-op that keeps the fixpoint loop
     // reporting progress forever.
-    if (contains_auto_anchor(*inferred)) return false;
+    if (contains_auto_anchor(*inferred)) return nullptr;
     // Consistency: every additional return statement must infer to the
     // same type. If one disagrees we leave the `auto` unresolved —
     // that surfaces the conflict in downstream consumers instead of
@@ -1286,16 +1286,16 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
         if (!returns[i].top_level && top_level_count != 0) continue;
         NodePtr other =
             infer_type(*returns[i].expr, st, returns[i].scope, reg);
-        if (!other) return false;
+        if (!other) return nullptr;
         // Same reduction before the comparison, or a second return
         // spelled through the SAME body-local alias reads as a
         // different type than the reduced reference and vetoes.
         if (!reduce_or_keep(other, body_aliases, body_types, st,
                             returns[i].scope)) {
-            return false;
+            return nullptr;
         }
         reduce_inferred_alias_ids(other, st);
-        if (!same_deduced_type(*inferred, *other, st.target_info())) return false;
+        if (!same_deduced_type(*inferred, *other, st.target_info())) return nullptr;
     }
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {
@@ -1334,11 +1334,16 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     } else {
         inferred = decay_auto_inference(std::move(inferred));
     }
-    if (is_auto_builtin(type) || is_decltype_auto(type)) {
-        fd.children[0] = std::move(inferred);
-    } else {
-        splice_auto_anchor(type, std::move(inferred));
-    }
+    if (is_auto_builtin(type) || is_decltype_auto(type)) return inferred;
+    splice_auto_anchor(type, std::move(inferred));
+    return type_copy;
+}
+
+bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
+                      const InstanceRegistry* reg) {
+    NodePtr inferred = infer_func_def_return(fd, st, outer_scope, reg);
+    if (!inferred) return false;
+    fd.children[0] = std::move(inferred);
     return true;
 }
 
@@ -1378,6 +1383,19 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
 }
 
 }  // namespace
+
+NodePtr infer_auto_return_type(const Node& fn, SymbolTable& st,
+                               const Scope* scope, const InstanceRegistry* registry) {
+    // Early closure conversion inference may revisit itself through a
+    // return expression. Preserve an unknown answer for recursive cycles.
+    static thread_local int depth = 0;
+    if (depth >= 8) return nullptr;
+    ++depth;
+    NodePtr result = infer_func_def_return(fn, st, scope, registry);
+    --depth;
+    return result;
+}
+
 
 int resolve_auto_types(SymbolTable& st, Node& root) {
     return walk(root, st, &st.root(), nullptr);

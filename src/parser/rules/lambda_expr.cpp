@@ -185,6 +185,7 @@ public:
         std::size_t body_idx = no_param_list
             ? after_tparams : after_tparams + 1;
         bool is_static = false;
+        bool spec_noexcept = false;
         bool is_mutable = false;
         // Optional `mutable` / `static` / `constexpr` / `consteval`
         // specifiers between the param list and the (optional)
@@ -223,7 +224,7 @@ public:
         // also steps over a NoexceptExpr that the noexcept-operator
         // rule may have already folded ahead of us.
         {
-            std::size_t adv = absorb_exception_spec(p, body_idx);
+            std::size_t adv = absorb_exception_spec(p, body_idx, &spec_noexcept);
             if (adv == static_cast<std::size_t>(-1)) return {};
             body_idx = adv;
         }
@@ -506,6 +507,7 @@ public:
         }
 
         auto rep = fresh(NodeKind::LambdaExpr, *bg, *body);
+        rep->is_noexcept = spec_noexcept;
         // Preserve call-operator properties for `lower_lambdas`:
         // static (C++23 P1169), otherwise mutable (#2111).
         if (is_static) rep->keyword_id = KeywordId::Static;

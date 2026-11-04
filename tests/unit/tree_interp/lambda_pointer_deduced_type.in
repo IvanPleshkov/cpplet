@@ -1,0 +1,15 @@
+// Closure function types must be known before early template selection.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+int main() {
+    auto l = [](int x) { return x; };
+    auto p = +l;
+    auto& f = *l;
+    if (!same<decltype(p), int(*)(int)>::value) return 50;
+    if (!same<decltype(f), int(&)(int)>::value) return 51;
+    auto n = [](int x) noexcept { return x; };
+    auto np = +n;
+    if (!same<decltype(np), int(*)(int) noexcept>::value) return 52;
+    if (p(42) != 42 || f(42) != 42 || np(42) != 42) return 53;
+    return 42;
+}

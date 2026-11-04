@@ -581,6 +581,7 @@ bool ctor_is_deleted(const Function* f);
 // An unresolved capture pack retains the preexisting empty-layout route;
 // concrete per-instance closures carry their own syntax classification.
 bool closure_has_function_pointer_conversion(const Class* cls);
+bool closure_matches_function_type(const Class* cls, const Type* fnt);
 
 // #1337 — "this function is deleted", in EITHER spelling: a user
 // `= delete` (on the AST node) or a special member the synthesis

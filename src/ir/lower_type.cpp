@@ -818,7 +818,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     params.push_back(pt);
                 }
             }
-            return a.function_of(ret, std::move(params));
+            return a.function_of(ret, std::move(params),
+                                 t.is_noexcept ? kFnQualNoexcept : 0);
         }
         case NodeKind::MemberPointerType: {
             // `T C::*` — children = (pointee type, class qualifier).
@@ -861,7 +862,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // stamped by the parser's member-pointer declarator rules
             // on the FuncDef carriers; the same bits
             // `function_type_of` reads off the candidate's Function.
-            std::uint8_t quals = 0;
+            std::uint8_t quals = fn_t->fn_quals;
             if (pointee.keyword_id == KeywordId::Const)
                 quals |= kFnQualConst;
             if (pointee.punct_id == PunctuatorId::Amp)

@@ -1,0 +1,18 @@
+int calls;
+auto get() { ++calls; return [](int x) noexcept { return x; }; }
+int take(int (*p)(int) noexcept) { return p(42); }
+int ordinary(int (*p)(int)) { return p(42); }
+int regular(int x) noexcept { return x; }
+struct Box { int v; Box(int(*p)(int)) : v(p(42)) {} };
+int boxed(Box b) { return b.v; }
+int main() {
+    if (take(get()) != 42 || calls != 1) return 50;
+    if (ordinary(get()) != 42 || calls != 2) return 51;
+    int (*p)(int) = regular;
+    if (p(42) != 42 || ordinary(regular) != 42) return 52;
+    auto stat = [](int x) static noexcept { return x; };
+    int (*q)(int) noexcept = stat;
+    if (q(42) != 42) return 53;
+    if (boxed(regular) != 42) return 54;
+    return 42;
+}

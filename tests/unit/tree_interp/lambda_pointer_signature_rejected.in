@@ -1,0 +1,15 @@
+// #2278 review: expression conversions must prove the target signature.
+auto arity() { return [] { return 42; }; }
+auto argument() { return [](int*) { return 42; }; }
+auto result() { return [] { return 42; }; }
+auto throwing() { return [] { return 42; }; }
+void a(int(*)(int)) {}
+void b(int(*)(int)) {}
+void c(void(*)()) {}
+void d(int(*)() noexcept) {}
+int main() {
+    a(arity());
+    b(argument());
+    c(result());
+    d(throwing());
+}

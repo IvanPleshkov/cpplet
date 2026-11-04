@@ -95,3 +95,5 @@ The `compiler.cpp` driver now runs ONE canonical pipeline (`run_pipeline`, see d
 - Constructor arity uses `ctor_accepts_arity`, including C ellipses and defaults accumulated from the in-class declaration plus `out_of_line_definition` (#2279). Both ranking and argument emission use callable_select’s parameter/default readers. Out-of-line definitions remain distinct from the declaration pin.
 
 - `closure_to_fn_ptr_arg` consumes a successful closure conversion while preserving evaluation via `sequence_static_receiver` (#2278). It also supplies the pointer for builtin unary +/*/! and pointer-to-bool conversion; reference destinations bind after converting their referent. Function dereference retains the callable value instead of reading object storage.
+
+- Closure pointer conversion checks `closure_matches_function_type` before creating a FuncAddr (#2278 review), including noexcept and static-call-operator arity. IR function types retain `kFnQualNoexcept`; `function_pointer_type_compatible` permits dropping it while retaining cv/ref qualifiers. Constructor pointer guards preserve that standard conversion.
