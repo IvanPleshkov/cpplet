@@ -269,27 +269,9 @@ bool ctor_miss_is_certain(const Class* cls, std::size_t n_args) {
     for (const Function* m : cls->methods) {
         if (!m || !m->is_constructor) continue;
         any_ctor = true;
-        const std::size_t user_params =
-            m->params.empty() ? 0 : m->params.size() - 1;  // skip `this`
-        if (user_params < n_args) continue;
-        if (user_params - n_args
-            <= callable_select::ctor_trailing_defaults(*m)) {
-            return false;
-        }
+        if (callable_select::ctor_accepts_arity(*m, n_args)) return false;
     }
-    if (!any_ctor) return false;
-    // A C-ellipsis ctor (`E(int, ...)`) accepts any longer argument
-    // list; `params` does not carry the ellipsis, so read the
-    // ParamList (`VariadicEllipsis` marker) — review of #983, N1.
-    for (const Function* m : cls->methods) {
-        if (!m || !m->is_constructor || !m->ast_back) continue;
-        const Node& fn = *m->ast_back;
-        if (fn.children.size() < 2 || !fn.children[1]) continue;
-        for (const auto& c : fn.children[1]->children) {
-            if (c && c->kind == NodeKind::VariadicEllipsis) return false;
-        }
-    }
-    return true;
+    return any_ctor;
 }
 }  // namespace
 
@@ -5532,6 +5514,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     if (!cand_deleted && !callable_select::ctor_has_runtime_body(cand)) {
         return false;
     }
+    const bool ellipsis_arg = cand->params.size() == 1
+        && callable_select::ctor_has_c_ellipsis(*cand);
     TypePtr ctor_param_t = cand->params.size() > 1 && cand->params[1]
                                ? cand->params[1]->type
                                : TypePtr{};
@@ -5557,7 +5541,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // `ctor_param_score` still rejects arithmetic and foreign-class
     // parameters for it, so a class with no nullptr-compatible ctor
     // finds none here and keeps the old pass-through.
-    if (probe_t->kind == TypeKind::Pointer && !arg_is_null_constant) {
+    if (probe_t->kind == TypeKind::Pointer && !arg_is_null_constant
+        && !ellipsis_arg) {
         // The EXACT-type rule compares through one reference layer:
         // std/variant's converting ctor is `template<class T>
         // variant(const T&)`, so with T deduced to the argument's own

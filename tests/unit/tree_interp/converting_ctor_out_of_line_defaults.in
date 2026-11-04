@@ -1,0 +1,18 @@
+// #2279: defaults accumulate across the declaration and definition.
+int calls;
+int next() { ++calls; return 7; }
+struct P { int v; P(int, int, int = 3); };
+P::P(int a, int b = next(), int c) : v(a + b + c) {}
+int f(P p) { return p.v; }
+int g(const P& p) { return p.v; }
+P make() { return 32; }
+int main() {
+    if (f(32) != 42 || calls != 1) return 50;
+    if (g(32) != 42 || calls != 2) return 51;
+    P p = 32;
+    if (p.v != 42 || calls != 3) return 52;
+    P q(32);
+    if (q.v != 42 || calls != 4) return 53;
+    if (make().v != 42 || calls != 5) return 54;
+    return 42;
+}

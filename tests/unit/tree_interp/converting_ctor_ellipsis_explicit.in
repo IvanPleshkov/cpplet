@@ -1,0 +1,4 @@
+// Explicit ellipsis constructors do not supply implicit conversions.
+struct E { explicit E(...) {} };
+void take(E) {}
+int main() { take(42); }

@@ -2876,6 +2876,7 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
     // declared-only and routes the call site to a positional
     // field-write instead.
     target->has_pending_definition = true;
+    target->out_of_line_definition = &n;
     pending_bodies_.push_back({target, &n, cls});
 }
 

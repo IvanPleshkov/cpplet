@@ -7,9 +7,7 @@
 //  * C2 — `P(...)`, `P(int, ...)` and the comma-less `P(int...)`.
 // Any constructor with a parameter that is not a copy / move form now
 // counts as possibly converting, and the proof stays silent. The program
-// is valid; g++ -std=c++23 returns 42. It is skipped until the IR
-// converts through these constructors (cpplet traps with "no conversion
-// from (Int 32 signed) to (Struct P)").
+// is valid; #2279 now converts through each constructor shape.
 struct P { int v; P(int, int); };
 P::P(int a, int b = 0) : v(a + b) {}
 struct E1 { int v; E1(...) : v(3) {} };

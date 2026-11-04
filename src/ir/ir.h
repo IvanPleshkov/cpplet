@@ -1675,6 +1675,8 @@ struct Function {
     // assignment synthesis' `find_own_assign` asks before the queue
     // runs, and read `Box& Box::operator=(const Box&)` as uncallable.
     bool has_pending_definition = false;
+    // Defaults may be added on an out-of-line constructor definition.
+    const ::Node* out_of_line_definition = nullptr;
     // #1053 — an OUT-OF-LINE `A::A() = default;` / `A::~A() = default;`
     // / `T& A::operator=(const A&) = default;` was found for this
     // Function. `ast_back` stays the in-class DECLARATION, which

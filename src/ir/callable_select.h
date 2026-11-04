@@ -277,6 +277,8 @@ std::optional<ArityWindow> arity_window(const Node* fn_ast);
 // second derivation). 0 when the AST is unreadable — synthesized /
 // `= default` ctors require exact arity ([P1] EXACT_ARITY).
 std::size_t ctor_trailing_defaults(const Function& ctor);
+bool ctor_has_c_ellipsis(const Function& ctor);
+bool ctor_accepts_arity(const Function& ctor, std::size_t count);
 
 // Does this Function stand for a DEFINITION (a body exists in the
 // source) rather than a bare forward declaration?

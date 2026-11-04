@@ -1,0 +1,19 @@
+// #2279: C ellipses in both spellings, with and without a fixed parameter.
+struct E { int v; E(...) : v(42) {} };
+struct F { int v; F(int...) : v(42) {} };
+struct G { int v; G(int n, ...) : v(n) {} };
+int f(E e) { return e.v; }
+int g(const F& e) { return e.v; }
+int h(G e) { return e.v; }
+int calls;
+int next() { ++calls; return 42; }
+int main() {
+    int x;
+    if (f(1) != 42 || f(&x) != 42 || f(nullptr) != 42) return 50;
+    if (g(next()) != 42 || calls != 1 || h(42) != 42) return 51;
+    E e(1, 2, 3);
+    F v(42, 2, 3);
+    G w(42, 2, 3);
+    if (e.v != 42 || v.v != 42 || w.v != 42) return 52;
+    return 42;
+}

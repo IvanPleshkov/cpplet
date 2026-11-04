@@ -67,30 +67,41 @@ std::optional<ArityWindow> arity_window(const Node* fn_ast) {
 // otherwise. Returns 0 for synthesised ctors without an
 // accessible AST (defaulted / implicit copy / move) — those
 // require exact arity ([P1] EXACT_ARITY).
+namespace {
+const Node* param_decl_in(const Node* ast, std::size_t index);
+const Node* default_of(const Node* pd);
+const Node* own_default_arg(const Function& ctor, std::size_t index) {
+    const Node* own = default_of(param_decl_in(ctor.ast_back, index));
+    return own ? own : default_of(param_decl_in(ctor.out_of_line_definition, index));
+}
+}
+
 std::size_t ctor_trailing_defaults(const Function& ctor) {
-    if (!ctor.ast_back) return 0;
-    const Node& n = *ctor.ast_back;
-    if (n.kind != NodeKind::CtorDef && n.kind != NodeKind::CtorDecl) {
-        return 0;
-    }
-    if (n.children.size() < 2 || !n.children[1]) return 0;
-    const Node& pl = *n.children[1];
-    if (pl.kind != NodeKind::ParamList) return 0;
-    // Walk forward; count the longest suffix of consecutive
-    // ParamDecls whose children include a default-init child.
     std::size_t trailing = 0;
-    for (std::size_t i = 0; i < pl.children.size(); ++i) {
-        const Node* pd = pl.children[i].get();
-        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
-        const bool has_default = pd->children.size() >= 3
-                                  && pd->children[2];
-        if (has_default) {
-            ++trailing;
-        } else {
-            trailing = 0;
-        }
+    const std::size_t count = ctor.params.empty() ? 0 : ctor.params.size() - 1;
+    for (std::size_t i = count; i > 0 && own_default_arg(ctor, i - 1); --i) {
+        ++trailing;
     }
     return trailing;
+}
+
+bool ctor_has_c_ellipsis(const Function& ctor) {
+    const Node* ast = ctor.ast_back;
+    if (!ast || (ast->kind != NodeKind::CtorDef && ast->kind != NodeKind::CtorDecl)
+        || ast->children.size() < 2 || !ast->children[1]) return false;
+    for (const auto& p : ast->children[1]->children) {
+        if (!p) continue;
+        if (p->kind == NodeKind::VariadicEllipsis) return true;
+        if (p->kind == NodeKind::ParamDecl && p->is_pack
+            && !ctor.is_template_instance) return true;
+    }
+    return false;
+}
+
+bool ctor_accepts_arity(const Function& ctor, std::size_t count) {
+    const std::size_t fixed = ctor.params.empty() ? 0 : ctor.params.size() - 1;
+    return count > fixed ? ctor_has_c_ellipsis(ctor)
+                         : fixed - count <= ctor_trailing_defaults(ctor);
 }
 
 // Does this parameter have rvalue-reference type (`T&&`) rather than
@@ -179,9 +190,9 @@ namespace {
 // `index` counts USER parameters, so it lines up with the AST rather
 // than with `Function::params` (which carries the implicit `this` at
 // slot 0 for members).
-const Node* param_decl_at(const Function& fn, std::size_t index) {
-    if (!fn.ast_back) return nullptr;
-    const Node& n = *fn.ast_back;
+const Node* param_decl_in(const Node* ast, std::size_t index) {
+    if (!ast) return nullptr;
+    const Node& n = *ast;
     std::size_t pl_idx = 0;
     if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl) {
         pl_idx = 2;
@@ -211,12 +222,12 @@ const Node* default_of(const Node* pd) {
 
 const Node* default_arg_for_param(const Module& module, const Function& fn,
                                   std::size_t index) {
-    if (const Node* own = default_of(param_decl_at(fn, index))) return own;
+    if (const Node* own = own_default_arg(fn, index)) return own;
     for (const auto& cand : module.functions) {
         const Function* f = cand.get();
         if (!f || f == &fn) continue;
         if (!same_signature(*f, fn)) continue;
-        if (const Node* d = default_of(param_decl_at(*f, index))) return d;
+        if (const Node* d = own_default_arg(*f, index)) return d;
     }
     return nullptr;
 }
@@ -495,6 +506,7 @@ static bool has_converting_ctor(const ::target::TargetInfo& ti, Class* cls,
     // argument only feeds a ctor taking that EXACT pointer type, so a
     // catch-all `C(void*)` can't swallow every unrelated pointer.
     if (probe->kind == TypeKind::Pointer && cp != probe
+        && !(c->params.size() == 1 && ctor_has_c_ellipsis(*c))
         && !ctor_param_takes_pointer_as_bool(cp)) return false;
     return true;
 }
@@ -1415,12 +1427,12 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         // the only viable ctor, var-decl lowering fell through to
         // a non-ctor path, and the local was stored as a scalar
         // FloatConst (CB-46).
-        if (arg_types.size() > user_params) continue;
-        const std::size_t defaults = ctor_trailing_defaults(*m);
-        if (user_params - arg_types.size() > defaults) continue;
+        if (!ctor_accepts_arity(*m, arg_types.size())) continue;
         int sum = 0;
         bool reject = false;
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
+            // Ellipsis arguments rank below every fixed-parameter match.
+            if (i >= user_params) continue;
             const bool is_null_arg =
                 arg_is_null && i < arg_is_null->size() && (*arg_is_null)[i];
             // #1731 — [over.ics.list]/10: a braced-init-list of two or
@@ -1846,8 +1858,8 @@ static bool class_takes_single_scalar_arg(Class* cls, ScalarShape shape) {
         if (m->owning_class != cls) continue;
         const std::size_t user_params =
             m->params.size() >= 1 ? m->params.size() - 1 : 0;
-        if (user_params < 1) continue;
-        if (user_params - 1 > ctor_trailing_defaults(*m)) continue;
+        if (!ctor_accepts_arity(*m, 1)) continue;
+        if (user_params == 0) return true;
         const Variable* pv = m->params[1].get();
         if (!pv) continue;
         const Type* pt = pv->type;
@@ -1947,17 +1959,12 @@ static bool class_provably_takes_no_list_of(Class* cls, std::size_t n) {
     for (Function* m : cls->methods) {
         if (!m || !m->is_constructor || m->owning_class != cls) continue;
         saw_ctor = true;
-        const std::size_t user_params =
-            m->params.size() >= 1 ? m->params.size() - 1 : 0;
         for (std::size_t k = 1; k < m->params.size(); ++k) {
             const Variable* pv = m->params[k].get();
             if (!pv || !pv->type) return false;
             if (is_initializer_list_type(pv->type)) return false;
         }
-        const std::size_t defaults = ctor_trailing_defaults(*m);
-        const std::size_t required =
-            user_params >= defaults ? user_params - defaults : 0;
-        if (n >= required && n <= user_params) return false;
+        if (ctor_accepts_arity(*m, n)) return false;
     }
     return saw_ctor;
 }

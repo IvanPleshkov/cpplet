@@ -363,17 +363,7 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast, TypePtr ir_type,
 // agree by construction: whenever this says yes, the call it builds
 // is complete.
 static bool ctor_defaults_cover(const Function* m, std::size_t argc) {
-    const std::size_t user_params =
-        m->params.size() >= 1 ? m->params.size() - 1 : 0;
-    if (argc == user_params) return true;
-    if (argc > user_params) return false;
-    // The unsupplied positions are exactly the trailing run
-    // [argc, user_params) — covered iff the defaulted suffix
-    // callable_select counts ([P9], second derivation) reaches
-    // back to argc. Delegating keeps this the engine's ONE
-    // trailing-defaults derivation in src/ir (#478).
-    return user_params - argc
-        <= callable_select::ctor_trailing_defaults(*m);
+    return m && callable_select::ctor_accepts_arity(*m, argc);
 }
 
 // A brace list initialising a class-typed member picks a real
@@ -4894,38 +4884,10 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
                                       ? ctor.params.size() - 1
                                       : 0;
     if (supplied >= user_params) return;
-    if (!ctor.ast_back) return;
-    // The ParamList's child index is the ONE thing that differs
-    // between declarator shapes (#860 merge):
-    //   CtorDef / CtorDecl: children = (Name, ParamList, …)
-    //   FuncDef / FuncDecl: children = (Type, Name, ParamList, …)
-    // The second shape reaches here through an out-of-line
-    // `Cls::Cls(…)` definition; the IL-ctor builders' own copy of
-    // this walk always accepted it, so the merged helper does too.
-    std::size_t pl_idx = SIZE_MAX;
-    if (ctor.ast_back->kind == NodeKind::CtorDef
-        || ctor.ast_back->kind == NodeKind::CtorDecl) {
-        pl_idx = 1;
-    } else if (ctor.ast_back->kind == NodeKind::FuncDef
-               || ctor.ast_back->kind == NodeKind::FuncDecl) {
-        pl_idx = 2;
-    } else {
-        return;
-    }
-    if (ctor.ast_back->children.size() <= pl_idx
-        || !ctor.ast_back->children[pl_idx]) return;
-    const Node& pl = *ctor.ast_back->children[pl_idx];
-    if (pl.kind != NodeKind::ParamList) return;
-    std::vector<const Node*> param_decls;
-    for (const auto& c : pl.children) {
-        if (c && c->kind == NodeKind::ParamDecl) {
-            param_decls.push_back(c.get());
-        }
-    }
-    for (std::size_t k = supplied; k < param_decls.size(); ++k) {
-        const Node* pd = param_decls[k];
-        if (!pd || pd->children.size() < 3 || !pd->children[2]) break;
-        const Node& init_ast = *pd->children[2];
+    for (std::size_t k = supplied; k < user_params; ++k) {
+        const Node* init = callable_select::default_arg_for_param(*module_, ctor, k);
+        if (!init) break;
+        const Node& init_ast = *init;
         TypePtr pt;
         const std::size_t pidx = k + 1;
         if (pidx < ctor.params.size()) {

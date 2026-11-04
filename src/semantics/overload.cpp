@@ -1339,6 +1339,8 @@ bool decl_has_c_ellipsis(const Declaration& decl) {
     if (pl.kind != NodeKind::ParamList) return false;
     for (const auto& c : pl.children) {
         if (c && c->kind == NodeKind::VariadicEllipsis) return true;
+        if (c && c->kind == NodeKind::ParamDecl && c->is_pack
+            && !decl.is_template) return true;
     }
     return false;
 }

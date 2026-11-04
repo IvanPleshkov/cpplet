@@ -1,0 +1,15 @@
+// Fixed parameters beat an ellipsis conversion; packs still deduce.
+struct E { int v; E(...) : v(50) {} E(int x) : v(x) {} };
+struct T {
+    int v;
+    template<class... A> T(int n, A... args) : v(n + sizeof...(args)) {}
+};
+int f(E e) { return e.v; }
+int main() {
+    if (f(42) != 42) return 50;
+    E e(42);
+    if (e.v != 42) return 51;
+    T t(40, 1, 2);
+    if (t.v != 42) return 52;
+    return 42;
+}
