@@ -1,0 +1,3 @@
+struct A { template<class T> int f(T) { return 42; } };
+struct B : A {};
+int main() { const B b{}; return b.A::f(1); }

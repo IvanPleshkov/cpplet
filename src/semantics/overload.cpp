@@ -11963,19 +11963,13 @@ void resolve_member_call(SymbolTable& st,
     // like a NameRef for the lookup-name extraction below, then
     // pass the TemplateArgList through to `pick_best` so it
     // pre-binds the explicit template params during deduction.
-    Node* method_name_node = &method;
-    const Node* member_explicit_targs = nullptr;
-    if (!is_dtor_call && method.kind == NodeKind::TemplateId
-        && method.children.size() >= 1
-        && method.children[0]
-        && method.children[0]->kind == NodeKind::NameRef) {
-        method_name_node = method.children[0].get();
-        if (method.children.size() >= 2 && method.children[1]
-            && method.children[1]->kind
-                    == NodeKind::TemplateArgList) {
-            member_explicit_targs = method.children[1].get();
-        }
-    }
+    const auto method_name = ast_helpers::member_function_name(method);
+    Node* method_name_node = is_dtor_call ? &method
+        : const_cast<Node*>(method_name.leaf);
+    NodePtr method_qualifier = is_dtor_call ? nullptr
+        : ast_helpers::member_function_qualifier(method_name);
+    const Node* member_explicit_targs = !is_dtor_call && method_name.template_id
+        ? ast_helpers::child_at(*method_name.template_id, 1) : nullptr;
     // For a regular member call the method slot must be a name;
     // a pseudo-destructor call `p->~T()` may carry a substituted
     // type-shape (BuiltinType for `T = int`, etc.) — we still
@@ -11999,6 +11993,10 @@ void resolve_member_call(SymbolTable& st,
         if (base_p->kind != NodeKind::PointerType) return;
         base_p = &strip_cv_ref(strip_pointer(*base_p));
     }
+    // An explicit base qualifier chooses the member lookup scope; the
+    // implicit object argument still comes from the actual receiver below.
+    // Lowering validates that this qualifier names a reachable subobject.
+    if (method_qualifier) base_p = method_qualifier.get();
     // Extract the lookup path. For a `vector<int>` receiver the
     // recv_type is a `TemplateId` whose head names the primary
     // template — possibly qualified (`std::vector`). For a `NameRef`

@@ -1,0 +1,51 @@
+template<class T> struct Base {
+    T value{};
+    template<class U> T get(U u) const { return value + T(u); }
+    template<class U> T set(U u) { value = T(u); return value; }
+};
+struct Pad { int unrelated = 99; };
+struct Derived : Pad, Base<int> {
+    template<class U> int get(U) const { return 50; }
+};
+template<class T> struct Dependent : Pad, Base<T> {
+    T q() { return Base<T>::template get<int>(1); }
+    T change() { return Base<T>::template set<int>(41); }
+};
+namespace ns {
+    template<class T> struct B {
+        T value{};
+        template<class U> T get(U u) const { return value + T(u); }
+    };
+}
+struct Other : Pad, ns::B<int> {};
+struct Plain {
+    int x = 40;
+    template<class T> int f(T n) { return x + n; }
+    template<class T> static int stat(T n) { return n; }
+};
+struct Left : Plain {};
+struct Right : Plain {};
+struct Repeated : Left, Right {};
+struct VL : virtual Plain {};
+struct VR : virtual Plain {};
+struct Diamond : VL, VR {};
+int main() {
+    Derived d;
+    d.value = 41;
+    if (d.Base<int>::get(1) != 42) return 50;
+    if (d.Base<int>::template get<long>(1) != 42) return 51;
+    Derived* p = &d;
+    if (p->Base<int>::get(1) != 42) return 52;
+    const Derived& c = d;
+    if (c.Base<int>::template get<int>(1) != 42) return 53;
+    Dependent<int> dep;
+    if (dep.change() != 41 || dep.q() != 42) return 54;
+    Other other;
+    other.value = 40;
+    if (other.ns::B<int>::template get<int>(2) != 42) return 55;
+    Repeated repeated;
+    if (repeated.Plain::stat<int>(42) != 42) return 56;
+    Diamond diamond;
+    if (diamond.Plain::f<int>(2) != 42) return 58;
+    return 42;
+}

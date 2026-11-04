@@ -43,6 +43,45 @@ inline const Node* child_at(const Node& n, std::size_t i) {
     return i < n.children.size() ? n.children[i].get() : nullptr;
 }
 
+// The parser can put the explicit argument list around a qualified name
+// (B<T>::f<U>) or around its final component. Both name the same member.
+struct MemberFunctionName {
+    const Node* leaf = nullptr;
+    const Node* template_id = nullptr;
+    const Node* qualified = nullptr;
+};
+inline MemberFunctionName member_function_name(const Node& n) {
+    MemberFunctionName out;
+    out.leaf = &n;
+    for (int hop = 0; hop < 3; ++hop) {
+        const Node* cur = out.leaf;
+        if (cur->kind == NodeKind::TemplateId && !out.template_id
+            && !cur->children.empty() && cur->children[0]) {
+            out.template_id = cur;
+            out.leaf = cur->children[0].get();
+        } else if (cur->kind == NodeKind::QualifiedName && !out.qualified
+                   && cur->children.size() >= 2 && cur->children.back()) {
+            out.qualified = cur;
+            out.leaf = cur->children.back().get();
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+inline NodePtr member_function_qualifier(const MemberFunctionName& name) {
+    if (!name.qualified) return nullptr;
+    NodePtr prefix = deep_copy(*name.qualified);
+    prefix->children.pop_back();
+    if (prefix->children.size() == 1) {
+        NodePtr head = std::move(prefix->children[0]);
+        head->is_global_qualified |= prefix->is_global_qualified;
+        return head;
+    }
+    return prefix;
+}
+
 // The type an alias declaration names: `children[0]` for
 // `typedef T N;` (the name is children[1]), `children[1]` for
 // `using N = T;` (the name is children[0]). Null for anything else or

@@ -3224,7 +3224,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         if (target->owning_class
             && !target->is_static
             && (callee.kind == NodeKind::NameRef
-                 || callee.kind == NodeKind::QualifiedName)
+                 || callee.kind == NodeKind::QualifiedName
+                 || callee.kind == NodeKind::TemplateId)
             && current_scope_) {
             Variable* recv_var = nullptr;
             {
@@ -3934,40 +3935,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // *the* way to devirtualise). The receiver stays the
         // most-derived pointer, per the #593 rule the
         // inherited-method path already follows.
-        const Node* method_qualifier = nullptr;
-        const Node* qualified_method_ast = nullptr;
-        if (!is_dtor_call && method_ast_ptr
-            && method_ast_ptr->kind == NodeKind::QualifiedName
-            && method_ast_ptr->children.size() >= 2) {
-            const Node* q = method_ast_ptr->children[
-                method_ast_ptr->children.size() - 2].get();
-            const Node* lf = method_ast_ptr->children.back().get();
-            if (q && lf
-                && (lf->kind == NodeKind::NameRef
-                    || lf->kind == NodeKind::TemplateId)) {
-                method_qualifier = q;
-                qualified_method_ast = method_ast_ptr;
-                // Hand the leaf to the TemplateId descent below, so
-                // `b.A::f<int>()` keeps its member-template handling.
-                method_ast_ptr = lf;
-            }
-        }
-        // Preserve the original TemplateId so the find_method
-        // fallback can rebuild the mangled instance name
-        // (`cast_ptr<int>`) when bare-name lookup misses an
-        // instantiated member-template. CB-156.
-        const Node* method_template_id =
-            (!is_dtor_call && method_ast_ptr
-             && method_ast_ptr->kind == NodeKind::TemplateId)
-                ? method_ast_ptr : nullptr;
-        if (!is_dtor_call
-            && method_ast_ptr
-            && method_ast_ptr->kind == NodeKind::TemplateId
-            && !method_ast_ptr->children.empty()
-            && method_ast_ptr->children[0]
-            && method_ast_ptr->children[0]->kind == NodeKind::NameRef) {
-            method_ast_ptr = method_ast_ptr->children[0].get();
-        }
+        const auto member_name = ast_helpers::member_function_name(*method_ast_ptr);
+        NodePtr method_qualifier_owner = is_dtor_call ? nullptr
+            : ast_helpers::member_function_qualifier(member_name);
+        const Node* method_qualifier = method_qualifier_owner.get();
+        const Node* qualified_method_ast = is_dtor_call ? nullptr : member_name.qualified;
+        const Node* method_template_id = is_dtor_call ? nullptr : member_name.template_id;
+        if (!is_dtor_call) method_ast_ptr = member_name.leaf;
         const Node& method_ast = *method_ast_ptr;
         // Pseudo-destructor call on a non-class receiver
         // (`p->~int()` after `T = int` substitution) — no class
@@ -4127,14 +4101,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // #812 — the class the METHOD NAME is looked up in. Normally
         // the receiver's class; for `b.A::f(x)` the qualifier's,
         // which is what makes a base overload hidden by a derived
-        // one reachable without a `using`-declaration. Falls back to
-        // the receiver class when the qualifier names something we
-        // can't map to a Class (one-sided: no worse than before).
+        // one reachable without a `using`-declaration.
         Class* lookup_cls = cls;
         if (method_qualifier) {
-            if (Class* qc = class_for_qualifier(*method_qualifier)) {
-                lookup_cls = qc;
+            Class* qc = class_for_qualifier(*method_qualifier);
+            if (!qc) return placeholder(n, "member qualifier class unresolved");
+            if (qc != cls && !callable_select::class_is_base_of(qc, cls)) {
+                report_lowering_error(diag_loc(callee),
+                    "qualified member class is not a base of the receiver");
+                return placeholder(n, "unrelated member qualifier");
             }
+            lookup_cls = qc;
         }
 
         // Receiver const-ness from the source-level AST — IR
@@ -4493,6 +4470,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 if (IrNodePtr out = call_field_functor(sm)) return out;
             }
             return placeholder(n, "method not found");
+        }
+
+        // A non-static call needs one base subobject. Static members do
+        // not convert the receiver and remain usable through a repeated base.
+        if (method_qualifier && !method->is_static && lookup_cls != cls) {
+            std::vector<std::size_t> path;
+            bool ambiguous = false;
+            if (!path_to_subobject(cls, lookup_cls, path, ambiguous)) {
+                report_lowering_error(diag_loc(callee),
+                    "qualified member receiver has an ambiguous base subobject");
+                return placeholder(n, "ambiguous qualified member receiver");
+            }
         }
 
         // A `static` member reached through an object expression
