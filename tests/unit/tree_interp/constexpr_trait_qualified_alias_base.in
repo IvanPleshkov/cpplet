@@ -1,0 +1,24 @@
+#include <type_traits>
+// A qualified alias base must remain a foldable trait in an instance.
+template<class T> struct tag : std::false_type {};
+template<class T> struct Box { T value; };
+template<class T> struct tag<Box<T>> : std::true_type {};
+template<class T> int get(T& value) {
+    if constexpr (tag<T>::value) return value.value;
+    else return value;
+}
+namespace first { using flag = std::false_type; }
+namespace second { using flag = std::true_type; using again = flag; }
+template<class T> struct No : first::flag {};
+template<class T> struct Yes : second::again {};
+template<class T> int choose(T& x) {
+    if constexpr (No<T>::value) { static_assert(sizeof(T) == 0); return x.missing; }
+    else if constexpr (Yes<T>::value) return x.value;
+    else { static_assert(sizeof(T) == 0); return x.other_missing; }
+}
+int main() {
+    Box<int> b{42};
+    int n = 42;
+    if (get(b) != 42 || get(n) != 42 || choose(b) != 42) return 50;
+    return 42;
+}

@@ -187,6 +187,28 @@ const Node* class_decl_from_spec_or_template(const Node& tdecl_or_class) {
     return class_decl_from_template(tdecl_or_class);
 }
 
+// A base may name a qualified alias or an alias chain. Follow the bound
+// entity before the historical bare-name map; namespace-local aliases
+// with the same leaf name must never borrow each other's target.
+const Node* value_alias_base(const Node* base,
+    const std::unordered_map<std::string_view, const Node*>* aliases) {
+    for (int hop = 0; base && hop < 16; ++hop) {
+        const Node* next = value_category::alias_hop_through_pin(base);
+        if (!next && !base->resolved_decl
+            && base->kind == NodeKind::QualifiedName
+            && !base->children.empty() && base->children.back())
+            next = value_category::alias_hop_through_pin(base->children.back().get());
+        if (!next && base->kind == NodeKind::NameRef
+            && !base->resolved_decl && aliases) {
+            auto it = aliases->find(base->text);
+            if (it != aliases->end()) next = it->second;
+        }
+        if (!next || next == base) return base;
+        base = next;
+    }
+    return base;
+}
+
 // If `class_decl` is `struct X : bool_constant<EXPR> {}` (or
 // `: integral_constant<T, EXPR>`), or has a `static constexpr T
 // value = EXPR;` member directly, return the EXPR node to inline
@@ -200,12 +222,6 @@ const Node* class_decl_from_spec_or_template(const Node& tdecl_or_class) {
 const Node* extract_value_expr(
     const Node& class_decl,
     const std::unordered_map<std::string_view, const Node*>* type_aliases = nullptr) {
-    auto peel_alias = [&](std::string_view name) -> const Node* {
-        if (!type_aliases) return nullptr;
-        auto it = type_aliases->find(name);
-        return it == type_aliases->end() ? nullptr : it->second;
-    };
-
     // Path A — inherits from `bool_constant<EXPR>` /
     // `integral_constant<T, V>`. Take the last template arg. When
     // the base is `true_type` / `false_type` (or any other
@@ -216,17 +232,7 @@ const Node* extract_value_expr(
     for (const auto& c : class_decl.children) {
         if (!c || c->kind != NodeKind::BaseSpec) continue;
         if (c->children.empty()) break;
-        const Node* spec = c->children[0].get();
-        // Bare alias base — `: true_type` parses as a NameRef
-        // BaseSpec child. Hop through the alias map once and
-        // re-try; the alias body is itself a TemplateId.
-        if (spec && spec->kind == NodeKind::NameRef) {
-            if (const Node* aliased = peel_alias(spec->text)) {
-                spec = aliased;
-            } else {
-                break;
-            }
-        }
+        const Node* spec = value_alias_base(c->children[0].get(), type_aliases);
         if (!spec || spec->kind != NodeKind::TemplateId
             || spec->children.size() < 2) break;
         const Node& head = *spec->children[0];
@@ -449,12 +455,7 @@ std::string_view class_decl_base_template_name(
     for (const auto& c : class_decl.children) {
         if (!c || c->kind != NodeKind::BaseSpec) continue;
         if (c->children.empty()) return {};
-        const Node* base = c->children[0].get();
-        if (base && base->kind == NodeKind::NameRef) {
-            auto it = type_aliases.find(base->text);
-            if (it != type_aliases.end()) base = it->second;
-            else return {};
-        }
+        const Node* base = value_alias_base(c->children[0].get(), &type_aliases);
         if (!base || base->kind != NodeKind::TemplateId
             || base->children.empty()) {
             return {};
@@ -2091,20 +2092,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
         for (const auto& c : cd->children) {
             if (!c || c->kind != NodeKind::BaseSpec) continue;
             if (c->children.empty()) break;
-            const Node* base = c->children[0].get();
-            if (!base) break;
-            // Peel a bare-NameRef base through `using` aliases —
-            // mirrors `extract_value_expr` Path A. Important so e.g.
-            // `: my_alias` (where `my_alias` resolves to a TemplateId
-            // of a value-alias class) lands on the same path.
-            if (base->kind == NodeKind::NameRef) {
-                auto it_a = maps.type_aliases.find(base->text);
-                if (it_a != maps.type_aliases.end()) {
-                    base = it_a->second;
-                } else {
-                    break;
-                }
-            }
+            const Node* base = value_alias_base(c->children[0].get(), &maps.type_aliases);
             if (!base || base->kind != NodeKind::TemplateId) break;
             std::string_view base_name = template_id_name(*base);
             if (base_name.empty()) break;

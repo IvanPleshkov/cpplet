@@ -101,3 +101,5 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 - Early closure pointer inference reuses `infer_auto_return_type`, the non-mutating result of the ordinary function-auto deduction engine (#2278 review). This prevents template queries from freezing an unresolved lambda return type. Lambda noexcept is preserved through parsing and closure synthesis.
 
 - Constructibility of plain aggregates (#2057): `probe_construct` uses `own_data_members` for argument count and per-field conversion ranking, plus omitted reference/deleted-default member checks. Base-containing aggregates and unions retain the existing conservative branch; this change does not model their element initialization.
+
+- Trait base aliases: `fold_variable_templates.cpp::value_alias_base` follows qualified/bare aliases through their declaration pins before any bare-name fallback. All three value-alias base classifiers use it, including constraint folding with a restricted declaration-source set.
