@@ -4358,7 +4358,12 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             copy_init_from_unrelated_class = true;
         }
     }
-    if (!out.ctor && !copy_init_from_unrelated_class) {
+    // An ellipsis conversion ranks below user-defined conversions too.
+    // Finding it in the standard-conversion pass must not stop this retry.
+    const bool uses_ellipsis = out.ctor
+        && arg_types.size() + 1 > out.ctor->params.size()
+        && callable_select::ctor_has_c_ellipsis(*out.ctor);
+    if ((!out.ctor || uses_ellipsis) && !copy_init_from_unrelated_class) {
         // #1071 — the explicit filter follows the candidate here too;
         // a user-defined conversion feeding an `explicit` ctor is no
         // more reachable from copy-initialisation than a direct match.

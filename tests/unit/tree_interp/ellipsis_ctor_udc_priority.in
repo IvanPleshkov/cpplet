@@ -1,0 +1,26 @@
+// A user-defined conversion to a fixed parameter beats ellipsis.
+struct B { B(int) {} };
+struct E {
+    int v;
+    E(B) : v(42) {}
+    explicit E(...) : v(50) {}
+};
+struct Source { operator int() const { return 42; } };
+struct F {
+    int v;
+    F(int x) : v(x) {}
+    explicit F(...) : v(51) {}
+};
+struct G {
+    int v;
+    G(int, B) : v(42) {}
+    G(int, ...) : v(52) {}
+};
+int main() {
+    E e(1);
+    Source s;
+    F f(s);
+    G g(1, 2);
+    if (e.v != 42 || f.v != 42 || g.v != 42) return 53;
+    return 42;
+}

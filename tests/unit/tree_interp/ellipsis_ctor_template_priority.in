@@ -1,0 +1,27 @@
+// #2279 review: finding an ellipsis conversion must not hide deduction.
+struct E {
+    int v;
+    E(...) : v(50) {}
+    template<class T> E(T) : v(42) {}
+};
+struct P {
+    int v;
+    P(...) : v(51) {}
+    template<class T> P(T*) : v(42) {}
+};
+struct V {
+    int v;
+    V(...) : v(52) {}
+    template<class... T> V(int n, T... xs) : v(n + sizeof...(xs)) {}
+};
+int f(E e) { return e.v; }
+int main() {
+    E e(1);
+    E c = 2;
+    int x;
+    P p(&x);
+    V v(40, 1, 2);
+    if (e.v != 42 || c.v != 42 || f(3) != 42) return 53;
+    if (p.v != 42 || v.v != 42) return 54;
+    return 42;
+}

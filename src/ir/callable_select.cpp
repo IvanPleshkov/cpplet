@@ -1006,7 +1006,9 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
                      bool allow_udc,
                      bool arg_is_null_constant,
                      bool arg_is_const) {
-    if (param_idx + 1 >= ctor.params.size()) return -1;
+    if (param_idx + 1 >= ctor.params.size()) {
+        return ctor_has_c_ellipsis(ctor) ? 0 : -1;
+    }
     const Variable& pv = *ctor.params[param_idx + 1];
     TypePtr pt = pv.type;
     // Peel one level of reference on BOTH sides: `const T&` /
