@@ -1,0 +1,21 @@
+// #2252: rvalue optional observers expose the contained object's xvalue.
+#include <optional>
+#include <memory>
+#include <utility>
+int main() {
+    std::optional<std::unique_ptr<int>> a(std::make_unique<int>(7));
+    std::unique_ptr<int> p;
+    p = std::move(a).value();
+    if (!p || *p != 7 || a.value()) return 50;
+    std::optional<std::unique_ptr<int>> b(std::make_unique<int>(9));
+    std::unique_ptr<int> q;
+    q = *std::move(b);
+    if (!q || *q != 9 || *b) return 51;
+    std::optional<std::unique_ptr<int>> c(std::make_unique<int>(42));
+    auto v = std::move(c).value_or(std::make_unique<int>(1));
+    if (!v || *v != 42 || c.value()) return 52;
+    std::optional<std::unique_ptr<int>> empty;
+    auto fallback = std::move(empty).value_or(std::make_unique<int>(42));
+    if (!fallback || *fallback != 42) return 53;
+    return 42;
+}

@@ -1,0 +1,19 @@
+// #2252: all four observer overloads preserve identity and cv/category.
+#include <optional>
+#include <utility>
+int category(int&) { return 1; }
+int category(const int&) { return 2; }
+int category(int&&) { return 3; }
+int category(const int&&) { return 4; }
+int main() {
+    std::optional<int> o(42);
+    const std::optional<int> c(42);
+    if (category(o.value()) != 1 || category(*o) != 1) return 50;
+    if (category(c.value()) != 2 || category(*c) != 2) return 51;
+    if (category(std::move(o).value()) != 3 || category(*std::move(o)) != 3) return 52;
+    if (category(std::move(c).value()) != 4 || category(*std::move(c)) != 4) return 53;
+    int&& r = std::move(o).value();
+    r = 21;
+    if (o.value() != 21 || &r != &*o) return 54;
+    return 42;
+}

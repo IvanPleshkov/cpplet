@@ -131,14 +131,14 @@ public:
     constexpr void reset() noexcept { has_value_ = false; }
 
     // https://en.cppreference.com/w/cpp/utility/optional/operator*
-    // Standard has 4 ref-qualified overloads of `operator*` / `value()`
-    // (lvalue / const lvalue / rvalue / const rvalue). cpplet collapses
-    // to the const-and-non-const lvalue forms — tree-interp's member
-    // picker still hits ambiguity on the full set of four.
     constexpr const T* operator->() const noexcept { return &storage_; }
     constexpr T* operator->() noexcept { return &storage_; }
-    constexpr const T& operator*() const noexcept { return storage_; }
-    constexpr T& operator*() noexcept { return storage_; }
+    constexpr const T& operator*() const& noexcept { return storage_; }
+    constexpr T& operator*() & noexcept { return storage_; }
+    constexpr const T&& operator*() const&& noexcept {
+        return static_cast<const T&&>(storage_);
+    }
+    constexpr T&& operator*() && noexcept { return static_cast<T&&>(storage_); }
     // https://en.cppreference.com/w/cpp/utility/optional/operator_bool
     constexpr explicit operator bool() const noexcept { return has_value_; }
     constexpr bool has_value() const noexcept { return has_value_; }
@@ -146,20 +146,29 @@ public:
     // Per the standard `value()` throws `bad_optional_access` when
     // empty; cpplet's `throw 0;` substitutes generically until we
     // wire up exception types end-to-end.
-    constexpr T& value() {
+    constexpr T& value() & {
         if (!has_value_) throw bad_optional_access();
         return storage_;
     }
-    constexpr const T& value() const {
+    constexpr const T& value() const& {
         if (!has_value_) throw bad_optional_access();
         return storage_;
+    }
+    constexpr T&& value() && {
+        if (!has_value_) throw bad_optional_access();
+        return static_cast<T&&>(storage_);
+    }
+    constexpr const T&& value() const&& {
+        if (!has_value_) throw bad_optional_access();
+        return static_cast<const T&&>(storage_);
     }
     // https://en.cppreference.com/w/cpp/utility/optional/value_or.
-    // Standard has lvalue / rvalue ref-qualified overloads;
-    // cpplet's member picker doesn't yet discriminate the
-    // ref-qualified pair, collapse to a const-lvalue form.
-    template<class U> constexpr T value_or(U&& v) const {
+    template<class U> constexpr T value_or(U&& v) const& {
         if (has_value_) return storage_;
+        return T(static_cast<U&&>(v));
+    }
+    template<class U> constexpr T value_or(U&& v) && {
+        if (has_value_) return static_cast<T&&>(storage_);
         return T(static_cast<U&&>(v));
     }
 

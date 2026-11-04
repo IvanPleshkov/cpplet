@@ -1,0 +1,13 @@
+// #2252: both rvalue value() overloads retain bad_optional_access.
+#include <optional>
+#include <utility>
+int main() {
+    int caught = 0;
+    std::optional<int> o;
+    const std::optional<int> c;
+    try { (void)std::move(o).value(); }
+    catch (const std::bad_optional_access&) { ++caught; }
+    try { (void)std::move(c).value(); }
+    catch (const std::bad_optional_access&) { ++caught; }
+    return caught == 2 ? 42 : 50;
+}

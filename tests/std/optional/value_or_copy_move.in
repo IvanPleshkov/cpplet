@@ -1,0 +1,33 @@
+// #2252: value_or copies an engaged lvalue and moves an engaged rvalue.
+#include <optional>
+#include <utility>
+int copies = 0;
+int moves = 0;
+struct T {
+    int n = 0;
+    T() = default;
+    T(int v): n(v) {}
+    T(const T& t): n(t.n) { ++copies; }
+    T(T&& t): n(t.n) { ++moves; t.n = -1; }
+    T& operator=(const T&) = default;
+    T& operator=(T&&) = default;
+};
+int main() {
+    std::optional<T> o(T(42));
+    copies = 0; moves = 0;
+    T a = o.value_or(T(1));
+    if (a.n != 42 || o->n != 42 || copies != 1 || moves != 0) return 50;
+    copies = 0; moves = 0;
+    T b = std::move(o).value_or(T(1));
+    if (b.n != 42 || o->n != -1 || copies != 0 || moves != 1) return 51;
+    const std::optional<T> c(T(42));
+    copies = 0; moves = 0;
+    T d = std::move(c).value_or(T(1));
+    if (d.n != 42 || copies != 1 || moves != 0) return 52;
+    std::optional<T> empty;
+    T fallback(42);
+    copies = 0; moves = 0;
+    T e = std::move(empty).value_or(std::move(fallback));
+    if (e.n != 42 || fallback.n != -1 || copies != 0 || moves != 1) return 53;
+    return 42;
+}
