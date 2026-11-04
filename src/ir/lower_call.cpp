@@ -6256,12 +6256,26 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     const Node& pl = *fn_ast.children[2];
     if (pl.kind != NodeKind::ParamList) return;
     std::vector<const Node*> param_decls;
+    bool has_pack = false;
+    bool has_ellipsis = false;
     for (const auto& c : pl.children) {
         if (c && c->kind == NodeKind::ParamDecl) {
             param_decls.push_back(c.get());
+            has_pack = has_pack || c->is_pack;
+        } else if (c && c->kind == NodeKind::VariadicEllipsis) {
+            has_ellipsis = true;
         }
     }
     const std::size_t supplied = i;
+    // The selected function is concrete here, and defaults are read from
+    // all its declarations below. The early AST validator cannot reject
+    // a missing argument before an out-of-line definition adds a default.
+    if (!callee->is_intrinsic_stub && !has_pack && !has_ellipsis
+        && param_base + supplied > callee->params.size()) {
+        report_lowering_error(diag_loc(call_ast),
+            "too many arguments to function '" + std::string(callee->name) + "'");
+        return;
+    }
     for (std::size_t k = supplied; k < param_decls.size(); ++k) {
         // #763 — the default may be spelled on a DIFFERENT declaration
         // of this same function: `int g(int a, int b = 40);` followed by
@@ -6272,7 +6286,15 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // dropped and the callee frame read an uninitialised slot.
         const Node* init = callable_select::default_arg_for_param(
             *module_, *callee, k);
-        if (!init) return;
+        if (!init) {
+            if (!callee->is_intrinsic_stub && !has_pack
+                && param_base + k < callee->params.size()) {
+                report_lowering_error(diag_loc(call_ast),
+                    "too few arguments to function '"
+                        + std::string(callee->name) + "'");
+            }
+            return;
+        }
         const Node& init_ast = *init;
         const std::size_t pidx = param_base + k;
         TypePtr p_type = nullptr;

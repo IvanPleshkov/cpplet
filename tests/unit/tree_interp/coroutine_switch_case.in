@@ -18,12 +18,12 @@
 
 struct suspend_never {
     bool await_ready() { return true; }
-    void await_suspend() {}
+    void await_suspend(void* h) {}
     void await_resume() {}
 };
 struct suspend_always {
     bool await_ready() { return false; }
-    void await_suspend() {}
+    void await_suspend(void* h) {}
     void await_resume() {}
 };
 

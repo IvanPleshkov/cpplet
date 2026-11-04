@@ -1,0 +1,30 @@
+struct S {
+    static int f(int x = 42) { return x; }
+    static int g() { return 42; }
+    static int g(int x) { return x; }
+    static int e(int x, ...) { return x; }
+    static int v(void) { return 42; }
+};
+template<class T> struct X {
+    static int f(T x = 42) { return x; }
+};
+template<class T> struct Specialized { static int f(int); };
+template<> struct Specialized<int> { static int f() { return 42; } };
+struct Base { static int f() { return 42; } };
+struct Derived : Base { using Base::f; static int f(int) { return 50; } };
+struct External { static int f(int); };
+int External::f(int x = 42) { return x; }
+struct Shadow {
+    struct S { static int f(int) { return 50; } };
+    static int run() { return ::S::f(); }
+};
+template<class... T> int pack(T... args) { return sizeof...(T); }
+int main() {
+    if (S::f() != 42 || S::g() != 42 || S::g(42) != 42) return 50;
+    if (S::e(42, 3, 4) != 42 || S::v() != 42) return 51;
+    if (X<int>::f() != 42 || Specialized<int>::f() != 42) return 52;
+    if (Derived::f() != 42 || External::f() != 42) return 53;
+    if (Shadow::run() != 42) return 54;
+    if (pack<>() != 0 || pack<int>(1, 2.0) != 2) return 55;
+    return 42;
+}

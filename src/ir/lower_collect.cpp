@@ -1886,6 +1886,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 // Box b; }`'s copy assignment, which then bit-copied
                 // the owning pointer.
                 target_fn->has_pending_definition = true;
+                target_fn->out_of_line_definition = &fn_ast;
                 pending_bodies_.push_back(
                     {target_fn, &fn_ast, target_class});
                 return;

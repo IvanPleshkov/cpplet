@@ -1,0 +1,5 @@
+struct A {};
+template<class T> struct X { static int f(T) { return 50; } };
+struct Plain { static int f(A) { return 50; } };
+namespace ns { struct Nested { static int f(A) { return 50; } }; }
+int main() { return X<A>::f() + Plain::f() + ns::Nested::f(); }

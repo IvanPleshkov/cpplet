@@ -1,0 +1,2 @@
+template<class... T> int count(T... args) { return sizeof...(T); }
+int main() { return count<int, double>(1); }

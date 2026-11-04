@@ -1,0 +1,2 @@
+struct X { static int f(int) { return 50; } };
+int main() { return X::f(1, 2); }
