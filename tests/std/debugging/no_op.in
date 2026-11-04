@@ -2,7 +2,7 @@
 // trap and no way to detect a debugger, so all three functions are
 // no-ops / return false.
 
-#define CPPLET26
+// CPPLET26 is predefined by the default C++26 language mode.
 #include <debugging>
 
 int main() {

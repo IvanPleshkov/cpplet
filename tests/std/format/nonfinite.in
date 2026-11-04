@@ -10,10 +10,9 @@ int main() {
     // No <limits> yet — overflow a finite double to reach inf.
     double big = 1e308;
     double inf = big * 10.0;
-    // inf - inf is the x86 default NaN, whose sign is SET ("-nan"); its
-    // negation is the positive NaN these checks spell (#2300 T5 review
-    // round 2: the old formatter ignored a NaN's sign).
-    double nan = -(inf - inf);
+    // Arithmetic-generated NaN signs differ across host architectures.
+    // Construct a positive NaN explicitly; its negation tests the sign bit.
+    double nan = __builtin_nan("");
 
     // Default presentation
     if (std::format("{}", inf) != "inf") return 1;
@@ -36,6 +35,10 @@ int main() {
     if (std::format("{:8}", inf) != "     inf") return 11;
     if (std::format("{:<8}", -inf) != "-inf    ") return 12;
     if (std::format("{:08.2f}", inf) != "     inf") return 13;
+
+    if (std::format("{}", -nan) != "-nan") return 16;
+    if (std::format("{:G}", -nan) != "-NAN") return 17;
+    if (std::format("{:+}", -nan) != "-nan") return 18;
 
     // Finite values keep their old formatting.
     if (std::format("{:.3f}", 2.5) != "2.500") return 14;

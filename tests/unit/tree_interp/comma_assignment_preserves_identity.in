@@ -11,4 +11,3 @@ int main() {
     if (i != 5) return 52;
     return 42;
 }
-

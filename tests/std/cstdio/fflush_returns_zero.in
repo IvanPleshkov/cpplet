@@ -2,7 +2,8 @@
 // streams are unbuffered, so there is nothing to flush) instead of the old
 // `throw 0` stub that terminated cpplet's own driver under cpplet
 // (src/driver/run.cpp:156). 42 = ran to the end; 50.. = the numbered check.
-#include <cstdio>
+// The C compatibility header supplies the global function names.
+#include <stdio.h>
 #include <iostream>
 int main() {
     std::cout << "a";
