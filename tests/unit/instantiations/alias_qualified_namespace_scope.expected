@@ -2,7 +2,7 @@
   (ClassDecl struct
     (NameRef __lambda_0)
     (ClassBody struct
-      (FuncDef
+      (FuncDef const
         (TemplateId
           (QualifiedName -> Vec@9:40
             (NameRef lib -> lib@6:1)

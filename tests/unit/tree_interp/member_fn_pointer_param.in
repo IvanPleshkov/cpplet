@@ -31,6 +31,7 @@
 struct S {
     int v = 5;
     int bump() { return ++v; }
+    int bumpn() noexcept { return ++v; }
     int get() const { return v; }
     int getn() const noexcept { return v + 1; }
     int amp() & { return v + 2; }
@@ -108,7 +109,7 @@ int main() {
     s.v = 10; if (middle(s, &S::add, 5) != 15) return 4;
     s.v = 10; if (with_args(s, &S::two) != 13) return 5;
     s.v = 10; if (cv_tail(s, &S::get) != 10) return 6;
-    s.v = 10; if (nx_tail(s, &S::bump) != 11) return 7;
+    s.v = 10; if (nx_tail(s, &S::bumpn) != 11) return 7;
     s.v = 10; if (cv_nx_tail(s, &S::getn) != 11) return 8;
     s.v = 10; if (ref_tail(s, &S::amp) != 12) return 9;
     s.v = 10; if (cv_then_comma(s, &S::get, 3) != 13) return 10;

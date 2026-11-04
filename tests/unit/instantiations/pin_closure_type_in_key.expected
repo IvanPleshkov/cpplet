@@ -2,7 +2,7 @@
   (ClassDecl struct
     (NameRef __lambda_0)
     (ClassBody struct
-      (FuncDef
+      (FuncDef const
         (BuiltinType int)
         (OperatorName operator())
         (ParamList
@@ -17,7 +17,7 @@
   (ClassDecl struct
     (NameRef __lambda_1)
     (ClassBody struct
-      (FuncDef
+      (FuncDef const
         (BuiltinType int)
         (OperatorName operator())
         (ParamList
@@ -32,7 +32,7 @@
   (ClassDecl struct
     (NameRef __lambda_2)
     (ClassBody struct
-      (FuncDef
+      (FuncDef const
         (BuiltinType int)
         (OperatorName operator())
         (ParamList

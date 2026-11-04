@@ -19,7 +19,9 @@
   (Function B::B
     (Returns (Void))
     (Param this (Pointer (Struct B)))
-    (Local __most_derived (Bool)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block)))
   (Function B::B deleted
     (Returns (Void))
     (Param this (Pointer (Struct B)))

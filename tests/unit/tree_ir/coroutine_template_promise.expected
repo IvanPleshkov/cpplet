@@ -1286,7 +1286,10 @@
   (Function coroutine_handle<void>::coroutine_handle<void> constexpr
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))
-    (Local __most_derived (Bool)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (NsdmiInit coroutine_handle<void>.ptr_))))
   (Function coroutine_handle<void>::coroutine_handle<void> constexpr
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))
@@ -1342,7 +1345,12 @@
     (Local h (Struct coroutine_handle<void>))
     (Body
       (Block
-        (VarDecl h)
+        (Block
+          (VarDecl h)
+          (ExprStmt
+            (Call coroutine_handle<void>
+              (UnaryOp AddrOf
+                (VarRef h)))))
         (ExprStmt
           (Assign
             (FieldAccess coroutine_handle<void>.ptr_

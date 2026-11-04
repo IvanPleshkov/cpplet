@@ -15,7 +15,9 @@
   (Function D::D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
-    (Local __most_derived (Bool)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block)))
   (Function main
     (Returns (Int int))
     (Local p (Struct P))
@@ -26,7 +28,12 @@
           (VarDecl p)
           (ExprStmt
             (Placeholder "constructor of 'P' (2 args) is declared but not defined in this translation unit" @10:14)))
-        (VarDecl d)
+        (Block
+          (VarDecl d)
+          (ExprStmt
+            (Call D
+              (UnaryOp AddrOf
+                (VarRef d)))))
         (Return
           (BinaryOp Add
             (BinaryOp Add
