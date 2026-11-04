@@ -1,0 +1,12 @@
+// #2288: propagate the deleted copy through members, arrays and bases.
+struct B { B() = default; B& operator=(B&&) { return *this; } };
+struct Member { B b; };
+struct Array { B b[2]; };
+struct Derived : Member {};
+int main() {
+    B b; B b2 = b;
+    Member m; Member m2 = static_cast<Member&&>(m);
+    Array a; Array a2 = a;
+    Derived d; Derived d2 = d;
+    return 42;
+}

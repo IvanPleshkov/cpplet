@@ -1,0 +1,5 @@
+// #2288: returning a derived object needs a non-deleted copy/move.
+struct B { B() = default; B& operator=(B&&) { return *this; } };
+struct D : B {};
+D make() { D d; return d; }
+int main() { D d = make(); (void)d; return 42; }

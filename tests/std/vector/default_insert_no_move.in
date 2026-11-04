@@ -1,0 +1,18 @@
+// Default insertion uses no temporary T whose move constructor can run.
+#include <vector>
+int copies = 0;
+int moves = 0;
+struct M {
+    int n = 42;
+    M() = default;
+    M(const M& x): n(x.n) { ++copies; }
+    M(M&& x): n(x.n) { ++moves; }
+};
+int main() {
+    std::vector<M> a(2);
+    if (copies != 0 || moves != 0 || a[1].n != 42) return 50;
+    std::vector<M> b;
+    b.resize(2);
+    if (copies != 0 || moves != 0 || b[1].n != 42) return 51;
+    return 42;
+}

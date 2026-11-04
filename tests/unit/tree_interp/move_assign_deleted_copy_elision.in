@@ -1,0 +1,5 @@
+// #2288: C++17 guaranteed elision still permits non-copyable results.
+struct B { int n = 42; B() = default; B& operator=(B&&) { return *this; } };
+struct D : B {};
+D make() { return D{}; }
+int main() { D d = make(); return d.n; }

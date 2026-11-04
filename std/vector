@@ -43,7 +43,7 @@ public:
             _data = allocator_traits<Allocator>::allocate(_alloc, n);
             _cap = n;
             for (size_type i = 0; i < n; ++i) {
-                allocator_traits<Allocator>::construct(_alloc, _data + i, T());
+                allocator_traits<Allocator>::construct(_alloc, _data + i);
             }
             _size = n;
         }
@@ -354,8 +354,9 @@ public:
         if (sz > _size) {
             if (sz > _cap) _grow_storage(sz);
             for (size_type i = _size; i < sz; ++i) {
-                // Value-init: `T()` per [vector.capacity]/12.
-                allocator_traits<Allocator>::construct(_alloc, _data + i, T());
+                // Default-insert in place: passing T() would require a
+                // move constructor even for an empty argument list.
+                allocator_traits<Allocator>::construct(_alloc, _data + i);
             }
             _size = sz;
         }

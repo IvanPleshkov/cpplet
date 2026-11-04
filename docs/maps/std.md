@@ -48,3 +48,5 @@
 - ~~`std/cmath` edge inputs~~ — FIXED (#362): `sqrt` range-reduces by exact powers of four before iterating, `assoc_legendre` dropped the non-standard Condon-Shortley phase, `comp_ellint_3` takes `(k, nu)`, `riemann_zeta` uses Borwein acceleration, and the `(long long)`-cast family (`fmod`/`ceil`/`floor`/`trunc`/`round`/`nearbyint`) short-circuits at 2^53 via `__cpplet_integral_magnitude`. Regression: `tests/std/cmath/edge_ranges.in`.
 - `std/format:408-420` (`__fmt_double` infinite loop on `inf`).
 - `std/utility:270-276` (`index_sequence` not an alias of `integer_sequence`) — breaks templates written against the canonical `index_sequence<I...>` pack idiom.
+
+- `vector(n)` and growing `resize(n)` default-insert directly through zero-argument `allocator_traits::construct` (#2288). Passing a temporary `T()` incorrectly required copying/moving even for count construction of a non-movable element.

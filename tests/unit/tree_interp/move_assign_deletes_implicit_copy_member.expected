@@ -1,0 +1,4 @@
+<unknown>:7:10: error: call to deleted constructor 'B' (implicitly deleted: a user-declared move assignment operator deletes the implicit copy constructor)
+<unknown>:8:15: error: call to deleted constructor 'Member' (implicitly deleted: member 'b' of type 'B' has a deleted copy constructor)
+<unknown>:9:14: error: call to deleted constructor 'Array' (implicitly deleted: member 'b' of type 'B' has a deleted copy constructor)
+<unknown>:10:16: error: call to deleted constructor 'Derived' (implicitly deleted: base class 'Member' has a deleted copy constructor)

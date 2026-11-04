@@ -1,0 +1,32 @@
+// #2288: a user copy assignment suppresses implicit move construction.
+int copies = 0;
+int moves = 0;
+struct M {
+    int n = 42;
+    M() = default;
+    M(const M& x): n(x.n) { ++copies; }
+    M(M&& x): n(x.n) { ++moves; }
+};
+struct CopyAssign { M m; CopyAssign& operator=(const CopyAssign&) = default; };
+struct UserCopyAssign { M m; UserCopyAssign& operator=(const UserCopyAssign&) { return *this; } };
+struct ExplicitCopy {
+    M m;
+    ExplicitCopy() = default;
+    ExplicitCopy(const ExplicitCopy&) = default;
+    ExplicitCopy& operator=(ExplicitCopy&&) = default;
+};
+struct ExplicitMove {
+    M m;
+    ExplicitMove() = default;
+    ExplicitMove(ExplicitMove&&) = default;
+    ExplicitMove& operator=(ExplicitMove&&) = default;
+};
+int main() {
+    CopyAssign a; CopyAssign b = static_cast<CopyAssign&&>(a);
+    UserCopyAssign c; UserCopyAssign d = static_cast<UserCopyAssign&&>(c);
+    ExplicitCopy e; ExplicitCopy f = static_cast<ExplicitCopy&&>(e);
+    ExplicitMove g; ExplicitMove h = static_cast<ExplicitMove&&>(g);
+    if (copies != 3 || moves != 1) return 50;
+    if (b.m.n != 42 || d.m.n != 42 || f.m.n != 42 || h.m.n != 42) return 51;
+    return 42;
+}

@@ -1,0 +1,17 @@
+// #2288: count construction only default-inserts, without copying/moving.
+#include <vector>
+struct B { int n = 42; B() = default; B& operator=(B&&) { return *this; } };
+struct D : B {};
+struct Immobile {
+    int n = 42;
+    Immobile() = default;
+    Immobile(const Immobile&) = delete;
+    Immobile(Immobile&&) = delete;
+};
+int main() {
+    std::vector<D> d(2);
+    std::vector<Immobile> x(3);
+    if (d.size() != 2 || d[1].n != 42) return 50;
+    if (x.size() != 3 || x[2].n != 42) return 51;
+    return 42;
+}

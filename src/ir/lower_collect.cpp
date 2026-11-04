@@ -5368,6 +5368,9 @@ void Lowerer::synthesize_implicit_constructors() {
         // ---- copy ctor ---------------------------------------------
         // A user move ctor deletes the implicit copy per
         // [class.copy.ctor]/6 — don't synthesize one then.
+        // A user move assignment also deletes it (#2288). Preserve a
+        // deleted candidate so enclosing bases/members propagate the
+        // deletion through `deleting_subobject`, not a bitwise copy.
         if (fill_copy) {
             if (!del_copy_ctor.empty()) {
                 mark_deleted(fill_copy, del_copy_ctor);   // #1337
@@ -5379,7 +5382,10 @@ void Lowerer::synthesize_implicit_constructors() {
             }
         } else if (!has_copy && !has_move) {
             Function* fn = new_ctor_fn(true, false);
-            if (!del_copy_ctor.empty()) {
+            if (user_move_assign) {
+                mark_deleted(fn, "a user-declared move assignment operator "
+                                 "deletes the implicit copy constructor");
+            } else if (!del_copy_ctor.empty()) {
                 mark_deleted(fn, del_copy_ctor);          // #1337
             } else {
                 fn->body = build_body(fn, 1, fn->params[0].get(),
@@ -5390,9 +5396,8 @@ void Lowerer::synthesize_implicit_constructors() {
         }
 
         // ---- move ctor ---------------------------------------------
-        // Implicit move exists only without a user copy ctor / user
-        // dtor ([class.copy.ctor]/8; assignment operators are not
-        // consulted — v1 simplification).
+        // [class.copy.ctor]/8 — either user-declared assignment operator
+        // also suppresses the implicit move constructor (#2288).
         if (fill_move) {
             if (!del_move_ctor.empty()) {
                 // [class.copy.ctor]/10 — ignored by overload resolution.
@@ -5404,7 +5409,8 @@ void Lowerer::synthesize_implicit_constructors() {
                     fill_move->most_derived_local, nullptr, nullptr,
                     keep_trivial_move);                   // #1384
             }
-        } else if (!has_move && !has_copy && !has_own_dtor) {
+        } else if (!has_move && !has_copy && !has_own_dtor
+                   && !user_copy_assign && !user_move_assign) {
             Function* fn = new_ctor_fn(true, true);
             if (!del_move_ctor.empty()) {
                 // [class.copy.ctor]/10 — a defaulted move constructor
