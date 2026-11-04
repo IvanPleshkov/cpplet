@@ -1,0 +1,42 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef Identity)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type)
+          (NameRef T)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (UsingAliasDecl
+      (NameRef IdentityT)
+      (QualifiedName
+        (TemplateId
+          (NameRef Identity)
+          (TemplateArgList
+            (NameRef T)))
+        (NameRef type))))
+  (StaticAssertDecl
+    (CallExpr
+      (NameRef __is_same)
+      (ArgList
+        (TemplateId
+          (NameRef IdentityT)
+          (TemplateArgList
+            (BuiltinType int)))
+        (BuiltinType int))))
+  (StaticAssertDecl
+    (CallExpr
+      (NameRef __is_same)
+      (ArgList
+        (BuiltinType int)
+        (TemplateId
+          (NameRef IdentityT)
+          (TemplateArgList
+            (BuiltinType int)))))
+    (StringLit "reverse")))

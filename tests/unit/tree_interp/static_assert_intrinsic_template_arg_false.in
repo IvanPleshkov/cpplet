@@ -1,0 +1,5 @@
+template<class T> struct Identity { using type = T; };
+template<class T> using IdentityT = typename Identity<T>::type;
+static_assert(__is_same(IdentityT<int>, double), "first type argument");
+static_assert(__is_same(int, IdentityT<double>), "second type argument");
+int main() { return 42; }

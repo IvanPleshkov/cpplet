@@ -1,0 +1,2 @@
+<unknown>:3:1: error: static_assert failed: first type argument
+<unknown>:4:1: error: static_assert failed: second type argument

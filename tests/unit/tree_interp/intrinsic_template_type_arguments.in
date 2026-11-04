@@ -1,0 +1,13 @@
+template<class T> struct Identity { using type = T; };
+template<class T> using IdentityT = typename Identity<T>::type;
+template<class T, int N> constexpr bool sized = sizeof(T) == N;
+static_assert(__is_same(IdentityT<int>, int));
+static_assert(__is_same(int, IdentityT<int>), "reverse");
+static_assert(!__is_same(Identity<int>, Identity<double>));
+static_assert(__is_same(IdentityT<Identity<int>>, Identity<int>));
+int main() {
+    bool a = __is_same(IdentityT<long>, long);
+    bool b = !sized<int, 3 + 1>;
+    bool c = !sized<int, 5>;
+    return a && !b && c ? 42 : 50;
+}

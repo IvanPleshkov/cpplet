@@ -1,0 +1,5 @@
+template<class T, int N> concept Sized = sizeof(T) == N;
+template<class T, int N> constexpr bool sized = sizeof(T) == N;
+static_assert(!Sized<int, 3 + 1>, "concept");
+static_assert(!sized<int, 3 + 1>, "variable");
+int main() { return 42; }

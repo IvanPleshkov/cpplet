@@ -39,7 +39,7 @@ inline bool is_type_only_kind(NodeKind k) {
         || k == NodeKind::FunctionType;
 }
 
-// `ParamList` of unnamed type-only params → the same intrinsic
+// `ParamList` of unnamed type parameters → the same intrinsic
 // type-argument list, but claimed by `param-list` first because every
 // slot looked like an unnamed parameter (`__is_same(int, int)`).
 // Report the shape so func-call can re-read it as an ArgList.
@@ -48,7 +48,7 @@ inline bool is_unnamed_type_param_list(const Node& pl) {
     for (const auto& c : pl.children) {
         if (!c || c->kind != NodeKind::ParamDecl) return false;
         if (c->children.size() != 1) return false;
-        if (!c->children[0] || !is_type_only_kind(c->children[0]->kind)) return false;
+        if (!c->children[0] || !is_type_kind(c->children[0]->kind)) return false;
     }
     return true;
 }
