@@ -10,6 +10,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/constraint.h"
+#include "semantics/default_args.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
@@ -167,19 +168,11 @@ const Declaration* lookup_name_decl(const Node& name_ref,
     return res.candidates.front();
 }
 
-// Peel non-template `using` aliases on a type-name node, walking
-// the chain `using Foo = Bar; using Bar = Baz<int>;` until we reach
-// a non-alias type shape (TemplateId, BuiltinType, pointer/ref
-// wrappers, etc.). Returns the original node when nothing to peel.
-// Expand ONE level of an alias-template PATTERN for deduction:
-// `index_sequence<I...>` (= `integer_sequence<size_t, I...>`) becomes
-// the target subtree with the alias's own parameter names replaced by
-// the pattern's args, so real deduction (incl. NTTP packs) can run
-// against the arg instead of the wildcard-accept fallback (#352).
-// Non-pack alias params map 1:1 to pattern args; a trailing pack
-// param is supported only when exactly one pattern arg remains (the
-// common `Pack...` passthrough) — anything fancier returns null and
-// the caller keeps the wildcard behavior.
+}  // namespace
+
+// Substitute written alias arguments into the target. Defaults use the
+// shared filler, concrete packs use substitute(), and a deduction
+// pattern's single pack passthrough retains its expansion shape.
 NodePtr expand_alias_template_pattern(const Node& pattern,
                                       const Declaration& alias_decl) {
     if (pattern.kind != NodeKind::TemplateId
@@ -199,7 +192,9 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
     const Node& args = *pattern.children[1];
     // name → replacement (whole pattern-arg node). Pack params map
     // the PackExpansion arg wholesale.
-    std::unordered_map<std::string_view, const Node*> repl;
+    SubstitutionMap repl;
+    SubstitutionPackMap packs;
+    std::vector<NodePtr> owned_defaults;
     std::size_t ai = 0;
     for (const auto& pp : params.children) {
         if (!pp) continue;
@@ -215,14 +210,51 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
             return nullptr;
         }
         if (pp->is_pack) {
-            if (args.children.size() != ai + 1) return nullptr;
-            repl[name_node->text] = args.children[ai].get();
-            ++ai;
+            bool dependent_pack = false;
+            for (std::size_t k = ai; k < args.children.size(); ++k) {
+                if (args.children[k] && args.children[k]->kind == NodeKind::PackExpansion)
+                    dependent_pack = true;
+            }
+            if (dependent_pack) {
+                // A deduction pattern's single pack passthrough stays
+                // an expansion. Concrete arguments use the shared pack
+                // substitution engine, including an empty pack.
+                if (args.children.size() != ai + 1) return nullptr;
+                repl[name_node->text] = args.children[ai].get();
+            } else {
+                auto& bound = packs[name_node->text];
+                for (std::size_t k = ai; k < args.children.size(); ++k)
+                    bound.push_back(args.children[k].get());
+            }
+            ai = args.children.size();
             break;
         }
-        if (ai >= args.children.size()) return nullptr;
-        repl[name_node->text] = args.children[ai].get();
-        ++ai;
+        if (ai < args.children.size()) {
+            repl[name_node->text] = args.children[ai].get();
+            ++ai;
+        } else {
+            const Node* dflt = ast_helpers::template_param_default(*pp);
+            if (!dflt || !alias_decl.owning_scope) return nullptr;
+            NodePtr filled = fill_default_arg(*dflt, repl, nullptr, pattern,
+                                              target_of(*alias_decl.owning_scope));
+            if (!filled) return nullptr;
+            repl[name_node->text] = filled.get();
+            owned_defaults.push_back(std::move(filled));
+        }
+    }
+    if (ai < args.children.size()) return nullptr;
+    if (!packs.empty()) {
+        if (!alias_decl.owning_scope) return nullptr;
+        NodePtr target = deep_copy(*ad->children[1]);
+        std::function<void(Node&)> mark = [&](Node& n) {
+            if (n.kind == NodeKind::NameRef && (repl.count(n.text) || packs.count(n.text)))
+                n.is_dependent = true;
+            for (auto& c : n.children) if (c) mark(*c);
+        };
+        mark(*target);
+        SubstitutionResult sub = substitute(*target, repl, packs,
+                                            target_of(*alias_decl.owning_scope));
+        return sub.ok ? std::move(sub.tree) : nullptr;
     }
     if (repl.empty()) return nullptr;
     // Copy the alias target replacing referenced param names. A
@@ -264,6 +296,8 @@ NodePtr expand_alias_template_pattern(const Node& pattern,
     };
     return copy_subst(*ad->children[1]);
 }
+
+namespace {
 
 // The alias TEMPLATE a TemplateId head names, or null — the head
 // resolution `deduce_pattern`'s alias-template arm reads.
@@ -9676,7 +9710,18 @@ bool deduce_template_args(const Node& template_decl,
         call_args.children.begin(), call_args.children.end(),
         [](const NodePtr& arg) { return arg && arg->kind == NodeKind::InitList; });
     const SubstitutionMap explicit_mapping = out_mapping;
-    SubstitutionMap list_mapping;
+    auto merge_deductions = [&](const SubstitutionMap& mapping) {
+        for (const auto& binding : mapping) {
+            if (explicit_mapping.count(binding.first)) continue;
+            auto prior = out_mapping.find(binding.first);
+            if (prior != out_mapping.end()
+                && !types_equal_with_identity(*prior->second, *binding.second, st.target_info())
+                && !same_canonical_type(*prior->second, *binding.second, st.target_info()))
+                return false;
+            out_mapping[binding.first] = binding.second;
+        }
+        return true;
+    };
     std::unordered_set<std::string_view> non_deduced_list_names;
     std::unordered_set<std::string_view> other_deduction_names;
     auto remember_names = [&](auto&& self, const Node& n,
@@ -9779,39 +9824,13 @@ bool deduce_template_args(const Node& template_decl,
             if (!deduce_pattern(*element, *inferred, type_param_names,
                     element_mapping, owned_storage, st.target_info(), lvalue, false, false,
                     &out_pack_mapping)) return false;
-            for (const auto& binding : element_mapping) {
-                if (explicit_mapping.count(binding.first)) continue;
-                auto prior = out_mapping.find(binding.first);
-                if (prior != out_mapping.end()
-                    && !types_equal_with_identity(*prior->second, *binding.second, st.target_info())
-                    && !same_canonical_type(*prior->second, *binding.second, st.target_info()))
-                    return false;
-                out_mapping[binding.first] = binding.second;
-                list_mapping[binding.first] = binding.second;
-            }
+            if (!merge_deductions(element_mapping)) return false;
         }
         return true;
     };
-    // Ordinary deduction historically treats an existing binding like an
-    // explicit argument (permitting conversions). List deductions are not
-    // explicit: later ordinary arguments must independently agree with them.
-    auto without_list_bindings = [&] {
-        SubstitutionMap mapping = out_mapping;
-        for (const auto& binding : list_mapping) mapping.erase(binding.first);
-        return mapping;
-    };
-    auto merge_list_bindings = [&](SubstitutionMap& mapping) {
-        for (const auto& binding : list_mapping) {
-            auto found = mapping.find(binding.first);
-            if (found != mapping.end()
-                && !types_equal_with_identity(*found->second, *binding.second, st.target_info())
-                && !same_canonical_type(*found->second, *binding.second, st.target_info()))
-                return false;
-            mapping[binding.first] = binding.second;
-        }
-        out_mapping = std::move(mapping);
-        return true;
-    };
+    // Each argument deduces independently. Only explicitly supplied
+    // template arguments permit conversion; earlier deductions must
+    // agree by type identity, just as list elements do (#2267).
 
     // Head-position deduction: params [0, head_count) vs args
     // [0, head_count). When the caller supplied fewer args than there
@@ -9855,16 +9874,13 @@ bool deduce_template_args(const Node& template_decl,
         const DerivedBaseCtx derived_ctx{
             derived_base_top_pattern(&param_type), &st, scope};
         DerivedBaseCtxScope derived_scope(&derived_ctx);
-        SubstitutionMap independent_mapping;
-        if (!list_mapping.empty()) independent_mapping = without_list_bindings();
-        SubstitutionMap& position_mapping = list_mapping.empty()
-            ? out_mapping : independent_mapping;
+        SubstitutionMap position_mapping = explicit_mapping;
         if (!deduce_pattern(param_type, *inferred, type_param_names,
                              position_mapping, owned_storage, st.target_info(), arg_is_lvalue,
                              /*strict_partial_spec=*/false,
                              /*under_reference=*/false,
                              &out_pack_mapping)
-            || (!list_mapping.empty() && !merge_list_bindings(position_mapping))) {
+            || !merge_deductions(position_mapping)) {
             return false;
         }
     }
@@ -9897,17 +9913,14 @@ bool deduce_template_args(const Node& template_decl,
             const DerivedBaseCtx derived_ctx{
                 derived_base_top_pattern(&param_type), &st, scope};
             DerivedBaseCtxScope derived_scope(&derived_ctx);
-            SubstitutionMap independent_mapping;
-            if (!list_mapping.empty()) independent_mapping = without_list_bindings();
-            SubstitutionMap& position_mapping = list_mapping.empty()
-                ? out_mapping : independent_mapping;
+            SubstitutionMap position_mapping = explicit_mapping;
             if (!deduce_pattern(param_type, *inferred, type_param_names,
                                  position_mapping, owned_storage, st.target_info(),
                                  /*arg_is_lvalue=*/false,
                                  /*strict_partial_spec=*/false,
                                  /*under_reference=*/false,
                                  &out_pack_mapping)
-                || (!list_mapping.empty() && !merge_list_bindings(position_mapping))) {
+                || !merge_deductions(position_mapping)) {
                 return false;
             }
         }

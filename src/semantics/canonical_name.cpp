@@ -45,6 +45,38 @@ static std::uint32_t tu_local_ordinal(const ::Declaration& d) {
     return 0;
 }
 
+void spell_member_template_owner_prefix(const ::Declaration* primary,
+                                        const ::Declaration* outer_instance,
+                                        std::string& out) {
+    if (outer_instance && !outer_instance->name.empty()) {
+        std::string prefix(outer_instance->name);
+        prefix += "::";
+        for (const Scope* sc = outer_instance->owning_scope;
+             sc && sc->kind == ScopeKind::Class; ) {
+            const ::Declaration* up = sc->owning_decl;
+            if (!up || up->name.empty() || !up->is_specialization
+                || up->name.find('<') == std::string_view::npos) break;
+            prefix.insert(0, "::");
+            prefix.insert(0, std::string(up->name));
+            sc = up->owning_scope;
+        }
+        out += prefix;
+        return;
+    }
+    std::vector<std::string_view> owners;
+    for (const Scope* s = primary ? primary->owning_scope : nullptr;
+         s && s->kind == ScopeKind::Class; ) {
+        const ::Declaration* owner = s->owning_decl;
+        if (!owner || owner->name.empty()) break;
+        owners.push_back(owner->name);
+        s = owner->owning_scope;
+    }
+    for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
+        out.append(it->data(), it->size());
+        out += "::";
+    }
+}
+
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                               bool with_namespace) {
     // Collect enclosing classes innermost-first, then emit reversed.

@@ -6,9 +6,11 @@
 
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
+#include "semantics/deduce.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
 #include "semantics/scope_predicates.h"
+#include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 
 namespace {
@@ -534,8 +536,8 @@ static Scope* written_template_id_instance_scope(const Node& written,
         return nullptr;
     }
     // The TemplateId head is a bare NameRef (`TB<int>`) or a
-    // QualifiedName (`ns::TB<int>`); either way the registry
-    // bucket uses the bare leaf, which is `primary->name`.
+    // QualifiedName (`ns::TB<int>`). Its leaf must designate this
+    // primary; the registry frame below restores namespace/owner identity.
     const Node& head = *written.children[0];
     std::string_view leaf;
     if (head.kind == NodeKind::NameRef) {
@@ -547,11 +549,27 @@ static Scope* written_template_id_instance_scope(const Node& written,
         leaf = head.children.back()->text;
     }
     if (leaf.empty() || leaf != primary->name) return nullptr;
-    std::string spelled;
-    if (!spell_type_canonical_with_defaults(written, spelled,
-                                            target_of(*primary->owning_scope))) {
-        return nullptr;
+    // Instance buckets use registry identity, including the enclosing
+    // class of a member template. A leaf scope-walk spelling loses it.
+    NodePtr owned = deep_copy(written);
+    owned->children[0]->resolved_decl = primary;
+    const auto& ti = target_of(*primary->owning_scope);
+    if (NodePtr completed = complete_defaulted_template_args(*owned, ti)) {
+        owned = std::move(completed);
     }
+    std::string spelled;
+    canonical::spell_member_template_owner_prefix(primary, nullptr, spelled);
+    auto spell_head = [](const Node& n, std::string& out,
+                         const target::TargetInfo&) {
+        canonical::spell_head_ns_prefix(n, out);
+        out.append(n.text.data(), n.text.size());
+        return !n.text.empty();
+    };
+    NodePtr head_leaf = deep_copy(canonical::template_id_head_leaf(*owned->children[0]));
+    head_leaf->resolved_decl = primary;
+    if (!canonical::spell_template_id(*head_leaf,
+            owned->children.size() > 1 ? owned->children[1].get() : nullptr,
+            spell_head, spell_type_canonical, spelled, ti)) return nullptr;
     const auto* bucket = primary->owning_scope->find_direct(spelled);
     if (!bucket) return nullptr;
     for (Declaration* inst : *bucket) {
@@ -830,6 +848,23 @@ static UsingSet using_declared_member_set(const Declaration* cls,
         // the #1283 gap 4i peel BaseSpecs use, through the resolver's
         // pin on the written name.
         const Node* peeled = peel_base_spec_alias(written);
+        NodePtr expanded;
+        for (int depth = 0; peeled && depth < 16; ++depth) {
+            if (peeled->kind != NodeKind::TemplateId
+                || peeled->children.empty() || !peeled->children[0]) break;
+            const Node& head = *peeled->children[0];
+            const Declaration* alias = head.resolved_decl;
+            if (!alias && head.kind == NodeKind::QualifiedName
+                && !head.children.empty() && head.children.back()) {
+                alias = head.children.back()->resolved_decl;
+            }
+            if (!alias || !alias->ast_node
+                || alias->ast_node->kind != NodeKind::UsingAliasDecl) break;
+            NodePtr next = expand_alias_template_pattern(*peeled, *alias);
+            if (!next) break;
+            expanded = std::move(next);
+            peeled = expanded.get();
+        }
         const Node& q = peeled ? *peeled : written;
         if (q.kind == NodeKind::NameRef || q.kind == NodeKind::QualifiedName) {
             // A class name: an instance the name is pinned to IS the
@@ -875,7 +910,8 @@ static UsingSet using_declared_member_set(const Declaration* cls,
             leaf = head.children.back()->text;
         }
         any = true;
-        const Declaration* primary = base_template_named(cls, leaf);
+        const Declaration* primary = class_template_primary(head);
+        if (!primary) primary = base_template_named(cls, leaf);
         Scope* inst = primary ? written_template_id_instance_scope(q, primary)
                               : nullptr;
         if (!inst || !append_qualified_member_set(inst, member, acc)) {
@@ -1335,6 +1371,13 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
     // the injected-class-name is ([class.pre]/2) and is not in
     // `by_name`, so the base's own name counts.
     bool declares = e.base && e.base->name == name;
+    if (declares) {
+        // An inherited injected-class-name denotes the base type,
+        // including its concrete instance once that scope exists.
+        Declaration* injected = e.scope && e.scope->owning_decl
+            ? e.scope->owning_decl : const_cast<Declaration*>(e.base);
+        if (injected) s.decls.push_back(injected);
+    }
     if (e.scope) {
         if (const auto* hit = e.scope->find_direct(name)) {
             for (const Declaration* d : *hit) {
@@ -1373,7 +1416,7 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
     }
     if (declares) {
         // A declaring class whose set contributes nothing (a primary's
-        // data member, the injected-class-name) hides its bases and
+        // data member) hides its bases and
         // adds no member: an EMPTY set, as before.
         if (!s.decls.empty()) s.subobjects.push_back(self);
         return s;

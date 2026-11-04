@@ -1,0 +1,16 @@
+// #2262: semantic using lookup and field lowering name the same owner.
+template<class T> struct B { int v = int(sizeof(T)); };
+struct E : B<char>, B<long> {
+    using First = B<char>;
+    using First::v;
+    int get() const { return v; }
+};
+struct F : B<char>, B<long> { using B<long>::v; };
+int main() {
+    E e; F f;
+    if (e.get() != sizeof(char) || e.v != sizeof(char)) return 50;
+    e.v = 17;
+    if (e.get() != 17 || e.B<long>::v != sizeof(long)) return 51;
+    if (f.v != sizeof(long)) return 52;
+    return 42;
+}

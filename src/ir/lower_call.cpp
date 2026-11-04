@@ -3256,6 +3256,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     auto out = make_node(IrKind::Call, n);
                     out->callee = target;
                     out->type = target->return_type;
+                    mark_virtual_operator_call(*out,
+                        obj_t && obj_t->kind == TypeKind::Struct ? obj_t->class_def : nullptr);
                     out->children.push_back(std::move(this_addr));
                     lower_call_args(n, *out, /*this_arg=*/nullptr);
                     return out;
@@ -3312,6 +3314,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 auto out = make_node(IrKind::Call, n);
                 out->callee = target;
                 out->type = target->return_type;
+                mark_virtual_operator_call(*out, recv_obj_t->class_def);
                 out->children.push_back(std::move(this_addr));
                 lower_call_args(n, *out, /*this_arg=*/nullptr);
                 return out;

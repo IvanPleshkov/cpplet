@@ -1,0 +1,54 @@
+// #2258: the using qualifier determines the inherited overload set.
+namespace ns {
+template<class T> struct Vec {
+    T d[4] = {1, 2, 3, 4};
+    T& operator[](unsigned long i) { return d[i]; }
+};
+}
+struct V : ns::Vec<int> {
+    using ns::Vec<int>::operator[];
+    int operator[](const char*) const { return 99; }
+};
+template<class T> struct TB { int operator[](int) const { return 11; } };
+template<class T> struct TE : TB<T> {
+    using TE::TB::operator[];
+    int operator[](double) const { return 14; }
+};
+template<class T> struct B { int f(int) const { return int(sizeof(T)); } };
+template<class T> using A = B<T>;
+struct E : B<char>, B<long> {
+    using A<char>::f;
+    int f(double) const { return 92; }
+};
+template<class T, class U = T> struct PairBase {
+    int f(int) const { return int(sizeof(U)); }
+};
+template<class T, class U = T> using PairAlias = PairBase<T, U>;
+struct F : PairBase<long> {
+    using PairAlias<long>::f;
+    int f(double) const { return 90; }
+};
+template<class... T> struct PackBase {
+    int f(int) const { return sizeof...(T); }
+};
+template<class... T> using PackAlias = PackBase<T...>;
+struct PackUser : PackBase<char>, PackBase<int, long> {
+    using PackAlias<int, long>::f;
+    int f(double) const { return 90; }
+};
+struct EmptyPackUser : PackBase<char>, PackBase<> {
+    using PackAlias<>::f;
+    int f(double) const { return 90; }
+};
+int main() {
+    V v; TE<int> t; E e;
+    if (v[1] != 2) return 50;
+    if (v["x"] != 99) return 51;
+    if (t[1] != 11 || t[1.5] != 14) return 52;
+    if (e.f(1) != sizeof(char) || e.f(1.5) != 92) return 53;
+    F f;
+    if (f.f(1) != sizeof(long) || f.f(1.5) != 90) return 54;
+    PackUser packs; EmptyPackUser empty;
+    if (packs.f(1) != 2 || empty.f(1) != 0) return 55;
+    return 42;
+}

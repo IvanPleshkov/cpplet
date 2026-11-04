@@ -1,0 +1,157 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (FuncDef const
+        (BuiltinType auto)
+        (OperatorName operator())
+        (ParamList)
+        (Block
+          (UsingAliasDecl
+            (NameRef X -> X@2:44)
+            (PointerType
+              (NameRef T)))
+          (ReturnStmt
+            (CallExpr
+              (QualifiedName
+                (TemplateId
+                  (NameRef Box -> Box@1:19)
+                  (TemplateArgList
+                    (NameRef X -> X@2:44)))
+                (NameRef id))
+              (ArgList)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (FuncDef
+            (BuiltinType int)
+            (NameRef id)
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (SizeofExpr
+                  (NameRef T dependent)))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef g6)
+      (ParamList)
+      (Block
+        (VarDecl
+          (NameRef __lambda_0 -> __lambda_0@2:39)
+          (NameRef l)
+          (LambdaExpr
+            (CaptureList)
+            (ParamList)
+            (Block
+              (UsingAliasDecl
+                (NameRef X dependent)
+                (PointerType
+                  (NameRef T dependent)))
+              (ReturnStmt
+                (CallExpr
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef Box -> Box@1:19)
+                      (TemplateArgList
+                        (NameRef X dependent)))
+                    (NameRef id))
+                  (ArgList))))))
+        (ReturnStmt
+          (CallExpr -> operator()@2:39
+            (NameRef l -> operator()@2:39)
+            (ArgList))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp ==
+            (CallExpr -> g6@2:19
+              (TemplateId -> g6@2:19
+                (NameRef g6 -> g6@2:19)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (ArgList))
+            (IntegerLit 8))
+          (IntegerLit 42)
+          (IntegerLit 50))))))
+
+== Instance: g6<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef g6<int>)
+  (ParamList)
+  (Block
+    (VarDecl
+      (NameRef __lambda_0_0 -> __lambda_0_0@1:1)
+      (NameRef l)
+      (LambdaExpr
+        (CaptureList)
+        (ParamList)
+        (Block
+          (UsingAliasDecl
+            (NameRef X -> X@2:44)
+            (PointerType
+              (BuiltinType int)))
+          (ReturnStmt
+            (CallExpr -> id@1:39
+              (QualifiedName -> id@1:39
+                (TemplateId
+                  (NameRef Box -> Box@1:19)
+                  (TemplateArgList
+                    (NameRef X -> X@2:44)))
+                (NameRef id -> id@1:39))
+              (ArgList))))))
+    (ReturnStmt
+      (CallExpr -> operator()@1:1
+        (NameRef l -> operator()@1:1)
+        (ArgList))))
+  (ClassDecl struct
+    (NameRef __lambda_0_0)
+    (ClassBody struct
+      (FuncDef const
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList)
+        (Block
+          (UsingAliasDecl
+            (NameRef X -> X@2:44)
+            (PointerType
+              (BuiltinType int)))
+          (ReturnStmt
+            (CallExpr -> id@1:39
+              (QualifiedName -> id@1:39
+                (TemplateId
+                  (NameRef Box -> Box@1:19)
+                  (TemplateArgList
+                    (NameRef X -> X@2:44)))
+                (NameRef id -> id@1:39))
+              (ArgList))))))))
+
+== Instance: Box<int*> ==
+(ClassDecl struct
+  (NameRef Box<int*>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (FuncDef
+        (BuiltinType int)
+        (NameRef id)
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (SizeofExpr
+              (NameRef X -> X@2:44))))))))
+

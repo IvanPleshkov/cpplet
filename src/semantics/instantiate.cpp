@@ -274,7 +274,8 @@ bool decltype_of_placeholder_typed_name(const Node& dt) {
 // instantiation correctly.
 bool args_are_concrete_at(const Node& subtree,
                           bool unresolved_is_concrete = true,
-                          bool unpinned_ok = false) {
+                          bool unpinned_ok = false,
+                          std::vector<const Declaration*>* active_aliases = nullptr) {
     if (decltype_of_placeholder_typed_name(subtree)) return false;
     // A `BuiltinType auto` anchor is a PLACEHOLDER, not a type: it has
     // no identity until `resolve_auto_types` replaces it with the
@@ -311,6 +312,25 @@ bool args_are_concrete_at(const Node& subtree,
         if (subtree.is_dependent) return false;
         const Declaration* d = subtree.resolved_decl;
         if (d && d->kind == DeclKind::TemplateParam) return false;
+        // A local alias can hide a still-dependent lambda/function
+        // parameter (using X = T*). Such an alias has no class-instance
+        // remapping context: its target must itself be concrete before
+        // a request may acquire an identity (#2200).
+        if (d && !d->is_template && d->ast_node && d->owning_scope
+            && (d->owning_scope->kind == ScopeKind::Block
+                || d->owning_scope->kind == ScopeKind::Function)) {
+            if (const Node* target = ast_helpers::alias_target_of(*d->ast_node)) {
+                std::vector<const Declaration*> local_aliases;
+                auto* active = active_aliases ? active_aliases : &local_aliases;
+                if (std::find(active->begin(), active->end(), d) != active->end())
+                    return false;
+                active->push_back(d);
+                const bool concrete = args_are_concrete_at(
+                    *target, unresolved_is_concrete, unpinned_ok, active);
+                active->pop_back();
+                return concrete;
+            }
+        }
         // C-4 rule (a), ARMED by #1192. Refusing an unpinned name here
         // was measured by C-4 and cost eight tree_interp tests
         // (run/local/991-appendix.md section 1), because phase 1 was
@@ -388,7 +408,7 @@ bool args_are_concrete_at(const Node& subtree,
     if (subtree.kind == NodeKind::ParamDecl) {
         if (subtree.children.empty() || !subtree.children[0]) return true;
         return args_are_concrete_at(*subtree.children[0],
-                                    unresolved_is_concrete, unpinned_ok);
+                                    unresolved_is_concrete, unpinned_ok, active_aliases);
     }
     // #1496 — the injected-class-name one level down: `View<Arg<Ctx>>`
     // in `Ctx`'s own body binds `Arg`'s TYPE parameter to the current
@@ -430,7 +450,7 @@ bool args_are_concrete_at(const Node& subtree,
     }
     for (const auto& c : subtree.children) {
         if (c && !args_are_concrete_at(*c, unresolved_is_concrete,
-                                       unpinned_ok || unpinned_here)) {
+                                       unpinned_ok || unpinned_here, active_aliases)) {
             return false;
         }
     }
@@ -744,6 +764,16 @@ NodeKeySet& default_filled_tids() {
     static NodeKeySet s;
     return s;
 }
+
+// Own the side-table entries created while probing a copied template-id.
+struct DefaultFillScratch {
+    const Node* root;
+    ~DefaultFillScratch() { if (root) erase(*root); }
+    static void erase(const Node& n) {
+        default_filled_tids().erase(NodeKey{&n});
+        for (const auto& c : n.children) if (c) erase(*c);
+    }
+};
 
 void mark_default_filled(const Node& n) {
     if (n.kind == NodeKind::TemplateId) {
@@ -2375,6 +2405,9 @@ void prefill_nested_arg_defaults(
             return;
         }
     }
+    const Node* wrapped = template_wrapped_decl(*it->second);
+    if (wrapped && (wrapped->kind == NodeKind::FuncDef
+                    || wrapped->kind == NodeKind::FuncDecl)) return;
     SubstitutionMap fill_only;
     SubstitutionPackMap fill_only_packs;
     // Result deliberately ignored: a mismatching window returns false
@@ -3007,15 +3040,38 @@ void scan_for_requests(const Node& n,
                             }
                             SubstitutionMap m;
                             SubstitutionPackMap pm;
-                            if (!build_mapping(*arm, n, m, pm, st)) continue;
+                            NodePtr probe = deep_copy(n);
+                            DefaultFillScratch scratch{probe.get()};
+                            if (!build_mapping(*arm, *probe, m, pm, st)) continue;
                             const Scope* sc = st.scope_for(arm);
                             if (!sc) sc = &st.root();
                             if (function_template_signature_prunes(*arm, m, pm,
-                                                                   st, sc)) {
+                                                                   st, sc)
+                                || used_template_default_prunes(*arm, m, pm,
+                                    st, sc, probe->children[1].get())) {
                                 continue;
                             }
                             chosen = arm;
                             break;
+                        }
+                    }
+                }
+                // Explicit template-ids are scanned before overload
+                // resolution. They must obey the same default-argument
+                // SFINAE gate as deduced calls, even for one overload.
+                const Node* chosen_body = template_wrapped_decl(*chosen);
+                if (chosen_body && (chosen_body->kind == NodeKind::FuncDef
+                                    || chosen_body->kind == NodeKind::FuncDecl)) {
+                    SubstitutionMap m;
+                    SubstitutionPackMap pm;
+                    NodePtr probe = deep_copy(n);
+                    DefaultFillScratch scratch{probe.get()};
+                    if (build_mapping(*chosen, *probe, m, pm, st)) {
+                        const Scope* sc = st.scope_for(chosen);
+                        if (!sc) sc = &st.root();
+                        if (used_template_default_prunes(*chosen, m, pm, st,
+                                                         sc, probe->children[1].get())) {
+                            return;
                         }
                     }
                 }
@@ -4522,36 +4578,10 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     // to reuse one of those freed addresses).
     NodePtr tid_owned = deep_copy(tid);
     if (!tid_owned) return nullptr;
-    const Node* tid_owned_raw = tid_owned.get();
+    DefaultFillScratch scratch{tid_owned.get()};
     SubstitutionMap mapping;
     SubstitutionPackMap pack_map;
-    if (!build_mapping(tdecl, *tid_owned, mapping, pack_map, st)) {
-        // Clean up any defaults the partial build_mapping
-        // registered before bailing.
-        default_filled_tids().erase(NodeKey{tid_owned_raw});
-        for (const auto& c : tid_owned_raw->children) {
-            if (c) default_filled_tids().erase(NodeKey{c.get()});
-        }
-        return nullptr;
-    }
-    // Erase ALL default_filled_tids entries pointing into the
-    // transient tid_owned subtree on scope exit. The set's
-    // consumers (`is_default_filled` / `template_arg_is_
-    // default_filled`) key on Node pointer; dangling entries
-    // from a freed deep_copy would cause false positives once
-    // the allocator reuses the address.
-    struct ScopeCleaner {
-        const Node* root;
-        ~ScopeCleaner() {
-            std::function<void(const Node&)> walk = [&](const Node& n) {
-                default_filled_tids().erase(NodeKey{&n});
-                for (const auto& c : n.children) {
-                    if (c) walk(*c);
-                }
-            };
-            walk(*root);
-        }
-    } cleaner{tid_owned_raw};
+    if (!build_mapping(tdecl, *tid_owned, mapping, pack_map, st)) return nullptr;
     SubstitutionResult sub = substitute(*ad.children[1], mapping, pack_map, st.target_info());
     if (!sub.ok || !sub.tree) return nullptr;
     if (d->owning_scope) {
@@ -5260,24 +5290,7 @@ NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
         || !tid_owned->children[1]) {
         return nullptr;
     }
-    const Node* tid_owned_raw = tid_owned.get();
-    // `build_mapping` registers nodes of the copy into the file-scope
-    // `default_filled_tids()` set, which keys on Node ADDRESS; the copy
-    // dies with this call (or with the caller's spelling of it), so
-    // every entry pointing into it must go before it is freed — the
-    // same contract as CB-212 in `try_reduce_alias_template_id_impl`.
-    struct ScopeCleaner {
-        const Node* root;
-        ~ScopeCleaner() {
-            std::function<void(const Node&)> walk = [&](const Node& n) {
-                default_filled_tids().erase(NodeKey{&n});
-                for (const auto& c : n.children) {
-                    if (c) walk(*c);
-                }
-            };
-            walk(*root);
-        }
-    } cleaner{tid_owned_raw};
+    DefaultFillScratch scratch{tid_owned.get()};
     SubstitutionMap mapping;
     SubstitutionPackMap pack_map;
     if (!build_mapping(tdecl, *tid_owned, mapping, pack_map, st)) {
@@ -7984,91 +7997,14 @@ Instance* materialize_one(const Node& template_decl,
     // `owning_class.name::` automatically, so a prefixed canonical
     // here would print as `V<int>::V<int>::eb<int, int>`.
     const std::string bare_canonical = canonical;
-    // Member-template canonicalisation: when this template_decl is a
-    // class-member function template (e.g. `template<class T, class U>
-    // operator()(T&&, U&&)` inside `equal_to<void>`), prefix the
-    // canonical name with the enclosing class's spelling. Without this,
-    // two unrelated classes' same-named member templates (e.g.
-    // `A<void>::operator()<int, int>` and `B<void>::operator()<int,
-    // int>`) collide in the registry under `operator()<int, int>` and
-    // every call after the first reuses whichever instance won the
-    // race.
-    //
-    // When `outer_class_inst` is supplied (member-template-of-class-
-    // template path — `v.eb(3, 4)` where `v: V<int>`), prefer the
-    // SUBSTITUTED outer class's canonical name (`V<int>`) over the
-    // primary template's bare name (`V`). This makes the resulting
-    // method instance's canonical name fully identify which
-    // class-instance owns it (`V<int>::eb<int, int>` vs. the
-    // collision-prone `V::eb<int, int>`), and downstream lookups can
-    // find the right IR class via the substituted prefix.
-    if (outer_class_inst && !outer_class_inst->name.empty()) {
-        // #1175 round 2 (F4) — the outer instance's own Declaration
-        // name is the BARE canonical whenever IT is itself nested in
-        // an instance (that rename is what a scope-relative lookup
-        // through the grafted scope needs), so taking it alone filed
-        // `A<int>::B<char>::C<long>` as `B<char>::C<long int>` — the
-        // three-level shape the round-1 fix did not reach. Walk the
-        // owner chain instead, exactly as `qualify_class_names`
-        // (ir/lower_collect.cpp) walks it for the IR class name, so
-        // the key and the IR name are the same string by construction.
-        std::string prefixed;
-        prefixed.append(outer_class_inst->name.data(),
-                         outer_class_inst->name.size());
-        prefixed.append("::");
-        for (const Scope* sc = outer_class_inst->owning_scope;
-             sc && sc->kind == ScopeKind::Class; ) {
-            const Declaration* up = sc->owning_decl;
-            if (!up || up->name.empty() || !up->is_specialization
-                || up->name.find('<') == std::string_view::npos) {
-                break;
-            }
-            prefixed.insert(0, "::");
-            prefixed.insert(0, std::string(up->name));
-            sc = up->owning_scope;
-        }
-        prefixed.append(canonical);
-        canonical = std::move(prefixed);
-    } else if (Declaration* func_decl =
-                   st.primary_for_template_decl(&template_decl)) {
-        // #1175 — walk the WHOLE enclosing-class chain, not just the
-        // innermost owner. This copy took `owning_scope->owning_decl`
-        // once, so a template nested two classes deep was filed
-        // `Mid::Box<int*, eq<void>>` while all four lookup rungs ask
-        // `Outer::Mid::Box<int*, eq<void>>`: the CB-135 receiver-key
-        // retry missed, the member template was instantiated with no
-        // owning class instance and its members lowered to
-        // `Placeholder "ambiguous or unresolved name"`.
-        //
-        // NOT `canonical::spell_owner_class_prefix`, and the reason is
-        // measured, not assumed: that helper deliberately REFUSES a
-        // template primary or a materialised instance as the owner
-        // (the self-nesting `span<span<…>::element_type, …>` guard),
-        // while this site has always spelled an instance owner by its
-        // own name — `allocator_traits<allocator<S*>>::construct<…>`.
-        // Routing this site through the helper drops that prefix on 66
-        // of 1520 captured unit inputs (`construct<…>`, `assign<…>`),
-        // which is exactly the same-named-member-template collision
-        // the block above exists to prevent. The two contracts differ;
-        // reconciling them is #1175's remaining half, not this fix.
-        std::vector<std::string_view> owners;
-        for (const Scope* s = func_decl->owning_scope;
-             s && s->kind == ScopeKind::Class; ) {
-            const Declaration* cls_decl = s->owning_decl;
-            if (!cls_decl || cls_decl->name.empty()) break;
-            owners.push_back(cls_decl->name);
-            s = cls_decl->owning_scope;
-        }
-        if (!owners.empty()) {
-            std::string prefixed;
-            for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
-                prefixed.append(it->data(), it->size());
-                prefixed.append("::");
-            }
-            prefixed.append(canonical);
-            canonical = std::move(prefixed);
-        }
-    }
+    // The same registry owner prefix is used when lookup reads a filed
+    // member-template instance (#2261); type-argument qualification
+    // deliberately has a different rule for dependent owner chains.
+    std::string owner_prefix;
+    canonical::spell_member_template_owner_prefix(
+        st.primary_for_template_decl(&template_decl), outer_class_inst,
+        owner_prefix);
+    canonical.insert(0, owner_prefix);
     // #357 — namespace disambiguation. `spell_canonical` names the
     // instance after the template's own leaf name, so `A::X<int>` and
     // `B::X<int>` both key as `X<int>`: the second `add` overwrites the
@@ -9523,9 +9459,20 @@ int instantiate_all(SymbolTable& st,
             }
         }
 
+        // Default arguments of one function overload are never written
+        // back as explicit arguments of the source call (#2267).
+        NodePtr function_id;
+        const Node* request_id = req.template_id;
+        const Node* wrapped = template_wrapped_decl(*req.template_decl);
+        if (wrapped && (wrapped->kind == NodeKind::FuncDef
+                        || wrapped->kind == NodeKind::FuncDecl)) {
+            function_id = deep_copy(*request_id);
+            request_id = function_id.get();
+        }
+        DefaultFillScratch scratch{function_id.get()};
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
-        if (!build_mapping(*req.template_decl, *req.template_id,
+        if (!build_mapping(*req.template_decl, *request_id,
                             mapping, pack_mapping, st)) {
             // Malformed request — count mismatch, etc. Silent skip.
             continue;
@@ -9590,7 +9537,7 @@ int instantiate_all(SymbolTable& st,
             // params are the inner's only, V/F come via the
             // outer-augment branch in materialize_one).
             if (!build_mapping(*effective_template_decl,
-                                *req.template_id,
+                                *request_id,
                                 effective_mapping_seed,
                                 effective_pack_seed, st)) {
                 effective_template_decl = req.template_decl;
@@ -9787,9 +9734,20 @@ void drain_pending_instances(SymbolTable& st,
                 if (arg) prefill_nested_arg_defaults(*arg, templates, st);
             }
         }
+        // Default arguments of one function overload are never written
+        // back as explicit arguments of the source call (#2267).
+        NodePtr function_id;
+        const Node* request_id = req.template_id;
+        const Node* wrapped = template_wrapped_decl(*req.template_decl);
+        if (wrapped && (wrapped->kind == NodeKind::FuncDef
+                        || wrapped->kind == NodeKind::FuncDecl)) {
+            function_id = deep_copy(*request_id);
+            request_id = function_id.get();
+        }
+        DefaultFillScratch scratch{function_id.get()};
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
-        if (!build_mapping(*req.template_decl, *req.template_id,
+        if (!build_mapping(*req.template_decl, *request_id,
                             mapping, pack_mapping, st)) continue;
         // #1201 — a request root (see the main queue loop above).
         if (request_key_is_dependent(mapping, pack_mapping)) continue;

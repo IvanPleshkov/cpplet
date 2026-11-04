@@ -3230,14 +3230,18 @@ bool Lowerer::find_field(Class* cls, std::string_view name,
         const Node* want_owner = nullptr;
         const Scope* own_scope =
             cls->ast_back ? st_.scope_for(cls->ast_back) : nullptr;
-        const auto* own_bucket =
-            own_scope ? own_scope->find_direct(name) : nullptr;
-        if (want && own_bucket
-            && std::find(own_bucket->begin(), own_bucket->end(), want)
-                   != own_bucket->end()
-            && want->owning_scope && want->owning_scope != own_scope
-            && want->owning_scope->owning_decl) {
-            want_owner = want->owning_scope->owning_decl->ast_node;
+        std::vector<Declaration*> own_members;
+        class_own_member_set(own_scope, name, own_members);
+        // A using entry in the raw bucket may still be the primary's
+        // declaration. Read the denoted set, as semantic lookup does.
+        // This also serves explicit object access, which has no pin.
+        if (own_members.size() == 1) {
+            const Declaration* denoted = own_members.front();
+            if ((!want || want == denoted)
+                && denoted->owning_scope && denoted->owning_scope != own_scope
+                && denoted->owning_scope->owning_decl) {
+                want_owner = denoted->owning_scope->owning_decl->ast_node;
+            }
         }
         if (want_owner) {
             bool any_owner = false;

@@ -516,7 +516,14 @@ void construct_in_place(Value& dst, Value&& src, PlacementPark& park,
 // receiver class differs by construction. Param types are
 // TypeArena-canonical, so pointer equality is type equality.
 int override_match_rank(const Function* m, const Function* want) {
-    if (!m || m->name != want->name) return 0;
+    if (!m || !want) return 0;
+    if (m->is_destructor || want->is_destructor) {
+        if (m->is_destructor != want->is_destructor) return 0;
+    } else if (m->name != want->name
+               || m->is_const_method != want->is_const_method
+               || m->ref_qualifier != want->ref_qualifier) {
+        return 0;
+    }
     if (m->params.size() != want->params.size()) return 1;
     for (std::size_t i = 1; i < m->params.size(); ++i) {
         const Variable* a = m->params[i].get();
@@ -554,34 +561,25 @@ bool owner_is_ancestor_of(const Class* maybe_base, const Class* derived) {
     }
     return false;
 }
-// Resolve the dynamic override for a virtual call whose vtable
-// slot didn't match the static target (`want`). Matching on the
-// bare name returned whichever same-named method came first in
-// `cls->methods`, so a class with several virtual overloads of
-// `f` silently called the wrong one — with a second base ahead
-// of `B` the slot check misses and `p->f(5)` landed in `f()`
-// (#449). Rank candidates by signature, then arity, and keep
-// the name-only match only as a last resort. At equal rank a
-// method owned by `cls` outranks an inherited one.
-//
-// #1300 — the remaining tie (two INHERITED candidates, neither
-// owned by `cls`) is broken by OWNER ANCESTRY, not by position in
-// `cls->methods`. That list is flattened bases-first / own-last as
-// a LAYOUT convention, so "the first candidate wins" silently
-// selected the LEAST-derived one: with `C : B : A` and `v`
-// declared in A and overridden in B, `cls->methods` is
-// `[A::v, B::v, …]` and a C receiver dispatched to `A::v`. The
-// most-derived owner is the final overrider, which is the same
-// most-derived-wins rule `find_method`'s [P5b] filter applies on
-// the lookup side (callable_select.cpp) — the two consumers of the
-// flattened list must not disagree about it. Unrelated owners (two
-// arms of a multiple-inheritance lattice) are ancestors of neither,
-// so the first still wins there, exactly as before.
+// A same-signature member in an unrelated base is not an override.
+// In particular B<char>::f cannot serve a call to B<long>::f.
+bool overrides_target(const Function* candidate, const Function* want) {
+    if (!candidate || !want) return false;
+    if (candidate == want) return true;
+    return candidate->is_virtual && override_match_rank(candidate, want) == 3
+        && owner_is_ancestor_of(want->owning_class, candidate->owning_class);
+}
+
+// A slot is only a hint across multiple inheritance. On a miss,
+// search for the same signature in the target owner's descendant
+// classes and prefer the most-derived owner. An unrelated base with
+// the same method spelling is a different virtual function (#2259).
 Function* dynamic_method_lookup(Class* cls, const Function* want) {
     if (!cls || !want) return nullptr;
     Function* best = nullptr;
     int best_score = 0;
     for (Function* m : cls->methods) {
+        if (!overrides_target(m, want)) continue;
         const int rank = override_match_rank(m, want);
         if (rank == 0) continue;
         const int score = rank * 2 + (m->owning_class == cls ? 1 : 0);
@@ -5208,7 +5206,7 @@ private:
                     Function* actual = nullptr;
                     const std::uint32_t slot = vn.field_index;
                     if (dyn && slot < dyn->vtable.size() && dyn->vtable[slot]
-                        && vn.callee && dyn->vtable[slot]->name == vn.callee->name)
+                        && overrides_target(dyn->vtable[slot], vn.callee))
                         actual = dyn->vtable[slot];
                     if (!actual && vn.callee)
                         actual = dynamic_method_lookup(dyn, vn.callee);

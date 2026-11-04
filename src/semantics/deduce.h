@@ -181,6 +181,11 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
                                   const Scope* scope,
                                   const InstanceRegistry* registry);
 
+// Substitute an alias-template-id's written arguments into its target.
+// An owned result; null when the argument shape cannot be expanded.
+NodePtr expand_alias_template_pattern(const Node& pattern,
+                                      const Declaration& alias_decl);
+
 // Identity of the standard class template, independent of its spelling.
 bool is_std_initializer_list_template(const Declaration* decl,
                                       const SymbolTable& st);

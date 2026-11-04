@@ -46,11 +46,7 @@
           (TemplateId -> bump@9:35
             (NameRef bump -> bump@9:35)
             (TemplateArgList
-              (BuiltinType int)
-              (TemplateId
-                (NameRef Id -> Id@7:20)
-                (TemplateArgList
-                  (BuiltinType int)))))
+              (BuiltinType int)))
           (ArgList)))
       (VarDecl
         (BuiltinType int)

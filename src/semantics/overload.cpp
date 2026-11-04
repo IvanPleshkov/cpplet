@@ -7280,15 +7280,12 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         return SIZE_MAX;
     };
 
-    const bool has_braced_argument = std::any_of(args.begin(), args.end(),
-        [](const Node* arg) { return arg && arg->kind == NodeKind::InitList; });
     for (const Declaration* d : functions) {
-        // #2210: a cached f<int> must not bypass deduction for f({42}).
-        // Like the member-call set (#1231), let its primary regenerate
-        // the specialization. In particular, a brace's non-deduced
-        // parameter cannot acquire a type from an earlier call site.
-        if (has_braced_argument && !explicit_template_args
-            && d->is_specialization && d->specialization_of
+        // A cached specialization is not an independent overload. Its
+        // primary must deduce and validate this call, including used
+        // default arguments; a previous f<int> cannot rescue f<double>
+        // after SFINAE has removed the primary (#2267, #2210).
+        if (d->is_specialization && d->specialization_of
             && std::find(functions.begin(), functions.end(),
                          d->specialization_of) != functions.end()) {
             continue;
@@ -12096,6 +12093,17 @@ void resolve_member_call(SymbolTable& st,
                 // path did no lookup.
                 class_path.push_back(pin->name);
             }
+        }
+    }
+    // A qualified receiver may cross a template instance, e.g.
+    // O<long>::NN. The shared type resolver walks that instance's
+    // scope; a name-only path cannot represent this qualifier.
+    if (!class_d && base_p->kind == NodeKind::QualifiedName) {
+        const Declaration* nested = class_decl_for_type(*base_p, st, scope, &registry);
+        if (nested && scope_pred::is_class(nested->introduced_scope)
+            && !nested->is_template && !nested->is_dependent) {
+            class_d = nested;
+            class_path.push_back(nested->name);
         }
     }
     // Names inside an alias's target are written in the ALIAS'S OWN

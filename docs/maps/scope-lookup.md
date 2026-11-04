@@ -1,5 +1,8 @@
 # Scopes & name lookup — module map (2026-07-06)
 
+- Using-declarations preserve qualified template heads and expand alias arguments/defaults/packs before reading members (#2258). An inherited injected-class-name is a type; when used as a template head it names the primary. `using_members_from_template` imports the primary/specialization pattern, and `class_own_member_set` maps it to the qualifier's concrete base instance. Field lowering reads that same denoted set (#2262).
+- Nested member-template instance lookup shares `canonical::spell_member_template_owner_prefix` with the registry writer (#2261). This owner rule includes instantiated enclosing classes and deliberately differs from type-argument prefixing.
+
 Files: `src/semantics/scope_builder.cpp` (2256 lines, builder), `lookup.cpp` (711, query engine), `scope.cpp`/`.h` (37/82), `symbol_table.cpp`/`.h` (275/199), `adl.cpp`/`.h` (339/70, separate ADL path), `resolver.cpp` (671, downstream consumer).
 
 ## Entry points & flow

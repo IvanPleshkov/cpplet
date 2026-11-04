@@ -844,6 +844,13 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
 // prefix would be empty (global scope, and the real `::std`).
 bool spell_head_ns_prefix(const ::Declaration& d, std::string& out);
 
+// Registry owner prefix for a member template. Unlike type-argument
+// qualification this includes materialized enclosing class instances.
+// Shared by the registry writer and readers of filed member instances.
+void spell_member_template_owner_prefix(const ::Declaration* primary,
+                                        const ::Declaration* outer_instance,
+                                        std::string& out);
+
 // Node-level wrapper: the TemplateId HEAD node (a NameRef, or a
 // QualifiedName whose leaf or whose own node carries the pin).
 // `Lowerer::canonicalize_template_id` — the one hand-rolled head

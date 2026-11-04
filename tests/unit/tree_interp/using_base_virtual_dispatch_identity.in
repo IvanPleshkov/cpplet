@@ -1,0 +1,23 @@
+// #2259: a using declaration neither devirtualizes nor changes the base.
+struct B {
+    virtual int operator()(int) const { return 5; }
+    virtual ~B() {}
+};
+struct D : B {
+    using B::operator();
+    int operator()(double) const { return 6; }
+};
+struct E : D { int operator()(int) const override { return 7; } };
+template<class T> struct V {
+    virtual int f(int) const { return int(sizeof(T)); }
+    virtual ~V() {}
+};
+struct W : V<char>, V<long> { using V<long>::f; };
+int main() {
+    E e; D& rd = e;
+    if (rd(1) != 7 || rd(1.5) != 6) return 50;
+    W w;
+    if (w.f(1) != sizeof(long)) return 51;
+    if (w.V<char>::f(1) != sizeof(char)) return 52;
+    return 42;
+}

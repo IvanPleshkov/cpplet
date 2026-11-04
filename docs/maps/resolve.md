@@ -1,5 +1,8 @@
 # Overload resolution, deduction & instantiation — module map (2026-07-06)
 
+- Function-template overload resolution excludes cached specializations when their primary is present (#2267). Each argument deduces independently from explicit bindings; the merge checks type identity across deductions. Explicit-id request probes and materialization fill defaults on owned copies, so one overload's defaults cannot become another's explicit arguments.
+- Local function/block aliases participate in the template request concreteness gate (#2200), following targets with declaration-identity cycle detection. Class-scope aliases retain their instance-context behavior.
+
 Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cpp` (3227), `substitute.cpp` (788), `constraint.cpp` (1242), `apply_ctad.cpp` (1017), `fold_variable_templates.cpp` (1555), `resolver.cpp` (671), `specialize.cpp` (371), `expand_template_for.cpp` (510), `canonical_name.cpp` (412, shared spell helper).
 
 ## Entry points & flow

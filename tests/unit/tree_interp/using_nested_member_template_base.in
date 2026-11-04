@@ -1,0 +1,20 @@
+// #2261: both calls must use the concrete nested base's overload set.
+template<class T> struct O {
+    template<class U> struct NB {
+        int operator[](int) const { return int(sizeof(U)); }
+        int f(int) const { return int(sizeof(U)); }
+    };
+    struct NN : NB<T> {
+        using NB<T>::operator[];
+        using NB<T>::f;
+        int operator[](double) const { return 13; }
+        int f(double) const { return 14; }
+    };
+};
+int main() {
+    O<long>::NN n; O<char>::NN c;
+    if (n[1] != sizeof(long) || n.f(1) != sizeof(long)) return 50;
+    if (n[1.5] != 13 || n.f(1.5) != 14) return 51;
+    if (c[1] != sizeof(char) || c.f(1) != sizeof(char)) return 52;
+    return 42;
+}

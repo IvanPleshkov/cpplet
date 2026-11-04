@@ -2972,25 +2972,21 @@ bool inside_template_definition(const Scope* s) {
     return false;
 }
 
-// w110 (#2122) — the member set `using Q<args>::name;` names when
-// `Q<args>` is a class-template specialisation that is an explicit or
-// partial specialisation's: [namespace.udecl]/1 — qualified lookup of
-// `name` in the class the nested-name-specifier designates, which is
-// that specialisation's pattern ([temp.spec.partial.general]/7,
-// [temp.expl.spec]), picked by `specialization_for_template_id` (the
-// instantiator's pick). `head_path` is the qualifier's path with the
-// TemplateId reduced to its head and `name` appended (the walk
-// `apply_using_directive` builds). Appends to `out` and returns true
-// only when a specialisation was picked AND declares (or inherits)
-// `name`; every other case leaves the PRIMARY walk to the caller.
-bool using_members_from_specialization(SymbolTable& st, const Node& tgt,
+// Resolve the template named by a using qualifier before reading its
+// members. Alias templates expand with their arguments; an injected
+// base instance used as a template name denotes its primary. Concrete
+// qualifiers select a specialization's pattern when available. Dependent
+// qualifiers import the primary set, which lookup maps to the named base
+// instance later. No default completion mutates the written qualifier.
+bool using_members_from_template(SymbolTable& st, const Node& tgt,
                                        const Node& tid,
                                        const std::vector<std::string_view>&
                                            head_path,
                                        Scope* current,
                                        std::string_view name,
-                                       std::vector<Declaration*>& out) {
-    if (inside_template_definition(current) || head_path.size() < 2) {
+                                       std::vector<Declaration*>& out,
+                                       int depth = 0) {
+    if (depth > 16 || head_path.size() < 2) {
         return false;
     }
     LookupRequest req;
@@ -2999,18 +2995,47 @@ bool using_members_from_specialization(SymbolTable& st, const Node& tgt,
     req.kind = LookupKind::Ordinary;
     apply_global_qualifier(st, tgt, req);
     LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return false;
+    if (!res.found_any()) return false;
     const Declaration* cls = nullptr;
     for (const Declaration* d : res.candidates) {
-        if (d && d->kind == DeclKind::Type && d->is_template
-            && d->template_decl_node) {
-            cls = d;
-            break;
+        if (!res.is_ambiguous && d && d->is_template && d->ast_node
+            && d->ast_node->kind == NodeKind::UsingAliasDecl) {
+            NodePtr expanded = expand_alias_template_pattern(tid, *d);
+            if (!expanded || expanded->kind != NodeKind::TemplateId
+                || expanded->children.empty() || !expanded->children[0]) continue;
+            const Node& head = *expanded->children[0];
+            std::vector<std::string_view> alias_path;
+            if (head.kind == NodeKind::NameRef) {
+                alias_path.push_back(head.text);
+            } else if (head.kind == NodeKind::QualifiedName) {
+                for (const auto& c : head.children) {
+                    if (!c || c->kind != NodeKind::NameRef) return false;
+                    alias_path.push_back(c->text);
+                }
+            } else {
+                return false;
+            }
+            alias_path.push_back(name);
+            return using_members_from_template(st, head, *expanded,
+                alias_path, d->owning_scope, name, out, depth + 1);
+        }
+        const Declaration* primary = d;
+        while (primary && primary->specialization_of) {
+            primary = primary->specialization_of;
+        }
+        if (primary && primary->kind == DeclKind::Type && primary->is_template
+            && primary->template_decl_node) {
+            // A template-id uses an injected name as a template name,
+            // not as the already-instantiated base type. Distinct base
+            // specializations of one primary agree on that identity.
+            if (cls && cls != primary) return false;
+            cls = primary;
         }
     }
     if (!cls) return false;
-    const Declaration* spec = specialization_for_template_id(st, *cls, tid);
-    if (!spec) return false;
+    const Declaration* spec = inside_template_definition(current) ? nullptr
+        : specialization_for_template_id(st, *cls, tid);
+    if (!spec) spec = cls;
     const Scope* body =
         scope_pred::class_body_of_template_params(spec->introduced_scope);
     if (!body) return false;
@@ -3059,9 +3084,18 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
             // whole inherited overload set, so `b.f(5)`
             // silently called a zero-parameter `B::f()`.
             if (c->kind == NodeKind::TemplateId
-                && !c->children.empty() && c->children[0]
-                && c->children[0]->kind == NodeKind::NameRef) {
-                path.push_back(c->children[0]->text);
+                && !c->children.empty() && c->children[0]) {
+                const Node& head = *c->children[0];
+                if (head.kind == NodeKind::NameRef) {
+                    path.push_back(head.text);
+                } else if (head.kind == NodeKind::QualifiedName) {
+                    for (const auto& part : head.children) {
+                        if (!part || part->kind != NodeKind::NameRef) return true;
+                        path.push_back(part->text);
+                    }
+                } else {
+                    return true;
+                }
                 if (tgt.children.size() >= 2
                     && c.get() == tgt.children[tgt.children.size() - 2].get()) {
                     class_tid = c.get();
@@ -3107,7 +3141,7 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
     std::vector<Declaration*> from_spec;
     if (class_tid && node.kind == NodeKind::UsingDecl
         && node.keyword_id != KeywordId::Enum
-        && using_members_from_specialization(st, tgt, *class_tid, path,
+        && using_members_from_template(st, tgt, *class_tid, path,
                                              current, local_name,
                                              from_spec)) {
         auto& sslot = current->by_name[local_name];

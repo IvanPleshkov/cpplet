@@ -1,0 +1,54 @@
+// #2200: local aliases hide dependent types until their enclosing call is instantiated.
+template<class T> struct Box { static int size() { return sizeof(T); } };
+template<class T> int nested() {
+    auto l = [] { using X = T*; return Box<X>::size(); };
+    return l();
+}
+int main() {
+    if (nested<int>() != sizeof(int*)) return 50;
+    auto f = []<class T>(T) { using X = T*; return Box<X>::size(); };
+    if (f(1) != sizeof(int*) || f('a') != sizeof(char*)) return 51;
+    using A0 = long;
+    using A1 = A0;
+    using A2 = A1;
+    using A3 = A2;
+    using A4 = A3;
+    using A5 = A4;
+    using A6 = A5;
+    using A7 = A6;
+    using A8 = A7;
+    using A9 = A8;
+    using A10 = A9;
+    using A11 = A10;
+    using A12 = A11;
+    using A13 = A12;
+    using A14 = A13;
+    using A15 = A14;
+    using A16 = A15;
+    using A17 = A16;
+    using A18 = A17;
+    using A19 = A18;
+    using A20 = A19;
+    using A21 = A20;
+    using A22 = A21;
+    using A23 = A22;
+    using A24 = A23;
+    using A25 = A24;
+    using A26 = A25;
+    using A27 = A26;
+    using A28 = A27;
+    using A29 = A28;
+    using A30 = A29;
+    using A31 = A30;
+    using A32 = A31;
+    using A33 = A32;
+    using A34 = A33;
+    using A35 = A34;
+    using A36 = A35;
+    using A37 = A36;
+    using A38 = A37;
+    using A39 = A38;
+    using A40 = A39;
+    if (Box<A40>::size() != sizeof(long)) return 52;
+    return 42;
+}
