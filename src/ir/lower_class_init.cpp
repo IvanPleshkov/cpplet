@@ -4048,10 +4048,13 @@ Function* Lowerer::prefer_better_ctor_template(
         TypePtr pt = i + 1 < crowned->params.size() && crowned->params[i + 1]
             ? crowned->params[i + 1]->type : TypePtr{};
         if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
-        if (!pt || pt->kind != TypeKind::Struct || !pt->class_def
-            || !t->class_def || pt->class_def == t->class_def
-            || !callable_select::class_is_base_of(pt->class_def,
-                                                  t->class_def)) {
+        const bool ellipsis_position = i + 1 >= crowned->params.size()
+            && callable_select::ctor_has_c_ellipsis(*crowned);
+        if (!ellipsis_position
+            && (!pt || pt->kind != TypeKind::Struct || !pt->class_def
+                || !t->class_def || pt->class_def == t->class_def
+                || !callable_select::class_is_base_of(pt->class_def,
+                                                      t->class_def))) {
             return crowned;
         }
         // S5 review R1 — the class-position leg crowns the template on

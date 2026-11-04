@@ -14,7 +14,15 @@ struct V {
     V(...) : v(52) {}
     template<class... T> V(int n, T... xs) : v(n + sizeof...(xs)) {}
 };
+struct S {};
+struct C {
+    int v;
+    C(...) : v(50) {}
+    template<class T> C(const T&) : v(42) {}
+};
 int f(E e) { return e.v; }
+int g(C c) { return c.v; }
+C make(S s) { return s; }
 int main() {
     E e(1);
     E c = 2;
@@ -23,5 +31,8 @@ int main() {
     V v(40, 1, 2);
     if (e.v != 42 || c.v != 42 || f(3) != 42) return 53;
     if (p.v != 42 || v.v != 42) return 54;
+    S s;
+    C from_class = s;
+    if (from_class.v != 42 || g(s) != 42 || make(s).v != 42) return 55;
     return 42;
 }
