@@ -314,6 +314,19 @@ struct Checker {
                        + spell_text(want) + "'");
     }
 
+    bool argument_cannot_add_adl(const Node& n, Scope* s) const {
+        const Node* e = &n;
+        while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
+               && e->children[0]) e = e->children[0].get();
+        if (!e->ud_suffix.empty()) return false;
+        if (e->kind == NodeKind::IntegerLit || e->kind == NodeKind::FloatLit
+            || e->kind == NodeKind::CharLit || e->kind == NodeKind::BoolLit
+            || e->kind == NodeKind::NullPtrLit) return true;
+        PtrSpell type;
+        return spell_operand(*e, s, type) && !type.cls
+            && type.kw != KeywordId::Invalid;
+    }
+
     // `f(a, b)` where `f` is a bare identifier that ordinary lookup pins
     // to exactly one non-template free/member function whose parameter
     // list is a plain, defaulted-argument-free, non-variadic match for
@@ -325,6 +338,20 @@ struct Checker {
         if (!callee || !args) return;
         if (callee->kind != NodeKind::NameRef || callee->text.empty()) return;
         if (args->kind != NodeKind::ArgList) return;
+        // #2327 review: ordinary lookup has not selected the overload.
+        // Before extending the early proof to literals/parenthesized
+        // operands, rule out ADL contributions from EVERY argument.
+        // Unknown means defer. The existing bare-operand proof is unchanged.
+        bool extended_operand = false;
+        for (const auto& a : args->children) {
+            if (a && (a->kind == NodeKind::StringLit
+                      || a->kind == NodeKind::ParenExpr)) extended_operand = true;
+        }
+        if (extended_operand) {
+            for (const auto& a : args->children) {
+                if (!a || !argument_cannot_add_adl(*a, s)) return;
+            }
+        }
         const Declaration* fn =
             sole(st, std::vector<std::string>{std::string(callee->text)}, s);
         if (!fn || fn->kind != DeclKind::Function) return;

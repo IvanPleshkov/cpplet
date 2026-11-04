@@ -1,0 +1,23 @@
+// #2327 review: other arguments may add a viable overload through ADL.
+namespace N {
+    struct S {};
+    int literal(const char8_t*, S) { return 1; }
+    int pointer(int*, S) { return 2; }
+    int pointee(const char8_t*, S*) { return 3; }
+    struct H { friend int hidden(const char8_t*, H) { return 4; } };
+}
+int literal(const char*, N::S) { return 50; }
+int pointer(char*, N::S) { return 51; }
+int pointee(const char*, N::S*) { return 52; }
+int hidden(const char*, N::H) { return 53; }
+int main() {
+    N::S s;
+    N::H h;
+    int n = 1;
+    int* p = &n;
+    if (literal(u8"x", s) != 1) return 50;
+    if (pointer((p), s) != 2) return 51;
+    if (pointee((u8"x"), &s) != 3) return 52;
+    if (hidden(u8"x", h) != 4) return 53;
+    return 42;
+}

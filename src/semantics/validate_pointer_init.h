@@ -37,6 +37,10 @@ class Diagnostics;
 //     treated as convertible, and a class whose base list cannot be
 //     fully resolved suppresses the check outright.
 //
+// The literal/parenthesized-operand extension to calls requires every
+// argument to be provably free of ADL contributions: ordinary lookup
+// alone has not selected an overload.
+//
 // The walk never descends into a TemplateDecl, so no dependent context
 // is judged. Coverage is partial, but a diagnostic implies a genuinely
 // ill-formed program.
