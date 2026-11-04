@@ -1,0 +1,44 @@
+// #2286 follow-up: default arguments use the same declared reference type
+// as written arguments, including the implicit-this parameter offset.
+int conversions = 0;
+struct Value { int value; };
+struct Source {
+    int unrelated = 1;
+    operator Value() const { ++conversions; return {42}; }
+};
+int ordinary(const Value& v = Source{}) { return v.value; }
+struct Receiver {
+    int method(int prefix = 0, const Value& v = Source{}) { return prefix + v.value; }
+    static int statik(const Value& v = Source{}) { return v.value; }
+};
+struct Built {
+    int value;
+    Built(int prefix = 0, const Value& v = Source{}) : value(prefix + v.value) {}
+};
+template<class T> int templated(const Value& v = T{}) { return v.value; }
+int accumulated(const Value& v = Source{});
+int accumulated(const Value& v) { return v.value; }
+int rvalue(Value&& v = Source{}) { return v.value; }
+Value live{42};
+struct ReferenceSource { operator Value&() const { return live; } };
+int reference(Value& v = ReferenceSource{}) { return &v == &live ? v.value : 50; }
+const Value frozen{42};
+struct ConstReferenceSource { operator const Value&() const { return frozen; } };
+int const_reference(const Value& v = ConstReferenceSource{}) {
+    return &v == &frozen ? v.value : 50;
+}
+int main() {
+    Receiver receiver;
+    if (ordinary() != 42) return 51;
+    if (receiver.method() != 42) return 52;
+    if (Receiver::statik() != 42) return 53;
+    Built built;
+    if (built.value != 42) return 54;
+    if (templated<Source>() != 42) return 55;
+    if (accumulated() != 42) return 56;
+    if (rvalue() != 42) return 57;
+    if (reference() != 42) return 58;
+    if (const_reference() != 42) return 59;
+    if (conversions != 7) return 60;
+    return 42;
+}

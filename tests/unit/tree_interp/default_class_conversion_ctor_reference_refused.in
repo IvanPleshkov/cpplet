@@ -1,0 +1,4 @@
+struct Value { int value; };
+struct Source { operator Value() const { return {42}; } };
+struct Receiver { Receiver(Value& v = Source{}) {} };
+int main() { Receiver receiver; return 42; }

@@ -6312,7 +6312,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         maybe_convert_arg_via_ctor(lowered, p_type, init_ast,
                                    /*bind_reference=*/true,
                                    /*allow_class_arg=*/true);
-        call_out.children.push_back(pass_arg(std::move(lowered), p_type, init_ast));
+        call_out.children.push_back(pass_arg(std::move(lowered), p_type, init_ast,
+                         InitCategory::AsWritten, callee, pidx));
     }
 }
 
@@ -6353,7 +6354,8 @@ void Lowerer::check_unlowered_default_args() {
                                                /*allow_class_arg=*/true);
                     auto stmt = make_node(IrKind::ExprStmt, *init);
                     stmt->children.push_back(
-                        pass_arg(std::move(lowered), p_type, *init));
+                        pass_arg(std::move(lowered), p_type, *init,
+                                 InitCategory::AsWritten, f, base + k));
                     auto block = make_node(IrKind::Block, *init);
                     block->children.push_back(std::move(stmt));
                     frame->body = std::move(block);

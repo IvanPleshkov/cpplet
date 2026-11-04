@@ -1,0 +1,5 @@
+struct Value { int value; };
+const Value value{42};
+struct Source { operator const Value&() const { return value; } };
+struct Receiver { int f(Value& v = Source{}) { return v.value; } };
+int main() { return 42; }

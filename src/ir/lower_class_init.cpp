@@ -4915,7 +4915,8 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
                                    /*bind_reference=*/true,
                                    /*allow_class_arg=*/true);
         call.children.push_back(
-            pass_arg(std::move(lowered), pt, init_ast));
+            pass_arg(std::move(lowered), pt, init_ast,
+                     InitCategory::AsWritten, &ctor, pidx));
     }
 }
 
