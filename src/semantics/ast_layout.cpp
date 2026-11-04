@@ -580,14 +580,28 @@ SizeAlign object_layout(const target::TypeShape& ts, Ctx& c) {
 }
 
 SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope) {
-    const Node* t = peel_ref_cv(&type);
-    if (!t) return {};
+    const Node* t = &type;
     NodePtr denoted;
-    if (t->kind == NodeKind::DecltypeExpr) {
-        denoted = infer_decltype_type(*t, st, scope);
-        t = peel_ref_cv(denoted.get());
+    bool resolved = false;
+    for (int hop = 0; t && hop < kMaxDepth; ++hop) {
+        t = peel_ref_cv(t);
         if (!t) return {};
+        const Node* alias = peel_type_alias_chain(t, st, scope, nullptr);
+        if (alias != t) {
+            t = alias;
+            continue;
+        }
+        if (t->kind != NodeKind::DecltypeExpr) {
+            resolved = true;
+            break;
+        }
+        denoted = infer_decltype_type(*t, st, scope);
+        t = denoted.get();
     }
+    // sizeof/alignof ask for the referent, even through an alias or
+    // decltype. A reference FIELD still occupies pointer storage in
+    // type_shape; only this standalone type query peels the reference.
+    if (!resolved) return {};
     Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
     target::TypeShape ts;
     if (!type_shape(*t, scope, c, 0, ts)) return {};
