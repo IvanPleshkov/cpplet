@@ -1,0 +1,5 @@
+template<class T> struct S {
+    typename T::type value;
+    typename T::type* pointer;
+};
+template<class T> concept C = requires { typename T::type; };

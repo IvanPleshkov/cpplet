@@ -202,6 +202,11 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
                                   : target::MemberKind::Data;
             return true;
         }
+        case NodeKind::DecltypeExpr: {
+            NodePtr denoted = infer_decltype_type(t, c.st, scope);
+            return denoted && type_shape(*denoted, scope, c, depth + 1,
+                                         out, rec_out);
+        }
         case NodeKind::BuiltinType: {
             out = target::TypeShape{};
             if (const std::optional<target::IntKind> k = int_kind_of(t)) {
@@ -577,6 +582,12 @@ SizeAlign object_layout(const target::TypeShape& ts, Ctx& c) {
 SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope) {
     const Node* t = peel_ref_cv(&type);
     if (!t) return {};
+    NodePtr denoted;
+    if (t->kind == NodeKind::DecltypeExpr) {
+        denoted = infer_decltype_type(*t, st, scope);
+        t = peel_ref_cv(denoted.get());
+        if (!t) return {};
+    }
     Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
     target::TypeShape ts;
     if (!type_shape(*t, scope, c, 0, ts)) return {};

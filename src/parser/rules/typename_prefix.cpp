@@ -91,14 +91,14 @@ public:
         // `eval_requires_expr` reads as a unit. Stripping the
         // keyword would collapse it to a bare simple-requirement.
         //
-        // Exception: in a function-body Block, `typename X::Y name`
+        // Exception: in a function-body Block or ClassBody, `typename X::Y name`
         // is a var-decl, not a type-requirement. Recognise this by
         // requiring the slot after the Type to be a NameRef (the
         // declarator name) — type-requirements are followed by a
         // terminator instead. `in_block_targs` below adds the second
         // Block exception (statement-position template-arg lists).
         const bool in_block_var_decl =
-            p.kind == NodeKind::Block
+            (p.kind == NodeKind::Block || p.kind == NodeKind::ClassBody)
             && peek(p, i, 2)
             && peek(p, i, 2)->kind == NodeKind::NameRef;
         // Detect being inside an unfolded template-arg-list that

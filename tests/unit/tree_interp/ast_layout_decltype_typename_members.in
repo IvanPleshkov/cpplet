@@ -1,0 +1,30 @@
+struct Literal { decltype(1.0) value; char end; };
+struct Types { using value_type = double; };
+template<class T> struct Wrapped { typename T::value_type value; char end; };
+template<class T> struct Derived : T { typename T::value_type value; char end; };
+struct Data { double value; };
+Data data;
+int number = 0;
+struct Entity { decltype(data.value) value; char end; };
+struct Reference { decltype((number)) value; char end; };
+double get_double();
+struct Call { decltype(get_double()) value; char end; };
+template<class T> struct Dependent { decltype(T{}.value) value; char end; };
+template<class T, decltype(sizeof 0) N> concept HasSize = sizeof(T) == N;
+static_assert(__builtin_offsetof(Literal, end) == sizeof(double));
+static_assert(__builtin_offsetof(Wrapped<Types>, end) == sizeof(double));
+static_assert(__builtin_offsetof(Derived<Types>, end) == sizeof(double));
+static_assert(__builtin_offsetof(Entity, end) == sizeof(double));
+static_assert(__builtin_offsetof(Reference, end) == sizeof(void*));
+static_assert(__builtin_offsetof(Call, end) == sizeof(double));
+static_assert(__builtin_offsetof(Dependent<Data>, end) == sizeof(double));
+static_assert(HasSize<decltype((number)), sizeof(int)>);
+static_assert(!HasSize<Literal, 1>);
+static_assert(!HasSize<Wrapped<Types>, 1>);
+int main() {
+    Wrapped<Types> w{40.0, 2};
+    Reference r{number, 0};
+    r.value = 42;
+    if (number != 42) return 50;
+    return int(w.value) + w.end;
+}

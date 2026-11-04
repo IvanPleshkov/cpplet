@@ -1,0 +1,32 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef S)
+      (ClassBody struct
+        (VarDecl
+          (QualifiedName
+            (NameRef T)
+            (NameRef type))
+          (NameRef value))
+        (VarDecl
+          (PointerType
+            (QualifiedName
+              (NameRef T)
+              (NameRef type)))
+          (NameRef pointer)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ConceptDecl
+      (NameRef C)
+      (RequiresExpr
+        (Block
+          (TokenKw typename)
+          (ExprStmt
+            (QualifiedName
+              (NameRef T)
+              (NameRef type))))))))
