@@ -762,6 +762,9 @@ struct Unwind {
 // heap, and string pool as the top-level run.
 struct Shared {
     std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> globals;
+    // Function references designate functions, not frame-local binding
+    // temporaries. One stable carrier per function survives every call.
+    std::unordered_map<const Function*, std::unique_ptr<Value>> function_designators;
     // [basic.start.dynamic]/2 — the startup loop's state
     // (`init_globals_eagerly`): while it runs, `init_turn` is the global
     // whose turn it is, and a LATER `ordered_dynamic_init` global an
@@ -4644,8 +4647,14 @@ private:
                     // `var_slot`'s order decides the cell: per thread
                     // first, then per process.
                     Value* cell = nullptr;
-                    if (mn.var_ref && (mn.var_ref->is_static
-                                       || mn.var_ref->is_thread_local)) {
+                    if (mn.type && mn.type->kind == TypeKind::Function) {
+                        auto* fn = std::get_if<Function*>(&v.payload);
+                        if (!fn || !*fn) boom("binding a null function reference");
+                        auto& stable = shared_->function_designators[*fn];
+                        if (!stable) stable = std::make_unique<Value>(std::move(v));
+                        cell = stable.get();
+                    } else if (mn.var_ref && (mn.var_ref->is_static
+                                              || mn.var_ref->is_thread_local)) {
                         cell = var_slot(mn.var_ref);
                         *cell = std::move(v);
                     } else {

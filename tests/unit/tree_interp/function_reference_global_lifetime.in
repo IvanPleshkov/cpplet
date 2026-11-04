@@ -1,0 +1,12 @@
+int answer(int x) { return x; }
+auto& get() { return answer; }
+auto& global = get();
+auto& get_static() { static auto& r = answer; return r; }
+int invoke(int (&f)(int)) { return f(42); }
+int main() {
+    if (global(42) != 42 || &global != &answer) return 50;
+    if (&get_static() != &answer || invoke(get()) != 42) return 51;
+    auto& r = get();
+    if (&r != &global || invoke(r) != 42) return 52;
+    return 42;
+}

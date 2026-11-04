@@ -1,0 +1,18 @@
+// #2220: returning a function reference does not return temporary storage.
+int first(int x) { return x; }
+int second(int x) { return x + 1; }
+using Ptr = int(*)(int);
+auto& choose(bool b) { if (b) return first; return second; }
+auto& through_pointer(Ptr p) { return *p; }
+auto& cast_reference() { return static_cast<int(&)(int)>(first); }
+int clobber(int n) { int a = n + 1; return a; }
+int main() {
+    auto& a = choose(true);
+    auto& b = choose(false);
+    for (int i = 0; i < 20; ++i) clobber(i);
+    if (a(42) != 42 || b(41) != 42 || &a != &first || &b != &second) return 50;
+    auto& c = through_pointer(first);
+    auto& d = cast_reference();
+    if (&c != &a || &d != &a || c(42) != 42 || d(42) != 42) return 51;
+    return 42;
+}
