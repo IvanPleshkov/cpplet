@@ -1066,6 +1066,11 @@ ConstraintResult eval_requires_expr(const Node& re,
                                                  definition_scope)) {
             return false;
         }
+        if (e.kind == NodeKind::CallExpr
+            && call_braced_initialization_error(st, e,
+                                                const_cast<Scope*>(eval_scope))) {
+            return false;
+        }
         // #2235 — more explicit template arguments than any candidate
         // takes: a substitution failure, qualified or not.
         if (e.kind == NodeKind::CallExpr

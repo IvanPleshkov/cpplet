@@ -1,0 +1,52 @@
+// #2276: source category, converting templates and inherited constructors.
+namespace case0 {
+struct P{int v;}; struct O{int v; O(P&&p):v(p.v){}};
+int f(const O&){return 50;} int f(...){return 42;}
+int test(){ P p{1}; return f(p); }        // g++ 42, cpplet 50
+
+}
+namespace case1 {
+struct C{ operator long() && {return 50;} };
+int f(const long&){return 50;} int f(...){return 42;}
+int test(){ C c; return f(c); }            // g++ 42, cpplet 1 (rejects valid code)
+
+}
+namespace case2 {
+struct C{ operator long() const {return 42;} };
+int f(long&&r){return (int)r;} int f(...){return 50;}
+int test(){ const C c; return f(c); }      // g++ 42, cpplet 50
+
+}
+namespace case3 {
+struct O{ int v; template<class T> O(const T& x):v(42){} };
+int f(O&&o){return o.v;} int f(...){return 50;}
+int test(){ int i=1; return f(i); }        // g++ 42, cpplet 50
+
+}
+namespace case4 {
+struct B{ int v; B(int x):v(x){} }; struct O : B { using B::B; };
+int f(O&&o){return o.v;} int f(...){return 50;}
+int test(){ int i=42; return f(i); }       // g++ 42, cpplet 50
+
+}
+namespace defaults {
+struct B { template<class T, class = typename T::type> B(T) {} };
+int f(const B&) { return 50; }
+int f(...) { return 42; }
+}
+namespace inherited_template {
+struct B { template<class T> B(T) {} };
+struct D : B { using B::B; };
+int f(const D&) { return 42; }
+int f(...) { return 50; }
+}
+int main() {
+    if (defaults::f(1) != 42) return 60;
+    if (inherited_template::f(1) != 42) return 61;
+    if (case0::test() != 42) return 50;
+    if (case1::test() != 42) return 51;
+    if (case2::test() != 42) return 52;
+    if (case3::test() != 42) return 53;
+    if (case4::test() != 42) return 54;
+    return 42;
+}

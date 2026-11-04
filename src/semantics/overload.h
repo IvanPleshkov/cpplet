@@ -291,6 +291,11 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope);
 
+// A selected call's braced argument is provably ill-formed (including
+// narrowing). Null means valid or not yet decidable; shared with SFINAE.
+const char* call_braced_initialization_error(SymbolTable& st,
+                                             const Node& call, Scope* scope);
+
 // refbind S5 (#2275) — the IR constructor picker's questions, asked of
 // the ONE semantic answer instead of a second set of binding rules.
 //
@@ -367,7 +372,8 @@ bool user_conversion_exists(const Node& from_type,
                             bool src_const,
                             bool to_lvalue_ref,
                             bool allow_explicit = false,
-                            const Declaration** selected_conversion = nullptr);
+                            const Declaration** selected_conversion = nullptr,
+                            bool ranking = false);
 
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it

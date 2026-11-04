@@ -9,6 +9,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -404,6 +405,17 @@ bool list_conversion_provably_narrows(const Node& expression,
     // constexpr call may simply exceed this AST folder's capabilities.
     // Reuse the diagnostic pass's nonconstant-name exclusions, also reading
     // aliases without erasing const/reference wrappers or declaration flags.
+    if (expr && expr->kind == NodeKind::CallExpr && expr->children.size() == 2
+        && expr->children[0] && expr->children[1]) {
+        const UnevaluatedPick pick = pick_unevaluated_call(st, *expr->children[0],
+            const_cast<Scope*>(scope), *expr->children[1]);
+        // A call to a non-constexpr function cannot use the constant-value
+        // exception, including declval-like declarations in a decltype.
+        if (pick.decl && !pick.decl->is_constexpr && !pick.decl->is_consteval) {
+            if (src.is_float) return dst.is_float && dst.bits < src.bits;
+            return dst.is_float || !integer_range_covers(src, dst);
+        }
+    }
     Scalar named_src;
     const Node* named_type = nullptr;
     if (!nonconstant_scalar_source(expr, const_cast<Scope*>(scope), st,

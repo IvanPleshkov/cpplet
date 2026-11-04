@@ -5169,13 +5169,28 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // and the `blocked_explicit` machinery below is what reports the
     // second.
     const bool arg_is_null_constant = is_nullptr_argument(*arg, &deduce_src);
+    // The conversion route has the same inherited-template candidates
+    // as direct initialization. Its cheap gate must see using B::B too.
+    std::function<bool(Class*)> has_ctor_template = [&](Class* cls) {
+        if (!cls || !cls->ast_back) return false;
+        if (callable_select::class_declares_ctor_template(cls)) return true;
+        for (const auto& child : cls->ast_back->children) {
+            if (!child || child->kind != NodeKind::ClassBody) continue;
+            for (const auto& member : child->children) {
+                if (!member || member->kind != NodeKind::UsingDecl) continue;
+                Class* base = inherited_ctor_base(cls, *member);
+                if (base && base != cls && has_ctor_template(base)) return true;
+            }
+        }
+        return false;
+    };
+    const bool ctor_template_candidates = has_ctor_template(class_t->class_def);
     // w21 r3 — under the probe a class that declares a constructor
     // TEMPLATE is Unknown unless a non-template ctor below proves the
     // sequence: a gate rejecting the non-template pick says nothing
     // about the template, which only deduction could vet.
     if (probe && class_t->class_def->ast_back
-        && callable_select::class_declares_ctor_template(
-               class_t->class_def)) {
+        && ctor_template_candidates) {
         *probe = CtorProbe::Unknown;
     }
     const bool allow_explicit = init_ctx == ConvInit::Direct;
@@ -5304,8 +5319,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // non-explicit ctor TEMPLATE is the candidate clang picks for
     // `V v = 5;` beside `explicit V(int)` (#1062 review finding).
     if (!ctor && class_t->class_def->ast_back
-        && callable_select::class_declares_ctor_template(
-               class_t->class_def)) {
+        && ctor_template_candidates) {
         // w21 — the probe stops here: only deduction could say whether
         // the template forms the sequence, and deduction instantiates.
         if (probe) {

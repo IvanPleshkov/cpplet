@@ -2095,12 +2095,15 @@ int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a) {
 //     choice ([dcl.fct.def.delete]/2): true only when one usable
 //     candidate is strictly better than every other candidate, deleted
 //     or not (a tie is ambiguous — ill-formed — or not provable).
+std::vector<const Declaration*> class_constructor_candidates(const Declaration& cls);
+
 bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              const Node& target_node,
                              const Node& arg_type,
                              SymbolTable& st,
                              const Scope* scope,
-                             const ProbeRefShape* source) {
+                             const ProbeRefShape* source,
+                             bool ranking = false) {
     const Declaration* target_cls = &target_cls_ref;
     int best_usable = kRankIncompat, n_best_usable = 0;
     int best_deleted = kRankIncompat;
@@ -2109,27 +2112,8 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
     const bool src_is_class = src_cls && src_cls->kind == DeclKind::Type
         && src_cls->ast_node
         && src_cls->ast_node->kind == NodeKind::ClassDecl;
-    // Ctors live in class scope under the class's bare name.
-    // For an instance the registered key is the canonical
-    // spelling but the ctors keep the template's bare name,
-    // so try that too.
-    const auto* hit =
-        target_cls->introduced_scope->find_direct(target_cls->name);
-    if (!hit && target_node.kind == NodeKind::TemplateId
-        && !target_node.children.empty()
-        && target_node.children[0]) {
-        const Node& h = *target_node.children[0];
-        const std::string_view bare =
-            h.kind == NodeKind::QualifiedName && !h.children.empty()
-                && h.children.back()
-                ? h.children.back()->text
-                : h.text;
-        if (!bare.empty()) {
-            hit = target_cls->introduced_scope->find_direct(bare);
-        }
-    }
-    if (hit) {
-        for (const Declaration* d : *hit) {
+    {
+        for (const Declaration* d : class_constructor_candidates(*target_cls)) {
             if (d->is_explicit) continue;
             if (!d->ast_node) continue;
             const Node& cd = *d->ast_node;
@@ -2159,11 +2143,55 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
             // — recursion is suppressed via `allow_udc=false`.
             const Node& first = *params[0];
             if (first.children.empty()) continue;
-            const Node& ctor_param_type = *first.children[0];
+            NodePtr substituted_param;
+            const Node* param = first.children[0].get();
+            if (d->is_template && d->template_decl_node) {
+                // Deduction observes the same cv/category as the eventual
+                // constructor call. The cast is an unevaluated typed probe.
+                Node arguments;
+                arguments.kind = NodeKind::ArgList;
+                auto expr = std::make_unique<Node>();
+                expr->kind = NodeKind::CastExpr;
+                NodePtr type = deep_copy(arg_type);
+                if (source && source->is_const) {
+                    auto cv = std::make_unique<Node>();
+                    cv->kind = NodeKind::QualifiedType;
+                    cv->keyword_id = KeywordId::Const;
+                    cv->children.push_back(std::move(type));
+                    type = std::move(cv);
+                }
+                auto ref = std::make_unique<Node>();
+                ref->kind = NodeKind::ReferenceType;
+                ref->punct_id = source && source->is_ref && !source->is_rvalue_ref
+                    ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+                ref->children.push_back(std::move(type));
+                expr->children.push_back(std::move(ref));
+                auto zero = std::make_unique<Node>();
+                zero->kind = NodeKind::IntegerLit;
+                expr->children.push_back(std::move(zero));
+                arguments.children.push_back(std::move(expr));
+                SubstitutionMap mapping;
+                SubstitutionPackMap packs;
+                std::vector<NodePtr> storage;
+                if (!deduce_template_args(*d->template_decl_node, arguments,
+                        st, scope, mapping, packs, storage, true)) continue;
+                if (used_template_default_prunes(*d->template_decl_node, mapping,
+                        packs, st, scope)
+                    || function_template_signature_prunes(*d->template_decl_node,
+                        mapping, packs, st, scope)) continue;
+                if (d->constraint_expr
+                    && !evaluate_constraint(*d->constraint_expr, mapping, packs,
+                                            st, scope).satisfied) continue;
+                auto sub = substitute(*param, mapping, packs, st.target_info());
+                if (!sub.tree) continue;
+                substituted_param = std::move(sub.tree);
+                param = substituted_param.get();
+            }
+            const Node& ctor_param_type = *param;
             // The ctor's param-type is spelled in the class's
             // enclosing scope; same scope as the class decl
             // itself lives in.
-            const Scope* ctor_param_scope = target_cls->owning_scope;
+            const Scope* ctor_param_scope = d->owning_scope;
             // The source EXPRESSION's category, when there is one: the
             // `is_convertible` reader's `declval<From>()` is an lvalue
             // for `From = T&` and an xvalue otherwise — the reading
@@ -2218,6 +2246,7 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
             // the standard's, so only the rank band counts here; the
             // reference-binding tiebreak ([over.ics.rank]/3.2.3) is
             // the bind score.
+            if (ranking) return true;
             const int score = (inner / 10) * 4 + bind;
             if (d->is_deleted) {
                 if (best_deleted == kRankIncompat || score < best_deleted) {
@@ -3449,7 +3478,7 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
     // The REFERENT conversion: a type-to-type question, no binding.
     const int inner = conversion_rank(arg_type, pointee, st, scope,
                                       param_scope, allow_udc,
-                                      Category::Unknown);
+                                      category);
     if (inner == kRankIncompat) {
         // An incompatible CONCRETE referent rejects the candidate —
         // `inner + penalty` would turn the -1 sentinel into a small,
@@ -4944,6 +4973,15 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // standard conversion + UDC + standard conversion is fine, but
     // UDC + UDC is not).
     if (allow_udc) {
+        if (arg_cat != refbind::Category::Unknown) {
+            const Declaration* from = refbind::class_of(a, st, scope);
+            const Declaration* to = refbind::class_of(p, st,
+                param_scope ? param_scope : scope);
+            return user_conversion_exists(a, from, p, to, st, scope,
+                arg_cat == refbind::Category::LValue,
+                (top_cv_quals(arg_type) & kCvConst) != 0, false, false,
+                nullptr, /*ranking=*/true) ? kRankUserConversion : kRankIncompat;
+        }
         int udc = user_defined_conversion(a, p, st, scope);
         // Retry from the PARAMETER's own scope. A parameter typed with
         // a class nested in the candidate's class (`const_iterator`
@@ -8069,7 +8107,25 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     }
-    if (t->kind == NodeKind::ArrayType) return unknown;
+    if (t->kind == NodeKind::ArrayType) {
+        if (t->children.empty() || !t->children[0]) return unknown;
+        if (t->children.size() > 1 && t->children[1]) {
+            const auto extent = semantics::nttp_value(*t->children[1], st.target_info());
+            if (!extent) return unknown;
+            if (*extent < 0 || list.children.size() > static_cast<std::size_t>(*extent))
+                return ListConversion{};
+        }
+        ListConversion result;
+        result.rank = kRankExact;
+        for (const auto& arg : list.children) {
+            if (!arg) return unknown;
+            const ListConversion next = element(*arg, *t->children[0], target_scope);
+            if (!next.known || next.rank == kRankIncompat) return next;
+            result.rank = std::max(result.rank, next.rank);
+            if (next.error) result.error = next.error;
+        }
+        return result;
+    }
     const Declaration* cls = class_decl_for_type(*t, st, target_scope, registry);
     if (!cls) {
         if (t->kind != NodeKind::BuiltinType && t->kind != NodeKind::PointerType
@@ -18730,7 +18786,8 @@ bool user_conversion_exists(const Node& from_type,
                             bool src_const,
                             bool to_lvalue_ref,
                             bool allow_explicit,
-                            const Declaration** selected_conversion) {
+                            const Declaration** selected_conversion,
+                            bool ranking) {
     if (selected_conversion) *selected_conversion = nullptr;
     if (from_cls && from_cls->kind == DeclKind::Type
         && from_cls->introduced_scope) {
@@ -18838,6 +18895,7 @@ bool user_conversion_exists(const Node& from_type,
                                         /*allow_udc=*/false, ret_cat);
                 }
                 if (r == kRankIncompat) continue;
+                if (ranking) return true;
                 // [over.match.best]/2.1 before 2.2: the implicit object
                 // binding decides first — a non-const source binds a
                 // non-const member's object parameter better than a
@@ -18875,7 +18933,7 @@ bool user_conversion_exists(const Node& from_type,
         src.is_ref = src_lvalue;
         src.is_const = src_const;
         if (converting_ctor_accepts(*to_cls, strip_const(to_type), from_type,
-                                    st, to_scope, &src)) {
+                                    st, to_scope, &src, ranking)) {
             return true;
         }
     }
@@ -19192,6 +19250,47 @@ const char* braced_argument_initialization_error(
     const ListConversion seq = list_conversion(argument, target, st, scope,
                                                target_scope, registry);
     return seq.known ? seq.error : nullptr;
+}
+
+// List narrowing is checked after overload selection. In an unevaluated
+// immediate context it invalidates the expression, rather than selecting
+// a worse overload which happens to avoid the narrowing conversion.
+const char* call_braced_initialization_error(SymbolTable& st,
+                                             const Node& call, Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2
+        || !call.children[0] || !call.children[1]) return nullptr;
+    const Node& args = *call.children[1];
+    bool has_braces = false;
+    for (const auto& arg : args.children)
+        has_braces |= arg && arg->kind == NodeKind::InitList;
+    if (!has_braces) return nullptr;
+    const Node& callee = *call.children[0];
+    UnevaluatedOperandScope unevaluated(scope);
+    CallCandidates cc;
+    if (!collect_call_candidates(st, callee, scope, args, nullptr, cc)
+        || cc.went_callable_object || cc.res.is_ambiguous) return nullptr;
+    PickProbe probe;
+    PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
+        explicit_template_args_of(callee), nullptr, &probe);
+    const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
+    if (!winner || probe.undecided || probe.ambiguous) return nullptr;
+    for (std::size_t i = 0; i < cc.args_v.size(); ++i) {
+        if (cc.args_v[i]->kind != NodeKind::InitList) continue;
+        const Node* type = param_type_at(*winner, i);
+        if (!type) continue;
+        NodePtr owned;
+        if (pick.template_decl) {
+            auto sub = substitute(*type, pick.template_mapping,
+                                  pick.template_pack_mapping, st.target_info());
+            if (!sub.ok || !sub.tree) continue;
+            owned = std::move(sub.tree);
+            type = owned.get();
+        }
+        if (const char* error = braced_argument_initialization_error(
+                *cc.args_v[i], *type, st, scope, winner->owning_scope,
+                st.instance_registry())) return error;
+    }
+    return nullptr;
 }
 
 bool types_equal_with_identity(const Node& a, const Node& b, const target::TargetInfo& ti) {
