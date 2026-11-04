@@ -1,0 +1,18 @@
+// #2260 review: casting the receiver does not suppress virtual dispatch.
+struct Base {
+    virtual int operator()() & { return 50; }
+    virtual int operator()() && { return 51; }
+};
+struct Derived : Base {
+    int operator()() & override { return 42; }
+    int operator()() && override { return 43; }
+};
+int calls;
+Base& get(Derived& d) { ++calls; return d; }
+int main() {
+    Derived d;
+    if (static_cast<Base&>(d)() != 42) return 52;
+    if (static_cast<Base&&>(d)() != 43) return 53;
+    if (get(d)() != 42 || calls != 1) return 54;
+    return 42;
+}

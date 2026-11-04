@@ -1,0 +1,17 @@
+// #2260 review: keep reference casts while loading the callable value.
+int calls;
+int f(int x) { return x; }
+using Fn = int(int);
+using Ptr = int(*)(int);
+Ptr p = f;
+Ptr& get() { ++calls; return p; }
+int main() {
+    if (static_cast<int(&)(int)>(f)(42) != 42) return 50;
+    if (static_cast<int(&&)(int)>(f)(42) != 42) return 51;
+    if (static_cast<Fn&>(f)(42) != 42) return 52;
+    if (static_cast<Ptr&>(p)(42) != 42) return 53;
+    if (static_cast<Ptr&&>(p)(42) != 42) return 54;
+    if (static_cast<const Ptr&>(p)(42) != 42) return 55;
+    if (static_cast<Ptr&>(get())(42) != 42 || calls != 1) return 56;
+    return 42;
+}

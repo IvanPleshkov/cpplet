@@ -4674,9 +4674,22 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 this_addr->type =
                     module_->types.pointer_to(recv_type);
                 this_addr->children.push_back(std::move(recv_ir));
-                auto out = make_node(IrKind::Call, n);
+                auto out = make_node(method->is_virtual
+                    ? IrKind::VirtualCall : IrKind::Call, n);
                 out->callee = method;
                 out->type = method->return_type;
+                if (method->is_virtual) {
+                    int slot = method->vtable_slot;
+                    for (std::size_t i = 0; i < cls->vtable.size(); ++i) {
+                        if (matches_override(cls->vtable[i], method)) {
+                            slot = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                    if (slot >= 0) {
+                        out->field_index = static_cast<std::uint32_t>(slot);
+                    }
+                }
                 out->children.push_back(std::move(this_addr));
                 lower_call_args(n, *out, /*this_arg=*/nullptr);
                 return out;
@@ -4695,6 +4708,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     // with the pointer expression as child 0.
     {
         IrNodePtr fp_expr = lower_expr(callee);
+        // A reference cast carries the address of its referent. The
+        // indirect call needs the stored function value, not that address.
+        peel_forwarded_addrof(fp_expr);
         // `(*g)(args)` / `(**g)(args)`: dereferencing a function
         // pointer yields a function lvalue that decays straight back
         // to the same pointer ([conv.func]), so drop the Deref rather

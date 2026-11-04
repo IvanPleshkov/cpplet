@@ -89,3 +89,5 @@ The `compiler.cpp` driver now runs ONE canonical pipeline (`run_pipeline`, see d
 - Callable-expression lowering preserves the semantic operator() pin and the full receiver expression, including reference casts (#2260). It no longer rewrites `static_cast<F&&>(f)(args)` to `f(args)`; reference-returning receivers use their referent class, and proven lvalue call/cast results stay lvalues in the fallback method selector.
 
 - `resolve_member_call_target_pinned(node, receiver)` can map a primary member pin to its instance clone through the existing source-position matcher. Unary operators, subscript fallbacks and callable expressions use it before a name-based fallback (#2260).
+
+- Callable expressions retain virtual dispatch through receiver casts; indirect function-reference calls peel the reference-binding address before loading the function value (#2260 review).
