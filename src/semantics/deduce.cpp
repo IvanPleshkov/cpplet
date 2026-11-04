@@ -3677,7 +3677,7 @@ NodePtr infer_type(const Node& expr,
             // QualifiedName itself doesn't carry one. This unlocks
             // ADL on globals reached via a qualified name —
             // `std::cout << x` needs `infer_type(std::cout)` to
-            // return the `__ostream` class type so the picker can
+            // return the `basic_ostream<char>` class type so the picker can
             // associate the std namespace.
             const Declaration* d = expr.resolved_decl;
             if (!d && !expr.children.empty() && expr.children.back()) {
@@ -3694,7 +3694,7 @@ NodePtr infer_type(const Node& expr,
                 // without this the argument reached the picker with NO
                 // type at all and `rank_args_vec` rejected every
                 // concrete candidate (its CB-30 "unknown-typed arg"
-                // guard). `std::cout << std::endl` therefore found no
+                // guard). Before #1515, `std::cout << std::endl` found no
                 // viable `operator<<(__ostream&, __ostream_manip)` and
                 // degraded to the built-in `<<` — the newline was
                 // silently dropped. #1118.
@@ -3925,7 +3925,7 @@ NodePtr infer_type(const Node& expr,
             // otherwise `!__is_trivially_destructible(T)` ends up
             // with an un-typed operand, `rank_args_vec` skips its
             // conversion check, and any in-scope `operator!`
-            // candidate (e.g. iostream's `operator!(const __istream&)`)
+            // candidate (before #1515, `operator!(const __istream&)`)
             // wins by default.
             if (expr.kind == NodeKind::CallExpr
                 && !expr.children.empty()

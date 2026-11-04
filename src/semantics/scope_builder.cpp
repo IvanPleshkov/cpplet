@@ -4237,16 +4237,15 @@ void inject_compiler_builtins(SymbolTable& st) {
     inject_fn("__cpplet_coro_destroy");       // handle.destroy(): force state=-1
     inject_fn("__cpplet_coro_promise");       // handle.promise(): frame slot ptr
     // T4 — Standard I/O. Single byte-write hatch per stream; the
-    // rest of std::cout / std::cerr lives in [`std/iostream`](../std/iostream)
-    // as a regular C++ implementation (operator<< overloads, manual
-    // int / float → char[] formatters). Args: `(const char* bytes,
+    // stream protocol lives in std/iostream, std/ostream and
+    // std/streambuf as ordinary C++ classes. Args: `(const char* bytes,
     // long count)`. The interp reads `count` cells starting at the
     // pointer payload and writes them to host stdout / stderr.
     inject_fn("__cpplet_write_stdout");
     inject_fn("__cpplet_write_stderr");
     // T4 (cin half). Single byte-read hatch from host stdin. Args:
     // none. Returns `int`: the next byte (0..255) or -1 on EOF /
-    // read error. std/iostream's `__istream` layer buffers a peeked
+    // read error. std/iostream's `__stdin_buf` buffers a peeked
     // byte on top of this so `operator>>` can do its own
     // whitespace-skipping + number parsing without exposing host
     // line buffering to user code.

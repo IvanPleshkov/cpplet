@@ -368,7 +368,7 @@ bool is_abstract_fn_ptr_declarator(const Node* g) {
 // type-shaped sibling, so a decorated return type leaves the suffix
 // punctuator stranded between the type and the `(*)` group and every one
 // of them declines — `using F = int* (*)(int);` stayed a run of loose
-// tokens, and with it std/iostream's
+// tokens, and with it std/iostream's pre-#1515 alias
 // `using __ostream_manip = __ostream& (*)(__ostream&);`. Its
 // `operator<<(__ostream&, __ostream_manip)` then had an unresolvable
 // parameter type, never ranked viable, and `std::cout << std::endl`
