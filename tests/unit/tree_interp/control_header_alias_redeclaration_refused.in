@@ -1,0 +1,9 @@
+namespace N { int w; template<class T> struct tag {}; }
+int main() {
+    for (int x = 0; x < 1; ++x) using x = int;
+    if (int y = 1) typedef int y;
+    while (int z = 0) enum E { z };
+    if (int w = 1) using N::w;
+    if (int tag = 1) using N::tag;
+    return 42;
+}

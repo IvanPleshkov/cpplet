@@ -199,13 +199,23 @@ class FuncDeclRule : public Rule {
 public:
     std::string_view name() const override { return "func-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
-    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName || k == NodeKind::OperatorName || k == NodeKind::TemplateId; }
     bool accepts_third_kind(NodeKind k) const override {
         return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr;
     }
     std::size_t lookforward() const override { return 12; }
     RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind == NodeKind::Block) {
+            // A block also permits direct initialization. Only claim a
+            // declaration-shaped parameter group here, not `(value)`.
+            const Node* pg = peek(p, i, 2);
+            if (!pg || pg->kind != NodeKind::ParenGroup) return {};
+            if (!pg->children.empty()
+                && (pg->children.size() != 1 || !pg->children[0]
+                    || (pg->children[0]->kind != NodeKind::ParamList
+                        && !can_compose_late_type(p, pg->children[0].get())))) return {};
+        }
         if (auto m = func_decl_logic::try_match(p, i)) {
             return {m->consumed, std::move(m->node)};
         }

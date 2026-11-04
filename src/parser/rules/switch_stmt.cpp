@@ -85,7 +85,7 @@ public:
                 body_end = nxt;
             }
             const Node* last = peek(p, body_end);
-            if (!last || !is_stmt_kind(last->kind)) return {};
+            if (!is_substatement(last)) return {};
         }
 
         auto rep = fresh(NodeKind::SwitchStmt, *k, *peek(p, body_end));

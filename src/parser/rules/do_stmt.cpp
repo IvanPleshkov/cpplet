@@ -35,14 +35,14 @@ public:
                             ? nullptr : p.children[cond_idx].get();
         const Node* s = (s_idx == static_cast<std::size_t>(-1))
                           ? nullptr : p.children[s_idx].get();
-        if (!body || !is_stmt_kind(body->kind)) return {};
+        if (!is_substatement(body)) return {};
         if (!is_kw(wk, KeywordId::While)) return {};
         if (!cond || cond->kind != NodeKind::ParenExpr) return {};
         if (cond->children.size() != 1) return {};
         if (!is_punct(s, PunctuatorId::Semicolon)) return {};
 
         auto rep = fresh(NodeKind::DoStmt, *k, *s);
-        rep->children.push_back(std::move(p.children[body_idx]));
+        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
         rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
         return {s_idx + 1 - i, std::move(rep)};
     }

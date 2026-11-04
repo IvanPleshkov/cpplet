@@ -1,0 +1,4 @@
+int main() {
+    if (true) int local = 42;
+    return local;
+}

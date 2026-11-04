@@ -48,7 +48,7 @@ public:
         }
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         const Node* body = p.children[body_idx].get();
-        if (!body || !is_stmt_kind(body->kind)) return {};
+        if (!is_substatement(body)) return {};
         const std::size_t consume = body_idx + 1 - i;
 
         // Header must be range-based-for shaped:
@@ -85,7 +85,7 @@ public:
         rep->children.push_back(std::move(hc[0]));
         rep->children.push_back(std::move(hc[1]));
         rep->children.push_back(std::move(range_node));
-        rep->children.push_back(std::move(p.children[body_idx]));
+        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
         return {consume, std::move(rep)};
     }
 };

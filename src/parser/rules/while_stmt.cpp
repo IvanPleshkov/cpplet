@@ -46,7 +46,7 @@ public:
             ++body_idx;
         }
         const Node* body = peek(p, body_idx);
-        if (!body || !is_stmt_kind(body->kind)) return {};
+        if (!is_substatement(body)) return {};
 
         auto rep = fresh(NodeKind::WhileStmt, *k, *body);
         if (decl_form) {
@@ -62,7 +62,7 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }
-        rep->children.push_back(std::move(p.children[body_idx]));
+        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
         return {body_idx + 1 - i, std::move(rep)};
     }
 };

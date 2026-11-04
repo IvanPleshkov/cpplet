@@ -36,7 +36,7 @@ public:
         }
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         const Node* body = p.children[body_idx].get();
-        if (!body || !is_stmt_kind(body->kind)) return {};
+        if (!is_substatement(body)) return {};
         const std::size_t consume = body_idx + 1 - i;
 
         auto& hc = pg_node->children;
@@ -50,7 +50,7 @@ public:
             rep->children.push_back(std::move(hc[0]));
             rep->children.push_back(std::move(hc[1]));
             rep->children.push_back(std::move(hc[3]));
-            rep->children.push_back(std::move(p.children[body_idx]));
+            rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
             return {consume, std::move(rep)};
         }
         // Range-based for with a STRUCTURED BINDING declarator (#596):
@@ -103,7 +103,7 @@ public:
                     rep->children.push_back(std::move(type));
                     rep->children.push_back(std::move(hc[b]));
                     rep->children.push_back(std::move(hc[b + 2]));
-                    rep->children.push_back(std::move(p.children[body_idx]));
+                    rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
                     return {consume, std::move(rep)};
                 }
             }
@@ -224,7 +224,7 @@ public:
         } else {
             rep->children.push_back(std::move(hc[iter_idx]));
         }
-        rep->children.push_back(std::move(p.children[body_idx]));
+        rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
         return {consume, std::move(rep)};
     }
 };

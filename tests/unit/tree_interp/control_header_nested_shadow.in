@@ -1,0 +1,16 @@
+int external = 42;
+namespace N { struct tag {}; enum etag {}; }
+int main() {
+    int sum = 0;
+    for (int x = 0; x < 2; ++x) { { int x = 20; sum += x; } }
+    if (int y = 1) { { int y = 2; sum += y; } }
+    for (int x = 0; x < 1; ++x) int x(char);
+    while (int z = 0) int z(char);
+    if (int x = 1) enum class E { x };
+    if (int x = 1) struct x {};
+    for (int external = 0; external < 1; ++external) extern int external;
+    if (int external = 1) extern int external;
+    if (int tag = 1) using N::tag;
+    if (int etag = 1) using N::etag;
+    return sum;
+}

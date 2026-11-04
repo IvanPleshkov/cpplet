@@ -294,6 +294,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
         case NodeKind::UsingAliasDecl:
         case NodeKind::UsingDirective:
         case NodeKind::UsingDecl:
+        case NodeKind::FuncDecl:
             // Type aliases declared inside a function body have no
             // runtime effect — the alias is consumed by name
             // lookup / scope. Emit an empty Block so lowering
@@ -301,6 +302,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // Same for a block-scope `using namespace N;` /
             // `using N::f;` / `using enum E;` (#384): scope_builder
             // consumed it, nothing is left to run.
+            // A block-scope function declaration likewise has no
+            // runtime effect (#2248).
             out = make_node(IrKind::Block, n);
             break;
         case NodeKind::ContractAssertStmt: {

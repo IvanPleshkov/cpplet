@@ -1,5 +1,6 @@
 #include "semantics/validate_redefinitions.h"
 #include "parser/literal_value.h"
+#include "parser/rule_helpers.h"
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
@@ -791,6 +792,98 @@ struct Checker {
         }
     }
 
+    // [basic.scope.block]: a control header's name cannot be redeclared
+    // in the outermost block of its substatement, even though that body
+    // has a separate scope. This also applies to the implicit blocks
+    // around declaration-statements (#2248).
+    void check_control_body_redeclarations(Node& n) {
+        std::size_t body_begin = 0;
+        switch (n.kind) {
+            case NodeKind::ForStmt: body_begin = 3; break;
+            case NodeKind::IfStmt:
+            case NodeKind::SwitchStmt:
+                body_begin = n.children.size() > 1 && n.children[0]
+                    && rules::is_header_stmt(n.children[0].get())
+                    && n.children[1] && rules::is_expr_kind(n.children[1]->kind)
+                    ? 2 : 1;
+                break;
+            case NodeKind::WhileStmt: body_begin = 1; break;
+            default: return;
+        }
+        if (body_begin >= n.children.size()) return;
+        std::unordered_set<std::string_view> names;
+        auto remember = [&](Node& raw) {
+            Peeled p = peel_modifiers(raw);
+            if (!p.decl || p.decl->kind != NodeKind::VarDecl) return;
+            const Node* name = child_at(*p.decl, 1);
+            if (name && name->kind == NodeKind::NameRef
+                && !name->text.empty() && name->text != "_"
+                && !is_synthesised_name(name->text)) names.insert(name->text);
+        };
+        for (std::size_t i = 0; i < body_begin; ++i) {
+            if (!n.children[i]) continue;
+            Node& header = *n.children[i];
+            if (header.kind == NodeKind::Block) {
+                for (auto& c : header.children) if (c) remember(*c);
+            } else remember(header);
+        }
+        if (names.empty()) return;
+        auto check_name = [&](const Node& decl, const Node* name) {
+            if (name && name->kind == NodeKind::NameRef && names.count(name->text))
+                diag.error(loc_of(decl), "redefinition of '"
+                           + std::string(name->text) + "' in control-flow body");
+        };
+        for (std::size_t i = body_begin; i < n.children.size(); ++i) {
+            if (!n.children[i] || n.children[i]->kind != NodeKind::Block) continue;
+            for (auto& raw : n.children[i]->children) {
+                if (!raw) continue;
+                Peeled p = peel_modifiers(*raw);
+                if (!p.decl || p.disqualified) continue;
+                const Node* name = nullptr;
+                switch (p.decl->kind) {
+                    case NodeKind::VarDecl:
+                    case NodeKind::TypedefDecl:
+                        name = child_at(*p.decl, 1); break;
+                    case NodeKind::UsingAliasDecl:
+                        name = child_at(*p.decl, 0); break;
+                    case NodeKind::UsingDecl: {
+                        if (p.decl->keyword_id == KeywordId::Enum) break;
+                        name = child_at(*p.decl, 0);
+                        if (name && name->kind == NodeKind::QualifiedName)
+                            name = name->children.empty()
+                                ? nullptr : name->children.back().get();
+                        // Importing a class/enum tag can coexist with a
+                        // variable. Judge only a known non-tag target.
+                        const Scope* body_scope = st.scope_for(n.children[i].get());
+                        const auto* entries = body_scope && name
+                            ? body_scope->find_direct(name->text) : nullptr;
+                        bool conflicts = false;
+                        if (entries) for (const Declaration* d : *entries) {
+                            if (d && d->ast_node
+                                && (d->is_template
+                                    || (d->ast_node->kind != NodeKind::ClassDecl
+                                        && d->ast_node->kind != NodeKind::EnumDecl)))
+                                conflicts = true;
+                        }
+                        if (!conflicts) name = nullptr;
+                        break;
+                    }
+                    case NodeKind::EnumDecl:
+                        if (p.decl->keyword_id != KeywordId::Class) {
+                            for (const auto& e : p.decl->children)
+                                if (e && e->kind == NodeKind::Enumerator)
+                                    check_name(*e, child_at(*e, 0));
+                        }
+                        break;
+                    // A block-scope function declaration targets the
+                    // enclosing namespace, not this block's scope.
+                    default: break;
+                }
+                check_name(*p.decl, name);
+            }
+        }
+    }
+
     // ---- driver ------------------------------------------------------
 
     void walk(Node& n, Scope* outer, bool in_template, bool arity_only = false) {
@@ -809,6 +902,9 @@ struct Checker {
                 break;
         }
 
+        // This is a lexical name conflict, independent of template
+        // substitution or expression viability.
+        if (!arity_only) check_control_body_redeclarations(n);
         if (!in_template) {
             switch (n.kind) {
                 case NodeKind::Root:

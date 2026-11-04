@@ -238,6 +238,28 @@ inline bool is_header_stmt(const Node* n) {
     return n && (is_stmt_kind(n->kind) || is_modified_var_decl(n));
 }
 
+// Declaration-statements are permitted as control-flow bodies, but do
+// not extend the set of statements allowed in an init-statement.
+inline bool is_declaration_statement(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::VarDecl: case NodeKind::ClassDecl:
+        case NodeKind::EnumDecl: case NodeKind::UsingDecl:
+        case NodeKind::UsingAliasDecl: case NodeKind::UsingDirective:
+        case NodeKind::TypedefDecl: case NodeKind::FuncDecl:
+        case NodeKind::StaticAssertDecl:
+            return true;
+        case NodeKind::DeclModifierList:
+            for (const auto& child : n.children)
+                if (child && is_declaration_statement(*child)) return true;
+            return false;
+        default: return false;
+    }
+}
+
+inline bool is_substatement(const Node* n) {
+    return n && (is_stmt_kind(n->kind) || is_declaration_statement(*n));
+}
+
 // True for any builtin-type-shaped keyword. Includes both "primary"
 // types (int / char / bool / void / auto / float / double) and the
 // "modifier-only" keywords (signed / unsigned / short / long) that
@@ -1379,6 +1401,15 @@ inline NodePtr fresh(NodeKind k, const Node& start, const Node& end) {
     n->start_loc = start.start_loc;
     n->end_loc = end.end_loc;
     return n;
+}
+
+inline NodePtr take_substatement(NodePtr body) {
+    // [stmt.pre]: an unbraced declaration has its own block scope and
+    // lifetime, just as if it were enclosed in braces (#2248).
+    if (!body || !is_declaration_statement(*body)) return body;
+    auto block = fresh(NodeKind::Block, *body, *body);
+    block->children.push_back(std::move(body));
+    return block;
 }
 
 // Reclassify ONE element of an already-decided braced-init list.

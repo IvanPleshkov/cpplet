@@ -1,0 +1,54 @@
+(Root
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (IfStmt
+        (BoolLit true)
+        (Block
+          (VarDecl
+            (BuiltinType int)
+            (NameRef x)))
+        (Block
+          (UsingAliasDecl
+            (NameRef X)
+            (BuiltinType int))))
+      (WhileStmt
+        (BoolLit false)
+        (Block
+          (DeclModifierList
+            (TokenKw static)
+            (VarDecl
+              (BuiltinType int)
+              (NameRef x)))))
+      (ForStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef i)
+            (IntegerLit 1)))
+        (UnaryOp ++
+          (NameRef i))
+        (Block
+          (ClassDecl struct
+            (NameRef S)
+            (ClassBody struct))))
+      (DoStmt
+        (Block
+          (TypedefDecl
+            (BuiltinType int)
+            (NameRef X)))
+        (BoolLit false))
+      (IfStmt
+        (BoolLit true)
+        (Block
+          (FuncDecl
+            (BuiltinType int)
+            (NameRef g)
+            (ParamList
+              (ParamDecl
+                (BuiltinType char)))))))))

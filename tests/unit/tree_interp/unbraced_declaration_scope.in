@@ -1,0 +1,20 @@
+// #2248: each declaration substatement has its own scope.
+using T = long;
+int main() {
+    int k = 40;
+    if (true) int k = 1;
+    if (false) int k = 7; else int k = 9;
+    if (true) struct Local {};
+    if (true) using T = int;
+    if (false) typedef int T;
+    if (true) static int k = 3;
+    if (true) int f(char);
+    for (int i = 0; i < 2; ++i) int k = 5;
+    int i = 0;
+    while (i++ < 2) int k = 6;
+    do int k = 8; while (false);
+    switch (0) using T = char;
+    if (true) if (false) int k = 0; else int k = 2;
+    if (sizeof(T) != sizeof(long)) return 50;
+    return k + 2;
+}

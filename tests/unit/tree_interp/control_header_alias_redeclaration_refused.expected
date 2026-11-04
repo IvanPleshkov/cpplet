@@ -1,0 +1,5 @@
+<unknown>:3:33: error: redefinition of 'x' in control-flow body
+<unknown>:4:20: error: redefinition of 'y' in control-flow body
+<unknown>:5:32: error: redefinition of 'z' in control-flow body
+<unknown>:6:20: error: redefinition of 'w' in control-flow body
+<unknown>:7:22: error: redefinition of 'tag' in control-flow body

@@ -111,7 +111,7 @@ public:
             then_idx = nxt;
         }
         const Node* then_s = peek(p, then_idx);
-        if (!then_s || !is_stmt_kind(then_s->kind)) return {};
+        if (!is_substatement(then_s)) return {};
 
         std::size_t after_then = index_alive_offset(p, then_idx, 1);
         const Node* maybe_else =
@@ -128,7 +128,7 @@ public:
                 else_body = nxt;
             }
             const Node* else_s = peek(p, else_body);
-            if (!else_s || !is_stmt_kind(else_s->kind)) return {};
+            if (!is_substatement(else_s)) return {};
             else_idx = else_body;
         }
 
@@ -154,9 +154,9 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
         }
-        rep->children.push_back(std::move(p.children[then_idx]));
+        rep->children.push_back(take_substatement(std::move(p.children[then_idx])));
         if (else_idx != SIZE_MAX) {
-            rep->children.push_back(std::move(p.children[else_idx]));
+            rep->children.push_back(take_substatement(std::move(p.children[else_idx])));
         }
         return {end_idx + 1 - i, std::move(rep)};
     }
@@ -182,7 +182,7 @@ private:
             const std::size_t else_body = index_alive_offset(p, after_then, 1);
             if (else_body == static_cast<std::size_t>(-1)) return {};
             const Node* else_s = peek(p, else_body);
-            if (!else_s || !is_stmt_kind(else_s->kind)) return {};
+            if (!is_substatement(else_s)) return {};
             else_idx = else_body;
         }
 
@@ -193,9 +193,9 @@ private:
         auto cond = fresh(NodeKind::BoolLit, *k, *k);
         cond->keyword_id = negated ? KeywordId::True : KeywordId::False;
         rep->children.push_back(std::move(cond));
-        rep->children.push_back(std::move(p.children[then_idx]));
+        rep->children.push_back(take_substatement(std::move(p.children[then_idx])));
         if (else_idx != SIZE_MAX) {
-            rep->children.push_back(std::move(p.children[else_idx]));
+            rep->children.push_back(take_substatement(std::move(p.children[else_idx])));
         }
         return {end_idx + 1 - i, std::move(rep)};
     }

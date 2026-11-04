@@ -1,0 +1,12 @@
+int events = 0;
+struct S { S() { ++events; } ~S() { ++events; } };
+int main() {
+    if (true) S s;
+    if (events != 2) return 50;
+    for (int i = 0; i < 2; ++i) S s;
+    if (events != 6) return 51;
+    int i = 0;
+    while (i++ < 2) S s;
+    do S s; while (false);
+    return events == 12 ? 42 : 52;
+}

@@ -1,0 +1,5 @@
+template<class T> int f() {
+    for (int x = 0; x < 1; ++x) int x = 42;
+    return 42;
+}
+int main() { return f<int>(); }

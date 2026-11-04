@@ -1,0 +1,6 @@
+int main() {
+    for (int x = 0; x < 1; ++x) int x = 2;
+    if (int y = 1) int y = 2;
+    while (int z = 0) int z = 1;
+    return 42;
+}
