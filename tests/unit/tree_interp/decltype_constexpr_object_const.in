@@ -1,0 +1,36 @@
+template<class T, class U> constexpr bool same = false;
+template<class T> constexpr bool same<T, T> = true;
+int object;
+struct S {
+    static constexpr auto automatic = 5;
+    static constexpr int explicit_type = 6;
+    static constexpr int* pointer = &object;
+    static constexpr int& reference = object;
+};
+using Ref = int&;
+constexpr Ref alias_reference = object;
+static_assert(same<decltype(alias_reference), int&>);
+constexpr auto global = 7;
+constexpr S instance{};
+static_assert(same<decltype(S::automatic), const int>);
+static_assert(same<decltype((S::automatic)), const int&>);
+static_assert(same<decltype(S::explicit_type), const int>);
+static_assert(same<decltype(S::pointer), int* const>);
+static_assert(same<decltype((S::pointer)), int* const&>);
+static_assert(same<decltype(S::reference), int&>);
+static_assert(same<decltype((S::reference)), int&>);
+static_assert(same<decltype(global), const int>);
+static_assert(same<decltype(instance), const S>);
+static_assert(same<decltype(instance.automatic), const int>);
+struct Callable { constexpr int operator()() const { return 42; } };
+constexpr Callable callable{};
+static_assert(same<decltype(callable()), int>);
+int main() {
+    constexpr auto local = 42;
+    static_assert(same<decltype(local), const int>);
+    static_assert(same<decltype((local)), const int&>);
+    static_assert(same<decltype(+local), int>);
+    auto copied = local;
+    static_assert(same<decltype(copied), int>);
+    return copied;
+}

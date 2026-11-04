@@ -3000,6 +3000,20 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
             ty = std::move(denoted);
         }
     }
+    const Declaration* entity =
+        (inner->kind == NodeKind::NameRef || inner->kind == NodeKind::QualifiedName)
+            ? inner->resolved_decl : nullptr;
+    if (!entity && inner->kind == NodeKind::QualifiedName
+        && !inner->children.empty() && inner->children.back())
+        entity = inner->children.back()->resolved_decl;
+    if (!entity && inner->kind == NodeKind::NameRef)
+        entity = lookup_name_decl(*inner, st, scope);
+    if (inner->kind == NodeKind::MemberAccess)
+        entity = member_access_field_decl(*inner, st, scope, registry);
+    if (entity) {
+        if (NodePtr inferred = infer_through_auto_init(*entity, st, scope))
+            ty = std::move(inferred);
+    }
     // The operand's declared type is still an `auto` anchor — this can
     // run before `resolve_auto_types`, and a placeholder is the ABSENCE
     // of an answer, not an answer. Decline; a later pass retries.
@@ -3033,6 +3047,25 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
         ++t_reducing_answer;
         reduce_inferred_alias_ids(ty, st);
         --t_reducing_answer;
+    }
+    // [dcl.constexpr]/9: constexpr qualifies the object itself. It is
+    // carried on the declaration, outside its type slot (including a
+    // deduced auto slot), and must be present before decltype applies
+    // the entity-vs-parenthesized-expression category rule. References
+    // are not objects and do not acquire const on their referents.
+    if (entity && entity->kind == DeclKind::Variable && entity->is_constexpr) {
+        const Node* bare = ast_helpers::peel_cv(ty.get());
+        bare = ast_helpers::peel_cv(peel_type_alias_chain(bare, st, scope, registry));
+        if (bare && bare->kind != NodeKind::ReferenceType
+            && !value_category::is_const_qualified_type(ty.get())) {
+            auto qualified = std::make_unique<Node>();
+            qualified->kind = NodeKind::QualifiedType;
+            qualified->keyword_id = KeywordId::Const;
+            qualified->start_loc = ty->start_loc;
+            qualified->end_loc = ty->end_loc;
+            qualified->children.push_back(std::move(ty));
+            ty = std::move(qualified);
+        }
     }
     // w118 r5 — with the context, so an operator over a class / enum
     // operand reads as the CALL it is (`operator_expr_category`).
