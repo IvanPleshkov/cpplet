@@ -1477,10 +1477,13 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     // bits. The B8 park is lifted: convert, then `decay`, so a
     // by-address class with no pointer conversion — ill-formed C++ —
     // is the only thing refused.
-    auto ptr = decay(contextual_convert(lower_expr(*n.children[0]),
-                                        BuiltinOperand::Pointer,
-                                        "delete operand", *n.children[0]),
-                     "delete operand", *n.children[0]);
+    auto ptr = contextual_convert(lower_expr(*n.children[0]),
+                                  BuiltinOperand::Pointer,
+                                  "delete operand", *n.children[0]);
+    // A reference cast forwards the address of the pointer variable.
+    // Delete consumes its pointer value, not that reference carrier.
+    peel_forwarded_addrof(ptr);
+    ptr = decay(std::move(ptr), "delete operand", *n.children[0]);
     auto out = make_node(IrKind::Delete, n);
     out->type = module_->types.void_t();
     // `int_value == 1` flags array form; the interp side reads

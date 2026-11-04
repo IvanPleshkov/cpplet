@@ -1,0 +1,22 @@
+int count = 0;
+struct T { ~T() { ++count; } };
+struct Holder { T* p; operator T*() { return p; } };
+int main() {
+    T* p = new T[3];
+    delete[] static_cast<T*&>(p);
+    if (count != 3) return 50;
+    p = new T[2];
+    delete[] static_cast<T*&&>(p);
+    if (count != 5) return 51;
+    p = new T;
+    delete static_cast<T* const&>(p);
+    if (count != 6) return 52;
+    using Ref = T*&;
+    p = new T;
+    delete Ref(p);
+    if (count != 7) return 53;
+    Holder h{new T[2]};
+    delete[] h;
+    if (count != 9) return 54;
+    return 42;
+}
