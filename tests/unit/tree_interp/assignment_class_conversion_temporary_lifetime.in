@@ -1,0 +1,17 @@
+// #2286: convert before passing the destination-class parameter.
+int converts = 0, deaths = 0;
+struct B {
+    int n;
+    B(int v) : n(v) {}
+    ~B() { ++deaths; }
+    B& operator=(const B& b) { n = b.n; return *this; }
+};
+struct C { operator B() const { ++converts; return B(42); } };
+int main() {
+    B b(0);
+    C c;
+    b = c;
+    if (converts != 1) return 50;
+    if (deaths != 1) return 51;
+    return b.n;
+}

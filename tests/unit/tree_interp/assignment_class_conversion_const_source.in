@@ -1,0 +1,17 @@
+// #2286: conversion-function selection respects the source's constness.
+int which = 0;
+struct B {
+    int n;
+    B& operator=(const B& b) { n = b.n; return *this; }
+};
+struct C {
+    operator B() { which = 1; return B{50}; }
+    operator B() const { which = 2; return B{42}; }
+};
+int main() {
+    B b{0};
+    const C c{};
+    b = c;
+    if (which != 2) return 50;
+    return b.n;
+}

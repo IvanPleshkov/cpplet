@@ -664,8 +664,27 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
         }
         TypePtr at = arg->type;
         if (at->kind == TypeKind::Reference && at->pointee) at = at->pointee;
-        if (at->kind == TypeKind::Struct && at->class_def
-            && is_scalar_kind(dst)) {
+        // #2286: a parameter of an unrelated class needs the same
+        // conversion-function step before a reference can bind to it.
+        // Constructor routes have already had their chance; related
+        // classes retain the standard base-subobject conversion.
+        const bool unrelated_class = at->kind == TypeKind::Struct
+            && at->class_def && dst && dst->kind == TypeKind::Struct
+            && dst->class_def && at->class_def != dst->class_def
+            && !callable_select::class_is_base_of(dst->class_def, at->class_def)
+            && !callable_select::class_is_base_of(at->class_def, dst->class_def);
+        if (unrelated_class && param_t->kind == TypeKind::Reference) {
+            // A reference-returning conversion can bind directly, without
+            // copying its result into a temporary of the destination class.
+            arg = apply_user_conversion(std::move(arg), param_t, src,
+                                        ConvInit::Copy);
+            if (!arg || !arg->type) return arg;
+            at = arg->type;
+            if (at->kind == TypeKind::Reference) at = at->pointee;
+        }
+        if (at && at->kind == TypeKind::Struct && at->class_def
+            && (is_scalar_kind(dst)
+                || (unrelated_class && at->class_def != dst->class_def))) {
             arg = apply_user_conversion(std::move(arg), dst, src,
                                         ConvInit::Copy);
             if (!arg) return arg;

@@ -1,0 +1,12 @@
+// #2286: convert before passing the destination-class parameter.
+int calls = 0;
+struct B { int n; };
+struct C { operator B() const { ++calls; return B{42}; } };
+int f(const B& b) { return b.n; }
+int main() {
+    C c;
+    if (f(c) != 42) return 50;
+    if (f(C{}) != 42) return 51;
+    if (calls != 2) return 52;
+    return 42;
+}

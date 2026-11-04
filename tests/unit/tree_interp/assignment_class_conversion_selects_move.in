@@ -1,0 +1,17 @@
+// #2286: convert before passing the destination-class parameter.
+int moves = 0, copies = 0, converts = 0;
+struct B {
+    int n;
+    B(int v) : n(v) {}
+    B& operator=(const B& b) { ++copies; n = b.n; return *this; }
+    B& operator=(B&& b) { ++moves; n = b.n; return *this; }
+};
+struct C { operator B() const { ++converts; return B(42); } };
+int main() {
+    B b(0);
+    C c;
+    b = c;
+    if (converts != 1) return 50;
+    if (moves != 1 || copies != 0) return 51;
+    return b.n;
+}

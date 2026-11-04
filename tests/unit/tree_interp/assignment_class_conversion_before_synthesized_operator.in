@@ -1,0 +1,5 @@
+// #2286: convert before passing the destination-class parameter.
+struct M { int v = 0; M() = default; M& operator=(const M& o) { v = o.v; return *this; } };
+struct B { M m; };
+struct C { operator B() const { B b; b.m.v = 42; return b; } };
+int main() { B b; C c; b = c; return b.m.v; }   // g++ 42

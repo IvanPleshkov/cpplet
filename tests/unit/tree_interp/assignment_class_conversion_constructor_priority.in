@@ -1,0 +1,11 @@
+// #2286 control: explicit conversion is excluded; the converting ctor wins.
+struct C;
+struct B {
+    int n;
+    B(int v) : n(v) {}
+    B(const C&);
+    B& operator=(const B& b) { n = b.n; return *this; }
+};
+struct C { explicit operator B() const { return B(50); } };
+B::B(const C&) : n(42) {}
+int main() { B b(0); C c; b = c; return b.n; }

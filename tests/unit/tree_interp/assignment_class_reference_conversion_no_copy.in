@@ -1,0 +1,15 @@
+// #2286: convert before passing the destination-class parameter.
+struct B {
+    int n;
+    B(int v) : n(v) {}
+    B(const B&) = delete;
+    B& operator=(const B& b) { n = b.n; return *this; }
+};
+struct C { B* b; operator B&() { return *b; } };
+int main() {
+    B a(42);
+    B b(0);
+    C c{&a};
+    b = c;
+    return b.n;
+}

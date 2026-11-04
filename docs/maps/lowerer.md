@@ -2,6 +2,9 @@
 
 ## Entry points & flow
 
+- `pass_arg` applies a source class's implicit conversion function before binding an unrelated class parameter (#2286), after callers' constructor conversion attempts. Reference parameters first try a reference-returning conversion directly, preserving identity; value-returning conversions then supply a temporary. Same/base-related classes keep their existing standard-conversion routes.
+
+
 - `materialize_if_class_prvalue` recurses into an `ExprBlock`'s yielded tail (#2093): a comma ending in an lvalue keeps its identity; a prvalue tail gets one materialization. Prefix effects stay outside that materialization and execute once.
 
 
