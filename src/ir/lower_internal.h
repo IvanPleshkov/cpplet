@@ -4073,11 +4073,17 @@ private:
         const bool fp_width =
             target_is_float && expr_is_float
             && target_t->float_.kind != expr->type->float_.kind;
+        // A nullptr bound to a data-member pointer needs the null index
+        // carrier, at every scalar binding site (including aggregate and
+        // default member initializers). Use the shared AST proof because
+        // nullptr_t and ordinary void* have the same IR pointer type.
+        const bool null_member = target_is_int && target_t->member_of
+            && is_nullptr_argument(*expr, expr->ast_back ? expr->ast_back : &src);
         const bool cross =
             (target_is_int   && (expr_is_bool || expr_is_float))
             || (target_is_bool  && (expr_is_int  || expr_is_float))
             || (target_is_float && (expr_is_int  || expr_is_bool))
-            || fp_width;
+            || fp_width || null_member;
         if (cross) {
             auto cv = make_node(IrKind::Convert, src);
             cv->type = target_t;

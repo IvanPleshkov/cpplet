@@ -1,0 +1,30 @@
+struct B { int x; int y; };
+using Member = int B::*;
+Member global = nullptr;
+Member make_null() { return nullptr; }
+bool is_null(Member p) { return p == nullptr; }
+struct Holder { Member member = nullptr; };
+struct Aggregate { Member member; };
+int main() {
+    Member value = &B::x;
+    Member empty = nullptr;
+    if (value == empty || !(value != empty) || empty == value) return 50;
+    if (value == global || value == make_null()) return 51;
+    if (!is_null(nullptr) || !is_null(empty) || is_null(value)) return 52;
+    empty = &B::y;
+    if (empty == value) return 53;
+    empty = nullptr;
+    if (empty == value || empty != global) return 54;
+    Holder h;
+    Aggregate a{nullptr};
+    if (h.member == value || a.member == value) return 55;
+    Member members[2] = {nullptr, &B::y};
+    if (members[0] == value || members[1] == nullptr) return 56;
+    const Member& ref = global;
+    if (ref == value || ref != nullptr) return 57;
+    auto null_value = nullptr;
+    Member from_variable = null_value;
+    if (from_variable == value || from_variable != nullptr) return 58;
+    B object{40, 2};
+    return object.*value + object.*members[1];
+}
