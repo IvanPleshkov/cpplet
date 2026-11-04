@@ -1,0 +1,20 @@
+// #2260: operator() ranks the implicit object like an ordinary method.
+struct F {
+    int operator()(int) & { return 1; }
+    int operator()(int) const& { return 2; }
+    int operator()(int) && { return 3; }
+    int operator()(int) const&& { return 4; }
+};
+F object;
+F& lref() { return object; }
+F&& rref() { return static_cast<F&&>(object); }
+int main() {
+    F f;
+    const F c;
+    if (f(0) != 1 || c(0) != 2) return 50;
+    if (static_cast<F&&>(f)(0) != 3) return 51;
+    if (static_cast<const F&&>(c)(0) != 4) return 52;
+    if (static_cast<F&>(f)(0) != 1 || (f)(0) != 1) return 53;
+    if (lref()(0) != 1 || rref()(0) != 3 || F{}(0) != 3) return 54;
+    return 42;
+}

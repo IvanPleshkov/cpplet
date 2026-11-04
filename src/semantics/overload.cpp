@@ -7182,6 +7182,17 @@ struct ObjectArg {
 // any other candidate's — this sentinel compares EQUAL to every rank.
 constexpr int kNoObjectIcs = -2;
 int object_param_rank(const Declaration& d, const ObjectArg& obj);
+bool expression_object_arg(const Node& recv, const Scope* scope,
+                           ObjectArg& obj, SymbolTable* st, bool pointee = false);
+
+bool variable_object_arg(const Declaration& var, const Scope* scope,
+                         ObjectArg& obj, SymbolTable& st) {
+    Node receiver;
+    receiver.kind = NodeKind::NameRef;
+    receiver.text = var.name;
+    receiver.resolved_decl = &var;
+    return expression_object_arg(receiver, scope, obj, &st);
+}
 
 // #2235 — a constructor (its own AST, or a ctor template's wrapped one).
 bool is_ctor_decl(const Declaration& d) {
@@ -10884,8 +10895,18 @@ void resolve_callee(SymbolTable& st,
     // the pin site below; it also owns the arg-type cache, so nothing
     // is inferred twice.
     PickProbe probe;
+    ObjectArg object;
+    bool object_known = false;
+    if (went_callable_object) {
+        for (const Declaration* d : res.candidates) {
+            if (d && d->kind == DeclKind::Variable) {
+                object_known = variable_object_arg(*d, scope, object, st);
+                break;
+            }
+        }
+    }
     PickResult pick = pick_best(functions, args_v, st, scope, tpl_args,
-                                 nullptr, &probe);
+                                 nullptr, &probe, object_known ? &object : nullptr);
     // CB-135: callable-object dispatch on a class-template
     // instance (`s(42)` where `s : S<int>`) picked the inner
     // member-template `operator()`. Find the receiver's
@@ -11731,11 +11752,17 @@ bool member_object_arg(const Node& member_access, const Scope* scope,
     if (member_access.children.empty() || !member_access.children[0]) {
         return false;
     }
-    const Node& recv = *member_access.children[0];
-    const bool arrow = member_access.punct_id == PunctuatorId::Arrow;
-    const RecvCv cv = expr_object_cv(recv, scope, arrow, st);
-    const RecvCat cat = arrow ? RecvCat::LValue
-                              : receiver_value_category(recv, st, scope);
+    return expression_object_arg(*member_access.children[0], scope, obj, st,
+                                 member_access.punct_id == PunctuatorId::Arrow);
+}
+
+// #2260 — ordinary member calls and member operators describe their
+// implicit object through the same cv/category authority.
+bool expression_object_arg(const Node& recv, const Scope* scope,
+                           ObjectArg& obj, SymbolTable* st, bool pointee) {
+    const RecvCv cv = expr_object_cv(recv, scope, pointee, st);
+    const RecvCat cat = pointee ? RecvCat::LValue
+                                : receiver_value_category(recv, st, scope);
     if (cv == RecvCv::Unknown || cat == RecvCat::Unknown) return false;
     obj.is_const = receiver_cv_has(cv, 1u);
     obj.is_volatile = receiver_cv_has(cv, 2u);
@@ -13485,18 +13512,15 @@ const Declaration* try_member_operator(SymbolTable& st,
     // historical anchor case (`any = static_cast<any&&>(x)` picking
     // move-assign over a templated forwarding overload) still wins
     // through the tier partition.
-    PickResult pick = pick_best(member_fns, explicit_args, st, scope, nullptr, registry);
-    // A const / non-const overload PAIR (`reference operator[](size_type);
-    // const_reference operator[](size_type) const;` — the shape every std
-    // container has) is invisible to `pick_best`: it scores only the
-    // EXPLICIT args, which are identical, so the two candidates tie and
-    // nothing comes back. Decide on the implicit object parameter
-    // instead, but only on that already-failing path so a set the picker
-    // could rank stays ranked by it: prefer the candidate whose
-    // const-ness matches the receiver, else a const member for a
-    // non-const receiver ([over.match.funcs] — same preference
-    // `narrow_ref_qualified_members` applies to member CALLS).
-    if (!pick.concrete && !pick.template_decl && member_fns.size() > 1) {
+    ObjectArg object;
+    const bool object_known = expression_object_arg(*args[0], scope, object, &st);
+    PickResult pick = pick_best(member_fns, explicit_args, st, scope, nullptr,
+                                registry, nullptr, object_known ? &object : nullptr);
+    // When the full object cv/category is unknown, retain the older
+    // type-only const tie-break. A known object was ranked above by
+    // the same implicit-object rule as ordinary member calls (#2260).
+    if (!object_known && !pick.concrete && !pick.template_decl
+        && member_fns.size() > 1) {
         std::vector<const Declaration*> matched, fallback;
         for (const Declaration* d : member_fns) {
             if (d->is_const_method == lhs_is_const) matched.push_back(d);
@@ -13538,8 +13562,9 @@ const Declaration* try_member_operator(SymbolTable& st,
         collect_member_fns(retry_root, from_inst);
         if (!from_inst.empty()) {
             PickResult inst_pick =
-                pick_best(from_inst, explicit_args, st, scope, nullptr, registry);
-            if (!inst_pick.concrete && !inst_pick.template_decl
+                pick_best(from_inst, explicit_args, st, scope, nullptr, registry,
+                          nullptr, object_known ? &object : nullptr);
+            if (!object_known && !inst_pick.concrete && !inst_pick.template_decl
                 && from_inst.size() > 1) {
                 // Same const/non-const tie-break as above — the
                 // instance carries the `operator[]` PAIR too.
@@ -14295,15 +14320,8 @@ void resolve_operator(SymbolTable& st,
     // stand-in. Derived-to-base on the object is not charged.
     auto receiver_object_rank = [&](const Declaration& d,
                                     const Node& recv) -> int {
-        const RecvCv cv = expr_object_cv(recv, scope, /*pointee=*/false, &st);
-        const RecvCat cat = receiver_value_category(recv, &st, scope);
-        if (cv == RecvCv::Unknown || cat == RecvCat::Unknown) {
-            return kRankExact;
-        }
         ObjectArg obj;
-        obj.is_const = receiver_cv_has(cv, 1u);
-        obj.is_volatile = receiver_cv_has(cv, 2u);
-        obj.is_rvalue = cat == RecvCat::RValue;
+        if (!expression_object_arg(recv, scope, obj, &st)) return kRankExact;
         const int r = object_param_rank(d, obj);
         return r == kNoObjectIcs ? kRankExact : r;
     };
@@ -15701,8 +15719,10 @@ static bool resolve_object_expression_call(SymbolTable& st,
     // The registry, like `call_operator_for_object_call`: constraint
     // ranking of a class-template functor's `operator()` pair reads
     // the filed instance (#1940 r2 — the two routes rank alike).
+    ObjectArg object;
+    const bool object_known = expression_object_arg(callee, scope, object, &st);
     PickResult pick = pick_best(functions, args_v, st, scope, nullptr,
-                                &registry);
+                                &registry, nullptr, object_known ? &object : nullptr);
     const Declaration* outer = pick.template_decl
         ? outer_class_instance_of_type(st, registry, t, scope)
         : nullptr;
@@ -17022,7 +17042,9 @@ void walk(SymbolTable& st,
             }
         } else if ((callee.kind == NodeKind::CallExpr
                     || callee.kind == NodeKind::LambdaExpr
-                    || callee.kind == NodeKind::ParenExpr)
+                    || callee.kind == NodeKind::ParenExpr
+                    || callee.kind == NodeKind::NamedCast
+                    || callee.kind == NodeKind::CastExpr)
                    && resolve_object_expression_call(
                           st, registry, diagnostics, node, callee, here,
                           args)) {
@@ -18322,7 +18344,10 @@ const Declaration* call_operator_for_object_call(
     if (!collect_object_call_operators(st, var, scope, ops, registry)) {
         return nullptr;
     }
-    PickResult pick = pick_best(ops, args, st, scope, nullptr, registry);
+    ObjectArg object;
+    const bool object_known = variable_object_arg(var, scope, object, st);
+    PickResult pick = pick_best(ops, args, st, scope, nullptr, registry,
+                                nullptr, object_known ? &object : nullptr);
     if (pick.concrete) return pick.concrete;
     if (!registry || !pick.template_decl
         || !pick.template_decl->template_decl_node) {

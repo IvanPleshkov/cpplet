@@ -1,0 +1,12 @@
+// #2260: constrained/template call operators preserve the chosen instance.
+struct F {
+    template<class T> int operator()(T) & { return 21; }
+    template<class T> int operator()(T) && { return 42; }
+};
+int main() {
+    F f;
+    if (f(1) != 21) return 50;
+    if (static_cast<F&&>(f)(1) != 42) return 51;
+    if (F{}(1) != 42) return 52;
+    return 42;
+}

@@ -2456,40 +2456,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             return placeholder(n, message);
         }
     }
-    // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
-    // overload of `range_adaptor_closure`'s friend `operator|`
-    // produces this shape during substitution. The named-cast
-    // only adjusts value category; the entity being called is
-    // the inner NameRef. Lower this as `name(args)` so the
-    // existing callable-object dispatch on a class-typed
-    // Variable's `operator()` reaches it. Restricted to
-    // NameRef-wrapped casts so unrelated cast-of-prvalue shapes
-    // (`static_cast<F>(make_fn())(x)`) keep their existing
-    // prvalue-callable handling below. Copy the outer NamedCast's
-    // `resolved_decl` (the picker pinned operator() here) onto
-    // the synthesised NameRef so `resolve_call_target_free`'s
-    // `fn_ast_to_ir_` lookup hits the materialised method
-    // instead of the original closure ParamDecl.
-    if (n.children[0]
-        && n.children[0]->kind == NodeKind::NamedCast
-        && n.children[0]->children.size() >= 2
-        && n.children[0]->children[1]
-        && n.children[0]->children[1]->kind == NodeKind::NameRef) {
-        auto synth = std::make_unique<Node>();
-        synth->kind = NodeKind::CallExpr;
-        synth->start_loc = n.start_loc;
-        synth->end_loc = n.end_loc;
-        NodePtr synth_callee = deep_copy(*n.children[0]->children[1]);
-        if (n.children[0]->resolved_decl) {
-            synth_callee->resolved_decl = n.children[0]->resolved_decl;
-        }
-        synth->children.push_back(std::move(synth_callee));
-        synth->children.push_back(deep_copy(*n.children[1]));
-        // #440 — the IR this recursion builds keeps `ast_back`
-        // pointers into `synth`, so the arena owns it rather than
-        // this stack frame.
-        return lower_call_expr(own_synth_node(std::move(synth)));
-    }
+    // #2260 — retain casts on callable expressions: erasing a cast to
+    // dispatch as `name(args)` loses the receiver's cv/ref category.
     const Node& callee = *n.children[0];
 
     // C-style cast parsed as a call: `(T)(arg)` and `(T)(a - b)` etc.
@@ -2529,8 +2497,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             synth->end_loc = n.end_loc;
             synth->children.push_back(deep_copy(inner_callee));
             synth->children.push_back(deep_copy(*n.children[1]));
-            // #440 — arena-owned, same reason as the NamedCast
-            // rewrite above.
+            // #440 — the emitted IR keeps AST pointers into this
+            // rewrite, so it must be arena-owned.
             return lower_call_expr(own_synth_node(std::move(synth)));
         }
     }
@@ -4664,10 +4632,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (callee.kind != NodeKind::NameRef
         && callee.kind != NodeKind::QualifiedName) {
         IrNodePtr recv_ir = lower_expr(callee);
-        if (recv_ir && recv_ir->type
-            && recv_ir->type->kind == TypeKind::Struct
-            && recv_ir->type->class_def) {
-            Class* cls = recv_ir->type->class_def;
+        peel_forwarded_addrof(recv_ir);
+        TypePtr recv_type = recv_ir ? recv_ir->type : nullptr;
+        if (recv_type && recv_type->kind == TypeKind::Reference) {
+            recv_type = recv_type->pointee;
+        }
+        if (recv_type && recv_type->kind == TypeKind::Struct
+            && recv_type->class_def) {
+            Class* cls = recv_type->class_def;
             bool ambiguous = false;
             int op_arg_count = -1;
             if (n.children.size() >= 2 && n.children[1]
@@ -4675,11 +4647,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 op_arg_count = static_cast<int>(
                     n.children[1]->children.size());
             }
-            Function* method = find_method(cls,
-                                            std::string_view("operator()"),
-                                            ambiguous,
-                                            ast_receiver_is_const(callee),
-                                            op_arg_count);
+            // #2260 — expression-call resolution ranked operator() with
+            // the receiver's cv/ref category. Preserve that winner here.
+            Function* method = resolve_member_call_target_pinned(n);
+            if (method && !method->owning_class) method = nullptr;
+            if (!method) {
+                method = find_method(cls, std::string_view("operator()"),
+                                     ambiguous, ast_receiver_is_const(callee),
+                                     op_arg_count, ast_receiver_is_rvalue(callee));
+            }
             if (method && method->is_static) {
                 // #692 — C++23 P1169: `make()(2)` on a class with a
                 // `static operator()` passes no receiver, but the
@@ -4696,7 +4672,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 auto this_addr = make_node(IrKind::UnaryOp, n);
                 this_addr->un_op = UnOp::AddrOf;
                 this_addr->type =
-                    module_->types.pointer_to(recv_ir->type);
+                    module_->types.pointer_to(recv_type);
                 this_addr->children.push_back(std::move(recv_ir));
                 auto out = make_node(IrKind::Call, n);
                 out->callee = method;

@@ -4003,13 +4003,10 @@ bool Lowerer::ast_receiver_is_rvalue(const Node& expr) {
         case NodeKind::CallExpr:
         case NodeKind::CastExpr:
         case NodeKind::NamedCast:
-            // A call / cast result is a prvalue (or an xvalue for
-            // `static_cast<T&&>`). Lvalue-reference-returning calls
-            // are the exception, but the classes that carry
-            // ref-qualified overloads (optional / expected monadic
-            // chains) return by value, so an rvalue classification is
-            // correct for them and selects the `&&` overload.
-            return true;
+            // #2260 — a reference-returning call / cast can be an
+            // lvalue. Reuse the shared category proof before the
+            // historical rvalue fallback for unreadable result types.
+            return !value_category::is_lvalue_expr_shape(expr);
         default:
             // NameRef (named variable / param / global), ThisExpr,
             // `*p` deref, subscript, etc. are lvalues.

@@ -1,0 +1,18 @@
+// #2260: auto deduction uses the same operator winner as execution.
+struct L { int n; };
+struct R { long pad; int n; };
+struct F {
+    L operator()(int) & { return L{21}; }
+    R operator()(int) && { return R{0, 42}; }
+    L operator[](int) & { return L{21}; }
+    R operator[](int) && { return R{0, 42}; }
+};
+int main() {
+    F f;
+    auto a = static_cast<F&&>(f)(0);
+    auto b = static_cast<F&&>(f)[0];
+    if (a.n != 42 || b.n != 42 || sizeof(a) != sizeof(R)) return 50;
+    auto c = f(0);
+    if (c.n != 21 || sizeof(c) != sizeof(L)) return 51;
+    return 42;
+}

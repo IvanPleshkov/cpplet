@@ -1,0 +1,23 @@
+// #2260: inherited/using operators select the receiver's ref-qualified half.
+template<class T> struct B {
+    int operator()(int) & { return 21; }
+    int operator()(int) && { return 22; }
+    int operator[](int) & { return 31; }
+    int operator[](int) && { return 32; }
+};
+template<class T> struct D : B<T> {};
+template<class T> struct U : B<T> {
+    using B<T>::operator();
+    using B<T>::operator[];
+    int operator()(int) & { return 23; }
+    int operator[](int) & { return 33; }
+};
+int main() {
+    D<int> d;
+    if (d(0) != 21 || static_cast<D<int>&&>(d)(0) != 22) return 50;
+    if (d[0] != 31 || static_cast<D<int>&&>(d)[0] != 32) return 51;
+    U<int> u;
+    if (u(0) != 23 || static_cast<U<int>&&>(u)(0) != 22) return 52;
+    if (u[0] != 33 || static_cast<U<int>&&>(u)[0] != 32) return 53;
+    return 42;
+}

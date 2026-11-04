@@ -1,0 +1,19 @@
+// #2260: prefix and binary member operators also rank the object category.
+struct F {
+    int operator+() & { return 1; }
+    int operator+() && { return 2; }
+    int operator+(int) & { return 3; }
+    int operator+(int) && { return 4; }
+    int get() & { return 5; }
+    int get() && { return 6; }
+};
+F object;
+F& lref() { return object; }
+int main() {
+    F f;
+    if (+f != 1 || +static_cast<F&&>(f) != 2) return 50;
+    if (f + 0 != 3 || static_cast<F&&>(f) + 0 != 4) return 51;
+    if (f.get() != 5 || static_cast<F&&>(f).get() != 6) return 52;
+    if (static_cast<F&>(f).get() != 5 || lref().get() != 5) return 53;
+    return 42;
+}
