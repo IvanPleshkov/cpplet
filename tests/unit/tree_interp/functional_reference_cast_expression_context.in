@@ -5,6 +5,11 @@ int main() {
     int c = 1;
     (R(c)) = 20;
     (R)(c) = 30;
-    R(identity(c)) = 42;
+    R(identity(c)) = 40;
+    R(c) += 1;
+    struct S { int n; };
+    S s{0};
+    R(s.n) = 1;
+    c += s.n;
     return c;
 }

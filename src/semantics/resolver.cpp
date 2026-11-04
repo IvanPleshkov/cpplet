@@ -763,6 +763,45 @@ LookupResult lookup_before_enumerator(const SymbolTable& st,
 
 // Tracks the scope cursor the same way `walk` does. Operates after
 // `resolve_ambiguous` so the tree shape is stable.
+// The parser may already have folded a parenthesized declarator into
+// expression-shaped nodes. At a statement head these shapes still take
+// the declaration reading ([stmt.ambig]); a member access or a call with
+// value arguments cannot be a declarator and stays an expression.
+bool parenthesized_declarator_shape(const Node& n, Scope* scope,
+                                    const SymbolTable& st) {
+    switch (n.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+            return true;
+        case NodeKind::ParenExpr:
+            return n.children.size() == 1 && n.children[0]
+                && parenthesized_declarator_shape(*n.children[0], scope, st);
+        case NodeKind::UnaryOp:
+            return (n.punct_id == PunctuatorId::Star
+                    || n.punct_id == PunctuatorId::Amp
+                    || n.punct_id == PunctuatorId::LogicalAnd)
+                && n.children.size() == 1 && n.children[0]
+                && parenthesized_declarator_shape(*n.children[0], scope, st);
+        case NodeKind::SubscriptExpr:
+            return !n.children.empty() && n.children[0]
+                && parenthesized_declarator_shape(*n.children[0], scope, st);
+        case NodeKind::CallExpr:
+            if (n.children.size() != 2 || !n.children[0] || !n.children[1]
+                || n.children[1]->kind != NodeKind::ArgList
+                || !parenthesized_declarator_shape(*n.children[0], scope, st)) {
+                return false;
+            }
+            for (const auto& arg : n.children[1]->children) {
+                if (!arg) return false;
+                if (arg->kind == NodeKind::ParamDecl || is_type_node(*arg)) continue;
+                if (!names_type_only(*arg, scope, st)) return false;
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
@@ -1207,9 +1246,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         && node.children[1] && node.children[1]->kind == NodeKind::ArgList
         && node.children[1]->children.size() == 1) {
         const Node* arg = node.children[1]->children[0].get();
-        while (arg && arg->kind == NodeKind::ParenExpr
-               && arg->children.size() == 1) arg = arg->children[0].get();
-        parenthesized_declarator = arg && arg->kind == NodeKind::NameRef;
+        parenthesized_declarator = arg
+            && parenthesized_declarator_shape(*arg, here, st);
     }
     // `(T)(expr)` shares the parser's parenthesised-callee shape with
     // `(callable)(args)`. Once lookup proves T is a type, expose it to

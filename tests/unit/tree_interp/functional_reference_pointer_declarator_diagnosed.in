@@ -1,0 +1,3 @@
+// Review #2199: statement declaration ambiguity must retain priority.
+using R = int&;
+int main() { int n = 1; int* p = &n; R((*p)) = 42; return n; }

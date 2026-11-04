@@ -1,0 +1,5 @@
+// Review #2199: statement declaration ambiguity must retain priority.
+int n = 1;
+int& get() { return n; }
+using R = int&;
+int main() { R(get()) = 42; return n; }

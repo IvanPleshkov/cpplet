@@ -1,0 +1,4 @@
+// Review #2199: statement declaration ambiguity must retain priority.
+namespace N { int n = 1; }
+using R = int&;
+int main() { R(N::n) = 42; return N::n; }
