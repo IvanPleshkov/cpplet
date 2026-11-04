@@ -2674,6 +2674,10 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     }
     SubstitutionResult sub = substitute(*target, mapping, pack_mapping, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
+    // Expanding a primary's pack can expose a concrete decltype call before
+    // its callable/return type is ready. Keep the member alias until the
+    // shared type authority can answer it, as for trait arguments above.
+    if (has_unresolved_decltype_argument(*sub.tree, maps.st)) return nullptr;
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
     return std::move(sub.tree);

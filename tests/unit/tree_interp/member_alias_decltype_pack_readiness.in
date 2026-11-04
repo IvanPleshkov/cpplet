@@ -1,0 +1,20 @@
+// Expanding the pack must not move an unresolved decltype call out of its
+// defining namespace before the shared type inference can answer it.
+namespace N {
+template<class T> struct AddRef { using type = T&&; };
+template<class T> using AddRefT = typename AddRef<T>::type;
+template<class T> AddRefT<T> dv();
+template<class F, class... A> struct Result {
+    using type = decltype(dv<F>()(dv<A>()...));
+};
+template<class F, class... A> using ResultT = typename Result<F, A...>::type;
+int f(int x) { return x; }
+struct G { long operator()(int, double) const; };
+}
+int main() {
+    N::ResultT<decltype(&N::f), int> a = 42;
+    N::ResultT<N::G, int, double> b = 7;
+    if (a != 42) return 50;
+    if (b != 7) return 51;
+    return 42;
+}
