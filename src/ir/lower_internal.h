@@ -636,6 +636,7 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     callable_select::BindingAnswer answer(const Function& fn,
                                           std::size_t arg_idx,
                                           std::size_t param_idx) const override;
+    const Node* parameter_type(const Function& fn, const Variable& pv) const;
 
 private:
     struct ArgFacts {
@@ -3294,8 +3295,13 @@ private:
     // assignment operator, `Rvalue` for the move one — where `src` is
     // only the class's own declaration node and would be classified as
     // neither. `AsWritten` keeps every real callsite on the AST.
+    // `callee` / `param_index` supply declared cv for a new unrelated-class
+    // conversion at a reference parameter (#2286); IR types erase it.
+    // Without that evidence the conversion extension stays disabled.
     IrNodePtr pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
-                       InitCategory cat = InitCategory::AsWritten);
+                       InitCategory cat = InitCategory::AsWritten,
+                       const Function* callee = nullptr,
+                       std::size_t param_index = 0);
     // #1873 — [expr.prim.lambda.closure]/8 at a function-pointer
     // parameter: a captureless closure argument (a `VarRef` or the
     // closure's `Construct`) becomes the `FuncAddr` of its
@@ -4998,7 +5004,8 @@ private:
                                     const Node& src,
                                     ConvInit init_ctx = ConvInit::Copy,
                                     const Node* operand = nullptr,
-                                    const Node* dst_decl = nullptr) {
+                                    const Node* dst_decl = nullptr,
+                                    Function** selected_conversion = nullptr) {
         if (!expr || !expr->type || !dst) return expr;
         // A `const F&` parameter reaches here typed `Reference(Struct)`;
         // the referent's class owns the conversion operator and `AddrOf`
@@ -5304,6 +5311,7 @@ private:
             }
         }
         if (!op_fn) return expr;
+        if (selected_conversion) *selected_conversion = op_fn;
         expr = materialize_if_class_prvalue(std::move(expr), src);
         auto this_addr = make_node(IrKind::UnaryOp, src);
         this_addr->un_op = UnOp::AddrOf;

@@ -611,7 +611,8 @@ Variable* Lowerer::prvalue_result_slot(const IrNode& n) {
 }
 
 IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
-                            InitCategory cat) {
+                            InitCategory cat, const Function* callee,
+                            std::size_t param_index) {
     if (!arg) return arg;
     // #1940 (3) — a SCALAR operand at a class parameter (`const V&`,
     // `V&&`, a by-value `V`) is a class object only through a
@@ -673,21 +674,67 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
             && dst->class_def && at->class_def != dst->class_def
             && !callable_select::class_is_base_of(dst->class_def, at->class_def)
             && !callable_select::class_is_base_of(at->class_def, dst->class_def);
-        if (unrelated_class && param_t->kind == TypeKind::Reference) {
-            // A reference-returning conversion can bind directly, without
-            // copying its result into a temporary of the destination class.
+        SemanticBindingVeto conversion_binding;
+        conversion_binding.st = &st_;
+        const Node* parameter_ast = nullptr;
+        if (unrelated_class && param_t->kind == TypeKind::Reference
+            && callee && param_index < callee->params.size()
+            && callee->params[param_index]) {
+            parameter_ast = conversion_binding.parameter_type(
+                *callee, *callee->params[param_index]);
+            if (parameter_ast) {
+                if (const Node* alias = canonical::peel_alias_target(*parameter_ast)) {
+                    parameter_ast = alias;
+                }
+            }
+        }
+        // IR reference types erase cv. Only extend class conversion when
+        // the declared parameter is available to prove the resulting bind.
+        const bool class_conversion = unrelated_class
+            && (param_t->kind != TypeKind::Reference || parameter_ast);
+        Function* converted_by = nullptr;
+        if (class_conversion && param_t->kind == TypeKind::Reference) {
             arg = apply_user_conversion(std::move(arg), param_t, src,
-                                        ConvInit::Copy);
+                                        ConvInit::Copy, nullptr, nullptr,
+                                        &converted_by);
             if (!arg || !arg->type) return arg;
             at = arg->type;
             if (at->kind == TypeKind::Reference) at = at->pointee;
         }
         if (at && at->kind == TypeKind::Struct && at->class_def
             && (is_scalar_kind(dst)
-                || (unrelated_class && at->class_def != dst->class_def))) {
+                || (class_conversion && at->class_def != dst->class_def))) {
             arg = apply_user_conversion(std::move(arg), dst, src,
-                                        ConvInit::Copy);
+                                        ConvInit::Copy, nullptr, nullptr,
+                                        &converted_by);
             if (!arg) return arg;
+        }
+        if (converted_by && parameter_ast) {
+            const Node* result_type = converted_by->ret_type_ast;
+            // The selected function's lowered return type is concrete,
+            // even when its AST still spells an alias template (string).
+            const TypePtr returned = converted_by->return_type;
+            const refbind::Category category = !returned
+                ? refbind::Category::Unknown
+                : returned->kind == TypeKind::Reference
+                    ? (returned->ref_is_rvalue ? refbind::Category::XValue
+                                               : refbind::Category::LValue)
+                    : refbind::Category::PRValue;
+            const ReferenceParamAnswer answer = result_type
+                ? reference_param_binding(*parameter_ast, *result_type, category,
+                                           st_, current_scope_,
+                                           callee && callee->ast_back
+                                               ? st_.scope_for(callee->ast_back)
+                                               : nullptr)
+                : ReferenceParamAnswer::Unknown;
+            if (answer != ReferenceParamAnswer::Binds) {
+                const std::string why = "cannot bind reference parameter to result of '"
+                    + std::string(converted_by->name) + "'";
+                if (answer == ReferenceParamAnswer::Refuses) {
+                    report_lowering_error(diag_loc(src), why);
+                }
+                return placeholder(src, why);
+            }
         }
     }
     if (param_t && param_t->kind == TypeKind::Reference) {

@@ -1,0 +1,5 @@
+<unknown>:14:10: error: cannot bind reference parameter to result of 'operator B'
+<unknown>:15:10: error: cannot bind reference parameter to result of 'operator B'
+<unknown>:16:11: error: cannot bind reference parameter to result of 'operator B'
+<unknown>:17:10: error: cannot bind reference parameter to result of 'operator const B'
+<unknown>:18:11: error: cannot bind reference parameter to result of 'operator B'

@@ -3888,6 +3888,13 @@ const Node* SemanticBindingVeto::implicit_param_type(
     return out;
 }
 
+const Node* SemanticBindingVeto::parameter_type(
+        const Function& fn, const Variable& pv) const {
+    if (pv.ast_back && !pv.ast_back->children.empty()
+        && pv.ast_back->children[0]) return pv.ast_back->children[0].get();
+    return implicit_param_type(fn, pv);
+}
+
 // refbind S5 (#2275) / S6 — contract in lower_internal.h.
 callable_select::BindingAnswer SemanticBindingVeto::answer(
         const Function& fn, std::size_t i, std::size_t param_idx) const {
@@ -3907,13 +3914,7 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
     // The parameter's SEMANTIC type is its declaration's. A synthesized
     // copy / move member has none; its parameter is the one the
     // standard declares for it (`implicit_param_type`).
-    const Node* ptp = nullptr;
-    if (pv.ast_back && !pv.ast_back->children.empty()
-        && pv.ast_back->children[0]) {
-        ptp = pv.ast_back->children[0].get();
-    } else {
-        ptp = implicit_param_type(fn, pv);
-    }
+    const Node* ptp = parameter_type(fn, pv);
     if (!ptp) return BindingAnswer::Unknown;
     const Node& pt = *ptp;
     if (pt.kind != NodeKind::ReferenceType) return BindingAnswer::Unknown;

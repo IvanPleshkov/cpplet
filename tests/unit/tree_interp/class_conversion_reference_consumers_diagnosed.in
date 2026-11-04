@@ -1,0 +1,16 @@
+// The proof applies in instantiated bodies and user operators too.
+struct B { int n; };
+struct C { operator B() { return B{42}; } };
+int f(B& b) { return b.n; }
+template<class T> int invoke(T& c) { return f(c); }
+struct Call { int operator()(B& b) { return b.n; } };
+struct Assign { Assign& operator=(B& b) { return *this; } };
+int main() {
+    C c;
+    Call call;
+    Assign assign;
+    invoke(c);
+    call(c);
+    assign = c;
+    return 42;
+}

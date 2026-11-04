@@ -1,0 +1,12 @@
+struct B { int n; };
+struct C { operator B() { return B{42}; } };
+struct CC { operator const B() { return B{42}; } };
+using R = const B&;
+int f(R b) { return b.n; }
+int g(const B&& b) { return b.n; }
+int main() {
+    C c;
+    CC cc;
+    if (f(c) != 42) return 50;
+    return g(cc);
+}

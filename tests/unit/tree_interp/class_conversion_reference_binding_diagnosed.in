@@ -1,0 +1,20 @@
+// #2286 review: a conversion-produced temporary cannot bind these refs.
+struct B { int n; };
+struct C { operator B() { return B{42}; } };
+struct CC { operator const B() { return B{42}; } };
+int lref(B& b) { return b.n; }
+int vref(volatile B& b) { return b.n; }
+int cvref(const volatile B& b) { return b.n; }
+int rref(B&& b) { return b.n; }
+using R = B&;
+int alias(R b) { return b.n; }
+int main() {
+    C c;
+    CC cc;
+    lref(c);
+    vref(c);
+    cvref(c);
+    rref(cc);
+    alias(c);
+    return 42;
+}

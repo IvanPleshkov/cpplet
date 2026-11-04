@@ -1,0 +1,3 @@
+cpplet: cps-interp: FieldAccess index out of range: field #0 (n) of class B [1 fields], but the value holds 0 and its runtime class is C (at 4:22)
+  #0 f called from 5:39
+  #1 main called from <entry>

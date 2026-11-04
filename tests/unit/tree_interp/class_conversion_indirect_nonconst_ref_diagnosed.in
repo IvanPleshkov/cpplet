@@ -1,0 +1,5 @@
+// No parameter declaration means no new class conversion proof is made.
+struct B { int n; };
+struct C { operator B() { return B{42}; } };
+int f(B& b) { return b.n; }
+int main() { C c; auto p = &f; return p(c); }

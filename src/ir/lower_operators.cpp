@@ -514,7 +514,8 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // class parameter of a member operator (`Buf& operator=(Buf
         // o)`, copy-and-swap) now gets the D2 caller-owned temp
         // passed by address, so the callee may move out of it.
-        call->children.push_back(pass_arg(std::move(rhs_ir), rhs_pt, rhs_n));
+        call->children.push_back(pass_arg(std::move(rhs_ir), rhs_pt, rhs_n,
+                        InitCategory::AsWritten, target, 1));
         return call;
     }
     // Free operator: both operands as call args.
@@ -551,7 +552,8 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // slice + `copy_construct_by_value_arg` + `to_rvalue` fork
         // (#643) lives inside it, and a free operator's by-value
         // class parameter (`Q operator+(Q a, Q b)`) gets its D2 temp.
-        call->children.push_back(pass_arg(std::move(arg), pt, arg_n));
+        call->children.push_back(pass_arg(std::move(arg), pt, arg_n,
+                        InitCategory::AsWritten, target, i));
     }
     return call;
 }
@@ -1820,7 +1822,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 call->children.push_back(std::move(addr));
                 call->children.push_back(pass_arg(
                     std::move(rhs), assign_call_op->params[1]->type,
-                    *n.children[1]));
+                    *n.children[1], InitCategory::AsWritten, assign_call_op, 1));
                 ++assign_leg_calls_;
                 return call;
             }

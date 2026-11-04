@@ -6174,7 +6174,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             if (auto built = build_brace_list_for_param(
                     *a, p ? p->type : TypePtr{})) {
                 call_out.children.push_back(
-                    pass_arg(std::move(built), pt, *a));
+                    pass_arg(std::move(built), pt, *a,
+                             InitCategory::AsWritten, callee, pidx));
                 ++i;
                 continue;
             }
@@ -6259,7 +6260,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             // `pass_arg` hands over its address. (A reference
             // parameter already received `&temp` from the converter;
             // `pass_arg` returns that unchanged.)
-            call_out.children.push_back(pass_arg(std::move(lowered), pt, *a));
+            call_out.children.push_back(pass_arg(std::move(lowered), pt, *a,
+                         InitCategory::AsWritten, callee, pidx));
             ++i;
             continue;
         }
@@ -6268,7 +6270,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // full-expression's temporary and passed by address (D2, with
         // the CB-183 AddrOf peel, the #475 base slice and the #469
         // copy/move construction inside), anything else decays.
-        call_out.children.push_back(pass_arg(std::move(lowered), pt, *a));
+        call_out.children.push_back(pass_arg(std::move(lowered), pt, *a,
+                         InitCategory::AsWritten, callee, pidx));
         ++i;
     }
     // Fill in trailing default arguments: the picker has already

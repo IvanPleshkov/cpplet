@@ -2,7 +2,7 @@
 
 ## Entry points & flow
 
-- `pass_arg` applies a source class's implicit conversion function before binding an unrelated class parameter (#2286), after callers' constructor conversion attempts. Reference parameters first try a reference-returning conversion directly, preserving identity; value-returning conversions then supply a temporary. Same/base-related classes keep their existing standard-conversion routes.
+- `pass_arg` applies a source class's implicit conversion function before binding an unrelated class parameter (#2286), after callers' constructor conversion attempts. Reference parameters first try a reference-returning conversion directly, preserving identity; value-returning conversions then supply a temporary. Same/base-related classes keep their existing standard-conversion routes. Reference conversion requires the callee/parameter declaration and reuses `SemanticBindingVeto::parameter_type` plus `reference_param_binding` on the selected conversion function's result; missing evidence leaves the previous route intact.
 
 
 - `materialize_if_class_prvalue` recurses into an `ExprBlock`'s yielded tail (#2093): a comma ending in an lvalue keeps its identity; a prvalue tail gets one materialization. Prefix effects stay outside that materialization and execute once.
