@@ -1,0 +1,31 @@
+(Root
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef n))
+      (VariadicEllipsis)))
+  (ClassDecl struct
+    (NameRef F)
+    (ClassBody struct
+      (CtorDef
+        (NameRef F)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)
+            (NameRef n))
+          (VariadicEllipsis))
+        (Block))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef T)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef pack)
+      (ParamList
+        (ParamDecl pack
+          (NameRef T)
+          (NameRef values))))))

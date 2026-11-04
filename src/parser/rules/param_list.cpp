@@ -92,6 +92,7 @@ public:
         // was accepted only on the promise that SOME slot in the list
         // carries a declarator name (checked once, after the walk).
         bool needs_named_slot = false;
+        std::size_t ellipsis_name = kNoName;
         std::size_t j = 0;
         while (j < p.children.size()) {
             // Skip leading `[[ … ]]` attributes for this param —
@@ -256,6 +257,21 @@ public:
                 // into the ParamDecl's name and init children.
                 slot.fuse = j;
                 j += 1;
+            } else if (maybe_name
+                       && maybe_name->kind == NodeKind::PackExpansion
+                       && maybe_name->children.size() == 1
+                       && maybe_name->children[0]
+                       && maybe_name->children[0]->kind == NodeKind::NameRef
+                       && !slot.is_pack) {
+                // `T name...` is a named parameter followed by a C
+                // ellipsis, not a parameter pack (`T... name`). The
+                // skeleton may already have folded `name...`.
+                slot.name = j;
+                ellipsis_name = j;
+                ++j;
+                skip_tombs(j);
+                slots.push_back(slot);
+                break;
             } else if ((t->kind == NodeKind::NameRef
                         || t->kind == NodeKind::QualifiedName)
                        && !slot.is_pack) {
@@ -453,7 +469,7 @@ public:
         }
         // Optional trailing variadic `, ...` — after the last named
         // param's comma, the next sibling is the Ellipsis punct.
-        bool variadic = false;
+        bool variadic = ellipsis_name != kNoName;
         if (j < p.children.size()
             && is_punct(peek(p, j), PunctuatorId::Ellipsis)) {
             variadic = true;
@@ -487,6 +503,11 @@ public:
         auto list = fresh(NodeKind::ParamList,
                           *p.children.front(),
                           *p.children[end_pos - 1]);
+        NodePtr ellipsis;
+        if (variadic) {
+            const Node& v = *p.children[end_pos - 1];
+            ellipsis = fresh(NodeKind::VariadicEllipsis, v, v);
+        }
         for (const ParamSlot& s : slots) {
             // Pre-folded ParamDecl (from `func-pointer-param`): pass
             // through unchanged — its children already match the
@@ -551,7 +572,10 @@ public:
             }
             pd->children.push_back(std::move(type_node));
             if (s.name != kNoName) {
-                pd->children.push_back(std::move(p.children[s.name]));
+                if (s.name == ellipsis_name)
+                    pd->children.push_back(std::move(p.children[s.name]->children[0]));
+                else
+                    pd->children.push_back(std::move(p.children[s.name]));
             } else if (fused_lhs) {
                 pd->children.push_back(std::move(fused_lhs));
             } else if (s.init != kNoInit || fused_init) {
@@ -578,10 +602,7 @@ public:
             }
             list->children.push_back(std::move(pd));
         }
-        if (variadic) {
-            const Node& v = *p.children[consume - 1];
-            list->children.push_back(fresh(NodeKind::VariadicEllipsis, v, v));
-        }
+        if (ellipsis) list->children.push_back(std::move(ellipsis));
         return {consume, std::move(list)};
     }
 };

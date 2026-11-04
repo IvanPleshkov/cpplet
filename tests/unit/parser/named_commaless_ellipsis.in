@@ -1,0 +1,3 @@
+int f(int n...);
+struct F { F(int n...) {} };
+template<class... T> int pack(T... values);

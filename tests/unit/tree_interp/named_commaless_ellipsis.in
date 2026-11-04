@@ -1,0 +1,15 @@
+// #2360: C ellipsis after a named parameter is not a template pack.
+struct F { int value; F(int n...) : value(n) {} };
+int named(int n...) { return n; }
+int comma(int n, ...) { return n; }
+int unnamed(int...) { return 42; }
+template<class T> int generic(T n...) { return n; }
+template<class... T> int pack(T... values) { return sizeof...(values); }
+int main() {
+    F f(42, 1, 2);
+    if (f.value != 42 || named(42, 7) != 42) return 50;
+    if (comma(42) != 42 || unnamed(9, 8) != 42) return 51;
+    if (generic(42, 5) != 42 || pack(1, 2, 3) != 3) return 52;
+    int (*p)(int, ...) = named;
+    return p(42, 1) == 42 ? 42 : 53;
+}
