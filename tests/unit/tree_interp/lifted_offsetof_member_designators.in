@@ -1,0 +1,19 @@
+struct Point { int a; int b; };
+struct Array { int pad; int items[4]; };
+struct Nested { int pad; Point point; };
+template<class T> struct Offsets {
+    using Object = T;
+    static constexpr int b = 1000;
+    static constexpr int items = 1000;
+    static constexpr int point = 1000;
+    static constexpr int index = 1;
+    static constexpr int simple = __builtin_offsetof(Point, b);
+    static constexpr int array = __builtin_offsetof(Object, items[index]);
+    static constexpr int nested = __builtin_offsetof(Nested, point.b);
+};
+int main() {
+    if (Offsets<Array>::simple != sizeof(int)) return 50;
+    if (Offsets<Array>::array != 2 * sizeof(int)) return 51;
+    if (Offsets<Array>::nested != 2 * sizeof(int)) return 52;
+    return 42;
+}

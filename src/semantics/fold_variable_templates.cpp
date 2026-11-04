@@ -1846,11 +1846,14 @@ void add_binding_names(const Node& slot, ShadowSet& shadow) {
 // members before that alias — so a chain always descends and ends
 // without a depth bound, and a later or cyclic alias name is not a
 // class member here at all.
+enum class LiftedNameRole { Ordinary, OffsetofArguments, MemberDesignator };
+
 void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
                                  const Node& head,
                                  const SubstitutionMap& mapping,
                                  const SubstitutionPackMap& pack_map,
-                                 int limit, ShadowSet& shadow, const target::TargetInfo& ti) {
+                                 int limit, ShadowSet& shadow, const target::TargetInfo& ti,
+                                 LiftedNameRole role = LiftedNameRole::Ordinary) {
     // A nested class: every member name hides the outer one inside it.
     if (n.kind == NodeKind::ClassBody) {
         for (const auto& m : n.children) {
@@ -1904,8 +1907,23 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
         // scope: a qualified name's later components, a member-access
         // member, a template-id's head (a member template stays as
         // written).
+        LiftedNameRole child_role = LiftedNameRole::Ordinary;
+        if ((role == LiftedNameRole::OffsetofArguments && i == 1)
+            || (role == LiftedNameRole::MemberDesignator && i == 0
+                && (n.kind == NodeKind::MemberAccess
+                    || n.kind == NodeKind::SubscriptExpr
+                    || n.kind == NodeKind::ParenExpr))) {
+            child_role = LiftedNameRole::MemberDesignator;
+        } else if (n.kind == NodeKind::CallExpr && i == 1
+                   && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+                   && n.children[0]->text == "__builtin_offsetof") {
+            child_role = LiftedNameRole::OffsetofArguments;
+        }
+        // offsetof's member designator is looked up in its first type
+        // operand. Subscript indices inside it remain ordinary expressions.
         const bool not_a_lookup =
-            (n.kind == NodeKind::QualifiedName && i > 0)
+            child_role == LiftedNameRole::MemberDesignator
+            || (n.kind == NodeKind::QualifiedName && i > 0)
             || (n.kind == NodeKind::MemberAccess && i == 1)
             || (n.kind == NodeKind::TemplateId && i == 0);
         if (slot->kind == NodeKind::NameRef && !not_a_lookup
@@ -1970,10 +1988,10 @@ void requalify_class_scope_names(Node& n, const ClassScopeNames& names,
         if (opens_scope(*slot) || scoped_enumerator) {
             ShadowSet inner = shadow;
             requalify_class_scope_names(*slot, names, head, mapping, pack_map,
-                                        limit, inner, ti);
+                                        limit, inner, ti, child_role);
         } else {
             requalify_class_scope_names(*slot, names, head, mapping, pack_map,
-                                        limit, shadow, ti);
+                                        limit, shadow, ti, child_role);
         }
     }
     shadow.insert(shadow.end(), deferred.begin(), deferred.end());
