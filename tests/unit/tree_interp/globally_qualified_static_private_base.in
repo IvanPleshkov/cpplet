@@ -1,0 +1,10 @@
+struct B {
+    template<class T> static int f() { return 42; }
+    static int g() { return 42; }
+};
+struct D : private B {};
+int main() {
+    D d;
+    if (d.::B::f<int>() != 42 || d.::B::g() != 42) return 50;
+    return 42;
+}

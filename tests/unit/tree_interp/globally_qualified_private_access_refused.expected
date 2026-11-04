@@ -1,0 +1,2 @@
+<unknown>:7:16: error: qualified member names an inaccessible base
+<unknown>:7:42: error: 'f' is a private member of 'Secret'

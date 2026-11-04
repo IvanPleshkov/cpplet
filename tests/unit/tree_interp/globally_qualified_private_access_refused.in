@@ -1,0 +1,8 @@
+struct B { template<class T> int f() { return 42; } };
+struct D : private B {};
+struct Secret { private: template<class T> static int f() { return 42; } };
+struct Public : Secret {};
+int main() {
+    D d; Public p;
+    return d.::B::f<int>() + p.::Secret::f<int>();
+}
