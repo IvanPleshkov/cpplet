@@ -360,6 +360,10 @@ bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
         if (md.is_virtual) has_virtual = true;
         const Node* m = md.decl;
         if (!m) continue;
+        // An empty member declaration carries no storage, including a
+        // semicolon after an inline member-function definition.
+        if (m->kind == NodeKind::TokenPunct
+            && m->punct_id == PunctuatorId::Semicolon) continue;
         switch (m->kind) {
             case NodeKind::FuncDef: case NodeKind::FuncDecl:
             case NodeKind::CtorDecl: case NodeKind::CtorDef:

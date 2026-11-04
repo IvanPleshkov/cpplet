@@ -2314,6 +2314,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     out->type = module_->types.bool_t();
                     return out;
                 }
+                if (resolve_concept_id_decl(n, st_, current_scope_)) {
+                    report_lowering_error(diag_loc(n),
+                        "cannot determine the value of this concept-id");
+                }
             }
             // CB-181 — `&__entry<F>` for a function template:
             // resolve the TemplateId to the instantiated Function

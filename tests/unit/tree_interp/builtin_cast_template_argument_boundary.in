@@ -1,0 +1,12 @@
+// Type and parenthesized value arguments must remain distinct.
+template<class T, int N> struct Size { static constexpr int value = sizeof(T) + N; };
+template<int N> struct Value { static constexpr int value = N; };
+constexpr int cast_value = int(8);
+constexpr int decltype_cast_value = decltype(1)(9);
+int main() {
+    if (Size<double, (8)>::value != 16) return 50;
+    if (Size<long double, (1)>::value != sizeof(long double) + 1) return 51;
+    if (cast_value != 8) return 52;
+    if (decltype_cast_value != 9) return 53;
+    return 42;
+}

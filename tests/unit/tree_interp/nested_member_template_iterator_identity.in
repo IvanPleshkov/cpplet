@@ -1,0 +1,15 @@
+// #2205
+template<class T> struct View {
+    template<bool C> struct Iterator { int value; int get() { return value; } };
+    using iterator = Iterator<false>;
+    iterator begin() { return iterator{42}; }
+};
+int main() {
+    View<int> first;
+    View<char> second;
+    auto a = first.begin();
+    auto b = second.begin();
+    if (a.get() != 42) return 50;
+    if (b.get() != 42) return 51;
+    return 42;
+}

@@ -230,3 +230,8 @@ private:
 bool is_global_qualified_name(const Node& n);
 void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
                             LookupRequest& req);
+
+// Resolve a written class-template-id by the primary's registry frame,
+// including defaults and enclosing instance identity for member templates.
+const Declaration* class_template_instance_decl(const Node& written,
+                                                const Declaration* primary);

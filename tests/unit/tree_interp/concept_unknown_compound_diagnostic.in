@@ -1,0 +1,8 @@
+// #2253: an undecided trailing concept remains undecided in a compound requirement.
+struct [[gnu::packed]] P { char c; int n; };
+template<class T> concept Small = sizeof(T) <= 4;
+template<class T> concept Compound = requires(T x) { { x } -> Small; };
+int main() {
+    if constexpr (Compound<P>) return 50;
+    return 42;
+}

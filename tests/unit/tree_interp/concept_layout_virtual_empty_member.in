@@ -1,0 +1,10 @@
+// #2253: an empty member declaration does not make layout unknown.
+struct D { virtual void f() {}; int x; };
+template<class T> concept Small = sizeof(T) <= 4;
+template<class T> concept Sized = sizeof(T) == sizeof(D);
+int main() {
+    static_assert(!Small<D>);
+    static_assert(Sized<D>);
+    if constexpr (Small<D>) return 50;
+    return 42;
+}

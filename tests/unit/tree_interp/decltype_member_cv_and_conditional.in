@@ -1,0 +1,23 @@
+// #2170
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> T&& dv();
+template<class T> struct Box { T v{}; };
+template<class T> using R4 = decltype((dv<Box<T>&>().v));
+struct C { int m = 0; };
+struct ReviewMembers { mutable int m; volatile int v; int& r; static int s; };
+ReviewMembers make_members();
+int main() {
+    static_assert(__is_same(decltype((make_members().s)), int&));
+    static_assert(__is_same(decltype((dv<const ReviewMembers&>().m)), int&));
+    static_assert(__is_same(decltype((dv<ReviewMembers&&>().r)), int&));
+    static_assert(__is_same(decltype((dv<ReviewMembers&&>().v)), volatile int&&));
+    bool b1 = same<R4<int>, int&>::value;
+    const C cs{};
+    bool b2 = same<decltype((cs.m)), const int&>::value;
+    int x = 1, y = 2; bool c = true;
+    bool b3 = same<decltype(c ? x : y), int&>::value;
+    C nc{};
+    bool b4 = same<decltype((nc.m)), int&>::value;
+    return 42 + !b1 * 1 + !b2 * 2 + !b3 * 4 + !b4 * 8;
+}

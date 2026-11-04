@@ -2098,7 +2098,6 @@ int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a) {
 std::vector<const Declaration*> class_constructor_candidates(const Declaration& cls);
 
 bool converting_ctor_accepts(const Declaration& target_cls_ref,
-                             const Node& target_node,
                              const Node& arg_type,
                              SymbolTable& st,
                              const Scope* scope,
@@ -2356,7 +2355,7 @@ int user_defined_conversion(const Node& arg_type,
                 : resolve_class_decl(target_node, st, scope);
         if (target_cls && target_cls->introduced_scope
             && target_cls->kind == DeclKind::Type
-            && converting_ctor_accepts(*target_cls, target_node, arg_type,
+            && converting_ctor_accepts(*target_cls, arg_type,
                                        st, scope,
                                        /*source=*/nullptr)) {
             return kRankUserConversion;
@@ -18932,7 +18931,7 @@ bool user_conversion_exists(const Node& from_type,
         ProbeRefShape src;
         src.is_ref = src_lvalue;
         src.is_const = src_const;
-        if (converting_ctor_accepts(*to_cls, strip_const(to_type), from_type,
+        if (converting_ctor_accepts(*to_cls, from_type,
                                     st, to_scope, &src, ranking)) {
             return true;
         }

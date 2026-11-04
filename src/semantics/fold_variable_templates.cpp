@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/default_args.h"
+#include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
@@ -1410,7 +1411,7 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
 }
 
 bool any_dependent_name_ref(const Node& n);  // defined below
-bool has_unpinned_decltype_call(const Node& n);  // defined below
+bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st);  // defined below
 
 // Build a `name -> arg-node` mapping by zipping the TemplateDecl's
 // TemplateParamList with the TemplateId's TemplateArgList. Mirrors
@@ -2105,7 +2106,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     // `signed_integral<T>` rely on. CB-execution-policies.
     if (maps.st && head.children.size() >= 2 && head.children[1]
         && (any_dependent_name_ref(*head.children[1])
-            || has_unpinned_decltype_call(*head.children[1]))) {
+            || has_unresolved_decltype_argument(*head.children[1], maps.st))) {
         Declaration* primary =
             maps.st->primary_for_template_decl(primary_tdecl);
         if (primary
@@ -2303,7 +2304,7 @@ NodePtr try_inline_class_member(
     // substitutes the dependent NameRef with the concrete type.
     if (head.children.size() >= 2 && head.children[1]
         && (any_dependent_name_ref(*head.children[1])
-            || has_unpinned_decltype_call(*head.children[1]))) {
+            || has_unresolved_decltype_argument(*head.children[1], maps.st))) {
         return nullptr;
     }
     std::string_view tmpl_nm = template_id_name(head);
@@ -2570,39 +2571,43 @@ bool any_dependent_name_ref(const Node& n) {
     return false;
 }
 
-// #2031 — a `decltype` of a call whose callee is still UNPINNED
-// (`same<decltype(g(5)), S1>` with `S1 g(int); S2 g(S2);` written
-// directly as a template argument): its type is the answer of overload
-// resolution at the USE site, which this pass cannot run — it has no
-// scope, and `select_specialization`'s scope-less reduction of the
-// argument declines on an overload set, so the spec pick fell to the
-// primary and the member folded to its `false` for good. Defer the
-// fold: `resolve_overloads` pins the call inside `instantiate_all`, and
-// the instantiation's own spec pick then reads the pinned callee.
-bool has_unpinned_decltype_call(const Node& n) {
-    if (n.kind == NodeKind::DecltypeExpr && !n.children.empty()
-        && n.children[0]) {
-        const Node* inner = n.children[0].get();
-        while (inner->kind == NodeKind::ParenExpr
-               && !inner->children.empty() && inner->children[0]) {
-            inner = inner->children[0].get();
-        }
-        if (inner->kind == NodeKind::CallExpr && !inner->children.empty()
-            && inner->children[0]) {
-            const Node* callee = inner->children[0].get();
-            if (callee->kind == NodeKind::QualifiedName
-                && !callee->children.empty() && callee->children.back()) {
-                callee = callee->children.back().get();
-            }
-            if (callee->kind == NodeKind::NameRef && !callee->resolved_decl
-                && !callee->is_dependent) {
-                return true;
-            }
+// A trait with specializations cannot commit the primary's value while
+// an argument's decltype has no concrete answer. Ask the shared type
+// authority for member calls, deduced returns and aliases alike; the
+// later resolver/instantiation rounds retry the retained expression.
+bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st) {
+    if (n.kind == NodeKind::DecltypeExpr) {
+        if (!st) return true;
+        NodePtr answer = infer_decltype_type(n, *st, nullptr, st->instance_registry());
+        return !answer || decltype_answer_not_yet_a_value(n, answer.get())
+            || any_dependent_name_ref(*answer);
+    }
+    static thread_local std::vector<const Declaration*> active;
+    const Declaration* decl = n.resolved_decl;
+    if (n.kind == NodeKind::TemplateId && !n.children.empty() && n.children[0]) {
+        decl = n.children[0]->resolved_decl;
+        if (decl && decl->is_template && decl->ast_node
+            && decl->ast_node->kind == NodeKind::UsingAliasDecl) {
+            if (std::find(active.begin(), active.end(), decl) != active.end()) return true;
+            active.push_back(decl);
+            NodePtr expanded = expand_alias_template_pattern(n, *decl);
+            const bool unresolved = expanded
+                && has_unresolved_decltype_argument(*expanded, st);
+            active.pop_back();
+            if (unresolved) return true;
         }
     }
-    for (const auto& c : n.children) {
-        if (c && has_unpinned_decltype_call(*c)) return true;
+    if (decl && decl->ast_node && !decl->is_template) {
+        if (const Node* target = ast_helpers::alias_target_of(*decl->ast_node)) {
+            if (std::find(active.begin(), active.end(), decl) != active.end()) return true;
+            active.push_back(decl);
+            const bool unresolved = has_unresolved_decltype_argument(*target, st);
+            active.pop_back();
+            if (unresolved) return true;
+        }
     }
+    for (const auto& child : n.children)
+        if (child && has_unresolved_decltype_argument(*child, st)) return true;
     return false;
 }
 
@@ -2662,7 +2667,7 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
         mapping = std::move(spec_match.spec_mapping);
         pack_mapping = std::move(spec_match.spec_pack_mapping);
     } else {
-        if (!build_mapping(*primary_tdecl, head, mapping, *maps.ti, nullptr,
+        if (!build_mapping(*primary_tdecl, head, mapping, *maps.ti, &pack_mapping,
                            &owned_defaults)) {
             return nullptr;
         }

@@ -697,26 +697,38 @@ Scope* synthesise_req_param_scope(const Node& re,
 // trailing. Falls back to "satisfied" (no extra check) when the type
 // can't be inferred — keeps the compound requirement's well-formedness
 // gate as the conservative fallback.
-bool check_compound_result_type(const Node& expr,
+ConstraintResult check_compound_result_type(const Node& expr,
                                   const Node& concept_ref,
                                   const SubstitutionMap& mapping,
                                   const SubstitutionPackMap& pack_mapping,
                                   SymbolTable& st, const Scope* scope) {
     SubstitutionResult sub_expr = substitute(expr, mapping, pack_mapping, st.target_info());
-    if (!sub_expr.ok || !sub_expr.tree) return true;
-    NodePtr ty = infer_type(*sub_expr.tree, st, scope);
-    if (!ty) return true;
+    if (!sub_expr.ok || !sub_expr.tree) return {true, nullptr, true};
+    // [expr.prim.req.compound]: the implicit concept argument is
+    // decltype((expression)), with the expression's cv and category.
+    Node decltype_expr;
+    decltype_expr.kind = NodeKind::DecltypeExpr;
+    auto parens = std::make_unique<Node>();
+    parens->kind = NodeKind::ParenExpr;
+    parens->children.push_back(std::move(sub_expr.tree));
+    decltype_expr.children.push_back(std::move(parens));
+    NodePtr ty = infer_decltype_type(decltype_expr, st, scope, st.instance_registry());
+    if (!ty) return {true, nullptr, true};
+    SubstitutionResult sub_concept = substitute(concept_ref, mapping,
+                                                pack_mapping, st.target_info());
+    if (!sub_concept.ok || !sub_concept.tree) return {true, nullptr, true};
+    const Node& concept_use = *sub_concept.tree;
     // Synthesise `Concept<ty, args...>` and evaluate as a concept-id.
     auto tid = std::make_unique<Node>();
     tid->kind = NodeKind::TemplateId;
     tid->start_loc = concept_ref.start_loc;
     tid->end_loc = concept_ref.end_loc;
     NodePtr name_copy;
-    if (concept_ref.kind == NodeKind::TemplateId
-        && !concept_ref.children.empty()) {
-        name_copy = deep_copy(*concept_ref.children[0]);
+    if (concept_use.kind == NodeKind::TemplateId
+        && !concept_use.children.empty()) {
+        name_copy = deep_copy(*concept_use.children[0]);
     } else {
-        name_copy = deep_copy(concept_ref);
+        name_copy = deep_copy(concept_use);
     }
     tid->children.push_back(std::move(name_copy));
     auto args = std::make_unique<Node>();
@@ -724,9 +736,9 @@ bool check_compound_result_type(const Node& expr,
     args->start_loc = concept_ref.start_loc;
     args->end_loc = concept_ref.end_loc;
     args->children.push_back(std::move(ty));
-    if (concept_ref.kind == NodeKind::TemplateId
-        && concept_ref.children.size() >= 2) {
-        for (const NodePtr& a : concept_ref.children[1]->children) {
+    if (concept_use.kind == NodeKind::TemplateId
+        && concept_use.children.size() >= 2) {
+        for (const NodePtr& a : concept_use.children[1]->children) {
             if (a) args->children.push_back(deep_copy(*a));
         }
     }
@@ -734,7 +746,7 @@ bool check_compound_result_type(const Node& expr,
     SubstitutionMap empty_m;
     SubstitutionPackMap empty_p;
     ConstraintResult cr = eval_concept_id(*tid, empty_m, empty_p, st, scope);
-    return cr.satisfied;
+    return cr;
 }
 
 // Walk a RequiresExpr's body. The body is a flat Block of sibling
@@ -1773,13 +1785,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                         && !body.children[i]->children.empty()) {
                         const Node& concept_ref =
                             *body.children[i]->children[0];
-                        if (expr_inner
-                            && !check_compound_result_type(*expr_inner,
-                                                             concept_ref,
-                                                             mapping,
-                                                             pack_mapping,
-                                                             st, eval_scope)) {
-                            return {false, body.children[i].get()};
+                        if (expr_inner) {
+                            const ConstraintResult result = check_compound_result_type(
+                                *expr_inner, concept_ref, mapping, pack_mapping,
+                                st, eval_scope);
+                            if (!result.satisfied)
+                                return {false, body.children[i].get(), result.undecided};
+                            req_undecided |= result.undecided;
                         }
                         ++i;
                     }
@@ -2081,7 +2093,8 @@ bool fold_atom_verdict(const Node& expr,
     // trait intrinsic. Try the intrinsic folder once more on the
     // post-var-template tree.
     if (folded_root->kind == NodeKind::CallExpr) {
-        NodePtr folded = semantics::try_fold_intrinsic_call(*folded_root, st);
+        NodePtr folded = semantics::try_fold_intrinsic_call(*folded_root, st, {}, {},
+            nullptr, nullptr, nullptr, nullptr, const_cast<Scope*>(scope));
         if (folded && folded->kind == NodeKind::BoolLit) {
             const bool v = (folded->keyword_id == KeywordId::True);
             out = {v, v ? nullptr : &expr};
@@ -2280,12 +2293,9 @@ bool evaluate_concept_id_to_bool(const Node& tid,
         evaluate_constraint(tid, empty_m, empty_p, st, scope);
     head->resolved_decl = saved;
     if (leaf) leaf->resolved_decl = leaf_saved;
-    // An UNDECIDED verdict keeps its historical fail-open `satisfied`:
-    // refusing it (tried in #2247) left every concept-id the evaluator
-    // cannot introspect — `std::predicate<F>` — unfolded, and the IR
-    // cannot lower a concept-id expression (tests/std/concepts/predicate
-    // trapped). #2247's own shape is decided now: `sizeof` of a plain
-    // class folds (`fold_sizeof_in_place`, through the ABI layout engine).
+    // A concept-id used as a value needs a computed boolean. An
+    // unresolved constraint must not discard an if-constexpr branch.
+    if (cr.undecided) return false;
     out = cr.satisfied;
     return true;
 }
@@ -2402,7 +2412,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
             // A `reduce_member_alias_args_all(*sub.tree, st)` used to
             // run here (#494 concepts cluster); RETIRED in C-5 with the
             // other three — see the evidence at the wrapper site above.
-            NodePtr folded = semantics::try_fold_intrinsic_call(*sub.tree, st);
+            NodePtr folded = semantics::try_fold_intrinsic_call(*sub.tree, st, {}, {},
+                nullptr, nullptr, nullptr, nullptr, const_cast<Scope*>(scope));
             if (folded && folded->kind == NodeKind::BoolLit) {
                 const bool v = (folded->keyword_id == KeywordId::True);
                 return {v, v ? nullptr : &expr};

@@ -215,9 +215,24 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             return !value_category::is_overloaded_comma(e)
                 && !e.children.empty() && e.children.back()
                 && is_lvalue_expr(*e.children.back(), ctx);
+        case NodeKind::TernaryExpr:
+            return value_category::is_lvalue_expr_shape(e);
         case NodeKind::MemberAccess:
-            // `obj.field` / `ptr->field` — lvalue when the field
-            // resolves to a data member.
+            if (const Declaration* field = ctx.st
+                    ? member_access_field_decl(e, *ctx.st, ctx.scope, ctx.registry) : nullptr) {
+                if (field->is_static_member) return true;
+                if (e.punct_id == PunctuatorId::Arrow) return true;
+                if (!e.children.empty() && e.children[0]) {
+                    const Node& object = *e.children[0];
+                    if (object.kind == NodeKind::CallExpr) {
+                        NodePtr type = infer_unevaluated_type(object, *ctx.st, ctx.scope);
+                        if (type) return value_category::return_type_category(type.get())
+                            == value_category::OpCallCategory::LValue;
+                    }
+                }
+                return value_category::is_lvalue_expr_shape(
+                    e, value_category::MemberProof::PlainDataMember);
+            }
             return true;
         default:
             return false;
@@ -240,7 +255,7 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
 // `cast_target_reference`: a `T&&`-returning CALL already has its
 // reference surfaced by `infer_type`, so classifying it here would
 // double-wrap it into `T&& &&`.
-bool is_xvalue_expr(const Node& e) {
+bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
     if (const Node* r = cast_target_reference(e)) {
         // The parser folds a written `&&` into `LogicalAnd`.
         return r->punct_id == PunctuatorId::LogicalAnd;
@@ -250,7 +265,11 @@ bool is_xvalue_expr(const Node& e) {
     // see `decltype_names_an_entity`.)
     if (e.kind == NodeKind::ParenExpr && !e.children.empty()
         && e.children[0]) {
-        return is_xvalue_expr(*e.children[0]);
+        return is_xvalue_expr(*e.children[0], ctx);
+    }
+    if (e.kind == NodeKind::MemberAccess && e.punct_id == PunctuatorId::Dot
+        && ctx.st && member_access_field_decl(e, *ctx.st, ctx.scope, ctx.registry)) {
+        return !is_lvalue_expr(e, ctx);
     }
     // w118 r5 (#2136) — a user operator pinned with a `T&&` return is
     // an xvalue call ([expr.call]/14); `infer_type` usually surfaces
@@ -309,9 +328,50 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
                                 const DecltypeCategoryContext& ctx) {
     if (!inferred) return inferred;
     if (decltype_names_an_entity(e)) return inferred;
+    const Node* inner = &e;
+    while (inner->kind == NodeKind::ParenExpr && !inner->children.empty()
+           && inner->children[0]) inner = inner->children[0].get();
+    if (ctx.st && inner->kind == NodeKind::MemberAccess
+        && !inner->children.empty() && inner->children[0]) {
+        const Declaration* field = member_access_field_decl(*inner, *ctx.st,
+            ctx.scope, ctx.registry);
+        if (field && !field->is_static_member) {
+            const Node* core = peel_type_alias_chain(inferred.get(), *ctx.st,
+                field->owning_scope, ctx.registry);
+            if (core && core->kind == NodeKind::ReferenceType) {
+                // A reference data member denotes an lvalue even through
+                // an xvalue object; its declared reference is entity-only.
+                inferred = deep_copy(*core);
+                inferred->punct_id = PunctuatorId::Amp;
+                return inferred;
+            }
+            NodePtr object = infer_type(*inner->children[0], *ctx.st,
+                                       ctx.scope, ctx.registry);
+            const Node* type = object.get();
+            type = peel_type_alias_chain(type, *ctx.st, ctx.scope, ctx.registry);
+            if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
+                type = type->children[0].get();
+            if (inner->punct_id == PunctuatorId::Arrow) {
+                type = ast_helpers::peel_cv(type);
+                if (type && type->kind == NodeKind::PointerType && !type->children.empty())
+                    type = type->children[0].get();
+            }
+            for (KeywordId cv : {KeywordId::Const, KeywordId::Volatile}) {
+                if (cv == KeywordId::Const && field->is_mutable_member) continue;
+                if (value_category::is_cv_qualified_type(type, cv, {})
+                    && !value_category::is_cv_qualified_type(inferred.get(), cv, {})) {
+                    auto qualified = std::make_unique<Node>();
+                    qualified->kind = NodeKind::QualifiedType;
+                    qualified->keyword_id = cv;
+                    qualified->children.push_back(std::move(inferred));
+                    inferred = std::move(qualified);
+                }
+            }
+        }
+    }
     if (inferred->kind == NodeKind::ReferenceType) return inferred;
     PunctuatorId spelling;
-    if (is_xvalue_expr(e)) {
+    if (is_xvalue_expr(e, ctx)) {
         spelling = PunctuatorId::LogicalAnd;
     } else if (is_lvalue_expr(e, ctx)) {
         spelling = PunctuatorId::Amp;

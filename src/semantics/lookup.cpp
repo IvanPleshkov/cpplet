@@ -2024,6 +2024,13 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 
 }  // namespace
 
+const Declaration* class_template_instance_decl(const Node& written,
+                                                const Declaration* primary) {
+    const Scope* scope = written_template_id_instance_scope(written, primary);
+    return scope ? scope->owning_decl : nullptr;
+}
+
+
 // w10 — the public face of `append_class_own_entries` (lookup.h).
 void class_own_member_set(const Scope* class_scope, std::string_view name,
                           std::vector<Declaration*>& out) {

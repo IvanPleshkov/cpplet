@@ -1,0 +1,14 @@
+// #2253: compound requirements substitute trailing arguments and use decltype((e)).
+template<class T, class U> concept Same = __is_same(T, U);
+template<class T> concept Lvalue = requires(T x) { { x } -> Same<T&>; };
+template<class T> concept Value = requires(T x) { { x } -> Same<T>; };
+template<class T, class... U> concept OneTail = sizeof...(U) == 1;
+template<class T, class... U> concept Tail = requires(T x) { { x } -> OneTail<U...>; };
+struct S { int& f(); };
+template<class T> concept RefResult = requires(T x) { { x.f() } -> Same<int&>; };
+int main() {
+    if (!Lvalue<int> || Value<int>) return 50;
+    if (!Tail<int, char> || Tail<int>) return 51;
+    if (!RefResult<S>) return 52;
+    return 42;
+}

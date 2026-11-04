@@ -151,9 +151,9 @@ const Declaration* resolve_concept_id_decl(const Node& tid,
 // Evaluate a concept-id (`C<Args...>`) to a boolean, pinning the
 // resolved concept on the head first so `evaluate_constraint`'s
 // internal `lookup_concept` cannot miss it and fail open. Returns
-// false — leaving `out` untouched — when the head names no concept,
-// so a caller keeps whatever fallback it had for non-concept
-// TemplateIds.
+// false — leaving `out` untouched — when the head names no concept
+// or its value is still undecided. A final value consumer must diagnose
+// an unresolved concept, never treat the fail-open constraint bit as true.
 //
 // THE single entry point for "what does this concept-id evaluate to
 // at a use site": the IR lowerer (`lower_expr.cpp`, TemplateId case)

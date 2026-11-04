@@ -766,6 +766,10 @@ NodeKeySet& default_filled_tids() {
 }
 
 // Own the side-table entries created while probing a copied template-id.
+bool build_mapping(const Node& template_decl, const Node& template_id,
+                    SubstitutionMap& out, SubstitutionPackMap& out_packs,
+                    SymbolTable& st);
+
 struct DefaultFillScratch {
     const Node* root;
     ~DefaultFillScratch() { if (root) erase(*root); }
@@ -2052,32 +2056,23 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             mapping_storage = std::move(sm.mapping_storage);
         }
     }
-    // No spec match → bind from primary's params.
-    if (mapping.empty() && primary->template_decl_node) {
-        const Node* tdecl = primary->template_decl_node;
-        if (tdecl->kind == NodeKind::TemplateDecl
-            && tdecl->children.size() >= 2
-            && tdecl->children[0]) {
-            const Node& params = *tdecl->children[0];
-            if (params.kind == NodeKind::TemplateParamList) {
-                for (std::size_t k = 0;
-                     k < params.children.size()
-                        && k < requested_args.size(); ++k) {
-                    const Node& p = *params.children[k];
-                    const Node* pname = nullptr;
-                    if (p.kind == NodeKind::TemplateTypeParam
-                        && !p.children.empty()
-                        && p.children[0]->kind == NodeKind::NameRef) {
-                        pname = p.children[0].get();
-                    } else if (p.kind == NodeKind::TemplateNonTypeParam
-                                && p.children.size() >= 2
-                                && p.children[1]->kind == NodeKind::NameRef) {
-                        pname = p.children[1].get();
-                    }
-                    if (pname) mapping[pname->text] = requested_args[k];
-                }
-            }
-        }
+    // Read a primary's arguments with the same defaults/pack binding
+    // as materialization. An empty pack is a binding too: omitting it
+    // leaves declval<Args>()... in an alias such as invoke_result::type.
+    NodePtr primary_head;
+    DefaultFillScratch primary_scratch{nullptr};
+    if (body_decl == primary && primary->template_decl_node) {
+        primary_head = deep_copy(head);
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::TemplateArgList;
+        for (const Node* argument : spec_requested)
+            args->children.push_back(argument ? deep_copy(*argument) : nullptr);
+        if (primary_head->children.size() < 2)
+            primary_head->children.push_back(std::move(args));
+        else primary_head->children[1] = std::move(args);
+        primary_scratch.root = primary_head.get();
+        if (!build_mapping(*primary->template_decl_node, *primary_head,
+                           mapping, pack_mapping, st)) return nullptr;
     }
     // w11-r2 — the member's initialiser is a BODY: its non-type
     // parameters carry their declared types (`stamp_nttp_arguments`).

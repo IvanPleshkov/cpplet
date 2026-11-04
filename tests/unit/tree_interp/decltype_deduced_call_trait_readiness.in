@@ -1,0 +1,14 @@
+// #2169
+template<class T> T&& dv();
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+auto ded(int x) { return x + 1L; }
+struct M { template<class T> T mt(T); };
+int main() {
+    M m;
+    bool b1 = same<decltype(ded(1)), long>::value;
+    bool b2 = same<decltype(m.mt(2.5)), double>::value;
+    bool b3 = same<decltype(dv<M>().mt(2.5)), double>::value;
+    bool b4 = sizeof(decltype(dv<M>().mt(2.5))) == 8;
+    return 42 + !b1 * 1 + !b2 * 2 + !b3 * 4 + !b4 * 8;
+}

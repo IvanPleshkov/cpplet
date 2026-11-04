@@ -52,6 +52,10 @@ public:
         // declarator readings (`decltype(a) f(x);`,
         // `decltype(a) (*fp)(int);`, `new decltype(a)(x)`), which is
         // why this leg needs no extra look-behind of its own.
+        // Composed argument lists have already discarded their commas:
+        // adjacent children are separate arguments, never a cast pair.
+        if (p.kind == NodeKind::TemplateArgList || p.kind == NodeKind::ArgList)
+            return {};
         const bool is_decltype = type_node->kind == NodeKind::DecltypeExpr;
         if (!is_decltype && type_node->kind != NodeKind::BuiltinType) return {};
         if (!tail) return {};

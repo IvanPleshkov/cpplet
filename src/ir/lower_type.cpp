@@ -2262,6 +2262,18 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     return a.struct_of(found->second);
             }
 
+            if (!t.children.empty() && t.children[0]) {
+                const Declaration* primary = class_template_primary(*t.children[0]);
+                if (primary && primary->owning_scope
+                    && primary->owning_scope->kind == ScopeKind::Class) {
+                    if (const Declaration* concrete = class_template_instance_decl(t, primary)) {
+                        const auto found = class_ast_to_ir_.find(NodeKey{concrete->ast_node});
+                        if (found != class_ast_to_ir_.end() && found->second)
+                            return a.struct_of(found->second);
+                    }
+                }
+            }
+
             // Alias expansion can produce a short class template-id,
             // e.g. vector<long> from Vec<long> (#2309). Complete its
             // defaults with the same substitutions as deduction before

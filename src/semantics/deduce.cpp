@@ -1325,6 +1325,11 @@ const Declaration* resolve_class_decl_for_type(
         (!t->children.empty() && t->children[0])
             ? class_template_primary(*t->children[0]) : nullptr;
     if (primary && primary->owning_scope
+        && primary->owning_scope->kind == ScopeKind::Class) {
+        if (const Declaration* instance = class_template_instance_decl(*t, primary))
+            return instance;
+    }
+    if (primary && primary->owning_scope
         && primary->owning_scope->kind == ScopeKind::Namespace
         && primary->owning_scope != scope) {
         head_pin_scope = primary->owning_scope;

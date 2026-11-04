@@ -1,0 +1,7 @@
+// #2253: unsupported layout must not silently satisfy a concept-id.
+struct [[gnu::packed]] P { char c; int n; };
+template<class T> concept Small = sizeof(T) <= 4;
+int main() {
+    if constexpr (Small<P>) return 50;
+    return 42;
+}

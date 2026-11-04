@@ -98,7 +98,13 @@
       (VarDecl
         (BuiltinType bool)
         (NameRef a)
-        (BoolLit true))
+        (QualifiedName
+          (TemplateId
+            (NameRef same -> same@11:28)
+            (TemplateArgList
+              (NameRef R -> R@17:5)
+              (NameRef S1 -> S1@13:1)))
+          (NameRef v)))
       (VarDecl
         (BuiltinType bool)
         (NameRef b)
@@ -123,7 +129,15 @@
       (VarDecl
         (BuiltinType bool)
         (NameRef c)
-        (BoolLit true))
+        (QualifiedName
+          (TemplateId
+            (NameRef same -> same@11:28)
+            (TemplateArgList
+              (NameRef K -> K@20:5)
+              (PointerType
+                (QualifiedType const
+                  (BuiltinType char)))))
+          (NameRef v)))
       (ReturnStmt
         (TernaryExpr
           (BinaryOp &&

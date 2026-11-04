@@ -1,0 +1,20 @@
+// #2187
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class T> struct Box { T x; T& get() { return x; } int one() { return 1; } };
+struct Plain { int x; int& get() { return x; } };
+template <class T> T id(T x) { return x; }
+Box<int> gb;
+using GET = decltype(gb.get());                 // namespace scope
+int main() {
+  Plain pl; Box<long> bl; long a = 1;
+  bool c0 = same<decltype(pl.get()), int&>::v;  // non-template class: works
+  bool c1 = same<GET, int&>::v;                 // member of a class-template instance
+  bool c2 = same<decltype(bl.one()), int>::v;   // even with a non-dependent return type
+  bool c3 = same<decltype(id(a)), long>::v;     // a function template called with a variable
+  if (!c0) return 50;
+  if (!c1) return 51;
+  if (!c2) return 52;
+  if (!c3) return 53;
+  return 42;
+}

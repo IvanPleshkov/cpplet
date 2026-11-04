@@ -1,0 +1,8 @@
+// #2253: empty and nonempty primary packs survive member-alias expansion.
+template<class... T> struct L {};
+template<class T, class... U> struct R { using type = L<T, U...>; };
+template<class T, class U> concept Equal = __is_same(T, U);
+int main() {
+    return Equal<typename R<int>::type, L<int>>
+        && Equal<typename R<int, char>::type, L<int, char>> ? 42 : 50;
+}
