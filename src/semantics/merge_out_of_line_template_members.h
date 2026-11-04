@@ -67,10 +67,11 @@ void merge_out_of_line_template_members(Node& root);
 // qualifier `TemplateId` (`C<int>`, for canonical-name matching) with
 // the definition itself.
 // A specialized STATIC DATA MEMBER (`template <> int C<char>::n = 4;`,
-// [temp.expl.spec]/14) is collected the same way, its `def` the VarDecl.
+// [temp.expl.spec]/14) and a specialized member class
+// (`template <> struct C<int>::Inner { ... };`) use the same path.
 struct MemberSpecialization {
     const Node* qualifier = nullptr;   // the `C<int>` TemplateId
-    const Node* def = nullptr;         // the FuncDef / VarDecl
+    const Node* def = nullptr;         // the FuncDef / VarDecl / ClassDecl
 };
 void collect_member_specializations(const Node& root,
                                     std::vector<MemberSpecialization>& out);

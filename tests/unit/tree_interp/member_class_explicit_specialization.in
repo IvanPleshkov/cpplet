@@ -1,0 +1,13 @@
+// Regression: 2162
+template<class T> struct O {
+    struct In { int v; In(T x) : v((int)x) {} };
+    static int f(In i) { return i.v; }
+    static int f(...) { return -1; }
+};
+template<> struct O<int>::In { int v; In(const char*) : v(77) {} };
+int main() {
+    if (O<int>::f("s") != 77) return 50;     // the explicit specialisation's In(const char*)
+    if (O<long>::f(5L) != 5) return 51;      // the primary member class
+    return 42;
+}
+

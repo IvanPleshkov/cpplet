@@ -1207,6 +1207,17 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     if (d.children[0]->kind != NodeKind::TemplateParamList) return false;
     if (!d.children[0]->children.empty()) return false;
     const Node& def = *d.children[1];
+    if (def.kind == NodeKind::ClassDecl && !def.children.empty()
+        && def.children[0]) {
+        const Node& name = *def.children[0];
+        if (name.kind != NodeKind::QualifiedName || name.children.size() != 2
+            || !name.children[0] || !name.children[1]
+            || name.children[0]->kind != NodeKind::TemplateId
+            || name.children[1]->kind != NodeKind::NameRef) return false;
+        out.qualifier = name.children[0].get();
+        out.def = &def;
+        return true;
+    }
     // A specialized STATIC DATA MEMBER ([temp.expl.spec]/14:
     // `template <> int C<char>::n = 4;`) — the VarDecl twin, spliced
     // over the instance's in-class declaration by
@@ -1275,6 +1286,30 @@ void collect_member_specializations(const Node& root,
 
 Node* splice_member_specialization(Node& class_decl, const Node& def) {
     if (class_decl.kind != NodeKind::ClassDecl) return nullptr;
+    if (def.kind == NodeKind::ClassDecl && !def.children.empty()
+        && def.children[0]) {
+        const Node& name = *def.children[0];
+        if (name.kind != NodeKind::QualifiedName || name.children.size() != 2
+            || !name.children[1]) return nullptr;
+        for (auto& child : class_decl.children) {
+            if (!child || child->kind != NodeKind::ClassBody) continue;
+            auto& members = child->children;
+            for (std::size_t i = 0; i < members.size(); ++i) {
+                const Node* member = members[i].get();
+                if (!member || member->kind != NodeKind::ClassDecl
+                    || member->children.empty() || !member->children[0]
+                    || member->children[0]->kind != NodeKind::NameRef
+                    || member->children[0]->text != name.children[1]->text) continue;
+                NodePtr replacement = deep_copy(def);
+                replacement->children[0] = deep_copy(*name.children[1]);
+                Node* result = replacement.get();
+                auto position = members.erase(members.begin() + static_cast<std::ptrdiff_t>(i));
+                members.insert(position, std::move(replacement));
+                return result;
+            }
+        }
+        return nullptr;
+    }
     if (def.kind == NodeKind::VarDecl) {
         // The static-data-member specialization: replace the instance's
         // substituted declaration (bare, or already carrying the
