@@ -138,19 +138,37 @@ protected:
     streamsize width_ = 0;
 };
 
+// https://en.cppreference.com/w/cpp/io/io_errc
+// #1981 — error_code's enum constructor uses this ADL customization.
+enum class io_errc { stream = 1 };
+template<> struct is_error_code_enum<io_errc> : true_type {};
+class __iostream_category_impl : public error_category {
+public:
+    const char* name() const noexcept override { return "iostream"; }
+    string message(int ev) const override {
+        return ev == static_cast<int>(io_errc::stream)
+            ? string("iostream error") : string("unknown iostream error");
+    }
+};
+inline const error_category& iostream_category() noexcept {
+    static __iostream_category_impl cat;
+    return cat;
+}
+inline error_code make_error_code(io_errc e) noexcept {
+    return error_code(static_cast<int>(e), iostream_category());
+}
+inline error_condition make_error_condition(io_errc e) noexcept {
+    return error_condition(static_cast<int>(e), iostream_category());
+}
+
 // https://en.cppreference.com/w/cpp/io/ios_base/failure
 class ios_base::failure : public system_error {
 public:
-    explicit failure(const string& msg, const error_code& ec = io_errc::stream);
-    explicit failure(const char* msg, const error_code& ec = io_errc::stream) : system_error(ec, msg) {}
+    explicit failure(const string& msg, const error_code& ec = io_errc::stream)
+        : system_error(ec, msg) {}
+    explicit failure(const char* msg, const error_code& ec = io_errc::stream)
+        : system_error(ec, msg) {}
 };
-
-// https://en.cppreference.com/w/cpp/io/io_errc
-enum class io_errc { stream = 1 };
-template<> struct is_error_code_enum<io_errc> : true_type {};
-error_code make_error_code(io_errc) noexcept;
-error_condition make_error_condition(io_errc) noexcept;
-const error_category& iostream_category() noexcept;
 
 // https://en.cppreference.com/w/cpp/io/manip/boolalpha
 inline ios_base& boolalpha(ios_base& s) { s.setf(ios_base::boolalpha); return s; }

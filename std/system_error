@@ -159,11 +159,11 @@ public:
     error_code() noexcept : val_(0), cat_(&system_category()) {}
     error_code(int val, const error_category& cat) noexcept : val_(val), cat_(&cat) {}
     template<class ErrorCodeEnum, class = enable_if_t<is_error_code_enum_v<ErrorCodeEnum>>>
-    error_code(ErrorCodeEnum e) noexcept { throw 0; }
+    error_code(ErrorCodeEnum e) noexcept { *this = make_error_code(e); }
     // https://en.cppreference.com/w/cpp/error/error_code/assign
     void assign(int val, const error_category& cat) noexcept { val_ = val; cat_ = &cat; }
     template<class ErrorCodeEnum, class = enable_if_t<is_error_code_enum_v<ErrorCodeEnum>>>
-    error_code& operator=(ErrorCodeEnum e) noexcept { throw 0; }
+    error_code& operator=(ErrorCodeEnum e) noexcept { return *this = make_error_code(e); }
     // https://en.cppreference.com/w/cpp/error/error_code/clear
     void clear() noexcept { val_ = 0; cat_ = &system_category(); }
     // https://en.cppreference.com/w/cpp/error/error_code/value
@@ -186,10 +186,10 @@ public:
     error_condition() noexcept : val_(0), cat_(&generic_category()) {}
     error_condition(int val, const error_category& cat) noexcept : val_(val), cat_(&cat) {}
     template<class ErrorConditionEnum, class = enable_if_t<is_error_condition_enum_v<ErrorConditionEnum>>>
-    error_condition(ErrorConditionEnum e) noexcept { throw 0; }
+    error_condition(ErrorConditionEnum e) noexcept { *this = make_error_condition(e); }
     void assign(int val, const error_category& cat) noexcept { val_ = val; cat_ = &cat; }
     template<class ErrorConditionEnum, class = enable_if_t<is_error_condition_enum_v<ErrorConditionEnum>>>
-    error_condition& operator=(ErrorConditionEnum e) noexcept { throw 0; }
+    error_condition& operator=(ErrorConditionEnum e) noexcept { return *this = make_error_condition(e); }
     void clear() noexcept { val_ = 0; cat_ = &generic_category(); }
     int value() const noexcept { return val_; }
     const error_category& category() const noexcept { return *cat_; }

@@ -54,3 +54,5 @@
 - `optional::value` and `operator*` implement all four cv/ref observer overloads; `value_or` has `const&` and `&&` overloads, copying or moving the engaged value respectively (#2252, enabled by #2260). Empty rvalue `value()` still throws `bad_optional_access`.
 
 - cmath exposes global `lgamma_r`/`lgammaf_r`/`lgammal_r` and `signgam` (#2349). Reentrant forms leave `signgam` unchanged; ordinary lgamma overloads and suffix forms update it. SoftMathOp::GammaSign reuses softtrans’s exact gamma-reflection split without narrowing long double.
+
+- Error-code enum constructors and assignment call unqualified `make_error_code` / `make_error_condition` for ADL (#1981). `<ios>` defines the iostream category and io_errc conversions before the two ios_base::failure constructors, so exception masks throw a catchable failure with its error code.

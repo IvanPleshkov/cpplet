@@ -1,0 +1,17 @@
+#include <ios>
+#include <string>
+int main() {
+    std::error_code ec = std::io_errc::stream;
+    if (ec.value() != 1 || &ec.category() != &std::iostream_category()) return 50;
+    if (std::string(ec.category().name()) != "iostream") return 51;
+    if (ec.message().empty()) return 52;
+    auto condition = std::make_error_condition(std::io_errc::stream);
+    if (condition.value() != 1 || &condition.category() != &ec.category()) return 53;
+    ec.clear();
+    ec = std::io_errc::stream;
+    if (ec != std::make_error_code(std::io_errc::stream)) return 54;
+    std::ios_base::failure a("first");
+    std::ios_base::failure b(std::string("second"));
+    if (a.code() != ec || b.code() != ec) return 55;
+    return 42;
+}

@@ -1,0 +1,28 @@
+#include <system_error>
+namespace app {
+enum class code { failed = 42 };
+enum class condition { failed = 7 };
+std::error_code make_error_code(code c) {
+    return std::error_code(static_cast<int>(c), std::generic_category());
+}
+std::error_condition make_error_condition(condition c) {
+    return std::error_condition(static_cast<int>(c), std::generic_category());
+}
+}
+namespace std {
+template<> struct is_error_code_enum<app::code> : true_type {};
+template<> struct is_error_condition_enum<app::condition> : true_type {};
+}
+int main() {
+    std::error_code c = app::code::failed;
+    if (c.value() != 42 || &c.category() != &std::generic_category()) return 50;
+    c.clear(); c = app::code::failed;
+    if (c.value() != 42) return 51;
+    std::error_condition d = app::condition::failed;
+    if (d.value() != 7 || &d.category() != &std::generic_category()) return 52;
+    d.clear(); d = app::condition::failed;
+    if (d.value() != 7) return 53;
+    std::error_condition e = std::errc::invalid_argument;
+    if (e != std::make_error_condition(std::errc::invalid_argument)) return 54;
+    return 42;
+}

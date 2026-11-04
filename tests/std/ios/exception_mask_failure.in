@@ -1,0 +1,21 @@
+// #1981: error-code construction must not terminate inside noexcept.
+#include <sstream>
+#include <ios>
+int main() {
+    std::ostringstream os;
+    os.exceptions(std::ios_base::badbit);
+    bool caught = false;
+    try { os.setstate(std::ios_base::badbit); }
+    catch (const std::ios_base::failure& e) {
+        caught = true;
+        if (e.code() != std::make_error_code(std::io_errc::stream)) return 50;
+    }
+    if (!caught || !os.bad()) return 51;
+    os.clear();
+    if (!os.good()) return 52;
+    os.exceptions(std::ios_base::goodbit);
+    os.setstate(std::ios_base::failbit);
+    try { os.exceptions(std::ios_base::failbit); }
+    catch (const std::ios_base::failure&) { return 42; }
+    return 53;
+}
