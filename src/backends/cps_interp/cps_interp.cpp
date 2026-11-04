@@ -4913,9 +4913,12 @@ private:
                         // #2102 — array delete destroys the static element
                         // type, in reverse order. A char buffer can contain
                         // a placement-new object without owning its lifetime.
-                        TypePtr elem = c.node && !c.node->children.empty()
-                            && c.node->children[0]->type
-                            ? c.node->children[0]->type->pointee : nullptr;
+                        TypePtr ptr_type = c.node && !c.node->children.empty()
+                            ? c.node->children[0]->type : nullptr;
+                        while (ptr_type && ptr_type->kind == TypeKind::Reference)
+                            ptr_type = ptr_type->pointee;
+                        TypePtr elem = ptr_type && ptr_type->kind == TypeKind::Pointer
+                            ? ptr_type->pointee : nullptr;
                         for (std::size_t i = count; i > 0; --i)
                             run_complete_destruction(base + i - 1, elem);
                     } else {

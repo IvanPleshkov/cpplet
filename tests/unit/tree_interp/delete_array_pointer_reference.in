@@ -1,0 +1,20 @@
+int count = 0;
+struct T { ~T() { ++count; } };
+T*& identity(T*& p) { return p; }
+int main() {
+    T* p = new T[3];
+    T*& r = p;
+    delete[] r;
+    if (count != 3) return 50;
+    p = new T[2];
+    T* const& c = p;
+    delete[] c;
+    if (count != 5) return 51;
+    p = new T[4];
+    delete[] identity(p);
+    if (count != 9) return 52;
+    T*&& x = new T[1];
+    delete[] x;
+    if (count != 10) return 53;
+    return 42;
+}
