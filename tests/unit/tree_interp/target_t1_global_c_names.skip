@@ -1,1 +1,0 @@
-#2301 — a global alias `using size_t = std::size_t;` (std/cstddef) stops naming its type in a template argument once std/stddef.h's `using namespace std;` is in effect, so `same<::size_t, std::size_t>` is false under cpplet; clang++ / g++ accept this file for both triples (tools/target-corpus-oracle.sh). Delete this file when #2301 closes.
