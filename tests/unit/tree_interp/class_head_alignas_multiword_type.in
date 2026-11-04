@@ -1,0 +1,13 @@
+struct alignas(long double) Wide { char c; };
+class alignas(unsigned int) Unsigned { char c; };
+struct alignas(unsigned long long) Integer { char c; };
+struct alignas(const long double) Const { char c; };
+struct alignas(long double*) Pointer { char c; };
+int main() {
+    if (alignof(Wide) != alignof(long double)) return 50;
+    if (alignof(Unsigned) != alignof(unsigned int)) return 51;
+    if (alignof(Integer) != alignof(unsigned long long)) return 52;
+    if (alignof(Const) != alignof(const long double)) return 53;
+    if (alignof(Pointer) != alignof(long double*)) return 54;
+    return 42;
+}

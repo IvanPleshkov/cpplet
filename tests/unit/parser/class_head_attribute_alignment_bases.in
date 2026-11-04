@@ -1,0 +1,4 @@
+struct Base {};
+union alignas(unsigned long long) U { int n; };
+class [[deprecated]] D final : public Base {};
+struct alignas(long double) [[maybe_unused]] S : Base {};

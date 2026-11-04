@@ -1,0 +1,19 @@
+struct Base { int n; };
+struct Extra { int m; };
+class [[deprecated]] Derived final : public Base {};
+struct [[maybe_unused]] [[deprecated("test")]] Multiple : Base, Extra {};
+struct alignas(16) [[maybe_unused]] Aligned final : Base {};
+template<class T> class [[maybe_unused]] Template : public T {};
+namespace n { struct [[maybe_unused]] Derived : Base {}; }
+int main() {
+    class [[maybe_unused]] Local : public Base {};
+    Derived d; d.n = 42;
+    Multiple m; m.n = 40; m.m = 2;
+    if (m.n + m.m != 42) return 50;
+    if (!__is_base_of(Base, Derived) || !__is_base_of(Base, Local)) return 51;
+    Template<Base> t; t.n = 42;
+    n::Derived nd; nd.n = 42;
+    if (t.n != 42 || nd.n != 42) return 52;
+    if (alignof(Aligned) != 16) return 53;
+    return d.n;
+}

@@ -1,0 +1,15 @@
+union alignas(8) U { int n; char c; };
+union alignas(long double) Wide { char c; };
+union alignas(16) alignas(32) Repeated { int n; };
+template<class T> union alignas(T) Typed { char c; };
+namespace n { union alignas(8) U { int n; }; }
+int main() {
+    union alignas(16) Local { int n; };
+    U u; u.n = 42;
+    if (alignof(U) != 8 || sizeof(U) != 8) return 50;
+    if (alignof(Wide) != alignof(long double)) return 51;
+    if (alignof(Repeated) != 32 || sizeof(Repeated) != 32) return 52;
+    if (alignof(Typed<double>) != alignof(double)) return 53;
+    if (alignof(n::U) != 8 || alignof(Local) != 16) return 54;
+    return u.n;
+}

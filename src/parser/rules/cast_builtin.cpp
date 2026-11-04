@@ -118,7 +118,8 @@ public:
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
         // `sizeof (T) <op> ...` / `alignof (T) <op> ...` — the
         // ParenGroup belongs to the sizeof/alignof operand, not a
-        // C-style cast. Defer so the sizeof rule claims `(T)` as
+        // C-style cast. `alignas(T) ClassName` owns its parens too.
+        // Defer so the owning rule claims `(T)` as
         // its argument first. Without this guard, `sizeof(int) + 1`
         // got eaten as `sizeof((int)+1)` (cast applied to `+1`),
         // which then failed in IR with "sizeof: type unresolved"
@@ -126,7 +127,8 @@ public:
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (is_kw(before, KeywordId::Sizeof)
-                || is_kw(before, KeywordId::Alignof)) {
+                || is_kw(before, KeywordId::Alignof)
+                || is_kw(before, KeywordId::Alignas)) {
                 return {};
             }
         }

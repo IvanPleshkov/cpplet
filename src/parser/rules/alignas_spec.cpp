@@ -25,7 +25,7 @@ bool is_decl_kind_for_alignas(NodeKind k) {
 //   1. `[alignas, paren, Decl]` at decl-scope / ClassBody — the
 //      spec precedes a complete declaration; consume all three,
 //      re-emit just the Decl.
-//   2. `[class|struct, alignas, paren]` — the spec sits in the
+//   2. `[class|struct|union, alignas, paren]` — the spec sits in the
 //      class head, between the tag keyword and the class name.
 //      Consume three children, re-emit just the tag keyword so
 //      class-decl can match `[kw, NameRef, …]`.
@@ -38,10 +38,11 @@ public:
     std::string_view name() const override { return "alignas-spec"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_first_keyword_id(KeywordId kid) const override {
-        // Form 1: leading `class`/`struct` (class-head form).
+        // Form 1: leading `class`/`struct`/`union` (class-head form).
         // Form 2: leading `alignas` (prefix decl-specifier form).
         return kid == KeywordId::Class
             || kid == KeywordId::Struct
+            || kid == KeywordId::Union
             || kid == KeywordId::Alignas;
     }
     bool accepts_parent_kind(NodeKind k) const override {
@@ -58,9 +59,10 @@ public:
         const Node* k = peek(p, i);
         if (!k || k->kind != NodeKind::TokenKw) return {};
 
-        // Class-head form: `[class|struct, alignas, paren]`.
+        // Class-head form: `[class|struct|union, alignas, paren]`.
         if (k->keyword_id == KeywordId::Class
-            || k->keyword_id == KeywordId::Struct) {
+            || k->keyword_id == KeywordId::Struct
+            || k->keyword_id == KeywordId::Union) {
             const Node* maybe_aln = peek(p, i, 1);
             const Node* maybe_arg = peek(p, i, 2);
             if (is_kw(maybe_aln, KeywordId::Alignas)

@@ -59,3 +59,5 @@ Note: the post-parse rescue pass lives OUTSIDE src/parser — `semantics::parser
 - **Unparenthesized sizeof (#2119):** the early `sizeof` rule retains parenthesized type/expression and pack operands before cast ambiguity. `sizeof-unary` runs after postfix/unary composition and before binary operators, so `sizeof s.c`, calls, template calls, indexing and postfix increment consume their complete unevaluated operand.
 
 - Parenthesized `sizeof` operands retain pending member/index/postfix-increment suffixes. `left_is_pending_prefix_unary` also guards a pending sizeof keyword, so nested sizeof completes before a following binary operator. Calls after the parenthesized operand remain a separate ambiguity.
+
+- Class-head attributes remain transparent to base-clause recognition, whose backward scan uses alive indices. `alignas-spec` accepts all three class keys; `cast-builtin` leaves an alignas operand to its owning rule, including multiword builtin types.

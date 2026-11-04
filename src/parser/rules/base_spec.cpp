@@ -22,15 +22,22 @@ public:
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
         // Look back over an optional contextual `final` between the
         // class-name and the `:`.
-        std::size_t back = i - 1;
+        std::size_t back = index_alive_offset(p, i, -1);
+        if (back == static_cast<std::size_t>(-1)) return {};
         const Node* maybe_final = peek(p, back);
         if (maybe_final && maybe_final->kind == NodeKind::NameRef
             && maybe_final->text == "final" && back > 0) {
-            --back;
+            back = index_alive_offset(p, back, -1);
         }
+        if (back == static_cast<std::size_t>(-1)) return {};
         const Node* head_name = peek(p, back);
-        if (back == 0) return {};
-        const Node* head_kw = peek(p, back, -1);
+        // Attributes belong to the class head between its key and name.
+        // Read alive indices so prior prefix folds can leave tombstones.
+        std::size_t key = index_alive_offset(p, back, -1);
+        while (key != static_cast<std::size_t>(-1)
+               && peek(p, key)->kind == NodeKind::AttributeList)
+            key = index_alive_offset(p, key, -1);
+        const Node* head_kw = peek(p, key);
         if (!head_kw || head_kw->kind != NodeKind::TokenKw) return {};
         if (head_kw->keyword_id != KeywordId::Class
             && head_kw->keyword_id != KeywordId::Struct) return {};

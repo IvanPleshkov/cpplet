@@ -1,0 +1,26 @@
+(Root
+  (ClassDecl struct
+    (NameRef Base)
+    (ClassBody struct))
+  (ClassDecl union
+    (NameRef U)
+    (TokenKw alignas
+      (ParenGroup
+        (BuiltinType unsigned long long int)))
+    (ClassBody union
+      (VarDecl
+        (BuiltinType int)
+        (NameRef n))))
+  (ClassDecl class
+    (NameRef D)
+    (BaseSpec public
+      (NameRef Base))
+    (ClassBody class))
+  (ClassDecl struct
+    (NameRef S)
+    (BaseSpec
+      (NameRef Base))
+    (TokenKw alignas
+      (ParenGroup
+        (BuiltinType long double)))
+    (ClassBody struct)))
