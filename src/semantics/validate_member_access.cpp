@@ -481,11 +481,12 @@ struct Checker {
                           && !st.specializations_of(receiver).empty())
             || !hierarchy_judgeable(receiver) || !judgeable_against(*target.cls)) return;
         const auto* found = target.members->find_direct(target.member->text);
-        bool all_static = true;
-        for (const Declaration* d : *found) all_static = all_static && d->is_static_member;
+        bool any_static = false;
+        for (const Declaration* d : *found) any_static = any_static || d->is_static_member;
         // A global class name avoids the inaccessible injected base name,
         // and a static call performs no derived-to-base object conversion.
-        const bool global_static = all_static && is_global_qualified_name(member);
+        // Before overload selection, one static candidate prevents proof.
+        const bool global_static = any_static && is_global_qualified_name(member);
         if (!global_static && semantics::base_provably_inaccessible(receiver, target.cls)) {
             diag.error(loc_of(member), "qualified member names an inaccessible base");
             return;

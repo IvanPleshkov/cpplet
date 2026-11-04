@@ -1,6 +1,8 @@
 struct B {
     template<class T> static int f() { return 42; }
     static int g() { return 42; }
+    int g(int) { return 50; }
+    template<class T> int f(int) { return 50; }
 };
 struct D : private B {};
 int main() {
