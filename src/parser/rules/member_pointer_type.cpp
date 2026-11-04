@@ -20,7 +20,7 @@ class MemberPointerTypeRule : public Rule {
 public:
     std::string_view name() const override { return "member-pointer-type"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
-    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName; }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef || k == NodeKind::QualifiedName || k == NodeKind::TemplateId; }
     bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_third_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::ScopeResolution; }
     std::size_t lookforward() const override { return 6; }
@@ -31,7 +31,8 @@ public:
         const Node* star = peek(p, i, 3);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!cls || (cls->kind != NodeKind::NameRef
-                      && cls->kind != NodeKind::QualifiedName)) return {};
+                      && cls->kind != NodeKind::QualifiedName
+                      && cls->kind != NodeKind::TemplateId)) return {};
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
 
@@ -44,9 +45,13 @@ public:
         // punctuators (`;`, `,`, `)`, `>`, `=`, `&`, `&&`, `[`)
         // there.
         const Node* next = peek(p, i, 4);
-        if (!next) return {};
-        if (next->kind != NodeKind::NameRef
-            && next->kind != NodeKind::ParenGroup) {
+        // Prefolding removes the closing ')' from sizeof(type-id),
+        // alignof(type-id), and unnamed parameter groups (#2322).
+        if (!next && p.kind != NodeKind::ParenGroup) return {};
+        if (next && next->kind != NodeKind::NameRef
+            && next->kind != NodeKind::ParenGroup
+            && !is_kw(next, KeywordId::Const)
+            && !is_kw(next, KeywordId::Volatile)) {
             if (next->kind != NodeKind::TokenPunct) return {};
             switch (next->punct_id) {
                 case PunctuatorId::Semicolon:

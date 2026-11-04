@@ -1,0 +1,13 @@
+// #2322: the closing paren belongs to the group, not its children.
+struct MP { int x; int f() const { return 42; } };
+template<class T> struct Owner { T x; };
+using Data = int MP::*;
+using Function = int (MP::*)() const;
+int main() {
+    if (sizeof(int MP::*) != sizeof(Data)) return 50;
+    if (alignof(int MP::*) != alignof(Data)) return 51;
+    if (sizeof(int MP::* const volatile) != sizeof(Data)) return 52;
+    if (sizeof(int Owner<int>::*) != sizeof(Data)) return 53;
+    if (sizeof(int (MP::*)() const) != sizeof(Function)) return 54;
+    return 42;
+}
