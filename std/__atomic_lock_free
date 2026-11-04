@@ -31,10 +31,6 @@ namespace std {
 // `is_always_lock_free` of an atomic object of `n` bytes: the target's
 // answer for the integer of that size (what `__atomic_always_lock_free`
 // computes in g++ / clang).
-// TEMPORARY (#2307): <atomic> calls this QUALIFIED, `::std::…`, from its
-// in-class static member initialisers — an unqualified call there is
-// looked up from the use site and fails outside namespace std. Drop the
-// qualification when #2307 closes.
 constexpr bool __atomic_size_lock_free(size_t n) noexcept {
     return (n == 1 && __GCC_ATOMIC_CHAR_LOCK_FREE == 2)
         || (n == 2 && __GCC_ATOMIC_SHORT_LOCK_FREE == 2)

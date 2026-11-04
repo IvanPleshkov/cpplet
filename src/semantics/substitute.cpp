@@ -511,6 +511,19 @@ NodePtr walk(const Node& subtree,
                 out->resolved_decl = subtree.resolved_decl;
                 break;
             case DeclKind::Function:
+                // A namespace function's name retains the ordinary-lookup
+                // context when an initializer is lifted out of its class.
+                // This pins the name, not the call: overload resolution
+                // still ranks the definition's set plus ADL candidates.
+                // Unevaluated calls have a separate deduction path; it
+                // cannot yet distinguish this anchor from a selected
+                // overload when ADL must participate (#2141).
+                if (g_unevaluated_depth == 0
+                    && subtree.kind == NodeKind::NameRef && rd->owning_scope
+                    && (rd->owning_scope->kind == ScopeKind::Namespace
+                        || rd->owning_scope->kind == ScopeKind::Global)) {
+                    out->resolved_decl = rd;
+                }
                 // c6f4b r2 — an ARGUMENT-LESS non-member call inside a
                 // `decltype` operand: `declval<T&>()` in `decltype(
                 // ranges::begin(declval<T&>()))`. Its callee is fixed at

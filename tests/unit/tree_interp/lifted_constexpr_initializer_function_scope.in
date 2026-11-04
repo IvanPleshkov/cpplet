@@ -1,0 +1,29 @@
+namespace n {
+constexpr bool small(unsigned long k) noexcept { return k <= 8; }
+constexpr int choose(int) { return 17; }
+template<class T> struct Box {
+    static constexpr bool small_value = small(sizeof(T));
+    static constexpr int selected = choose(T{});
+};
+}
+constexpr bool small(unsigned long) { return false; }
+constexpr int choose(int) { return 50; }
+namespace arg {
+struct Token {};
+constexpr int call(Token) { return 42; }
+}
+namespace origin {
+constexpr int call(...) { return 50; }
+template<class T> struct Box { static constexpr int value = call(T{}); };
+}
+namespace consumer {
+constexpr int choose(int) { return 60; }
+int test() { return n::Box<int>::selected + n::Box<long>::selected; }
+}
+int main() {
+    bool b = n::Box<int>::small_value;
+    if (!b || !n::Box<char>::small_value) return 50;
+    if (consumer::test() != 34) return 51;
+    if (origin::Box<arg::Token>::value != 42) return 52;
+    return 42;
+}

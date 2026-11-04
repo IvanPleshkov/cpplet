@@ -43,7 +43,7 @@ template<class T>
 struct atomic {
     using value_type = T;
     using difference_type = T;
-    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T));
+    static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(T));
 
     atomic() noexcept = default;
     constexpr atomic(T desired) noexcept : value_(desired) {}
@@ -157,7 +157,7 @@ template<class T>
 struct atomic<T*> {
     using value_type = T*;
     using difference_type = ptrdiff_t;
-    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T*));
+    static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(T*));
 
     // CB-194/195/196 lifted the parser silhouettes that were
     // dropping these methods on the partial spec. The full
@@ -235,7 +235,7 @@ private:
 template<> struct atomic<FP> { \
     using value_type = FP; \
     using difference_type = FP; \
-    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(FP)); \
+    static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(FP)); \
     atomic() noexcept = default; \
     constexpr atomic(FP d) noexcept : value_(d) {} \
     atomic(const atomic&) = delete; \
@@ -340,7 +340,7 @@ template<class T>
 struct __atomic_ref_base {
     using value_type = T;
     static constexpr size_t required_alignment = alignof(T);
-    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T));
+    static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(T));
     explicit __atomic_ref_base(T& r) noexcept : p_(&r) {}
     __atomic_ref_base(const __atomic_ref_base&) noexcept = default;
     __atomic_ref_base& operator=(const __atomic_ref_base&) = delete;
@@ -381,7 +381,7 @@ template<class T>
 struct atomic_ref : __atomic_ref_base<T> {
     using value_type = T;
     static constexpr size_t required_alignment = alignof(T);
-    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T));
+    static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(T));
     using __atomic_ref_base<T>::__atomic_ref_base;
     atomic_ref(const atomic_ref&) noexcept = default;
     atomic_ref& operator=(const atomic_ref&) = delete;
@@ -423,7 +423,7 @@ template<> struct atomic_ref<FP> : __atomic_ref_arith<FP> { \
     using value_type = FP; \
     using difference_type = value_type; \
     static constexpr size_t required_alignment = alignof(FP); \
-    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(FP)); \
+    static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(FP)); \
     using __atomic_ref_arith<FP>::__atomic_ref_arith; \
     using __atomic_ref_arith<FP>::p_; \
     atomic_ref(const atomic_ref&) noexcept = default; \
@@ -442,7 +442,7 @@ struct atomic_ref<T*> {
     using value_type = T*;
     using difference_type = ptrdiff_t;
     static constexpr size_t required_alignment = alignof(T*);
-    static constexpr bool is_always_lock_free = ::std::__atomic_size_lock_free(sizeof(T*));
+    static constexpr bool is_always_lock_free = __atomic_size_lock_free(sizeof(T*));
     explicit atomic_ref(T*& r) noexcept : p_(&r) {}
     atomic_ref(const atomic_ref&) noexcept = default;
     atomic_ref& operator=(const atomic_ref&) = delete;
