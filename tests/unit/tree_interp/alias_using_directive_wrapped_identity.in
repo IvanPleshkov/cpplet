@@ -1,0 +1,11 @@
+// #2301: equivalent aliases found through a using-directive.
+namespace n { using T = const int*; }
+using T = n::T;
+using namespace n;
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+int main() {
+    if (!same<T, const int*>::value) return 50;
+    if (same<T, int*>::value) return 51;
+    return 42;
+}

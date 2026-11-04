@@ -6,6 +6,7 @@
 #include "semantics/canonical_name.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -965,7 +966,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     node.resolved_decl = d;
                 }
             } else if (!defining
-                       && (is_type_context(parent_kind)
+                       && (res.is_type_only()
+                           || is_type_context(parent_kind)
                            || is_bare_type_slot(parent_kind,
                                                 index_in_parent)
                            // A QualifiedName's head component (the only
@@ -1013,8 +1015,19 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     if (d->kind != DeclKind::Type) continue;
                     if (d->is_specialization) continue;
                     if (type_pick && type_pick != d) {
-                        multiple_types = true;
-                        break;
+                        // #2301: a using-directive can find another alias
+                        // of this same type. Compare denoted types with
+                        // the shared identity reader, not alias names.
+                        const Node* a = type_pick->ast_node
+                            ? ast_helpers::alias_target_of(*type_pick->ast_node) : nullptr;
+                        const Node* b = d->ast_node
+                            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+                        if (!a || !b
+                            || !same_canonical_type(*a, *b, st.target_info())) {
+                            multiple_types = true;
+                            break;
+                        }
+                        continue;
                     }
                     type_pick = d;
                 }

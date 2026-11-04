@@ -1,0 +1,10 @@
+// #2301: equivalent aliases found through a using-directive.
+// #2301: the global alias and using-directive name the same type.
+#include <stddef.h>
+#include <type_traits>
+int main() {
+    if (!std::is_same_v<size_t, std::size_t>) return 50;
+    if (!std::is_same_v<ptrdiff_t, std::ptrdiff_t>) return 51;
+    if (!std::is_same_v<size_t, decltype(sizeof 0)>) return 52;
+    return 42;
+}

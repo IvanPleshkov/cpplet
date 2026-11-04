@@ -4,6 +4,9 @@ Files: `src/semantics/scope_builder.cpp` (2256 lines, builder), `lookup.cpp` (71
 
 ## Entry points & flow
 
+- `mark_dependent_names` accepts multiple nondependent alias candidates when `same_canonical_type` proves their targets identical (#2301), including type-only lookup in template arguments. A namespace using-directive alongside a global alias no longer leaves that type name unpinned.
+
+
 - `build_scopes(SymbolTable&, const Node& root)` (scope_builder.cpp:2198): one-shot AST walk, does not mutate the AST; injects compiler builtins (`inject_compiler_builtins`, ~2143) then `visit_children`→`visit` dispatcher (switch on `NodeKind`, scope_builder.cpp:1593). Called once per compile from `run_pipeline` (compiler.cpp:679), always after `synth_coroutine_frames`, before `bind_capture_types`.
 - `register_declaration(SymbolTable&, const Node&, Scope* parent)` (scope_builder.cpp:2204): thin wrapper over `visit()` used to graft ONE new decl onto an already-built tree without rerunning `build_scopes` — callers: `complete_aggregates.cpp:143` (synthesized aggregate members), `instantiate.cpp:2787` (template instance bodies).
 - `lookup(const SymbolTable&, const LookupRequest&)` (lookup.cpp:592): the single query entry point; ignores its `SymbolTable&` arg entirely (`/*st*/`), all state comes from `req.from_scope`. 25 call sites in src/. scope_builder.cpp calls it mid-build at 4 sites (482 base-class resolve, 708 out-of-line static member, 897 structured-binding aggregate probe, 1915 using-directive target) — each assumes the target is already registered, so forward references to later-in-file declarations silently miss.
