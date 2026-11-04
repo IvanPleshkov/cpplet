@@ -1,0 +1,26 @@
+template<class T> struct Q { long long x; };
+struct P { long long x; };
+using Alias = P;
+template<class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+struct Direct { char buf[sizeof(P)]; char end; };
+struct Instance { char buf[sizeof(Q<short>)]; char end; };
+struct Arithmetic { char buf[2 * sizeof(Alias) + alignof(P)]; char end; };
+struct Nested { char buf[sizeof(Direct)]; char end; };
+constexpr P object{};
+struct Expression { char buf[sizeof(object)]; char end; };
+struct ShortCircuit { char buf[true ? sizeof(P) : 1 / 0]; char end; };
+static_assert(__builtin_offsetof(Direct, end) == sizeof(P));
+static_assert(__builtin_offsetof(Instance, end) == sizeof(Q<short>));
+static_assert(__builtin_offsetof(Arithmetic, end) == 2 * sizeof(P) + alignof(P));
+static_assert(__builtin_offsetof(Nested, end) == sizeof(Direct));
+static_assert(__builtin_offsetof(Expression, end) == sizeof(P));
+static_assert(__builtin_offsetof(ShortCircuit, end) == sizeof(P));
+static_assert(SizeIs<Direct, sizeof(P) + 1>);
+static_assert(!SizeIs<Instance, sizeof(P) + 2>);
+static_assert(!SizeIs<Arithmetic, 1>);
+int main() {
+    Direct value{};
+    value.buf[sizeof(P) - 1] = 40;
+    value.end = 2;
+    return value.buf[sizeof(P) - 1] + value.end;
+}

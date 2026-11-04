@@ -4,6 +4,7 @@
 #include "target/target.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 
 class Diagnostics;
@@ -48,8 +49,13 @@ bool is_template_arg_literal(const Node& arg);
 // question ([temp.type]/1.3: two non-type arguments are the same when
 // their values are), never a key spelling — `try_fold_constant` is the
 // key's folder and keeps a namespace-scope enumerator as written (#1040).
+// An optional layout authority for sizeof/alignof leaves the builtin
+// folder cannot answer. Its answer has size_t type; arithmetic, signedness
+// and short-circuiting remain the folder's responsibility.
+using SizeofQuery = std::function<std::optional<std::int64_t>(const Node&)>;
 std::optional<std::int64_t> nttp_value(const Node& arg,
-                                       const target::TargetInfo& ti);
+                                       const target::TargetInfo& ti,
+                                       const SizeofQuery& sizeof_query = {});
 
 // #2058 (round 2, F1) — [temp.type]/1.3: two non-type arguments are the
 // same when they have the same TYPE and the same value. For a parameter

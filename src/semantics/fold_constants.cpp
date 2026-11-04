@@ -144,6 +144,7 @@ struct EvalCtx {
     explicit EvalCtx(const target::TargetInfo& t) : ti(&t) {}
     const target::TargetInfo* ti;
     EnumLeg leg = EnumLeg::PerInstanceOnly;
+    const SizeofQuery* sizeof_query = nullptr;
     const std::vector<const Node*>* siblings = nullptr;
     const std::vector<FoldedValue>* sibling_vals = nullptr;
     std::size_t declared = 0;
@@ -937,7 +938,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             // (a class, an unpeeled alias, a still-dependent name)
             // answers -1 and does not fold.
             // `alignof` is its own question (#2300 T4).
-            const std::int64_t sz = builtin_sizeof_or_alignof(expr, ti);
+            std::int64_t sz = builtin_sizeof_or_alignof(expr, ti);
+            if (sz < 0 && ctx.sizeof_query && *ctx.sizeof_query) {
+                if (const auto answer = (*ctx.sizeof_query)(expr)) sz = *answer;
+            }
             if (sz < 0) return {};
             // [expr.sizeof]/6, [expr.alignof]/2
             return int_of(ti, sz, ti.size_type);
@@ -1168,9 +1172,11 @@ NodePtr try_fold_constant(const Node& expr, const target::TargetInfo& ti) {
     return nullptr;
 }
 
-std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo& ti) {
+std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo& ti,
+                                       const SizeofQuery& sizeof_query) {
     EvalCtx ctx(ti);
     ctx.leg = EnumLeg::Any;
+    ctx.sizeof_query = &sizeof_query;
     const FoldedValue v = eval(arg, 0, ctx);
     if (v.kind == FoldedValue::Int) return v.int_val;
     if (v.kind == FoldedValue::Bool) return v.bool_val ? 1 : 0;

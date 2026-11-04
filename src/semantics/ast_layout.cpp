@@ -133,9 +133,29 @@ const AstRecord* class_record(const Declaration* d, Ctx& c, int depth);
 // A constant the description needs (an array bound, a bit-field width, an
 // `alignas` argument), through the ONE folder; nullopt when it does not
 // fold.
-std::optional<std::int64_t> constant_of(const Node& e, Ctx& c) {
+std::optional<std::int64_t> constant_of(const Node& e, const Scope* scope,
+                                        Ctx& c) {
     if (e.kind == NodeKind::IntegerLit) return e.int_value;
-    return nttp_value(e, c.ti);
+    return nttp_value(e, c.ti, [&](const Node& query)
+                                      -> std::optional<std::int64_t> {
+        if (query.children.size() != 1 || !query.children[0]) return std::nullopt;
+        const Node* operand = query.children[0].get();
+        NodePtr inferred;
+        if (operand->kind == NodeKind::NameRef && operand->resolved_decl
+            && operand->resolved_decl->kind == DeclKind::Variable) {
+            inferred = infer_type(*operand, c.st, scope);
+            if (!inferred) return std::nullopt;
+            operand = inferred.get();
+        }
+        // These queries share the cache's active-record guard with the
+        // surrounding description, so a recursive/incomplete layout is
+        // still unknown rather than an invented zero-sized record.
+        const std::int64_t value = query.keyword_id == KeywordId::Alignof
+            ? ast_alignof(*operand, c.st, scope)
+            : ast_sizeof(*operand, c.st, scope);
+        if (value < 0) return std::nullopt;
+        return value;
+    });
 }
 
 const Declaration* pinned_decl(const Node& t) {
@@ -199,7 +219,7 @@ bool type_shape(const Node& t, const Scope* scope, Ctx& c, int depth,
         case NodeKind::ArrayType: {
             if (t.children.size() < 2 || !t.children[0] || !t.children[1])
                 return false;
-            const std::optional<std::int64_t> n = constant_of(*t.children[1], c);
+            const std::optional<std::int64_t> n = constant_of(*t.children[1], scope, c);
             if (!n || *n < 0) return false;
             if (!type_shape(*t.children[0], scope, c, depth + 1, out, rec_out))
                 return false;
@@ -257,7 +277,7 @@ std::optional<std::int64_t> alignas_of(const Node& paren, const Scope* scope,
     return read_alignas(
         paren,
         [&](const Node& t) { return ast_alignof(t, c.st, scope); },
-        [&](const Node& e) { return constant_of(e, c); });
+        [&](const Node& e) { return constant_of(e, scope, c); });
 }
 
 // One member of a class body, peeled of its DeclModifierList wrappers.
@@ -402,7 +422,7 @@ bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
                                       : (m->children.size() >= 2
                                              ? m->children[1].get() : nullptr);
             if (!width) return false;
-            const std::optional<std::int64_t> w = constant_of(*width, c);
+            const std::optional<std::int64_t> w = constant_of(*width, scope, c);
             if (!w || *w < 0 || fs.type.is_array
                 || fs.type.kind != target::TypeShape::Kind::Int)
                 return false;
@@ -729,7 +749,7 @@ bool designate(const Node& type, const Scope* scope, const Node& des, Ctx& c,
         if (!at || at->kind != NodeKind::ArrayType || at->children.empty()
             || !at->children[0])
             return false;
-        const std::optional<std::int64_t> idx = constant_of(*des.children[1], c);
+        const std::optional<std::int64_t> idx = constant_of(*des.children[1], ls, c);
         if (!idx || *idx < 0) return false;
         target::TypeShape es;
         if (!type_shape(*at->children[0], ls, c, depth + 1, es)) return false;
