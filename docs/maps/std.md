@@ -52,3 +52,5 @@
 - `vector(n)` and growing `resize(n)` default-insert directly through zero-argument `allocator_traits::construct` (#2288). Passing a temporary `T()` incorrectly required copying/moving even for count construction of a non-movable element.
 
 - `optional::value` and `operator*` implement all four cv/ref observer overloads; `value_or` has `const&` and `&&` overloads, copying or moving the engaged value respectively (#2252, enabled by #2260). Empty rvalue `value()` still throws `bad_optional_access`.
+
+- cmath exposes global `lgamma_r`/`lgammaf_r`/`lgammal_r` and `signgam` (#2349). Reentrant forms leave `signgam` unchanged; ordinary lgamma overloads and suffix forms update it. SoftMathOp::GammaSign reuses softtrans’s exact gamma-reflection split without narrowing long double.

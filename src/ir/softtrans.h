@@ -84,4 +84,7 @@ XF xf_cos_small(const XF& r);
 // finite soft value (any magnitude).
 int xf_reduce_pi2(const SoftUnpacked& x, XF& r);
 
+// Exact gamma sign from the existing reflection parity reduction.
+int soft_gamma_sign(const SoftFloat& a);
+
 }  // namespace ir

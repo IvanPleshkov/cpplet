@@ -1,0 +1,15 @@
+// #2349: reentrant variants report the sign without touching signgam.
+#include <cmath>
+int main() {
+    int s = 0;
+    signgam = 7;
+    double x = lgamma_r(-0.5, &s);
+    if (s != -1 || signgam != 7 || std::abs(x - 1.2655121234846454) > 1e-12) return 50;
+    float f = lgammaf_r(-1.5f, &s);
+    if (s != 1 || signgam != 7 || std::abs(f - 0.860047f) > 1e-5f) return 51;
+    long double l = lgammal_r(-2.5L, &s);
+    if (s != -1 || signgam != 7 || std::abs(l + 0.05624371649767405L) > 1e-12L) return 52;
+    if (lgamma_r(1.0, &s) != 0.0 || s != 1) return 53;
+    if (lgammaf_r(2.0f, &s) != 0.0f || s != 1) return 54;
+    return 42;
+}

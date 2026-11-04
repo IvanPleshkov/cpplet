@@ -23,6 +23,10 @@ extern "C" long long __cpplet_dmath_i(int op, double a, double b, long long n);
 extern "C" float __cpplet_fmath(int op, float a, float b, float c, long long n);
 extern "C" long long __cpplet_fmath_i(int op, float a, float b, long long n);
 
+// POSIX/GNU sign channel; the reentrant variants below leave it alone.
+// https://sourceware.org/glibc/manual/latest/html_node/Special-Functions.html
+inline int signgam = 0;
+
 namespace std {
 
 namespace __cpplet_ldm {
@@ -63,6 +67,7 @@ enum : int {
     k_fmaximum_mag_num = 34,
     k_fminimum_mag_num = 35,
     k_nan = 36,
+    k_gamma_sign = 37,
     k_exp = 50,
     k_exp2 = 51,
     k_expm1 = 52,
@@ -290,9 +295,18 @@ inline double tgamma(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma,
 inline float tgamma(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma, x); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/lgamma
-inline long double lgamma(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x); }
-inline double lgamma(double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x); }
-inline float lgamma(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x); }
+inline long double lgamma(long double x) {
+    ::signgam = __cpplet_ldm::mi(__cpplet_ldm::k_gamma_sign, x, 0);
+    return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x);
+}
+inline double lgamma(double x) {
+    ::signgam = __cpplet_ldm::mi(__cpplet_ldm::k_gamma_sign, x, 0);
+    return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x);
+}
+inline float lgamma(float x) {
+    ::signgam = __cpplet_ldm::mi(__cpplet_ldm::k_gamma_sign, x, 0);
+    return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x);
+}
 
 // https://en.cppreference.com/w/cpp/numeric/math/ceil
 inline long double ceil(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); }
@@ -985,7 +999,26 @@ inline long double floorl(long double x) { return __cpplet_ldm::m1(__cpplet_ldm:
 inline float lerpf(float a, float b, float t) noexcept { return a + (t * (b - a)); }
 inline long double lerpl(long double a, long double b, long double t) noexcept { return a + (t * (b - a)); }
 
+inline float lgammaf(float x) { return lgamma(x); }
+inline long double lgammal(long double x) { return lgamma(x); }
+
 }  // namespace std
+
+using std::lgamma;
+using std::lgammaf;
+using std::lgammal;
+inline double lgamma_r(double x, int* signp) {
+    *signp = std::__cpplet_ldm::mi(std::__cpplet_ldm::k_gamma_sign, x, 0);
+    return std::__cpplet_ldm::m1(std::__cpplet_ldm::k_lgamma, x);
+}
+inline float lgammaf_r(float x, int* signp) {
+    *signp = std::__cpplet_ldm::mi(std::__cpplet_ldm::k_gamma_sign, x, 0);
+    return std::__cpplet_ldm::m1(std::__cpplet_ldm::k_lgamma, x);
+}
+inline long double lgammal_r(long double x, int* signp) {
+    *signp = std::__cpplet_ldm::mi(std::__cpplet_ldm::k_gamma_sign, x, 0);
+    return std::__cpplet_ldm::m1(std::__cpplet_ldm::k_lgamma, x);
+}
 
 #define HUGE_VAL  (__builtin_huge_val())
 #define HUGE_VALF (__builtin_huge_valf())

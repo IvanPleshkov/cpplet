@@ -70,6 +70,7 @@ enum class SoftMathOp : int {
     FmaximumMagNum = 34,
     FminimumMagNum = 35,
     Nan = 36,              // a quiet NaN, payload n (nanl: glibc's strtold("NAN(s)"))
+    GammaSign = 37,        // i: sign reported by lgamma_r
     // transcendental
     Exp = 50,
     Exp2 = 51,

@@ -1,0 +1,18 @@
+#include <math.h>
+#include <cmath>
+int main() {
+    signgam = 0;
+    std::lgamma(-0.5);
+    if (signgam != -1) return 50;
+    std::lgamma(-1.5f);
+    if (signgam != 1) return 51;
+    std::lgamma(-2.5L);
+    if (signgam != -1) return 52;
+    lgamma(3.0);
+    if (signgam != 1) return 53;
+    lgammaf(-0.5f);
+    if (signgam != -1) return 54;
+    lgammal(-1.5L);
+    if (signgam != 1) return 55;
+    return 42;
+}

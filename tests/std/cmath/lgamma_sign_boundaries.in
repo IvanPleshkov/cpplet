@@ -1,0 +1,24 @@
+#include <cmath>
+#include <cfloat>
+int main() {
+    int s = 0;
+    if (!std::isinf(lgamma_r(0.0, &s)) || s != 1) return 50;
+    if (!std::isinf(lgamma_r(-0.0, &s)) || s != -1) return 51;
+    if (!std::isinf(lgamma_r(-2.0, &s))) return 52;
+    if (!std::isnan(lgamma_r(NAN, &s))) return 53;
+    if (!std::isinf(lgammal_r(INFINITY, &s)) || s != 1) return 54;
+    lgamma_r(-0x1p-1074, &s);
+    if (s != -1) return 55;
+    lgammaf_r(-0x1p-149f, &s);
+    if (s != -1) return 56;
+#if LDBL_MANT_DIG > 53
+    // These fractions disappear in binary64. Sign must use x87 parity.
+    lgammal_r(-4503599627370496.5L, &s);
+    if (s != -1) return 57;
+    lgammal_r(-4503599627370497.5L, &s);
+    if (s != 1) return 58;
+    lgammal_r(-0x1p-16445L, &s);
+    if (s != -1) return 59;
+#endif
+    return 42;
+}

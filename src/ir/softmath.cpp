@@ -441,6 +441,7 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
     }
     case SoftMathOp::Fpclassify: out.i = classify(a, P); return true;
     case SoftMathOp::Signbit: out.i = (a.se & 0x8000) ? 1 : 0; return true;
+    case SoftMathOp::GammaSign: out.i = soft_gamma_sign(a); return true;
     case SoftMathOp::Fmaximum: out.f = minmax23(f, P, a, b, true, false, false); return true;
     case SoftMathOp::Fminimum: out.f = minmax23(f, P, a, b, false, false, false); return true;
     case SoftMathOp::FmaximumNum: out.f = minmax23(f, P, a, b, true, true, false); return true;

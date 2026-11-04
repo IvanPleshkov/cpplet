@@ -774,6 +774,19 @@ XF xf_cbrt_pos(const XF& x) {
 
 }  // namespace
 
+int soft_gamma_sign(const SoftFloat& a) {
+    const SoftUnpacked u = soft_unpack(a, soft_params(a.fmt));
+    if (u.cls == SoftClass::Zero) return u.neg ? -1 : 1;
+    if (u.cls != SoftClass::Finite || !u.neg) return 1;
+    bool odd = false, integral = false;
+    XF fraction;
+    split_nearest(u, odd, fraction, integral);
+    // At negative integer poles the sign convention is +1. Away from
+    // poles Gamma(x) is negative precisely when floor(x) is odd.
+    if (integral) return 1;
+    return (fraction.neg ? !odd : odd) ? -1 : 1;
+}
+
 SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
                               const SoftFloat& b, const SoftFloat& c) {
     const ::target::FloatFormat f = a.fmt;
