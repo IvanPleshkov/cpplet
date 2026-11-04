@@ -52,6 +52,19 @@ public:
             return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
 
+        // Parentheses around an expression do not end a postfix chain:
+        // sizeof (s).field and sizeof (a)[i] measure the member/element.
+        // Keep the early claim for sizeof(T) * n, where * is binary.
+        const Node* after = peek(p, i, 2);
+        if (k->keyword_id == KeywordId::Sizeof
+            && (wrap->kind == NodeKind::ParenExpr
+                || wrap->kind == NodeKind::ParenGroup)
+            && (is_punct(after, PunctuatorId::Dot)
+                || is_punct(after, PunctuatorId::Arrow)
+                || is_punct(after, PunctuatorId::PlusPlus)
+                || is_punct(after, PunctuatorId::MinusMinus)
+                || (after && after->kind == NodeKind::BracketGroup))) return {};
+
         if (wrap->kind == NodeKind::ParenExpr) {
             auto rep = fresh(NodeKind::SizeofExpr, *k, *wrap);
             rep->keyword_id = k->keyword_id;
@@ -67,11 +80,9 @@ public:
                 rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
                 return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
             }
-            // `sizeof(NameRef)` — the standard treats the parens as
-            // unambiguously closing the sizeof argument regardless of
-            // whether the name denotes a type or a value (both
-            // interpretations agree on "size of the named entity's
-            // type"). Claim the ParenGroup here before
+            // `sizeof(NameRef)` with no pending postfix suffix: both
+            // type and value readings measure the named entity's type.
+            // Claim the group before
             // `cast-unary-ambig` can fold a trailing `*` / `&` into a
             // C-style cast ambiguity (which collapses
             // `sizeof(T) * 8` into `sizeof((T) * 8)` with an unfoldable

@@ -1,0 +1,53 @@
+(Root
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef a)
+        (SizeofExpr
+          (MemberAccess .
+            (ParenExpr
+              (NameRef s))
+            (NameRef c))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef b)
+        (SizeofExpr
+          (MemberAccess ->
+            (ParenExpr
+              (NameRef p))
+            (NameRef c))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef c)
+        (SizeofExpr
+          (SubscriptExpr
+            (ParenExpr
+              (NameRef xs))
+            (PostfixUnaryOp ++
+              (NameRef i)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef d)
+        (SizeofExpr
+          (PostfixUnaryOp ++
+            (ParenExpr
+              (NameRef n)))))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef e)
+        (BinaryOp +
+          (SizeofExpr
+            (SizeofExpr
+              (NameRef n)))
+          (IntegerLit 1)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef f)
+        (BinaryOp *
+          (SizeofType
+            (BuiltinType char))
+          (IntegerLit 8))))))

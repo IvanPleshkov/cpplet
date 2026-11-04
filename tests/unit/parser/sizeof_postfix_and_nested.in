@@ -1,0 +1,8 @@
+void f() {
+    auto a = sizeof (s).c;
+    auto b = sizeof (p)->c;
+    auto c = sizeof (xs)[i++];
+    auto d = sizeof (n)++;
+    auto e = sizeof sizeof n + 1;
+    auto f = sizeof(char) * 8;
+}

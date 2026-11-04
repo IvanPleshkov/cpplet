@@ -1273,6 +1273,12 @@ inline bool left_is_pending_postfix(const Node& p, std::size_t i) {
 // deferring there would strand the comparison forever.
 inline bool left_is_pending_prefix_unary(const Node& p, std::size_t i) {
     const Node* op = peek(p, i, -1);
+    // sizeof sizeof x + n: the outer sizeof still owns the complete
+    // unary operand before any binary operator may consume it.
+    if (is_kw(op, KeywordId::Sizeof)) {
+        const Node* operand = peek(p, i);
+        return operand && is_expr_kind(operand->kind);
+    }
     if (!op || op->kind != NodeKind::TokenPunct) return false;
     switch (op->punct_id) {
         case PunctuatorId::Star:

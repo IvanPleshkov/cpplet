@@ -1,0 +1,15 @@
+struct S { char c; long long n; };
+int main() {
+    S s{};
+    S* p = &s;
+    char a[3] = {};
+    int i = 0;
+    if (sizeof (s).c != 1) return 50;
+    if (sizeof (p)->c != 1) return 51;
+    if (sizeof (a)[i++] != 1 || i != 0) return 52;
+    if (sizeof (i)++ != sizeof(int) || i != 0) return 53;
+    if (sizeof sizeof s.c + 1 != sizeof(sizeof(char)) + 1) return 54;
+    if (sizeof sizeof sizeof s.c + 2 != sizeof(sizeof(sizeof(char))) + 2) return 55;
+    if (sizeof(char) * 8 != 8 || sizeof (i) + 1 != sizeof(int) + 1) return 56;
+    return 42;
+}
