@@ -831,7 +831,9 @@ bool float_bin_op(BinOp op, F a, F b, Value& out, const FailFn& fail,
         case BinOp::Sub: out.payload = static_cast<F>(a - b); return true;
         case BinOp::Mul: out.payload = static_cast<F>(a * b); return true;
         case BinOp::Div:
-            if (b == F(0)) {
+            // IEC 60559 division yields infinity / NaN at runtime;
+            // a core constant expression still rejects division by zero.
+            if (mode.constant && b == F(0)) {
                 fail("division by zero" + ub_in_constant(mode));
                 return true;
             }
@@ -855,7 +857,7 @@ bool soft_bin_op(BinOp op, ::target::FloatFormat f, const SoftFloat& a,
         case BinOp::Sub: out.payload = soft_add(f, a, b, true); return true;
         case BinOp::Mul: out.payload = soft_mul(f, a, b); return true;
         case BinOp::Div:
-            if (soft_is_zero(b)) {
+            if (mode.constant && soft_is_zero(b)) {
                 fail("division by zero" + ub_in_constant(mode));
                 return true;
             }

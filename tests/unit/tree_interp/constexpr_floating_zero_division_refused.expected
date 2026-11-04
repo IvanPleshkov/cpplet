@@ -1,0 +1,2 @@
+cpplet: cps-interp: division by zero, so not allowed in a constant expression ([expr.const]/5.8) (near 1:55)
+  #0 bad called from 2:26

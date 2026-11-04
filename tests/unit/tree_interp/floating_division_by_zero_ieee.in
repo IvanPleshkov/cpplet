@@ -1,0 +1,19 @@
+template<class T> int check(T zero) {
+    T positive = T(1) / zero;
+    T negative = T(1) / -zero;
+    T same_sign = T(-1) / -zero;
+    T invalid = zero / zero;
+    if (!(positive > T(1e30)) || !(negative < T(-1e30))) return 50;
+    if (positive != same_sign || invalid == invalid) return 51;
+    T both = positive / positive;
+    if (both == both) return 52;
+    T quotient = T(42) / T(2);
+    if (quotient != T(21)) return 53;
+    return 42;
+}
+int main() {
+    if (check(0.0f) != 42) return 54;
+    if (check(0.0) != 42) return 55;
+    if (check(0.0L) != 42) return 56;
+    return 42;
+}

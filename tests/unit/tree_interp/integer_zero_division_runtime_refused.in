@@ -1,0 +1,1 @@
+int main() { int zero = 0; return 42 / zero; }

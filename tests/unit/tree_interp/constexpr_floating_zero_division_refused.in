@@ -1,0 +1,3 @@
+constexpr double bad() { double z = 0.0; return 1.0 / z; }
+constexpr double value = bad();
+int main() { return 42; }
