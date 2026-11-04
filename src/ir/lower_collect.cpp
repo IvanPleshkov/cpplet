@@ -3170,6 +3170,7 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             // #691 — a `constexpr` global's initializer is manifestly
             // constant-evaluated ([expr.const]/20).
             gv->is_constexpr = d->is_constexpr;
+            gv->is_constinit = d->is_constinit;
             // A namespace-scope DEFINITION reached by this walk — a plain
             // global, an out-of-line static data member of a plain class
             // or of an explicit specialisation — is ordered by its

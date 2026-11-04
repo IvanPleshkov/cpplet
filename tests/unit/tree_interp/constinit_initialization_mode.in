@@ -1,0 +1,20 @@
+constexpr int mode() { if consteval { return 40; } else { return 50; } }
+constinit int global = mode();
+thread_local constinit int tls = mode();
+struct Box { int x; constexpr Box() : x(mode()) {} };
+constinit Box object;
+int local() {
+    static constinit int value = mode();
+    static constinit Box box;
+    static thread_local constinit int per_thread = mode();
+    if (value != 40 || box.x != 40 || per_thread != 40) return 51;
+    ++value; ++box.x; ++per_thread;
+    if (mode() != 50) return 52;
+    return 42;
+}
+int main() {
+    if (global != 40 || tls != 40 || object.x != 40) return 53;
+    global += 2; tls += 2; object.x += 2;
+    if (global != 42 || tls != 42 || object.x != 42) return 54;
+    return local();
+}

@@ -1,0 +1,1 @@
+int main() { static constinit double bad = 1.0 / 0.0; return 42; }

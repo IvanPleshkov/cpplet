@@ -714,6 +714,7 @@ struct Ctrl {
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
         KResumeUnwind, KThrow, KPopException, KUnbindTemps, KCtorProgress,
+        KRestoreConstantEvaluation,
         // frame markers
         FActivation, FScope, FLoop, FTry, FContract,
     } tag;
@@ -1571,7 +1572,8 @@ private:
             // sub-Machine spawned from a constant evaluation inherits
             // the parent's mode.
             const bool constant =
-                g->is_constexpr || const_evaluable_init(*g->init, true);
+                g->is_constexpr || g->is_constinit
+                || const_evaluable_init(*g->init, true);
             if (constant) sub.set_constant_evaluation(true);
             // #2325 — a namespace-scope initialiser is a binding point
             // like any other: the global holds a value of ITS type.
@@ -1587,7 +1589,7 @@ private:
                 // run's convention applies. The initialiser has no side
                 // effects to repeat (literals, arithmetic, constexpr
                 // calls), so evaluating it again is safe.
-                if (g->is_constexpr || !constant
+                if (g->is_constexpr || g->is_constinit || !constant
                     || std::string_view(e.what()).find(
                            "in a constant expression") == std::string_view::npos)
                     throw;
@@ -1624,6 +1626,7 @@ private:
         if (g && g->init
             && h.thread_local_global_inited_.insert(g).second) {
             Machine sub(*this, Nested{});
+            if (g->is_constinit) sub.set_constant_evaluation(true);
             Value v = narrow_arith(sub.eval_standalone(*g->init), g->type);
             if (v.type) cell->type = v.type;
             // #452 — the cell is freshly default-constructed, so this
@@ -5450,6 +5453,9 @@ private:
                     unwinding_ = true;
                     ++uncaught_count_;
                     break;
+                case Ctrl::KRestoreConstantEvaluation:
+                    const_eval_ = c.flag;
+                    break;
                 case Ctrl::KPopException:
                     // #1149 — the handler completed; the exception
                     // object dies with it ([except.throw]/4).
@@ -5687,6 +5693,11 @@ private:
                 } else {
                     boom("break/continue/goto escaped its function");
                 }
+                break;
+            case Ctrl::KRestoreConstantEvaluation:
+                const_eval_ = c.flag;
+                if (uw_.kind == Unwind::Throw)
+                    boom("constinit initializer is not a constant expression");
                 break;
             case Ctrl::KPopException:
                 // Leaving a handler abnormally — `return` out of a
@@ -6197,6 +6208,12 @@ private:
 
     void exec_stmt(const IrNode& n) {
         if (ctor_progress_blocks(n)) return;
+        if (n.requires_constant_init) {
+            Ctrl restore = mk(Ctrl::KRestoreConstantEvaluation);
+            restore.flag = const_eval_;
+            push(std::move(restore));
+            const_eval_ = true;
+        }
         switch (n.kind) {
             case IrKind::Block: {
                 for (const auto& c : n.cleanup) if (c) clear_ctor_progress(*c);

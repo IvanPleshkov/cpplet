@@ -1,0 +1,2 @@
+thread_local constinit double bad = 1.0 / 0.0;
+int main() { return bad > 0 ? 42 : 50; }

@@ -1100,6 +1100,8 @@ struct IrNodePayload {
     // initializers in place, and evaluating twice duplicates their
     // side effects.
     bool ctor_init_storage = false;
+    // The whole local constinit declaration, including class construction.
+    bool requires_constant_init = false;
 };
 
 struct IrNode : IrNodePayload {
@@ -1600,6 +1602,8 @@ struct GlobalVar {
     // constant-evaluated, so the sub-Machine that computes it runs in
     // constant-evaluation mode.
     bool is_constexpr = false;
+    // constinit requires constant initialization without making the object const.
+    bool is_constinit = false;
     // [basic.start.dynamic]/2 — a non-inline, non-templated namespace-
     // scope definition (`Lowerer::collect_globals_inner`): its dynamic
     // initialisation, if any, is ORDERED by definition position.

@@ -149,6 +149,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             bool has_static_kw = false;
             bool has_thread_local_kw = false;
             bool has_constexpr_kw = false;
+            bool has_constinit_kw = false;
             if (!n.children.empty()) {
                 for (std::size_t k = n.children.size(); k > 0; --k) {
                     if (n.children[k - 1]
@@ -162,6 +163,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     if (c->keyword_id == KeywordId::Static) has_static_kw = true;
                     if (c->keyword_id == KeywordId::ThreadLocal) has_thread_local_kw = true;
                     if (c->keyword_id == KeywordId::Constexpr) has_constexpr_kw = true;
+                    if (c->keyword_id == KeywordId::Constinit) has_constinit_kw = true;
                 }
             }
             if (w) {
@@ -234,6 +236,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     && out->var_ref) {
                     out->var_ref->is_constexpr = true;
                 }
+                if (has_constinit_kw && out)
+                    out->requires_constant_init = true;
             } else {
                 out = make_node(IrKind::Block, n);
             }

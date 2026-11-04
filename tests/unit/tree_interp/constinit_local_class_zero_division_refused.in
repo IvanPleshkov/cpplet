@@ -1,0 +1,2 @@
+struct S { double x; constexpr S(double z) : x(1.0 / z) {} };
+int main() { static constinit S bad(0.0); return 42; }
