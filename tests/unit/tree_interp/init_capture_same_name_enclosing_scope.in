@@ -1,0 +1,24 @@
+template<class T> int from_template(T value) {
+    auto f = [value = value] { return value; };
+    return f();
+}
+struct Member {
+    int n = 5;
+    int read() { auto f = [n = n] { return n; }; return f(); }
+};
+int main() {
+    int a = 40; char c = 2;
+    auto f = [a = a, c = c] { return a + c; };
+    if (f() != 42) return 50;
+    auto ref = [&a = a]() { a += 2; };
+    ref();
+    if (a != 42) return 51;
+    auto sibling = [a = a + 1, b = a] { return a - b; };
+    if (sibling() != 1) return 52;
+    auto nested = [a = [&a] { return a; }()] { return a; };
+    if (nested() != 42) return 53;
+    if (from_template(42) != 42) return 54;
+    Member m;
+    if (m.read() != 5) return 55;
+    return 42;
+}

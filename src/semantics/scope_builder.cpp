@@ -1438,7 +1438,10 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
                                                   inner, &cap);
             d->location = cap.start_loc;
             if (cap.children.size() >= 2) {
-                // Walk the init expression in the enclosing scope.
+                // Preserve the initializer's enclosing scope for later
+                // generic resolver walks, including a single NameRef.
+                // A scope-introducing initializer may override this in visit.
+                st.bind_node_scope(cap.children[1].get(), parent);
                 visit(st, *cap.children[1], parent);
             }
         }

@@ -56,3 +56,5 @@
 - Lambda parsing preserves `mutable`; closure synthesis marks an implicit-object `operator()` const unless mutable/static (#2111). Bare capture members read the closure function cv through the shared implicit-object ranker, while written `this` keeps its enclosing-object interpretation. Const mutation validation exempts reference members, including by-reference captures.
 
 - Primary and per-instance closure builders share `lambda_call_operator_is_const`. The instance builder preserves `noexcept` on its function node and stamps const/noexcept on the function declaration so callable-object overload resolution agrees with the generated AST.
+
+- Init-capture initializers retain an explicit binding to the enclosing scope in `register_lambda_expr`; the later generic resolver must not resolve `[x = x]` through the capture declaration. Scope-introducing initializers still establish their own nested scopes.
