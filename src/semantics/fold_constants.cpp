@@ -1286,13 +1286,15 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
             const Node* t = arg.children.empty() ? nullptr
                                                 : arg.children[0].get();
             t = t ? nttp_param_builtin(*t) : nullptr;
-            const auto k = t ? int_kind_of(*t) : std::nullopt;
+            if (!t) return std::nullopt;
+            const auto k = int_kind_of(*t);
             return k ? typed(*k) : std::nullopt;
         }
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
             const Node* t = integral_object_type(arg);
-            const auto k = t ? int_kind_of(*t) : std::nullopt;
+            if (!t) return std::nullopt;
+            const auto k = int_kind_of(*t);
             return k ? typed(*k) : std::nullopt;
         }
         case NodeKind::UnaryOp:

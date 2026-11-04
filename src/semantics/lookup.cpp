@@ -560,7 +560,7 @@ static Scope* written_template_id_instance_scope(const Node& written,
     std::string spelled;
     canonical::spell_member_template_owner_prefix(primary, nullptr, spelled);
     auto spell_head = [](const Node& n, std::string& out,
-                         const target::TargetInfo&) {
+                         const target::TargetInfo&) -> bool {
         canonical::spell_head_ns_prefix(n, out);
         out.append(n.text.data(), n.text.size());
         return !n.text.empty();
