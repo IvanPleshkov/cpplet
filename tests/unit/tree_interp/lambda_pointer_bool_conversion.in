@@ -1,0 +1,13 @@
+// #2278: closure -> function pointer -> bool, including a bound temporary.
+int by_value(bool b) { return b ? 1 : 0; }
+int by_ref(const bool& b) { return b ? 1 : 0; }
+int main() {
+    auto l = []() { return 42; };
+    const auto c = l;
+    bool b = l;
+    const bool& r = c;
+    if (!b || !r || by_value(l) != 1 || by_ref(c) != 1) return 50;
+    if (by_ref([] {}) != 1 || !static_cast<bool>(l)) return 51;
+    if (!l || !c) return 52;
+    return 42;
+}

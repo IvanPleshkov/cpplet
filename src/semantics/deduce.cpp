@@ -2249,6 +2249,29 @@ NodePtr synth_function_type(const Declaration& d, const Node& expr) {
     return fnt;
 }
 
+// A non-generic captureless closure has one concrete function-pointer
+// conversion. Unary + and * need that type before auto deduction.
+NodePtr closure_pointer_type(const Node& type, const Node& src,
+                             SymbolTable& st, const Scope* scope,
+                             const InstanceRegistry* registry) {
+    const Declaration* cls = resolve_class_decl_for_type(&type, st, scope, registry);
+    if (!cls || !cls->ast_node
+        || cls->ast_node->lambda_pointer_conversion != LambdaPointerConversion::Available) {
+        return nullptr;
+    }
+    const Scope* body = class_member_scope(cls);
+    const auto* hit = body ? body->find_direct(std::string_view("operator()")) : nullptr;
+    if (!hit || hit->size() != 1 || !(*hit)[0] || (*hit)[0]->is_template) return nullptr;
+    NodePtr ft = synth_function_type(*(*hit)[0], src);
+    if (!ft || type_contains_auto_anchor(*ft->children[0])) return nullptr;
+    auto ptr = std::make_unique<Node>();
+    ptr->kind = NodeKind::PointerType;
+    ptr->start_loc = src.start_loc;
+    ptr->end_loc = src.end_loc;
+    ptr->children.push_back(std::move(ft));
+    return ptr;
+}
+
 // #1983 r2 — copy a non-static member function's own cv / ref
 // qualifiers (FuncDef / FuncDecl: `keyword_id` = Const,
 // `is_volatile_method`, `punct_id` = Amp / LogicalAnd) onto the
@@ -4842,6 +4865,13 @@ NodePtr infer_type(const Node& expr,
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope, registry);
                 if (!o) return nullptr;
+                if (expr.punct_id == PunctuatorId::Plus
+                    || expr.punct_id == PunctuatorId::Star) {
+                    if (NodePtr fp = closure_pointer_type(*o, expr, st, scope, registry)) {
+                        return expr.punct_id == PunctuatorId::Plus
+                            ? std::move(fp) : std::move(fp->children[0]);
+                    }
+                }
                 // `*ptr` → pointee type. ArrayType decays to its
                 // element type via the same path (`*arr` indexes the
                 // first element). Required for function-template arg

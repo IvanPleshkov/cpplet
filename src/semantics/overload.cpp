@@ -9440,7 +9440,10 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
         const Declaration* ac = verdict_class_of(&at);
         if (!pc && !ac) return false;
         if (pc && ac && (pc == ac || is_derived_from(ac, pc))) return false;
-        if (ac && !class_has_no_conversion_function(*ac, 0)) return false;
+        // A closure's sole conversion yields a function pointer, which
+        // cannot reach an unrelated class by a standard conversion.
+        if (ac && !(pc && verdict_is_closure_class(ac))
+            && !class_has_no_conversion_function(*ac, 0)) return false;
         if (pc && !class_has_no_converting_ctor(*pc)) return false;
         why = "no implicit conversion from '" + as + "' to '" + ps + "'";
         return true;
@@ -9474,7 +9477,8 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
     // referent's class where the reference could bind its temporary.
     auto no_udc = [&]() {
         if (const Declaration* ac = verdict_class_of(&at)) {
-            if (!class_has_no_conversion_function(*ac, 0)) return false;
+            if (!(verdict_class_of(&referent) && verdict_is_closure_class(ac))
+                && !class_has_no_conversion_function(*ac, 0)) return false;
         }
         if (can_temp) {
             if (const Declaration* pc = verdict_class_of(&referent)) {

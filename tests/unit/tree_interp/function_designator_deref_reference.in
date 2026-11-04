@@ -1,0 +1,14 @@
+// Function indirection yields a designator, not an object to load.
+int f(int x) { return x; }
+int calls;
+using P = int(*)(int);
+P get() { ++calls; return f; }
+int main() {
+    P p = f;
+    auto& r = *p;
+    auto q = *p;
+    if (r(42) != 42 || q(42) != 42 || (&*p)(42) != 42) return 50;
+    auto& rr = *get();
+    if (calls != 1 || rr(42) != 42) return 52;
+    return 42;
+}

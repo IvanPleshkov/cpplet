@@ -3304,14 +3304,12 @@ private:
                        InitCategory cat = InitCategory::AsWritten,
                        const Function* callee = nullptr,
                        std::size_t param_index = 0);
-    // #1873 — [expr.prim.lambda.closure]/8 at a function-pointer
-    // parameter: a captureless closure argument (a `VarRef` or the
-    // closure's `Construct`) becomes the `FuncAddr` of its
-    // `operator()`, typed `param_t`. Returns null when `arg` is not
-    // such a closure or `param_t` is not `Pointer(Function)`; `arg`
-    // is untouched then. `pass_arg` asks it, so every argument route
-    // (call, constructor, `new`) converts the same way.
-    IrNodePtr closure_to_fn_ptr_arg(const IrNodePtr& arg,
+    // #1873/#2278 — a captureless closure converts to its function
+    // pointer (param_t == nullptr deduces that type), optionally followed
+    // by conversion to bool. On success consumes arg, preserving its
+    // evaluation; on refusal leaves it intact. Reference destinations
+    // bind separately after the referent's conversion.
+    IrNodePtr closure_to_fn_ptr_arg(IrNodePtr& arg,
                                     const TypePtr& param_t,
                                     const Node& src);
     // The D2 table for a class-typed by-value parameter: elision for a
@@ -5035,6 +5033,12 @@ private:
         }
         if (self->kind != TypeKind::Struct || !self->class_def) return expr;
         Class* cls = self->class_def;
+        TypePtr closure_target = dst->kind == TypeKind::Reference ? dst->pointee : dst;
+        if (closure_target && closure_target->kind == TypeKind::Bool) {
+            if (IrNodePtr converted = closure_to_fn_ptr_arg(expr, closure_target, src)) {
+                return converted;
+            }
+        }
         // #2183 — every conversion consumer shares the same negative proof.
         // Keep reporting here, where eager instance-body errors are deferred.
         if (cls->ast_back && cls->ast_back->lambda_pointer_conversion

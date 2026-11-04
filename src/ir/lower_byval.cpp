@@ -161,6 +161,8 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
     Class* cls = self->class_def;
 
     if (target == BuiltinOperand::Bool) {
+        if (IrNodePtr converted = closure_to_fn_ptr_arg(
+                expr, module_->types.bool_t(), src)) return converted;
         // #2160 r3 — [conv.general]/4: contextual conversion to bool IS
         // the direct-initialisation `bool t(e);`, so WHICH conversion
         // function runs is the one pick every other scalar destination
@@ -748,14 +750,17 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
     return to_rvalue(std::move(arg));
 }
 
-IrNodePtr Lowerer::closure_to_fn_ptr_arg(const IrNodePtr& arg,
+IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
                                          const TypePtr& param_t,
                                          const Node& src) {
     TypePtr target = param_t;
     if (target && target->kind == TypeKind::Reference) target = target->pointee;
-    if (!arg || arg->kind == IrKind::Placeholder || !target
-        || target->kind != TypeKind::Pointer || !target->pointee
-        || target->pointee->kind != TypeKind::Function) return nullptr;
+    const bool to_bool = target && target->kind == TypeKind::Bool;
+    if (!arg || arg->kind == IrKind::Placeholder) return nullptr;
+    if (target && !to_bool && (target->kind != TypeKind::Pointer
+        || !target->pointee || target->pointee->kind != TypeKind::Function)) {
+        return nullptr;
+    }
     TypePtr source = arg->type;
     if (source && source->kind == TypeKind::Reference) source = source->pointee;
     if (!source || source->kind != TypeKind::Struct || !source->class_def
@@ -767,20 +772,37 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(const IrNodePtr& arg,
         report_lowering_error(diag_loc(src), reason);
         return placeholder(src, reason);
     }
-    if (param_t->kind != TypeKind::Pointer
-        || !callable_select::closure_has_function_pointer_conversion(source->class_def)
-        || (arg->kind != IrKind::VarRef && arg->kind != IrKind::Construct)) {
+    // Reference destinations must go through pass_arg/bind_ref after
+    // the referent conversion, rather than bypassing reference binding.
+    if ((param_t && param_t->kind == TypeKind::Reference)
+        || !callable_select::closure_has_function_pointer_conversion(source->class_def)) {
         return nullptr;
     }
     bool ambig = false;
     Function* method = find_method(source->class_def,
                                    std::string_view("operator()"), ambig,
                                    /*receiver_is_const=*/false);
-    if (!method) return nullptr;
+    if (!method || ((!target || to_bool) && method->is_template_instance)) return nullptr;
     auto out = make_node(IrKind::FuncAddr, src);
     out->callee = method;
-    out->type = param_t;
-    return out;
+    if (!target || to_bool) {
+        std::vector<TypePtr> params;
+        const std::size_t first = method->is_static ? 0 : 1;
+        for (std::size_t i = first; i < method->params.size(); ++i) {
+            params.push_back(method->params[i]->type);
+        }
+        out->type = module_->types.pointer_to(
+            module_->types.function_of(method->return_type, std::move(params)));
+    } else {
+        out->type = target;
+    }
+    if (to_bool) {
+        auto cv = make_node(IrKind::Convert, src);
+        cv->type = target;
+        cv->children.push_back(std::move(out));
+        out = std::move(cv);
+    }
+    return sequence_static_receiver(src, std::move(out), std::move(arg));
 }
 
 namespace {

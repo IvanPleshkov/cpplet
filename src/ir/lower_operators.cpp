@@ -2854,7 +2854,17 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     // any side-effect like a Materialize), lower once and reuse.
     IrNodePtr operand_cached;
     auto get_operand = [&]() -> IrNodePtr {
-        if (!operand_cached) operand_cached = lower_expr(*n.children[0]);
+        if (!operand_cached) {
+            operand_cached = lower_expr(*n.children[0]);
+            if (!target && (n.punct_id == PunctuatorId::Plus
+                || n.punct_id == PunctuatorId::Star
+                || n.punct_id == PunctuatorId::LogicalNot)) {
+                if (IrNodePtr fp = closure_to_fn_ptr_arg(
+                        operand_cached, nullptr, *n.children[0])) {
+                    operand_cached = std::move(fp);
+                }
+            }
+        }
         return std::move(operand_cached);
     };
     if (target) {
@@ -3007,6 +3017,13 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         }
         return operand;
     }
+    if (op == UnOp::AddrOf && operand && operand->type
+        && operand->type->kind == TypeKind::Function) {
+        TypePtr function = operand->type;
+        operand = to_rvalue(std::move(operand));
+        operand->type = module_->types.pointer_to(function);
+        return operand;
+    }
     // #2220: a function reference's slot stores the function pointer value
     // through the usual reference binding. Its address is that function,
     // not the address of the slot used to carry the binding.
@@ -3096,6 +3113,15 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (operand_t && operand_t->kind == TypeKind::Reference
         && operand_t->pointee)
         operand_t = operand_t->pointee;
+    // A function designator has no object storage to dereference. Its
+    // carrier is the function pointer itself (also used by FuncAddr).
+    if (op == UnOp::Deref && operand_t
+        && operand_t->kind == TypeKind::Pointer && operand_t->pointee
+        && operand_t->pointee->kind == TypeKind::Function) {
+        operand = to_rvalue(std::move(operand));
+        operand->type = operand_t->pointee;
+        return operand;
+    }
     if ((op == UnOp::Neg || op == UnOp::BitNot) && operand_t
         && promoted_int_type(module_->types, module_->target.info, operand_t)
                != operand_t) {

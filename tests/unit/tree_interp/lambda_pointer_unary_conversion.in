@@ -1,0 +1,16 @@
+// #2278: infer the pointer/function type before deducing auto.
+auto global = [](int x) { return x; };
+int calls;
+auto& get() { ++calls; return global; }
+int main() {
+    auto fp = +global;
+    auto& fr = *global;
+    if (fp(42) != 42 || fr(42) != 42) return 50;
+    auto p = +get();
+    if (calls != 1 || p(42) != 42) return 51;
+    auto& r = *get();
+    if (calls != 2 || r(42) != 42) return 52;
+    auto q = +([](int x) { return x + 1; });
+    if (q(41) != 42) return 53;
+    return 42;
+}

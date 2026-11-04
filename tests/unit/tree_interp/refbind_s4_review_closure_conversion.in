@@ -5,9 +5,7 @@
 // lowered closure class as having NO conversion function and reported
 // "no matching function" / "no viable 'operator+'"; it now treats every
 // closure as convertible and stays silent. The program is valid; g++
-// -std=c++23 returns 42. It is skipped until cpplet lowers the closure's
-// pointer conversion in these contexts (it returns 50, or traps on the
-// unary operators).
+// -std=c++23 returns 42. #2278 now applies the pointer conversion.
 struct Z {};
 int operator+(const Z&) { return 1; }
 int operator*(const Z&) { return 1; }

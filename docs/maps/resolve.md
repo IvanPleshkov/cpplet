@@ -91,3 +91,5 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 - Member operators and named/expression functor calls rank the implicit object with `expression_object_arg` and `object_param_rank`, shared with ordinary member calls (#2260). Instance retries and unevaluated named functor calls use the same receiver cv/category; unknown receivers retain the older fallback. Cast callees enter expression-object resolution.
 
 - Qualified receiver cv reads a pin on the whole QualifiedName as well as its leaf; `substitute_member_ret` normalizes the receiver with `infer_operand_type` before binding the owning class parameters (#2260 follow-up). This keeps `*std::move(ns::Box<T>)` concrete through alias-template return spellings.
+
+- Captureless non-generic closures supply their operator() function type to unary +/* inference (#2278). The no-conversion proof recognizes that a closure’s function-pointer conversion cannot reach an unrelated class through a standard conversion, while retaining the destination constructor check.

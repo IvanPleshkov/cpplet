@@ -1,0 +1,10 @@
+// A real exact-match user operator still wins over pointer conversion.
+auto l = [] { return 1; };
+using L = decltype(l);
+int operator+(const L&) { return 42; }
+int operator*(const L&) { return 42; }
+bool operator!(const L&) { return true; }
+int main() {
+    if (+l != 42 || *l != 42 || !l != true) return 50;
+    return 42;
+}

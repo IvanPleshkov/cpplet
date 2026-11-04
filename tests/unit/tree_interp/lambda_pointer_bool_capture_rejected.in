@@ -1,0 +1,6 @@
+// A capture default disables function-pointer conversion even if unused.
+int main() {
+    auto l = [=] {};
+    bool b = l;
+    return b;
+}

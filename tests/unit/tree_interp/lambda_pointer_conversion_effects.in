@@ -1,0 +1,14 @@
+// The closure expression is evaluated once even though its conversion
+// produces a function address independent of the closure object's value.
+int calls;
+auto make() { ++calls; return [](int x) { return x; }; }
+int take(int (*p)(int)) { return p(42); }
+int yes(const bool& b) { return b ? 42 : 50; }
+int main() {
+    if (take(make()) != 42 || calls != 1) return 51;
+    if (yes(make()) != 42 || calls != 2) return 52;
+    auto p = +make();
+    if (p(42) != 42 || calls != 3) return 53;
+    if (!make() || calls != 4) return 54;
+    return 42;
+}

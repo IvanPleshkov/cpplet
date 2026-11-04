@@ -1,1 +1,0 @@
-#2278 (S4 review B2, #2273) — the IR does not apply a captureless closure's conversion to a function pointer at a bool parameter or under unary + * ! (returns 50 / traps). The S4 verdict is silent here by construction (closures count as convertible). Delete this file when the conversion lowers.
