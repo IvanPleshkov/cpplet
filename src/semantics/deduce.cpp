@@ -771,7 +771,10 @@ const Node* type_slot_of(const Declaration& d) {
     if (n.kind == NodeKind::VarDecl
         || n.kind == NodeKind::ParamDecl
         || n.kind == NodeKind::FieldDecl
-        || n.kind == NodeKind::BitFieldDecl) {
+        || n.kind == NodeKind::BitFieldDecl
+        // A non-type template parameter has a declared type even while
+        // its value is dependent. auto x = N can deduce that type now.
+        || n.kind == NodeKind::TemplateNonTypeParam) {
         if (!n.children.empty()) return n.children[0].get();
     }
     return nullptr;

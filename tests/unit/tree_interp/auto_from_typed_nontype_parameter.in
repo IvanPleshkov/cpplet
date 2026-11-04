@@ -1,0 +1,35 @@
+template<class T, class U> struct same { static const bool value = false; };
+template<class T> struct same<T, T> { static const bool value = true; };
+template<int N> int integer() {
+    auto x = N;
+    constexpr bool result = same<decltype(x), int>::value;
+    return result && x == N ? 42 : 50;
+}
+template<unsigned N> int unsigned_integer() {
+    auto x = N;
+    return same<decltype(x), unsigned>::value ? 42 : 51;
+}
+template<long N> int long_integer() {
+    auto x = N;
+    return same<decltype(x), long>::value ? 42 : 52;
+}
+template<long long N> int wide_integer() {
+    auto x = N;
+    return same<decltype(x), long long>::value ? 42 : 53;
+}
+template<short N> int narrow_integer() {
+    auto x = N;
+    return same<decltype(x), short>::value ? 42 : 54;
+}
+template<int* P> int pointer() {
+    auto x = P;
+    return same<decltype(x), int*>::value && *x == 42 ? 42 : 55;
+}
+int value = 42;
+int main() {
+    if (integer<3>() != 42 || unsigned_integer<3>() != 42) return 56;
+    if (long_integer<3>() != 42 || wide_integer<3>() != 42) return 57;
+    if (narrow_integer<3>() != 42) return 58;
+    if (pointer<&value>() != 42) return 59;
+    return 42;
+}
