@@ -1,0 +1,17 @@
+template<class T> auto make_value(T value) {
+    return [value]() noexcept { return value; };
+}
+template<class F> auto wrap(F f) {
+    return [f]() { return f(); };
+}
+template<class T> auto make_counter(T value) {
+    return [value]() mutable { return ++value; };
+}
+int main() {
+    const auto value = make_value(42);
+    if (wrap(value)() != 42) return 50;
+    if (!noexcept(value())) return 51;
+    auto counter = make_counter(40);
+    if (counter() != 41 || counter() != 42) return 52;
+    return 42;
+}

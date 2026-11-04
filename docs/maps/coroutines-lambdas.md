@@ -54,3 +54,5 @@
 - **Trailing lambda constraints (#1608):** `LambdaExpr` stores the optional return type and `RequiresClause` before the final body. `inspect_lambda` separates these slots; `build_closure_class` copies the clause onto the synthesized call operator, where ordinary constraint deduction evaluates it (including `sizeof` of a deduced parameter).
 
 - Lambda parsing preserves `mutable`; closure synthesis marks an implicit-object `operator()` const unless mutable/static (#2111). Bare capture members read the closure function cv through the shared implicit-object ranker, while written `this` keeps its enclosing-object interpretation. Const mutation validation exempts reference members, including by-reference captures.
+
+- Primary and per-instance closure builders share `lambda_call_operator_is_const`. The instance builder preserves `noexcept` on its function node and stamps const/noexcept on the function declaration so callable-object overload resolution agrees with the generated AST.

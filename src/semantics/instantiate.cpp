@@ -6687,8 +6687,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // operator(): (auto-return-type, OperatorName "()", ParamList, Body).
     auto op_fd = std::make_unique<Node>();
     op_fd->kind = NodeKind::FuncDef;
-    op_fd->keyword_id = KeywordId::Const;   // closure operator() is const
-                                              // by default (no `mutable`).
+    if (lambda_call_operator_is_const(le)) op_fd->keyword_id = KeywordId::Const;
+    op_fd->is_noexcept = le.is_noexcept;
     op_fd->start_loc = le.start_loc;
     op_fd->end_loc = le.end_loc;
     // The explicit return type (`[]() -> long`) rides along, as in
@@ -6806,9 +6806,11 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // `operator()` via the callable-object dispatch — that path
     // walks the closure's class scope, so the method has to be
     // registered there for IR lookup.
-        st.make_declaration(st.intern("operator()"),
+        Declaration* op_decl = st.make_declaration(st.intern("operator()"),
                              DeclKind::Function,
                              class_scope, op_fd_for_decl);
+        op_decl->is_const_method = op_fd_for_decl->keyword_id == KeywordId::Const;
+        op_decl->is_noexcept = op_fd_for_decl->is_noexcept;
         // The lowering of operator()'s body reads `current_scope_`
         // via `scope_for(fn_ast)` — without a bound scope it falls
         // through to a "no enclosing scope" placeholder. Build a

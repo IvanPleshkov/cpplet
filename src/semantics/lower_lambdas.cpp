@@ -8,6 +8,18 @@
 #include <utility>
 #include <vector>
 
+bool lambda_call_operator_is_const(const Node& lambda) {
+    if (lambda.keyword_id == KeywordId::Mutable
+        || lambda.keyword_id == KeywordId::Static) return false;
+    for (const auto& child : lambda.children) {
+        if (child && child->kind == NodeKind::ParamList) {
+            return child->children.empty() || !child->children.front()
+                || child->children.front()->keyword_id != KeywordId::This;
+        }
+    }
+    return true;
+}
+
 LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda) {
     using Result = LambdaPointerConversion;
     if (lambda.kind != NodeKind::LambdaExpr || lambda.children.empty()
@@ -614,8 +626,7 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     // #2111 — [expr.prim.lambda.closure]: an implicit-object call
     // operator is const unless the lambda is mutable. Carry that cv
     // on the ordinary function node so lookup and lowering agree.
-    if (!self_decl && le.keyword_id != KeywordId::Mutable
-        && le.keyword_id != KeywordId::Static) {
+    if (lambda_call_operator_is_const(le)) {
         fd->keyword_id = KeywordId::Const;
     }
     fd->start_loc = le.start_loc;
