@@ -2,6 +2,8 @@
 
 ## Entry points & flow
 
+- `bind_ref` applies array-to-pointer conversion before binding a pointer reference (#2100), including reference-returning calls and comma/conditional arrays. It materializes the pointer, while array-reference destinations and `SameObject` casts retain direct binding.
+
 - Special-member synthesis accounts for user-declared assignment operators when declaring constructors (#2288): move assignment deletes the implicit copy constructor; either assignment suppresses the implicit move. Deleted candidates propagate through bases and member arrays using the existing subobject scan.
 
 - Explicitly defaulted default constructors keep an empty synthesized body when no subobject needs a call (#2287). This preserves a callable constructor for enclosing classes and shares their usual NSDMI route.

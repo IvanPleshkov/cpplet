@@ -4285,6 +4285,21 @@ private:
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src,
                        RefBind how = RefBind::Initialise) {
         if (!expr) return expr;
+        // #2100 — a pointer reference binds a temporary pointer after
+        // array-to-pointer conversion, never the array object's storage.
+        // Do this before the direct lvalue/reference-return binding arms;
+        // reference-to-array destinations and same-object casts keep them.
+        TypePtr source_type = expr->type;
+        if (source_type && source_type->kind == TypeKind::Reference) {
+            source_type = source_type->pointee;
+        }
+        if (how == RefBind::Initialise && ref_type
+            && ref_type->kind == TypeKind::Reference && ref_type->pointee
+            && ref_type->pointee->kind == TypeKind::Pointer
+            && source_type && source_type->kind == TypeKind::Array) {
+            return bind_ref(decay_array_to_pointer(std::move(expr)),
+                            ref_type, src, how);
+        }
         const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);

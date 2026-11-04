@@ -1,0 +1,11 @@
+// #2100: array arguments decay before binding vector's pointer parameter.
+#include <vector>
+int main() {
+    char buf[4] = "ab";
+    std::vector<const char*> v;
+    v.push_back(buf);
+    if (v[0] != buf || v[0][1] != 'b') return 50;
+    buf[1] = 'c';
+    if (v[0][1] != 'c') return 51;
+    return 42;
+}

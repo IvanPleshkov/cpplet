@@ -1,0 +1,15 @@
+// #2100: constructors and member operators use the same reference binder.
+struct Holder {
+    const char* p;
+    Holder(const char* const& q): p(q) {}
+    int operator()(const char* const& q) { return p == q ? 42 : 50; }
+};
+int read_row(int (*const& p)[3]) { return p[1][2]; }
+int main() {
+    char a[4] = "ab";
+    Holder h(a);
+    if (h.p != a || h(a) != 42) return 50;
+    int rows[2][3] = {{0, 1, 2}, {3, 4, 42}};
+    if (read_row(rows) != 42) return 51;
+    return 42;
+}

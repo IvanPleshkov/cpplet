@@ -1,0 +1,15 @@
+// #2100: decay comma/conditional array glvalues once; preserve array refs.
+int calls = 0;
+int tick() { ++calls; return 0; }
+int read(char* const& p) { return p[1] == 'b' ? 42 : 50; }
+int main() {
+    char a[4] = "ab", b[4] = "xy";
+    if (read((tick(), a)) != 42 || calls != 1) return 50;
+    if (read(tick() ? b : a) != 42 || calls != 2) return 51;
+    char* const& p = static_cast<char(&&)[4]>(a);
+    if (p != a || p[1] != 'b') return 52;
+    char (&ref)[4] = a;
+    ref[1] = 'c';
+    if (a[1] != 'c' || sizeof(ref) != sizeof(a)) return 53;
+    return 42;
+}

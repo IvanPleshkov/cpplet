@@ -1,0 +1,19 @@
+// #2100: bind a converted pointer temporary, not the array storage.
+char data[4] = "ab";
+int calls = 0;
+char (&source())[4] { ++calls; return data; }
+int read(const char* const& p) { return p[1] == 'b' ? 42 : 50; }
+int rread(const char*&& p) { return p[1] == 'b' ? 42 : 50; }
+int main() {
+    char a[4] = "ab";
+    char* const& p = a;
+    if (p != a || p[1] != 'b') return 50;
+    if (read(a) != 42 || rread(a) != 42) return 51;
+    char (&ar)[4] = a;
+    if (read(ar) != 42 || read(source()) != 42 || calls != 1) return 52;
+    const char* const& q = source();
+    if (q != data || q[1] != 'b' || calls != 2) return 53;
+    int (*fp)(const char* const&) = read;
+    if (fp(a) != 42) return 54;
+    return 42;
+}
