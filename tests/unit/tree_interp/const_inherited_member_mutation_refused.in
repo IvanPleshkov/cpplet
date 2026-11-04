@@ -1,0 +1,1 @@
+struct B{int n;};struct D:B{int f()const{n=42;return n;}};int main(){D d;return d.f();}

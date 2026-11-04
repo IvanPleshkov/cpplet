@@ -1,0 +1,1 @@
+struct X{int n=0;int f()const{auto l=[this]{auto inner=[this]{n=42;};inner();};l();return n;}};int main(){X x;return x.f();}

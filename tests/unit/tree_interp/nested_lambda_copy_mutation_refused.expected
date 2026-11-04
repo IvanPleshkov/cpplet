@@ -1,0 +1,1 @@
+<unknown>:1:46: error: cannot assign to member 'n' from a const member function

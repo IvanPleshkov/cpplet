@@ -1,0 +1,40 @@
+// Closure constness does not make a captured outer this pointer's object const.
+struct Counter {
+    int value = 0;
+    int run() {
+        auto first = [this] {
+            auto inner = [this] { value = 20; };
+            inner();
+        };
+        first();
+        auto second = [&] {
+            auto inner = [this] { this->value += 22; };
+            inner();
+        };
+        second();
+        return value;
+    }
+};
+struct Base { int value = 0; };
+struct Derived : Base {
+    int run() {
+        auto outer = [this] {
+            auto inner = [this] { value = 42; };
+            inner();
+        };
+        outer();
+        return value;
+    }
+};
+int main() {
+    Counter counter;
+    Derived derived;
+    if (counter.run() != 42) return 50;
+    if (derived.run() != 42) return 51;
+    auto copy = [value = 0]() mutable {
+        auto inner = [&] { value = 42; };
+        inner();
+        return value;
+    };
+    return copy();
+}

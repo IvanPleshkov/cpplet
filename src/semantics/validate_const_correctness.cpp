@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -152,6 +153,39 @@ struct Checker {
         return res.candidates[0];
     }
 
+    // Constness belongs to the implicit object that owns this member.
+    // A closure's const operator() does not make its captured outer this
+    // const. Follow the same lexical closure edge as lookup, and match the
+    // declaration through the class-only member set before reading cv.
+    bool member_object_is_const(const Declaration& member, Scope* from) const {
+        LambdaEdgeWalk edge;
+        for (const Scope* scope = from; scope; scope = edge.next(scope)) {
+            if (edge.skips(scope) || scope->kind != ScopeKind::Function) continue;
+            const Node* fn = scope->ast_node;
+            if (!fn || (fn->kind != NodeKind::FuncDef
+                        && fn->kind != NodeKind::CtorDef
+                        && fn->kind != NodeKind::DtorDef)) continue;
+            const Scope* owner = scope->parent;
+            while (owner && owner->kind == ScopeKind::TemplateParams) {
+                owner = owner->parent;
+            }
+            if (!owner || owner->kind != ScopeKind::Class) continue;
+            std::vector<Declaration*> members;
+            class_own_member_set(owner, member.name, members);
+            bool ambiguous = false;
+            bool undecided = false;
+            if (members.empty() && owner->owning_decl) {
+                collect_class_base_members(owner->owning_decl, member.name,
+                                           members, ambiguous, &undecided);
+            }
+            if (ambiguous || undecided || members.size() != 1
+                || members[0] != &member) continue;
+            return fn->kind == NodeKind::FuncDef
+                && fn->keyword_id == KeywordId::Const;
+        }
+        return false;
+    }
+
     // The mutated entity of an assignment / `++` / `--`, when it is a
     // bare identifier or `this->m`. Every other target shape (member of
     // another object, subscript, dereference, call result, cast) is
@@ -221,6 +255,7 @@ struct Checker {
         // the now correctly const-qualified closure call operator.
         const auto category = value_category::return_type_category(type);
         if (!deduced_mutations_only && in_const_method && is_data_member(*d)
+            && member_object_is_const(*d, s)
             && category != value_category::OpCallCategory::LValue
             && category != value_category::OpCallCategory::XValue) {
             diag.error(loc_of(*name),

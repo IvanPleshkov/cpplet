@@ -1,0 +1,1 @@
+int main(){int n=0;auto l=[n]{auto inner=[&]{n=42;};inner();return n;};return l();}
