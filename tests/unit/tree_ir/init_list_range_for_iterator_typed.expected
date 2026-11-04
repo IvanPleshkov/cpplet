@@ -1,14 +1,14 @@
 (Module
-  (Class max_align_t
+  (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Class W<int>
     (Field v (Int int))
     (Methods ~W<int>))
-  (Class initializer_list<W<int>*>
+  (Class std::initializer_list<W<int>*>
     (Field begin_ (Pointer (Pointer (Struct W<int>))))
     (Field size_ (Int unsigned long))
-    (Methods initializer_list<W<int>*> size begin end initializer_list<W<int>*> ~initializer_list<W<int>*>))
+    (Methods std::initializer_list<W<int>*> size begin end std::initializer_list<W<int>*> ~std::initializer_list<W<int>*>))
   (Function operator|= constexpr
     (Returns (Reference (Int unsigned char)))
     (Param l (Reference (Int unsigned char)))
@@ -130,7 +130,7 @@
     (Local a (Struct W<int>))
     (Local b (Struct W<int>))
     (Local s (Int int))
-    (Local __range_1 (Struct initializer_list<W<int>*>))
+    (Local __range_1 (Struct std::initializer_list<W<int>*>))
     (Local __il_arr (Array (Pointer (Struct W<int>)) 2))
     (Local __it_1 (Pointer (Pointer (Struct W<int>))))
     (Local __end_1 (Pointer (Pointer (Struct W<int>))))
@@ -167,7 +167,7 @@
             (VarDecl __range_1)
             (ExprStmt
               (Assign
-                (FieldAccess initializer_list<W<int>*>.begin_
+                (FieldAccess std::initializer_list<W<int>*>.begin_
                   (VarRef __range_1))
                 (UnaryOp AddrOf
                   (Subscript
@@ -175,7 +175,7 @@
                     (IntConst 0)))))
             (ExprStmt
               (Assign
-                (FieldAccess initializer_list<W<int>*>.size_
+                (FieldAccess std::initializer_list<W<int>*>.size_
                   (VarRef __range_1))
                 (IntConst 2))))
           (VarDecl __it_1
@@ -228,7 +228,7 @@
                       (VarRef __cr_1)))))))
           (Cleanup
             (ExprStmt
-              (Call ~initializer_list<W<int>*>
+              (Call ~std::initializer_list<W<int>*>
                 (UnaryOp AddrOf
                   (VarRef __range_1))))))
         (Return
@@ -264,34 +264,34 @@
             (Call ~W<int>
               (UnaryOp AddrOf
                 (VarRef w))))))))
-  (Function initializer_list<W<int>*>::begin constexpr
+  (Function std::initializer_list<W<int>*>::begin constexpr
     (Returns (Pointer (Pointer (Struct W<int>))))
-    (Param this (Pointer (Struct initializer_list<W<int>*>)))
+    (Param this (Pointer (Struct std::initializer_list<W<int>*>)))
     (Body
       (Block
         (Return
           (LValueToRValue
-            (FieldAccess initializer_list<W<int>*>.begin_
+            (FieldAccess std::initializer_list<W<int>*>.begin_
               (UnaryOp Deref
                 (VarRef this))))))))
-  (Function initializer_list<W<int>*>::end constexpr
+  (Function std::initializer_list<W<int>*>::end constexpr
     (Returns (Pointer (Pointer (Struct W<int>))))
-    (Param this (Pointer (Struct initializer_list<W<int>*>)))
+    (Param this (Pointer (Struct std::initializer_list<W<int>*>)))
     (Body
       (Block
         (Return
           (BinaryOp Add
             (LValueToRValue
-              (FieldAccess initializer_list<W<int>*>.begin_
+              (FieldAccess std::initializer_list<W<int>*>.begin_
                 (UnaryOp Deref
                   (VarRef this))))
             (LValueToRValue
-              (FieldAccess initializer_list<W<int>*>.size_
+              (FieldAccess std::initializer_list<W<int>*>.size_
                 (UnaryOp Deref
                   (VarRef this)))))))))
-  (Function max_align_t::~max_align_t
+  (Function std::max_align_t::~max_align_t
     (Returns (Void))
-    (Param this (Pointer (Struct max_align_t)))
+    (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
   (Function W<int>::~W<int>
@@ -299,8 +299,8 @@
     (Param this (Pointer (Struct W<int>)))
     (Body
       (Block)))
-  (Function initializer_list<W<int>*>::~initializer_list<W<int>*>
+  (Function std::initializer_list<W<int>*>::~std::initializer_list<W<int>*>
     (Returns (Void))
-    (Param this (Pointer (Struct initializer_list<W<int>*>)))
+    (Param this (Pointer (Struct std::initializer_list<W<int>*>)))
     (Body
       (Block))))

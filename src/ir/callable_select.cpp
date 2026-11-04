@@ -1669,9 +1669,10 @@ bool closure_matches_function_type(const Class* cls, const Type* fnt) {
 // Class* to compare against from here.
 bool is_initializer_list_type(const Type* t) {
     if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
-    return t && t->kind == TypeKind::Struct && t->class_def
-           && t->class_def->name.size() >= 17
-           && t->class_def->name.substr(0, 17) == "initializer_list<";
+    if (!t || t->kind != TypeKind::Struct || !t->class_def) return false;
+    const std::string_view name = t->class_def->name;
+    return name.substr(0, 22) == "std::initializer_list<"
+        || name.substr(0, 17) == "initializer_list<";
 }
 
 // #797 — the element type E of an `initializer_list<E>`, read off the

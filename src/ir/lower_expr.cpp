@@ -459,7 +459,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         // strictly better than a silent wrong object.
                         Class* bc_cls = nullptr;
                         for (const auto& c : module_->classes) {
-                            if (c && c->name == "bad_cast") {
+                            if (c && c->name == "std::bad_cast") {
                                 bc_cls = c.get();
                                 break;
                             }
@@ -4094,7 +4094,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
     // name()/hash_code() need the real class.
     Class* ti_cls = nullptr;
     for (const auto& c : module_->classes) {
-        if (c && c->name == "type_info") { ti_cls = c.get(); break; }
+        if (c && c->name == "std::type_info") { ti_cls = c.get(); break; }
     }
     // `typeid(...)` yields `const std::type_info&` — an LVALUE
     // reference ([expr.typeid]/1).

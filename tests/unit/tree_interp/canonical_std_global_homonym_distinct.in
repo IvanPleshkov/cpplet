@@ -1,0 +1,9 @@
+#include <mutex>
+struct mutex { int x[10]; };
+template<class A> struct H { static int f() { return (int)sizeof(A); } };
+int main() {
+    if (H<mutex>::f() != 40) return 50;
+    if (H<std::mutex>::f() == 40) return 51;
+    if (H<::mutex>::f() != 40) return 52;
+    return 42;
+}

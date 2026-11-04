@@ -1,5 +1,5 @@
 (Module
-  (Class max_align_t
+  (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Class U
@@ -18,10 +18,10 @@
   (Class HasEqInt
     (Field m_ (Struct U))
     (Methods ~HasEqInt))
-  (Class initializer_list<int>
+  (Class std::initializer_list<int>
     (Field begin_ (Pointer (Int int)))
     (Field size_ (Int unsigned long))
-    (Methods initializer_list<int> size begin end initializer_list<int> ~initializer_list<int>))
+    (Methods std::initializer_list<int> size begin end std::initializer_list<int> ~std::initializer_list<int>))
   (Function operator|= constexpr
     (Returns (Reference (Int unsigned char)))
     (Param l (Reference (Int unsigned char)))
@@ -161,7 +161,7 @@
   (Function U::U
     (Returns (Void))
     (Param this (Pointer (Struct U)))
-    (Param il (Struct initializer_list<int>))
+    (Param il (Struct std::initializer_list<int>))
     (Local __most_derived (Bool))
     (Body
       (Block
@@ -274,19 +274,19 @@
             (Call ~HasBrace
               (UnaryOp AddrOf
                 (VarRef a))))))))
-  (Function initializer_list<int>::size constexpr
+  (Function std::initializer_list<int>::size constexpr
     (Returns (Int unsigned long))
-    (Param this (Pointer (Struct initializer_list<int>)))
+    (Param this (Pointer (Struct std::initializer_list<int>)))
     (Body
       (Block
         (Return
           (LValueToRValue
-            (FieldAccess initializer_list<int>.size_
+            (FieldAccess std::initializer_list<int>.size_
               (UnaryOp Deref
                 (VarRef this))))))))
-  (Function max_align_t::~max_align_t
+  (Function std::max_align_t::~max_align_t
     (Returns (Void))
-    (Param this (Pointer (Struct max_align_t)))
+    (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
   (Function U::~U
@@ -338,9 +338,9 @@
               (FieldAccess HasEqInt.m_
                 (UnaryOp Deref
                   (VarRef this)))))))))
-  (Function initializer_list<int>::~initializer_list<int>
+  (Function std::initializer_list<int>::~std::initializer_list<int>
     (Returns (Void))
-    (Param this (Pointer (Struct initializer_list<int>)))
+    (Param this (Pointer (Struct std::initializer_list<int>)))
     (Body
       (Block)))
   (Entry main))

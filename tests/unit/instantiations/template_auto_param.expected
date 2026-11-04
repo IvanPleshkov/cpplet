@@ -34,9 +34,9 @@
       (ReturnStmt
         (IntegerLit 0)))))
 
-== Instance: Wrap<7> ==
+== Instance: Wrap<(int)7> ==
 (ClassDecl struct
-  (NameRef Wrap<7>)
+  (NameRef Wrap<(int)7>)
   (ClassBody struct
     (FuncDef
       (BuiltinType int)
@@ -46,9 +46,9 @@
         (ReturnStmt
           (IntegerLit 7))))))
 
-== Instance: Wrap<42> ==
+== Instance: Wrap<(int)42> ==
 (ClassDecl struct
-  (NameRef Wrap<42>)
+  (NameRef Wrap<(int)42>)
   (ClassBody struct
     (FuncDef
       (BuiltinType int)

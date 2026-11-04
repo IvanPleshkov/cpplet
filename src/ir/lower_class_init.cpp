@@ -1368,13 +1368,7 @@ Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
         if (il_param->type->kind != TypeKind::Struct) continue;
         Class* il_c = il_param->type->class_def;
         if (!il_c) continue;
-        // Match by name prefix — the canonical form is
-        // `initializer_list<…>`. Robust against namespace
-        // qualification because the IR Class name is stored
-        // without leading `std::`.
-        const std::string_view nm = il_c->name;
-        if (nm.size() < std::size_t{17}) continue;
-        if (nm.substr(0, 17) != "initializer_list<") continue;
+        if (!callable_select::is_initializer_list_type(il_param->type)) continue;
         if (match) return nullptr;  // ambiguous
         match = m;
         out_il_cls = il_c;

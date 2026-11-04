@@ -7,6 +7,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
+#include "semantics/specialize.h"
 #include "semantics/value_category.h"
 
 // Type lowering — converts AST type-spec nodes into ir::Type
@@ -2247,6 +2248,28 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             return a.struct_of(it->second);
         }
         case NodeKind::TemplateId: {
+            // Inferred current-instance types carry the concrete class
+            // declaration on the TemplateId itself (#2257). Its argument
+            // spelling may still use member aliases; the pin already
+            // identifies the collected class and must survive that spelling.
+            const Declaration* instance = t.resolved_decl;
+            if (instance && instance->kind == DeclKind::Type
+                && !instance->is_template && instance->specialization_of
+                && instance->ast_node
+                && instance->ast_node->kind == NodeKind::ClassDecl) {
+                const auto found = class_ast_to_ir_.find(NodeKey{instance->ast_node});
+                if (found != class_ast_to_ir_.end() && found->second)
+                    return a.struct_of(found->second);
+            }
+
+            // Alias expansion can produce a short class template-id,
+            // e.g. vector<long> from Vec<long> (#2309). Complete its
+            // defaults with the same substitutions as deduction before
+            // looking up the registered class; spelling a raw default
+            // would otherwise ask for allocator<T> instead of allocator<long>.
+            if (NodePtr completed = complete_defaulted_template_args(t, st_.target_info())) {
+                return lower_type(*completed);
+            }
             // Constant-folded TemplateId post fold_template_arg_constants
             // looks like `TemplateId(NameRef Buf, TemplateArgList(IntegerLit 7))`.
             // Build the canonical spelling `Buf<7>` and match it to

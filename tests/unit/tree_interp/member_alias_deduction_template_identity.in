@@ -1,0 +1,16 @@
+// Member-alias deduction preserves the actual template declaration.
+template<class T> struct R {};
+namespace N {
+template<class T> struct R {};
+template<class T> struct C { using A = R<T>; };
+}
+template<class T> int wrong(const ::R<T>&) { return 50; }
+int wrong(...) { return 42; }
+template<class T> int right(const N::R<T>&) { return 42; }
+int right(...) { return 50; }
+int main() {
+    N::C<int>::A a;
+    if (wrong(a) != 42) return 50;
+    if (right(a) != 42) return 51;
+    return 42;
+}

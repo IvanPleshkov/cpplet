@@ -1,8 +1,8 @@
 (Module
-  (Class max_align_t
+  (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
-  (Class fpos_t
+  (Class std::fpos_t
     (Field __pos (Int long))
     (Field __state_count (Int int))
     (Field __state_value (Int unsigned int))
@@ -394,7 +394,7 @@
   (Function fgetpos
     (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Struct fpos_t)))
+    (Param  (Pointer (Struct std::fpos_t)))
     (Body
       (Block
         (Throw
@@ -411,7 +411,7 @@
   (Function fsetpos
     (Returns (Int int))
     (Param  (Pointer (Void)))
-    (Param  (Pointer (Struct fpos_t)))
+    (Param  (Pointer (Struct std::fpos_t)))
     (Body
       (Block
         (Throw
@@ -496,14 +496,14 @@
       (Block
         (Return
           (IntConst 0)))))
-  (Function max_align_t::~max_align_t
+  (Function std::max_align_t::~max_align_t
     (Returns (Void))
-    (Param this (Pointer (Struct max_align_t)))
+    (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
-  (Function fpos_t::~fpos_t
+  (Function std::fpos_t::~fpos_t
     (Returns (Void))
-    (Param this (Pointer (Struct fpos_t)))
+    (Param this (Pointer (Struct std::fpos_t)))
     (Body
       (Block)))
   (GlobalVar stdin (Pointer (Void)))

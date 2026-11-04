@@ -2098,7 +2098,9 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         // see the full arg list.
         if (args.children.size() > params.children.size()) return false;
     } else {
-        if (args.children.size() < head_count + tail_count) return false;
+        // A trailing pack can be empty after completing the defaulted
+        // prefix. A non-trailing pack still requires its fixed tail.
+        if (tail_count && args.children.size() < head_count + tail_count) return false;
     }
 
     // Which child of a parameter is its name and which its default is
@@ -2113,10 +2115,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
     using ast_helpers::template_param_name_node;
 
     // Head positions.
-    const std::size_t bound_head =
-        (pack_idx == SIZE_MAX)
-            ? std::min(head_count, args.children.size())
-            : head_count;
+    const std::size_t bound_head = std::min(head_count, args.children.size());
     // #1496 — decided here, answered at the very end: the default
     // fill below still runs (its in-place append to the use site is
     // what every later scan of this TemplateId relies on, CB-120), but
@@ -2146,7 +2145,8 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         if (name_node->kind != NodeKind::NameRef) return false;
         out[name_node->text] = args.children[i].get();
     }
-    // Fill missing trailing args from per-param defaults (no-pack case).
+    // Fill missing fixed-prefix arguments, including before an empty
+    // trailing pack, through the shared default-argument core (#2166).
     // The default may reference earlier params (`allocator<T>` after T
     // bound), so each fill runs through `substitute` with the mapping
     // built so far. Substituted nodes are appended to the template-id's
@@ -2164,11 +2164,11 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
     // lowering. We mark the TemplateId via `is_destructor_name`
     // (currently unused on TemplateId nodes) after the first fill;
     // re-entries detect the marker and skip the mutation. CB-120.
-    if (pack_idx == SIZE_MAX && bound_head < params.children.size()
+    if (tail_count == 0 && bound_head < head_count
         && !is_default_filled(template_id)) {
         Node& mut_args =
             const_cast<Node&>(*template_id.children[1]);
-        for (std::size_t i = bound_head; i < params.children.size(); ++i) {
+        for (std::size_t i = bound_head; i < head_count; ++i) {
             const Node* name_node = template_param_name_node(*params.children[i]);
             const Node* defv = template_param_default(*params.children[i]);
             if (!defv) return false;
@@ -2233,7 +2233,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             }
         }
         default_filled_tids().insert(NodeKey{&template_id});
-    } else if (pack_idx == SIZE_MAX && bound_head < params.children.size()
+    } else if (tail_count == 0 && bound_head < head_count
                && is_default_filled(template_id)) {
         // Re-visit: defaults were already filled and live in args.
         // Bind the trailing mapping slots from the already-present
@@ -2241,7 +2241,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
         // complete mapping.
         const Node& mut_args = *template_id.children[1];
         for (std::size_t i = bound_head;
-             i < params.children.size()
+             i < head_count
                  && i < mut_args.children.size(); ++i) {
             const Node* name_node = template_param_name_node(*params.children[i]);
             if (name_node && name_node->kind == NodeKind::NameRef
@@ -3310,10 +3310,9 @@ bool spell_canonical(const Node& template_decl,
     // statics, and the second namespace's members are those of
     // whichever was requested first (the key half of #1319). The
     // prefix comes out of the SAME helper #989 / #1346 use for
-    // arguments, so the `::std` exclusion (#1025), the inline / unnamed
-    // skip and the `$tuN::` TU marker (#1026) are identical for a head
-    // and an argument by construction — `std::vector<int>` keys
-    // exactly as it did.
+    // arguments, so the inline / unnamed skip and the `$tuN::` TU
+    // marker (#1026) are identical for heads and arguments. std is
+    // qualified just like every other namespace (#2308/#2161).
     //
     // CLASS templates only, and only at NAMESPACE scope: a member
     // template's enclosing-class chain is prepended by the
@@ -3339,6 +3338,11 @@ bool spell_canonical(const Node& template_decl,
     bool first = true;
     std::size_t param_index = 0;
     for (const auto& p : params.children) {
+        auto spell_argument = [&](const Node& arg) {
+            return canonical::spell_placeholder_nttp_argument(
+                       arg, *p, out, st.target_info())
+                || spell_with_st(arg, out, st, noid);
+        };
         const Node* name_node = ast_helpers::template_param_name_node(*p);
         const Node* unnamed_default =
             name_node ? nullptr : ast_helpers::template_param_default(*p);
@@ -3374,7 +3378,7 @@ bool spell_canonical(const Node& template_decl,
             ++param_index;
             if (!unnamed_written) return false;
             if (!first) out += ", ";
-            if (!spell_with_st(*unnamed_written, out, st, noid)) return false;
+            if (!spell_argument(*unnamed_written)) return false;
             first = false;
             continue;
         }
@@ -3384,7 +3388,7 @@ bool spell_canonical(const Node& template_decl,
             if (pit == pack_mapping.end()) continue;
             for (const Node* elem : pit->second) {
                 if (!first) out += ", ";
-                if (!spell_with_st(*elem, out, st, noid)) return false;
+                if (!spell_argument(*elem)) return false;
                 first = false;
             }
             continue;
@@ -3393,7 +3397,7 @@ bool spell_canonical(const Node& template_decl,
             auto it = mapping.find(name_node->text);
             if (it == mapping.end()) return false;
             if (!first) out += ", ";
-            if (!spell_with_st(*it->second, out, st, noid)) return false;
+            if (!spell_argument(*it->second)) return false;
             first = false;
         } else {
             // Unnamed-default param: needs substitution. Bail to the

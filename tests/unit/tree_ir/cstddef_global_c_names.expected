@@ -1,5 +1,5 @@
 (Module
-  (Class max_align_t
+  (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Function operator|= constexpr
@@ -155,9 +155,9 @@
               (Convert
                 (LValueToRValue
                   (VarRef d)))))))))
-  (Function max_align_t::~max_align_t
+  (Function std::max_align_t::~max_align_t
     (Returns (Void))
-    (Param this (Pointer (Struct max_align_t)))
+    (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
   (Entry main))

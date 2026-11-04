@@ -828,7 +828,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
 // way (the `$tuN::` marker reached arguments but not the head).
 //
 // The prefix comes out of the SAME helper the argument rule uses, so
-// the `std` exclusion (#1025), the unnamed / inline-namespace skip
+// the unnamed / inline-namespace skip
 // and the `$tuN::` TU marker (#1026) are identical for a head and for
 // an argument by construction. Deliberately narrow in one axis: only
 // a class / enum declared DIRECTLY at namespace scope takes it. A
@@ -900,6 +900,13 @@ const Node& template_id_head_leaf(const Node& head);
 // did. On failure `out` keeps the partial text — every call site
 // either discards it or compares it, never probes with it (see the
 // A7 note on overload.cpp's discarded bools).
+// Spell a foldable integral argument of a placeholder NTTP with its
+// deduced type. False means the caller must use ordinary structural
+// spelling (including every fixed-type parameter).
+bool spell_placeholder_nttp_argument(const Node& arg, const Node& param,
+                                     std::string& out,
+                                     const target::TargetInfo& ti);
+
 bool spell_template_id(const Node& head_leaf,
                        const std::vector<const Node*>& args,
                        SpellRef spell_head, SpellRef spell_arg,

@@ -1254,7 +1254,11 @@ bool try_match_spec_list(SymbolTable& st,
                     return *pv == *av;
                 }
             }
-        } else if (ident == semantics::NttpIdentity::TypedValue) {
+        } else if (ident == semantics::NttpIdentity::TypedValue
+                   && semantics::nttp_identity_of_argument(*cur_param, pattern)
+                       == semantics::NttpIdentity::TypedValue
+                   && semantics::nttp_identity_of_argument(*cur_param, arg)
+                       == semantics::NttpIdentity::TypedValue) {
             const auto pt = semantics::nttp_literal_type(pattern, st.target_info());
             const auto at = semantics::nttp_literal_type(arg, st.target_info());
             if (pt && at) {

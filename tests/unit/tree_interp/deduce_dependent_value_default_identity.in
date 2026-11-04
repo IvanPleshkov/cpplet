@@ -1,0 +1,13 @@
+template<class T, int N = sizeof(T)> struct N1 {};
+template<class T> int dn(const N1<T>&) { return 1; }
+int dn(...) { return 0; }
+template<class X> struct S { static constexpr int k = 1; };
+template<class T> struct S<N1<T>> { static constexpr int k = 2; };
+int main() {
+    N1<int, 4> n4; N1<int, 8> n8;
+    if (dn(n4) != 1) return 50;      // N1<int, 4> IS N1<int>
+    if (dn(n8) != 0) return 51;      // N = 8 != sizeof(int): deduction fails
+    if (S<N1<int, 4>>::k != 2) return 52;
+    if (S<N1<int, 8>>::k != 1) return 53;
+    return 42;
+}

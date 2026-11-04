@@ -1,0 +1,49 @@
+// #2271: explicit specializations attach by the function signature.
+namespace explicit_arg {
+template<class T> int f(T) { return 10; }
+template<class T> int f(T*) { return 11; }
+template<> int f<int>(int*) { return 13; }
+}
+namespace deduced_arg {
+template<class T> int f(T) { return 20; }
+template<class T> int f(T*) { return 21; }
+template<> int f<>(int*) { return 23; }
+}
+namespace reversed {
+template<class T> int f(T*) { return 31; }
+template<class T> int f(T) { return 30; }
+template<> int f<int>(int*) { return 33; }
+}
+namespace defaults {
+template<class T = int> int f() { return 50; }
+template<> int f<>() { return 42; }
+template<class T, class U = long> int g(T) { return 50; }
+template<> int g<int>(int) { return 42; }
+}
+namespace aliases {
+using I = int;
+template<class T> int f(T) { return 50; }
+template<> int f<int>(I) { return 42; }
+}
+using GlobalI = int;
+namespace global_alias {
+using GlobalI = long;
+template<class T> int f(T) { return 50; }
+template<> int f<int>(::GlobalI) { return 42; }
+}
+namespace alias_template {
+template<class T> using Ref = T&;
+template<class T> int f(Ref<T>) { return 50; }
+template<> int f<int>(int&) { return 42; }
+}
+int main() {
+    int i = 0;
+    if (explicit_arg::f(i) != 10 || explicit_arg::f(&i) != 13) return 50;
+    if (deduced_arg::f(i) != 20 || deduced_arg::f(&i) != 23) return 51;
+    if (reversed::f(i) != 30 || reversed::f(&i) != 33) return 52;
+    if (defaults::f() != 42 || defaults::g(1) != 42) return 53;
+    if (aliases::f(1) != 42) return 54;
+    if (global_alias::f(1) != 42) return 55;
+    if (alias_template::f<int>(i) != 42) return 56;
+    return 42;
+}

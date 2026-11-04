@@ -1,0 +1,4 @@
+namespace ns { template<class T> struct W { T v[2]; T first(); };
+  template<class T> T* begin(W<T>& w) { return w.v; }
+  template<class T> T W<T>::first() { auto&& r = *this; return *begin(r); } }
+int main() { ns::W<int> w{{41,2}}; return w.first()+1; }    // 42

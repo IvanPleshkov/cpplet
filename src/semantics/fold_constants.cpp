@@ -117,6 +117,7 @@ FoldedValue bool_as_int(bool b) {
 
 // Defined next to the cast leg below.
 IntKind promoted_ity(const target::TargetInfo& ti, const Node& t);
+const Node* nttp_param_builtin(const Node& type);
 std::int64_t narrow_to_builtin(const target::TargetInfo& ti, std::int64_t v, const Node& t);
 
 // Which enumerators the NAME leg folds. The KEY spelling
@@ -761,10 +762,10 @@ const Node* integral_object_type(const Node& name) {
     while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
         t = t->children[0].get();
     }
-    if (!t || t->kind != NodeKind::BuiltinType) return nullptr;
+    t = t ? nttp_param_builtin(*t) : nullptr;
     // An integer kind (the ONE mapping); float/double/void/auto are not
     // an NTTP value.
-    return int_kind_of(*t) ? t : nullptr;
+    return t && int_kind_of(*t) ? t : nullptr;
 }
 
 // Narrow `v` to the width and signedness of a builtin integral type, so
@@ -793,10 +794,8 @@ IntKind promoted_ity(const target::TargetInfo& ti, const Node& t) {
 // for a non-integral target (float / double / void / auto) or a
 // non-integral operand.
 FoldedValue cast_to_builtin(const target::TargetInfo& ti, const Node* t, const FoldedValue& v) {
-    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-        t = t->children[0].get();
-    }
-    if (!t || t->kind != NodeKind::BuiltinType) return {};
+    t = t ? nttp_param_builtin(*t) : nullptr;
+    if (!t) return {};
     std::int64_t raw = 0;
     if (v.kind == FoldedValue::Int)       raw = v.int_val;
     else if (v.kind == FoldedValue::Bool) raw = v.bool_val ? 1 : 0;
@@ -999,7 +998,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             const Node* callee = expr.children[0].get();
             const Node& args = *expr.children[1];
-            if (callee->kind != NodeKind::BuiltinType) return {};
+            if (!nttp_param_builtin(*callee)) return {};
             if (args.kind != NodeKind::ArgList
                 && args.kind != NodeKind::InitList) {
                 return {};
@@ -1238,38 +1237,67 @@ NttpIdentity nttp_identity_of_param(const Node& param) {
     return NttpIdentity::Structural;
 }
 
+NttpIdentity nttp_identity_of_argument(const Node& param, const Node& arg) {
+    const NttpIdentity identity = nttp_identity_of_param(param);
+    if (identity != NttpIdentity::TypedValue || param.children.empty()
+        || !param.children[0]) return identity;
+    const Node* type = ast_helpers::peel_cv(param.children[0].get());
+    // An unparenthesized id-expression uses its declared type under
+    // decltype; every other lvalue expression deduces an lvalue reference.
+    if (type && type->kind == NodeKind::DecltypeExpr
+        && arg.kind != NodeKind::NameRef && arg.kind != NodeKind::QualifiedName
+        && value_category::is_lvalue_expr_shape(arg)) {
+        return NttpIdentity::Structural;
+    }
+    return identity;
+}
+
 std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
                                                  const target::TargetInfo& ti) {
+    auto typed = [](IntKind k) -> std::optional<NttpLiteralType> {
+        return NttpLiteralType{3, static_cast<std::uint32_t>(k)};
+    };
     switch (arg.kind) {
         case NodeKind::BoolLit:
-            return NttpLiteralType{1, 0};
+            return typed(IntKind::Bool);
         case NodeKind::CharLit:
-            // The prefix (`L`, `u8`, `u`, `U`) lives in `keyword_id`
-            // (see `char_lit_element_shape`); a plain literal is `char`.
-            return NttpLiteralType{
-                2, static_cast<std::uint32_t>(arg.keyword_id)};
+            return typed(character_literal_kind_of(arg));
         case NodeKind::IntegerLit: {
-            // [lex.icon]/3 — the ONE literal-typing rule (T2: the base and
-            // the `z` suffix are kept, so the type is always certain).
-            const std::optional<IntKind> k = integer_literal_kind_of(arg, ti);
-            if (!k) return std::nullopt;
-            return NttpLiteralType{3, static_cast<std::uint32_t>(*k)};
+            const auto k = integer_literal_kind_of(arg, ti);
+            return k ? typed(*k) : std::nullopt;
         }
-        case NodeKind::UnaryOp:
-            // `-1`: the operand's type (an integer literal is already
-            // at least `int`, so no promotion changes it).
-            if ((arg.punct_id == PunctuatorId::Minus
-                 || arg.punct_id == PunctuatorId::Plus)
-                && !arg.children.empty() && arg.children[0]
-                && arg.children[0]->kind == NodeKind::IntegerLit) {
-                return nttp_literal_type(*arg.children[0], ti);
-            }
-            return std::nullopt;
         case NodeKind::ParenExpr:
             if (!arg.children.empty() && arg.children[0]) {
                 return nttp_literal_type(*arg.children[0], ti);
             }
             return std::nullopt;
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+        case NodeKind::CallExpr: {
+            if (arg.kind == NodeKind::NamedCast
+                && arg.keyword_id != KeywordId::StaticCast) return std::nullopt;
+            const Node* t = arg.children.empty() ? nullptr
+                                                : arg.children[0].get();
+            t = t ? nttp_param_builtin(*t) : nullptr;
+            const auto k = t ? int_kind_of(*t) : std::nullopt;
+            return k ? typed(*k) : std::nullopt;
+        }
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            const Node* t = integral_object_type(arg);
+            const auto k = t ? int_kind_of(*t) : std::nullopt;
+            return k ? typed(*k) : std::nullopt;
+        }
+        case NodeKind::UnaryOp:
+        case NodeKind::BinaryOp:
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType: {
+            EvalCtx ctx(ti);
+            const FoldedValue v = eval(arg, 0, ctx);
+            if (v.kind == FoldedValue::Bool) return typed(IntKind::Bool);
+            if (v.kind == FoldedValue::Int) return typed(v.ity);
+            return std::nullopt;
+        }
         default:
             return std::nullopt;
     }
@@ -1284,7 +1312,16 @@ bool is_template_arg_literal(const Node& arg) {
 
 NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti) {
     if (is_template_arg_literal(arg)) return nullptr;
-    return try_fold_constant(arg, ti);
+    NodePtr folded = try_fold_constant(arg, ti);
+    // #2266: folding a short/character cast must preserve its actual
+    // type, not the promoted evaluation type. Placeholder NTTPs keep
+    // this type in both their key and their substituted expression.
+    if (folded && folded->kind == NodeKind::IntegerLit) {
+        if (const auto type = nttp_literal_type(arg, ti)) {
+            stamp_int_literal_kind(*folded, static_cast<IntKind>(type->detail));
+        }
+    }
+    return folded;
 }
 
 // w11-r2 — [temp.arg.nontype]/2: a non-type template argument is a

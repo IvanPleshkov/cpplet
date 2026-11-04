@@ -1,0 +1,9 @@
+template<class T, class A = int, class... R> struct PK { int v = 7; static int n; };
+template<class T, class A, class... R> int PK<T, A, R...>::n = 0;
+template<class T> int bump2() { static int c = 0; return ++c; }
+int main() {
+    if (bump2<PK<int>>() != 1) return 50;
+    if (bump2<PK<int, int>>() != 2) return 51;   // PK<int> IS PK<int, int>
+    PK<long> x;
+    return x.v == 7 ? 42 : 52;
+}

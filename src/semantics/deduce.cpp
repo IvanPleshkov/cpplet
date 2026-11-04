@@ -535,6 +535,17 @@ void reduce_arith_operand_aliases(NodePtr& ty, SymbolTable& st,
                                      const Node& loc_src) {
     for (int i = 0; i < 8; ++i) {
         if (!ty) break;
+        // A member alias can arrive without a leaf pin, e.g. the
+        // allocator_traits alias underlying vector::iterator. The
+        // inferred-type walker resolves that qualified name through
+        // its owning class, just as it does for auto variables.
+        if (ty->kind == NodeKind::QualifiedName) {
+            const Node* before = ty.get();
+            reduce_inferred_alias_ids(ty, st);
+            if (ty.get() == before) break;
+            peel_arith_operand_type(ty, loc_src, st.target_info());
+            continue;
+        }
         NodePtr reduced;
         if (ty->kind == NodeKind::TemplateId) {
             reduced = try_reduce_alias_template_id(*ty, st);
@@ -1276,15 +1287,13 @@ const Declaration* resolve_class_decl_for_type(
     // namespace. The pin carries that namespace; retry from it, never
     // in preference to a use-site hit.
     const Scope* head_pin_scope = nullptr;
-    if (!t->children.empty() && t->children[0]
-        && t->children[0]->kind == NodeKind::NameRef
-        && t->children[0]->resolved_decl
-        && t->children[0]->resolved_decl->kind == DeclKind::Type
-        && t->children[0]->resolved_decl->owning_scope
-        && t->children[0]->resolved_decl->owning_scope->kind
-                == ScopeKind::Namespace
-        && t->children[0]->resolved_decl->owning_scope != scope) {
-        head_pin_scope = t->children[0]->resolved_decl->owning_scope;
+    const Declaration* primary =
+        (!t->children.empty() && t->children[0])
+            ? class_template_primary(*t->children[0]) : nullptr;
+    if (primary && primary->owning_scope
+        && primary->owning_scope->kind == ScopeKind::Namespace
+        && primary->owning_scope != scope) {
+        head_pin_scope = primary->owning_scope;
     }
     auto by_key = [&](const std::string& key) -> const Declaration* {
         LookupRequest req;
@@ -3405,6 +3414,23 @@ NodePtr infer_this_type(const Node& source, const Scope* scope) {
         object->resolved_decl = const_cast<Declaration*>(s->owning_decl);
         object->start_loc = source.start_loc;
         object->end_loc = source.end_loc;
+        // #2257: the injected name of a concrete class-template
+        // instance must retain its arguments. A NameRef spelling the
+        // registry key hides them from function-template deduction and
+        // ADL's associated template-argument types.
+        const Declaration* cls = s->owning_decl;
+        if (cls->specialization_of && cls->specialization_args) {
+            object->text = cls->specialization_of->name;
+            object->resolved_decl = cls->specialization_of;
+            auto tid = std::make_unique<Node>();
+            tid->kind = NodeKind::TemplateId;
+            tid->start_loc = source.start_loc;
+            tid->end_loc = source.end_loc;
+            tid->resolved_decl = const_cast<Declaration*>(cls);
+            tid->children.push_back(std::move(object));
+            tid->children.push_back(deep_copy(*cls->specialization_args));
+            object = std::move(tid);
+        }
         auto qualify = [&](KeywordId cv) {
             auto q = std::make_unique<Node>();
             q->kind = NodeKind::QualifiedType;
@@ -6222,14 +6248,12 @@ NodePtr infer_type(const Node& expr,
                      && !base->children.empty() && base->children[0])
                         ? base->children[0].get()
                         : nullptr;
-                if (head && head->kind == NodeKind::NameRef
-                    && head->resolved_decl
-                    && head->resolved_decl->kind == DeclKind::Type
-                    && head->resolved_decl->owning_scope
-                    && head->resolved_decl->owning_scope->kind
-                            == ScopeKind::Namespace
-                    && head->resolved_decl->owning_scope != scope) {
-                    head_pin_scope = head->resolved_decl->owning_scope;
+                const Declaration* primary =
+                    head ? class_template_primary(*head) : nullptr;
+                if (primary && primary->owning_scope
+                    && primary->owning_scope->kind == ScopeKind::Namespace
+                    && primary->owning_scope != scope) {
+                    head_pin_scope = primary->owning_scope;
                 }
             }
             auto try_lookup = [&](std::vector<std::string_view> path)
@@ -7408,7 +7432,9 @@ NodePtr infer_operand_type(const Node& expr,
     // template argument (`std::move_iterator<std::vector<int>::
     // iterator>`) or one whose reduction is a fresh, unpinned class
     // TEMPLATE-ID (`std::vector<int>::reverse_iterator` →
-    // `reverse_iterator<…>`), which the operand classifiers would have
+    // `reverse_iterator<…>`). Pinned template heads are now accepted:
+    // the class reader follows their declaring namespace and deduction
+    // compares their primary declarations. Unpinned heads would have
     // to re-find by spelling — round 2 reduced every `Head<Args>::
     // member` here and every `<=>` / `==` over those lost its candidate
     // (tests/std/iterator/move_iterator_spaceship).
@@ -7426,6 +7452,12 @@ NodePtr infer_operand_type(const Node& expr,
         }
         if (!leaf) return t;
         if (leaf->kind == NodeKind::BuiltinType) return r;
+        // A template-id whose head retains its declaration is equally
+        // resolvable: the class reader retries its owning namespace.
+        // Keep an unpinned reduction opaque, as before.
+        if (leaf->kind == NodeKind::TemplateId && !leaf->children.empty()
+            && leaf->children[0] && class_template_primary(*leaf->children[0]))
+            return r;
         if (leaf->kind == NodeKind::NameRef
             || leaf->kind == NodeKind::QualifiedName) {
             const Declaration* d = leaf->resolved_decl;
@@ -8464,6 +8496,12 @@ bool deduce_pattern(const Node& pattern,
         };
         const std::string_view p_name = leaf_name(*pattern.children[0]);
         const std::string_view a_name = leaf_name(*arg.children[0]);
+        const Declaration* pattern_primary = class_template_primary(*pattern.children[0]);
+        const Declaration* argument_primary = class_template_primary(*arg.children[0]);
+        const bool distinct_primaries = pattern_primary && argument_primary
+            && pattern_primary != argument_primary
+            && pattern_primary->ast_node != argument_primary->ast_node;
+
         // Template-template parameter head ([temp.deduct.type]/9):
         // `C<T>` against a `Holder<int>` argument deduces C = Holder
         // *and* T = int. The head names a template parameter, so it
@@ -8568,7 +8606,7 @@ bool deduce_pattern(const Node& pattern,
             } else if (!it->second || leaf_name(*it->second) != a_name) {
                 return false;
             }
-        } else if (p_name.empty() || p_name != a_name) {
+        } else if (p_name.empty() || p_name != a_name || distinct_primaries) {
             // The pattern head may be an ALIAS template whose target
             // names the arg's class (`index_sequence<I...>` =
             // `integer_sequence<size_t, I...>` vs an
@@ -8674,6 +8712,36 @@ bool deduce_pattern(const Node& pattern,
         // Without a pack the strict arity check below applies.
         const std::size_t pn = p_args.children.size();
         const std::size_t an = a_args.children.size();
+        const Declaration* primary = class_template_primary(*pattern.children[0]);
+        const Node* primary_params = primary && primary->template_decl_node
+            && !primary->template_decl_node->children.empty()
+            ? primary->template_decl_node->children[0].get() : nullptr;
+        auto match_slot = [&](std::size_t k) {
+            const Node* pp = p_args.children[k].get();
+            const Node* ap = a_args.children[k].get();
+            if (!pp || !ap) return false;
+            // A default such as N = sizeof(T) is a non-deduced value:
+            // compare it after substituting the earlier type bindings.
+            // Fixed-type parameters compare values; placeholder NTTPs
+            // retain their distinct typed-identity rules (#2163).
+            if (primary_params && k < primary_params->children.size()
+                && primary_params->children[k]
+                && semantics::nttp_identity_of_param(*primary_params->children[k])
+                       == semantics::NttpIdentity::Value
+                && !(pp->kind == NodeKind::NameRef
+                     && type_param_names.count(pp->text))) {
+                auto sub = pack_mapping ? substitute(*pp, mapping, *pack_mapping, ti)
+                                        : substitute(*pp, mapping, ti);
+                if (sub.ok && sub.tree) {
+                    const auto pv = semantics::nttp_value(*sub.tree, ti);
+                    const auto av = semantics::nttp_value(*ap, ti);
+                    if (pv && av) return *pv == *av;
+                }
+            }
+            return deduce_pattern(*pp, *ap, type_param_names, mapping,
+                                  owned_storage, ti, false,
+                                  strict_partial_spec, false, pack_mapping);
+        };
         const bool pattern_tail_is_pack = pn > 0
             && p_args.children[pn - 1]
             && p_args.children[pn - 1]->kind == NodeKind::PackExpansion
@@ -8683,16 +8751,7 @@ bool deduce_pattern(const Node& pattern,
         if (pattern_tail_is_pack && pack_mapping && pn - 1 <= an) {
             // Match leading slots positionally.
             for (std::size_t k = 0; k + 1 < pn; ++k) {
-                const Node* pp = p_args.children[k].get();
-                const Node* ap = a_args.children[k].get();
-                if (!pp || !ap) return false;
-                if (!deduce_pattern(*pp, *ap, type_param_names,
-                                     mapping, owned_storage, ti,
-                                     /*arg_is_lvalue=*/false,
-                                     strict_partial_spec, false,
-                                     pack_mapping)) {
-                    return false;
-                }
+                if (!match_slot(k)) return false;
             }
             // Accumulate the rest into the pack name. Deep-copy each
             // arg slot into owned_storage so the pointers we store
@@ -8741,7 +8800,8 @@ bool deduce_pattern(const Node& pattern,
             // exactly the partial-spec rule — and a dependent default
             // (`A = T*`) arrives substituted with the pattern's own
             // argument, so it is a deduced context like any written one.
-            // One retry; lists still unequal after completion fail.
+            // A completed argument may leave zero arguments for a
+            // pattern's trailing pack (#2167).
             NodePtr p_full;
             NodePtr a_full;
             if (pn < an) {
@@ -8755,8 +8815,11 @@ bool deduce_pattern(const Node& pattern,
             if ((!p_full && !a_full) || p2.children.size() < 2
                 || a2.children.size() < 2 || !p2.children[1]
                 || !a2.children[1]
-                || p2.children[1]->children.size()
-                       != a2.children[1]->children.size()) {
+                || (p2.children[1]->children.size()
+                        != a2.children[1]->children.size()
+                    && !(pattern_tail_is_pack && pack_mapping
+                         && p2.children[1]->children.size() - 1
+                                <= a2.children[1]->children.size()))) {
                 return false;
             }
             const bool ok = deduce_pattern(p2, a2, type_param_names, mapping,
@@ -8768,16 +8831,7 @@ bool deduce_pattern(const Node& pattern,
             return ok;
         }
         for (std::size_t k = 0; k < pn; ++k) {
-            const Node* pp = p_args.children[k].get();
-            const Node* ap = a_args.children[k].get();
-            if (!pp || !ap) return false;
-            if (!deduce_pattern(*pp, *ap, type_param_names,
-                                 mapping, owned_storage, ti,
-                                 /*arg_is_lvalue=*/false,
-                                 strict_partial_spec, false,
-                                 pack_mapping)) {
-                return false;
-            }
+            if (!match_slot(k)) return false;
         }
         return true;
     }

@@ -1,0 +1,14 @@
+// #2161: omitted and explicit std defaults denote one specialization.
+#include <vector>
+#include <map>
+template<class T> struct Box { static int n; };
+template<class T> int Box<T>::n = 0;
+int main() {
+    Box<std::vector<int>>::n++;
+    Box<std::vector<int, std::allocator<int>>>::n++;
+    if (Box<std::vector<int>>::n != 2) return 50;
+    Box<std::map<int, int>>::n++;
+    Box<std::map<int, int, std::less<int>>>::n++;
+    if (Box<std::map<int, int>>::n != 2) return 51;
+    return 42;
+}

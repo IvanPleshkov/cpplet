@@ -1,0 +1,9 @@
+#include <string>
+template <class T> struct Box { static int n; };
+template <class T> int Box<T>::n = 0;
+int main() {
+    Box<std::string>::n++;
+    Box<std::basic_string<char>>::n++;
+    if (Box<std::string>::n != 2) return 50;
+    return 42;
+}

@@ -4,6 +4,7 @@
 #include "parser/rule_helpers.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/deduce.h"
+#include "semantics/default_args.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <unordered_set>
 
 namespace {
 
@@ -1873,7 +1875,6 @@ void register_structured_binding(SymbolTable& st, const Node& sbd,
     const Node& bracket = *sbd.children[1];
     if (bracket.kind != NodeKind::BracketGroup) return;
 
-    bool any = false;
     for (const auto& c : bracket.children) {
         if (!c || c->kind != NodeKind::NameRef) continue;
         const std::string_view nm = name_of(*c, st);
@@ -1881,10 +1882,11 @@ void register_structured_binding(SymbolTable& st, const Node& sbd,
         Declaration* d = st.make_declaration(nm, DeclKind::Variable,
                                               parent, &sbd);
         d->location = c->start_loc;
-        any = true;
     }
-    if (!any) return;
-    type_structured_binding_names_impl(sbd, st, parent, nullptr);
+    // Type bindings in resolve_auto_types, after name resolution has
+    // populated the source field types. A snapshot taken while building
+    // scopes has unpinned template heads and never sees their defaults.
+    // The fixpoint already revisits every binding whose type is absent.
 }
 
 // #1496 family 3 — the scope a class BODY is lexically enclosed by,
@@ -2285,6 +2287,129 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
 // `SymbolTable::make_specialization` against the primary template's
 // Declaration, so ordinary name lookup never sees the spec — only
 // the primary, with specs reached through the side table.
+// #2271: a function specialization belongs to the primary whose
+// substituted function type it declares, not the first same-name template.
+bool function_specialization_matches(const Node& td, const Node& spec,
+                                     const Node* args, NodePtr& completed,
+                                     SymbolTable& st, const Scope* primary_scope,
+                                     const Scope* spec_scope) {
+    const auto& ti = st.target_info();
+    const Node* fn = template_wrapped_decl(td);
+    if (!fn || fn->children.size() < 3 || !fn->children[2]
+        || spec.children.size() < 3 || !spec.children[2]
+        || td.children.empty() || !td.children[0]) return false;
+    const Node& params = *td.children[0];
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    std::unordered_set<std::string_view> names;
+    std::vector<NodePtr> storage;
+    // Scope construction precedes the ordinary name-resolution pass.
+    // Normalize owned signature copies with lookup from each declaration's
+    // own scope, so an already-declared alias has its usual type identity.
+    auto pin_name = [&](NodePtr& n, const Scope* scope) {
+        if (!n) return;
+        if (!n->resolved_decl && (n->kind == NodeKind::NameRef
+                                  || n->kind == NodeKind::QualifiedName)) {
+            LookupRequest req;
+            req.kind = LookupKind::TypeOnly;
+            req.from_scope = const_cast<Scope*>(scope);
+            if (n->kind == NodeKind::NameRef) req.path.push_back(n->text);
+            else {
+                for (const auto& c : n->children) {
+                    if (!c || c->kind != NodeKind::NameRef) {
+                        req.path.clear(); break;
+                    }
+                    req.path.push_back(c->text);
+                }
+            }
+            if (!req.path.empty()) {
+                apply_global_qualifier(st, *n, req);
+                const LookupResult hit = lookup(st, req);
+                if (!hit.is_ambiguous && hit.candidates.size() == 1)
+                    n->resolved_decl = const_cast<Declaration*>(hit.candidates[0]);
+            }
+        }
+    };
+    auto normalize = [&](auto&& self, NodePtr& n, const Scope* scope,
+                         int depth) -> void {
+        if (!n || depth > 16) return;
+        pin_name(n, scope);
+        const Node* peeled = peel_type_alias_chain(n.get(), st, scope, nullptr);
+        if (peeled && peeled != n.get()) n = deep_copy(*peeled);
+        for (std::size_t k = 0; k < n->children.size(); ++k) {
+            // A template head is not a type argument: expanding an alias
+            // template's bare head would discard its argument bindings.
+            if (n->kind == NodeKind::TemplateId && k == 0) {
+                pin_name(n->children[k], scope);
+                continue;
+            }
+            self(self, n->children[k], scope, depth + 1);
+        }
+    };
+    for (std::size_t i = 0; i < params.children.size(); ++i) {
+        if (!params.children[i]) continue;
+        const Node* name = ast_helpers::template_param_name_node(*params.children[i]);
+        if (!name) continue;
+        names.insert(name->text);
+        if (args && i < args->children.size() && args->children[i]) {
+            NodePtr arg = deep_copy(*args->children[i]);
+            normalize(normalize, arg, spec_scope, 0);
+            mapping[name->text] = arg.get();
+            storage.push_back(std::move(arg));
+        }
+    }
+    auto signature = [](const Node& f) {
+        auto t = std::make_unique<Node>();
+        t->kind = NodeKind::FunctionType;
+        t->keyword_id = f.keyword_id;
+        t->punct_id = f.punct_id;
+        t->is_volatile_method = f.is_volatile_method;
+        t->is_noexcept = f.is_noexcept;
+        t->children.push_back(deep_copy(*f.children[0]));
+        t->children.push_back(deep_copy(*f.children[2]));
+        return t;
+    };
+    if (!fn->children[0] || !spec.children[0]) return false;
+    NodePtr pattern = signature(*fn);
+    NodePtr actual = signature(spec);
+    normalize(normalize, pattern, primary_scope, 0);
+    normalize(normalize, actual, spec_scope, 0);
+    if (!deduce_pattern_public(*pattern, *actual, names, mapping, storage,
+                                ti, /*strict_partial_spec=*/true, &packs))
+        return false;
+    auto full = std::make_unique<Node>();
+    full->kind = NodeKind::TemplateArgList;
+    for (std::size_t i = 0; i < params.children.size(); ++i) {
+        const Node* p = params.children[i].get();
+        if (!p) return false;
+        const Node* name = ast_helpers::template_param_name_node(*p);
+        if (p->is_pack) {
+            if (!name) return false;
+            const auto found = packs.find(name->text);
+            if (found != packs.end()) {
+                for (const Node* arg : found->second)
+                    full->children.push_back(deep_copy(*arg));
+            }
+        } else if (args && i < args->children.size() && args->children[i]) {
+            full->children.push_back(deep_copy(*args->children[i]));
+        } else {
+            const auto found = name ? mapping.find(name->text) : mapping.end();
+            if (found != mapping.end()) {
+                full->children.push_back(deep_copy(*found->second));
+            } else {
+                const Node* def = ast_helpers::template_param_default(*p);
+                if (!def) return false;
+                NodePtr filled = fill_default_arg(*def, mapping, &packs, spec, ti);
+                if (!filled) return false;
+                if (name) mapping[name->text] = filled.get();
+                full->children.push_back(std::move(filled));
+            }
+        }
+    }
+    completed = std::move(full);
+    return true;
+}
+
 void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     if (td.children.size() < 2) return;
 
@@ -2429,13 +2554,12 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             }
         }
         if (wrapped_template_id_head(inner_decl, spec_name, spec_args)) {
-            // Locate the primary by the spec's bare name. For a
-            // function template with multiple primary overloads, this
-            // picks the first one whose template-param count matches
-            // the spec's arg count — a pragmatic placeholder until
-            // proper signature-based disambiguation lands.
+            // Class/variable specializations use the named primary.
+            // Function overloads additionally match the declared signature
+            // and use function-template partial ordering if several match.
             const std::string_view nm = name_of(*spec_name, st);
             Declaration* primary = nullptr;
+            NodePtr completed_function_args;
             if (const auto* hit = parent->find_direct(nm)) {
                 const std::size_t spec_arg_count =
                     spec_args ? spec_args->children.size() : 0;
@@ -2499,10 +2623,27 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                             if (!param_has_default(*p)) ++required;
                         }
                         const std::size_t total = cand_params.children.size();
-                        if (spec_arg_count < required
+                        const bool function_spec =
+                            inner_decl.kind == NodeKind::FuncDef
+                            || inner_decl.kind == NodeKind::FuncDecl;
+                        if ((!function_spec && spec_arg_count < required)
                             || spec_arg_count > total) {
                             continue;
                         }
+                    }
+                    if (inner_decl.kind == NodeKind::FuncDef
+                        || inner_decl.kind == NodeKind::FuncDecl) {
+                        NodePtr completed;
+                        if (cand->kind != DeclKind::Function
+                            || !function_specialization_matches(
+                                cand_td, inner_decl, spec_args, completed,
+                                st, cand->introduced_scope, parent)) continue;
+                        if (!primary || is_more_specialized(cand_td,
+                                *primary->template_decl_node, st.target_info())) {
+                            primary = cand;
+                            completed_function_args = std::move(completed);
+                        }
+                        continue;
                     }
                     primary = cand;
                     break;
@@ -2516,6 +2657,16 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             Declaration* spec = st.make_specialization(nm, dk, parent,
                                                        &wrapped, primary);
             spec->location = wrapped.start_loc;
+            // Retain deduction's omitted tail in the source-owned list,
+            // so later specialization matching sees f<int>, not f<>.
+            if (spec_args && completed_function_args) {
+                Node& written = *const_cast<Node*>(spec_args);
+                for (std::size_t i = written.children.size();
+                     i < completed_function_args->children.size(); ++i) {
+                    written.children.push_back(
+                        std::move(completed_function_args->children[i]));
+                }
+            }
             spec->specialization_args = spec_args;
             // Specs (both explicit and partial) record the wrapping
             // TemplateDecl so the matcher can read the spec's own

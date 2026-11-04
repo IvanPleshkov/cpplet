@@ -322,8 +322,13 @@ Scope* alias_target_scope_hop(const Declaration* d, int hops) {
         // `spell_type_canonical` is the thin `canonical::spell`
         // wrapper at the top of this file, on the head leaf and on
         // every arg alike.
-        const Node& leaf =
-            canonical::template_id_head_leaf(*target->children[0]);
+        NodePtr bound_leaf = deep_copy(
+            canonical::template_id_head_leaf(*target->children[0]));
+        // Step 1 may have resolved an unpinned qualified head. Give
+        // the shared speller that declaration too, so the instance key
+        // retains its namespace even when reached through an alias.
+        bound_leaf->resolved_decl = tgt_decl;
+        const Node& leaf = *bound_leaf;
         auto spell_one = [](const Node& n, std::string& o,
                             const ::target::TargetInfo& ti) {
             return spell_type_canonical(n, o, ti);

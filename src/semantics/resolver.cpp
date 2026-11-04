@@ -1130,25 +1130,12 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                         req.path.push_back(hc->text);
                     }
                     if (!ok) break;
-                    const Node& head_leaf = *head.children.back();
-                    if (head_leaf.kind != NodeKind::NameRef) {
-                        ok = false; break;
-                    }
-                    // #1049 A5 — the shared `bare head + args` frame.
-                    // REGISTRY-KEY contract on the args
-                    // (`spell_canonical` is the thin `canonical::spell`
-                    // wrapper); the head leaf is appended VERBATIM —
-                    // it has just been required to be a NameRef and is
-                    // deliberately not re-spelled.
-                    if (!canonical::spell_template_id(
-                            head_leaf,
-                            c->children.size() >= 2 ? c->children[1].get()
-                                                    : nullptr,
-                            canonical::spell_head_verbatim,
-                            [](const Node& n, std::string& o, const target::TargetInfo& ti) {
-                                return spell_canonical(n, o, ti);
-                            },
-                            leaf_spell, st.target_info())) {
+                    // The namespace path selects the owning scope;
+                    // the entry within it still has the full canonical
+                    // instance name. Use the same TemplateId spelling
+                    // as the unqualified-head leg, including std and
+                    // placeholder NTTP type identity.
+                    if (!spell_canonical(*c, leaf_spell, st.target_info())) {
                         ok = false; break;
                     }
                     req.path.push_back(st.intern(leaf_spell));

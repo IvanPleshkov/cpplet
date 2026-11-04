@@ -1,0 +1,12 @@
+#include <chrono>
+#include <ratio>
+template <class T> struct Box { static int n; };
+template <class T> int Box<T>::n = 0;
+int main() {
+    using rep = std::chrono::milliseconds::rep;
+    Box<std::chrono::milliseconds>::n++;
+    Box<std::chrono::duration<rep, std::milli>>::n++;
+    Box<std::chrono::duration<rep, std::ratio<1, 1000>>>::n++;
+    if (Box<std::chrono::milliseconds>::n != 3) return 50;
+    return 42;
+}

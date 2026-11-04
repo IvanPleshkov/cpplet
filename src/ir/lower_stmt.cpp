@@ -4172,10 +4172,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // `size_` from a brace list) and end up as a bare
             // VarDecl with default-init storage.
             {
-                const std::string_view cls_name =
-                    v_ptr->type->class_def->name;
-                if (cls_name.size() >= 17
-                    && cls_name.substr(0, 17) == "initializer_list<") {
+                if (callable_select::is_initializer_list_type(v_ptr->type)) {
                     if (auto block = build_il_var_init_block(
                             n, v_ptr, *n.children[2])) {
                         register_with_frame(v_ptr);

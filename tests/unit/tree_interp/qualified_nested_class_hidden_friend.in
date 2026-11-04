@@ -1,0 +1,1 @@
+namespace owner{template<class T>struct C{struct I{int x;friend bool operator==(I a,I b){return a.x==b.x;}};I begin(){return {1};}};}int main(){owner::C<int>c;owner::C<int>::I a=c.begin(),b=c.begin();return a==b?42:50;}

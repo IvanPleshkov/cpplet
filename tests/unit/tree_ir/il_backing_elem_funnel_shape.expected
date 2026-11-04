@@ -1,14 +1,14 @@
 (Module
-  (Class max_align_t
+  (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
   (Class D
     (Field v (Int int))
     (Methods ~D))
-  (Class initializer_list<D>
+  (Class std::initializer_list<D>
     (Field begin_ (Pointer (Struct D)))
     (Field size_ (Int unsigned long))
-    (Methods initializer_list<D> size begin end initializer_list<D> ~initializer_list<D>))
+    (Methods std::initializer_list<D> size begin end std::initializer_list<D> ~std::initializer_list<D>))
   (Function operator|= constexpr
     (Returns (Reference (Int unsigned char)))
     (Param l (Reference (Int unsigned char)))
@@ -134,7 +134,7 @@
     (Returns (Int int))
     (Local a (Struct D))
     (Local b (Struct D))
-    (Local il (Struct initializer_list<D>))
+    (Local il (Struct std::initializer_list<D>))
     (Local __il_arr (Array (Struct D) 2))
     (Local __tmp_0 (Struct D))
     (Local __tmp_1 (Struct D))
@@ -182,7 +182,7 @@
           (VarDecl il)
           (ExprStmt
             (Assign
-              (FieldAccess initializer_list<D>.begin_
+              (FieldAccess std::initializer_list<D>.begin_
                 (VarRef il))
               (UnaryOp AddrOf
                 (Subscript
@@ -190,7 +190,7 @@
                   (IntConst 0)))))
           (ExprStmt
             (Assign
-              (FieldAccess initializer_list<D>.size_
+              (FieldAccess std::initializer_list<D>.size_
                 (VarRef il))
               (IntConst 2))))
         (VarDecl s
@@ -276,7 +276,7 @@
             (VarRef s)))
         (Cleanup
           (ExprStmt
-            (Call ~initializer_list<D>
+            (Call ~std::initializer_list<D>
               (UnaryOp AddrOf
                 (VarRef il))))
           (Block
@@ -300,39 +300,39 @@
             (Call ~D
               (UnaryOp AddrOf
                 (VarRef a))))))))
-  (Function initializer_list<D>::begin constexpr
+  (Function std::initializer_list<D>::begin constexpr
     (Returns (Pointer (Struct D)))
-    (Param this (Pointer (Struct initializer_list<D>)))
+    (Param this (Pointer (Struct std::initializer_list<D>)))
     (Body
       (Block
         (Return
           (LValueToRValue
-            (FieldAccess initializer_list<D>.begin_
+            (FieldAccess std::initializer_list<D>.begin_
               (UnaryOp Deref
                 (VarRef this))))))))
-  (Function initializer_list<D>::end constexpr
+  (Function std::initializer_list<D>::end constexpr
     (Returns (Pointer (Struct D)))
-    (Param this (Pointer (Struct initializer_list<D>)))
+    (Param this (Pointer (Struct std::initializer_list<D>)))
     (Body
       (Block
         (Return
           (BinaryOp Add
             (LValueToRValue
-              (FieldAccess initializer_list<D>.begin_
+              (FieldAccess std::initializer_list<D>.begin_
                 (UnaryOp Deref
                   (VarRef this))))
             (LValueToRValue
-              (FieldAccess initializer_list<D>.size_
+              (FieldAccess std::initializer_list<D>.size_
                 (UnaryOp Deref
                   (VarRef this)))))))))
-  (Function max_align_t::~max_align_t
+  (Function std::max_align_t::~max_align_t
     (Returns (Void))
-    (Param this (Pointer (Struct max_align_t)))
+    (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
-  (Function initializer_list<D>::~initializer_list<D>
+  (Function std::initializer_list<D>::~std::initializer_list<D>
     (Returns (Void))
-    (Param this (Pointer (Struct initializer_list<D>)))
+    (Param this (Pointer (Struct std::initializer_list<D>)))
     (Body
       (Block)))
   (GlobalVar ga (Struct D)
@@ -341,8 +341,8 @@
   (GlobalVar gb (Struct D)
     (Construct D
       (IntConst 2)))
-  (GlobalVar g (Struct initializer_list<D>)
-    (Construct initializer_list<D>
+  (GlobalVar g (Struct std::initializer_list<D>)
+    (Construct std::initializer_list<D>
       (UnaryOp AddrOf
         (Subscript
           (GlobalRef __il_garr_2)

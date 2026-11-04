@@ -5756,12 +5756,7 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
         && param_t->pointee) {
         param_t = param_t->pointee;
     }
-    const bool is_il_param =
-        param_t && param_t->kind == TypeKind::Struct
-        && param_t->class_def
-        && param_t->class_def->name.size() >= 17
-        && param_t->class_def->name.substr(0, 17)
-               == "initializer_list<";
+    const bool is_il_param = callable_select::is_initializer_list_type(param_t);
     if (is_il_param) {
         if (auto eb = build_il_call_arg_block(
                 list, param_t)) {

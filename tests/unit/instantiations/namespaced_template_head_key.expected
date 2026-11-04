@@ -212,9 +212,9 @@
       (NameRef v)
       (IntegerLit 3))))
 
-== Instance: Holder<int> ==
+== Instance: std::Holder<int> ==
 (ClassDecl struct
-  (NameRef Holder<int>)
+  (NameRef std::Holder<int>)
   (ClassBody struct
     (VarDecl
       (BuiltinType int)

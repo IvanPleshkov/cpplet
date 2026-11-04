@@ -1,5 +1,21 @@
 # Family A — canonical-name / instance-key spellers (research, read-only)
 
+## Current corrections (2026-11-04)
+
+The inventory below records earlier consolidation work. Its historical
+`std` exclusion is retired by #2308/#2161: declaring namespaces qualify
+both template heads and arguments, including `std`. Resolver path entries,
+alias-target lookup and IR consumers use that same identity; splitting a
+namespace into lookup path components does not remove it from the instance
+name stored within that namespace.
+
+For #2266, placeholder non-type arguments use a shared type-and-value
+spelling (`Wrap<(long int)1>`). Fixed integral parameters retain their
+converted value identity. `decltype(auto)` arguments that denote references
+retain entity identity. The engine, shared template-id frame and registry's
+allocation-free spelling path ask the same argument policy.
+
+
 Method: greps over `src/`, every anchor re-verified with `sed -n`; two Explore
 sub-sweeps (IR / registry side) plus direct reads. **~200 raw hits classified**
 (`canonical::spell` 44 · `+= '<'` 13 · `spell*(` defs 40 · `registry.find*|add`

@@ -332,12 +332,12 @@
   (ClassBody struct
     (UsingAliasDecl
       (NameRef pointer -> pointer@22:32)
-      (QualifiedName
+      (QualifiedName -> ptr@21:35
         (TemplateId
           (QualifiedName -> Alloc@21:20
             (NameRef b -> b@20:1)
             (NameRef Alloc))
           (TemplateArgList
             (BuiltinType char)))
-        (NameRef ptr)))))
+        (NameRef ptr -> ptr@21:35)))))
 

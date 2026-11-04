@@ -259,6 +259,9 @@ namespace ir {
 namespace detail {
 namespace callable_select {
 
+// Shared recognition for initializer-list construction and overloads.
+bool is_initializer_list_type(const Type* t);
+
 // Arg-count window read off a callable's source-AST ParamList.
 // Handles FuncDef/FuncDecl (ParamList at children[2]) and
 // CtorDef/CtorDecl (ParamList at children[1]); nullopt when the

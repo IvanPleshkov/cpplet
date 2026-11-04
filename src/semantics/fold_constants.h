@@ -69,15 +69,16 @@ std::optional<std::int64_t> nttp_value(const Node& arg,
 // was — structurally.
 enum class NttpIdentity { Structural, Value, TypedValue };
 NttpIdentity nttp_identity_of_param(const Node& param);
+// decltype(auto) can deduce a reference from a glvalue argument; those
+// arguments retain entity identity instead of their object's value.
+NttpIdentity nttp_identity_of_argument(const Node& param, const Node& arg);
 
-// The TYPE a literal non-type argument has as written, for the
-// `TypedValue` compare: a BoolLit, a CharLit (by its prefix), an
-// IntegerLit by suffix and value ([lex.icon]/3, only when the type is
-// certain), `-` over one of those. nullopt for anything else — the
-// caller then compares structurally, as before.
+// The integral type of a constant non-type argument, including casts,
+// constexpr objects and foldable arithmetic. Nullopt leaves non-integral
+// or unresolved expressions to structural comparison.
 struct NttpLiteralType {
-    int category = 0;            // 1 bool, 2 character, 3 integer
-    std::uint32_t detail = 0;    // character prefix / integer suffix bits
+    int category = 0;            // 3 integral (including bool/character)
+    std::uint32_t detail = 0;    // target::IntKind
     bool operator==(const NttpLiteralType& o) const {
         return category == o.category && detail == o.detail;
     }

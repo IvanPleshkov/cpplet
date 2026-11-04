@@ -1,0 +1,11 @@
+template<class T, class A = int, class... R> struct PK {};
+template<class T> struct box { int v = 7; };
+template<class T, class... R> int f2(const box<PK<T, int, R...>>&) { return 10 + (int)sizeof...(R); }
+int f2(...) { return 0; }
+int main() {
+    box<PK<long>> x;                        // = box<PK<long, int>>: T = long, R = {}
+    if (f2(x) != 10) return 50;
+    box<PK<long, int, char>> y;
+    if (f2(y) != 11) return 51;
+    return 42;
+}

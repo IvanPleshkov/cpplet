@@ -1,0 +1,42 @@
+// #2266: placeholder arguments retain both type and value.
+template<auto V> struct Value { static int n; };
+template<auto V> int Value<V>::n = 0;
+template<auto V> struct Size { char c; };
+template<> struct Size<1> { char c[4]; };
+template<> struct Size<1L> { char c[8]; };
+template<int V> struct Fixed { static int n; };
+template<int V> int Fixed<V>::n = 0;
+constexpr int left = 1, right = 1;
+using Short = short;
+constexpr Short small = 1, other_small = 1;
+template<decltype(auto) V> struct ReferenceValue {};
+int main() {
+    Size<1L> b{};
+    if (sizeof(b) != 8 || sizeof(Size<1>) != 4) return 50;
+    Value<1>::n = 10;
+    Value<1L>::n = 11;
+    Value<1u>::n = 12;
+    Value<1ul>::n = 13;
+    Value<1ll>::n = 14;
+    Value<true>::n = 15;
+    Value<(short)1>::n = 16;
+    Value<(char)1>::n = 17;
+    if (Value<1>::n != 10 || Value<1L>::n != 11) return 51;
+    if (Value<1u>::n != 12 || Value<1ul>::n != 13) return 52;
+    if (Value<1ll>::n != 14 || Value<true>::n != 15) return 53;
+    if (Value<(short)1>::n != 16 || Value<'\1'>::n != 17) return 54;
+    Value<'a'>::n = 18;
+    Value<97>::n = 19;
+    if (Value<'a'>::n != 18 || Value<97>::n != 19) return 55;
+    if (Value<static_cast<long>(1)>::n != 11) return 56;
+    if (Value<0L + 1L>::n != 11) return 57;
+    Fixed<1>::n++;
+    Fixed<1L>::n++;
+    Fixed<(short)1>::n++;
+    if (Fixed<1>::n != 3) return 58;
+    if (__is_same(ReferenceValue<(left)>, ReferenceValue<(right)>)) return 59;
+    if (!__is_same(Value<small>, Value<(short)1>)) return 60;
+    if (!__is_same(Value<(Short)1>, Value<(short)1>)) return 61;
+    if (__is_same(ReferenceValue<(small)>, ReferenceValue<(other_small)>)) return 62;
+    return 42;
+}

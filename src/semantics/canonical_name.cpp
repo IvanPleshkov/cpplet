@@ -20,55 +20,6 @@
 #include <unordered_map>
 #include <vector>
 
-namespace {
-
-// #1025 (A8 of #1049) — the ONE `::std` namespace scope, by IDENTITY.
-//
-// The key-spelling scope limit in this file excludes the standard
-// library from the #989 enclosing-namespace walk in
-// `spell_owner_class_prefix`. (There used to be a second one, in the
-// #1029 QualifiedName alias-peel widening of `head_decl`; #2303 lifted
-// it — a qualified std alias such as `std::ptrdiff_t` now peels like
-// any other.) Both used to spell the exclusion as `p->name == "std"`,
-// and a NAME also matches a USER `namespace proj { namespace std { … }
-// }`. The walk then dropped the WHOLE prefix, so a `proj::std::X` keyed
-// as bare `X` and shared one `Vec<X>` instance with the global `::X`
-// (#1025); the peel refused an ordinary user alias, so
-// `Vec<proj::std::NP, …>` kept its decoy instance next to the real key
-// (#1029 review probe run/local/1029rv-v8-user-std.in). One datum fixed
-// both.
-//
-// There is exactly one scope that can BE `::std`: re-opening a
-// namespace reuses its scope, so the global scope has at most one
-// child named `std`. Reach it through the global scope's own symbol
-// table and compare POINTERS.
-const Scope* global_std_scope(const Scope* from) {
-    const Scope* root = from;
-    while (root && root->parent) root = root->parent;
-    if (!root) return nullptr;
-    const std::vector<::Declaration*>* decls = root->find_direct("std");
-    if (!decls) return nullptr;
-    for (const ::Declaration* d : *decls) {
-        if (d && d->kind == DeclKind::Namespace && d->introduced_scope) {
-            return d->introduced_scope;
-        }
-    }
-    return nullptr;
-}
-
-// True ONLY for the real `::std` namespace scope. The name test is a
-// pure fast path — a scope not named `std` can never be the global
-// scope's `std` child, so it cannot change the answer, and it keeps
-// the walk to the scope-tree root off the hot path.
-bool is_global_std_namespace(const Scope* s) {
-    if (!s || s->kind != ScopeKind::Namespace || s->name != "std") {
-        return false;
-    }
-    return s == global_std_scope(s);
-}
-
-}  // namespace
-
 namespace canonical {
 
 // #1026 round 2 — the TU ordinal a key must carry for `d`, or 0 for
@@ -143,35 +94,10 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     // so this half is safe to share, and MUST be shared: a key and
     // the walk that reaches it have to spell the same string.
     //
-    // Three deliberate exclusions:
-    //   * the head of a TemplateId and every non-first component of a
-    //     QualifiedName. The engine no longer decides that per caller:
-    //     `Pos` does (#1049 A1 — `pos_takes_ns_prefix` is "is this an
-    //     ARG?"), and overload.cpp / deduce.cpp still pass
-    //     `with_namespace=false` by hand at those positions until A2 /
-    //     A3 move them onto the same recursion.
-    //
-    // and, inside the walk itself:
-    //   * the REAL `::std` and every namespace nested in it — scope
-    //     IDENTITY since #1025, never the name (`is_global_std_namespace`
-    //     above), so a user `proj::std` keeps its full prefix.
-    //     Nothing in cpplet's
-    //     own std/ headers is a same-name-different-namespace
-    //     collision, so the exclusion costs no type identity today,
-    //     and it is a SCOPE LIMIT, not a calibration hiding a drift:
-    //     with the three spellers in sync (round 2 below) lifting it
-    //     leaves exactly THREE unit failures instead of round 1's 41 —
-    //     `tree_ir/coroutine_template_promise` (a pure golden move,
-    //     `coroutine_handle<noop_coroutine_promise>` ->
-    //     `<std::noop_coroutine_promise>`) and the two
-    //     `std::chrono::seconds::zero()` tests
-    //     (`tree_interp/cb_t45_chrono_seconds_zero`,
-    //     `cb110_auto_chrono_static_chain`), where the instance
-    //     registry is byte-identical on both sides — verified by
-    //     diffing `--dump-instance-symbols` — so a FOURTH owner
-    //     spelling on the qualified-static-call path still says
-    //     `duration<...>` where the walk now wants the `std::`-carrying
-    //     form. Lifting the exclusion means finding that one first.
+    // Namespace qualification is derived from declaration identity for
+    // std as well as user namespaces (#2308/#2161). Omitting std split
+    // written qualified arguments from defaults produced inside std.
+    // The remaining namespace exclusions are transparent scopes:
     //   * transparent namespaces: an unnamed namespace has no NAME to
     //     spell — its cross-TU separation is carried by the TU marker
     //     below instead (#1026) — and an inline namespace's members are
@@ -188,7 +114,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
         for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
              p = p->parent) {
             if (p->is_unnamed_namespace || p->is_inline_namespace) continue;
-            if (p->name.empty() || is_global_std_namespace(p)) {
+            if (p->name.empty()) {
                 ns.clear();
                 break;
             }
@@ -1885,6 +1811,7 @@ const Node* fill_param_list(const Node& head, const Contract& c) {
         d = head.resolved_decl;
         if (!d) d = head.children.back()->resolved_decl;
     }
+    if (d && d->specialization_of) d = d->specialization_of;
     if (!d || !d->template_decl_node) return nullptr;
     const Node& td = *d->template_decl_node;
     if (td.kind != NodeKind::TemplateDecl || td.children.empty()
@@ -1893,6 +1820,34 @@ const Node* fill_param_list(const Node& head, const Contract& c) {
         return nullptr;
     }
     return td.children[0].get();
+}
+
+// #2266: placeholder NTTP identity includes the deduced type. Fixed
+// integral parameters have already converted their arguments and retain
+// value-only spelling. Both key frames call this one argument policy.
+const Node* template_param_at(const Node* params, std::size_t i) {
+    if (!params || params->children.empty()) return nullptr;
+    if (i < params->children.size()) return params->children[i].get();
+    const Node* last = params->children.back().get();
+    return last && last->is_pack ? last : nullptr;
+}
+
+bool spell_typed_nttp(const Node& arg, const Node* param,
+                      std::string& out, const target::TargetInfo& ti) {
+    if (!param || semantics::nttp_identity_of_argument(*param, arg)
+                      != semantics::NttpIdentity::TypedValue) return false;
+    const auto type = semantics::nttp_literal_type(arg, ti);
+    const auto value = semantics::nttp_value(arg, ti);
+    if (!type || !value) return false;
+    NodePtr t = semantics::int_kind_type_node(
+        static_cast<target::IntKind>(type->detail), arg);
+    std::string name;
+    if (!t || !spell_builtin_type(*t, name)) return false;
+    out += '(';
+    out += name;
+    out += ')';
+    out += std::to_string(*value);
+    return true;
 }
 
 // A template parameter's default-argument subtree, or null — the ONE
@@ -2570,14 +2525,20 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // `Exact` fill: lookup.cpp checked it BEFORE spelling the
             // head, and a head with no primary is the one condition
             // that contract falls back on.
-            const Node* fill_params = nullptr;
+            const Node* fill_params = fill_param_list(*n.children[0], c);
             if (do_fill) {
-                fill_params = fill_param_list(*n.children[0], c);
                 if (!fill_params
                     && c.fill_gap == Contract::FillGap::Exact) {
                     return apply_fallback(n, out, c, pos);
                 }
             }
+
+            auto spell_argument = [&](const Node& arg, std::size_t i,
+                                      std::string& dest) {
+                return spell_typed_nttp(arg, template_param_at(fill_params, i),
+                                        dest, *c.target_info)
+                    || spell_arg_via_hook(arg, dest, c);
+            };
 
             // #1346 — a TemplateId that IS an argument spells its head
             // at `Pos::ArgHead`: `PathFirst` on every axis but the #989
@@ -2594,7 +2555,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             // a WRITTEN qualification, while this prefix is the head's
             // IDENTITY — every contract has to spell it or miss the
             // bucket the registry now files. Declining (a global-scope
-            // or `::std` head, a class-NESTED template, an alias the
+            // head, a class-NESTED template, an alias the
             // CB-212 hook could not reduce) leaves both legs exactly as
             // they were.
             bool head_ok = false;
@@ -2670,7 +2631,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                             const Node* pa = args->children[k].get();
                             if (!pa) return false;
                             if (k > 0) out += ", ";
-                            if (!spell_arg_via_hook(*pa, out, c)) {
+                            if (!spell_argument(*pa, k, out)) {
                                 return false;
                             }
                         }
@@ -2683,7 +2644,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                         arg_n = param_default_of(params->children[i].get());
                     }
                     if (!arg_n) return false;
-                    if (!spell_arg_via_hook(*arg_n, out, c)) {
+                    if (!spell_argument(*arg_n, i, out)) {
                         return false;
                     }
                 }
@@ -2708,7 +2669,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                     // back EMPTY counts as physically absent and the
                     // defaults completion below covers its slot.
                     std::string scratch;
-                    if (!spell_arg_via_hook(*a, scratch, c)) {
+                    if (!spell_argument(*a, i, scratch)) {
                         return false;
                     }
                     if (scratch.empty()) continue;
@@ -2722,7 +2683,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 // CB-212: arg positions route through the hook
                 // so alias-template TIDs collapse to their
                 // underlying type identity.
-                if (!spell_arg_via_hook(*a, out, c)) return false;
+                if (!spell_argument(*a, i, out)) return false;
                 need_comma = true;
             }
             if (do_fill) {
@@ -2743,7 +2704,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                         // instantiator keys the instance with the
                         // default RESOLVED (`equal_to<>` + appended
                         // `void` -> `equal_to<void>`).
-                        if (!spell_arg_via_hook(*defv, out, c)) {
+                        if (!spell_argument(*defv, k, out)) {
                             return false;
                         }
                     }
@@ -3190,15 +3151,24 @@ const Node& template_id_head_leaf(const Node& head) {
     return head;
 }
 
+bool spell_placeholder_nttp_argument(const Node& arg, const Node& param,
+                                     std::string& out,
+                                     const target::TargetInfo& ti) {
+    return spell_typed_nttp(arg, &param, out, ti);
+}
+
 bool spell_template_id(const Node& head_leaf,
                        const std::vector<const Node*>& args,
                        SpellRef spell_head, SpellRef spell_arg,
                        std::string& out, const target::TargetInfo& ti) {
     if (!spell_head(head_leaf, out, ti)) return false;
+    const Node* params = fill_param_list(head_leaf, registry_key(ti));
     out += '<';
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (i) out += ", ";
-        if (!args[i] || !spell_arg(*args[i], out, ti)) return false;
+        if (!args[i]) return false;
+        if (!spell_typed_nttp(*args[i], template_param_at(params, i), out, ti)
+            && !spell_arg(*args[i], out, ti)) return false;
     }
     out += '>';
     return true;
@@ -3228,8 +3198,7 @@ bool spell_template_id(const Node& head_leaf, const Node* arg_list,
 //   * never an INSTANCE Declaration (`Thing<int>`): its name already
 //     carries the arguments, so prefixing it would mint
 //     `a::Thing<int><int>`.
-// Everything else — the `std` exclusion by scope identity (#1025),
-// the unnamed / inline skip, the `$tuN::` TU marker (#1026) — comes
+// The unnamed / inline skip and the `$tuN::` TU marker (#1026) come
 // from the ONE shared helper, so a head and an argument qualify
 // identically by construction.
 bool spell_head_ns_prefix(const ::Declaration& d, std::string& out) {
