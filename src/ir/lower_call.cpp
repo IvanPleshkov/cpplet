@@ -5443,7 +5443,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             bool explicit_tmpl_refused = false;
             if (ctor && !allow_explicit
                 && (ctor_decl_is_explicit(ctor, module_->target.info)
-                    || every_ctor_template_is_explicit(class_t->class_def, module_->target.info))) {
+                    || (!ctor->is_template_instance
+                        && every_ctor_template_is_explicit(class_t->class_def, module_->target.info)))) {
                 if (!blocked_explicit) blocked_explicit = ctor;
                 ctor = nullptr;
                 explicit_tmpl_refused = true;

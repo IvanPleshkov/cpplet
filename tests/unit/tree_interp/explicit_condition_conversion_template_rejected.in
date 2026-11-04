@@ -1,0 +1,2 @@
+struct S { template<class T> explicit(sizeof(T) > 4) operator T() const { return T(42); } };
+int main() { S s; long long n = s; return 42; }

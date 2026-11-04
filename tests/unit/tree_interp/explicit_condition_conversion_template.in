@@ -1,0 +1,10 @@
+struct S { template<class T> explicit(sizeof(T) > 4) operator T() const { return T(42); } };
+int take(int x) { return x; }
+int main() {
+    S s;
+    int i = s;
+    if (i != 42 || take(s) != 42) return 50;
+    long long j = static_cast<long long>(s);
+    if (j != 42) return 51;
+    return 42;
+}

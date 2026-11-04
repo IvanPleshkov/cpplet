@@ -1,0 +1,15 @@
+template<int N> struct Box {
+    int value;
+    template<class T> explicit(sizeof(T) > N) Box(T x) : value((int)x) {}
+};
+struct Always { template<class T> explicit(true) Always(T) {} };
+struct Never { template<class T> explicit(false) Never(T) {} };
+int main() {
+    Box<4> x = 42;
+    Box<8> y = 42LL;
+    Box<1> direct(42);
+    if (x.value != 42 || y.value != 42 || direct.value != 42) return 50;
+    Never n = 1;
+    Always a(1);
+    return 42;
+}

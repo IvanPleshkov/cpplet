@@ -1,0 +1,2 @@
+struct S { template<class T> explicit(sizeof(T) > 4) S(T) {} };
+int main() { S s = 42LL; return 42; }

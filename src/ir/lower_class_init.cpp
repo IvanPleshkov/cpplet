@@ -2727,6 +2727,8 @@ Function* Lowerer::instantiate_member_template_late(
         // `any(int)` instance picked up for `any(double)` and
         // baking `sizeof(int)` into the discriminator).
         it->second->is_template_instance = true;
+        // #2021 — instantiation owns the substituted explicit condition.
+        it->second->is_explicit = inst_decl->is_explicit;
         return it->second;
     }
     return nullptr;
@@ -3088,17 +3090,8 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                 *member, mapping, pack_mapping, cls, outer_inst, loc_src);
         if (dbg) std::fprintf(stderr, "[conv-tmpl]   instantiated -> %p\n", (const void*)f);
         if (f) {
-            // H5 r1 — `template<class T> explicit operator T()`: the
-            // `explicit` rides the TemplateDecl's modifier list, which
-            // the late instance's collection never reads, so the
-            // specialisation entered COPY-initialisation as a candidate
-            // ([over.match.conv]/1; `int b = cv;` ran, #2025).
-            for (const auto& ch : member->children) {
-                if (ch && ch->kind == NodeKind::DeclModifierList
-                    && collect_mods(*ch).is_explicit) {
-                    f->is_explicit = true;
-                }
-            }
+            // Explicitness was copied from the instantiated declaration
+            // by instantiate_member_template_late, including explicit(cond).
             return f;
         }
     }
@@ -4101,17 +4094,8 @@ Function* Lowerer::prefer_better_ctor_template(
         converts = !pt || pt != at;
     }
     if (!converts) return crowned;
-    // [over.match.copy]/1 — no explicit constructor in copy-
-    // initialisation. A late instance's `is_explicit` does not carry the
-    // template's specifier, so ask the class body: in copy-init the
-    // rescue stands down if ANY ctor template is explicit (the review of
-    // 4a678f3: `X x = 5;` ran `template<class T> explicit X(T)`).
-    if (!allow_explicit) {
-        std::size_t explicit_n = 0, plain_n = 0;
-        callable_select::count_ctor_templates_by_explicitness(
-            cls, explicit_n, plain_n, module_->target.info);
-        if (explicit_n > 0) return crowned;
-    }
+    // The instantiated candidate below carries its own explicitness,
+    // including a dependent explicit(condition) (#2021).
     Function* tf = try_instantiate_ctor_template(
         cls, args_holder, loc_src,
         CtorTemplateConstraints::RequireUnconstrained);

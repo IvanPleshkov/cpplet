@@ -1,0 +1,18 @@
+// #2021: explicit is decided for each specialization, not the primary.
+struct S {
+    int value;
+    template<class T> explicit(sizeof(T) > 4) S(T x) : value((int)x) {}
+};
+int take(S x) { return x.value; }
+S make() { return 42; }
+struct Plain { template<class T> explicit Plain(T) {} };
+int main() {
+    S s = 42;
+    if (s.value != 42 || take(42) != 42 || make().value != 42) return 50;
+    S big(42LL);
+    if (big.value != 42) return 51;
+    S again = 41;
+    if (again.value != 41) return 52;
+    Plain direct(1);
+    return 42;
+}
