@@ -11413,7 +11413,8 @@ const Declaration* access_member_decl(const Node& e, SymbolTable* st,
 }
 
 // `this` inside the member function enclosing `scope`.
-RecvCv this_pointee_cv(const Scope* scope) {
+RecvCv this_pointee_cv(const Scope* scope,
+                        const Scope* implicit_member_owner = nullptr) {
     for (const Scope* s = scope; s; s = s->parent) {
         if (s->kind != ScopeKind::Function) continue;
         const Node* fn = s->ast_node;
@@ -11422,11 +11423,15 @@ RecvCv this_pointee_cv(const Scope* scope) {
             return RecvCv::NonConst;
         }
         if (fn->kind != NodeKind::FuncDef) return RecvCv::Unknown;
-        // A closure's call operator is const while `this` names the
-        // enclosing object — not modelled.
+        // A written `this` in a lambda denotes the enclosing object.
+        // A bare capture field instead uses the closure's implicit
+        // object, whose cv is that of operator() (#2111). Distinguish
+        // them by the declaration owner, preserving the explicit-this
+        // conservative answer and reference/mutable-member exceptions.
         const Scope* p = s->parent;
         if (p && p->owning_decl
-            && p->owning_decl->name.substr(0, 8) == "__lambda") {
+            && p->owning_decl->name.substr(0, 8) == "__lambda"
+            && p != implicit_member_owner) {
             return RecvCv::Unknown;
         }
         return static_cast<RecvCv>((fn->keyword_id == KeywordId::Const ? 1u : 0u)
@@ -11477,8 +11482,9 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
             && own != RecvCv::Unknown && t) {
             switch (plain_class ? DeclRef::NotRef : declared_ref_kind(t)) {
                 case DeclRef::NotRef:
-                    return combine_receiver_cv(own, this_pointee_cv(scope),
-                                               d->is_mutable_member);
+                    return combine_receiver_cv(
+                        own, this_pointee_cv(scope, d->owning_scope),
+                        d->is_mutable_member);
                 case DeclRef::Unknown: return RecvCv::Unknown;
                 default: break;   // a reference member: its referent's cv
             }

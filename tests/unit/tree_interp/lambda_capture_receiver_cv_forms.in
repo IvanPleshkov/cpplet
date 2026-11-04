@@ -1,0 +1,23 @@
+// #2111: by-copy captures use the closure's cv; references/pointers do not.
+struct V { int get() { return 1; } int get() const { return 2; } };
+struct N { V value; mutable V mut; V& ref; V* ptr; };
+int main() {
+    V v;
+    N n{v, v, v, &v};
+    auto copy = [n] { return n.value.get() * 1000 + n.mut.get() * 100 + n.ref.get() * 10 + n.ptr->get(); };
+    if (copy() != 2111) return 50;
+    auto ref = [&n] { return n.value.get(); };
+    if (ref() != 1) return 51;
+    auto init = [x = n] { return x.value.get(); };
+    if (init() != 2) return 52;
+    auto implicit = [=] { return n.value.get(); };
+    if (implicit() != 2) return 53;
+    auto mut = [n]() mutable { return n.value.get(); };
+    if (mut() != 1) return 54;
+    V& alias = v;
+    auto copied_ref = [alias] { return alias.get(); };
+    if (copied_ref() != 2) return 55;
+    auto ptr = [p = &v] { return p->get(); };
+    if (ptr() != 1) return 56;
+    return 42;
+}

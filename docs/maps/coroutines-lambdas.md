@@ -52,3 +52,5 @@
 - bind_capture_types.cpp:469 `expand_default_captures` (~230 lines) — the whole `[=]`/`[&]` story: which names become fields, which become the implicit this-capture, and which are shadowed away. Every ordering rule it depends on (both LambdaExpr copies, field position vs capture position, user class vs closure class) is written down in the landmines above.
 
 - **Trailing lambda constraints (#1608):** `LambdaExpr` stores the optional return type and `RequiresClause` before the final body. `inspect_lambda` separates these slots; `build_closure_class` copies the clause onto the synthesized call operator, where ordinary constraint deduction evaluates it (including `sizeof` of a deduced parameter).
+
+- Lambda parsing preserves `mutable`; closure synthesis marks an implicit-object `operator()` const unless mutable/static (#2111). Bare capture members read the closure function cv through the shared implicit-object ranker, while written `this` keeps its enclosing-object interpretation. Const mutation validation exempts reference members, including by-reference captures.

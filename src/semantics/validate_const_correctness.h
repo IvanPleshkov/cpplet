@@ -27,8 +27,8 @@ class Diagnostics;
 //     carries no `QualifiedType` wrapper at all, so both are left alone;
 //   * inside a member function marked `const`, a bare identifier (or
 //     `this->m`) that resolves to a non-static, non-`mutable` data
-//     member of a class is reported. Locals, parameters, statics and
-//     members reached through some other object all resolve elsewhere
+//     non-reference member of a class is reported. Locals, parameters,
+//     statics and members reached through some other object resolve elsewhere
 //     and say nothing;
 //   * a pointer/reference initializer is judged only in the exact shape
 //     `T* p = &name;` / `T& r = name;` written with the pointer or

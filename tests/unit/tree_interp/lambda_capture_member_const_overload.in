@@ -1,0 +1,15 @@
+struct It { int x; };
+struct CIt { long pad; int x; };
+struct V {
+    It begin() { return It{1}; }
+    CIt begin() const { return CIt{0, 2}; }
+};
+struct N { V v; };
+int main() {
+    N n;
+    auto lam = [n]() { auto p = n.v.begin(); CIt q = p; return q.x; };
+    if (lam() != 2) return 50;
+    auto lam2 = [n]() mutable { auto p = n.v.begin(); It q = p; return q.x; };
+    if (lam2() != 1) return 51;
+    return 42;
+}

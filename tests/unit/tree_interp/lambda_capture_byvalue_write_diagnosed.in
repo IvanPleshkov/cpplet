@@ -1,0 +1,2 @@
+// #2111: the default call operator cannot modify a by-value capture.
+int main() { int n = 0; auto f = [n] { n = 42; }; f(); return 42; }

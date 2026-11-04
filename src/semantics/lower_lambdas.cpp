@@ -610,6 +610,13 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     // operator() FuncDef: (return-type, OperatorName, ParamList, Body).
     auto fd = std::make_unique<Node>();
     fd->kind = NodeKind::FuncDef;
+    // #2111 — [expr.prim.lambda.closure]: an implicit-object call
+    // operator is const unless the lambda is mutable. Carry that cv
+    // on the ordinary function node so lookup and lowering agree.
+    if (!self_decl && le.keyword_id != KeywordId::Mutable
+        && le.keyword_id != KeywordId::Static) {
+        fd->keyword_id = KeywordId::Const;
+    }
     fd->start_loc = le.start_loc;
     fd->end_loc = le.end_loc;
     if (parts.explicit_ret) {

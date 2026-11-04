@@ -1,0 +1,3 @@
+// #2111: a const capture cannot call a non-const-only member.
+struct V { void mutate() {} };
+int main() { V v; auto f = [v] { v.mutate(); }; f(); return 42; }

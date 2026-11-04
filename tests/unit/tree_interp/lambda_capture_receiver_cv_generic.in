@@ -1,0 +1,23 @@
+// #2111: generic and nested closures retain capture receiver constness.
+struct V { int get() { return 1; } int get() const { return 2; } };
+template<class T> int run(T t) {
+    auto f = [t](auto) { return t.get(); };
+    return f(0);
+}
+struct Owner {
+    V v;
+    int run() {
+        auto f = [this] { return v.get(); };
+        auto g = [*this] { return v.get(); };
+        return f() * 10 + g();
+    }
+};
+int main() {
+    V v;
+    if (run(v) != 2) return 50;
+    auto nested = [v] { auto f = [v] { return v.get(); }; return f(); };
+    if (nested() != 2) return 51;
+    Owner o;
+    if (o.run() != 12) return 52;
+    return 42;
+}

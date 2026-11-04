@@ -216,7 +216,13 @@ struct Checker {
                            + std::string(name->text) + "'");
             return;
         }
-        if (!deduced_mutations_only && in_const_method && is_data_member(*d)) {
+        // #2111 — const qualifies the member object, not a reference
+        // member's referent. This also covers by-reference captures in
+        // the now correctly const-qualified closure call operator.
+        const auto category = value_category::return_type_category(type);
+        if (!deduced_mutations_only && in_const_method && is_data_member(*d)
+            && category != value_category::OpCallCategory::LValue
+            && category != value_category::OpCallCategory::XValue) {
             diag.error(loc_of(*name),
                        "cannot " + std::string(verb) + " member '"
                            + std::string(name->text)

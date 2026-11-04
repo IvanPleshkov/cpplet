@@ -185,18 +185,20 @@ public:
         std::size_t body_idx = no_param_list
             ? after_tparams : after_tparams + 1;
         bool is_static = false;
+        bool is_mutable = false;
         // Optional `mutable` / `static` / `constexpr` / `consteval`
         // specifiers between the param list and the (optional)
         // trailing return type. `static` is C++23 (P1169); it
         // promotes `operator()` to a static call operator and the
         // standard disallows captures alongside it, but we don't
-        // enforce that. Other specifiers are absorbed for parse-only
-        // semantics. Order is fluid; iterate.
+        // enforce that. `mutable` controls the call operator's cv;
+        // constexpr/consteval are absorbed here. Order is fluid; iterate.
         auto eat_specifier = [&]() -> bool {
             const Node* spec = peek(p, body_idx);
             if (is_kw(spec, KeywordId::Mutable)
                 || is_kw(spec, KeywordId::Constexpr)
                 || is_kw(spec, KeywordId::Consteval)) {
+                if (is_kw(spec, KeywordId::Mutable)) is_mutable = true;
                 ++body_idx;
                 return true;
             }
@@ -504,10 +506,10 @@ public:
         }
 
         auto rep = fresh(NodeKind::LambdaExpr, *bg, *body);
-        // Record `static` (C++23 P1169) on the LambdaExpr so
-        // `lower_lambdas` knows to mark the synth `operator()` as a
-        // static call operator.
+        // Preserve call-operator properties for `lower_lambdas`:
+        // static (C++23 P1169), otherwise mutable (#2111).
         if (is_static) rep->keyword_id = KeywordId::Static;
+        else if (is_mutable) rep->keyword_id = KeywordId::Mutable;
         rep->children.push_back(std::move(capture_list));
         // Explicit template-param list (C++20) sits between the
         // CaptureList and the ParamList when present. `lower_lambdas`
