@@ -747,7 +747,7 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
     }
     if (IrNodePtr fp = closure_to_fn_ptr_arg(arg, param_t, src)) return fp;
     peel_forwarded_addrof(arg);
-    return to_rvalue(std::move(arg));
+    return promote_integral_if_needed(param_t, to_rvalue(std::move(arg)), src);
 }
 
 IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,

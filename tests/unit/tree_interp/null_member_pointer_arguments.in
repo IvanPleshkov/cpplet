@@ -1,0 +1,27 @@
+struct B { int x; int y; };
+using M = int B::*;
+using N = decltype(nullptr);
+N n = nullptr;
+int calls = 0;
+N& get() { ++calls; return n; }
+bool check(M p) { return p != &B::x && p != &B::y && p == nullptr; }
+bool check_ref(const M& p) { return p != &B::x && p != &B::y && p == nullptr; }
+int main() {
+    if (!check(nullptr) || !check(n) || !check(get())) return 50;
+    if (calls != 1) return 51;
+    if (!check(static_cast<N>(nullptr)) || !check((0, n))) return 52;
+    if (!check(true ? n : nullptr) || !check(false ? nullptr : n)) return 53;
+    if (!check_ref(nullptr) || !check_ref(n) || !check_ref(get())) return 54;
+    if (calls != 2) return 55;
+    M a = (0, n);
+    M b = true ? n : nullptr;
+    const M& c = n;
+    const M& d = get();
+    if (!check(a) || !check(b) || !check(c) || !check(d)) return 56;
+    if (calls != 3) return 57;
+    M live = &B::x;
+    if (check(live) || check_ref(live)) return 58;
+    B obj{17, 25};
+    if (obj.*live != 17) return 59;
+    return 42;
+}

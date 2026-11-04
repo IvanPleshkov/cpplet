@@ -529,12 +529,18 @@ void peel_arith_operand_type(NodePtr& t, const Node& loc_src, const target::Targ
 // `try_reduce_alias_template_id` is the reduction the registry key and
 // `lower_type` already run, bounded at 8 hops, re-peeled after each hop
 // because the alias target may itself be a reference / cv-qualified /
-// another alias.
-void reduce_arith_alias_template_ids(NodePtr& ty, SymbolTable& st,
+// another alias. A decltype alias uses the same type-inference authority;
+// leaving it opaque loses nullptr_t in comma and conditional expressions.
+void reduce_arith_operand_aliases(NodePtr& ty, SymbolTable& st,
                                      const Node& loc_src) {
     for (int i = 0; i < 8; ++i) {
-        if (!ty || ty->kind != NodeKind::TemplateId) break;
-        NodePtr reduced = try_reduce_alias_template_id(*ty, st);
+        if (!ty) break;
+        NodePtr reduced;
+        if (ty->kind == NodeKind::TemplateId) {
+            reduced = try_reduce_alias_template_id(*ty, st);
+        } else if (ty->kind == NodeKind::DecltypeExpr) {
+            reduced = infer_decltype_type(*ty, st, nullptr);
+        }
         if (!reduced) break;
         ty = std::move(reduced);
         peel_arith_operand_type(ty, loc_src, st.target_info());
@@ -3233,7 +3239,7 @@ static void builtin_operand_class_conversion(
     // alias / cv peel the arithmetic ladder ran on the originals.
     promote_unscoped_enum_operand(t, loc_src, loc_src, st.target_info());
     peel_arith_operand_type(t, loc_src, st.target_info());
-    reduce_arith_alias_template_ids(t, st, loc_src);
+    reduce_arith_operand_aliases(t, st, loc_src);
 }
 
 // #2076 — the #935 / #731 alias-chain splice of a member function's
@@ -3788,7 +3794,7 @@ NodePtr infer_type(const Node& expr,
                     if (!op) return nullptr;
                     NodePtr ot = infer_type(*op, st, scope, registry);
                     peel_arith_operand_type(ot, expr, st.target_info());
-                    reduce_arith_alias_template_ids(ot, st, expr);
+                    reduce_arith_operand_aliases(ot, st, expr);
                     // #1723 — an ARRAY, a pointer-to-member and a
                     // function operand are no class or enumeration
                     // either ([over.match.oper]/1), so no `operator,`
@@ -5231,8 +5237,8 @@ NodePtr infer_type(const Node& expr,
                 // of the iterator's `friend auto operator<=>` — typed as
                 // nothing and the friend's `auto` return was never
                 // deduced.
-                reduce_arith_alias_template_ids(l, st, expr);
-                reduce_arith_alias_template_ids(r, st, expr);
+                reduce_arith_operand_aliases(l, st, expr);
+                reduce_arith_operand_aliases(r, st, expr);
                 // #1635 — the built-in three-way comparison
                 // ([expr.spaceship]) yields a comparison-category CLASS,
                 // never the operands' arithmetic type: the ladder below
@@ -5456,8 +5462,8 @@ NodePtr infer_type(const Node& expr,
             // (instantiate.cpp), bounded at 8 hops; re-peel afterwards
             // because the alias target may itself be a reference /
             // cv-qualified / another alias.
-            reduce_arith_alias_template_ids(t, st, expr);
-            reduce_arith_alias_template_ids(e, st, expr);
+            reduce_arith_operand_aliases(t, st, expr);
+            reduce_arith_operand_aliases(e, st, expr);
             t = peel_prvalue(std::move(t));
             e = peel_prvalue(std::move(e));
             if (!t || !e) return nullptr;
@@ -5576,6 +5582,7 @@ NodePtr infer_type(const Node& expr,
                 return n && (n->kind == NodeKind::PointerType
                              || n->kind == NodeKind::MemberPointerType);
             };
+            if (is_null_sentinel(t.get()) && is_null_sentinel(e.get())) return t;
             if (is_null_sentinel(t.get()) && is_pointerish(e.get())) return e;
             if (is_null_sentinel(e.get()) && is_pointerish(t.get())) return t;
             // #1992 — [expr.cond]/4: exactly ONE arm has class type and

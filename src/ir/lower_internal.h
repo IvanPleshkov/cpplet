@@ -4301,6 +4301,17 @@ private:
         if (source_type && source_type->kind == TypeKind::Reference) {
             source_type = source_type->pointee;
         }
+        // A nullptr_t glvalue binds a converted member-pointer temporary,
+        // not its own pointer-shaped storage. Convert before either direct
+        // glvalue binding or the reference-returning-call shortcut.
+        if (how == RefBind::Initialise && ref_type
+            && ref_type->kind == TypeKind::Reference && ref_type->pointee
+            && ref_type->pointee->kind == TypeKind::Int
+            && ref_type->pointee->member_of
+            && is_nullptr_argument(*expr, expr->ast_back ? expr->ast_back : &src)) {
+            expr = promote_integral_if_needed(
+                ref_type->pointee, to_rvalue(std::move(expr)), src);
+        }
         if (how == RefBind::Initialise && ref_type
             && ref_type->kind == TypeKind::Reference && ref_type->pointee
             && ref_type->pointee->kind == TypeKind::Pointer
