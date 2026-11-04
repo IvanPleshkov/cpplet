@@ -1,0 +1,1 @@
+tests/unit/tree_interp/incompatible_macro_redefinition_refused.in:2:9: error: incompatible redefinition of macro 'LIMIT'

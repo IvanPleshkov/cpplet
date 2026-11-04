@@ -1,0 +1,8 @@
+EndOfFile "" 14:1
+tests/unit/preprocessor/diag_macro_redefinition.in:2:9: error: incompatible redefinition of macro 'LIMIT'
+tests/unit/preprocessor/diag_macro_redefinition.in:4:9: error: incompatible redefinition of macro 'FUNC'
+tests/unit/preprocessor/diag_macro_redefinition.in:6:9: error: incompatible redefinition of macro 'KIND'
+tests/unit/preprocessor/diag_macro_redefinition.in:8:9: error: incompatible redefinition of macro 'SPACE'
+tests/unit/preprocessor/diag_macro_redefinition.in:10:9: error: incompatible redefinition of macro 'PACK'
+tests/unit/preprocessor/diag_macro_redefinition.in:11:9: error: incompatible redefinition of macro '__INT_MAX__'
+logical.cpp:70:9: error: incompatible redefinition of macro 'LIMIT'

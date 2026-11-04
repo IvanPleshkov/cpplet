@@ -1,0 +1,13 @@
+#define LIMIT 42
+#define LIMIT    42
+#define ADD(x) x + 1
+#define ADD(x)x + 1
+#define SPACE(x) x/**/+/**/1
+#define SPACE(x) x + 1
+#define EMPTY
+#define EMPTY
+#define PACK(x, ...) x __VA_OPT__(+ __VA_ARGS__)
+#define PACK(x, ...) x __VA_OPT__(+ __VA_ARGS__)
+#undef LIMIT
+#define LIMIT 41
+LIMIT ADD(1) SPACE(2) PACK(3, 4) EMPTY

@@ -1,0 +1,13 @@
+#define LIMIT 1
+#define LIMIT 2
+#define FUNC(x) x + 1
+#define FUNC(y) y + 1
+#define KIND 1
+#define KIND() 1
+#define SPACE(x) x+1
+#define SPACE(x) x +1
+#define PACK(x) x
+#define PACK(x, ...) x
+#define __INT_MAX__ 5
+#line 70 "logical.cpp"
+#define LIMIT 3

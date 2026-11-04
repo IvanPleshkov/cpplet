@@ -233,21 +233,6 @@ void Preprocessor::push_source(std::string path, std::string_view raw_source) {
     active_stack_.push_back(all_sources_.size() - 1);
 }
 
-namespace {
-
-// Fingerprint-relevant token identity: kind, spelling, and spacing (which
-// `#` stringification observes). Location is deliberately excluded — the
-// same definition re-lexed from the same file carries the same locations
-// anyway, and a semantically identical definition from a different line
-// must still compare equal.
-bool pp_tokens_equal(const PreprocessingToken& a, const PreprocessingToken& b) {
-    return a.kind == b.kind
-        && a.lexeme == b.lexeme
-        && a.has_leading_space == b.has_leading_space;
-}
-
-}  // namespace
-
 bool Preprocessor::macro_definitions_equal(const MacroDefinition& a,
                                            const MacroDefinition& b) {
     // The `*_uses_paste_or_stringify` / `body_has_paste` flags are derived
@@ -258,7 +243,14 @@ bool Preprocessor::macro_definitions_equal(const MacroDefinition& a,
     if (a.parameters != b.parameters) return false;
     if (a.replacement.size() != b.replacement.size()) return false;
     for (std::size_t i = 0; i < a.replacement.size(); ++i) {
-        if (!pp_tokens_equal(a.replacement[i], b.replacement[i])) return false;
+        const auto& at = a.replacement[i];
+        const auto& bt = b.replacement[i];
+        // [cpp.replace]: whitespace separation matters between tokens,
+        // but whitespace before the first replacement token does not.
+        if (at.kind != bt.kind || at.lexeme != bt.lexeme
+            || (i != 0 && at.has_leading_space != bt.has_leading_space)) {
+            return false;
+        }
     }
     return true;
 }
@@ -786,6 +778,7 @@ void Preprocessor::process_define() {
     }
 
     const std::string_view name = s.tokens[s.position].lexeme;
+    const DiagnosticLocation definition_location = current_diag_location();
     ++s.position;
 
     MacroDefinition definition;
@@ -911,6 +904,16 @@ void Preprocessor::process_define() {
         }
     }
 
+    // A cached header must depend on the previous definition too: replay
+    // is only valid when it would make the same redefinition decision.
+    record_macro_query(name);
+    const auto previous = macros_.find(name);
+    if (previous != macros_.end()
+        && !macro_definitions_equal(previous->second, definition)) {
+        diagnostics_.error(definition_location,
+                           "incompatible redefinition of macro '"
+                               + std::string(name) + "'");
+    }
     record_macro_touch(name);
     macros_[name] = std::move(definition);
 }
