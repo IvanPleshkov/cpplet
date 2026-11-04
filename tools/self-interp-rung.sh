@@ -324,6 +324,8 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp
              src/backends/cps_interp/cps_interp.cpp
+             src/backends/cps_interp/guest_memory.cpp
+             src/backends/address_space.cpp
              src/backends/interp_ops.cpp
              src/runtime/default_runtime_host.cpp
              src/semantics/validate_const_correctness.cpp

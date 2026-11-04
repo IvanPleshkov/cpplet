@@ -1,0 +1,12 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a difference of pointers into different allocations
+// ([expr.add]/5: both must point into the same array object).
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int* a = new int[2]();
+    int* b = new int[2]();
+    long d = b - a;
+    delete[] b;
+    delete[] a;
+    return d == 0 ? 50 : 51;
+}

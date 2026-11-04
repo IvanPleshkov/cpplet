@@ -1,0 +1,12 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a `bool` whose object representation is neither 0 nor 1
+// ([basic.fundamental]/10: the values are true and false, one bit of
+// value; other bit patterns are not valid values). UBSan: -fsanitize=bool.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    unsigned char* raw = new unsigned char[1]{2};
+    bool* b = (bool*)raw;
+    bool v = *b;
+    delete[] raw;
+    return v ? 50 : 51;
+}

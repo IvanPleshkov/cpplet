@@ -1,0 +1,14 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): arithmetic on a dangling pointer ([expr.add]/4 needs an
+// array object; [basic.stc]/4 makes the value invalid). The #525 probe
+// of heap_pointer_bounds_legal_shapes, which the cell heap let through
+// because its free list recycled the same cells.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int* t = new int[4];
+    delete[] t;
+    int* t2 = new int[4];
+    int* e = t + 4;        // t no longer points into any array
+    delete[] t2;
+    return e == t2 ? 50 : 51;
+}

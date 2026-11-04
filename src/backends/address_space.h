@@ -1,0 +1,188 @@
+#pragma once
+
+// #2300 T7a — the executor's guest memory (docs/design/target-abi.md §6
+// "Memory", docs/design/interp-byte-heap.md §2).
+//
+// A guest pointer IS an address of the target: an unsigned integer of the
+// target's pointer width in a virtual address space the executor owns.
+// Provenance is side metadata — the allocation a pointer was derived
+// from — never bits of the address, so a 4-byte pointer (ILP32) carries
+// exactly what an 8-byte one does.
+//
+// `AddressSpace` is the interface; `VirtualAddressSpace` the only
+// implementation (a host-mapped one is reserved for FFI, §6 "Host
+// boundary", and has no code). It owns allocation and translation:
+//
+//   * allocation is deterministic FIRST-FIT (the lowest address that
+//     fits) inside a region, with a guard gap after every block so a
+//     one-past-the-end address never belongs to the next allocation;
+//     null is 0 and the first page is never allocated;
+//   * an interval map from address to block (`block_containing`);
+//   * every block carries its bytes, ONE init bit per byte (a byte no
+//     store has written reads as uninitialised and traps) and a
+//     provenance side map: for each pointer stored in the block, the
+//     allocation it points into, at the offset it was stored;
+//   * a freed block keeps its id dead forever (ids are never reused:
+//     slot index + generation), so a pointer whose provenance names it
+//     traps as a use-after-free whatever the address now holds; the
+//     freed range sits in a quarantine before first-fit may reuse it.
+//
+// Plain C++17, self-hostable (cpplet compiles and runs this file).
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace ir {
+struct Type;
+namespace mem {
+
+using Address = std::uint64_t;
+// An allocation's identity: (generation << 32) | (slot + 1). 0 = none.
+using ProvId = std::uint64_t;
+
+// What an allocation is for. `Heap` / `HeapArray` are the two forms of
+// a new-expression (a delete of the other form is undefined behaviour,
+// [expr.delete]/2); `Literal` a string literal, a typeinfo name or a
+// guest argv block (static storage, never released); `Code` a
+// function's address in the code region.
+enum class BlockKind : std::uint8_t { Heap, HeapArray, Literal, Code };
+const char* block_kind_name(BlockKind k);
+// "a 4-byte" / "an 8-byte": an allocation's size in a message.
+std::string sized(std::uint64_t n);
+
+// The tag bit of a provenance record that is not an allocation id: a
+// pointer to an object the executor still holds as a host cell (the
+// T7a mixed period — deleted with the cell path in T7e). The low bits
+// index the interpreter's cell-proxy table.
+constexpr std::uint64_t kCellProxyTag = std::uint64_t{1} << 63;
+
+struct Block {
+    Address base = 0;
+    std::uint64_t size = 0;
+    std::uint64_t align = 1;
+    std::uint64_t reserved = 0;   // the range taken, guard gap included
+    ProvId id = 0;
+    BlockKind kind = BlockKind::Heap;
+    bool live = true;
+    const Type* alloc_type = nullptr;   // diagnostics only
+    // T7a mixed period: how many class objects (still host cells) were
+    // placed into this block (`GuestMemory::overlay_install`). Their
+    // bytes are not observable until classes are bytes (T7c).
+    std::uint32_t overlays = 0;
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::uint64_t> init;    // bit i: byte i was written
+    // Provenance of the pointer stored at offset `k * prov_stride` (a
+    // pointer is stored aligned — a misaligned access traps — so one
+    // slot per pointer-aligned offset is exact). Empty until the first
+    // pointer store; 0 = no provenance there.
+    std::vector<std::uint64_t> prov;
+    std::uint32_t prov_stride = 8;
+
+    bool byte_init(std::uint64_t off) const {
+        return (init[off >> 6] >> (off & 63)) & 1u;
+    }
+    bool range_init(std::uint64_t off, std::uint64_t len) const;
+    void set_init(std::uint64_t off, std::uint64_t len, bool on);
+    // Forget every pointer whose stored bytes overlap [off, off + len).
+    void clear_prov(std::uint64_t off, std::uint64_t len);
+    void set_prov(std::uint64_t off, std::uint64_t p);
+    std::uint64_t prov_at(std::uint64_t off) const;
+};
+
+// What `resolve` checks an access for.
+enum class Access : std::uint8_t { Read, Write };
+
+// A failed check. `what` is the full message; the interpreter adds the
+// source location.
+struct MemoryFault {
+    std::string what;
+};
+
+struct Resolved {
+    Block* block = nullptr;
+    std::uint64_t off = 0;
+};
+
+class AddressSpace {
+public:
+    virtual ~AddressSpace() = default;
+    virtual Address allocate(std::uint64_t size, std::uint64_t align,
+                             BlockKind kind) = 0;
+    virtual void release(Address base) = 0;
+    // Translate an access of `len` bytes at `a` made through a pointer of
+    // provenance `prov` (0: none — resolved by address, the permissive
+    // "exposed" rule of an integer -> pointer cast). Throws MemoryFault
+    // on a null, dangling, out-of-bounds or misaligned access.
+    virtual Resolved resolve(Address a, ProvId prov, std::uint64_t len,
+                             std::uint64_t align, Access acc) = 0;
+};
+
+class VirtualAddressSpace : public AddressSpace {
+public:
+    // `pointer_bits`: the target's data pointer width (32 or 64).
+    explicit VirtualAddressSpace(unsigned pointer_bits);
+    ~VirtualAddressSpace() override;
+
+    Address allocate(std::uint64_t size, std::uint64_t align,
+                     BlockKind kind) override;
+    void release(Address base) override;
+    Resolved resolve(Address a, ProvId prov, std::uint64_t len,
+                     std::uint64_t align, Access acc) override;
+
+    unsigned pointer_bits() const { return pointer_bits_; }
+    // The highest address + 1 the space can name (2^pointer_bits).
+    Address limit() const { return limit_; }
+
+    // The live block with id `p`, or null (dead / never issued).
+    Block* block_of(ProvId p) const;
+    // The block whose [base, base + size] holds `a` (the one-past-the-
+    // end address included), live or quarantined; null if none.
+    Block* block_containing(Address a) const;
+    // The block at `base` exactly (live), or null.
+    Block* block_at(Address base) const;
+    // Was `p` ever issued (so a null `block_of` means "freed")?
+    bool issued(ProvId p) const;
+
+    // Census (CPPLET_HEAP_STATS).
+    std::uint64_t live_blocks() const { return live_blocks_; }
+    std::uint64_t live_bytes() const { return live_bytes_; }
+    std::uint64_t peak_bytes() const { return peak_bytes_; }
+    std::uint64_t total_allocations() const { return total_allocs_; }
+
+private:
+    struct Region {
+        Address lo = 0, hi = 0;           // [lo, hi)
+        std::map<Address, std::uint64_t> free;      // start -> length
+        std::vector<std::set<Address>> by_class;    // log2(length) -> starts
+        std::uint64_t nonempty = 0;                 // bit k: by_class[k] non-empty
+    };
+    static unsigned size_class(std::uint64_t len);
+    void region_insert(Region& r, Address start, std::uint64_t len);
+    void region_erase(Region& r, Address start, std::uint64_t len);
+    void region_free(Region& r, Address start, std::uint64_t len);
+    bool region_take(Region& r, std::uint64_t len, std::uint64_t align,
+                     Address& out);
+    Region& region_for(BlockKind k) { return k == BlockKind::Code ? code_ : data_; }
+    void retire_quarantine(std::uint64_t keep_bytes);
+
+    unsigned pointer_bits_;
+    Address limit_;
+    Region code_, data_;
+    std::vector<std::unique_ptr<Block>> slots_;
+    std::vector<std::uint32_t> generation_;
+    std::vector<std::uint32_t> free_slots_;
+    std::map<Address, std::uint32_t> by_base_;   // live + quarantined blocks
+    struct Quarantined { std::uint32_t slot; };
+    std::vector<Quarantined> quarantine_;        // FIFO (head index below)
+    std::size_t quarantine_head_ = 0;
+    std::uint64_t quarantine_bytes_ = 0;
+    std::uint64_t live_blocks_ = 0, live_bytes_ = 0, peak_bytes_ = 0;
+    std::uint64_t total_allocs_ = 0;
+};
+
+}  // namespace mem
+}  // namespace ir

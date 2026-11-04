@@ -1462,6 +1462,29 @@ the std typedefs, not `long`. Reserved for FFI: `HostMappedAddressSpace`
 target data model equals the host's) and foreign calls classified by
 `TargetInfo`'s C calling convention — interfaces only, no code.
 
+**The plan and T7a.** T7 lands in five sub-steps, specified in
+docs/design/interp-byte-heap.md §3 (rewritten against this section; the
+`bit63|block31|off32` handle and the per-block `ObjMap` of its first
+draft are withdrawn): **T7a** the address space, the codec, provenance
+and init bits, heap allocations of scalars, string literals, typeinfo
+names and argv in bytes, function addresses in a code region, the
+Miri-like UB traps; **T7b** every scalar object (frames, temporaries,
+globals, statics, TLS) and the host handle table; **T7c** class objects,
+unions, member pointers and the array cookie through `CXXABI`; **T7d**
+vptrs and vtables (the dynamic type IS the vptr), exceptions and
+coroutine frames; **T7e** the deletion of the cell path, i386
+`--execute`, and the harness / CI target leg. *T7a as landed:*
+src/backends/address_space.{h,cpp} (`AddressSpace`,
+`VirtualAddressSpace`: deterministic first fit in a code and a data
+region, 16-byte guard gaps, null page, interval map, never-reused
+allocation ids, a release quarantine), src/backends/cps_interp/
+guest_memory.{h,cpp} (`GuestMemory`: the scalar codec over `TargetInfo`,
+per-byte init bits, the per-pointer-slot provenance map, the code
+region, and the two migration bridges — cell proxies and overlays — that
+T7c / T7e delete), `ir::GuestAddr {addr, prov}` as a register value
+(`sizeof(Value)` stays 40), byte `Place`s; corpus
+`tests/unit/tree_interp/target_t7a_*.in` and `t7a_ub_*_diagnosed.in`.
+
 ## 7. Verification — proving nothing leaks
 
 A second description, **`i386-unknown-linux-gnu`** (ILP32, Itanium, x87
@@ -1551,7 +1574,7 @@ both triples from the first consumer step on.
 | **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
 | **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; x87 double-extended, binary16 and bfloat16 are exact on the soft integer engine src/ir/softfloat.h (T6's x87 pulled forward), binary128 is a loud refusal; review round 1: exact `long double` text and <cmath> (softmath / the XF evaluator, correctly rounded transcendentals), x87 NaN rules, FLT_EVAL_METHOD 2 as C specifies, floating NTTP identity; corpus `tests/unit/tree_interp/target_t5_*.in`, tests/std/cmath/long_double_*, tests/std/iostream/long_double_text.* | #2293, #2323, #2325, #2315, #2319, #2346, #2294 (x87; binary128 remains); #2347 (object representation, T7) |
 | **T6** | Soft binary128 (x87-80 landed in T5). | #2294 |
-| **T7** | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |
+| **T7** (T7a ✓) | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |
 
 T1 and T2 are independent after T0; T5 needs T3; T7 needs T4 and T5.
 T6 can run any time after T5.

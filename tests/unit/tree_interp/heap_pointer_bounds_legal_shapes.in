@@ -58,21 +58,12 @@ int main() {
     if (it != w) return 13;
     delete[] w;
 
-    // #525 — arithmetic through a pointer that OUTLIVED its block. Not
-    // well-defined C++, but it is the scenario the FIRST #452 attempt
-    // flaked on, so the argument that it is now deterministic deserves a
-    // pin: the free list is keyed by element count, so a same-size `new`
-    // recycles the very cells `t` pointed at and the stale pointer's
-    // recorded extent is exactly the live block's. The check can
-    // therefore neither trap here nor mis-attribute, whatever the host
-    // allocator did — which is what proximity-based attribution could
-    // not promise.
-    int* t = new int[4];
-    delete[] t;
-    int* t2 = new int[4];        // same element count: recycles t's cells
-    if (t + 4 == 0) return 14;   // stale-pointer arithmetic: stays silent
-    t2[3] = 6;
-    if (t2[3] != 6) return 15;
-    delete[] t2;
+    // #2300 T7a — the #525 probe that stood here (arithmetic through a
+    // pointer that OUTLIVED its block, `t + 4` after `delete[] t`) is not
+    // a legal shape: [expr.add]/4 has no array object for it, and the
+    // byte heap traps it as the use after free it is (pinned by
+    // t7a_ub_dangling_arith_diagnosed). The determinism argument it
+    // carried is structural now: provenance is an allocation id, never
+    // an address.
     return 0;
 }

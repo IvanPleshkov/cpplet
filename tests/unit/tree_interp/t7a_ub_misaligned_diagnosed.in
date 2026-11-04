@@ -1,0 +1,12 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): an access misaligned for its type ([basic.align]/1: an
+// object of type int needs an address that is a multiple of alignof(int)).
+// UBSan: -fsanitize=alignment.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    unsigned char* buf = new unsigned char[16]();
+    int* p = (int*)(buf + 1);
+    int v = *p;
+    delete[] buf;
+    return v == 0 ? 50 : 51;
+}

@@ -1,0 +1,13 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a read of uninitialised bytes. `new int[2]` default-initialises:
+// the elements are indeterminate ([dcl.init]/7.3, [basic.indet]/2) and
+// reading one is undefined. The cell model read 0. g++ -fsanitize=memory
+// class of bug (MSan: use-of-uninitialized-value).
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int* p = new int[2];
+    p[0] = 1;
+    int v = p[1];      // never written
+    delete[] p;
+    return v == 0 ? 50 : 51;
+}

@@ -24,10 +24,18 @@
 #include <set>
 #include <utility>
 
+// #2300 T7a — two sets, not one: cpplet's std::set is a sorted vector
+// whose insert invalidates earlier iterators (std/set, #2351),
+// so `r1.first` from a first insert into the SAME set dangled after the
+// second — undefined behaviour the cell heap served from stale cells and
+// the byte heap traps as a use after free. The mechanism under test is
+// the key spelling of `pair<iterator, bool>`, which two sets exercise the
+// same way.
 int main() {
     std::set<int> s;
+    std::set<int> t;
     std::pair<std::set<int>::iterator, bool> r1 = s.insert(1);
-    std::pair<std::set<int>::iterator, bool> r2 = s.insert(2);
+    std::pair<std::set<int>::iterator, bool> r2 = t.insert(2);
     if (!r1.second) return 50;          // 50: first insert reported no insertion
     if (!r2.second) return 51;          // 51: second insert reported no insertion
     if (*r1.first != 1) return 52;      // 52: iterator does not point at 1

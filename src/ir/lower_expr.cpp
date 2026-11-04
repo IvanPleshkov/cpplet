@@ -804,6 +804,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 cv->children.push_back(std::move(inner));
                 return cv;
             }
+            // #2300 T7a — integer → pointer ([expr.reinterpret.cast]/5,
+            // `(T*)u`, `reinterpret_cast<T*>(u)`): the executor maps the
+            // integer to the address it spells (a pointer into the byte
+            // heap, or null). A relabel left an integer payload under a
+            // pointer type, which neither dereferences nor steps in
+            // elements. Not for a pointer to member (`member_of`).
+            if (target_type->kind == TypeKind::Pointer
+                && !target_type->member_of && inner_is_int_strict) {
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = target_type;
+                cv->children.push_back(std::move(inner));
+                return cv;
+            }
             if ((target_is_fp && inner_is_int)
                 || (target_is_int && inner_is_fp)
                 // #1834 — fp -> fp (`static_cast<float>(d)`,

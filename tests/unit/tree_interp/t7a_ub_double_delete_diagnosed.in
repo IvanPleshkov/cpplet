@@ -1,0 +1,10 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a second `delete` of the same pointer
+// ([basic.stc.dynamic.deallocation]/4). ASan: attempting double-free.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int* p = new int(1);
+    delete p;
+    delete p;
+    return 50;
+}

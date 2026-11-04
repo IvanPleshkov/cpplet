@@ -323,6 +323,24 @@ private:
 // double-double) has no value at all: the executor refuses it loudly
 // ("floating format not implemented") instead of carrying it as some
 // other format.
+// #2300 T7a — a pointer INTO GUEST MEMORY (docs/design/target-abi.md §6
+// "Memory"): `addr` is the target address — an unsigned integer of the
+// target's pointer width in the executor's virtual address space
+// (backends/address_space.h) — and `prov` the allocation it was derived
+// from (0: none, the "exposed" provenance of an integer cast to a
+// pointer). Provenance is side metadata: it never takes address bits, so
+// a 4-byte pointer carries exactly what an 8-byte one does. During the
+// T7 migration an object is either bytes (reached through a GuestAddr)
+// or a host cell (reached through a `Value*`); a null pointer is always
+// the `Value*` nullptr, never a GuestAddr.
+struct GuestAddr {
+    std::uint64_t addr = 0;
+    std::uint64_t prov = 0;
+};
+inline bool operator==(const GuestAddr& a, const GuestAddr& b) {
+    return a.addr == b.addr && a.prov == b.prov;
+}
+
 using ValuePayload = std::variant<
     std::monostate,
     Wide,
@@ -332,7 +350,8 @@ using ValuePayload = std::variant<
     Value*,
     Function*,
     float,
-    SoftFloat
+    SoftFloat,
+    GuestAddr
 >;
 
 // Issue #2048 — the pointer-only metadata a `Value` carries (#452

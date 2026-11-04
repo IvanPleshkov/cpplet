@@ -147,11 +147,14 @@ bool to_bool(const Value& v) {
     if (auto* x = std::get_if<SoftFloat>(&v.payload))    return !soft_is_zero(*x);
     if (auto* p = std::get_if<Value*>(&v.payload))       return *p != nullptr;
     if (auto* fp = std::get_if<Function*>(&v.payload))   return *fp != nullptr;
+    // #2300 T7a — a byte address is never null (null is the Value* one).
+    if (std::holds_alternative<GuestAddr>(v.payload))    return true;
     return false;
 }
 
 Wide to_wide(const Value& v) {
     if (auto* i = std::get_if<Wide>(&v.payload)) return *i;
+    if (auto* g = std::get_if<GuestAddr>(&v.payload)) return Wide::from_u64(g->addr);
     if (auto* b = std::get_if<bool>(&v.payload)) return Wide::from_u64(*b ? 1 : 0);
     if (holds_float(v)) {
         Wide w;
@@ -162,6 +165,8 @@ Wide to_wide(const Value& v) {
 
 std::int64_t to_int(const Value& v) {
     if (auto* i = std::get_if<Wide>(&v.payload)) return i->low_i64();
+    if (auto* g = std::get_if<GuestAddr>(&v.payload))
+        return static_cast<std::int64_t>(g->addr);
     if (auto* b = std::get_if<bool>(&v.payload)) return *b ? 1 : 0;
     if (holds_float(v)) {
         Wide w;
@@ -307,8 +312,9 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
     Value* const* src_ptr = std::get_if<Value*>(&v.payload);
     out = Value{};
     out.type = to;
+    const GuestAddr* src_addr = std::get_if<GuestAddr>(&v.payload);
     if (to->kind == TypeKind::Bool) {           // [conv.bool]
-        if (!src_float && !src_int && !src_ptr
+        if (!src_float && !src_int && !src_ptr && !src_addr
             && !std::holds_alternative<Function*>(v.payload))
             return false;
         out.payload = to_bool(v);
@@ -393,7 +399,14 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
             dst.bits, dst.sgn);
         return true;
     }
-    // Anything else (a function pointer, an empty value) has no integer
+    if (src_addr) {
+        // #2300 T7a — a pointer into guest memory IS its target address
+        // (design §6): deterministic, and of the target's width.
+        out.payload = wide_wrap(Wide::from_u64(src_addr->addr), dst.bits, dst.sgn);
+        return true;
+    }
+    // Anything else (a function pointer — the executor answers its code
+    // address before calling here —, an empty value) has no integer
     // reading; it converts to 0, as it always did.
     out.payload = Wide{};
     return true;

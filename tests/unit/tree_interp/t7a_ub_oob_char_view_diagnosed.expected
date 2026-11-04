@@ -1,0 +1,2 @@
+cpplet: cps-interp: out-of-bounds read of 1 byte at offset 8 of an 8-byte new[] allocation (near 11:14)
+  #0 main called from <entry>

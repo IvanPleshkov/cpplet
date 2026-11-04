@@ -1,0 +1,21 @@
+// #2300 T7a (found by the driver rung): std/vector redeclared the std::hash
+// PRIMARY with two template parameters (`template<class T, class
+// Allocator> struct hash;`, meant as the forward declaration of
+// `hash<vector<bool, A>>`). Under --program, a TU that includes <vector>
+// first (aux_2300_vector_first_tu.cpp) made that second primary the one
+// `hash<string_view>` was filed under, so this TU's
+// unordered_map<string_view, int> called the primary's `throw 0` from a
+// noexcept operator() ("terminate called"), although std/string_view
+// declares the explicit specialization (compiler side: #2363). g++ (two
+// TUs): 42.
+#include <string_view>
+#include <unordered_map>
+int t7a_vector_tu();
+int main() {
+    std::unordered_map<std::string_view, int> m;
+    m["abc"] = 1;
+    m["de"] = 2;
+    if (m["abc"] != 1) return 50;   // 50: the string_view hash works
+    if (m.size() != 2) return 51;   // 51: two distinct keys
+    return t7a_vector_tu() == 0 ? 42 : 52;
+}

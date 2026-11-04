@@ -45,7 +45,8 @@
 // do).
 // Expected exit: 42 (50,51,... name the failing assert).
 // Merged with: the lower rung's TU set + src/backends/cps_interp/
-//              cps_interp.cpp + src/backends/interp_ops.cpp +
+//              cps_interp.cpp + guest_memory.cpp (#2300 T7a) +
+//              src/backends/address_space.cpp + src/backends/interp_ops.cpp +
 //              src/runtime/default_runtime_host.cpp (the HOST link of
 //              this probe against exactly that set resolves every
 //              symbol — `HOST=1 tools/self-interp-rung.sh execute`).

@@ -1062,8 +1062,16 @@ constexpr bool operator==(const vector<bool, Allocator>& x, const vector<bool, A
     return true;
 }
 
-template<class T, class Allocator>
-struct hash;
+// [vector.bool.fwd] — `hash<vector<bool, Allocator>>` is a partial
+// specialization of THE `std::hash`, whose primary has one parameter
+// ([functional.syn]). This used to redeclare the primary with two
+// (`template<class T, class Allocator> struct hash;`, ill-formed), and
+// under `--program` that second primary captured the instance key of
+// `hash<string_view>` in every later TU: the explicit specialization of
+// std/string_view lost to the primary's `throw 0`. The vector<bool>
+// specialization itself is not provided yet. The compiler accepting the
+// two-parameter redeclaration silently is #2363.
+template<class T> struct hash;
 
 namespace pmr {
 template<class T> using vector = std::vector<T, polymorphic_allocator<T>>;

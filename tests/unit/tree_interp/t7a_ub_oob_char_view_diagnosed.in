@@ -1,0 +1,14 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): an out-of-bounds read through a character view. One past
+// the end may be formed, not read. The cell model stepped CELLS, so
+// `c[8]` of an `int[2]` was the eighth cell after the block. ASan:
+// heap-buffer-overflow.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int* a = new int[2]{1, 2};
+    char* c = (char*)a;
+    char* end = c + 2 * sizeof(int);   // one past the end: fine
+    char v = *end;                     // reading it is not
+    delete[] a;
+    return v == 0 ? 50 : 51;
+}

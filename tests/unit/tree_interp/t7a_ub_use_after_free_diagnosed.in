@@ -1,0 +1,14 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a read through a pointer whose allocation was released
+// ([basic.stc.dynamic.deallocation]/4: an invalid pointer value). The
+// cell model kept the freed cells and served the stale value. ASan:
+// heap-use-after-free.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int* p = new int(7);
+    delete p;
+    int* q = new int(8);   // whatever the allocator does with the range
+    int v = *p;            // p is dangling
+    delete q;
+    return v == 7 ? 50 : 51;
+}

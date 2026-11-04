@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "backends/interp_ops.h"
+#include "backends/cps_interp/guest_memory.h"
 #if !defined(__cpplet__)
 #include <sys/resource.h>
 #endif
@@ -106,6 +107,30 @@ struct Place {
     // `&a[0] + N` as it must — and every consumer that would touch the
     // storage traps instead.
     bool one_past = false;
+    // #2300 T7a — a place in GUEST MEMORY (bytes in target layout,
+    // docs/design/interp-byte-heap.md §2): `gaddr()` is its address and
+    // provenance, `btype()` the object's static type (the codec's key).
+    // `slot` is null for such a place; every consumer asks `bytes` first.
+    // The fields of the cell form carry it (`off` the address, `view` the
+    // type — a byte place is never a union member's view), so a `Place`,
+    // which every control-stack entry holds, grows by one word only.
+    bool bytes = false;
+    std::uint64_t prov = 0;
+    GuestAddr gaddr() const {
+        GuestAddr g;
+        g.addr = static_cast<std::uint64_t>(off);
+        g.prov = prov;
+        return g;
+    }
+    TypePtr btype() const { return view; }
+    void set_bytes(GuestAddr g, TypePtr t) {
+        bytes = true;
+        slot = nullptr;
+        root = nullptr;
+        off = static_cast<std::int64_t>(g.addr);
+        prov = g.prov;
+        view = t;
+    }
 };
 
 // #921 — the guard every place-consuming site shares: a one-past-the-end
@@ -760,6 +785,10 @@ struct Unwind {
 // nested — points at one of these; nested machines see the same globals,
 // heap, and string pool as the top-level run.
 struct Shared {
+    // #2300 T7a — guest memory: the virtual address space and the byte
+    // codec (guest_memory.h). Created on first use from the module's
+    // target (`Machine::mem`).
+    std::unique_ptr<GuestMemory> memory;
     std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> globals;
     // Function references designate functions, not frame-local binding
     // temporaries. One stable carrier per function survives every call.
@@ -794,6 +823,8 @@ struct Shared {
     PlacementPark placement_park;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
+    // #2300 T7a — string literals in bytes (one static block per node).
+    std::unordered_map<const IrNode*, GuestAddr> string_bytes_index;
     // #1696 — array-typed literals (a reference to array bound to a
     // string literal): the literal's array OBJECT, one per node.
     std::vector<std::unique_ptr<Value>> string_array_pool;
@@ -861,6 +892,7 @@ struct Shared {
     std::uint64_t stat_cells_allocated = 0;
     std::uint64_t stat_blocks_allocated = 0;
     std::uint64_t stat_blocks_reused = 0;
+    std::uint64_t stat_byte_blocks = 0;   // #2300 T7a — heap blocks in bytes
     std::uint64_t stat_next_pow2 = 65536;   // 2^16
     // Returns true when the allocation crossed the next trajectory
     // threshold — the CALLER (a Machine, which knows its own control
@@ -1002,6 +1034,21 @@ void print_heap_census(const Shared& sh) {
         (unsigned long long)sh.stat_blocks_reused,
         (unsigned long long)sh.stat_cells_allocated,
         heap_stat_peak_rss_mb());
+    // #2300 T7a — guest memory in bytes (the virtual address space).
+    if (sh.memory) {
+        GuestMemory& gm = *sh.memory;
+        std::fprintf(stderr,
+            "[heap-stat] bytes: live_blocks=%llu live_bytes=%llu "
+            "peak_bytes=%llu allocations=%llu heap_byte_blocks=%llu "
+            "cell_proxies=%llu overlays=%llu\n",
+            (unsigned long long)gm.space().live_blocks(),
+            (unsigned long long)gm.space().live_bytes(),
+            (unsigned long long)gm.space().peak_bytes(),
+            (unsigned long long)gm.space().total_allocations(),
+            (unsigned long long)sh.stat_byte_blocks,
+            (unsigned long long)gm.proxies(),
+            (unsigned long long)gm.overlay_count());
+    }
     // Top-10 by pointee type (the type of the block's last allocation):
     // first the LIVE blocks (cells = registered extent), then the FREED
     // ones the heap still retains (cells = the block's size).
@@ -1338,6 +1385,13 @@ public:
     // `self_var` / `self_obj` seed the one binding a default member
     // initializer can need: the object being constructed, so an
     // initializer naming a sibling member reads it (#680).
+    // #2300 T7a — `n` chars at `p` (cells or bytes), for a decoder that
+    // runs while this Machine's memory still exists.
+    std::string guest_chars(const Value& p, std::int64_t n) {
+        Value l;
+        l.payload = Wide::from_i64(n);
+        return read_str(p, l);
+    }
     Value eval_standalone(const IrNode& expr,
                           const Variable* self_var = nullptr,
                           Value* self_obj = nullptr) {
@@ -1999,6 +2053,43 @@ private:
                 }
             }
         }
+        // #2300 T7a — a function pointer converted to an integer is its
+        // address in the code region (it used to read as 0).
+        if (t->kind == TypeKind::Int && !t->member_of) {
+            if (auto* f = std::get_if<Function*>(&v.payload); f && *f)
+                return make_int_value(tinfo(), t,
+                                      Wide::from_u64(gmem().code_address(*f)));
+        }
+        // #2300 T7a — an integer converted to a pointer ([expr.reinterpret.
+        // cast]/5) is the address it spells, of the target's pointer width.
+        // It carries no provenance (the "exposed" rule: an access resolves
+        // it by address); 0 is the null pointer; a function pointer is the
+        // function at that address, or a forged one a call traps on.
+        if (t->kind == TypeKind::Pointer && !t->member_of) {
+            if (auto* w = std::get_if<Wide>(&v.payload)) {
+                const bool fnp = t->pointee && t->pointee->kind == TypeKind::Function;
+                const unsigned pw = tinfo().pointer_rep(
+                    fnp ? ::target::AddressSpace::Code
+                        : ::target::AddressSpace::Data).width_bits;
+                std::uint64_t a = w->lo;
+                if (pw < 64) a &= (std::uint64_t{1} << pw) - 1;
+                if (a == 0) {
+                    if (fnp) out.payload = static_cast<Function*>(nullptr);
+                    else out.payload = static_cast<Value*>(nullptr);
+                    return out;
+                }
+                if (fnp) {
+                    if (const Function* f = gmem().function_at(a)) {
+                        out.payload = const_cast<Function*>(f);
+                        return out;
+                    }
+                }
+                GuestAddr g;
+                g.addr = a;
+                out.payload = g;
+                return out;
+            }
+        }
         if (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
             || t->kind == TypeKind::Float) {
             if (convert_scalar(tinfo(), v, from, t, out, fail, eval_mode()))
@@ -2517,15 +2608,36 @@ private:
             out = sout;
             return true;
         }
+        // #2300 T7a — memmove / memset over guest memory: bytes, init bits
+        // and provenance (std/cstring). False = not both in bytes: the
+        // header's character loop copies cells.
+        if (nm == "__cpplet_memmove" || nm == "__cpplet_memset") {
+            out = Value{};
+            out.type = fn.return_type;
+            const bool mv = nm == "__cpplet_memmove";
+            if (args.size() < 3) { out.payload = false; return true; }
+            const std::int64_t n = to_int(args[2]);
+            const bool dst_b = is_gptr(args[0]);
+            const bool src_b = mv ? is_gptr(args[1]) : true;
+            if (!dst_b || !src_b || n < 0) { out.payload = false; return true; }
+            if (mv)
+                gmem().copy(std::get<GuestAddr>(args[0].payload),
+                           std::get<GuestAddr>(args[1].payload),
+                           static_cast<std::uint64_t>(n), boom_fail());
+            else
+                gmem().fill(std::get<GuestAddr>(args[0].payload),
+                           static_cast<std::uint8_t>(to_int(args[1]) & 0xff),
+                           static_cast<std::uint64_t>(n), boom_fail());
+            out.payload = true;
+            return true;
+        }
         if (nm == "__cpplet_write_stdout" || nm == "__cpplet_write_stderr") {
             if (args.size() >= 2
-                && std::holds_alternative<Value*>(args[0].payload)) {
-                Value* base = std::get<Value*>(args[0].payload);
+                && (std::holds_alternative<Value*>(args[0].payload)
+                    || is_gptr(args[0]))) {
                 std::int64_t count = to_int(args[1]);
-                if (base && count > 0) {
-                    std::string buf;
-                    for (std::int64_t k = 0; k < count; ++k)
-                        buf.push_back(static_cast<char>(to_int(base[k]) & 0xFF));
+                if (to_bool(args[0]) && count > 0) {
+                    const std::string buf = read_str(args[0], args[1]);
                     if (auto* h = shared_->runtime_host) {
                         if (nm == "__cpplet_write_stderr")
                             h->write_stderr(buf.data(), (std::int64_t)buf.size());
@@ -2577,8 +2689,7 @@ private:
             // conversion), `result[1]` = 1 on ERANGE. No host installed
             // (constexpr / pre-execute paths) → not intercepted.
             auto* ph = shared_->runtime_host;
-            if (!ph || args.size() < 4
-                || !std::holds_alternative<Value*>(args[3].payload))
+            if (!ph || args.size() < 4 || !is_data_ptr(args[3]))
                 return false;
             const std::string text = read_str(args[0], args[1]);
             std::int64_t consumed = 0;
@@ -2586,12 +2697,7 @@ private:
             const double v = ph->parse_double(
                 text.data(), static_cast<std::int64_t>(text.size()),
                 static_cast<int>(to_int(args[2])), &consumed, &range_error);
-            if (Value* res = std::get<Value*>(args[3].payload)) {
-                res[0].payload = Wide::from_i64(consumed);
-                res[0].set_indeterminate(false);
-                res[1].payload = Wide::from_i64(static_cast<std::int64_t>(range_error));
-                res[1].set_indeterminate(false);
-            }
+            store_result_pair(fn, 3, args[3], consumed, range_error);
             out = Value{};
             out.payload = v;
             return true;
@@ -2608,8 +2714,7 @@ private:
             // descriptions). `result` as for `__cpplet_parse_double`;
             // ERANGE = overflow, or a tiny inexact result (glibc's rule).
             auto* ph = shared_->runtime_host;
-            if (!ph || args.size() < 3
-                || !std::holds_alternative<Value*>(args[2].payload))
+            if (!ph || args.size() < 3 || !is_data_ptr(args[2]))
                 return false;
             const std::string text = read_str(args[0], args[1]);
             std::int64_t consumed = 0;
@@ -2634,12 +2739,7 @@ private:
                 out = make_float_value(tinfo(), rt, consumed > 0 ? hv : 0.0,
                                        boom_fail());
             }
-            if (Value* res = std::get<Value*>(args[2].payload)) {
-                res[0].payload = Wide::from_i64(consumed);
-                res[0].set_indeterminate(false);
-                res[1].payload = Wide::from_i64(static_cast<std::int64_t>(range_error));
-                res[1].set_indeterminate(false);
-            }
+            store_result_pair(fn, 2, args[2], consumed, range_error);
             return true;
         }
         const int mk = math_intrinsic_kind(nm);
@@ -2770,7 +2870,39 @@ private:
              : k == 1 ? ::target::FloatKind::Double
                       : ::target::FloatKind::LongDouble;
     }
+    // A data pointer, cell or byte address, non-null?
+    static bool is_data_ptr(const Value& v) {
+        if (auto* p = std::get_if<Value*>(&v.payload)) return *p != nullptr;
+        return std::holds_alternative<GuestAddr>(v.payload);
+    }
+    // `result[0] = a; result[1] = b` through the intrinsic's `long long*`
+    // out-parameter number `pi` (cells or bytes).
+    void store_result_pair(const Function& fn, std::size_t pi, const Value& ptr,
+                           std::int64_t a, std::int64_t b) {
+        TypePtr et = pi < fn.params.size() && fn.params[pi]
+                         ? pointee_of(fn.params[pi]->type) : nullptr;
+        if (is_gptr(ptr) && !(et && et->kind == TypeKind::Int))
+            boom("intrinsic out-parameter of no integer type");
+        Value va = et ? make_int_value(tinfo(), et, Wide::from_i64(a)) : Value{};
+        Value vb = et ? make_int_value(tinfo(), et, Wide::from_i64(b)) : Value{};
+        if (!et) { va.payload = Wide::from_i64(a); vb.payload = Wide::from_i64(b); }
+        store_elem(ptr, 0, et, va);
+        store_elem(ptr, 1, et, vb);
+    }
     std::string read_str(const Value& p, const Value& l) {
+        if (auto* g = std::get_if<GuestAddr>(&p.payload)) {   // #2300 T7a
+            const std::int64_t n = to_int(l);
+            std::string s;
+            if (n <= 0) return s;
+            s.reserve(static_cast<std::size_t>(n));
+            const FailFn& fail = boom_fail();
+            for (std::int64_t k = 0; k < n; ++k) {
+                GuestAddr e = *g;
+                e.addr += static_cast<std::uint64_t>(k);
+                s.push_back(static_cast<char>(gmem().read_byte(e, fail)));
+            }
+            return s;
+        }
         if (!std::holds_alternative<Value*>(p.payload)) return {};
         Value* base = std::get<Value*>(p.payload);
         std::int64_t n = to_int(l);
@@ -2783,6 +2915,19 @@ private:
     }
     std::int64_t write_str(const std::string& s,
                            const Value& p, const Value& l) {
+        if (auto* g = std::get_if<GuestAddr>(&p.payload)) {   // #2300 T7a
+            const std::int64_t cap = to_int(l);
+            const std::int64_t to_copy =
+                static_cast<std::int64_t>(s.size()) < cap
+                    ? static_cast<std::int64_t>(s.size()) : cap;
+            const FailFn& fail = boom_fail();
+            for (std::int64_t k = 0; k < to_copy; ++k) {
+                GuestAddr e = *g;
+                e.addr += static_cast<std::uint64_t>(k);
+                gmem().write_byte(e, static_cast<std::uint8_t>(s[static_cast<std::size_t>(k)]), fail);
+            }
+            return static_cast<std::int64_t>(s.size());
+        }
         if (!std::holds_alternative<Value*>(p.payload))
             return static_cast<std::int64_t>(s.size());
         Value* base = std::get<Value*>(p.payload);
@@ -3020,6 +3165,14 @@ private:
             }
             TypePtr char_t = (n_field_t && n_field_t->kind == TypeKind::Pointer)
                                  ? n_field_t->pointee : nullptr;
+            // #2300 T7a — the name is a static block of bytes.
+            const bool in_bytes = char_t && byte_repr(char_t);
+            GuestAddr name_at;
+            if (in_bytes) {
+                std::vector<std::uint64_t> units;
+                for (char ch : key) units.push_back(static_cast<std::uint8_t>(ch));
+                name_at = static_chars(char_t, units);
+            }
             auto chars = std::make_unique<std::vector<Value>>();
             chars->reserve(key.size() + 1);
             for (char ch : key) {
@@ -3036,7 +3189,8 @@ private:
             for (const auto& f : ti_cls->fields) {
                 Value fv; fv.type = f.type;
                 if (f.name == "__n") {
-                    fv.payload = chars_base;
+                    if (in_bytes) fv.payload = name_at;
+                    else fv.payload = chars_base;
                 } else if (f.name == "__id") {
                     fv.payload = Wide::from_i64(shared_->typeinfo_next_id++);
                 } else {
@@ -3054,7 +3208,40 @@ private:
         return raw;
     }
 
+    // #2300 T7a — a string literal's array object in bytes: one static
+    // block per literal node, its code units plus the NUL, each a value
+    // of the element type. Interned on first use.
+    bool string_const_bytes(const IrNode& n, TypePtr char_t, GuestAddr& out) {
+        if (!char_t || !byte_repr(char_t)) return false;
+        auto it = shared_->string_bytes_index.find(&n);
+        if (it != shared_->string_bytes_index.end()) {
+            out = it->second;
+            return true;
+        }
+        std::vector<Value> cells;
+        string_const_cells(n, char_t, cells);
+        const std::uint64_t es =
+            static_cast<std::uint64_t>(type_byte_size(module_->target, char_t));
+        GuestAddr g = gmem().allocate(es * cells.size(),
+                                     static_cast<std::uint64_t>(
+                                         type_byte_align(module_->target, char_t)),
+                                     mem::BlockKind::Literal, char_t);
+        const FailFn& fail = boom_fail();
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            GuestAddr e = g;
+            e.addr += es * i;
+            gmem().store(char_t, e, cells[i], fail);
+        }
+        shared_->string_bytes_index.emplace(&n, g);
+        out = g;
+        return true;
+    }
+
     Value eval_string_const(const IrNode& n) {
+        if (n.type && n.type->kind == TypeKind::Pointer) {
+            GuestAddr g;
+            if (string_const_bytes(n, n.type->pointee, g)) return gptr_val(n.type, g);
+        }
         auto it = shared_->string_pool_index.find(&n);
         if (it != shared_->string_pool_index.end())
             return ptr_val(n.type, it->second);
@@ -3251,6 +3438,10 @@ private:
             const Variable* p = fn.params[i].get();
             Value val = (i < args.size()) ? args[i] : default_value(p->type);
             if (p->type) { val = narrow_arith(std::move(val), p->type); val.type = p->type; }
+            // #2300 T7a — a member function runs on cells: `this` at a
+            // byte address (a class object placed into byte storage) is
+            // its overlay cell.
+            if (i == 0 && fn.owning_class && p->name == "this") cellify_this(val);
             e.vars[p] = std::move(val);
         }
         if (fn.most_derived_local) {
@@ -3991,12 +4182,345 @@ private:
                        base, 0);
         return v;
     }
+    static std::string hex_u64(std::uint64_t v) {
+        static const char* d = "0123456789abcdef";
+        std::string s;
+        do { s.insert(s.begin(), d[v & 15]); v >>= 4; } while (v != 0);
+        return "0x" + s;
+    }
+    // ---- #2300 T7a — guest memory (docs/design/interp-byte-heap.md) ----
+    //
+    // During T7 an object is either BYTES in the virtual address space
+    // (`GuestMemory`, reached through a `GuestAddr` pointer and a byte
+    // `Place`) or a host cell (reached through a `Value*`). Which one is
+    // decided by its type at ALLOCATION (`GuestMemory::byte_repr`, a
+    // predicate that only widens) — T7a: heap allocations of scalars and
+    // arrays of them, string literals, typeinfo names, the guest argv.
+    // Every consumer of a place or a pointer asks which form it holds;
+    // the helpers below are the shared answers.
+    // (Named `gmem`, not `mem`: cpplet's own qualified lookup lets a
+    // member function hide the namespace `mem::` in this class, #2352.)
+    GuestMemory& gmem() {
+        if (!shared_->memory)
+            shared_->memory.reset(new GuestMemory(module_->target));
+        return *shared_->memory;
+    }
+    bool byte_repr(TypePtr t) const {
+        return GuestMemory::byte_repr(module_->target, t);
+    }
+    static Place byte_place(GuestAddr g, TypePtr t) {
+        Place p;
+        p.set_bytes(g, t);
+        return p;
+    }
+    static Value gptr_val(TypePtr t, GuestAddr g) {
+        Value v;
+        v.type = t;
+        v.payload = g;
+        return v;
+    }
+    static bool is_gptr(const Value& v) {
+        return std::holds_alternative<GuestAddr>(v.payload);
+    }
+    // What a pointer / reference TYPE points at (null for anything else).
+    static TypePtr pointee_of(TypePtr t) {
+        if (t && (t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference)) {
+            TypePtr p = t->pointee;
+            if (p && p->kind == TypeKind::Reference) p = p->pointee;
+            return p;
+        }
+        return nullptr;
+    }
+    // A class object at a byte address: the host cell placed there (T7a
+    // overlay — a class is not bytes until T7c). An address with none
+    // gets inert storage of the class: the implicit-lifetime object
+    // [intro.object]/10 lets an access through a cast pointer name.
+    Value* overlay_cell(GuestAddr g, TypePtr t) {
+        const FailFn& fail = boom_fail();
+        if (Value* c = gmem().overlay_find(g, fail)) return c;
+        if (!t || t->kind == TypeKind::Void || t->kind == TypeKind::Function)
+            boom("access through a byte address with no object type");
+        return gmem().overlay_install(g, t, default_value_m(t, NsdmiMode::None),
+                                     fail);
+    }
+    // The place a pointer / reference VALUE designates, for an object of
+    // static type `t` (null: the pointer type's pointee). False for a
+    // null or non-pointer value.
+    bool place_of_ptr(const Value& ptr, TypePtr t, Place& out) {
+        if (auto* p = std::get_if<Value*>(&ptr.payload)) {
+            if (!*p) return false;
+            out = place_at(*p, ptr);
+            return true;
+        }
+        if (auto* g = std::get_if<GuestAddr>(&ptr.payload)) {
+            if (!t) t = pointee_of(ptr.type);
+            if (t && byte_repr(t)) {
+                out = byte_place(*g, t);
+                return true;
+            }
+            if (t && (t->kind == TypeKind::Bool || t->kind == TypeKind::Int
+                      || t->kind == TypeKind::Float
+                      || t->kind == TypeKind::Pointer)) {
+                // A scalar the codec does not encode yet (a pointer to
+                // member): refused loudly, never reinterpreted.
+                boom("a " + render_type_or_unknown(t)
+                     + " in byte storage is not supported before T7c");
+            }
+            Value* cell = overlay_cell(*g, t);
+            out = Place{cell, cell, 0};
+            return true;
+        }
+        return false;
+    }
+    // The cell a CLASS pointer designates (a byte address: its overlay).
+    Value* cell_target(const Value& ptr, TypePtr pointee) {
+        if (auto* p = std::get_if<Value*>(&ptr.payload)) return *p;
+        if (auto* g = std::get_if<GuestAddr>(&ptr.payload)) {
+            if (!pointee) pointee = pointee_of(ptr.type);
+            return overlay_cell(*g, pointee);
+        }
+        return nullptr;
+    }
+    // A `this` argument at a byte address becomes its overlay cell's
+    // pointer (T7a: member functions run on cells).
+    void cellify_this(Value& tv) {
+        if (!is_gptr(tv)) return;
+        Value* cell = cell_target(tv, pointee_of(tv.type));
+        Value out;
+        out.type = tv.type;
+        out.payload = cell;
+        out.set_ptr_meta(nullptr, 0, cell, 0);
+        tv = out;
+    }
+    // A whole object of byte-representable type `t` (a scalar or an
+    // array of scalars) read from / written to guest memory. An array
+    // becomes the cell form's `ValueList` of its elements.
+    Value load_object(TypePtr t, GuestAddr g) {
+        if (t && t->kind == TypeKind::Array) {
+            const std::int64_t es = type_byte_size(module_->target, t->array.elem);
+            ValueList elems;
+            elems.reserve(t->array.size);
+            for (std::uint32_t i = 0; i < t->array.size; ++i) {
+                GuestAddr e = g;
+                e.addr += static_cast<std::uint64_t>(es) * i;
+                elems.push_back(load_object(t->array.elem, e));
+            }
+            Value v;
+            v.type = t;
+            v.payload = std::move(elems);
+            return v;
+        }
+        return gmem().load(t, g, boom_fail());
+    }
+    void store_object(TypePtr t, GuestAddr g, const Value& v) {
+        if (t && t->kind == TypeKind::Array) {
+            const std::int64_t es = type_byte_size(module_->target, t->array.elem);
+            const ValueList* elems = get_list_if(&v.payload);
+            for (std::uint32_t i = 0; i < t->array.size; ++i) {
+                GuestAddr e = g;
+                e.addr += static_cast<std::uint64_t>(es) * i;
+                if (elems && i < elems->size())
+                    store_object(t->array.elem, e, (*elems)[i]);
+            }
+            return;
+        }
+        Value cv = v;
+        if (cv.type && cv.type->kind == TypeKind::Reference) {
+            Place rp;
+            if (place_of_ptr(cv, pointee_of(cv.type), rp)) cv = load_from(rp, nullptr);
+        }
+        gmem().store(t, g, narrow_arith(std::move(cv), t), boom_fail());
+    }
+    // Read the object a place designates.
+    Value load_from(const Place& p, const IrNode* src) {
+        if (p.bytes) {
+            CPPLET_REJECT_ONE_PAST(p, "read");
+            return load_object(p.btype(), p.gaddr());
+        }
+        return read_through(src, p.slot);
+    }
+    // The pointer to a place (`&place`).
+    Value addr_of(const Place& p, TypePtr t) {
+        if (p.bytes) return gptr_val(t, p.gaddr());
+        Value v;
+        v.type = t;
+        v.payload = p.slot;
+        v.set_anchor(anchor_root(p), anchor_off(p));
+        return v;
+    }
+    // Element `k` of the array a pointer points into, as a value of
+    // `elem_t` — cells and bytes alike (the intrinsics' string and
+    // out-parameter access).
+    Value load_elem(const Value& ptr, std::int64_t k, TypePtr elem_t) {
+        if (auto* g = std::get_if<GuestAddr>(&ptr.payload)) {
+            const std::int64_t es = type_byte_size(module_->target, elem_t);
+            GuestAddr e = *g;
+            e.addr += static_cast<std::uint64_t>(es * k);
+            return gmem().load(elem_t, e, boom_fail());
+        }
+        if (auto* p = std::get_if<Value*>(&ptr.payload); p && *p)
+            return (*p)[k];
+        boom("element access through a null pointer");
+    }
+    void store_elem(const Value& ptr, std::int64_t k, TypePtr elem_t,
+                    const Value& v) {
+        if (auto* g = std::get_if<GuestAddr>(&ptr.payload)) {
+            const std::int64_t es = type_byte_size(module_->target, elem_t);
+            GuestAddr e = *g;
+            e.addr += static_cast<std::uint64_t>(es * k);
+            gmem().store(elem_t, e, v, boom_fail());
+            return;
+        }
+        if (auto* p = std::get_if<Value*>(&ptr.payload); p && *p) {
+            (*p)[k] = v;
+            (*p)[k].set_indeterminate(false);
+            return;
+        }
+        boom("element store through a null pointer");
+    }
+    // A binary operation with a byte-address operand ([expr.add],
+    // [expr.rel], [expr.eq]): `p ± n` steps whole elements of the static
+    // pointee and may not leave the allocation (one past the end is the
+    // limit), `p - q` needs both in ONE allocation ([expr.add]/5), and
+    // the comparisons compare addresses. A byte address is never null
+    // and never equal to a cell pointer; the order between the two
+    // forms (an unspecified result, [expr.rel]/4) is fixed: cells first.
+    Value gptr_bin_op(BinOp op, const Value& l, const Value& r, TypePtr lt,
+                      TypePtr rt, TypePtr result_type) {
+        const FailFn& fail = boom_fail();
+        Value out;
+        out.type = result_type;
+        const GuestAddr* lg = std::get_if<GuestAddr>(&l.payload);
+        const GuestAddr* rg = std::get_if<GuestAddr>(&r.payload);
+        auto elem = [&](const Value& v, TypePtr st) -> std::int64_t {
+            TypePtr t = (st && st->kind == TypeKind::Pointer) ? st : v.type;
+            const std::int64_t es = ptr_elem_bytes(module_->target, t);
+            if (es <= 0) boom("arithmetic on a pointer to an incomplete type");
+            return es;
+        };
+        auto is_ptr_val = [](const Value& v) {
+            return std::holds_alternative<GuestAddr>(v.payload)
+                   || std::holds_alternative<Value*>(v.payload)
+                   || std::holds_alternative<Function*>(v.payload);
+        };
+        if (op == BinOp::Add || (op == BinOp::Sub && !(lg && rg))) {
+            const bool left = lg != nullptr && !is_ptr_val(r);
+            if (!left && !(rg && !is_ptr_val(l) && op == BinOp::Add))
+                boom("invalid pointer arithmetic");
+            const Value& pv = left ? l : r;
+            const Value& kv = left ? r : l;
+            const std::int64_t k = to_int(kv);
+            const std::int64_t es = elem(pv, left ? lt : rt);
+            const std::int64_t step = (op == BinOp::Sub)
+                ? static_cast<std::int64_t>(0u - static_cast<std::uint64_t>(k)) : k;
+            GuestAddr g = std::get<GuestAddr>(pv.payload);
+            gmem().check_arith(g, step, es, "pointer arithmetic", fail);
+            g.addr += static_cast<std::uint64_t>(step * es);
+            out.payload = g;
+            if (!result_type || result_type->kind != TypeKind::Pointer)
+                out.type = pv.type;
+            return out;
+        }
+        if (op == BinOp::Sub) {
+            mem::Block* lb = gmem().block_for(*lg);
+            mem::Block* rb = gmem().block_for(*rg);
+            if (lb && rb && lb != rb)
+                boom("subtraction of pointers into different allocations "
+                     "([expr.add]/5)");
+            const std::int64_t es = elem(l, lt);
+            const std::int64_t d =
+                static_cast<std::int64_t>(lg->addr - rg->addr) / es;
+            if (result_type && result_type->kind == TypeKind::Int)
+                return make_int_value(tinfo(), result_type, Wide::from_i64(d));
+            out.payload = Wide::from_i64(d);
+            return out;
+        }
+        // A comparison. Each side as (form, address): 0 = null, 1 = a
+        // cell (host address), 2 = a function, 3 = a byte address.
+        auto key = [&](const Value& v, int& form, std::uint64_t& a) {
+            if (auto* g = std::get_if<GuestAddr>(&v.payload)) { form = 3; a = g->addr; return; }
+            if (auto* f = std::get_if<Function*>(&v.payload)) {
+                if (!*f) { form = 0; a = 0; return; }
+                form = 3; a = gmem().code_address(*f); return;
+            }
+            if (auto* p = std::get_if<Value*>(&v.payload)) {
+                if (!*p) { form = 0; a = 0; return; }
+                form = 1;
+                a = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(*p));
+                return;
+            }
+            if (auto* w = std::get_if<Wide>(&v.payload)) {
+                form = w->is_zero() ? 0 : 3; a = w->lo; return;
+            }
+            form = 0; a = 0;
+        };
+        int lf = 0, rf = 0;
+        std::uint64_t la = 0, ra = 0;
+        key(l, lf, la);
+        key(r, rf, ra);
+        const bool lt_ = lf < rf || (lf == rf && la < ra);
+        const bool gt_ = rf < lf || (lf == rf && ra < la);
+        const bool eq_ = !lt_ && !gt_;
+        switch (op) {
+            case BinOp::Eq: out.payload = eq_; return out;
+            case BinOp::Ne: out.payload = !eq_; return out;
+            case BinOp::Lt: out.payload = lt_; return out;
+            case BinOp::Le: out.payload = !gt_; return out;
+            case BinOp::Gt: out.payload = gt_; return out;
+            case BinOp::Ge: out.payload = !lt_; return out;
+            default: break;
+        }
+        boom("unsupported pointer binary op");
+    }
+    // A fresh heap block for `count` objects of byte-representable type
+    // `t`. `value_init`: zeroed and initialised (value-initialisation of
+    // a scalar, [dcl.init]/9); otherwise every byte is uninitialised
+    // (default-initialisation, [dcl.init]/7.3 — reading it traps).
+    Value alloc_bytes(TypePtr ptr_t, TypePtr t, std::uint64_t count,
+                      bool array, bool value_init) {
+        const std::uint64_t es =
+            static_cast<std::uint64_t>(type_byte_size(module_->target, t));
+        const std::uint64_t al =
+            static_cast<std::uint64_t>(type_byte_align(module_->target, t));
+        if (es != 0 && count > (~std::uint64_t{0}) / es)
+            boom("new[]: the array size overflows the address space");
+        GuestAddr g = gmem().allocate(es * count, al,
+                                     array ? mem::BlockKind::HeapArray
+                                           : mem::BlockKind::Heap,
+                                     t);
+        if (value_init) gmem().fill(g, 0, es * count, boom_fail());
+        if (heap_stats_enabled()) {
+            ++shared_->stat_blocks_allocated;
+            shared_->stat_byte_blocks += 1;
+        }
+        return gptr_val(ptr_t, g);
+    }
+    // An interned static block of code units (a string literal, a
+    // typeinfo name, an argv string): the units plus the terminating
+    // zero, each a value of `char_t`.
+    GuestAddr static_chars(TypePtr char_t, const std::vector<std::uint64_t>& units) {
+        const std::uint64_t es =
+            static_cast<std::uint64_t>(type_byte_size(module_->target, char_t));
+        GuestAddr g = gmem().allocate(es * (units.size() + 1),
+                                     static_cast<std::uint64_t>(
+                                         type_byte_align(module_->target, char_t)),
+                                     mem::BlockKind::Literal, char_t);
+        const FailFn& fail = boom_fail();
+        for (std::size_t i = 0; i <= units.size(); ++i) {
+            GuestAddr e = g;
+            e.addr += es * i;
+            const std::uint64_t u = i < units.size() ? units[i] : 0;
+            gmem().store(char_t, e, char_cell(tinfo(), char_t, u), fail);
+        }
+        return g;
+    }
+
     // Begin collecting ctor args for `new T(args)` (mode 3) / placement
     // (mode 4): args are children[baseIdx..], `this` = base. On the last
     // arg, enter the ctor and finish by yielding `result` (block base or
     // placement ptr).
     void start_new_ctor(const IrNode& n, Value* base, Value* this_target,
-                        std::size_t baseIdx) {
+                        std::size_t baseIdx, const GuestAddr* byte_at = nullptr) {
         // #1102 — a DECLARED-ONLY ctor (a `CtorDecl` with no body, not
         // `= default` in either spelling, not deleted) can only get here
         // through a lowering route that bypassed the #1095/#1106
@@ -4018,16 +4542,18 @@ private:
                 std::vector<Value> args;
                 args.push_back(ptr_val(n.type, this_target));
                 Ctrl fin = mk(Ctrl::KNewFinish); fin.place.slot = base;
+                if (byte_at) fin.place.set_bytes(*byte_at, nullptr);
                 fin.type = n.type;
                 push(std::move(fin));
                 enter_function(*n.callee, args);
             } else {
-                reg_ = ptr_val(n.type, base);
+                reg_ = byte_at ? gptr_val(n.type, *byte_at) : ptr_val(n.type, base);
             }
             return;
         }
         Ctrl k = mk(Ctrl::KNewCtorArg); k.node = &n; k.idx = baseIdx;
         k.base_idx = baseIdx; k.place.slot = base;
+        if (byte_at) k.place.set_bytes(*byte_at, nullptr);
         // stash this_target in held.payload as a Value* so KNewFinish/enter
         // can target it (placement reuses an existing slot).
         Value tv; tv.payload = this_target; k.held = tv;
@@ -4419,7 +4945,9 @@ private:
                     // object in the tagged-value model.
                     const IrNode& dn = *c.node;
                     auto* pp = std::get_if<Value*>(&reg_.payload);
-                    Value* ptr = pp ? *pp : nullptr;
+                    Value* ptr = pp ? *pp
+                               : is_gptr(reg_) ? cell_target(reg_, nullptr)
+                                               : nullptr;
                     bool ok = false;
                     if (ptr) {
                         Class* dyn = dynamic_class_of(ptr);
@@ -4478,7 +5006,9 @@ private:
                     // until #568's throw machinery is std-complete.
                     const IrNode& dn = *c.node;
                     auto* pp = std::get_if<Value*>(&reg_.payload);
-                    Value* ptr = pp ? *pp : nullptr;
+                    Value* ptr = pp ? *pp
+                               : is_gptr(reg_) ? cell_target(reg_, nullptr)
+                                               : nullptr;
                     if (!ptr) boom("typeid of null glvalue (std::bad_typeid)");
                     Class* dyn = dynamic_class_of(ptr);
                     if (!dyn) boom("typeid: receiver isn't a class object");
@@ -4489,6 +5019,14 @@ private:
                 }
                 case Ctrl::KLToR: {
                     CPPLET_REJECT_ONE_PAST(reg_place_, "read");
+                    if (reg_place_.bytes) {   // #2300 T7a
+                        reg_ = load_object(reg_place_.btype(), reg_place_.gaddr());
+                        if (c.type && c.type->kind == TypeKind::Pointer
+                            && (is_gptr(reg_)
+                                || std::holds_alternative<Value*>(reg_.payload)))
+                            reg_.type = c.type;
+                        break;
+                    }
                     // w61 — the one read of a funnel slot whose object
                     // the consumer takes (`Variable::relocated_by_read`)
                     // MOVES it out: a `ValueList` move keeps the cells a
@@ -4526,19 +5064,24 @@ private:
                     // points at, and pointer arithmetic has to step in
                     // THAT type's units.
                     if (c.type && c.type->kind == TypeKind::Pointer
-                        && std::holds_alternative<Value*>(reg_.payload))
+                        && (std::holds_alternative<Value*>(reg_.payload)
+                            || is_gptr(reg_)))
                         reg_.type = c.type;
                     break;
                 }
-                case Ctrl::KAddrOf: {
-                    Value v; v.type = c.type; v.payload = reg_place_.slot;
+                case Ctrl::KAddrOf:
                     // #645 — `&x` is where a place's byte position
-                    // becomes a pointer's.
-                    v.set_anchor(anchor_root(reg_place_),
-                                 anchor_off(reg_place_));
-                    reg_ = v; break;
-                }
+                    // becomes a pointer's (#2300 T7a: or the place IS an
+                    // address).
+                    reg_ = addr_of(reg_place_, c.type);
+                    break;
                 case Ctrl::KDeref: {
+                    if (is_gptr(reg_)) {   // #2300 T7a
+                        Place pl;
+                        place_of_ptr(reg_, c.type, pl);
+                        reg_ = load_from(pl, nullptr);
+                        break;
+                    }
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
                     reg_ = **p; break;
@@ -4577,12 +5120,49 @@ private:
                         bp = bp->pointee;
                     bool is_array = (bp && bp->kind == TypeKind::Array);
                     Ctrl sb = mk(Ctrl::KSubBase); sb.held = reg_; sb.flag = is_array;
+                    sb.aux = &sn;   // #2300 T7a — the element type
                     push(std::move(sb));
                     if (is_array) push(evp(&base_n)); else push(ev(&base_n));
                     break;
                 }
                 case Ctrl::KSubBase: {
                     std::int64_t idx = to_int(c.held);
+                    if (c.flag && reg_place_.bytes) {
+                        // #2300 T7a — an array in bytes: element `idx` is
+                        // `idx * sizeof(elem)` bytes in; `idx == N` is the
+                        // one-past-the-end place ([expr.add]/4, #921).
+                        const Place base_pl = reg_place_;
+                        TypePtr at = base_pl.btype();
+                        if (!at || at->kind != TypeKind::Array)
+                            boom("Subscript base isn't an array value");
+                        if (idx < 0 || static_cast<std::uint64_t>(idx) > at->array.size)
+                            boom("Subscript index out of range");
+                        const std::int64_t es =
+                            type_byte_size(module_->target, at->array.elem);
+                        GuestAddr e = base_pl.gaddr();
+                        e.addr += static_cast<std::uint64_t>(idx * es);
+                        reg_place_ = byte_place(e, at->array.elem);
+                        reg_place_.one_past =
+                            static_cast<std::uint64_t>(idx) == at->array.size;
+                        break;
+                    }
+                    if (!c.flag && is_gptr(reg_)) {
+                        // #2300 T7a — `p[i]` through a byte address is
+                        // `*(p + i)`: the step is checked against the
+                        // allocation ([expr.add]/4), the access by the
+                        // place's consumer.
+                        TypePtr et = c.aux ? c.aux->type : nullptr;
+                        while (et && et->kind == TypeKind::Reference) et = et->pointee;
+                        if (!et) et = pointee_of(reg_.type);
+                        const std::int64_t es = type_byte_size(module_->target, et);
+                        if (es <= 0) boom("Subscript through a pointer to an incomplete type");
+                        GuestAddr g = std::get<GuestAddr>(reg_.payload);
+                        gmem().check_arith(g, idx, es, "Subscript", fail);
+                        g.addr += static_cast<std::uint64_t>(idx * es);
+                        Value ep = gptr_val(reg_.type, g);
+                        place_of_ptr(ep, et, reg_place_);
+                        break;
+                    }
                     if (c.flag) {
                         const Place base_pl = reg_place_;
                         auto* elems = get_list_if(&base_pl.slot->payload);
@@ -4673,6 +5253,10 @@ private:
                     break;
                 }
                 case Ctrl::KDerefPlace: {
+                    if (is_gptr(reg_)) {   // #2300 T7a
+                        place_of_ptr(reg_, c.type, reg_place_);
+                        break;
+                    }
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
                     // An array and its first element have the same
@@ -4692,7 +5276,7 @@ private:
                 }
                 case Ctrl::KReadPlace:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "read");
-                    reg_ = read_through(c.node, reg_place_.slot);
+                    reg_ = load_from(reg_place_, c.node);
                     break;
                 case Ctrl::KConstructArg: {
                     c.args.push_back(std::move(reg_));  // w61 — see KLToR
@@ -4761,6 +5345,55 @@ private:
                         std::int64_t skip =
                             static_cast<std::int64_t>(nn.new_array_init_count);
                         if (skip > cnt) skip = cnt;
+                        TypePtr pe = nn.type->pointee;
+                        if (!c.flag && byte_repr(pe)) {
+                            // #2300 T7a — `new T[n]` of a scalar is a
+                            // block of bytes. Default-initialised elements
+                            // are indeterminate ([dcl.init]/7.3), so their
+                            // bytes start uninitialised; any initializer
+                            // (`()`, `{...}`: the lowerer stamps the New)
+                            // value-initialises what it does not cover.
+                            reg_ = alloc_bytes(nn.type, pe,
+                                               static_cast<std::uint64_t>(cnt),
+                                               /*array=*/true, nn.bool_value);
+                            break;
+                        }
+                        if (c.flag && is_gptr(c.held)) {
+                            // #2300 T7a — placement array new into byte
+                            // storage: a scalar element is default-
+                            // initialised in place (its bytes stay as they
+                            // are: indeterminate unless the initializer
+                            // writes them); a class element is a T7a
+                            // overlay cell at its address.
+                            const GuestAddr g = std::get<GuestAddr>(c.held.payload);
+                            const std::int64_t es = type_byte_size(module_->target, pe);
+                            if (es <= 0) boom("placement new[]: incomplete element type");
+                            const bool scalar = byte_repr(pe);
+                            for (std::int64_t j = 0; j < cnt; ++j) {
+                                GuestAddr e = g;
+                                e.addr += static_cast<std::uint64_t>(j * es);
+                                if (scalar) {
+                                    if (nn.bool_value) gmem().zero(pe, e, fail);
+                                    else gmem().check_access(e, static_cast<std::uint64_t>(es),
+                                        static_cast<std::uint64_t>(type_byte_align(module_->target, pe)),
+                                        fail);
+                                } else {
+                                    gmem().overlay_install(e, pe,
+                                        default_value(pe, j < skip || (nn.callee && nn.callee->body)),
+                                        fail);
+                                }
+                            }
+                            if (!scalar && nn.callee && nn.callee->body && cnt > skip) {
+                                Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = c.node;
+                                k.held = c.held;
+                                k.idx = static_cast<std::size_t>(skip);
+                                k.base_idx = static_cast<std::size_t>(cnt);
+                                push(std::move(k));
+                                break;
+                            }
+                            reg_ = gptr_val(nn.type, g);
+                            break;
+                        }
                         Value* base = nullptr;
                         if (c.flag) {
                             auto* ptr = std::get_if<Value*>(&c.held.payload);
@@ -4797,6 +5430,12 @@ private:
                             break;
                         }
                         reg_ = ptr_val(nn.type, base);
+                    } else if (byte_repr(nn.type->pointee)) {   // new T(init), #2300 T7a
+                        Value iv = std::move(reg_);
+                        Value p = alloc_bytes(nn.type, nn.type->pointee, 1,
+                                              /*array=*/false, false);
+                        store_object(nn.type->pointee, std::get<GuestAddr>(p.payload), iv);
+                        reg_ = p;
                     } else {            // new T(init)
                         Value* base = alloc_block(nn.type->pointee, 1);
                         Value iv = std::move(reg_);  // w61 — see KLToR
@@ -4822,14 +5461,17 @@ private:
                         args.push_back(ptr_val(c.node->type, this_t));
                         for (auto& v : c.args) args.push_back(v);
                         Ctrl fin = mk(Ctrl::KNewFinish);
-                        fin.place.slot = c.place.slot; fin.type = c.node->type;
+                        fin.place = c.place; fin.type = c.node->type;
                         push(std::move(fin));
                         enter_function(*c.node->callee, args);
                     }
                     break;
                 }
                 case Ctrl::KNewFinish:
-                    reg_ = ptr_val(c.type, c.place.slot);
+                    // #2300 T7a — a placement into byte storage yields the
+                    // storage's address, not the overlay cell's.
+                    reg_ = c.place.bytes ? gptr_val(c.type, c.place.gaddr())
+                                         : ptr_val(c.type, c.place.slot);
                     break;
                 case Ctrl::KNewArrayCtor: {
                     // #426 — run the default ctor on element c.idx of
@@ -4837,6 +5479,26 @@ private:
                     // until base_idx (= count) is reached, then yield
                     // the base pointer.
                     const IrNode& nn = *c.node;
+                    if (is_gptr(c.held)) {   // #2300 T7a — overlay elements
+                        const GuestAddr g = std::get<GuestAddr>(c.held.payload);
+                        if (c.idx >= c.base_idx) {
+                            reg_ = gptr_val(nn.type, g);
+                            break;
+                        }
+                        Ctrl next = mk(Ctrl::KNewArrayCtor);
+                        next.node = c.node; next.held = c.held;
+                        next.idx = c.idx + 1; next.base_idx = c.base_idx;
+                        push(std::move(next));
+                        GuestAddr e = g;
+                        e.addr += static_cast<std::uint64_t>(
+                            type_byte_size(module_->target, nn.type->pointee))
+                            * c.idx;
+                        Value* cell = overlay_cell(e, nn.type->pointee);
+                        std::vector<Value> args;
+                        args.push_back(ptr_val(nn.type, cell));
+                        enter_function(*nn.callee, args);
+                        break;
+                    }
                     Value* base = nullptr;
                     if (auto* p = std::get_if<Value*>(&c.held.payload)) {
                         base = *p;
@@ -4856,6 +5518,26 @@ private:
                 }
                 case Ctrl::KNewPlace: {
                     const IrNode& nn = *c.node;
+                    if (is_gptr(reg_)) {
+                        // #2300 T7a — placement new into byte storage. A
+                        // scalar is default-initialised there (nothing to
+                        // write); a class becomes an overlay cell at the
+                        // address ([basic.life]/1.5 ends whatever lived
+                        // there), constructed in place, and the
+                        // new-expression yields the storage's address.
+                        const GuestAddr g = std::get<GuestAddr>(reg_.payload);
+                        TypePtr pe = nn.type->pointee;
+                        if (byte_repr(pe)) {
+                            reg_ = gptr_val(nn.type, g);
+                            break;
+                        }
+                        Value* cell = gmem().overlay_install(
+                            g, pe,
+                            default_value(pe, nn.callee && nn.callee->body),
+                            fail);
+                        start_new_ctor(nn, cell, cell, 1, &g);
+                        break;
+                    }
                     auto* tgt = std::get_if<Value*>(&reg_.payload);
                     if (!tgt || !*tgt) boom("placement-new: null place pointer");
                     Value* slot = *tgt;
@@ -4885,6 +5567,49 @@ private:
                 }
                 case Ctrl::KDelete: {
                     Value voidv; voidv.type = c.type;
+                    if (is_gptr(reg_)) {
+                        // #2300 T7a — deleting a block of bytes: the
+                        // pointer must be the block's base and the form
+                        // (`delete` / `delete[]`) the one it was allocated
+                        // with ([expr.delete]/2); the bytes are released
+                        // and every pointer into them is dangling from
+                        // here on (a later access traps as a use after
+                        // free). Scalars have no destructor.
+                        const GuestAddr g = std::get<GuestAddr>(reg_.payload);
+                        mem::Block* b = gmem().block_for(g);
+                        if (!b) {
+                            if (g.prov && gmem().space().issued(g.prov))
+                                boom("double delete: the allocation was already released");
+                            boom("delete of a pointer no new-expression returned");
+                        }
+                        if (b->base != g.addr
+                            || (b->kind != mem::BlockKind::Heap
+                                && b->kind != mem::BlockKind::HeapArray))
+                            boom(std::string("delete of a pointer no new-expression returned")
+                                 + (b->kind == mem::BlockKind::Literal
+                                        ? " (static storage)" : " (an interior pointer)"));
+                        const bool arr = b->kind == mem::BlockKind::HeapArray;
+                        if (arr != c.flag)
+                            boom(arr ? "`delete` of an array allocated by `new[]` ([expr.delete]/2)"
+                                     : "`delete[]` of an object allocated by `new` ([expr.delete]/2)");
+                        TypePtr pt = c.node && !c.node->children.empty()
+                                         ? c.node->children[0]->type : nullptr;
+                        while (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+                        TypePtr pe = pt && pt->kind == TypeKind::Pointer ? pt->pointee : nullptr;
+                        if (pe && (pe->kind == TypeKind::Struct || pe->kind == TypeKind::Array))
+                            boom("delete of a class object placed in byte storage "
+                                 "(no new-expression of that type returned it)");
+                        Function* dealloc = c.node ? c.node->callee : nullptr;
+                        if (dealloc && dealloc->body && c.node && !c.node->children.empty()) {
+                            std::vector<Value> args;
+                            args.push_back(gptr_val(c.node->children[0]->type, g));
+                            Machine sub(*this, Nested{});
+                            sub.run_entry(*dealloc, std::move(args));
+                        }
+                        gmem().release(g);
+                        reg_ = voidv;
+                        break;
+                    }
                     auto* tgt = std::get_if<Value*>(&reg_.payload);
                     if (!tgt || !*tgt) { reg_ = voidv; break; }
                     Value* base = *tgt;
@@ -4967,6 +5692,10 @@ private:
                                            ? bn->children[0]->type : nullptr;
                     const TypePtr rt = bn && bn->children.size() == 2
                                            ? bn->children[1]->type : nullptr;
+                    if (is_gptr(c.held) || is_gptr(reg_)) {   // #2300 T7a
+                        reg_ = gptr_bin_op(c.binop, c.held, reg_, lt, rt, c.type);
+                        break;
+                    }
                     reg_ = apply_bin_op(module_->target, c.binop, c.held, reg_,
                                         lt, rt, c.type, eval_mode(), fail);
                     break;
@@ -5050,10 +5779,30 @@ private:
                     // `view` drives the union-member punning below.
                     c.place = reg_place_;
                     Value v = std::move(c.held); Value* dst = c.place.slot;
+                    if (c.place.bytes) {
+                        // #2300 T7a — a store into bytes: converted to the
+                        // destination's static type (the binding point,
+                        // #247 / #2325) and encoded in target layout.
+                        TypePtr dt = c.place.btype();
+                        if (v.type && v.type->kind == TypeKind::Reference) {
+                            Place rp;
+                            if (place_of_ptr(v, pointee_of(v.type), rp))
+                                v = load_from(rp, nullptr);
+                        }
+                        v = narrow_arith(std::move(v), dt);
+                        store_object(dt, c.place.gaddr(), v);
+                        reg_ = std::move(v);
+                        break;
+                    }
                     if (v.type && v.type->kind == TypeKind::Reference
                         && (!dst->type || dst->type->kind != TypeKind::Reference)) {
                         if (auto* t = std::get_if<Value*>(&v.payload); t && *t)
                             v = **t;
+                        else if (is_gptr(v)) {   // #2300 T7a
+                            Place rp;
+                            if (place_of_ptr(v, pointee_of(v.type), rp))
+                                v = load_from(rp, nullptr);
+                        }
                     }
                     // #2097 / #2264 — a placement store. When the
                     // initializer was built in the storage itself
@@ -5191,6 +5940,7 @@ private:
                 case Ctrl::KVCallThis: {
                     // reg_ = receiver pointer; resolve the dynamic override.
                     const IrNode& vn = *c.node;
+                    cellify_this(reg_);   // #2300 T7a — an overlay receiver
                     auto* pp = std::get_if<Value*>(&reg_.payload);
                     Value* recv = pp ? *pp : nullptr;
                     if (!recv) boom("virtual-call: null receiver");
@@ -5250,6 +6000,10 @@ private:
                 }
                 case Ctrl::KCallPlace: {
                     // ref-returning call: reg_ holds a Value* — that's the place.
+                    if (is_gptr(reg_)) {   // #2300 T7a — or a byte address
+                        place_of_ptr(reg_, pointee_of(reg_.type), reg_place_);
+                        break;
+                    }
                     auto* t = std::get_if<Value*>(&reg_.payload);
                     if (!t || !*t) boom("reference-returning call yielded null");
                     reg_place_ = place_at(*t, reg_);
@@ -5259,9 +6013,21 @@ private:
                     finish_contract(*c.node, to_bool(reg_), false);
                     break;
                 case Ctrl::KCallTarget: {
-                    auto* fp = std::get_if<Function*>(&reg_.payload);
-                    if (!fp || !*fp) boom("indirect call through null fn-ptr");
-                    const Function* callee = *fp;
+                    const Function* callee = nullptr;
+                    if (auto* g = std::get_if<GuestAddr>(&reg_.payload)) {
+                        // #2300 T7a — a function pointer is an address in
+                        // the code region; one that names no function (an
+                        // integer cast to one, a mangled copy) is forged.
+                        callee = gmem().function_at(g->addr);
+                        if (!callee)
+                            boom("call through an invalid function pointer: "
+                                 "no function has the address "
+                                 + hex_u64(g->addr));
+                    } else {
+                        auto* fp = std::get_if<Function*>(&reg_.payload);
+                        if (!fp || !*fp) boom("indirect call through null fn-ptr");
+                        callee = *fp;
+                    }
                     std::vector<Value> seed;
                     // #611 — a call through a pointer to member
                     // function supplies `this` itself (children[1]);
@@ -5295,6 +6061,11 @@ private:
                         && v && v->type && v->type->kind != TypeKind::Reference) {
                         if (auto* t = std::get_if<Value*>(&val.payload); t && *t)
                             val = **t;
+                        else if (is_gptr(val)) {   // #2300 T7a
+                            Place rp;
+                            if (place_of_ptr(val, pointee_of(val.type), rp))
+                                val = load_from(rp, nullptr);
+                        }
                     }
                     if (v && v->type) {
                         val = narrow_arith(std::move(val), v->type);
@@ -5725,6 +6496,33 @@ private:
         const std::int64_t delta =
             (op == UnOp::PreInc || op == UnOp::PostInc) ? 1 : -1;
         const bool is_pre = (op == UnOp::PreInc || op == UnOp::PreDec);
+        if (p.bytes) {
+            // #2300 T7a — the object in bytes: read it, step the value
+            // through the one cell implementation, write it back.
+            Value tmp = load_object(p.btype(), p.gaddr());
+            tmp.type = p.btype();
+            Place tp;
+            tp.slot = &tmp;
+            Value out = inc_dec(op, tp, resultType);
+            store_object(p.btype(), p.gaddr(), tmp);
+            return out;
+        }
+        if (auto* g = std::get_if<GuestAddr>(&p.slot->payload);
+            g && p.slot->type && p.slot->type->kind == TypeKind::Pointer) {
+            // #2300 T7a — `++p` on a byte address is `p += 1`: one element
+            // of the pointee, checked against the allocation.
+            const std::int64_t es = ptr_elem_bytes(module_->target, p.slot->type);
+            if (es <= 0) boom("increment of a pointer to an incomplete type");
+            const GuestAddr before = *g;
+            gmem().check_arith(before, delta, es, "pointer arithmetic", boom_fail());
+            GuestAddr after = before;
+            after.addr += static_cast<std::uint64_t>(delta * es);
+            p.slot->payload = after;
+            Value out;
+            out.type = resultType;
+            out.payload = is_pre ? after : before;
+            return out;
+        }
         if (p.slot->type && p.slot->type->kind == TypeKind::Pointer) {
             auto* curr = std::get_if<Value*>(&p.slot->payload);
             if (!curr) boom("inc/dec of pointer cell with non-pointer payload");
@@ -5890,10 +6688,14 @@ private:
             }
         }
         enter_field_slot(fn, index);
-        reg_place_.view = view;
+        // A reference member bound to bytes yields a byte place, whose
+        // `view` is its object type (`Place::set_bytes`): keep it.
+        if (!reg_place_.bytes) reg_place_.view = view;
     }
 
     void enter_field_slot(const IrNode& fn, std::size_t index) {
+        if (reg_place_.bytes)
+            boom("FieldAccess on an object in byte storage" + loc_suffix(fn));
         Value* parent = reg_place_.slot;
         if (!parent) boom("FieldAccess on null place" + loc_suffix(fn));
         // #645 — the subobject's byte position is the
@@ -5993,6 +6795,8 @@ private:
                     // Bound ref → deref; unbound (first
                     // write at mem-init) → slot itself.
                     if (t && *t) reg_place_ = place_at(*t, *cur);
+                    else if (is_gptr(*cur))   // #2300 T7a
+                        place_of_ptr(*cur, pointee_of(fn.type), reg_place_);
                     else reg_place_ = cur_pl;
                 } else reg_place_ = cur_pl;
                 return;
@@ -6013,6 +6817,8 @@ private:
             // ctor mem-init for the first write — yields the
             // slot itself so the assign writes through to it.
             if (tgt && *tgt) reg_place_ = place_at(*tgt, *slot);
+            else if (is_gptr(*slot))   // #2300 T7a
+                place_of_ptr(*slot, pointee_of(fn.type), reg_place_);
             else reg_place_ = slot_pl;
         } else reg_place_ = slot_pl;
         return;
@@ -6054,6 +6860,7 @@ private:
             // hence the re-resolve here rather than in `KCallTarget`,
             // where the member pointer's static target is all we have.
             const Function* actual = c.callee;
+            cellify_this(c.args[0]);   // #2300 T7a
             auto* pp = std::get_if<Value*>(&c.args[0].payload);
             if (pp && *pp && (*pp)->type
                 && (*pp)->type->kind == TypeKind::Struct) {
@@ -6530,6 +7337,12 @@ private:
                         || var_bound_by_address(*n.var_ref))) {
                     auto* tgt = std::get_if<Value*>(&slot->payload);
                     if (tgt && *tgt) { reg_ = **tgt; return; }
+                    if (is_gptr(*slot)) {   // #2300 T7a
+                        Place pl;
+                        place_of_ptr(*slot, pointee_of(n.var_ref->type), pl);
+                        reg_ = load_from(pl, &n);
+                        return;
+                    }
                 }
                 reg_ = *slot; return;
             }
@@ -6541,6 +7354,12 @@ private:
                 if (global_is_reference(n.global_ref)) {
                     auto* tgt = std::get_if<Value*>(&g->payload);
                     if (tgt && *tgt) { reg_ = **tgt; return; }
+                    if (is_gptr(*g)) {   // #2300 T7a
+                        Place pl;
+                        place_of_ptr(*g, pointee_of(n.global_ref->type), pl);
+                        reg_ = load_from(pl, &n);
+                        return;
+                    }
                 }
                 reg_ = *g; return;
             }
@@ -6733,6 +7552,11 @@ private:
                     push(std::move(k)); push(ev(n.children[0].get()));
                     return;
                 }
+                if (byte_repr(n.type->pointee)) {   // #2300 T7a: `new T`
+                    reg_ = alloc_bytes(n.type, n.type->pointee, 1,
+                                       /*array=*/false, n.bool_value);
+                    return;
+                }
                 Value* base = alloc_block(n.type->pointee, 1);
                 reg_ = ptr_val(n.type, base);
                 return;
@@ -6784,6 +7608,10 @@ private:
                 Value* slot = var_slot(n.var_ref);
                 if (n.var_ref && n.var_ref->type
                     && n.var_ref->type->kind == TypeKind::Reference) {
+                    if (is_gptr(*slot)) {   // #2300 T7a
+                        place_of_ptr(*slot, pointee_of(n.var_ref->type), reg_place_);
+                        return;
+                    }
                     auto* tgt = std::get_if<Value*>(&slot->payload);
                     if (!tgt || !*tgt) boom("use of uninitialised reference");
                     // The reference cell holds the pointer Value that
@@ -6810,6 +7638,10 @@ private:
                 // #2175 — the referent IS the place, as for a
                 // reference local (`VarRef` above).
                 if (global_is_reference(n.global_ref)) {
+                    if (is_gptr(*g)) {   // #2300 T7a
+                        place_of_ptr(*g, pointee_of(n.global_ref->type), reg_place_);
+                        return;
+                    }
                     auto* tgt = std::get_if<Value*>(&g->payload);
                     if (!tgt || !*tgt) boom("use of uninitialised reference");
                     reg_place_ = place_at(*tgt, *g); return;
@@ -6821,6 +7653,11 @@ private:
                 // `Array`-typed form (from `bind_ref`) is a place.
                 if (!n.type || n.type->kind != TypeKind::Array)
                     boom(unsupported_kind_msg(n, "lvalue"));
+                GuestAddr g;
+                if (string_const_bytes(n, n.type->array.elem, g)) {   // #2300 T7a
+                    reg_place_ = byte_place(g, n.type);
+                    return;
+                }
                 Value* arr = string_const_array(n);
                 reg_place_ = Place{arr, arr, 0}; return;
             }
@@ -7063,9 +7900,10 @@ Value block_ptr(TypePtr t, Value* base, std::size_t count) {
 // program-long lifetime and stable base addresses (`unique_ptr<vector<Value>>`
 // never moves its buffer), but no chance of a guest `delete` recycling them.
 std::vector<Value> build_guest_argv(Shared& sh,
-                                    const ::target::TargetInfo& ti,
+                                    const ::target::Target& tg,
                                     const Function& fn,
                                     const std::vector<std::string>& args) {
+    const ::target::TargetInfo& ti = tg.info;
     const TypePtr argc_t = fn.params[0] ? fn.params[0]->type : nullptr;
     const TypePtr argv_t = fn.params[1] ? fn.params[1]->type : nullptr;
     const TypePtr charp_t =
@@ -7077,6 +7915,50 @@ std::vector<Value> build_guest_argv(Shared& sh,
         throw std::runtime_error(
             "main's second parameter must be `char**` to receive program "
             "arguments");
+
+    // #2300 T7a — argv in bytes: each string a static block of `char`
+    // with its NUL, and the `argc + 1` pointer array (writable, as C++
+    // allows) whose last element is the null pointer [basic.start.main]/2
+    // requires.
+    if (GuestMemory::byte_repr(tg, char_t) && GuestMemory::byte_repr(tg, charp_t)) {
+        if (!sh.memory) sh.memory.reset(new GuestMemory(tg));
+        GuestMemory& gm = *sh.memory;
+        const FailFn& fail = boom_fail();
+        std::vector<GuestAddr> strs;
+        for (const std::string& s : args) {
+            GuestAddr g = gm.allocate(s.size() + 1, 1, mem::BlockKind::Literal, char_t);
+            for (std::size_t i = 0; i <= s.size(); ++i) {
+                GuestAddr e = g;
+                e.addr += i;
+                const std::uint64_t u = i < s.size() ? static_cast<std::uint8_t>(s[i]) : 0;
+                gm.store(char_t, e, char_cell(ti, char_t, u), fail);
+            }
+            strs.push_back(g);
+        }
+        const std::uint64_t ps = static_cast<std::uint64_t>(type_byte_size(tg, charp_t));
+        GuestAddr table = gm.allocate(ps * (args.size() + 1),
+                                      static_cast<std::uint64_t>(type_byte_align(tg, charp_t)),
+                                      mem::BlockKind::Literal, charp_t);
+        for (std::size_t i = 0; i <= strs.size(); ++i) {
+            GuestAddr e = table;
+            e.addr += ps * i;
+            Value pv;
+            pv.type = charp_t;
+            if (i < strs.size()) pv.payload = strs[i];
+            else pv.payload = static_cast<Value*>(nullptr);
+            gm.store(charp_t, e, pv, fail);
+        }
+        std::vector<Value> out;
+        Value argc;
+        argc.type = argc_t;
+        argc = make_int_value(ti, argc_t, Wide::from_i64(static_cast<std::int64_t>(args.size())));
+        out.push_back(std::move(argc));
+        Value argv;
+        argv.type = argv_t;
+        argv.payload = table;
+        out.push_back(std::move(argv));
+        return out;
+    }
 
     std::vector<Value> ptrs;
     ptrs.reserve(args.size() + 1);
@@ -7199,7 +8081,7 @@ Value CpsInterpBackend::evaluate_main(const Function& fn,
     Scheduler sched(module_, symbols_, runtime_host_);
     // Must precede `spawn`: the pointers below have to name cells that
     // already exist when main's frame binds its parameters.
-    std::vector<Value> argv = build_guest_argv(sched.shared(), module_->target.info, fn, args);
+    std::vector<Value> argv = build_guest_argv(sched.shared(), module_->target, fn, args);
     const int main_tid = sched.spawn(fn, argv);   // main thread = tid 0
     return run_spawned_program(sched, main_tid, liveness_);
 }
@@ -7243,11 +8125,20 @@ CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
         else if (c->fields[i].name == "_size") si = i;
     }
     if (di >= fields->size() || si >= fields->size()) return std::nullopt;
-    auto* dp = std::get_if<Value*>(&(*fields)[di].payload);
     auto* szw = std::get_if<Wide>(&(*fields)[si].payload);
-    if (!dp || !*dp || !szw || !szw->fits_i64() || szw->low_i64() < 0)
+    if (!szw || !szw->fits_i64() || szw->low_i64() < 0)
         return std::nullopt;
     const std::int64_t sz = szw->low_i64();
+    // #2300 T7a — a byte buffer decodes through the machine's memory.
+    if (std::holds_alternative<GuestAddr>((*fields)[di].payload)) {
+        try {
+            return machine.guest_chars((*fields)[di], sz);
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+    auto* dp = std::get_if<Value*>(&(*fields)[di].payload);
+    if (!dp || !*dp) return std::nullopt;
     std::string out; out.reserve(static_cast<std::size_t>(sz));
     Value* p = *dp;
     for (std::int64_t i = 0; i < sz; ++i) {

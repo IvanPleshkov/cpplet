@@ -1,0 +1,39 @@
+// #2300 T7a — a heap `long double` is its x87 OBJECT representation in
+// target layout (#2347, the scalar half): ten value bytes — the 64-bit
+// significand with its explicit leading bit, then sign and biased
+// exponent — and padding up to sizeof (16 on x86_64, 12 on i386). Under
+// the cell model a character view of it read the cell, not the bytes.
+// Expected (g++ / clang, -m64 and -m32): 42.
+typedef unsigned char uc;
+#if defined(__x86_64__)
+static_assert(sizeof(long double) == 16, "x86_64: 16");
+#elif defined(__i386__)
+static_assert(sizeof(long double) == 12, "i386: 12");
+#endif
+int main() {
+    long double* p = new long double(1.0L);
+    const uc* b = (const uc*)p;
+    for (int i = 0; i < 7; ++i)
+        if (b[i] != 0) return 50;                   // 50: low significand bytes of 1.0
+    if (b[7] != 0x80) return 51;                    // 51: the explicit integer bit
+    if (b[8] != 0xff || b[9] != 0x3f) return 52;    // 52: exponent 0x3fff, sign 0
+    *p = -2.5L;                                     // -1.25 * 2^1
+    if (b[7] != 0xa0 || b[8] != 0x00 || b[9] != 0xc0)
+        return 53;                                  // 53: sig 0xa000..., se 0xc000
+    // Copy the ten VALUE bytes into a fresh object; its padding stays
+    // indeterminate and is never read.
+    long double* q = new long double;
+    uc* qb = (uc*)q;
+    for (int i = 0; i < 10; ++i) qb[i] = b[i];
+    if (*q != -2.5L) return 54;                     // 54: the value from its bytes
+    // Writing the bytes builds a value: 0x4000 c000000000000000 = 3.0.
+    for (int i = 0; i < 7; ++i) qb[i] = 0;
+    qb[7] = 0xc0; qb[8] = 0x00; qb[9] = 0x40;
+    if (*q != 3.0L) return 55;                      // 55: a value written as bytes
+    long double* arr = new long double[2]{0.5L, 0.25L};
+    if ((const uc*)&arr[1] - (const uc*)&arr[0] != (long)sizeof(long double))
+        return 56;                                  // 56: the element stride is sizeof
+    if (arr[1] != 0.25L) return 57;                 // 57: elements at that stride
+    delete[] arr; delete q; delete p;
+    return 42;
+}

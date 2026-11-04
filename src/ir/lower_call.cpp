@@ -950,6 +950,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         const Node* init_n = (n.children.size() > type_index + 1)
                                  ? n.children[type_index + 1].get()
                                  : nullptr;
+        // #2300 T7a — a new-initializer is present (`()` or a braced
+        // list): every element it does not cover is VALUE-initialised
+        // ([expr.new]/24, [dcl.init.aggr]/5); without one the elements are
+        // default-initialised, i.e. indeterminate for a scalar. The
+        // executor's byte heap reads the flag (`IrNode::bool_value` on a
+        // New: "value-initialise").
+        if (init_n) out->bool_value = true;
         if (!init_n || (init_n->kind != NodeKind::InitList
                          && init_n->kind != NodeKind::Block)) {
             return out;

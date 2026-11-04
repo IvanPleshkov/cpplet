@@ -1,0 +1,67 @@
+// #2300 T7a — memcpy / memmove / memset over guest memory copy BYTES, and
+// with them the init bits and pointer provenance (owner decision 2: "memcpy
+// copies init bits and provenance"). #2298 / #2064 for the heap: the cell
+// model's character loop walked `sizeof a` CELLS of a 2-cell buffer.
+// Expected (g++ / clang, -m64 and -m32): 42.
+#include <cstring>
+#include <cstdint>
+int main() {
+    int* a = new int[2]{1, 2};
+    int* b = new int[2];
+    std::memcpy(b, a, 2 * sizeof(int));
+    if (b[0] != 1 || b[1] != 2) return 50;           // 50: memcpy of an int[2]
+
+    // Pointers copied by memcpy still point at their objects.
+    int** src = new int*[2]{a, a + 1};
+    int** dst = new int*[2];
+    std::memcpy(dst, src, 2 * sizeof(int*));
+    if (*dst[0] != 1 || *dst[1] != 2) return 51;     // 51: provenance copied
+    if (dst[1] - dst[0] != 1) return 52;             // 52: same allocation
+
+    // memmove with overlap, both directions.
+    unsigned char* m = new unsigned char[6]{1, 2, 3, 4, 5, 6};
+    std::memmove(m + 1, m, 4);
+    if (m[0] != 1 || m[1] != 1 || m[4] != 4 || m[5] != 6) return 53;   // 53: forward overlap
+    std::memmove(m, m + 2, 4);
+    if (m[0] != 2 || m[3] != 6 || m[4] != 4) return 54;                // 54: backward overlap
+
+    // memset writes the byte pattern into every byte of the ints.
+    int* z = new int[3];
+    std::memset(z, 0xff, 3 * sizeof(int));
+    if (z[0] != -1 || z[2] != -1) return 55;         // 55: memset 0xff
+    std::memset(z, 0, sizeof(int));
+    if (z[0] != 0 || z[1] != -1) return 56;          // 56: memset a prefix
+
+    // An object representation copied byte by byte and back.
+    double* d = new double(0.1);
+    unsigned char* raw = new unsigned char[sizeof(double)];
+    std::memcpy(raw, d, sizeof(double));
+    double* e = new double;
+    std::memcpy(e, raw, sizeof(double));
+    const double tenth = 0.1;   // a double, not i386's excess-precision literal
+    if (*e != tenth) return 57;                      // 57: double round trip
+
+    // A pointer round-tripped through an integer of its width.
+    std::uintptr_t u = 0;
+    std::memcpy(&u, &dst, 0);                        // zero bytes: no-op
+    std::uintptr_t* up = new std::uintptr_t;
+    int** pq = new int*(a + 1);
+    std::memcpy(up, pq, sizeof(int*));
+    if (*up != (std::uintptr_t)(a + 1)) return 58;   // 58: pointer bytes = its address
+    (void)u;
+
+    // A pointer to an object outside the heap (a local, a member) stored
+    // in bytes and copied keeps naming it.
+    int local = 5;
+    struct P { int x, y; } pt = {8, 9};
+    int** cells = new int*[2]{&local, &pt.y};
+    int** cells2 = new int*[2];
+    std::memcpy(cells2, cells, 2 * sizeof(int*));
+    *cells2[0] += 1;
+    if (local != 6 || *cells2[1] != 9) return 59;    // 59: pointers to non-heap objects
+    delete[] cells2; delete[] cells;
+
+    delete pq; delete up; delete e; delete[] raw; delete d; delete[] z;
+    delete[] m; delete[] dst; delete[] src; delete[] b; delete[] a;
+    return 42;
+}

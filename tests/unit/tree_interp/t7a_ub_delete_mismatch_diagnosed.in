@@ -1,0 +1,9 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): `delete` of an array allocated by `new[]`
+// ([expr.delete]/2). ASan: alloc-dealloc-mismatch.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int* p = new int[3]();
+    delete p;
+    return 50;
+}

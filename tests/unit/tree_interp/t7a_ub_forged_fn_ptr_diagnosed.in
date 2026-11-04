@@ -1,0 +1,13 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a call through a function pointer that names no function
+// ([expr.call]/6: calling through a pointer of a different type or no
+// function at all is undefined). The address is one past a real
+// function's.
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <cstdint>
+int seven() { return 7; }
+int main() {
+    std::uintptr_t u = reinterpret_cast<std::uintptr_t>(&seven);
+    int (*fp)() = reinterpret_cast<int (*)()>(u + 1);
+    return fp() == 7 ? 50 : 51;
+}

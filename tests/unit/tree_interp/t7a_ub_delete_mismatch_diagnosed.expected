@@ -1,0 +1,2 @@
+cpplet: cps-interp: `delete` of an array allocated by `new[]` ([expr.delete]/2) (near 7:5)
+  #0 main called from <entry>

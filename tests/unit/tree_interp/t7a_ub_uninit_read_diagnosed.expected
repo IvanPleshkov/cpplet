@@ -1,0 +1,2 @@
+cpplet: cps-interp: read of uninitialised memory: the `int` at offset 4 of an 8-byte new[] allocation was never written (near 10:13)
+  #0 main called from <entry>

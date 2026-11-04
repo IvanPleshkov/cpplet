@@ -1,0 +1,64 @@
+// #2300 T7a (docs/design/interp-byte-heap.md §2) — a heap object of
+// scalar type is BYTES in target layout, so a character view of it reads
+// its object representation ([basic.types.general]/4) in the target's
+// byte order, and element positions agree with sizeof. #2064 for the
+// heap: under the cell model `((char*)a)[1]` read the second ELEMENT.
+// Both triples are little-endian; the sizes come from the target.
+// Expected (g++ / clang, -m64 and -m32): 42.
+typedef unsigned char uc;
+int main() {
+    int* a = new int[2];
+    a[0] = 0x01020304;
+    a[1] = -2;
+    const uc* c = (const uc*)a;
+    if (c[0] != 0x04 || c[1] != 0x03 || c[2] != 0x02 || c[3] != 0x01)
+        return 50;                                   // 50: int bytes, LE
+    if (c[sizeof(int)] != 0xfe || c[sizeof(int) + 3] != 0xff)
+        return 51;                                   // 51: two's complement -2
+    if ((const uc*)&a[1] - (const uc*)&a[0] != (long)sizeof(int))
+        return 52;                                   // 52: element stride = sizeof
+    // A write through the view changes the int.
+    ((uc*)a)[3] = 0x7f;
+    if (a[0] != 0x7f020304) return 53;               // 53: write through a char view
+
+    unsigned long long* q = new unsigned long long(0x1122334455667788ull);
+    const uc* qc = (const uc*)q;
+    if (qc[0] != 0x88 || qc[7] != 0x11) return 54;   // 54: 64-bit LE
+    unsigned* half = (unsigned*)q;                   // reinterpreting, -fno-strict-aliasing
+    if (half[0] != 0x55667788u || half[1] != 0x11223344u)
+        return 55;                                   // 55: two 32-bit halves
+
+    double* d = new double(1.0);
+    const uc* dc = (const uc*)d;
+    if (dc[7] != 0x3f || dc[6] != 0xf0 || dc[0] != 0) return 56;   // 56: binary64 1.0
+    float* f = new float(-2.0f);
+    if (((const uc*)f)[3] != 0xc0) return 57;        // 57: binary32 -2.0
+
+    bool* b = new bool(true);
+    if (*(const uc*)b != 1) return 58;               // 58: a bool's true is 1
+
+    short* s = new short[3]{1, 2, 3};
+    if (((const uc*)s)[2 * sizeof(short)] != 3) return 59;   // 59: short stride
+
+    // A pointer stored in bytes is pointer-sized.
+    int** pp = new int*[2];
+    pp[0] = a;
+    pp[1] = a + 1;
+    if ((const uc*)&pp[1] - (const uc*)&pp[0] != (long)sizeof(int*))
+        return 60;                                   // 60: pointer element stride
+    if (*pp[1] != -2) return 61;                     // 61: the stored pointer works
+
+    // Value-initialisation zeroes every element an initializer leaves
+    // ([expr.new]/24); default-initialisation would leave them
+    // indeterminate (t7a_ub_uninit_read_diagnosed).
+    int* v = new int[3]();
+    int* w = new int[4]{7};
+    if (v[0] != 0 || v[2] != 0) return 62;           // 62: `()` value-initialises
+    if (w[0] != 7 || w[1] != 0 || w[3] != 0) return 63;   // 63: braced tail is zero
+    unsigned* one = new unsigned();
+    if (*one != 0) return 64;                        // 64: `new T()`
+
+    delete one; delete[] w; delete[] v;
+    delete[] pp; delete[] s; delete b; delete f; delete d; delete q; delete[] a;
+    return 42;
+}

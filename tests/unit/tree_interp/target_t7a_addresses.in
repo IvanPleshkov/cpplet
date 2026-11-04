@@ -1,0 +1,51 @@
+// #2300 T7a (design §6 "Memory", decision 4) — a pointer into guest
+// memory IS a target address: converting it to an integer and back
+// yields a pointer that works ([expr.reinterpret.cast]/5), address
+// differences agree with byte differences, a heap block is aligned to
+// __STDCPP_DEFAULT_NEW_ALIGNMENT__, and a function pointer has an
+// address too. Before T7a `(uintptr_t)p` was the HOST address of an
+// interpreter cell, `(uintptr_t)&f` was 0 and an integer cast back to a
+// pointer could not be dereferenced.
+// Expected (g++ / clang, -m64 and -m32): 42.
+#include <cstdint>
+#include <cstddef>
+int seven() { return 7; }
+int eight() { return 8; }
+int main() {
+    static_assert(sizeof(std::uintptr_t) == sizeof(int*), "uintptr_t is pointer-sized");
+    int* a = new int[4]{10, 20, 30, 40};
+    const std::uintptr_t u = reinterpret_cast<std::uintptr_t>(a);
+    if (u == 0) return 50;                                     // 50: non-null address
+    if (u % __STDCPP_DEFAULT_NEW_ALIGNMENT__ != 0) return 51;  // 51: new's alignment
+    int* back = reinterpret_cast<int*>(u + 2 * sizeof(int));
+    if (*back != 30) return 52;                                // 52: int -> pointer round trip
+    *back = 31;
+    if (a[2] != 31) return 53;                                 // 53: the same object
+    if (reinterpret_cast<std::uintptr_t>(&a[3]) - u != 3 * sizeof(int))
+        return 54;                                             // 54: address arithmetic in bytes
+    char* c = reinterpret_cast<char*>(a);
+    if (reinterpret_cast<std::uintptr_t>(c + 5) != u + 5) return 55;   // 55: char* stride
+    // Distinct allocations, distinct addresses; equality is address equality.
+    int* b = new int(1);
+    if (reinterpret_cast<std::uintptr_t>(b) == u) return 56;   // 56: distinct blocks
+    if (reinterpret_cast<int*>(reinterpret_cast<std::uintptr_t>(b)) != b)
+        return 57;                                             // 57: round trip compares equal
+
+    // A function pointer is an address; the round trip calls the function.
+    int (*fp)() = &seven;
+    const std::uintptr_t fu = reinterpret_cast<std::uintptr_t>(fp);
+    if (fu == 0) return 58;                                    // 58: a function's address is non-null
+    if (fu == reinterpret_cast<std::uintptr_t>(&eight)) return 59;   // 59: distinct functions
+    int (*fq)() = reinterpret_cast<int (*)()>(fu);
+    if (fq != fp || fq() != 7) return 60;                      // 60: fn ptr round trip
+    // A function pointer stored in (and loaded from) the heap.
+    typedef int (*Fn)();
+    Fn* tab = new Fn[2];
+    tab[0] = &seven;
+    tab[1] = &eight;
+    if (tab[0]() + tab[1]() != 15) return 61;                  // 61: fn pointers in bytes
+    delete[] tab;
+    delete b;
+    delete[] a;
+    return 42;
+}
