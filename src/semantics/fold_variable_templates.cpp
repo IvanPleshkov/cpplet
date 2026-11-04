@@ -1588,6 +1588,9 @@ const Node* alias_head_target(const Node* head, const Node* qualifier,
             if (!hit->empty()) return head;
         }
     }
+    // A dependent local alias has no use-site binding yet. A same-
+    // named alias elsewhere in the TU cannot supply that identity.
+    if (head->is_dependent) return head;
     auto it = maps.type_aliases.find(head->text);
     return it != maps.type_aliases.end() ? it->second : head;
 }

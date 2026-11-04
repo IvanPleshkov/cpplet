@@ -1,0 +1,19 @@
+template<class T> struct Constant { static constexpr int value = 99; };
+template<class T> using Alias = Constant<T>;
+void earlier() { using R = Alias<int>; }
+struct Good { static constexpr int value = 42; };
+template<class T> int read_r() { using R = T; return R::value; }
+template<class T> int read_s() { using S = T; return S::value; }
+void later() { using S = Alias<long>; }
+template<class T> struct Reader {
+    using R = T;
+    static int read() { return R::value; }
+};
+template<class R> int read_param() { return R::value; }
+int main() {
+    if (read_r<Good>() != 42) return 50;
+    if (read_s<Good>() != 42) return 51;
+    if (Reader<Good>::read() != 42) return 52;
+    if (read_param<Good>() != 42) return 53;
+    return 42;
+}
