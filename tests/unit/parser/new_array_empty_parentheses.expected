@@ -1,0 +1,41 @@
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType void))
+        (NameRef p))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef n)))
+    (Block
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef a)
+        (NewExpr
+          (ArrayType
+            (BuiltinType int)
+            (NameRef n))
+          (ParenGroup)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef b)
+        (NewExpr
+          (ArrayType
+            (NameRef S)
+            (IntegerLit 2))
+          (ParenGroup)))
+      (VarDecl
+        (BuiltinType auto)
+        (NameRef c)
+        (NewExpr pack
+          (NameRef p)
+          (ArrayType
+            (BuiltinType int)
+            (IntegerLit 3))
+          (ParenGroup pack))))))

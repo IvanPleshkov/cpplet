@@ -1,0 +1,10 @@
+#include <new>
+int storage[3] = {7, 8, 9};
+int calls = 0;
+int* place() { ++calls; return storage; }
+int main() {
+    int* p = ::new (place()) int[3]();
+    if (calls != 1 || p != storage) return 50;
+    if (p[0] || p[1] || p[2]) return 51;
+    return 42;
+}

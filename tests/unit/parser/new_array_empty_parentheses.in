@@ -1,0 +1,6 @@
+struct S {};
+void f(void* p, int n) {
+    auto a = new int[n]();
+    auto b = new S[2]();
+    auto c = new (p) int[3]();
+}

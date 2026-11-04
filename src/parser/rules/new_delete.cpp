@@ -128,7 +128,10 @@ public:
             const Node* init_n = peek(p, i, init_off);
             const bool has_init =
                 init_n && (init_n->kind == NodeKind::InitList
-                            || init_n->kind == NodeKind::Block);
+                            || init_n->kind == NodeKind::Block
+                            // Empty () value-initializes every element.
+                            || (init_n->kind == NodeKind::ParenGroup
+                                && init_n->children.empty()));
             auto& sub = p.children[index_alive_offset(p, i, base_offset)];
             auto arr = fresh(NodeKind::ArrayType, *sub, *sub);
             arr->children.push_back(std::move(sub->children[0]));
@@ -254,7 +257,10 @@ public:
             const Node* init_n = peek(p, i, init_off);
             const bool has_init =
                 init_n && (init_n->kind == NodeKind::InitList
-                            || init_n->kind == NodeKind::Block);
+                            || init_n->kind == NodeKind::Block
+                            // Empty () value-initializes every element.
+                            || (init_n->kind == NodeKind::ParenGroup
+                                && init_n->children.empty()));
             auto arr = fresh(NodeKind::ArrayType, *ty, *third);
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]->children[0]));

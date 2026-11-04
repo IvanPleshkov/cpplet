@@ -1,0 +1,31 @@
+struct Plain { int x; int y; };
+int made = 0;
+int destroyed = 0;
+struct Counted {
+    int x;
+    Counted() : x(++made) {}
+    ~Counted() { ++destroyed; }
+};
+template<class T> T* allocate(int n) { return new T[n](); }
+int main() {
+    int n = 4;
+    int* p = new int[n]();
+    for (int i = 0; i < n; ++i) if (p[i] != 0) return 50;
+    delete[] p;
+    Plain* a = new Plain[2]();
+    if (a[0].x || a[0].y || a[1].x || a[1].y) return 51;
+    delete[] a;
+    Counted* c = allocate<Counted>(3);
+    if (made != 3 || c[0].x != 1 || c[2].x != 3) return 52;
+    delete[] c;
+    if (destroyed != 3) return 53;
+    int* q = allocate<int>(2);
+    if (q[0] || q[1]) return 54;
+    delete[] q;
+    int* empty = new int[0]();
+    delete[] empty;
+    int* braced = new int[3]{4, 5};
+    int result = braced[0] == 4 && braced[1] == 5 && braced[2] == 0 ? 42 : 55;
+    delete[] braced;
+    return result;
+}
