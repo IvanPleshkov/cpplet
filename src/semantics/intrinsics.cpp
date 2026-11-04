@@ -3137,6 +3137,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(true, call);
+        // The ABI engine owns potentially-overlapping empty members,
+        // zero-width bit-fields and empty bases, just as for layout.
+        if (const auto empty = ast_record_is_empty(*args.children[0], st, scope))
+            return make_bool_lit(*empty, call);
+        // A template pattern cannot answer for a concrete specialization's
+        // member types. Keep the call for the post-instantiation fold.
+        if (cf.decl && cf.decl->is_template) return nullptr;
         // Empty: no non-static data members and no virtual functions in
         // the class or any (non-empty) base ([meta.unary.prop]).
         return make_bool_lit(

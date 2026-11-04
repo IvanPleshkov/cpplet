@@ -1,0 +1,10 @@
+#include <type_traits>
+struct Empty {};
+struct Wrapper { [[no_unique_address]] Empty member; };
+template<class T> struct Box { [[no_unique_address]] T member; };
+union U {};
+static_assert(std::is_empty_v<Wrapper>);
+static_assert(std::is_empty_v<Box<Empty>>);
+static_assert(!std::is_empty_v<Box<int>>);
+static_assert(!std::is_empty_v<U>);
+int main() { return 42; }

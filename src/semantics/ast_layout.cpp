@@ -575,6 +575,18 @@ std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope) 
     return layout_of(type, st, scope).align;
 }
 
+std::optional<bool> ast_record_is_empty(const Node& type, SymbolTable& st,
+                                        const Scope* scope) {
+    const Node* t = peel_ref_cv(&type);
+    if (!t) return std::nullopt;
+    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+    target::TypeShape shape;
+    if (!type_shape(*t, scope, c, 0, shape) || shape.is_array
+        || shape.kind != target::TypeShape::Kind::Record
+        || !shape.record_layout || !shape.record_layout->valid) return std::nullopt;
+    return shape.record_layout->empty;
+}
+
 namespace {
 
 // Find the non-static data member `name` of record `r` — its own, inside

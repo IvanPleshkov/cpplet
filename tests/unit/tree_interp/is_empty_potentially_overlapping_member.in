@@ -1,0 +1,21 @@
+struct E {};
+struct N { [[no_unique_address]] E e; };
+struct Nested { [[no_unique_address]] N n; };
+struct Pair { [[no_unique_address]] E a; [[no_unique_address]] E b; };
+struct Plain { E e; };
+struct Scalar { [[no_unique_address]] int n; };
+struct Mixed { [[no_unique_address]] E e; char c; };
+struct Zero { int : 0; };
+struct Virtual { virtual void f(); };
+struct VirtualBase : virtual E {};
+struct Derived : N {};
+union U { U() {} };
+template<class T> struct Holder { [[no_unique_address]] T value; };
+int main() {
+    if (!__is_empty(N) || !__is_empty(Nested) || !__is_empty(Pair)) return 50;
+    if (__is_empty(Plain) || __is_empty(Scalar) || __is_empty(Mixed)) return 51;
+    if (!__is_empty(Zero) || !__is_empty(Derived)) return 52;
+    if (__is_empty(Virtual) || __is_empty(VirtualBase) || __is_empty(U)) return 53;
+    if (!__is_empty(Holder<E>) || __is_empty(Holder<int>)) return 54;
+    return 42;
+}

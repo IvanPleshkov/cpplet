@@ -42,6 +42,12 @@ class AstLayoutCache;
 std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope);
 std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope);
 
+// The record engine's empty-class property, when the type can be
+// described exactly. Non-record / unavailable layouts return nullopt.
+std::optional<bool> ast_record_is_empty(const Node& type, SymbolTable& st,
+                                        const Scope* scope);
+
+
 // [support.types.layout]/1 — `__builtin_offsetof(type, designator)`: the
 // byte offset of the member the designator names (`m`, `m.n`, `a[2]`,
 // `a[1].m`, through anonymous members and non-virtual bases). -1 when the
