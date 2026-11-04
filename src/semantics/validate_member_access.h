@@ -40,6 +40,9 @@ class Diagnostics;
 // in function bodies (and, outside templates, anywhere but a declarator).
 // Explicit specialisations and instantiations are exempt except for
 // their bodies, default arguments and initialisers ([temp.spec.general]/6).
+// Explicit receivers (`obj.B::f<T>()`) use the same qualified target
+// reader. Outside member/friend contexts they also check non-public
+// members and base paths; an unknown context or base graph stays unjudged.
 //
 // The use site is gated just as hard: the walk never descends into a
 // `ClassDecl`, and skips out-of-line member definitions

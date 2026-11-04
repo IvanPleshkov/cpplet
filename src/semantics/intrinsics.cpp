@@ -837,10 +837,13 @@ struct BasePath {
 void collect_base_paths(const Declaration* cur, const Declaration* target,
                         std::vector<const Declaration*>& chain,
                         int last_virtual, bool accessible,
-                        std::vector<BasePath>& out, int depth) {
+                        std::vector<BasePath>& out, int depth, bool* incomplete = nullptr) {
     // The path cap is a runaway guard for a wide hierarchy; hitting it
     // can only add paths, i.e. report ambiguity, never invent one.
-    if (!cur || depth > 16 || out.size() > 64) return;
+    if (!cur || depth > 16 || out.size() > 64) {
+        if (incomplete) *incomplete = true;
+        return;
+    }
     if (cur == target) {
         BasePath p;
         const std::size_t start =
@@ -852,12 +855,15 @@ void collect_base_paths(const Declaration* cur, const Declaration* target,
         return;
     }
     for (const BaseEdge& e : base_edges(cur)) {
-        if (!e.base) continue;
+        if (!e.base) {
+            if (incomplete) *incomplete = true;
+            continue;
+        }
         chain.push_back(e.base);
         collect_base_paths(e.base, target, chain,
                             e.is_virtual ? static_cast<int>(chain.size()) - 1
                                           : last_virtual,
-                            accessible && e.is_public, out, depth + 1);
+                            accessible && e.is_public, out, depth + 1, incomplete);
         chain.pop_back();
     }
 }
@@ -1219,6 +1225,19 @@ const Node* find_local_alias(const std::vector<LocalTypeAlias>* aliases,
 }
 
 }  // namespace
+
+bool base_provably_inaccessible(const Declaration* derived,
+                                const Declaration* base) {
+    std::vector<const Declaration*> chain;
+    std::vector<BasePath> paths;
+    bool incomplete = false;
+    collect_base_paths(derived, base, chain, -1, true, paths, 0, &incomplete);
+    if (incomplete || paths.empty()) return false;
+    for (const BasePath& path : paths) {
+        if (path.accessible) return false;
+    }
+    return true;
+}
 
 bool derived_to_base_convertible(const Declaration* derived,
                                  const Declaration* base) {

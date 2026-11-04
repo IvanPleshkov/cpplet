@@ -6,6 +6,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/intrinsics.h"
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -214,32 +215,26 @@ bool defines_a_member_out_of_line(const Node& fn) {
 
 // #2237 — what a QUALIFIED member-function name, `C::f`, `ns::C::f`,
 // `C<int>::f<…>` (optionally under a template-id), provably names when
-// EVERY declaration of the member in the class is a PRIVATE function —
-// for an entry a using-declaration brought in (the base's Declaration,
-// owned by the base's scope) the access is the using-declaration's own,
-// `using_declaration_access` (#2242). The qualifier must resolve to exactly one class, or
+// every declaration of the member in the class is a function. Access is
+// checked separately so qualified calls with an explicit receiver share
+// this same target resolution. The qualifier must resolve to one class, or
 // to the primary of a class template with no user specialisation, whose
 // members every instance shares. `allow_template_id` = false refuses a
 // template-id qualifier, which may depend on a template parameter. The
 // caller still decides whether the CONTEXT may reach a private member.
-struct PrivateTarget {
+struct QualifiedFunctionTarget {
     const Declaration* cls = nullptr;
     const Node* member = nullptr;
     const Scope* members = nullptr;
 };
 
-bool private_qualified_target(SymbolTable& st, const Node& name,
+bool qualified_function_target(SymbolTable& st, const Node& name,
                               const Scope* s, bool allow_template_id,
-                              PrivateTarget& out, bool use_pins = false) {
-    const Node* qn = &name;
-    if (qn->kind == NodeKind::TemplateId) qn = child_at(*qn, 0);
-    if (!qn || qn->kind != NodeKind::QualifiedName
-        || qn->children.size() < 2) return false;
-    const Node* member = qn->children.back().get();
-    if (member && member->kind == NodeKind::TemplateId) {
-        member = child_at(*member, 0);
-    }
-    if (!member || member->kind != NodeKind::NameRef
+                              QualifiedFunctionTarget& out, bool use_pins = false) {
+    const auto parts = ast_helpers::member_function_name(name);
+    const Node* qn = parts.qualified;
+    const Node* member = parts.leaf;
+    if (!qn || !member || member->kind != NodeKind::NameRef
         || member->text.empty()) return false;
     const Declaration* cls = nullptr;
     bool plain_path = true;
@@ -351,17 +346,31 @@ bool private_qualified_target(SymbolTable& st, const Node& name,
     if (!found || found->empty()) return false;
     for (const Declaration* d : *found) {
         if (!d || d->kind != DeclKind::Function) return false;
-        Declaration::Access access = d->access;
-        if (d->is_using_decl || d->owning_scope != members) {
-            // A using-declaration's entry is the BASE's Declaration; its
-            // access in this class is the using-declaration's (#2242).
-            access = using_declaration_access(*cls->ast_node, member->text);
-        }
-        if (access != Declaration::Access::Private) return false;
     }
     out.cls = cls;
     out.member = member;
     out.members = members;
+    return true;
+}
+
+Declaration::Access qualified_function_access(const QualifiedFunctionTarget& target,
+                                               const Declaration& member) {
+    if (member.is_using_decl || member.owning_scope != target.members) {
+        return using_declaration_access(*target.cls->ast_node, target.member->text);
+    }
+    return member.access;
+}
+
+bool private_qualified_target(SymbolTable& st, const Node& name,
+                              const Scope* s, bool allow_template_id,
+                              QualifiedFunctionTarget& out, bool use_pins = false) {
+    if (!qualified_function_target(st, name, s, allow_template_id, out, use_pins))
+        return false;
+    const auto* found = out.members->find_direct(out.member->text);
+    for (const Declaration* d : *found) {
+        if (qualified_function_access(out, *d) != Declaration::Access::Private)
+            return false;
+    }
     return true;
 }
 
@@ -449,12 +458,55 @@ struct Checker {
         return true;
     }
 
+    // This walker omits member bodies. For an explicit receiver, friends
+    // of any class on the base graph could still make non-public access
+    // legal, so diagnose only an entirely unprivileged outside context.
+    bool hierarchy_judgeable(const Declaration* cls, int depth = 0) const {
+        if (!cls || depth > 16 || !judgeable_against(*cls)) return false;
+        for (const Declaration* base : cls->bases) {
+            if (!hierarchy_judgeable(base, depth + 1)) return false;
+        }
+        return true;
+    }
+
+    void check_qualified_access(const Node& obj, const Node& member,
+                                 Scope* s, bool arrow) const {
+        if (requires_in_template_ > 0) return;
+        const bool in_template = s && scope_inside_template(s);
+        if (in_template && body_depth_ == 0) return;
+        QualifiedFunctionTarget target;
+        if (!qualified_function_target(st, member, s, !in_template, target)) return;
+        const Declaration* receiver = object_class_or_template(st, obj, s, arrow);
+        if (!receiver || (receiver->is_template
+                          && !st.specializations_of(receiver).empty())
+            || !hierarchy_judgeable(receiver) || !judgeable_against(*target.cls)) return;
+        if (semantics::base_provably_inaccessible(receiver, target.cls)) {
+            diag.error(loc_of(member), "qualified member names an inaccessible base");
+            return;
+        }
+        const auto* found = target.members->find_direct(target.member->text);
+        Declaration::Access level = Declaration::Access::Unspecified;
+        for (const Declaration* d : *found) {
+            level = qualified_function_access(target, *d);
+            if (level != Declaration::Access::Private
+                && level != Declaration::Access::Protected) return;
+            if (level == Declaration::Access::Protected && d->is_static_member) return;
+        }
+        const char* access = level == Declaration::Access::Private ? "private" : "protected";
+        diag.error(loc_of(*target.member), "'" + std::string(target.member->text)
+            + "' is a " + access + " member of '" + std::string(target.cls->name) + "'");
+    }
+
     void check(const Node& access, Scope* s) const {
         const bool arrow = access.punct_id == PunctuatorId::Arrow;
         if (!arrow && access.punct_id != PunctuatorId::Dot) return;
         const Node* obj = child_at(access, 0);
         const Node* member = child_at(access, 1);
         if (!obj || !member) return;
+        if (ast_helpers::member_function_name(*member).qualified) {
+            check_qualified_access(*obj, *member, s, arrow);
+            return;
+        }
         if (member->kind != NodeKind::NameRef || member->text.empty()) return;
 
         if (report_ambiguous_member(*obj, *member, s, arrow)) return;
@@ -517,7 +569,7 @@ struct Checker {
     void check_qualified_name(const Node& name, Scope* s) const {
         const bool in_template = s && scope_inside_template(s);
         if (in_template && body_depth_ == 0) return;
-        PrivateTarget t;
+        QualifiedFunctionTarget t;
         if (!private_qualified_target(st, name, s, !in_template, t)) return;
         // A requirement the constraint evaluator DECIDES is its (`false`):
         // the same chain resolution it runs (no pins exist yet, so it is
@@ -525,7 +577,7 @@ struct Checker {
         // cannot decide — a nested class inherited from a base, an alias
         // component — stays judged here.
         if (requires_in_template_ > 0) {
-            PrivateTarget e;
+            QualifiedFunctionTarget e;
             if (private_qualified_target(st, name, s, /*allow_template_id=*/true,
                                          e, /*use_pins=*/true)
                 && !class_has_any_friend(*e.cls->ast_node)) {
@@ -791,7 +843,7 @@ void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root) {
 
 bool qualified_member_provably_private(SymbolTable& st, const Node& name,
                                        const Scope* from) {
-    PrivateTarget t;
+    QualifiedFunctionTarget t;
     if (!private_qualified_target(st, name, from, /*allow_template_id=*/true,
                                   t, /*use_pins=*/true)) {
         return false;

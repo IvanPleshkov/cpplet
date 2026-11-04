@@ -1,0 +1,5 @@
+<unknown>:2:94: error: qualified member names an inaccessible base
+<unknown>:6:101: error: qualified member names an inaccessible base
+<unknown>:10:97: error: 'f' is a private member of 'B'
+<unknown>:14:99: error: 'f' is a protected member of 'B'
+<unknown>:18:110: error: 'f' is a protected member of 'B'

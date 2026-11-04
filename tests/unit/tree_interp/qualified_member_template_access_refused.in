@@ -1,0 +1,28 @@
+namespace case0 {
+struct B{template<class T>int f(){return 42;}};struct D:private B{};int entry(){D d;return d.B::f<int>();}
+
+}
+namespace case1 {
+struct B{template<class T>static int f(){return 42;}};struct D:private B{};int entry(){D d;return d.B::f<int>();}
+
+}
+namespace case2 {
+struct B{private:template<class T>int f(){return 42;}};struct D:B{};int entry(){D d;return d.B::f<int>();}
+
+}
+namespace case3 {
+struct B{protected:template<class T>int f(){return 42;}};struct D:B{};int entry(){D d;return d.B::f<int>();}
+
+}
+namespace case4 {
+struct B{protected:template<class T>int f(){return 42;}};struct D:B{using B::f;};int entry(){D d;return d.B::f<int>();}
+
+}
+int main() {
+    if (case0::entry() != 42) return 50;
+    if (case1::entry() != 42) return 51;
+    if (case2::entry() != 42) return 52;
+    if (case3::entry() != 42) return 53;
+    if (case4::entry() != 42) return 54;
+    return 42;
+}

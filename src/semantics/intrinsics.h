@@ -129,6 +129,12 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
 bool derived_to_base_convertible(const Declaration* derived,
                                  const Declaration* base);
 
+// No public path reaches this base. Unknown graphs return false; unlike
+// a conversion this does not require a unique subobject (static access).
+// The caller must first prove its context has no member/friend privilege.
+bool base_provably_inaccessible(const Declaration* derived,
+                                const Declaration* base);
+
 // #2300 T4 (review B1) — the facts of a class's own declaration that the
 // C++ ABI's "POD for the purpose of layout" rule reads
 // (`target::ClassDeclFacts`: a user-declared constructor, a user-provided
