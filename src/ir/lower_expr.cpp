@@ -3790,6 +3790,14 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             const Node& leaf_n = *n.children.back();
             std::vector<Declaration*> members;
             class_own_member_set(cur_scope, leaf_n.text, members);
+            const Declaration* data_member = nullptr;
+            for (Declaration* member : members) {
+                if (!member || member->kind != DeclKind::Variable) continue;
+                if (data_member && data_member != member)
+                    return placeholder(n, "ambiguous qualified class member: "
+                                          + std::string(leaf_n.text));
+                data_member = member;
+            }
             if (!members.empty()) {
                 for (Declaration* dd : members) {
                     if (!dd) continue;
@@ -3799,7 +3807,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                         break;
                     }
                 }
-                if (!d && members.size() == 1) d = members.front();
+                if (!d) d = members.front();
             }
             // Not an own member — try the base classes. A
             // TemplateId base spec (`struct S : IC<int, 3>`,

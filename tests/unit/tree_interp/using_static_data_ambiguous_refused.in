@@ -1,0 +1,4 @@
+template<class T> struct B { static inline int value = 42; };
+struct C { static inline int value = 50; };
+struct X : B<int>, C { using B<int>::value; using C::value; };
+int main() { return X::value; }
