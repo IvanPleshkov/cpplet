@@ -202,7 +202,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // it; the attribute is discarded for parse-only support — except
     // that a GNU LAYOUT attribute is recorded (review N1: the class then
     // has no layout, never one that ignores the attribute).
-    bool layout_attribute = false;
+    bool layout_attribute = k->unmodelled_layout_attribute;
     while (body_idx != static_cast<std::size_t>(-1)
            && p.children[body_idx]->kind == NodeKind::AttributeList) {
         if (attribute_list_has_unmodelled_layout(*p.children[body_idx]))

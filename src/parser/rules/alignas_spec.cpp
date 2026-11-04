@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/layout_attributes.h"
 
 using namespace rules;
 
@@ -63,8 +64,17 @@ public:
         if (k->keyword_id == KeywordId::Class
             || k->keyword_id == KeywordId::Struct
             || k->keyword_id == KeywordId::Union) {
-            const Node* maybe_aln = peek(p, i, 1);
-            const Node* maybe_arg = peek(p, i, 2);
+            std::size_t aln_idx = index_alive_offset(p, i, 1);
+            bool layout_attribute = k->unmodelled_layout_attribute;
+            while (aln_idx != static_cast<std::size_t>(-1)
+                   && peek(p, aln_idx)->kind == NodeKind::AttributeList) {
+                layout_attribute = layout_attribute
+                    || attribute_list_has_unmodelled_layout(*peek(p, aln_idx));
+                aln_idx = index_alive_offset(p, aln_idx, 1);
+            }
+            if (aln_idx == static_cast<std::size_t>(-1)) return {};
+            const Node* maybe_aln = peek(p, aln_idx);
+            const Node* maybe_arg = peek(p, aln_idx, 1);
             if (is_kw(maybe_aln, KeywordId::Alignas)
                 && maybe_arg
                 && (maybe_arg->kind == NodeKind::ParenGroup
@@ -77,11 +87,11 @@ public:
                 // and lands as a ClassDecl child before the body,
                 // where the layout reads it (and an instantiation
                 // substitutes `alignas(T)` with the rest of the tree).
-                const std::size_t aln_idx = index_alive_offset(p, i, 1);
-                const std::size_t arg_idx = index_alive_offset(p, i, 2);
+                const std::size_t arg_idx = index_alive_offset(p, aln_idx, 1);
                 NodePtr spec = std::move(p.children[aln_idx]);
                 spec->children.push_back(std::move(p.children[arg_idx]));
                 p.children[i]->has_alignment_spec = true;
+                p.children[i]->unmodelled_layout_attribute = layout_attribute;
                 p.children[i]->children.push_back(std::move(spec));
                 return {arg_idx + 1 - i, std::move(p.children[i])};
             }

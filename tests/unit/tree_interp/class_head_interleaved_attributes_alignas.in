@@ -1,0 +1,15 @@
+struct B { int n; };
+struct [[maybe_unused]] alignas(32) X : B {};
+union [[maybe_unused]] alignas(16) U { int n; };
+class [[maybe_unused]] alignas(long double) [[deprecated]] Wide {};
+struct [[maybe_unused]] alignas(8) [[maybe_unused]] alignas(32) Multiple { char c; };
+template<class T> struct [[maybe_unused]] alignas(T) Typed { char c; };
+int main() {
+    X x; x.n = 42;
+    if (alignof(X) != 32 || sizeof(X) != 32) return 50;
+    if (alignof(U) != 16 || sizeof(U) != 16) return 51;
+    if (alignof(Wide) != alignof(long double)) return 52;
+    if (alignof(Multiple) != 32) return 53;
+    if (alignof(Typed<double>) != alignof(double)) return 54;
+    return x.n;
+}
