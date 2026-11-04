@@ -1264,13 +1264,10 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
         // `resolve_callee`'s `lookup` descends namespaces before
         // searching for the function template by its bare name.
         if (head.kind == NodeKind::QualifiedName) {
-            std::vector<std::string_view> parts;
-            parts.reserve(head.children.size());
-            for (const auto& c : head.children) {
-                if (!c || c->kind != NodeKind::NameRef) return {};
-                parts.push_back(c->text);
-            }
-            return parts;
+            // The qualifier can itself name a class-template instance.
+            // Reuse the qualified path builder; only this outermost
+            // TemplateId supplies the explicit function arguments.
+            return callee_path(head, st);
         }
     }
     return {};

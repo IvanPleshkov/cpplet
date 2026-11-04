@@ -1,0 +1,31 @@
+template<class A> struct Traits {
+    template<class T, class U> static int f(T* p, U u) { return u * 10 + *p; }
+    template<class T, class... Args> static int g(T* p, Args... args) {
+        return (int)sizeof...(Args) * 10 + *p;
+    }
+    template<class T, class U> static int state(T, U) { static int x = 0; return ++x; }
+    template<class T, class U> static int outer(T, U) { return sizeof(A); }
+};
+namespace ns {
+    template<class A> struct Box {
+        template<class T, class U> static int f(T t, U u) { return t + u; }
+    };
+}
+struct Ordinary {
+    template<class T, class U> static int f(T t, U u) { return t + u; }
+};
+int main() {
+    int x = 1;
+    if (Traits<int>::f<int>(&x, 2) != 21) return 50;
+    if (Traits<int>::f<int, int>(&x, 2) != 21) return 51;
+    if (Traits<int>::g<int>(&x, 2, 3) != 21) return 52;
+    if (Traits<int>::g<int>(&x) != 1) return 53;
+    if (ns::Box<int>::f<int>(17, 25) != 42) return 54;
+    if (Ordinary::f<int>(17, 25) != 42) return 55;
+    if (Traits<int>::state<int>(1, 2) != 1) return 56;
+    if (Traits<char>::state<int>(1, 2) != 1) return 57;
+    if (Traits<int>::state<int>(1, 2) != 2) return 58;
+    if (Traits<char>::outer<int>(1, 2) != sizeof(char)) return 59;
+    if (Traits<long>::outer<int>(1, 2) != sizeof(long)) return 60;
+    return 42;
+}
