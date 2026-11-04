@@ -209,6 +209,23 @@ const Node* value_alias_base(const Node* base,
     return base;
 }
 
+bool standard_constant_template(const Node& head) {
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back())
+        d = head.children.back()->resolved_decl;
+    if (!d || (d->name != "bool_constant" && d->name != "integral_constant"))
+        return false;
+    const Scope* scope = d->owning_scope;
+    return scope && scope->kind == ScopeKind::Namespace
+        && scope->parent && scope->parent->kind == ScopeKind::Global
+        && scope->ast_node && !scope->ast_node->children.empty()
+        && scope->ast_node->children[0]
+        && scope->ast_node->children[0]->text == "std";
+}
+
+bool declares_own_value(const Node& cd);
+
 // If `class_decl` is `struct X : bool_constant<EXPR> {}` (or
 // `: integral_constant<T, EXPR>`), or has a `static constexpr T
 // value = EXPR;` member directly, return the EXPR node to inline
@@ -222,36 +239,7 @@ const Node* value_alias_base(const Node* base,
 const Node* extract_value_expr(
     const Node& class_decl,
     const std::unordered_map<std::string_view, const Node*>* type_aliases = nullptr) {
-    // Path A — inherits from `bool_constant<EXPR>` /
-    // `integral_constant<T, V>`. Take the last template arg. When
-    // the base is `true_type` / `false_type` (or any other
-    // alias-onto-bool_constant), peel one hop through the alias map
-    // and try again. The peel only fires when the head's args reach
-    // a concrete leaf — chains that bottom out at another alias
-    // template are out of scope for this cheap fold.
-    for (const auto& c : class_decl.children) {
-        if (!c || c->kind != NodeKind::BaseSpec) continue;
-        if (c->children.empty()) break;
-        const Node* spec = value_alias_base(c->children[0].get(), type_aliases);
-        if (!spec || spec->kind != NodeKind::TemplateId
-            || spec->children.size() < 2) break;
-        const Node& head = *spec->children[0];
-        std::string_view base_name;
-        if (head.kind == NodeKind::NameRef) base_name = head.text;
-        else if (head.kind == NodeKind::QualifiedName
-                  && !head.children.empty()
-                  && head.children.back()->kind == NodeKind::NameRef) {
-            base_name = head.children.back()->text;
-        }
-        if (base_name != "bool_constant"
-            && base_name != "integral_constant") break;
-        const Node& args = *spec->children[1];
-        if (args.kind != NodeKind::TemplateArgList
-            || args.children.empty()) break;
-        return args.children.back().get();
-    }
-
-    // Path B — own `static constexpr T value = EXPR;` member.
+    // Own members hide inherited members, including the value shortcut.
     // Used by `integral_constant<T, V>` itself: not derived from
     // anyone, defines `value` directly in the class body.
     for (const auto& c : class_decl.children) {
@@ -271,6 +259,29 @@ const Node* extract_value_expr(
         }
         break;
     }
+    if (declares_own_value(class_decl)) return nullptr;
+
+    // Otherwise inspect inheritance from `bool_constant<EXPR>` /
+    // `integral_constant<T, V>`. Take the last template arg. When
+    // the base is `true_type` / `false_type` (or any other
+    // alias-onto-bool_constant), peel one hop through the alias map
+    // and try again. The peel only fires when the head's args reach
+    // a concrete leaf — chains that bottom out at another alias
+    // template are out of scope for this cheap fold.
+    for (const auto& c : class_decl.children) {
+        if (!c || c->kind != NodeKind::BaseSpec) continue;
+        if (c->children.empty()) break;
+        const Node* spec = value_alias_base(c->children[0].get(), type_aliases);
+        if (!spec || spec->kind != NodeKind::TemplateId
+            || spec->children.size() < 2) break;
+        const Node& head = *spec->children[0];
+        if (!standard_constant_template(head)) break;
+        const Node& args = *spec->children[1];
+        if (args.kind != NodeKind::TemplateArgList
+            || args.children.empty()) break;
+        return args.children.back().get();
+    }
+
     return nullptr;
 }
 
@@ -1593,14 +1604,14 @@ const Node* resolve_value_alias_head(const Node* head, const TargetMaps& maps,
         || head->children.size() < 2) {
         return nullptr;
     }
-    std::string_view nm = template_id_name(*head);
     // `bool_constant<EXPR>` / `integral_constant<…, V>` short-
     // circuit — `inline_value_alias_expr` will treat the last arg
     // as the value directly without needing a class-decl lookup.
-    if (nm == "bool_constant" || nm == "integral_constant") {
+    if (head->children[0] && standard_constant_template(*head->children[0])) {
         return head;
     }
-    if (!value_alias_template_for_use(*head, maps)) return nullptr;  // G1
+    if (!value_alias_template_for_use(*head, maps)
+        && !maps.alias_templates.count(template_id_name(*head))) return nullptr;
     return head;
 }
 
@@ -1744,6 +1755,11 @@ ClassScopeNames class_scope_names(const Node& cd, const Node* stop_init) {
         }
     }
     return out;
+}
+
+bool declares_own_value(const Node& cd) {
+    const ClassScopeNames names = class_scope_names(cd, nullptr);
+    return names.members.count("value") || names.aliases.count("value");
 }
 
 // The LEXICAL scope a name in the lifted initializer is judged in
@@ -1993,6 +2009,8 @@ bool is_member_initializer_of(const Node& cd, const Node* expr) {
     return false;
 }
 
+NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps);
+
 NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
                                 const TargetMaps& maps) {
     std::string_view nm = template_id_name(head);
@@ -2001,8 +2019,8 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     // re-extract the last arg. Skip the class-template lookup so the
     // fold succeeds without value_alias_classes carrying an entry for
     // the template alias itself.
-    if ((nm == "bool_constant" || nm == "integral_constant")
-        && head.children.size() >= 2) {
+    if (head.children.size() >= 2 && head.children[0]
+        && standard_constant_template(*head.children[0])) {
         const Node& args = *head.children[1];
         if (args.kind == NodeKind::TemplateArgList
             && !args.children.empty()
@@ -2024,7 +2042,23 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     // #2058 (round 3, G1) — the template the head's pin names, not the
     // first same-named one (`value_alias_template_for_use`).
     const Node* primary_tdecl = value_alias_template_for_use(head, maps);
-    if (!primary_tdecl) return nullptr;
+    if (!primary_tdecl) {
+        // A user alias template has its own definition. Expand it by
+        // the same pin-checked alias engine as ordinary type uses,
+        // then let the value fold read the resulting class.
+        NodePtr target = try_inline_alias_template(head, maps);
+        if (!target) return nullptr;
+        auto qualified = std::make_unique<Node>();
+        qualified->kind = NodeKind::QualifiedName;
+        qualified->start_loc = loc_from.start_loc;
+        qualified->end_loc = loc_from.end_loc;
+        qualified->children.push_back(std::move(target));
+        auto value = std::make_unique<Node>();
+        value->kind = NodeKind::NameRef;
+        value->text = "value";
+        qualified->children.push_back(std::move(value));
+        return qualified;
+    }
     // An UNEXPANDED dependent pack in the request defers the fold
     // unconditionally — a stronger bail than the spec check below,
     // and independent of it. `build_mapping` binds the pack parameter
@@ -2088,7 +2122,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     // template. Synthesize `<base>::value` as the value expression so
     // the trait-fold's `rewrite` loop can re-fold one more hop.
     NodePtr synth_expr;
-    if (!expr) {
+    if (!expr && !declares_own_value(*cd)) {
         for (const auto& c : cd->children) {
             if (!c || c->kind != NodeKind::BaseSpec) continue;
             if (c->children.empty()) break;
@@ -2103,7 +2137,8 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             // map (they're handled by the path-A short-circuit
             // above) but they don't reach this fallback because
             // `extract_value_expr` already returned non-null.
-            if (!maps.value_alias_classes.count(base_name)) break;
+            if (!maps.value_alias_classes.count(base_name)
+                && !maps.alias_templates.count(base_name)) break;
             auto qn = std::make_unique<Node>();
             qn->kind = NodeKind::QualifiedName;
             qn->start_loc = base->start_loc;
@@ -3377,6 +3412,7 @@ void fold_variable_templates_in(Node& subtree,
     normalize_fixed_nttp_args_in(subtree, st->target_info());   // #2058 N1 — see above
     rewrite(subtree, maps);
 }
+
 
 namespace {
 // #2171 — one answer per request per TU (`pick_fingerprint`: the

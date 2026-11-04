@@ -1,0 +1,7 @@
+#include <type_traits>
+template<class T>struct tag:std::false_type{};
+template<class T>struct box{T x;};
+template<class T>struct tag<box<T>>:std::true_type{};
+struct S{int x=42;};
+template<class T>int get(T&t){if constexpr(tag<T>::value){int S::*p=&S::x;return t.x.*p;}else{int S::*p=&S::x;return t.*p;}}
+int main(){box<S>b{};return get(b);}

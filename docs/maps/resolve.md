@@ -103,3 +103,5 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 - Constructibility of plain aggregates (#2057): `probe_construct` uses `own_data_members` for argument count and per-field conversion ranking, plus omitted reference/deleted-default member checks. Base-containing aggregates and unions retain the existing conservative branch; this change does not model their element initialization.
 
 - Trait base aliases: `fold_variable_templates.cpp::value_alias_base` follows qualified/bare aliases through their declaration pins before any bare-name fallback. All three value-alias base classifiers use it, including constraint folding with a restricted declaration-source set.
+
+- Trait value folding respects members that hide inherited `value` (including enumerators), and recognizes standard constant templates through declaration identity. User alias templates expand through the existing alias engine. `constraint_condition_verdict` evaluates qualified trait-member conditions with the shared three-valued constraint evaluator, including instance bodies; an undecided result retains both arms.

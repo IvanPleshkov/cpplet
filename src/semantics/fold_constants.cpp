@@ -1946,6 +1946,16 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
             taken = is_and ? (lhs && rhs) : (lhs || rhs);
             return true;
         }
+        case NodeKind::QualifiedName: {
+            if (tree_has_dependent_name_ref(n)) return false;
+            // Instantiated trait-member conditions are expressions, not
+            // concept-ids. Reuse the constraint folder's three-valued
+            // result; an unread member must not discard either arm.
+            const ConstraintResult result = evaluate_constraint(n, {}, {}, st, scope);
+            if (result.undecided) return false;
+            taken = result.satisfied;
+            return true;
+        }
         case NodeKind::TemplateId:
             if (tree_has_dependent_name_ref(n)) return false;
             return evaluate_concept_id_to_bool(n, st, scope, taken);

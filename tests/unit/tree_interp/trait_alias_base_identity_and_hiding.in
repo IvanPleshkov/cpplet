@@ -1,0 +1,19 @@
+#include <type_traits>
+namespace custom {
+template<bool B> struct bool_constant { static constexpr bool value = !B; };
+template<class T, T V> struct integral_constant { static constexpr T value = V + 1; };
+using yes = bool_constant<true>;
+using number = integral_constant<int, 41>;
+}
+namespace standard { using yes = std::true_type; }
+template<class T> struct Negated : custom::yes {};
+template<class T> struct Number : custom::number {};
+template<class T> struct Hidden : standard::yes { static constexpr bool value = false; };
+template<class T> struct HiddenEnum : standard::yes { enum { value = 0 }; };
+int main() {
+    if (Negated<int>::value) return 50;
+    if (Number<int>::value != 42) return 51;
+    if (Hidden<int>::value) return 52;
+    if (HiddenEnum<int>::value) return 53;
+    return 42;
+}
