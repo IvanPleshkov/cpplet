@@ -14,6 +14,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
+#include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
 #include "semantics/ref_binding.h"
@@ -17211,7 +17212,15 @@ std::size_t ctor_param_count(const Declaration& decl) {
 // subtler reference-bind rules that we approximate by treating `T&`
 // as `T` here.
 const Node* unwrap_type_for_probe(const Node* t) {
+    int alias_hops = 0;
     while (t) {
+        if (alias_hops < 16) {
+            if (const Node* alias = value_category::alias_hop_through_pin(t)) {
+                ++alias_hops;
+                t = alias;
+                continue;
+            }
+        }
         if (t->kind == NodeKind::ReferenceType
             && !t->children.empty()) {
             t = t->children[0].get();
@@ -17418,7 +17427,7 @@ bool probe_construct(const Node& target_type,
         // through to the aliased type from here. Accept empty args.
         return arg_types.empty();
     }
-    Scope* cls_scope = cls_decl->introduced_scope;
+    Scope* cls_scope = probe_class_body_scope(*cls_decl);
     const auto* ctors = cls_scope->find_direct(cls_decl->name);
 
     // Implicit copy / move ctor: a single argument of the same class
@@ -17446,7 +17455,7 @@ bool probe_construct(const Node& target_type,
         // slice, [dcl.init]/17.6.2) runs the same pick: the caller has
         // already proved the base accessible and unambiguous.
         if (src_cls == cls_decl
-            || (copy_init && src_cls && is_derived_from(src_cls, cls_decl))) {
+            || (src_cls && semantics::derived_to_base_convertible(src_cls, cls_decl))) {
             // Same-class ctor set, ranked with deletion in view. An
             // outright-winning `= delete`d copy/move ctor makes the
             // type non-constructible from its own type.
@@ -17598,6 +17607,23 @@ bool probe_construct(const Node& target_type,
 
     // No user-written ctors → aggregate-init / default-init.
     if (!ctors || ctors->empty()) {
+        // Before treating a source as an aggregate element, try conversion
+        // of the whole object. Direct initialization admits an explicit
+        // conversion to this class; the shared picker owns cv/ref and ranking.
+        if (arg_types.size() == 1 && arg_types[0]) {
+            const Node* src = unwrap_type_for_probe(arg_types[0]);
+            const Declaration* src_cls = src ? probe_resolve_class_decl(*src, st, scope) : nullptr;
+            const ProbeRefShape shape = probe_ref_shape(*arg_types[0]);
+            const Declaration* conversion = nullptr;
+            if (src_cls && user_conversion_exists(*arg_types[0], src_cls,
+                    target_type, nullptr, st, scope,
+                    shape.is_ref && !shape.is_rvalue_ref, shape.is_const, false,
+                    !copy_init, &conversion)) {
+                if (require_trivial) return false;
+                return !require_nothrow || (conversion && conversion->ast_node
+                                           && conversion->ast_node->is_noexcept);
+            }
+        }
         if (arg_types.empty()) return true;
         // #2057 — parenthesized aggregate initialization has one
         // argument per direct element, without brace elision. Reuse the
@@ -18631,7 +18657,10 @@ bool user_conversion_exists(const Node& from_type,
                             const Scope* scope,
                             bool src_lvalue,
                             bool src_const,
-                            bool to_lvalue_ref) {
+                            bool to_lvalue_ref,
+                            bool allow_explicit,
+                            const Declaration** selected_conversion) {
+    if (selected_conversion) *selected_conversion = nullptr;
     if (from_cls && from_cls->kind == DeclKind::Type
         && from_cls->introduced_scope) {
         if (class_has_unfolded_operator_member(*from_cls)) return false;
@@ -18639,26 +18668,59 @@ bool user_conversion_exists(const Node& from_type,
         const Scope* from_scope = scope ? scope : from_cls->owning_scope;
         int best_band = -1, at_best = 0;
         bool deleted_at_best = false;
-        for (const auto& kv : cs.by_name) {
-            // Conversion functions key as `operator <type>` (a space
-            // after the keyword); punctuation operators do not.
-            if (kv.first.size() <= 9 || kv.first.substr(0, 9) != "operator ") {
-                continue;
+        const Declaration* winner = nullptr;
+        ObjectArg object;
+        object.is_const = src_const;
+        object.is_volatile = value_category::is_cv_qualified_type(
+            &from_type, KeywordId::Volatile, [&](const Node& n) {
+                const Node* a = alias_target_type(n, st, from_scope);
+                return a ? deep_copy(*a) : nullptr;
+            });
+        object.is_rvalue = !src_lvalue;
+        // Gather spellings through the base graph, then let the shared
+        // member lookup own hiding, public access and diamond ambiguity.
+        std::unordered_set<std::string_view> conversion_names;
+        std::unordered_set<const Declaration*> seen_classes;
+        std::vector<const Declaration*> pending{from_cls};
+        while (!pending.empty()) {
+            const Declaration* cls = pending.back();
+            pending.pop_back();
+            if (!cls || !seen_classes.insert(cls).second) continue;
+            if (const Scope* body = probe_class_body_scope(*cls)) {
+                for (const auto& kv : body->by_name) {
+                    if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ")
+                        conversion_names.insert(kv.first);
+                }
             }
-            for (const Declaration* d : kv.second) {
+            for (const Declaration* base : cls->bases) pending.push_back(base);
+        }
+        for (std::string_view name : conversion_names) {
+            std::vector<Declaration*> candidates;
+            class_own_member_set(&cs, name, candidates);
+            if (candidates.empty()) {
+                bool ambiguous = false, undecided = false;
+                collect_class_base_members(from_cls, name, candidates,
+                                           ambiguous, &undecided);
+                if (ambiguous || undecided) continue;
+            }
+            for (const Declaration* d : candidates) {
                 if (!d || d->kind != DeclKind::Function) continue;
-                if (d->is_explicit || !d->ast_node) continue;
+                if ((!allow_explicit && d->is_explicit) || !d->ast_node) continue;
                 const Node& fn = *d->ast_node;
                 if (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) {
                     continue;
                 }
                 if (fn.children.empty() || !fn.children[0]) continue;
-                // The implicit object parameter.
-                if (src_const && !d->is_const_method) continue;
-                const MemberRefQual rq = member_ref_qual(d);
-                if (rq == MemberRefQual::Lvalue && !src_lvalue) continue;
-                if (rq == MemberRefQual::Rvalue && src_lvalue) continue;
+                const int obj = object_param_rank(*d, object);
+                if (obj == kRankIncompat) continue;
                 const Node& ret = *fn.children[0];
+                if (d->is_explicit) {
+                    const Node* rt = unwrap_type_for_probe(&ret);
+                    const Node* tt = unwrap_type_for_probe(&to_type);
+                    const Declaration* rc = rt ? probe_resolve_class_decl(*rt, st, &cs) : nullptr;
+                    const Declaration* tc = tt ? probe_resolve_class_decl(*tt, st, scope) : nullptr;
+                    if (!rc || rc != tc) continue;
+                }
                 int r;
                 if (to_lvalue_ref) {
                     const ProbeRefShape rs = probe_ref_shape(ret);
@@ -18710,19 +18772,29 @@ bool user_conversion_exists(const Node& from_type,
                 // non-const member's object parameter better than a
                 // `const` one's ([over.ics.rank]/3.2.6) — and the second
                 // standard conversion's rank band only breaks a tie.
-                const int obj = (!src_const && d->is_const_method) ? 1 : 0;
                 const int band = obj * 10 + r / 10;
                 if (best_band < 0 || band < best_band) {
                     best_band = band;
                     at_best = 1;
                     deleted_at_best = d->is_deleted;
+                    winner = d;
                 } else if (band == best_band) {
                     ++at_best;
                     deleted_at_best = deleted_at_best || d->is_deleted;
                 }
             }
         }
-        if (at_best == 1) return !deleted_at_best;
+        if (at_best == 1) {
+            if (deleted_at_best || !winner
+                || winner->access == Declaration::Access::Private
+                || winner->access == Declaration::Access::Protected) return false;
+            const Scope* owner_scope = winner->owning_scope;
+            const Declaration* owner = owner_scope ? owner_scope->owning_decl : nullptr;
+            if (owner && owner != from_cls
+                && !semantics::derived_to_base_convertible(from_cls, owner)) return false;
+            if (selected_conversion) *selected_conversion = winner;
+            return true;
+        }
         if (at_best > 1) return false;
     }
     if (to_lvalue_ref) return false;

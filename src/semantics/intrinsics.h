@@ -125,6 +125,10 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   // constraint evaluator both get.
                                   Scope* enclosing_scope = nullptr);
 
+// Shared public, unambiguous derived-to-base conversion proof.
+bool derived_to_base_convertible(const Declaration* derived,
+                                 const Declaration* base);
+
 // #2300 T4 (review B1) — the facts of a class's own declaration that the
 // C++ ABI's "POD for the purpose of layout" rule reads
 // (`target::ClassDeclFacts`: a user-declared constructor, a user-provided

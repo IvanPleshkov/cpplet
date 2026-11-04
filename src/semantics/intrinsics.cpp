@@ -867,7 +867,7 @@ void collect_base_paths(const Declaration* cur, const Declaration* target,
 // class of D. `is_derived_from` answers the weaker "is B anywhere in
 // D's base graph", which is right for `__is_base_of` but reports a
 // private base and a non-virtual diamond as convertible.
-bool derived_to_base_convertible(const Declaration* d,
+bool derived_to_base_convertible_impl(const Declaration* d,
                                  const Declaration* base) {
     if (!d || !base) return false;
     if (d == base) return true;
@@ -1219,6 +1219,11 @@ const Node* find_local_alias(const std::vector<LocalTypeAlias>* aliases,
 }
 
 }  // namespace
+
+bool derived_to_base_convertible(const Declaration* derived,
+                                 const Declaration* base) {
+    return derived_to_base_convertible_impl(derived, base);
+}
 
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,

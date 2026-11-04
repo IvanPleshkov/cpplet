@@ -365,7 +365,9 @@ bool user_conversion_exists(const Node& from_type,
                             const Scope* scope,
                             bool src_lvalue,
                             bool src_const,
-                            bool to_lvalue_ref);
+                            bool to_lvalue_ref,
+                            bool allow_explicit = false,
+                            const Declaration** selected_conversion = nullptr);
 
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it
