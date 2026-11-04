@@ -111,13 +111,19 @@ counts_only=0
 sites=$(awk '
     # The owner of a qualified name: everything left of its last TOP-LEVEL
     # `::` (a `::` inside `<…>` belongs to a template argument).
-    function owner_of(fn,   i, c, d, cut) {
+    function owner_of(fn,   i, c, d, cut, owner, member) {
         d = 0; cut = 0
         for (i = 1; i <= length(fn); i++) {
             c = substr(fn, i, 1)
             if (c == "<") d++
             else if (c == ">") d--
-            else if (c == ":" && d == 0 && substr(fn, i + 1, 1) == ":") cut = i - 1
+            else if (c == ":" && d == 0 && substr(fn, i + 1, 1) == ":") {
+                # A constructor can repeat its fully qualified class name.
+                # Match the entire spelling, never strip namespaces globally.
+                owner = substr(fn, 1, i - 1); member = substr(fn, i + 2)
+                if (member == owner || member == "~" owner) return owner
+                cut = i - 1
+            }
         }
         return (cut > 0) ? substr(fn, 1, cut) : ""
     }

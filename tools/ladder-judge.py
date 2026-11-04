@@ -67,8 +67,15 @@ sibling tu-list.txt, as self-interp-ladder.sh writes. For other layouts pass
 --base-tus and --new-tus explicitly. Lists preserve the original command-line
 order, one path per line; use the same path spelling/root in both lists.
 Without either list, legacy ordinal matching is retained. A one-sided or
-incomplete list is an error: guessing could hide a real regression (#2348)."""
-import argparse, collections, posixpath, re, sys
+incomplete list is an error: guessing could hide a real regression (#2348).
+
+For an audited canonical-name migration, --base-bodyless-name-map accepts an
+explicit JSON object of old-to-new NON-lambda function names. It changes only
+the identity used to compare bodyless functions, preserves every occurrence,
+and refuses missing names or collisions. Supply it only after verifying the
+declaration identities; there is no automatic namespace stripping.
+"""
+import argparse, collections, json, posixpath, re, sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -105,7 +112,12 @@ def stable_tus(text, paths):
 
 def owner_of(fn):
     """Everything left of the last TOP-LEVEL `::` (a `::` inside `<…>`
-    belongs to a template argument), or '' when the name is unqualified."""
+    belongs to a template argument), or '' when the name is unqualified.
+
+    Constructors may repeat the fully qualified class name as their member
+    name: `std::C<T>::std::C<T>`. Recognize that exact repetition before the
+    namespace separators inside the member can overwrite the owner.
+    """
     d = cut = 0
     for i, c in enumerate(fn):
         if c == '<':
@@ -113,6 +125,9 @@ def owner_of(fn):
         elif c == '>':
             d -= 1
         elif c == ':' and d == 0 and fn[i + 1:i + 2] == ':':
+            owner, member = fn[:i], fn[i + 2:]
+            if member == owner or member == '~' + owner:
+                return owner
             cut = i
     return fn[:cut] if cut else ''
 
@@ -254,12 +269,46 @@ def load(path, tu_paths=None):
         if loc: sites.setdefault((reason, loc), []).append(fn)
     return per_fn, lam, sites, dead_fn, (nobody, nb_tokens[0] > 0)
 
+def remap_bodyless_base(base, current, path):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate bodyless mapping key: ' + key)
+            result[key] = value
+        return result
+
+    with open(path) as source:
+        names = json.load(source, object_pairs_hook=unique_object)
+    if not isinstance(names, dict) or not names:
+        raise ValueError('bodyless name map must be a nonempty JSON object')
+    if any(not isinstance(old, str) or not old or not isinstance(new, str) or not new
+           for old, new in names.items()):
+        raise ValueError('bodyless name map needs nonempty string names')
+    if len(set(names.values())) != len(names):
+        raise ValueError('bodyless name map targets must be unique')
+    for old, new in names.items():
+        if '__lambda_' in old or '__lambda_' in new:
+            raise ValueError('bodyless name map cannot rename closures')
+        if old not in base or new not in current:
+            raise ValueError('bodyless mapping source or target is absent: ' + old + ' -> ' + new)
+        if new in base:
+            raise ValueError('bodyless mapping target already exists in baseline: ' + new)
+    renamed = collections.Counter()
+    for name, count in base.items():
+        renamed[names.get(name, name)] += count
+    for old, new in names.items():
+        print('bodyless identity map (%d occurrence(s)): %s -> %s' % (base[old], old, new))
+    return renamed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base')
     parser.add_argument('new')
     parser.add_argument('--base-tus', type=Path)
     parser.add_argument('--new-tus', type=Path)
+    parser.add_argument('--base-bodyless-name-map', type=Path)
     args = parser.parse_args()
     base_tus = args.base_tus or Path(args.base).with_name('tu-list.txt')
     new_tus = args.new_tus or Path(args.new).with_name('tu-list.txt')
@@ -272,6 +321,8 @@ def main():
         b_paths = read_tus(new_tus) if use_new else None
         a_fn, a_lam, a_sites, a_dead, (a_nb, a_aware) = load(args.base, a_paths)
         b_fn, b_lam, b_sites, b_dead, (b_nb, b_aware) = load(args.new, b_paths)
+        if args.base_bodyless_name_map is not None:
+            a_nb = remap_bodyless_base(a_nb, b_nb, args.base_bodyless_name_map)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     tot = lambda d: sum(sum(c.values()) for c in d.values())

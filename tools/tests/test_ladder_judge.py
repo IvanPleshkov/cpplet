@@ -1,4 +1,5 @@
 """Regression tests for the landing gate; run with unittest discover."""
+import json
 import subprocess
 import sys
 import tempfile
@@ -6,6 +7,7 @@ import unittest
 from pathlib import Path
 
 JUDGE = Path(__file__).resolve().parents[1] / 'ladder-judge.py'
+CENSUS = JUDGE.with_name('placeholder-census.sh')
 
 
 def function(name, reason='unsupported', count=1, qualifier=''):
@@ -84,6 +86,58 @@ class LadderJudgeTests(unittest.TestCase):
         self.assertIn('concrete Placeholders: base=0 new=0', output)
         self.assertIn('[temp.inst]/3-dead (excluded from the verdict): base=1 new=1', output)
 
+    def qualified_copy_dump(self, qualified=True, deleted=True, live=False,
+                            evidence_owner=None, wrong_member=False):
+        cls = 'ns::C<other::T>'
+        evidence = evidence_owner or cls
+        owner = 'ns::Box<' + cls + '>'
+        member = evidence if qualified else 'C'
+        if wrong_member:
+            member = 'other::C<other::T>'
+        def copy(c, m, qualifier):
+            return (f'  (Function {c}::{m}{qualifier}\n'
+                    f'    (Param this (Pointer (Struct {c})))\n'
+                    f'    (Param other (Reference (Struct {c}))))\n')
+        dump = copy(evidence, member, ' deleted' if deleted else '')
+        if live:
+            dump += copy(evidence, member, '')
+        # Copying Box requires copying C, but no parameter names C directly:
+        # this exercises the own-copy-member leg as well as the deleted index.
+        dump += (f'  (Function {owner}::{owner if qualified else "Box"}\n'
+                 f'    (Param this (Pointer (Struct {owner})))\n'
+                 f'    (Param other (Reference (Struct {owner})))\n'
+                 f'    (Placeholder "{cls}: no callable copy constructor" @x:1:1))\n')
+        return '(Module\n' + dump + ')\n'
+
+    def assert_dead_counts(self, dump, concrete, dead):
+        self.write('base', dump)
+        self.write('new', dump)
+        output = self.judge(0)
+        self.assertIn(f'concrete Placeholders: base={concrete} new={concrete}', output)
+        self.assertIn(f'base={dead} new={dead}', output)
+        census = subprocess.run([str(CENSUS), str(self.root / 'new/ir.out'), '--counts'],
+                                capture_output=True, text=True)
+        self.assertEqual(census.returncode, 0, census.stdout + census.stderr)
+        self.assertIn(f'concrete={concrete} dependent=0 dead={dead}', census.stdout)
+
+    def test_qualified_constructor_owner_in_both_censuses(self):
+        self.assert_dead_counts(self.qualified_copy_dump(), 0, 1)
+        self.write('base', self.qualified_copy_dump(qualified=False))
+        self.write('new', self.qualified_copy_dump())
+        self.judge(0)
+
+    def test_qualified_copy_needs_deleted_evidence(self):
+        self.assert_dead_counts(self.qualified_copy_dump(deleted=False), 1, 0)
+
+    def test_qualified_live_copy_still_vetoes_dead_bucket(self):
+        self.assert_dead_counts(self.qualified_copy_dump(live=True), 1, 0)
+
+    def test_qualified_homonym_does_not_prove_deletion(self):
+        self.assert_dead_counts(self.qualified_copy_dump(evidence_owner='other::C<other::T>'), 1, 0)
+
+    def test_partial_constructor_name_match_is_not_an_owner(self):
+        self.assert_dead_counts(self.qualified_copy_dump(wrong_member=True), 1, 0)
+
     def test_legacy_dumps_keep_ordinal_comparison(self):
         self.write('base', function('$tu1::f'))
         self.write('new', function('$tu1::f'))
@@ -103,6 +157,52 @@ class LadderJudgeTests(unittest.TestCase):
         for tus in [[], ['src/c.cpp', './src/c.cpp']]:
             self.write('new', function('$tu1::f'), tus)
             self.judge(2)
+
+    def bodyless_map(self, names):
+        path = self.root / 'names.json'
+        path.write_text(json.dumps(names))
+        return ['--base-bodyless-name-map', path]
+
+    def bodyless(self, name):
+        return function(name, count=0, qualifier=' no-body-called')
+
+    def test_explicit_bodyless_rename_preserves_counts(self):
+        self.write('base', self.bodyless('old::f'))
+        self.write('new', self.bodyless('new::f'))
+        self.judge(1)  # No implicit qualification matching.
+        args = self.bodyless_map({'old::f': 'new::f'})
+        output = self.judge(0, *args)
+        self.assertIn('bodyless identity map (1 occurrence(s)): old::f -> new::f', output)
+        self.write('new', self.bodyless('new::f') * 2)
+        self.judge(1, *args)
+        self.write('new', self.bodyless('new::f') + self.bodyless('unrelated'))
+        self.judge(1, *args)
+
+    def test_bodyless_map_rejects_absent_names_and_collisions(self):
+        self.write('base', self.bodyless('old::f') + self.bodyless('other'))
+        self.write('new', self.bodyless('new::f') + self.bodyless('other'))
+        for names in ({'absent': 'new::f'}, {'old::f': 'absent'},
+                      {'old::f': 'other'}, {'old::f': 'new::f', 'other': 'new::f'}):
+            with self.subTest(names=names):
+                self.judge(2, *self.bodyless_map(names))
+
+    def test_bodyless_map_rejects_duplicate_keys_and_invalid_json_shapes(self):
+        self.write('base', self.bodyless('old::f'))
+        self.write('new', self.bodyless('new::f'))
+        for names in ({}, [], {'old::f': None}, {'old::f': ''}):
+            with self.subTest(names=names):
+                self.judge(2, *self.bodyless_map(names))
+        path = self.root / 'duplicate.json'
+        path.write_text('{"old::f":"new::f", "old::f":"new::f"}')
+        self.judge(2, '--base-bodyless-name-map', path)
+
+    def test_bodyless_map_cannot_hide_debt_in_closures(self):
+        for old, new in [('old::f', '__lambda_1::f'), ('__lambda_1::f', 'new::f'),
+                         ('__lambda_1::f', '__lambda_2::f')]:
+            with self.subTest(old=old, new=new):
+                self.write('base', self.bodyless(old))
+                self.write('new', self.bodyless(new))
+                self.judge(2, *self.bodyless_map({old: new}))
 
     def test_explicit_manifests(self):
         self.write('base', function('$tu1::f'))
