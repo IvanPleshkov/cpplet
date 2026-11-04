@@ -1270,7 +1270,7 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
         case NodeKind::CharLit:
             return typed(character_literal_kind_of(arg));
         case NodeKind::IntegerLit: {
-            const auto k = integer_literal_kind_of(arg, ti);
+            const std::optional<IntKind> k = integer_literal_kind_of(arg, ti);
             return k ? typed(*k) : std::nullopt;
         }
         case NodeKind::ParenExpr:
@@ -1287,14 +1287,14 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
                                                 : arg.children[0].get();
             t = t ? nttp_param_builtin(*t) : nullptr;
             if (!t) return std::nullopt;
-            const auto k = int_kind_of(*t);
+            const std::optional<IntKind> k = int_kind_of(*t);
             return k ? typed(*k) : std::nullopt;
         }
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
             const Node* t = integral_object_type(arg);
             if (!t) return std::nullopt;
-            const auto k = int_kind_of(*t);
+            const std::optional<IntKind> k = int_kind_of(*t);
             return k ? typed(*k) : std::nullopt;
         }
         case NodeKind::UnaryOp:
