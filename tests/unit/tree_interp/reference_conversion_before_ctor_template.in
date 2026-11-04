@@ -1,0 +1,42 @@
+// A reference argument can use a source conversion even when the target
+// declares an explicit constructor template. The source is evaluated once.
+int conversions = 0;
+struct Target {
+    int value;
+    Target(int n) : value(n) {}
+    template<class T> explicit Target(T&&) : value(50) {}
+};
+struct Source {
+    operator Target() const { ++conversions; return Target(42); }
+};
+int take(const Target& t) { return t.value; }
+int take_rvalue(Target&& t) { return t.value; }
+int defaulted(const Target& t = Source{}) { return t.value; }
+struct Box {
+    int value;
+    Box(int prefix = 0, const Target& t = Source{}) : value(prefix + t.value) {}
+};
+// A non-explicit template still competes with the conversion function.
+// For a mutable source its exact object binding wins over operator() const.
+struct ImplicitTarget {
+    int value;
+    ImplicitTarget(int n) : value(n) {}
+    template<class T> ImplicitTarget(T&&) : value(50) {}
+};
+struct ImplicitSource {
+    operator ImplicitTarget() const { return ImplicitTarget(42); }
+};
+int take_implicit(const ImplicitTarget& t) { return t.value; }
+int main() {
+    const Source source;
+    if (take(source) != 42) return 51;
+    if (take_rvalue(source) != 42) return 52;
+    if (defaulted() != 42) return 53;
+    Box box;
+    if (box.value != 42) return 54;
+    if (conversions != 4) return 55;
+    ImplicitSource implicit;
+    if (take_implicit(implicit) != 50) return 56;
+    if (take_implicit(ImplicitSource{}) != 50) return 57;
+    return 42;
+}

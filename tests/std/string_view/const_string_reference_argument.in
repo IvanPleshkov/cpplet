@@ -1,0 +1,15 @@
+// A const string converts through its conversion function, not string_view's
+// explicit range constructor, when binding vector::push_back's parameter.
+#include <string>
+#include <string_view>
+#include <vector>
+int main() {
+    std::vector<std::string> input{"abc", "de"};
+    std::vector<std::string_view> output;
+    for (const std::string& s : input) output.push_back(s);
+    if (output.size() != 2) return 50;
+    if (output[0] != "abc" || output[1] != "de") return 51;
+    if (output[0].data() != input[0].data()) return 52;
+    if (output[1].data() != input[1].data()) return 53;
+    return 42;
+}

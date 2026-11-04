@@ -4913,7 +4913,8 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
         // belongs and the first member read trapped.
         maybe_convert_arg_via_ctor(lowered, pt, init_ast,
                                    /*bind_reference=*/true,
-                                   /*allow_class_arg=*/true);
+                                   /*allow_class_arg=*/true, ConvInit::Copy,
+                                   nullptr, InitCategory::AsWritten, &ctor, pidx);
         call.children.push_back(
             pass_arg(std::move(lowered), pt, init_ast,
                      InitCategory::AsWritten, &ctor, pidx));

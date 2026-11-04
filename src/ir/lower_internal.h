@@ -3300,6 +3300,10 @@ private:
     // `callee` / `param_index` supply declared cv for a new unrelated-class
     // conversion at a reference parameter (#2286); IR types erase it.
     // Without that evidence the conversion extension stays disabled.
+    IrNodePtr convert_argument_via_user_function(
+        IrNodePtr arg, TypePtr param_t, const Node& src,
+        const Function* callee, std::size_t param_index,
+        Function** selected_conversion = nullptr);
     IrNodePtr pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
                        InitCategory cat = InitCategory::AsWritten,
                        const Function* callee = nullptr,
@@ -3900,7 +3904,9 @@ private:
                               ConvInit init_ctx = ConvInit::Copy,
                               const Node* arg_ast = nullptr,
                               InitCategory cat = InitCategory::AsWritten,
-                              CtorProbe* probe = nullptr);
+                              CtorProbe* probe = nullptr,
+                              const Function* callee = nullptr,
+                              std::size_t param_index = 0);
     // w21 r4 — [expr.cond]/4.3's ctor leg answers Formable only on a
     // PROVABLE whitelist read from the AST (the IR types an enum as
     // Int and drops cv): (a) a non-enum arithmetic parameter by value,
@@ -3977,7 +3983,9 @@ private:
                                     ConvInit init_ctx = ConvInit::Copy,
                                     const Node* arg_ast = nullptr,
                                     InitCategory cat
-                                        = InitCategory::AsWritten) {
+                                        = InitCategory::AsWritten,
+                                    const Function* callee = nullptr,
+                                    std::size_t param_index = 0) {
         if (!param_t || !arg || !arg->type) return false;
         if (arg->type->kind == TypeKind::Struct && !allow_class_arg) {
             return false;
@@ -3991,7 +3999,7 @@ private:
         }
         if (class_t->kind != TypeKind::Struct) return false;
         return convert_arg_via_ctor(arg, class_t, ref_type, src, init_ctx,
-                                    arg_ast, cat);
+                                    arg_ast, cat, nullptr, callee, param_index);
     }
 
     // =========================================================================

@@ -1,0 +1,7 @@
+struct Target {
+    Target(int) {}
+    template<class T> explicit Target(T&&) {}
+};
+struct Source { operator Target() const { return Target(42); } };
+int take(Target&) { return 42; }
+int main() { const Source source; return take(source); }

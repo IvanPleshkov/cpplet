@@ -5038,7 +5038,9 @@ bool Lowerer::ctor_tmpl_source_denotes(const Node& src, TypePtr t) {
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast,
-                                   InitCategory cat, CtorProbe* probe) {
+                                   InitCategory cat, CtorProbe* probe,
+                                   const Function* callee,
+                                   std::size_t param_index) {
     // #1086 — the ctor-template rescue below DEDUCES against this node,
     // so it must be the argument EXPRESSION. At an argument site that is
     // `src` itself; the RETURN route's site node is the `return`
@@ -5626,6 +5628,20 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                      : CtorProbe::Unknown;
         return false;
     }
+    // An excluded explicit constructor is not the only copy-initialisation
+    // route when the source has a conversion function. For a reference
+    // parameter, reuse the argument funnel's declared-cv binding proof.
+    // Wait until template selection is finished: a viable non-explicit
+    // constructor must keep participating in overload ranking.
+    if (blocked_explicit && !ctor && ref_type && callee
+        && init_ctx == ConvInit::Copy) {
+        Function* converted_by = nullptr;
+        arg = convert_argument_via_user_function(std::move(arg), ref_type,
+            deduce_src, callee, param_index, &converted_by);
+        if (converted_by || !arg || arg->kind == IrKind::Placeholder) {
+            return true;
+        }
+    }
     if (cand_deleted || (blocked_explicit && !ctor)) {
         if (!deleted_call_reported_.count(NodeKey{&src})) {
             deleted_call_reported_.insert(NodeKey{&src});
@@ -6211,7 +6227,9 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // `erase(const_iterator)` / `eq(B, B)` shape.
         if (maybe_convert_arg_via_ctor(lowered, pt, *a,
                                         /*bind_reference=*/true,
-                                        /*allow_class_arg=*/true)) {
+                                        /*allow_class_arg=*/true, ConvInit::Copy,
+                                        nullptr, InitCategory::AsWritten,
+                                        callee, pidx)) {
             // The converted temp is a prvalue this lowering owns; at a
             // by-value class parameter it IS the parameter object and
             // `pass_arg` hands over its address. (A reference
@@ -6311,7 +6329,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // explicit-argument loop above does (#267/#516).
         maybe_convert_arg_via_ctor(lowered, p_type, init_ast,
                                    /*bind_reference=*/true,
-                                   /*allow_class_arg=*/true);
+                                   /*allow_class_arg=*/true, ConvInit::Copy,
+                                   nullptr, InitCategory::AsWritten, callee, pidx);
         call_out.children.push_back(pass_arg(std::move(lowered), p_type, init_ast,
                          InitCategory::AsWritten, callee, pidx));
     }
@@ -6351,7 +6370,9 @@ void Lowerer::check_unlowered_default_args() {
                 if (lowered) {
                     maybe_convert_arg_via_ctor(lowered, p_type, *init,
                                                /*bind_reference=*/true,
-                                               /*allow_class_arg=*/true);
+                                               /*allow_class_arg=*/true, ConvInit::Copy,
+                                               nullptr, InitCategory::AsWritten,
+                                               f, base + k);
                     auto stmt = make_node(IrKind::ExprStmt, *init);
                     stmt->children.push_back(
                         pass_arg(std::move(lowered), p_type, *init,
