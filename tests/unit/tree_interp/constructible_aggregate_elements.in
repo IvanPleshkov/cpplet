@@ -1,0 +1,23 @@
+// #2057: parenthesized aggregate initialization is checked per element.
+struct Empty {};
+struct One { int x; };
+struct Two { int x; long y; };
+struct Pointer { int* p; };
+struct Ref { int& r; };
+struct TailRef { int x; int& r; };
+struct Defaults { int x; int y = 7; };
+struct Deleted { Deleted() = delete; };
+struct TailDeleted { int x; Deleted d; };
+struct Array { int a[2]; };
+int main() {
+    if (__is_constructible(Empty, int)) return 50;
+    if (__is_constructible(One, int, int)) return 51;
+    if (!__is_constructible(One, int) || !__is_constructible(Two, int, int)) return 52;
+    if (__is_constructible(Pointer, int) || !__is_constructible(Pointer, int*)) return 53;
+    if (__is_constructible(Ref, int) || !__is_constructible(Ref, int&)) return 54;
+    if (__is_constructible(TailRef, int)) return 55;
+    if (!__is_constructible(Defaults, int) || !__is_constructible(Two, int)) return 56;
+    if (__is_constructible(TailDeleted, int)) return 57;
+    if (__is_constructible(Array, int, int)) return 58;
+    return 42;
+}

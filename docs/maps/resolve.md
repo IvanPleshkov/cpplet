@@ -99,3 +99,5 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 - Captureless non-generic closures supply their operator() function type to unary +/* inference (#2278). The no-conversion proof recognizes that a closure’s function-pointer conversion cannot reach an unrelated class through a standard conversion, while retaining the destination constructor check.
 
 - Early closure pointer inference reuses `infer_auto_return_type`, the non-mutating result of the ordinary function-auto deduction engine (#2278 review). This prevents template queries from freezing an unresolved lambda return type. Lambda noexcept is preserved through parsing and closure synthesis.
+
+- Constructibility of plain aggregates (#2057): `probe_construct` uses `own_data_members` for argument count and per-field conversion ranking, plus omitted reference/deleted-default member checks. Base-containing aggregates and unions retain the existing conservative branch; this change does not model their element initialization.

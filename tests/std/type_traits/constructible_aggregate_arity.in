@@ -1,0 +1,8 @@
+#include <type_traits>
+struct E { int x; };
+int main() {
+  constexpr bool b = std::is_constructible_v<E, int, int>;
+  if (b) return 50;
+  if (std::is_constructible_v<E, int, int>) return 51;
+  return 42;
+}

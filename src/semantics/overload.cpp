@@ -17599,9 +17599,36 @@ bool probe_construct(const Node& target_type,
     // No user-written ctors → aggregate-init / default-init.
     if (!ctors || ctors->empty()) {
         if (arg_types.empty()) return true;
-        // Aggregate-init with N args: cpplet doesn't enumerate field
-        // types from this layer, so we report `true` conservatively.
-        // Ordinary lowering catches the real wrong-arg case.
+        // #2057 — parenthesized aggregate initialization has one
+        // argument per direct element, without brace elision. Reuse the
+        // shared field walk and conversion ranking for plain aggregates.
+        if (!semantics::is_aggregate_class(cls_decl)) return false;
+        const Node* body = semantics::class_body_of(cls_decl);
+        if (!body || !cls_decl->bases.empty()
+            || body->keyword_id == KeywordId::Union) return true;
+        const auto fields = semantics::own_data_members(cls_decl, st);
+        if (arg_types.size() > fields.size()) return false;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const Node* field = fields[i]->ast_node;
+            if (!field || field->children.empty() || !field->children[0])
+                return false;
+            const Node& ft = *field->children[0];
+            if (i >= arg_types.size()) {
+                if (field->children.size() >= 3) continue; // NSDMI
+                if (probe_ref_shape(ft).is_ref) return false;
+                if (!probe_construct(ft, {}, st, fields[i]->owning_scope,
+                                     require_trivial, require_nothrow, false))
+                    return false;
+                continue;
+            }
+            if (!arg_types[i]) return false;
+            const ProbeRefShape shape = probe_ref_shape(*arg_types[i]);
+            const refbind::Category category = shape.is_ref && !shape.is_rvalue_ref
+                ? refbind::Category::LValue : refbind::Category::XValue;
+            if (conversion_rank(*arg_types[i], ft, st, scope,
+                                fields[i]->owning_scope, true, category)
+                    == kRankIncompat) return false;
+        }
         return true;
     }
 
