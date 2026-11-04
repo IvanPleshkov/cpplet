@@ -1,0 +1,2 @@
+struct S { char c; int i __attribute__((aligned(8))); };
+int main() { return sizeof(S); }

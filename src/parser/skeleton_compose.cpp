@@ -81,6 +81,7 @@ const LeafRules& leaf_rules() {
 // would otherwise trip pointer-type / reference-type's prev-context
 // guards.
 struct ComposerRules {
+    RulePtr attribute_list;
     RulePtr grouped_declarator;
     RulePtr constrained_auto;
     RulePtr qualified_type_const;
@@ -108,6 +109,7 @@ struct ComposerRules {
 
 const ComposerRules& composer_rules() {
     static const ComposerRules r {
+        make_attribute_list_rule(true),
         make_grouped_declarator_rule(),
         make_constrained_auto_rule(),
         make_qualified_type_const_rule(),
@@ -199,6 +201,7 @@ void compose_types_at_scope(Node& parent) {
     // pointer-type / reference-type's prev/name context guards).
     // Then the priority-ordered composer chain.
     const Rule* rules[] = {
+        cr.attribute_list.get(),
         cr.template_param_list.get(),
         cr.access_spec.get(),
         cr.operator_name.get(),

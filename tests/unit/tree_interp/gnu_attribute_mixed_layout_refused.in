@@ -1,0 +1,2 @@
+struct __attribute__((unused, __packed__)) S { char c; int i; };
+int main() { return sizeof(S); }

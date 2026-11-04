@@ -1,0 +1,5 @@
+struct __attribute__((packed)) A { char c; int i; };
+struct B { char c; int i __attribute__((aligned(8))); };
+struct C { int i; } __attribute__((__packed__));
+__attribute__((unused)) int f();
+int g() __attribute__((unused));

@@ -265,10 +265,21 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     }
     const Node* b = p.children[body_idx].get();
-    const std::size_t s_idx = index_alive_offset(p, body_idx, 1);
+    std::size_t specifier_end = body_idx;
+    std::size_t s_idx = index_alive_offset(p, body_idx, 1);
+    while (s_idx != SIZE_MAX && p.children[s_idx]->kind == NodeKind::AttributeList) {
+        layout_attribute = layout_attribute
+            || attribute_list_has_unmodelled_layout(*p.children[s_idx]);
+        specifier_end = s_idx;
+        s_idx = index_alive_offset(p, s_idx, 1);
+    }
     const Node* s = (s_idx == static_cast<std::size_t>(-1))
                       ? nullptr : p.children[s_idx].get();
     if (!b || b->kind != NodeKind::ClassBody) return std::nullopt;
+    // The early specifier/declarator split must wait for GNU attributes
+    // to normalize, not turn their identifier into a variable name.
+    if (s && (s->kind == NodeKind::NameRef || s->kind == NodeKind::TokenId)
+        && (s->text == "__attribute__" || s->text == "__attribute")) return std::nullopt;
 
     // [dcl.dcl] a class-specifier may itself be a decl-specifier-seq
     // followed by an init-declarator-list: `struct { int x; } s;`,
@@ -380,7 +391,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     }
     rep->children.push_back(std::move(p.children[body_idx]));  // ClassBody
     const std::size_t consumed =
-        (declarator_form ? body_idx : s_idx) + 1 - i;
+        (declarator_form ? specifier_end : s_idx) + 1 - i;
     std::vector<NodePtr> lead;
     if (declarator_form) lead = take_leading_declarator_specifiers(p, i);
     return Match{std::move(rep), consumed, std::move(type_ref),

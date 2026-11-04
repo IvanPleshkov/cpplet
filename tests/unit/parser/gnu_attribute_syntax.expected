@@ -1,0 +1,44 @@
+(Root
+  (ClassDecl struct
+    (NameRef A)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef i))))
+  (ClassDecl struct
+    (NameRef B)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType char)
+        (NameRef c))
+      (DeclModifierList
+        (AttributeList
+          (NameRef aligned)
+          (ParenExpr
+            (IntegerLit 8)))
+        (VarDecl
+          (BuiltinType int)
+          (NameRef i)))))
+  (ClassDecl struct
+    (NameRef C)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef i))))
+  (DeclModifierList
+    (AttributeList
+      (NameRef unused))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList)))
+  (DeclModifierList
+    (AttributeList
+      (NameRef unused))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList))))

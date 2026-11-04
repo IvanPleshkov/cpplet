@@ -1,0 +1,13 @@
+// #2333: normalized declaration attributes, with no modeled effects.
+__attribute__((unused)) int global = 4;
+int answer() __attribute__((unused));
+int answer() { return 42; }
+struct __attribute__((unused)) S { int value; S(int n) : value(n) {} };
+struct End { int value; } __attribute__((unused));
+int main() {
+    int x __attribute__((unused)) = 40;
+    int a[2] __attribute__((unused)) = {x, 2};
+    S s(a[0] + a[1]);
+    if (s.value != 42 || answer() != 42) return 50;
+    return global == 4 ? 42 : 51;
+}

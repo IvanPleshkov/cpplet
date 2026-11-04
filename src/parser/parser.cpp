@@ -147,6 +147,9 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
             const Node* x = siblings[k].get();
             if (!x) continue;
             if (x->kind == NodeKind::TokenId) {
+                if ((x->text == "__attribute__" || x->text == "__attribute")
+                    && k + 1 < siblings.size() && siblings[k + 1]
+                    && siblings[k + 1]->kind == NodeKind::ParenGroup) continue;
                 *out_class_name = x->text;
                 break;
             }
