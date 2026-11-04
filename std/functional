@@ -225,10 +225,23 @@ struct __fn_invoker {
 // only thing left: `&C::data` deduces, copy-initialises a class
 // through a converting ctor, and dereferences correctly — pinned by
 // tests/unit/tree_interp/deduce_member_pointer_pattern.in.
+template<class T> struct __fn_is_reference_wrapper : false_type {};
+template<class T>
+struct __fn_is_reference_wrapper<reference_wrapper<T>> : true_type {};
 template<class R, class M, class C>
 struct __fn_invoker<R, M C::*> {
     template<class T, class... A>
-    static R call(M C::*& pm, T& t, A&... a) { return (t.*pm)(a...); }
+    static R call(M C::*& pm, T& t, A&... a) {
+        // #2177 — INVOKE distinguishes objects, reference_wrapper and
+        // pointer-like receivers. The latter include smart pointers.
+        if constexpr (is_base_of_v<C, remove_cv_t<T>>) {
+            return (t.*pm)(a...);
+        } else if constexpr (__fn_is_reference_wrapper<remove_cv_t<T>>::value) {
+            return (t.get().*pm)(a...);
+        } else {
+            return ((*t).*pm)(a...);
+        }
+    }
 };
 template<class R, class F, class... Args>
 class __fn_holder : public __fn_base<R, Args...> {

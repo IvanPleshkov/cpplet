@@ -1,0 +1,28 @@
+#include <functional>
+#include <memory>
+struct S {
+    int v = 7;
+    int add(int& x) { x += v; return x; }
+    int get() const { return v; }
+};
+struct D : S {};
+struct Handle { S* p; S& operator*() const { return *p; } };
+int main() {
+    S s;
+    std::function<int(std::reference_wrapper<S>, int&)> ref = &S::add;
+    int x = 2;
+    if (ref(std::ref(s), x) != 9 || x != 9) return 50;
+    std::function<int(std::reference_wrapper<const S>)> cref = &S::get;
+    if (cref(std::cref(s)) != 7) return 51;
+    std::function<int(const std::unique_ptr<S>&)> smart = &S::get;
+    std::unique_ptr<S> p(new S);
+    if (smart(p) != 7) return 52;
+    std::function<int(Handle)> handle = &S::get;
+    if (handle(Handle{&s}) != 7) return 53;
+    D d;
+    std::function<int(D&, int&)> derived = &S::add;
+    if (derived(d, x) != 16 || x != 16) return 54;
+    std::function<int(const D*)> derived_ptr = &S::get;
+    if (derived_ptr(&d) != 7) return 55;
+    return 42;
+}

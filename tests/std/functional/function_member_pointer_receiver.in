@@ -1,0 +1,16 @@
+#include <functional>
+struct S {
+    int v = 7;
+    int add(int x) { return v + x; }
+    int get() const { return v; }
+};
+int main() {
+    S s;
+    std::function<int(S&, int)> byref = &S::add;      // works on main
+    if (byref(s, 1) != 8) return 50;
+    std::function<int(S*, int)> byptr = &S::add;      // INVOKE [func.invoke]/1.3: ((*t).*f)(a)
+    if (byptr(&s, 2) != 9) return 51;
+    std::function<int(const S*)> cget = &S::get;
+    if (cget(&s) != 7) return 52;
+    return 42;
+}
