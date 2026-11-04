@@ -1,0 +1,17 @@
+// #2272: binding the pointer itself is better than qualifying its pointee.
+template<class U> int templated(const U*) { return 50; }
+template<class U> int templated(const U&) { return 42; }
+int concrete(const int*) { return 50; }
+int concrete(int* const&) { return 42; }
+int cv(int&) { return 42; }
+int cv(const int&) { return 50; }
+int refs(const long&) { return 50; }
+int refs(const long&&) { return 42; }
+int main() {
+    int i = 0;
+    if (templated(&i) != 42 || concrete(&i) != 42) return 50;
+    if (cv(i) != 42) return 51;
+    const long x = 0;
+    if (refs(static_cast<const long&&>(x)) != 42) return 52;
+    return 42;
+}

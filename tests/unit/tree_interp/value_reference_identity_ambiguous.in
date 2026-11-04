@@ -1,0 +1,4 @@
+// Binding const int& and passing int by value are both identity sequences.
+int f(int) { return 50; }
+int f(const int&) { return 51; }
+int main() { int i = 0; return f(i); }

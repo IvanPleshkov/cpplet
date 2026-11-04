@@ -4987,6 +4987,9 @@ struct ListConversion {
 };
 std::vector<const Declaration*> member_call_candidates(
     const std::vector<Declaration*>& hit_set, bool is_dtor_call);
+const Node* list_type_core(const Node* t, SymbolTable& st,
+                           const Scope* scope,
+                           const InstanceRegistry* registry);
 const Node* initializer_list_element(const Node& type, SymbolTable& st,
                                     const Scope* scope,
                                     const InstanceRegistry* registry);
@@ -5427,6 +5430,7 @@ struct PickProbe {
     // #2043 r2 — the pick returned "no unique best" because two maximal
     // candidates' conversion vectors cross ([over.match.best]/2).
     bool ambiguous = false;
+    bool reference_ambiguity = false; // proven in identity-reference comparison
     std::vector<NodePtr> arg_types;
 };
 
@@ -6907,6 +6911,12 @@ int rank_template_candidate(const Declaration& cand,
                 total += r;
             }
             out_storage.push_back(std::move(expanded.tree));
+        } else if (out_ranks) {
+            // Ordinary deduced pack positions carry the same historical
+            // exact rank as their scalar total, but must occupy a slot
+            // in the per-argument vector used for pairwise comparison.
+            for (std::size_t i = head_count; i < pack_end; ++i)
+                out_ranks->push_back(kRankExact);
         }
     }
     if (tail_count > 0) {
@@ -7437,6 +7447,63 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     }
     if (undecided || survivors.empty()) return none;
 
+    // Top-level qualification of a directly bound reference is an
+    // identity conversion. Its cv preference only orders two reference
+    // bindings; it cannot cost a conversion against a value parameter.
+    const std::size_t object_offset = object ? 1 : 0;
+    std::vector<std::vector<char>> identity_refs(survivors.size());
+    std::vector<std::vector<unsigned>> reference_quals(survivors.size());
+    // 0 unknown, 1 value parameter, 2 reference, 3 temporary binding.
+    std::vector<std::vector<int>> parameter_bindings(survivors.size());
+    std::vector<std::vector<int>> binds(survivors.size());
+    bool reference_comparison_refined = false;
+    for (std::size_t k = 0; k < survivors.size(); ++k) {
+        const Candidate& c = survivors[k];
+        if (c.ranks.size() != args.size() + object_offset
+            || pack_position(*c.decl) != SIZE_MAX || !c.decl->ast_node) continue;
+        identity_refs[k].assign(c.ranks.size(), 0);
+        reference_quals[k].assign(c.ranks.size(), 0);
+        parameter_bindings[k].assign(c.ranks.size(), 0);
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (!args[i] || !cached_arg_types[i]
+                || c.ranks[i + object_offset] > kRankCvAdjust) continue;
+            const Node* pt = param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
+            if (!pt) continue;
+            NodePtr substituted;
+            if (c.is_template) {
+                SubstitutionResult sub = substitute(*pt, c.mapping, c.pack_mapping,
+                                                    st.target_info());
+                if (!sub.ok || !sub.tree) continue;
+                substituted = std::move(sub.tree);
+                pt = substituted.get();
+            }
+            pt = ast_helpers::peel_cv(peel_type_alias_chain(
+                pt, st, c.decl->owning_scope, registry));
+            if (!pt) continue;
+            if (pt->kind != NodeKind::ReferenceType) {
+                parameter_bindings[k][i + object_offset] = 1;
+                continue;
+            }
+            parameter_bindings[k][i + object_offset] = 2;
+            if (pt->children.empty() || !pt->children[0]) continue;
+            const Node& at = *cached_arg_types[i];
+            const refbind::Result binding = refbind::ref_binding(
+                at, top_cv_quals(at), arg_category(*args[i], &at, st, scope),
+                *pt, st, scope, c.decl->owning_scope, true);
+            if (binding.verdict == refbind::Verdict::ViaTemporary)
+                parameter_bindings[k][i + object_offset] = 3;
+            if (binding.verdict != refbind::Verdict::Direct) continue;
+            const Node* a = list_type_core(&at, st, scope, registry);
+            const Node* b = list_type_core(pt->children[0].get(), st,
+                                           c.decl->owning_scope, registry);
+            if (a && b && (types_equal_with_identity(*a, *b, st.target_info())
+                          || same_canonical_type(*a, *b, st.target_info()))) {
+                identity_refs[k][i + object_offset] = 1;
+                reference_quals[k][i + object_offset] = top_cv_quals(*pt->children[0]);
+            }
+        }
+    }
+
     // #994 #1958 — [over.ics.rank]/3.2.3: of two reference
     // bindings of an RVALUE argument, the one binding an rvalue
     // reference is the better conversion sequence. The integer ranks
@@ -7519,7 +7586,6 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         if (any_rvalue || any_temp) {
             const std::size_t off = object ? 1 : 0;
             // +1 rvalue reference, -1 lvalue reference, 0 not read.
-            std::vector<std::vector<int>> binds(survivors.size());
             for (std::size_t k = 0; k < survivors.size(); ++k) {
                 const Candidate& c = survivors[k];
                 if (c.ranks.size() != args.size() + off) continue;
@@ -7556,96 +7622,79 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                     }
                 }
             }
-            std::vector<char> drop(survivors.size(), 0);
-            for (std::size_t bk = 0; bk < survivors.size(); ++bk) {
-                if (binds[bk].empty()) continue;
-                for (std::size_t ak = 0; ak < survivors.size(); ++ak) {
-                    if (ak == bk || binds[ak].empty() || drop[ak]) continue;
-                    if (survivors[ak].ranks != survivors[bk].ranks) continue;
-                    bool better = false, worse = false;
-                    for (std::size_t i = 0; i < args.size(); ++i) {
-                        const int x = binds[ak][i], y = binds[bk][i];
-                        if (!x || !y) continue;
-                        if (x > y) better = true;
-                        if (x < y) worse = true;
-                    }
-                    if (better && !worse) { drop[bk] = 1; break; }
-                }
-            }
-            std::vector<Candidate> kept;
-            kept.reserve(survivors.size());
-            for (std::size_t k = 0; k < survivors.size(); ++k) {
-                if (!drop[k]) kept.push_back(std::move(survivors[k]));
-            }
-            survivors = std::move(kept);
         }
     }
 
-    // [over.match.best]: the selected function must be a *better
-    // function* than every other viable candidate — its implicit
-    // conversion sequence not worse in any argument and strictly
-    // better in at least one. The scalar sum-of-ranks below can pick a
-    // candidate that is much better in one argument but worse in
-    // another (a lower total) even though neither candidate dominates
-    // the other and the call is, per the standard, ambiguous.
-    //
-    // Guard against that without disturbing the unambiguous path:
-    // compute the survivors that are NOT conversion-dominated by any
-    // other (the maximal set). If two of those have differing
-    // per-argument conversion vectors, neither is a better function
-    // than the other and there is no unique best — the call is
-    // ambiguous. (Equal vectors are left to the template / spec
-    // tie-breakers below; a unique dominator collapses the maximal set
-    // to one and is selected normally.)
-    {
-        auto conv_dominates = [](const Candidate& A, const Candidate& B) {
-            if (A.ranks.size() != B.ranks.size() || A.ranks.empty()) {
-                return false;
+    // Compare each argument once, including qualification and reference
+    // binding tie-breaks. A benefit at one position cannot cancel a loss
+    // at another; only undominated candidates reach template tie-breaks.
+    auto compare_ics = [&](std::size_t a, std::size_t b, std::size_t pos) {
+        int x = survivors[a].ranks[pos], y = survivors[b].ranks[pos];
+        const int old_order = x == y ? 0 : (x < y ? -1 : 1);
+        if (x == kNoObjectIcs || y == kNoObjectIcs) return 0;
+        const bool ax = !identity_refs[a].empty() && identity_refs[a][pos];
+        const bool bx = !identity_refs[b].empty() && identity_refs[b][pos];
+        if (ax && bx) {
+            const unsigned aq = reference_quals[a][pos], bq = reference_quals[b][pos];
+            x = y = kRankExact;
+            if (aq != bq) {
+                if ((aq & ~bq) == 0) y = kRankCvAdjust;
+                if ((bq & ~aq) == 0) x = kRankCvAdjust;
             }
-            bool strictly_better = false;
-            for (std::size_t i = 0; i < A.ranks.size(); ++i) {
-                // #2043 — a static member's object ICS ties with all.
-                if (A.ranks[i] == kNoObjectIcs
-                    || B.ranks[i] == kNoObjectIcs) continue;
-                if (A.ranks[i] > B.ranks[i]) return false;        // worse here
-                if (A.ranks[i] < B.ranks[i]) strictly_better = true;
-            }
-            return strictly_better;
-        };
-        std::vector<std::size_t> maximal;
-        for (std::size_t i = 0; i < survivors.size(); ++i) {
-            bool dominated = false;
-            for (std::size_t j = 0; j < survivors.size(); ++j) {
-                if (i != j && conv_dominates(survivors[j], survivors[i])) {
-                    dominated = true;
-                    break;
-                }
-            }
-            if (!dominated) maximal.push_back(i);
+        } else {
+            const int ap = parameter_bindings[a].empty() ? 0 : parameter_bindings[a][pos];
+            const int bp = parameter_bindings[b].empty() ? 0 : parameter_bindings[b][pos];
+            if (ax && (bp == 1 || bp == 3)) x = kRankExact;
+            if (bx && (ap == 1 || ap == 3)) y = kRankExact;
         }
-        for (std::size_t a = 0; a + 1 < maximal.size(); ++a) {
-            for (std::size_t b = a + 1; b < maximal.size(); ++b) {
-                const std::vector<int>& ra = survivors[maximal[a]].ranks;
-                const std::vector<int>& rb = survivors[maximal[b]].ranks;
-                bool differ = false;
-                if (!ra.empty() && ra.size() == rb.size()) {
-                    for (std::size_t i = 0; i < ra.size(); ++i) {
-                        if (ra[i] == kNoObjectIcs || rb[i] == kNoObjectIcs) {
-                            continue;
-                        }
-                        if (ra[i] != rb[i]) { differ = true; break; }
+        const int normalized_order = x == y ? 0 : (x < y ? -1 : 1);
+        if (normalized_order != old_order) reference_comparison_refined = true;
+        if (x != y) return normalized_order;
+        if (pos >= object_offset && !binds[a].empty() && !binds[b].empty()) {
+            const int ar = binds[a][pos - object_offset];
+            const int br = binds[b][pos - object_offset];
+            if (ar && br && ar != br) return ar > br ? -1 : 1;
+        }
+        return 0;
+    };
+    auto conv_dominates = [&](std::size_t a, std::size_t b) {
+        if (survivors[a].ranks.size() != survivors[b].ranks.size()
+            || survivors[a].ranks.empty()) return false;
+        bool better = false;
+        for (std::size_t pos = 0; pos < survivors[a].ranks.size(); ++pos) {
+            const int order = compare_ics(a, b, pos);
+            if (order > 0) return false;
+            better |= order < 0;
+        }
+        return better;
+    };
+    std::vector<std::size_t> maximal;
+    for (std::size_t i = 0; i < survivors.size(); ++i) {
+        bool dominated = false;
+        for (std::size_t j = 0; j < survivors.size(); ++j) {
+            if (i != j && conv_dominates(j, i)) { dominated = true; break; }
+        }
+        if (!dominated) maximal.push_back(i);
+    }
+    for (std::size_t a = 0; a + 1 < maximal.size(); ++a) {
+        for (std::size_t b = a + 1; b < maximal.size(); ++b) {
+            const auto& ra = survivors[maximal[a]].ranks;
+            const auto& rb = survivors[maximal[b]].ranks;
+            if (ra.size() != rb.size()) continue;
+            for (std::size_t pos = 0; pos < ra.size(); ++pos) {
+                if (compare_ics(maximal[a], maximal[b], pos) != 0) {
+                    if (probe) {
+                        probe->ambiguous = true;
+                        probe->reference_ambiguity = reference_comparison_refined;
                     }
-                }
-                if (differ) {
-                    if (probe) probe->ambiguous = true;
-                    return none;   // genuinely ambiguous ([over.match.best])
+                    return none;
                 }
             }
         }
     }
-
-    int best = survivors.front().rank;
-    for (const Candidate& c : survivors) if (c.rank < best) best = c.rank;
+    std::vector<Candidate> maximal_candidates;
+    for (std::size_t k : maximal) maximal_candidates.push_back(std::move(survivors[k]));
+    survivors = std::move(maximal_candidates);
 
     // Partition best-rank survivors. Order of preference:
     //   1) user-written concrete decl (highest priority).
@@ -7658,7 +7707,6 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     std::vector<std::size_t> specializations;
     std::vector<std::size_t> templates;
     for (std::size_t i = 0; i < survivors.size(); ++i) {
-        if (survivors[i].rank != best) continue;
         if (survivors[i].is_template) templates.push_back(i);
         else if (survivors[i].decl->is_specialization) specializations.push_back(i);
         else user_written.push_back(i);
@@ -7714,6 +7762,16 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         }
         if (cwinner != SIZE_MAX) {
             return make_concrete(survivors[cwinner]);
+        }
+        if (reference_comparison_refined && probe) {
+            bool unconstrained = true;
+            for (std::size_t k : user_written)
+                unconstrained &= !survivors[k].decl->constraint_expr;
+            if (unconstrained) {
+                probe->ambiguous = true;
+                probe->reference_ambiguity = true;
+                return none;
+            }
         }
     }
     // B2 (#1855 H3) — an already-materialised instance is not a
@@ -10994,6 +11052,16 @@ void resolve_callee(SymbolTable& st,
         // VARIABLE, and the receiver is not one of `args_v`, so the
         // arity and the argument list the probe recorded describe a
         // different call than the one being judged.
+        if (probe.reference_ambiguity && !probe.undecided
+            && unviable_verdict_wanted() && !g_template_body_depth
+            && !g_requirement_depth && !g_verdict_mute_depth) {
+            std::string arg_spelling;
+            if (verdict_arg_list(args_v, probe.arg_types, arg_spelling, st.target_info())) {
+                record_or_stamp_unviable(callee, callee,
+                    "call to function '" + callee_spelling(callee)
+                    + "' is ambiguous (no candidate has the best argument conversions)");
+            }
+        }
         note_nondeduced_braced_call(callee, args_v, probe);
         note_excess_explicit_args(callee, functions, tpl_args, probe,
                                   args_v.size(), /*member_call=*/false, st.target_info());

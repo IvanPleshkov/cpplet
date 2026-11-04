@@ -1,0 +1,7 @@
+// #2272: qualification and rvalue-reference benefits cross; neither wins.
+int f(const int*, const long&&) { return 50; }
+int f(int* const&, const long&) { return 51; }
+int main() {
+    int i = 0; const long x = 0;
+    return f(&i, static_cast<const long&&>(x));
+}
