@@ -1,0 +1,12 @@
+// #2287: a body-less defaulted member ctor is still callable.
+struct M { M() = default; M(const M&) {} M(M&&) {} };
+struct X { M m; int a = 42; };
+int main() {
+    X x = X();
+    X y{};
+    X z;
+    X* p = new X();
+    bool ok = x.a == 42 && y.a == 42 && z.a == 42 && p->a == 42;
+    delete p;
+    return ok ? 42 : 50;
+}

@@ -1,0 +1,12 @@
+// #2287: nested, array and out-of-line defaulted member ctors.
+int calls = 0;
+struct M { int n = ++calls; M(); M(const M& m): n(m.n) {} };
+M::M() = default;
+struct X { M m[2]; int a = 42; };
+template<class T> struct Box { T value; };
+int main() {
+    Box<X> box = Box<X>();
+    if (box.value.m[0].n != 1 || box.value.m[1].n != 2) return 50;
+    if (box.value.a != 42 || calls != 2) return 51;
+    return 42;
+}

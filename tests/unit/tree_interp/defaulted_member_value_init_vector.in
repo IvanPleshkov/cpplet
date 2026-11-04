@@ -1,0 +1,11 @@
+// #2287: vector value-initialises elements with defaulted member ctors.
+#include <vector>
+struct M { M() = default; M(const M&) {} M(M&&) {} };
+struct X { M m; int a = 42; };
+int main() {
+    X x = X();
+    std::vector<X> v(2);
+    if (x.a != 42 || v.size() != 2) return 50;
+    if (v[0].a != 42 || v[1].a != 42) return 51;
+    return 42;
+}

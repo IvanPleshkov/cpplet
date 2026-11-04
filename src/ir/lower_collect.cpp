@@ -5278,9 +5278,14 @@ void Lowerer::synthesize_implicit_constructors() {
             has_any_ctor = true;
         }
         if (fill_default) {
+            // #2287 — a declared defaulted constructor is still callable
+            // when its memberwise body is empty. Keeping that body lets
+            // enclosing classes select it through the ordinary ctor route;
+            // a body-less declaration instead makes their value-init fail.
             fill_default->body = build_body(
                 fill_default, 0, fill_default->params[0].get(), nullptr,
-                fill_default->most_derived_local);
+                fill_default->most_derived_local, nullptr, nullptr,
+                /*keep_trivial=*/true);
             if (fill_default->body) {
                 fill_default->synth_default_ctor_body = true;   // #787
             }

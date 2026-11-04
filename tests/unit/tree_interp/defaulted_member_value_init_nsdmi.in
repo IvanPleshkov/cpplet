@@ -1,0 +1,15 @@
+// #2287: retaining an empty defaulted body must apply NSDMI once.
+int calls = 0;
+int next() { return ++calls; }
+struct M { int n = next(); M() = default; M(const M& m): n(m.n) {} };
+struct X { M m; int a = next(); };
+struct Y : M { int a = next(); Y() = default; };
+int main() {
+    X x = X();
+    if (x.m.n != 1 || x.a != 2 || calls != 2) return 50;
+    Y y{};
+    if (y.n != 3 || y.a != 4 || calls != 4) return 51;
+    X z = x;
+    if (z.m.n != 1 || z.a != 2 || calls != 4) return 52;
+    return 42;
+}

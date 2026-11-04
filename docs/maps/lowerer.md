@@ -2,6 +2,8 @@
 
 ## Entry points & flow
 
+- Explicitly defaulted default constructors keep an empty synthesized body when no subobject needs a call (#2287). This preserves a callable constructor for enclosing classes and shares their usual NSDMI route.
+
 - `pass_arg` applies a source class's implicit conversion function before binding an unrelated class parameter (#2286), after callers' constructor conversion attempts. Reference parameters first try a reference-returning conversion directly, preserving identity; value-returning conversions then supply a temporary. Same/base-related classes keep their existing standard-conversion routes. Reference conversion requires the callee/parameter declaration and reuses `SemanticBindingVeto::parameter_type` plus `reference_param_binding` on the selected conversion function's result; missing evidence leaves the previous route intact.
 
 
