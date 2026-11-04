@@ -6,7 +6,7 @@
         (PointerType
           (NameRef Counter -> Counter@5:1))
         (NameRef __this))
-      (FuncDef
+      (FuncDef const
         (BuiltinType int)
         (OperatorName operator())
         (ParamList)

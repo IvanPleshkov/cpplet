@@ -2,7 +2,7 @@
   (ClassDecl struct
     (NameRef __lambda_0)
     (ClassBody struct
-      (FuncDef
+      (FuncDef const
         (BuiltinType int)
         (OperatorName operator())
         (ParamList
@@ -21,7 +21,7 @@
         (TemplateParamList
           (TemplateTypeParam typename
             (NameRef __auto_0 dependent)))
-        (FuncDef
+        (FuncDef const
           (BuiltinType auto)
           (OperatorName operator())
           (ParamList
@@ -86,7 +86,7 @@
           (NameRef b -> b@12:5))))))
 
 == Instance: __lambda_1::operator()<int> ==
-(FuncDef
+(FuncDef const
   (BuiltinType int)
   (NameRef __lambda_1::operator()<int>)
   (ParamList

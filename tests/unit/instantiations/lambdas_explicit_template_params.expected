@@ -6,7 +6,7 @@
         (TemplateParamList
           (TemplateTypeParam typename
             (NameRef T dependent)))
-        (FuncDef
+        (FuncDef const
           (NameRef T dependent)
           (OperatorName operator())
           (ParamList
@@ -50,7 +50,7 @@
             (IntegerLit 2)))))))
 
 == Instance: __lambda_0::operator()<int> ==
-(FuncDef
+(FuncDef const
   (BuiltinType int)
   (NameRef __lambda_0::operator()<int>)
   (ParamList

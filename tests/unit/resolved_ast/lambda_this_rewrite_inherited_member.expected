@@ -6,7 +6,7 @@
         (PointerType
           (NameRef Derived -> Derived@13:1))
         (NameRef __this))
-      (FuncDef
+      (FuncDef const
         (BuiltinType int)
         (OperatorName operator())
         (ParamList)
