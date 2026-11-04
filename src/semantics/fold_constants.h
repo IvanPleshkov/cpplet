@@ -69,6 +69,9 @@ std::optional<std::int64_t> nttp_value(const Node& arg,
 // was — structurally.
 enum class NttpIdentity { Structural, Value, TypedValue };
 NttpIdentity nttp_identity_of_param(const Node& param);
+// Fixed integral parameter type after cv/alias peeling; enums and
+// placeholders have no builtin kind.
+std::optional<target::IntKind> nttp_parameter_int_kind(const Node& param);
 // decltype(auto) can deduce a reference from a glvalue argument; those
 // arguments retain entity identity instead of their object's value.
 NttpIdentity nttp_identity_of_argument(const Node& param, const Node& arg);

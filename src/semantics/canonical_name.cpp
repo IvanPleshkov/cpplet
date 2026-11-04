@@ -1864,13 +1864,26 @@ const Node* template_param_at(const Node* params, std::size_t i) {
     return last && last->is_pack ? last : nullptr;
 }
 
-bool spell_typed_nttp(const Node& arg, const Node* param,
+bool spell_integral_nttp(const Node& arg, const Node* param,
                       std::string& out, const target::TargetInfo& ti) {
-    if (!param || semantics::nttp_identity_of_argument(*param, arg)
-                      != semantics::NttpIdentity::TypedValue) return false;
-    const auto type = semantics::nttp_literal_type(arg, ti);
+    if (!param) return false;
+    const auto identity = semantics::nttp_identity_of_argument(*param, arg);
+    if (identity == semantics::NttpIdentity::Structural) return false;
     const auto value = semantics::nttp_value(arg, ti);
-    if (!type || !value) return false;
+    if (!value) return false;
+    // Defaults can reach the registry before the ordinary folding pass.
+    // A fixed integral parameter must identify a named constant and its
+    // folded argument by the same value, in both writer and reader frames.
+    if (identity == semantics::NttpIdentity::Value) {
+        // Keep the established literal spelling for bool parameters;
+        // defaults and named constants still converge on that spelling.
+        if (semantics::nttp_parameter_int_kind(*param) == target::IntKind::Bool)
+            out += *value ? "true" : "false";
+        else out += std::to_string(*value);
+        return true;
+    }
+    const auto type = semantics::nttp_literal_type(arg, ti);
+    if (!type) return false;
     NodePtr t = semantics::int_kind_type_node(
         static_cast<target::IntKind>(type->detail), arg);
     std::string name;
@@ -2567,7 +2580,7 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 
             auto spell_argument = [&](const Node& arg, std::size_t i,
                                       std::string& dest) {
-                return spell_typed_nttp(arg, template_param_at(fill_params, i),
+                return spell_integral_nttp(arg, template_param_at(fill_params, i),
                                         dest, *c.target_info)
                     || spell_arg_via_hook(arg, dest, c);
             };
@@ -3183,10 +3196,10 @@ const Node& template_id_head_leaf(const Node& head) {
     return head;
 }
 
-bool spell_placeholder_nttp_argument(const Node& arg, const Node& param,
+bool spell_nttp_argument(const Node& arg, const Node& param,
                                      std::string& out,
                                      const target::TargetInfo& ti) {
-    return spell_typed_nttp(arg, &param, out, ti);
+    return spell_integral_nttp(arg, &param, out, ti);
 }
 
 bool spell_template_id(const Node& head_leaf,
@@ -3199,7 +3212,7 @@ bool spell_template_id(const Node& head_leaf,
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (i) out += ", ";
         if (!args[i]) return false;
-        if (!spell_typed_nttp(*args[i], template_param_at(params, i), out, ti)
+        if (!spell_integral_nttp(*args[i], template_param_at(params, i), out, ti)
             && !spell_arg(*args[i], out, ti)) return false;
     }
     out += '>';

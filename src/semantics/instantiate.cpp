@@ -3395,7 +3395,7 @@ bool spell_canonical(const Node& template_decl,
     std::size_t param_index = 0;
     for (const auto& p : params.children) {
         auto spell_argument = [&](const Node& arg) {
-            return canonical::spell_placeholder_nttp_argument(
+            return canonical::spell_nttp_argument(
                        arg, *p, out, st.target_info())
                 || spell_with_st(arg, out, st, noid);
         };

@@ -907,10 +907,10 @@ const Node& template_id_head_leaf(const Node& head);
 // did. On failure `out` keeps the partial text — every call site
 // either discards it or compares it, never probes with it (see the
 // A7 note on overload.cpp's discarded bools).
-// Spell a foldable integral argument of a placeholder NTTP with its
-// deduced type. False means the caller must use ordinary structural
-// spelling (including every fixed-type parameter).
-bool spell_placeholder_nttp_argument(const Node& arg, const Node& param,
+// Spell a foldable integral NTTP by value, including its deduced type
+// for a placeholder parameter. This also folds defaults which have not
+// visited the ordinary folding pass. False requests structural spelling.
+bool spell_nttp_argument(const Node& arg, const Node& param,
                                      std::string& out,
                                      const target::TargetInfo& ti);
 

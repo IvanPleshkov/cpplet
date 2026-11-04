@@ -1182,6 +1182,13 @@ std::optional<std::int64_t> nttp_value(const Node& arg, const target::TargetInfo
     return std::nullopt;
 }
 
+std::optional<target::IntKind> nttp_parameter_int_kind(const Node& param) {
+    if (param.kind != NodeKind::TemplateNonTypeParam || param.children.empty()
+        || !param.children[0]) return std::nullopt;
+    const Node* type = nttp_param_builtin(*param.children[0]);
+    return type ? int_kind_of(*type) : std::nullopt;
+}
+
 NttpIdentity nttp_identity_of_param(const Node& param) {
     if (param.kind != NodeKind::TemplateNonTypeParam
         || param.children.empty() || !param.children[0]) {

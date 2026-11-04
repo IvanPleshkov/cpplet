@@ -1,0 +1,2 @@
+// Regression: review
+namespace N{using size_t=unsigned long;inline constexpr size_t dyn=size_t(-1);template<class T,size_t E=dyn>struct S{using element_type=T;using pointer=T*;pointer data_;S<element_type,dyn> sub(){return {};}int f(){return sizeof(T);}};}int main(){N::S<int,4>a;N::S<int>b;return b.f()==4?42:50;}
