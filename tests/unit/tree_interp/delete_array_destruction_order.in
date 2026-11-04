@@ -1,0 +1,23 @@
+// Array elements are destroyed in reverse; scalar virtual delete is unchanged.
+int sequence = 0;
+int next_id = 0;
+struct T {
+    int id;
+    T() : id(++next_id) {}
+    ~T() { sequence = sequence * 10 + id; }
+};
+struct B { virtual ~B() { sequence = sequence * 10 + 1; } };
+struct D : B { ~D() { sequence = sequence * 10 + 2; } };
+int main() {
+    T* a = new T[3];
+    delete[] a;
+    if (sequence != 321) return 50;
+    sequence = 0;
+    B* b = new D;
+    delete b;
+    if (sequence != 21) return 51;
+    T* none = nullptr;
+    delete[] none;
+    if (sequence != 21) return 52;
+    return 42;
+}

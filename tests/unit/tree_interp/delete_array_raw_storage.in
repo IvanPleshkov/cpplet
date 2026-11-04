@@ -1,0 +1,19 @@
+// #2102: byte storage does not own the lifetime of its placed object.
+#include <new>
+int destroyed = 0;
+struct T { int v; T(int x) : v(x) {} ~T() { ++destroyed; } };
+int main() {
+    char* buf = new char[sizeof(T)];
+    T* t = new (buf) T(5);
+    if (t->v != 5) return 50;
+    t->~T();
+    delete[] buf;
+    if (destroyed != 1) return 51;
+    unsigned char* bytes = new unsigned char[sizeof(T)];
+    T* u = new (bytes) T(7);
+    if (u->v != 7) return 52;
+    // Releasing storage ends this lifetime without an implicit destructor.
+    delete[] bytes;
+    if (destroyed != 1) return 53;
+    return 42;
+}

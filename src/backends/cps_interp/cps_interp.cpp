@@ -4909,8 +4909,18 @@ private:
                                 base->type->class_def, "operator delete"))
                             dealloc = dyn;
                     }
-                    for (std::size_t i = 0; i < count; ++i)
-                        run_complete_destruction(base + i);
+                    if (c.flag) {
+                        // #2102 — array delete destroys the static element
+                        // type, in reverse order. A char buffer can contain
+                        // a placement-new object without owning its lifetime.
+                        TypePtr elem = c.node && !c.node->children.empty()
+                            && c.node->children[0]->type
+                            ? c.node->children[0]->type->pointee : nullptr;
+                        for (std::size_t i = count; i > 0; --i)
+                            run_complete_destruction(base + i - 1, elem);
+                    } else {
+                        run_complete_destruction(base);
+                    }
                     // Hand the storage to it instead of reclaiming the
                     // block ourselves — whatever it does with the
                     // pointer is the program's business.

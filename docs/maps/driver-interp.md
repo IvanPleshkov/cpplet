@@ -21,6 +21,8 @@ Host-capability intrinsics (stdio, clock, env, `__cpplet_fs_*`, `__cpplet_parse_
 
 ## Invariants & landmines
 
+- Array delete (#2102): `KDelete` walks elements in reverse and passes the delete operand's static pointee type to `run_complete_destruction`. The runtime cell type may describe a placement-new object in a raw byte buffer, whose destructor array delete must not invoke. Scalar virtual destruction still uses the dynamic type.
+
 - Function references (#2220): `KMaterialize` uses `Shared::function_designators`, one stable carrier per `Function`, instead of a frame-local temporary. Returned/global function references must keep this identity across calls. Object materialization retains its existing lifetime rules.
 
 - Bare/no-location errors: `boom()` (cps_interp.cpp:22-24) throws `"cps-interp: "+msg` with **no** source location by default — most call sites (e.g. 361 unbound var, 1340 null deref, 1345-1383 FieldAccess) carry no position at all. `loc_suffix()` (61-64) appends `" (at L:C)"` (no file name) but is wired into only 2 sites: indeterminate-read (442), contract violation (1303) — every other thrown error is message-only with zero position info.
