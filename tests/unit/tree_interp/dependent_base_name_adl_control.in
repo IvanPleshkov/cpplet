@@ -1,0 +1,1 @@
+namespace N {struct X{};int g(X){return 42;}} template<class T>struct B{int g(T){return 50;}};template<class T>struct D:B<T>{int f(T t){return g(t);}};int main(){D<N::X>d;return d.f({});}

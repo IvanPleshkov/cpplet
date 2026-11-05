@@ -7,6 +7,7 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/constraint.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
 #include "semantics/scope_predicates.h"
@@ -64,7 +65,24 @@ bool spell_type_canonical(const Node& n, std::string& out,
 // the caller's frame makes nesting safe by construction; the lifetime
 // rule is then just "the buffer outlives the loop", which the type
 // enforces.
+// A nested-name-specifier ignores values/functions before deciding which
+// scope declares its name ([basic.lookup.qual]/1). An alias remains a hit
+// even when its target cannot introduce a scope.
+bool qualifier_declaration(const Declaration* d) {
+    if (!d) return false;
+    if (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias
+        || d->kind == DeclKind::Namespace) return true;
+    return d->kind == DeclKind::TemplateParam && d->ast_node
+        && (d->ast_node->kind == NodeKind::TemplateTypeParam
+            || d->ast_node->kind == NodeKind::TemplateTemplateParam);
+}
+
 struct WalkScratch {
+    const SymbolTable* definition_st = nullptr;
+    bool excluded_dependent_base = false;
+    bool qualifiers_only = false;
+    std::vector<Declaration*> qualifiers;
+    std::vector<Declaration*> using_members;
     std::vector<Declaration*> uni;      // the unioned candidate set
     std::vector<Declaration*> nodtor;   // direct hit minus dtor entries
     // #1397 — direct hit minus the names a lambda would have to
@@ -716,7 +734,10 @@ void collect_from_bases(const Declaration* cls,
                         std::string_view name,
                         std::vector<Declaration*>& out,
                         std::unordered_set<const Declaration*>& seen,
-                        bool& ambiguous, bool* undecided = nullptr);
+                        bool& ambiguous, bool* undecided = nullptr,
+                        bool qualifiers_only = false,
+                        const SymbolTable* definition_st = nullptr,
+                        bool* excluded = nullptr);
 // A class body that is a pattern of `primary`'s template: the
 // primary's own body, or the body of one of its explicit / partial
 // specialisations (scope_builder gives a specialisation's class scope
@@ -1367,11 +1388,13 @@ void merge(LookupSet& s, LookupSet&& si) {
 }
 
 LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
-                          const SubobjectId& self, int depth);
+                          const SubobjectId& self, int depth, bool qualifiers_only,
+                          const SymbolTable* definition_st = nullptr,
+                          bool* excluded = nullptr);
 
 // S(f, C) for a base subobject `self` of class `e.cls`.
 LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
-                         const SubobjectId& self, int depth) {
+                         const SubobjectId& self, int depth, bool qualifiers_only) {
     LookupSet s;
     // Whether the base declares `name` itself (#1757): read before any
     // filter — a data member of a class-template PRIMARY is not
@@ -1389,7 +1412,8 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
     if (e.scope) {
         if (const auto* hit = e.scope->find_direct(name)) {
             for (const Declaration* d : *hit) {
-                if (d && !is_invisible_dtor_entry(d)
+                if (d && (!qualifiers_only || qualifier_declaration(d))
+                    && !is_invisible_dtor_entry(d)
                     && !is_inherited_invisible_ctor_entry(d)) {
                     declares = true;
                     break;
@@ -1414,7 +1438,8 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
             }
             for (Declaration* d : denoted) {
                 // #1192 — a base's constructors are not inherited names.
-                if (is_inherited_invisible_ctor_entry(d)) continue;
+                if (is_inherited_invisible_ctor_entry(d)
+                    || (qualifiers_only && !qualifier_declaration(d))) continue;
                 if (std::find(s.decls.begin(), s.decls.end(), d)
                     == s.decls.end()) {
                     s.decls.push_back(d);
@@ -1429,17 +1454,28 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
         if (!s.decls.empty()) s.subobjects.push_back(self);
         return s;
     }
-    return lookup_in_bases(e.cls, name, self, depth + 1);
+    return lookup_in_bases(e.cls, name, self, depth + 1, qualifiers_only);
 }
 
 LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
-                          const SubobjectId& self, int depth) {
+                          const SubobjectId& self, int depth, bool qualifiers_only,
+                          const SymbolTable* definition_st, bool* excluded) {
     LookupSet s;
     if (!cls || depth > 64) return s;
     std::vector<BaseEdge> edges;
     if (!direct_bases(cls, edges)) s.undecided = true;
+    std::vector<const Node*> specs;
+    if (definition_st) base_specs_of(cls, specs);
     for (std::uint32_t i = 0; i < edges.size(); ++i) {
         const BaseEdge& e = edges[i];
+        // Only this lexical class's direct edges are excluded. Once a
+        // non-dependent base is entered, its complete member set applies.
+        if (definition_st && specs.size() == edges.size() && specs[i]
+            && (definition_st->base_spec_was_dependent(specs[i])
+                || tree_has_dependent_name_ref(*specs[i]))) {
+            if (excluded) *excluded = true;
+            continue;
+        }
         // An unknown base (null slot) or one whose members cannot be
         // read: the merge below is decided without it — UNDECIDED.
         if (!e.base || !e.scope) {
@@ -1455,7 +1491,7 @@ LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
             child.path = self.path;
             child.path.push_back(i);
         }
-        merge(s, lookup_in_base(e, name, child, depth));
+        merge(s, lookup_in_base(e, name, child, depth, qualifiers_only));
     }
     return s;
 }
@@ -1466,13 +1502,14 @@ void collect_from_bases(const Declaration* cls,
                         std::string_view name,
                         std::vector<Declaration*>& out,
                         std::unordered_set<const Declaration*>& seen,
-                        bool& ambiguous, bool* undecided) {
+                        bool& ambiguous, bool* undecided, bool qualifiers_only,
+                        const SymbolTable* definition_st, bool* excluded) {
     (void)seen;
     if (!cls) return;
     member_lookup::SubobjectId root;
     root.cls = cls;
     member_lookup::LookupSet s =
-        member_lookup::lookup_in_bases(cls, name, root, 0);
+        member_lookup::lookup_in_bases(cls, name, root, 0, qualifiers_only, definition_st, excluded);
     // An invalid set is "give up" for every reader (as before); only a
     // DIAGNOSTIC needs it proven, which an undecided walk is not.
     if (s.invalid) ambiguous = true;
@@ -1782,6 +1819,15 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
     for (const Scope* s = from; s != nullptr; s = edge.next(s)) {
         const auto* direct = s->find_direct(name);
         if (edge.skips(s)) continue;
+        // A dependent using-declaration may have had no primary member
+        // to register. Its concrete denoted set is still an own member set.
+        if (!direct && scratch.definition_st && scope_pred::is_class(s)
+            && s->owning_decl) {
+            scratch.using_members.clear();
+            if (using_declared_member_set(s->owning_decl, name, scratch.using_members)
+                    == UsingSet::Resolved && !scratch.using_members.empty())
+                direct = &scratch.using_members;
+        }
         // #1716 — collect this scope's directives, then attach every
         // pending nominee whose nearest enclosing namespace is `s`.
         if (!s->using_directives.empty()) collect_using_nominees(s, scratch);
@@ -1907,6 +1953,19 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                                                 : &scratch.nodtor;
             }
         }
+        if (scratch.qualifiers_only && direct) {
+            scratch.qualifiers.clear();
+            for (Declaration* d : *direct)
+                if (qualifier_declaration(d)) scratch.qualifiers.push_back(d);
+            if (scratch.qualifiers.empty()) {
+                if (const auto* inl = s->find_direct_inline_children(name))
+                    for (Declaration* d : *inl)
+                        if (qualifier_declaration(d) && visible_in_tu(d, tu)
+                            && using_declaration_visible(s, d, tu, scratch.using_before_order))
+                            scratch.qualifiers.push_back(d);
+            }
+            direct = scratch.qualifiers.empty() ? nullptr : &scratch.qualifiers;
+        }
         const bool has_using = !scratch.ud_here.empty();
         const bool has_bases = (scope_pred::is_class(s)
                                  && s->owning_decl
@@ -1975,7 +2034,8 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             const auto* udh = ud->find_direct(name);
             if (!udh) continue;
             for (Declaration* d : *udh) {
-                if (!using_declaration_visible(ud, d, tu, scratch.using_before_order)) continue;
+                if (!using_declaration_visible(ud, d, tu, scratch.using_before_order)
+                    || (scratch.qualifiers_only && !qualifier_declaration(d))) continue;
                 bool dup = false;
                 for (Declaration* e : scratch.uni) {
                     if (e == d) { dup = true; break; }
@@ -2008,7 +2068,8 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             std::unordered_set<const Declaration*> seen;
             bool base_ambiguous = false;
             collect_from_bases(s->owning_decl, name, scratch.uni,
-                                seen, base_ambiguous);
+                                seen, base_ambiguous, nullptr, scratch.qualifiers_only,
+                                scratch.definition_st, &scratch.excluded_dependent_base);
             if (base_ambiguous) ambiguous_out = true;
         }
         // Same invisibility rule for the union path — a base class's
@@ -2269,7 +2330,7 @@ void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
     req.tu = name_node.tu_index;
 }
 
-LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
+LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     LookupResult result;
     if (req.path.empty() || !req.from_scope) return result;
 
@@ -2288,9 +2349,30 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     bool first_ambiguous = false;
     WalkScratch scratch;
     scratch.using_before_order = req.using_before_order;
+    scratch.qualifiers_only = req.path.size() > 1;
+    scratch.definition_st = (req.definition_context || scratch.qualifiers_only) ? &st : nullptr;
+    for (const Scope* s = req.from_scope; s; s = s->parent) {
+        if (s->ast_node && s->ast_node->is_concrete_member_specialization) {
+            scratch.definition_st = nullptr;
+            break;
+        }
+    }
     const auto* first = walk_chain(req.from_scope, req.path[0],
                                     first_ambiguous, scratch, tu);
-    if (!first) return result;
+    if (!first) {
+        if (scratch.excluded_dependent_base) {
+            WalkScratch full;
+            bool ambiguous = false;
+            const auto* member = walk_chain(req.from_scope, req.path[0], ambiguous, full, tu);
+            if (member && !ambiguous) {
+                result.dependent_base_only = !member->empty();
+                for (const Declaration* d : *member)
+                    if (!d || !d->owning_scope || !scope_pred::is_class(d->owning_scope))
+                        result.dependent_base_only = false;
+            }
+        }
+        return result;
+    }
     if (first_ambiguous) result.is_ambiguous = true;
 
     if (req.path.size() == 1) {

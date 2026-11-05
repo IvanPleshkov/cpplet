@@ -1,0 +1,1 @@
+template<class T>struct B{int x=40;int g(){return 42;}};template<class T>struct D:B<T>{using B<T>::x;using B<T>::g;int f(){return x+2==42&&g()==42?42:50;}};int main(){D<int>d;return d.f();}

@@ -1,0 +1,12 @@
+// #2310
+namespace target { struct T { int x; }; }
+struct S {
+    const target::T& target() const { return t_; }
+    target::T t_;
+};
+int main() {
+    S s;
+    s.t_.x = 42;
+    auto v = s.target().x;
+    return v;
+}

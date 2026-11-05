@@ -1,0 +1,1 @@
+template<class T>struct B{int g(){return 42;}};template<class T>struct D:B<T>{int f();};template<>int D<int>::f(){return g();}int main(){D<int>d;return d.f();}

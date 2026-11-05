@@ -907,6 +907,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         req.from_scope = node.ordinary_lookup_scope
             ? const_cast<Scope*>(node.ordinary_lookup_scope) : here;
         req.kind = LookupKind::Ordinary;
+        req.definition_context = !wrong_scope_for_this_name;
         // #798: this NameRef's own TU is the asking TU — more precise
         // than the starting scope, which is 0 (shared) whenever the
         // name is spelled directly at namespace scope.

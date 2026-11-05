@@ -1,0 +1,1 @@
+namespace N{inline namespace I{struct Q{static constexpr int value=42;};}int Q;int f(){return Q::value;}}int main(){return N::f();}

@@ -5486,6 +5486,7 @@ void apply_member_specializations(SymbolTable& st,
 
         if (const Node* sp =
                 semantics::splice_member_specialization(*class_tree, *ms.def)) {
+            const_cast<Node*>(sp)->is_concrete_member_specialization = true;
             spliced.push_back(sp);
         }
     }

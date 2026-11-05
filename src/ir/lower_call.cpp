@@ -2373,6 +2373,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             report_lowering_error(diag_loc(*n.children[0]), message);
         return placeholder(n, message);
     }
+    if (n.children[0] && diagnose_dependent_base_name(*n.children[0], true))
+        return placeholder(n, "unqualified dependent base call");
     // #2235 — the instance-body twin of the resolve walk's "too many
     // template arguments" verdict, reported only for a body that is
     // actually lowered (an unused eagerly-instantiated member is not).

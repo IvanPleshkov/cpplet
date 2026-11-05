@@ -11065,6 +11065,7 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     req.from_scope = path.size() == 1 && lookup_name->ordinary_lookup_scope
         ? const_cast<Scope*>(lookup_name->ordinary_lookup_scope) : scope;
     req.kind = LookupKind::Ordinary;
+    req.definition_context = path.size() == 1 && !is_global_qualified_name(callee);
     // #1242 — a leading `::` names the global namespace exactly: the
     // candidate set comes from THERE, never from the enclosing class
     // (where a member of the same name would hide it) or a block.

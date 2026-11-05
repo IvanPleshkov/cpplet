@@ -3110,6 +3110,8 @@ IrNodePtr Lowerer::constexpr_member_object(const Declaration& d,
 }
 
 IrNodePtr Lowerer::lower_name_ref(const Node& n) {
+    if (diagnose_dependent_base_name(n))
+        return placeholder(n, "unqualified dependent base member");
     if (!current_scope_) return placeholder(n, "no enclosing scope");
     // Phase-1 binding fast path: when `mark_dependent_names` already
     // captured a non-dependent Declaration on the NameRef, skip

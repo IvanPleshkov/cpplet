@@ -1520,6 +1520,33 @@ bool Lowerer::find_own_field(Class* cls, std::string_view name,
     return false;
 }
 
+// A lexical name cannot acquire a binding from a base which was
+// dependent at the definition. Calls get here after semantic ADL has run.
+bool Lowerer::diagnose_dependent_base_name(const Node& name, bool call) {
+    if (!current_class_ || !current_scope_ || constexpr_if_depth_ != 0
+        || name.kind != NodeKind::NameRef || name.is_global_qualified) return false;
+    bool dependent_base = false;
+    for (bool dep : current_class_->base_is_dependent) dependent_base |= dep;
+    if (!dependent_base) return false;
+    if (call && name.resolved_decl && name.resolved_decl->kind == DeclKind::Function) {
+        const Scope* owner = name.resolved_decl->owning_scope;
+        while (owner && owner->kind == ScopeKind::TemplateParams) owner = owner->parent;
+        if (owner && (owner->kind == ScopeKind::Namespace || owner->kind == ScopeKind::Global))
+            return false; // the dependent call found a free function through ADL
+    }
+    LookupRequest req;
+    req.path = {name.text};
+    req.from_scope = current_scope_;
+    req.tu = name.tu_index;
+    req.definition_context = true;
+    if (!lookup(st_, req).dependent_base_only) return false;
+    const std::string message = "unqualified name '" + std::string(name.text)
+        + "' is not visible in the template definition (member of a dependent base)";
+    if (deleted_call_reported_.insert(NodeKey{&name}).second)
+        report_lowering_error(diag_loc(name), message);
+    return true;
+}
+
 // #1940 r2 — see the declaration. A field is VISIBLE when `cls` owns
 // it or it is reached through one of `cls`'s NON-dependent base edges;
 // it is HIDDEN when it exists only below a dependent edge of `cls`. Depth-bounded like every hierarchy walk here.

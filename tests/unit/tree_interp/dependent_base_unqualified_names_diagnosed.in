@@ -1,0 +1,16 @@
+// ILL-FORMED: [temp.dep]/3 — unqualified lookup never examines the dependent base B<T>;
+// each use needs `this->`.
+template<class T> struct Fn { T k; T operator()(T a) const { return k + a; } };
+template<class T> struct B { Fn<T> fn{40}; T x = 40; T g() { return 40; } };
+template<class T> struct D : B<T> {
+  T f1() { return fn(2); }   // data member of class type, called
+  T f2() { return x + 2; }   // data member
+  T f3() { return g() + 2; } // member function
+};
+int main() {
+  D<int> d;
+  if (d.f2() != 42) return 50;
+  if (d.f3() != 42) return 51;
+  if (d.f1() != 42) return 52;
+  return 42;
+}

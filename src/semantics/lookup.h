@@ -26,6 +26,9 @@ struct LookupRequest {
     std::vector<std::string_view> path;   // 1 entry = unqualified
     Scope* from_scope = nullptr;
     LookupKind kind = LookupKind::Ordinary;
+    // Unqualified lookup in a definition does not examine bases that
+    // were dependent in its class pattern. Qualified suffixes do.
+    bool definition_context = false;
     // #798 — which translation unit is asking (`NodePayload::tu_index`
     // of the node being resolved), so that TU-local names (unnamed
     // namespace members, file-scope `static`, namespace aliases) merged
@@ -42,6 +45,9 @@ struct LookupRequest {
 struct LookupResult {
     std::vector<const Declaration*> candidates;
     bool is_ambiguous = false;
+    // A definition-context miss that ordinary member lookup would find
+    // only in an excluded dependent base. Calls still require ADL.
+    bool dependent_base_only = false;
 
     bool found_any() const { return !candidates.empty(); }
     // Predicates the Ambiguous-resolver uses to pick an interpretation.

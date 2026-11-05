@@ -1,0 +1,7 @@
+// #2352
+namespace ns { struct B { int v = 7; }; }
+struct M {
+    int ns() { return 1; }
+    int f() { ns::B b; ns::B* p = &b; return p->v + ns() * 0; }
+};
+int main() { M m; return m.f() == 7 ? 42 : 50; }

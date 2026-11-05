@@ -2205,6 +2205,7 @@ private:
     // a class no instantiator stamped (every non-template).
     // lower_class_init.cpp.
     bool unqualified_field_only_in_dependent_bases(std::string_view name);
+    bool diagnose_dependent_base_name(const Node& name, bool call = false);
 
     // Synthesise `Block(
     //     VarDecl(__il_arr),

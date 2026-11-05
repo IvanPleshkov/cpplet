@@ -1193,6 +1193,9 @@ struct NodePayload {
     // PROVED non-viable, in an INSTANCE body (where the walk records no
     // verdict). Lowered as an error under the same body-use ownership as
     // the two flags above — and never re-picked by name.
+    // A member explicitly specialized for a concrete class instance has
+    // a concrete definition context, even if the primary had dependent bases.
+    bool is_concrete_member_specialization = false;
     bool call_proven_unviable = false;
     // Proven operator ambiguity; diagnosed when its body is used.
     bool operator_proven_ambiguous = false;
