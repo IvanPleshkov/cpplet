@@ -1,7 +1,7 @@
 #pragma once
 
 struct Node;
-class Scope;
+struct Scope;
 class SymbolTable;
 class Diagnostics;
 

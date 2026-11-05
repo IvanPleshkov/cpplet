@@ -1,0 +1,1 @@
+struct A{int operator+=(int){return 50;}};struct B{int operator+=(int){return 51;}};struct D:A,B{};template<class T>int g(T&t){if constexpr(false)return t+=1;return 42;}int main(){D d;return g(d);}

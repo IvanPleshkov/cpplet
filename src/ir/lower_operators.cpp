@@ -1366,6 +1366,12 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
 
 
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
+    if (n.operator_proven_ambiguous && constexpr_if_depth_ == 0) {
+        const std::string message = "call to overloaded operator is ambiguous";
+        if (deleted_call_reported_.insert(NodeKey{&n}).second)
+            report_lowering_error(diag_loc(n), message);
+        return placeholder(n, message);
+    }
     if (n.children.size() < 2) return placeholder(n, "binary-op missing parts");
     // Overload-resolved class operator (e.g. defaulted `<=>` derives
     // `<` / `==` / …): route through a regular `Call` to the picked

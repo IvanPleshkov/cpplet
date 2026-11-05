@@ -17,6 +17,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
+#include "semantics/object_class.h"
 #include "semantics/ref_binding.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
@@ -2102,7 +2103,10 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              SymbolTable& st,
                              const Scope* scope,
                              const ProbeRefShape* source,
-                             bool ranking = false) {
+                             bool ranking = false,
+                             const Declaration** selected = nullptr) {
+    if (selected) *selected = nullptr;
+    const Declaration* winner = nullptr;
     const Declaration* target_cls = &target_cls_ref;
     int best_usable = kRankIncompat, n_best_usable = 0;
     int best_deleted = kRankIncompat;
@@ -2254,14 +2258,18 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
             } else if (best_usable == kRankIncompat || score < best_usable) {
                 best_usable = score;
                 n_best_usable = 1;
+                winner = d;
             } else if (score == best_usable) {
                 ++n_best_usable;
             }
         }
     }
     if (!source) return false;
-    return best_usable != kRankIncompat && n_best_usable == 1
+    const bool usable = best_usable != kRankIncompat && n_best_usable == 1
         && (best_deleted == kRankIncompat || best_usable < best_deleted);
+    // A primary template alone is not a specialization identity.
+    if (usable && selected && winner && !winner->is_template) *selected = winner;
+    return usable;
 }
 
 // Check user-defined conversion paths between `arg_type` and
@@ -7213,6 +7221,18 @@ bool spec_args_match(const Declaration& spec, const Node& explicit_args, const t
     return true;
 }
 
+// Method ref-qualifier from the FuncDef's punct_id (recorded by the
+// parser): Amp = `&`, LogicalAnd = `&&`, else none. CB-162.
+enum class MemberRefQual { None, Lvalue, Rvalue };
+MemberRefQual member_ref_qual(const Declaration* d) {
+    if (!d || !d->ast_node) return MemberRefQual::None;
+    if (d->ast_node->punct_id == PunctuatorId::Amp) return MemberRefQual::Lvalue;
+    if (d->ast_node->punct_id == PunctuatorId::LogicalAnd) {
+        return MemberRefQual::Rvalue;
+    }
+    return MemberRefQual::None;
+}
+
 // #2043 — the IMPLICIT OBJECT ARGUMENT of a member call
 // ([over.match.funcs]/4-5): the receiver's cv and value category. A
 // member-call ranker hands it to `pick_best`, which ranks it as the
@@ -7248,6 +7268,18 @@ bool is_ctor_decl(const Declaration& d) {
     return n && (n->kind == NodeKind::CtorDef || n->kind == NodeKind::CtorDecl);
 }
 
+// [expr.type]/2: a non-class prvalue does not carry top-level cv from
+// its function's declared return type. Reference and class results keep it.
+const Node* conversion_call_result_type(const Node& declared, SymbolTable& st,
+                                       const Scope* scope) {
+    const Node* result = peel_type_alias_chain(&declared, st, scope, st.instance_registry());
+    const Node* core = ast_helpers::peel_cv(result);
+    if (core && (core->kind == NodeKind::BuiltinType || core->kind == NodeKind::PointerType
+        || core->kind == NodeKind::MemberPointerType
+        || enum_decl_of_type_node(core, true, st, scope))) return core;
+    return result;
+}
+
 PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
@@ -7255,7 +7287,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const Node* explicit_template_args = nullptr,
                       const InstanceRegistry* registry = nullptr,
                       PickProbe* probe = nullptr,
-                      const ObjectArg* object = nullptr) {
+                      const ObjectArg* object = nullptr,
+                      bool report_equal_sequences = false) {
     PickResult none;
     if (functions.empty()) return none;
     // time6 — one ranking, one spelling per node (canonical_name.h).
@@ -7494,6 +7527,59 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     std::vector<std::vector<int>> parameter_bindings(survivors.size());
     std::vector<std::vector<int>> binds(survivors.size());
     bool reference_comparison_refined = false;
+    struct UserSequence {
+        const Declaration* conversion = nullptr;
+        int second_rank = kRankIncompat;
+        NodePtr result_type;
+        const Declaration* target_class = nullptr;
+        bool target_reference = false;
+    };
+    std::vector<std::vector<UserSequence>> user_sequences(survivors.size());
+    for (std::size_t k = 0; k < survivors.size(); ++k) {
+        const Candidate& c = survivors[k];
+        user_sequences[k].resize(c.ranks.size());
+        if (c.ranks.size() != args.size() + object_offset
+            || pack_position(*c.decl) != SIZE_MAX || !c.decl->ast_node) continue;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (c.ranks[i + object_offset] != kRankUserConversion
+                || !args[i] || !cached_arg_types[i]) continue;
+            const Node* pt = param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
+            if (!pt) continue;
+            NodePtr substituted;
+            if (c.is_template) {
+                auto sub = substitute(*pt, c.mapping, c.pack_mapping, st.target_info());
+                if (!sub.ok || !sub.tree) continue;
+                substituted = std::move(sub.tree);
+                pt = substituted.get();
+            }
+            pt = peel_type_alias_chain(pt, st, c.decl->owning_scope, registry);
+            if (!pt) continue;
+            const Node& at = *cached_arg_types[i];
+            const Declaration* from = class_decl_for_type(at, st, scope, registry);
+            const Declaration* to = class_decl_for_type(*pt, st, c.decl->owning_scope, registry);
+            const auto cat = arg_category(*args[i], &at, st, scope);
+            if (cat == refbind::Category::Unknown) continue;
+            UserSequence& seq = user_sequences[k][i + object_offset];
+            const ProbeRefShape ps = probe_ref_shape(*pt);
+            seq.target_class = to;
+            seq.target_reference = ps.is_ref;
+            (void)user_conversion_exists(at, from, *pt, to, st, scope,
+                cat == refbind::Category::LValue, (top_cv_quals(at) & kCvConst) != 0,
+                ps.is_ref && !ps.is_rvalue_ref && !ps.is_const, false,
+                &seq.conversion, false, &seq.second_rank);
+            if (seq.conversion && seq.conversion->ast_node) {
+                const Node& conv = *seq.conversion->ast_node;
+                const Node* result = (conv.kind == NodeKind::CtorDef || conv.kind == NodeKind::CtorDecl)
+                    ? refbind::peel_ref_and_cv(pt)
+                    : (conv.children.empty() ? nullptr : conv.children[0].get());
+                if (result) {
+                    result = conversion_call_result_type(*result, st, seq.conversion->owning_scope);
+                    if (result) seq.result_type = deep_copy(*result);
+                }
+            }
+        }
+    }
+
     for (std::size_t k = 0; k < survivors.size(); ++k) {
         const Candidate& c = survivors[k];
         if (c.ranks.size() != args.size() + object_offset
@@ -7502,8 +7588,9 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         reference_quals[k].assign(c.ranks.size(), 0);
         parameter_bindings[k].assign(c.ranks.size(), 0);
         for (std::size_t i = 0; i < args.size(); ++i) {
+            const UserSequence& sequence = user_sequences[k][i + object_offset];
             if (!args[i] || !cached_arg_types[i]
-                || c.ranks[i + object_offset] > kRankCvAdjust) continue;
+                || (c.ranks[i + object_offset] > kRankCvAdjust && !sequence.result_type)) continue;
             const Node* pt = param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
             if (!pt) continue;
             NodePtr substituted;
@@ -7523,9 +7610,16 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             }
             parameter_bindings[k][i + object_offset] = 2;
             if (pt->children.empty() || !pt->children[0]) continue;
-            const Node& at = *cached_arg_types[i];
+            const Node& at = sequence.result_type ? *sequence.result_type : *cached_arg_types[i];
+            refbind::Category category = arg_category(*args[i], &at, st, scope);
+            if (sequence.result_type) {
+                const auto result = value_category::return_type_category(&at);
+                category = result == value_category::OpCallCategory::LValue ? refbind::Category::LValue
+                    : result == value_category::OpCallCategory::XValue ? refbind::Category::XValue
+                    : refbind::Category::PRValue;
+            }
             const refbind::Result binding = refbind::ref_binding(
-                at, top_cv_quals(at), arg_category(*args[i], &at, st, scope),
+                at, top_cv_quals(at), category,
                 *pt, st, scope, c.decl->owning_scope, true);
             if (binding.verdict == refbind::Verdict::ViaTemporary)
                 parameter_bindings[k][i + object_offset] = 3;
@@ -7669,8 +7763,59 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         int x = survivors[a].ranks[pos], y = survivors[b].ranks[pos];
         const int old_order = x == y ? 0 : (x < y ? -1 : 1);
         if (x == kNoObjectIcs || y == kNoObjectIcs) return 0;
-        const bool ax = !identity_refs[a].empty() && identity_refs[a][pos];
-        const bool bx = !identity_refs[b].empty() && identity_refs[b][pos];
+        const bool both_user = x == kRankUserConversion && y == kRankUserConversion;
+        if (both_user) {
+            const UserSequence& as = user_sequences[a][pos];
+            const UserSequence& bs = user_sequences[b][pos];
+            // [over.ics.rank]/3.3: different user conversions cannot be
+            // ordered by the reference binding of their result.
+            if (!as.conversion || !bs.conversion) return 0;
+            reference_comparison_refined = true;
+            if (as.conversion != bs.conversion) return 0;
+            // Preserve exact-match qualification refinements; numerical
+            // conversion sub-bands still belong to a single standard rank.
+            const Scope* result_scope = as.conversion->owning_scope;
+            const Node* result = as.result_type
+                ? list_type_core(as.result_type.get(), st, result_scope, registry) : nullptr;
+            const bool numeric = result && (result->kind == NodeKind::BuiltinType
+                || enum_decl_of_type_node(result, true, st, result_scope));
+            x = numeric && as.second_rank >= kRankPromotion
+                ? (as.second_rank / 10) * 10 : as.second_rank;
+            y = numeric && bs.second_rank >= kRankPromotion
+                ? (bs.second_rank / 10) * 10 : bs.second_rank;
+            if (as.target_class && bs.target_class && as.target_class != bs.target_class) {
+                if (semantics::derived_to_base_convertible(as.target_class, bs.target_class)) return -1;
+                if (semantics::derived_to_base_convertible(bs.target_class, as.target_class)) return 1;
+            }
+            // Slicing to B and binding const B& from the same D result
+            // have indistinguishable derived-to-base sequences. The cv
+            // preference only compares two reference bindings to B.
+            if (as.target_class && as.target_class == bs.target_class
+                && as.target_reference != bs.target_reference
+                && x >= kRankConversion && x < kRankUserConversion
+                && y >= kRankConversion && y < kRankUserConversion)
+                x = y = kRankConversion;
+        }
+        if (object && pos == 0) {
+            const Declaration* ad = survivors[a].decl;
+            const Declaration* bd = survivors[b].decl;
+            const unsigned aq = (ad->is_const_method ? 1u : 0u)
+                | (ad->ast_node && ad->ast_node->is_volatile_method ? 2u : 0u);
+            const unsigned bq = (bd->is_const_method ? 1u : 0u)
+                | (bd->ast_node && bd->ast_node->is_volatile_method ? 2u : 0u);
+            if (aq != bq && (aq & ~bq) && (bq & ~aq)) {
+                reference_comparison_refined = true;
+                const auto ar = member_ref_qual(ad), br = member_ref_qual(bd);
+                if (object->is_rvalue && ar != br
+                    && ar != MemberRefQual::None && br != MemberRefQual::None)
+                    return ar == MemberRefQual::Rvalue ? -1 : 1;
+                return 0;
+            }
+        }
+        const bool ax = !identity_refs[a].empty() && identity_refs[a][pos]
+            && (both_user || survivors[a].ranks[pos] != kRankUserConversion);
+        const bool bx = !identity_refs[b].empty() && identity_refs[b][pos]
+            && (both_user || survivors[b].ranks[pos] != kRankUserConversion);
         if (ax && bx) {
             const unsigned aq = reference_quals[a][pos], bq = reference_quals[b][pos];
             x = y = kRankExact;
@@ -7800,13 +7945,13 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         if (cwinner != SIZE_MAX) {
             return make_concrete(survivors[cwinner]);
         }
-        if (reference_comparison_refined && probe) {
+        if ((reference_comparison_refined || report_equal_sequences) && probe) {
             bool unconstrained = true;
             for (std::size_t k : user_written)
                 unconstrained &= !survivors[k].decl->constraint_expr;
             if (unconstrained) {
                 probe->ambiguous = true;
-                probe->reference_ambiguity = true;
+                probe->reference_ambiguity = reference_comparison_refined;
                 return none;
             }
         }
@@ -9326,10 +9471,49 @@ const Node* verdict_class_body(const Declaration& cls) {
     return nullptr;
 }
 
+std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
+        SymbolTable& st, const InstanceRegistry* registry) {
+        std::vector<const Declaration*> out(cd->bases.begin(),
+                                            cd->bases.end());
+        if (cd->template_decl_node || !cd->ast_node
+            || cd->ast_node->kind != NodeKind::ClassDecl) {
+            return out;
+        }
+        std::vector<const Node*> specs;
+        for (const auto& c : cd->ast_node->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::BaseSpec) {
+                specs.push_back(c.get());
+            } else if (c->kind == NodeKind::BaseSpecList) {
+                for (const auto& bs : c->children) {
+                    if (bs && bs->kind == NodeKind::BaseSpec) {
+                        specs.push_back(bs.get());
+                    }
+                }
+            }
+        }
+        if (specs.size() != out.size()) return out;
+        const Scope* inner = ::class_scope_of(*cd);
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (!out[i] || !out[i]->template_decl_node) continue;
+            const Node* spec = specs[i];
+            if (spec->children.empty() || !spec->children[0]) continue;
+            const Declaration* inst = class_decl_for_type(
+                *spec->children[0], st, inner ? inner : cd->introduced_scope,
+                registry);
+            if (inst && inst != cd && !inst->template_decl_node
+                && inst->introduced_scope) {
+                out[i] = inst;
+            }
+        }
+        return out;
+    }
+
 // Every base specifier of `cls` resolved to a complete non-template
 // class (`Declaration::bases` silently leaves out the ones it could not
 // resolve, so the count is compared against the written specifiers).
-bool verdict_bases_known(const Declaration& cls) {
+bool verdict_bases_known(const Declaration& cls,
+                         const std::vector<const Declaration*>* concrete = nullptr) {
     if (!cls.ast_node) return false;
     std::size_t specs = 0;
     for (const auto& c : cls.ast_node->children) {
@@ -9341,8 +9525,9 @@ bool verdict_bases_known(const Declaration& cls) {
             }
         }
     }
-    if (specs != cls.bases.size()) return false;
-    for (const Declaration* b : cls.bases) {
+    if (specs != (concrete ? concrete->size() : cls.bases.size())) return false;
+    for (const Declaration* b : (concrete ? *concrete
+            : std::vector<const Declaration*>(cls.bases.begin(), cls.bases.end()))) {
         if (!b || b->template_decl_node || !b->introduced_scope
             || !b->ast_node || b->ast_node->kind != NodeKind::ClassDecl) {
             return false;
@@ -9364,8 +9549,11 @@ bool verdict_is_closure_class(const Declaration* cls) {
                != LambdaPointerConversion::NotClosure;
 }
 
-bool class_has_no_conversion_function(const Declaration& cls, int depth) {
-    if (depth > 32 || !cls.introduced_scope || !verdict_bases_known(cls)) {
+bool class_has_no_conversion_function(const Declaration& cls, int depth,
+        SymbolTable* st = nullptr, const InstanceRegistry* registry = nullptr) {
+    const auto bases = st ? concrete_member_bases(&cls, *st, registry)
+        : std::vector<const Declaration*>(cls.bases.begin(), cls.bases.end());
+    if (depth > 32 || !cls.introduced_scope || !verdict_bases_known(cls, &bases)) {
         return false;
     }
     // review B2 — a captureless closure converts to a pointer to function
@@ -9376,7 +9564,15 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth) {
     const Node* body = verdict_class_body(cls);
     if (!body) return false;
     for (const auto& m : body->children) {
-        if (m && m->kind == NodeKind::TemplateDecl) return false;
+        if (m && m->kind == NodeKind::TemplateDecl) {
+            const Node* fn = template_wrapped_decl(*m);
+            if (!fn || (fn->kind != NodeKind::FuncDecl && fn->kind != NodeKind::FuncDef)
+                || fn->children.size() < 2 || !fn->children[1]) return false;
+            const Node& name = *fn->children[1];
+            if (name.kind != NodeKind::NameRef
+                && (name.kind != NodeKind::OperatorName
+                    || name.punct_id == PunctuatorId::Invalid)) return false;
+        }
     }
     for (const auto& kv : cls.introduced_scope->by_name) {
         if (kv.first.size() > 9 && kv.first.substr(0, 9) == "operator ") {
@@ -9385,8 +9581,8 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth) {
             }
         }
     }
-    for (const Declaration* b : cls.bases) {
-        if (!class_has_no_conversion_function(*b, depth + 1)) return false;
+    for (const Declaration* b : bases) {
+        if (!class_has_no_conversion_function(*b, depth + 1, st, registry)) return false;
     }
     return true;
 }
@@ -11159,18 +11355,6 @@ const Node& strip_cv_ref(const Node& t) {
     return *n;
 }
 
-// Method ref-qualifier from the FuncDef's punct_id (recorded by the
-// parser): Amp = `&`, LogicalAnd = `&&`, else none. CB-162.
-enum class MemberRefQual { None, Lvalue, Rvalue };
-MemberRefQual member_ref_qual(const Declaration* d) {
-    if (!d || !d->ast_node) return MemberRefQual::None;
-    if (d->ast_node->punct_id == PunctuatorId::Amp) return MemberRefQual::Lvalue;
-    if (d->ast_node->punct_id == PunctuatorId::LogicalAnd) {
-        return MemberRefQual::Rvalue;
-    }
-    return MemberRefQual::None;
-}
-
 // Value category of a method-call receiver expression (AST level):
 // true for an rvalue (prvalue/xvalue), false for an lvalue. Mirrors
 // the IR-layer `ast_receiver_is_rvalue`. CB-162.
@@ -12668,7 +12852,8 @@ void resolve_member_call(SymbolTable& st,
     // an lvalue). Recorded like #1394's refusals, drained only after
     // the resolve fixpoint converged, never in an uninstantiated body.
     if (object_known && !pick.concrete && !pick.template_decl
-        && g_record_unviable && g_template_body_depth == 0) {
+        && unviable_verdict_wanted() && g_template_body_depth == 0
+        && !g_requirement_depth && !g_verdict_mute_depth) {
         bool all_refused = true;
         for (const Declaration* d : member_fns) {
             if (!d || object_param_rank(*d, object) != kRankIncompat) {
@@ -12688,7 +12873,7 @@ void resolve_member_call(SymbolTable& st,
                 + (object.is_volatile ? " volatile" : "")
                 + (object.is_rvalue ? " (an rvalue)" : " (an lvalue)")
                 + " and no candidate's implicit object parameter binds it";
-            g_unviable_calls.push_back(std::move(rec));
+            record_or_stamp_unviable(method, method, std::move(rec.message));
         } else if (member_probe.ambiguous) {
             // #2043 r2 — the receiver's cv AND value category are KNOWN
             // and the ranker PROVED two candidates' conversion vectors
@@ -12705,7 +12890,7 @@ void resolve_member_call(SymbolTable& st,
                 + std::string(method_name_node->text)
                 + "' is ambiguous (the implicit object argument and the "
                   "arguments rank no candidate best)";
-            g_unviable_calls.push_back(std::move(rec));
+            record_or_stamp_unviable(method, method, std::move(rec.message));
         }
     }
     // refbind S4 — every candidate refused, each for a PROVEN reason:
@@ -13264,7 +13449,8 @@ const Declaration* try_member_operator(SymbolTable& st,
                                         const Scope* scope,
                                         std::string_view name,
                                         InstanceRegistry* registry = nullptr,
-                                        Diagnostics* diagnostics = nullptr) {
+                                        Diagnostics* diagnostics = nullptr,
+                                        PickProbe* outcome = nullptr) {
     if (args.empty()) return nullptr;
     // #971 — the registry is what lets `infer_type` name the receiver
     // class of a member call on a class-template INSTANCE, so a
@@ -13510,42 +13696,6 @@ const Declaration* try_member_operator(SymbolTable& st,
     // base instance through it, and keep the recorded base when that
     // does not resolve. A primary's own walk is unchanged (its
     // specifiers are dependent).
-    auto member_walk_bases = [&](const Declaration* cd) {
-        std::vector<const Declaration*> out(cd->bases.begin(),
-                                            cd->bases.end());
-        if (cd->template_decl_node || !cd->ast_node
-            || cd->ast_node->kind != NodeKind::ClassDecl) {
-            return out;
-        }
-        std::vector<const Node*> specs;
-        for (const auto& c : cd->ast_node->children) {
-            if (!c) continue;
-            if (c->kind == NodeKind::BaseSpec) {
-                specs.push_back(c.get());
-            } else if (c->kind == NodeKind::BaseSpecList) {
-                for (const auto& bs : c->children) {
-                    if (bs && bs->kind == NodeKind::BaseSpec) {
-                        specs.push_back(bs.get());
-                    }
-                }
-            }
-        }
-        if (specs.size() != out.size()) return out;
-        const Scope* inner = class_scope_of(cd);
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            if (!out[i] || !out[i]->template_decl_node) continue;
-            const Node* spec = specs[i];
-            if (spec->children.empty() || !spec->children[0]) continue;
-            const Declaration* inst = class_decl_for_type(
-                *spec->children[0], st, inner ? inner : cd->introduced_scope,
-                registry);
-            if (inst && inst != cd && !inst->template_decl_node
-                && inst->introduced_scope) {
-                out[i] = inst;
-            }
-        }
-        return out;
-    };
     auto collect_member_fns =
         [&](const Declaration* root,
             std::vector<const Declaration*>& out) {
@@ -13581,7 +13731,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                         out.push_back(d);
                     }
                 }
-                for (const Declaration* b : member_walk_bases(cd)) {
+                for (const Declaration* b : concrete_member_bases(cd, st, registry)) {
                     if (b && visited.insert(b).second) next.push_back(b);
                 }
             }
@@ -13708,8 +13858,10 @@ const Declaration* try_member_operator(SymbolTable& st,
     // through the tier partition.
     ObjectArg object;
     const bool object_known = expression_object_arg(*args[0], scope, object, &st);
+    PickProbe member_probe;
     PickResult pick = pick_best(member_fns, explicit_args, st, scope, nullptr,
-                                registry, nullptr, object_known ? &object : nullptr);
+                                registry, &member_probe, object_known ? &object : nullptr,
+                                outcome != nullptr);
     // When the full object cv/category is unknown, retain the older
     // type-only const tie-break. A known object was ranked above by
     // the same implicit-object rule as ordinary member calls (#2260).
@@ -13755,9 +13907,18 @@ const Declaration* try_member_operator(SymbolTable& st,
         std::vector<const Declaration*> from_inst;
         collect_member_fns(retry_root, from_inst);
         if (!from_inst.empty()) {
+            PickProbe instance_probe;
             PickResult inst_pick =
                 pick_best(from_inst, explicit_args, st, scope, nullptr, registry,
-                          nullptr, object_known ? &object : nullptr);
+                          &instance_probe, object_known ? &object : nullptr,
+                          outcome != nullptr);
+            member_probe = std::move(instance_probe);
+            // A concrete instance's proven ambiguity cannot fall back to
+            // a primary whose dependent bases collapsed to one candidate.
+            if (member_probe.ambiguous && !member_probe.undecided) {
+                pick = PickResult{};
+                tid_inst = retry_root;
+            }
             if (!object_known && !inst_pick.concrete && !inst_pick.template_decl
                 && from_inst.size() > 1) {
                 // Same const/non-const tie-break as above — the
@@ -13857,6 +14018,7 @@ const Declaration* try_member_operator(SymbolTable& st,
             }
         }
     }
+    if (outcome) *outcome = std::move(member_probe);
     if (pick.concrete) return pick.concrete;
     if (registry && diagnostics) {
         // For a templated member belonging to a class template (e.g.
@@ -14289,6 +14451,7 @@ void resolve_operator(SymbolTable& st,
                        const std::vector<const Node*>& args,
                        std::string_view name) {
     if (name.empty()) return;
+    op_node.operator_proven_ambiguous = false;
     // time7 — one memo of the operands' types for this site; every step
     // below that can instantiate or pin (`try_member_operator`,
     // `pick_best`, `materialise_pick`) is followed by an invalidation.
@@ -14312,8 +14475,9 @@ void resolve_operator(SymbolTable& st,
         && operand_is_class_typed(*args[1], st, scope, &registry);
     const Declaration* member_in_order = nullptr;
     bool member_in_order_is_free = false;
+    PickProbe member_probe;
     const Declaration* m = try_member_operator(st, args, scope, name,
-                                               &registry, &diagnostics);
+                                               &registry, &diagnostics, &member_probe);
     operand_type_memo_invalidate();
     // refbind S4 — a class assignment with no viable `operator=`.
     if (!m && name == "operator=" && op_node.punct_id == PunctuatorId::Assign) {
@@ -15086,6 +15250,32 @@ void resolve_operator(SymbolTable& st,
         return;
     }
     if (functions.empty()) {
+        // A compound assignment has no rewritten candidates. With no free
+        // candidates and no scalar conversion of the class receiver, the
+        // member set is the complete viable set, so its ambiguity is final.
+        bool compound = false;
+        switch (op_node.punct_id) {
+        case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
+        case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
+        case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign:
+            compound = true; break;
+        default: break;
+        }
+        if (compound && member_probe.ambiguous && !member_probe.undecided
+            && unviable_verdict_wanted() && !g_template_body_depth
+            && !g_requirement_depth && !g_verdict_mute_depth && !args.empty() && args[0]) {
+            NodePtr type = infer_type(*args[0], st, scope, &registry);
+            const Declaration* cls = type ? class_decl_for_type(*type, st, scope, &registry) : nullptr;
+            if (cls && class_has_no_conversion_function(*cls, 0, &st, &registry)) {
+                if (g_record_unviable)
+                    record_or_stamp_unviable(op_node, op_node,
+                        "call to '" + std::string(name) + "' is ambiguous");
+                else op_node.operator_proven_ambiguous = true;
+                return;
+            }
+        }
         if (!m) note_unviable_operator(op_node, args, name, functions, st,
                                        scope, &registry);
         try_rewritten();
@@ -18988,14 +19178,16 @@ bool user_conversion_exists(const Node& from_type,
                             bool to_lvalue_ref,
                             bool allow_explicit,
                             const Declaration** selected_conversion,
-                            bool ranking) {
+                            bool ranking,
+                            int* second_standard_rank) {
+    if (second_standard_rank) *second_standard_rank = kRankIncompat;
     if (selected_conversion) *selected_conversion = nullptr;
     if (from_cls && from_cls->kind == DeclKind::Type
         && from_cls->introduced_scope) {
         if (class_has_unfolded_operator_member(*from_cls)) return false;
         const Scope& cs = *from_cls->introduced_scope;
         const Scope* from_scope = scope ? scope : from_cls->owning_scope;
-        int best_band = -1, at_best = 0;
+        int best_band = -1, at_best = 0, best_tail = kRankIncompat;
         bool deleted_at_best = false;
         const Declaration* winner = nullptr;
         ObjectArg object;
@@ -19042,7 +19234,9 @@ bool user_conversion_exists(const Node& from_type,
                 if (fn.children.empty() || !fn.children[0]) continue;
                 const int obj = object_param_rank(*d, object);
                 if (obj == kRankIncompat) continue;
-                const Node& ret = *fn.children[0];
+                const Node* result = conversion_call_result_type(*fn.children[0], st, d->owning_scope);
+                if (!result) continue;
+                const Node& ret = *result;
                 if (d->is_explicit) {
                     const Node* rt = unwrap_type_for_probe(&ret);
                     const Node* tt = unwrap_type_for_probe(&to_type);
@@ -19108,6 +19302,7 @@ bool user_conversion_exists(const Node& from_type,
                     at_best = 1;
                     deleted_at_best = d->is_deleted;
                     winner = d;
+                    best_tail = r;
                 } else if (band == best_band) {
                     ++at_best;
                     deleted_at_best = deleted_at_best || d->is_deleted;
@@ -19122,7 +19317,8 @@ bool user_conversion_exists(const Node& from_type,
             const Declaration* owner = owner_scope ? owner_scope->owning_decl : nullptr;
             if (owner && owner != from_cls
                 && !semantics::derived_to_base_convertible(from_cls, owner)) return false;
-            if (selected_conversion) *selected_conversion = winner;
+            if (selected_conversion && !winner->is_template) *selected_conversion = winner;
+            if (second_standard_rank && !winner->is_template) *second_standard_rank = best_tail;
             return true;
         }
         if (at_best > 1) return false;
@@ -19134,7 +19330,9 @@ bool user_conversion_exists(const Node& from_type,
         src.is_ref = src_lvalue;
         src.is_const = src_const;
         if (converting_ctor_accepts(*to_cls, from_type,
-                                    st, to_scope, &src, ranking)) {
+                                    st, to_scope, &src, ranking, selected_conversion)) {
+            if (second_standard_rank && selected_conversion && *selected_conversion)
+                *second_standard_rank = kRankExact;
             return true;
         }
     }

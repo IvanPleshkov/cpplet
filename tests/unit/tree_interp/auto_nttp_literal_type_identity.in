@@ -1,0 +1,4 @@
+template<auto V> struct A { static constexpr int k = sizeof(V); };
+template<class X, class Y> struct same { static constexpr bool v = false; };
+template<class X> struct same<X, X> { static constexpr bool v = true; };
+int main(){ if (same<A<1>, A<1u>>::v) return 50; if (A<1L>::k != sizeof(long)) return 51; return 42; }

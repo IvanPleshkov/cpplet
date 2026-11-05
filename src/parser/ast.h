@@ -1194,6 +1194,8 @@ struct NodePayload {
     // verdict). Lowered as an error under the same body-use ownership as
     // the two flags above — and never re-picked by name.
     bool call_proven_unviable = false;
+    // Proven operator ambiguity; diagnosed when its body is used.
+    bool operator_proven_ambiguous = false;
     // #2240: on a RequiresExpr, the scope it is WRITTEN in (stamped by
     // build_scopes) — the context its requirements' access checks belong
     // to. A payload field, so every substituted copy keeps it.

@@ -1,0 +1,1 @@
+struct V{int f()const&{return 50;}int f()volatile&&{return 42;}};int main(){return V{}.f();}

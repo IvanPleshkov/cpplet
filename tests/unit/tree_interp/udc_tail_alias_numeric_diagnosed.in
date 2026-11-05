@@ -1,0 +1,1 @@
+using I=int;struct C{operator I(){return 1;}};int f(long){return 42;}int f(unsigned){return 50;}int main(){C c;return f(c);}

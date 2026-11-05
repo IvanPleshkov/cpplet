@@ -1,0 +1,1 @@
+enum E{e};struct C{operator E(){return e;}};int f(long){return 42;}int f(double){return 50;}int main(){C c;return f(c);}

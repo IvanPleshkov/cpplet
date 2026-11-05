@@ -1,0 +1,3 @@
+template<class T> struct Base { T v{}; template<class U> Base& operator=(U u) { v = T(u) * 2; return *this; } };
+struct N : Base<int> { using Base<int>::operator=; };
+int main() { N n; n = 4; if (n.v != 8) return 50; return 42; }

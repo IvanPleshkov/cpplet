@@ -1,0 +1,1 @@
+struct V{int f()const{return 42;}int f()volatile{return 50;}};template<class T>int g(T&t){return t.f();}int main(){V v;return g(v);}

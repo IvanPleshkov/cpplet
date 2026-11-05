@@ -1,3 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "compound-assign: child didn't lower" (at 13:9)
-  #0 operator<int> (owner=DT<long int>) called from 19:17
-  #1 main called from <entry>
+<unknown>:19:17: error: call to 'operator+=' is ambiguous

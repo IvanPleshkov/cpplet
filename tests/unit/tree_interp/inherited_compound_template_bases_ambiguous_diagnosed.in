@@ -1,0 +1,11 @@
+template<class T> struct B {
+    long acc = 0;
+    template<class U> B& operator+=(U u) { acc += long(u); return *this; }
+    long nsz() const { return long(sizeof(T)); }
+};
+template<class T> struct DT : B<char>, B<T> {};
+int main() {
+    DT<long> t;
+    t += 1;                  // ill-formed: operator+= found in B<char> and B<long>
+    return 42;
+}

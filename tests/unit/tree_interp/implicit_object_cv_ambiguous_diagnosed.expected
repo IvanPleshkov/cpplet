@@ -1,0 +1,1 @@
+<unknown>:1:87: error: call to member function 'g' is ambiguous (the implicit object argument and the arguments rank no candidate best)

@@ -1,0 +1,4 @@
+template<class T> struct A { T a = 1; template<class U> T fa(U u) { return a + T(u); } };
+template<class T> struct V : virtual A<T> {};  template<class T> struct W : virtual A<T> {};
+template<class T> struct X : V<T>, W<T> {};
+int main() { X<long> x; if (x.fa(4) != 5) return 50; return 42; }

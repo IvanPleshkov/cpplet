@@ -1,0 +1,3 @@
+template<class T> struct A { T a = 1; template<class U> T fa(U u) { return a + T(u); } };
+template<class T> struct B : A<T> {};  template<class T> struct C : B<T> {};  struct E : C<long> {};
+int main() { E e; if (e.fa(1) != 2) return 50; return 42; }

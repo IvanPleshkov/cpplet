@@ -1,0 +1,1 @@
+struct C{operator long()const{return 1;}operator int()const{return 2;}};int f(long&&){return 50;}int f(const int&){return 51;}int main(){C c;return f(c);}

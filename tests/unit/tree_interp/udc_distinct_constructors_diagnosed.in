@@ -1,0 +1,1 @@
+struct P{};struct O{O(const P&){}};struct Q{Q(const P&){}};int f(O&&){return 50;}int f(const Q&){return 51;}int main(){P p;return f(p);}

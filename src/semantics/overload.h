@@ -364,7 +364,10 @@ ReferenceParamAnswer reference_param_binding(const Node& param_ref,
 // class Declarations of the cv/ref-stripped sides (null when that side
 // is not a class). `to_lvalue_ref`: To is a non-const `to_type&`, bound
 // only by a conversion function returning an lvalue reference. Shares
-// the converting-ctor statement with overload ranking. overload.cpp.
+// the converting-ctor statement with overload ranking. When requested, a
+// unique non-template winner supplies its declaration identity and second
+// standard conversion rank; unknown/template identities remain null.
+// Ranking-only viability does not produce this metadata. overload.cpp.
 bool user_conversion_exists(const Node& from_type,
                             const Declaration* from_cls,
                             const Node& to_type,
@@ -376,7 +379,8 @@ bool user_conversion_exists(const Node& from_type,
                             bool to_lvalue_ref,
                             bool allow_explicit = false,
                             const Declaration** selected_conversion = nullptr,
-                            bool ranking = false);
+                            bool ranking = false,
+                            int* second_standard_rank = nullptr);
 
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it
