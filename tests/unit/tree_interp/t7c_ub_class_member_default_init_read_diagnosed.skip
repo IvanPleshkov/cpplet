@@ -1,0 +1,1 @@
+#2300 T7c — class objects are still host cells, and their default-initialised members are zero cells (0, as on base); this read traps once classes are bytes with init bits. Delete this file and bless the golden in T7c.

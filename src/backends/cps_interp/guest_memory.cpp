@@ -158,8 +158,16 @@ public:
                      "reference member has a byte form)");
             }
             for (const GuestMemory::CellLeaf& l : sp.leaves) {
+                const std::uint64_t lo = o + static_cast<std::uint64_t>(l.off);
+                // Invariant: between accesses the object's member bytes
+                // hold neither a value nor a pointer's provenance (the
+                // install cleared both, every undo() clears both again).
+                if (l.type->kind == TypeKind::Pointer && b.prov_at(lo) != 0)
+                    fail("internal: stale provenance under a live placed "
+                         "object's pointer member (an access did not undo "
+                         "its spill)");
                 if (l.cell->is_indeterminate()) continue;
-                gm.encode(b, o + static_cast<std::uint64_t>(l.off), l.type, *l.cell, fail);
+                gm.encode(b, lo, l.type, *l.cell, fail);
             }
             spills_.push_back(sp);
         }

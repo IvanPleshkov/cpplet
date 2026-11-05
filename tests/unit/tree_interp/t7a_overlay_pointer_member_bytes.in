@@ -1,0 +1,26 @@
+// #2300 T7a review round 4 — the bytes of a live placed object's POINTER
+// member, read twice. Each access spills the object into its storage and
+// undoes the spill afterwards; the undo must also clear the pointer's
+// provenance (mutant M24 kept it, and the second access then found a
+// stale provenance under the member: an internal trap).
+// g++ / clang (-m64, -m32): 42.
+#include <new>
+#include <cstdint>
+#include <cstring>
+struct Q { int* p; int k; };
+int main() {
+    int x = 7;
+    unsigned char* buf = new unsigned char[sizeof(Q)];
+    Q* q = new (buf) Q{&x, 3};
+    std::uintptr_t want = reinterpret_cast<std::uintptr_t>(q->p);
+    unsigned char first[sizeof(int*)];
+    for (unsigned i = 0; i < sizeof(int*); ++i) first[i] = buf[i];
+    std::uintptr_t got = 0;
+    std::memcpy(&got, first, sizeof got);
+    if (got != want) return 50;                    // 50: a pointer's bytes = its address
+    for (unsigned i = 0; i < sizeof(int*); ++i)
+        if (buf[i] != first[i]) return 51;         // 51: the second read agrees
+    if (*q->p != 7 || q->k != 3) return 52;        // 52: the object is intact
+    delete[] buf;
+    return 42;
+}

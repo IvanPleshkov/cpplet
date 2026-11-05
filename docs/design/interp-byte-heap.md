@@ -286,6 +286,14 @@ allows copying an indeterminate value through `unsigned char` /
 indeterminate register value that a store propagates and every other use
 traps on.
 
+Second known limitation until T7c: the uninitialised-read trap covers
+SCALAR objects in bytes only. A default-initialised member of ANY class
+object (heap `new S`, local `S s;`, `new (buf) S` into a local or a heap
+buffer) is a host cell that starts as a zero cell, so reading it yields
+0 and does not trap, as on the base (review round 4, e01–e04).
+`t7c_ub_class_member_default_init_read_diagnosed` pins the trap T7c owes;
+it is skipped on #2300 T7c until then.
+
 ### 1.10 `CPPLET_HEAP_POISON`
 
 The knob marks freed CELLS indeterminate so a use after free of a cell
@@ -348,7 +356,14 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   (`t7a_ub_overlay_invalid_bool_diagnosed`). After the access, only the
   members' value bytes go back to uninitialised: a byte the program wrote
   into the object's padding keeps its value, as memory does
-  (`t7a_overlay_long_double_padding`). Any other class traps "not
+  (`t7a_overlay_long_double_padding`). This does not hold for padding
+  INSIDE a member (x87 bytes 10–15 of a `long double`): the next spill
+  re-encodes the whole member and wipes such a byte, so it then reads
+  as uninitialised (#2377; g++ 42, cpplet traps). The undo also clears
+  a pointer member's provenance. The next spill checks that it did,
+  which kills mutant M24 (`t7a_overlay_pointer_member_bytes`). A member
+  the program never initialised (`new (buf) S`) is a zero cell, not
+  uninitialised bytes (§1.9). Any other class traps "not
   observable yet", and so does one with a bit-field, a union or a
   reference member: its byte form waits for T7c
   (`t7a_ub_overlay_nontrivial_*`, `t7a_ub_bitfield_overlay_bytes_diagnosed`).
@@ -502,7 +517,11 @@ cross-checked with g++ and clang at -m64 and -m32, mutation-checked live.
 - **Red → green.** #2065's probe (4, not 0), `offsetof` agreement with a
   `char*` walk, union punning with real overlap, a member pointer's bytes
   (the offset; −1 null), `new S[2]` with a destructor: the cookie's count
-  read by `delete[]`, #2347's repro.
+  read by `delete[]`, #2347's repro,
+  `t7c_ub_class_member_default_init_read_diagnosed` (a default-initialised
+  member of `new S` traps instead of reading 0: delete its `.skip`,
+  bless the golden; the local and placement forms of review round 4's
+  e02–e04 follow with it), #2377's repro (padding inside a member kept).
 
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
@@ -577,6 +596,8 @@ Added by the review rounds (same contract):
 | `t7a_ub_bitfield_overlay_bytes_diagnosed`, `t7a_ub_bitfield_cell_memcpy_diagnosed` (round 3) | a bit-field class has no byte form before T7c, on both byte-image paths (round 2: 90 / 70 where g++ says 95 / 79) |
 | `t7a_ub_overlay_invalid_bool_diagnosed` (round 3) | an invalid `bool` written into a live object reports itself, not "indeterminate" |
 | `t7a_ub_overlay_member_bytes_after_dtor_diagnosed` (round 3) | after `p->~P()` the member bytes an access spilled read as uninitialised (mutant M17) |
+| `t7a_overlay_pointer_member_bytes` (round 4) | a live object's pointer member read as bytes twice: its address both times, and no stale provenance after an access (mutant M24) |
+| `t7c_ub_class_member_default_init_read_diagnosed` (round 4, skipped on #2300 T7c) | T7c's red → green: a default-initialised class member's read traps |
 
 `__is_trivially_copyable` itself misclassifies three shapes the byte path
 gets right (a deleted copy constructor, a member's user destructor, a user
