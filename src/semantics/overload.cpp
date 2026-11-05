@@ -8929,10 +8929,19 @@ void drop_forward_redeclarations(
         }
     }
     std::vector<const Declaration*> cache_input = functions;
-    auto same_parameters = [ti](const Declaration* a, const Declaration* b) {
-        const auto* identity = ti && external_c_function(a, ti) && external_c_function(b, ti)
+    auto identity_target = [ti](const Declaration* a, const Declaration* b) {
+        const Scope* sa = function_namespace_owner(a);
+        const Scope* sb = function_namespace_owner(b);
+        // Namespace aliases and type aliases may spell a redeclaration's
+        // parameter differently. Compare their shared canonical identity
+        // within one namespace, or across namespaces for an external C
+        // function. Distinct C++ namespace entities must remain separate.
+        return ti && ((sa && sa == sb)
+                      || (external_c_function(a, ti) && external_c_function(b, ti)))
             ? ti : nullptr;
-        return function_param_lists_equal(a, b, identity);
+    };
+    auto same_parameters = [&identity_target](const Declaration* a, const Declaration* b) {
+        return function_param_lists_equal(a, b, identity_target(a, b));
     };
     // For each candidate, find a sibling that:
     //   - has the same name (already true by lookup)
@@ -9029,7 +9038,7 @@ void drop_forward_redeclarations(
     // across declarations ([dcl.fct.default]/4), so they move to the
     // survivor before the loser goes, exactly as the forward-
     // declaration arm does.
-    auto same_return_type = [ti](const Declaration* a,
+    auto same_return_type = [&identity_target](const Declaration* a,
                                 const Declaration* b) -> bool {
         if (!a->ast_node || !b->ast_node) return false;
         if (a->ast_node->children.empty()
@@ -9040,7 +9049,8 @@ void drop_forward_redeclarations(
         if (!ra) return true;
         const auto ma = tparam_index_map(a);
         const auto mb = tparam_index_map(b);
-        return (ti && external_c_function(a, ti) && external_c_function(b, ti)
+        const auto* ti = identity_target(a, b);
+        return (ti && !a->is_template && !b->is_template
                 && same_canonical_type(*ra, *rb, *ti))
             || types_equal_modulo_tparams(*ra, *rb, ma, mb)
             || equal_through_alias_template_hop(*ra, ma, *rb, mb)

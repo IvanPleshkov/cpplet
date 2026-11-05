@@ -1,0 +1,1 @@
+namespace N{struct X{X(int){}};} namespace Alias=N; namespace D{int f(const N::X&);int f(const Alias::X&){return 42;}} int main(){return D::f(0);}
