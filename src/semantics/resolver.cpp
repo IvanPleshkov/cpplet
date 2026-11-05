@@ -919,6 +919,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         LookupResult res =
             lookup_before_enumerator(st, req, lookup(st, req));
         if (res.found_any() && !res.is_ambiguous) {
+            if (!defining && !wrong_scope_for_this_name)
+                node.unqualified_lookup_bound_at_definition = true;
             if (!defining && !wrong_scope_for_this_name
                 && !node.ordinary_lookup_scope && res.candidates.size() > 1) {
                 bool namespace_functions = true;

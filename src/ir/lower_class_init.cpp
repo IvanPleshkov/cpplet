@@ -1524,7 +1524,8 @@ bool Lowerer::find_own_field(Class* cls, std::string_view name,
 // dependent at the definition. Calls get here after semantic ADL has run.
 bool Lowerer::diagnose_dependent_base_name(const Node& name, bool call) {
     if (!current_class_ || !current_scope_ || constexpr_if_depth_ != 0
-        || name.kind != NodeKind::NameRef || name.is_global_qualified) return false;
+        || name.kind != NodeKind::NameRef || name.is_global_qualified
+        || name.unqualified_lookup_bound_at_definition) return false;
     bool dependent_base = false;
     for (bool dep : current_class_->base_is_dependent) dependent_base |= dep;
     if (!dependent_base) return false;

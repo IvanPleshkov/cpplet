@@ -1196,6 +1196,10 @@ struct NodePayload {
     // A member explicitly specialized for a concrete class instance has
     // a concrete definition context, even if the primary had dependent bases.
     bool is_concrete_member_specialization = false;
+    // Successful lexical lookup before an expression is copied (notably
+    // a default argument). A later use cannot invalidate that binding by
+    // examining the caller's dependent bases.
+    bool unqualified_lookup_bound_at_definition = false;
     bool call_proven_unviable = false;
     // Proven operator ambiguity; diagnosed when its body is used.
     bool operator_proven_ambiguous = false;

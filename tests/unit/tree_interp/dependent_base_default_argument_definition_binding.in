@@ -1,0 +1,4 @@
+struct Root { static constexpr int value = 42; };
+template<class T> struct Base : Root { int get(int x = value) { return x; } };
+template<class T> struct Derived : Base<T> { int f() { return this->get(); } };
+int main() { Derived<int> d; return d.f(); }
