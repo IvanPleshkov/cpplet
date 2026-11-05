@@ -1431,7 +1431,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // code (docs/design/on-use-units.md), so an unused instance member
     // assigning such a type is not rejected.
     if (target && callable_select::is_deleted_function(target)
-        && target->name == "operator=") {
+        && n.punct_id == PunctuatorId::Assign) {
         if (IrNodePtr ref = refuse_deleted_assign(
                 n, *target, /*always_placeholder=*/false)) {
             return ref;

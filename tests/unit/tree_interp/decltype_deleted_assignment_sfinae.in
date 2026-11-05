@@ -1,0 +1,1 @@
+template<class...>using void_t=void;struct S{S& operator=(int)=delete;};template<class T>T&& dv();template<class T,class=void>struct A{static constexpr bool value=false;};template<class T>struct A<T,void_t<decltype(dv<T&>()=1)>>{static constexpr bool value=true;};int main(){return !A<S>::value?42:50;}

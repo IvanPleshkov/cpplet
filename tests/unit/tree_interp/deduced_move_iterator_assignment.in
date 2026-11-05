@@ -1,0 +1,3 @@
+#include <memory>
+#include <iterator>
+int main(){std::unique_ptr<int> a(new int(42)),b;auto mi=std::make_move_iterator(&a);b=*mi;return b?*b:50;}

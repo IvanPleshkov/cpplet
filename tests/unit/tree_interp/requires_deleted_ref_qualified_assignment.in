@@ -1,0 +1,1 @@
+struct S{S& operator=(int) & =delete;S&& operator=(int)&&{return static_cast<S&&>(*this);}};template<class T>concept C=requires(T t){t=2;};int main(){return !C<S>?42:50;}

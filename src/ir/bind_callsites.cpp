@@ -1326,7 +1326,41 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
     if (!target || n.punct_id != PunctuatorId::Assign) return target;
     if (n.children.size() < 2 || !n.children[0] || !n.children[1]) return target;
     Class* base_cls = target->owning_class;
-    if (!base_cls || target->name != "operator=") return target;
+    if (!base_cls) return target;
+    auto class_from = [&](const Node* probe) -> Class* {
+        while (probe && (probe->kind == NodeKind::ReferenceType
+                          || probe->kind == NodeKind::QualifiedType)) {
+            if (probe->children.empty() || !probe->children[0]) return nullptr;
+            probe = probe->children[0].get();
+        }
+        if (!probe) return nullptr;
+        TypePtr irt = lower_type(*probe);
+        return (irt && irt->kind == TypeKind::Struct) ? irt->class_def
+                                                      : nullptr;
+    };
+    // A by-value assignment template ties the implicitly declared copy
+    // or move assignment on the same-class argument. The non-template
+    // special member wins that tie, even if the template is deleted.
+    const Declaration* primary = n.resolved_decl ? n.resolved_decl->specialization_of : nullptr;
+    if (primary && primary->is_template && target->params.size() == 2
+        && target->params[1] && target->params[1]->type
+        && target->params[1]->type->kind == TypeKind::Struct
+        && target->params[1]->type->class_def == base_cls) {
+        NodePtr lhs = infer_type(*n.children[0], st_, current_scope_);
+        NodePtr rhs = infer_type(*n.children[1], st_, current_scope_);
+        if (lhs && rhs && class_from(lhs.get()) == base_cls && class_from(rhs.get()) == base_cls
+            && !value_category::is_cv_qualified_type(lhs.get(), KeywordId::Const, {})
+            && !value_category::is_cv_qualified_type(lhs.get(), KeywordId::Volatile, {})) {
+            std::vector<Function*> implicit;
+            for (Function* fn : base_cls->methods)
+                if (fn && fn->implicitly_declared && fn->name == "operator="
+                    && fn->owning_class == base_cls) implicit.push_back(fn);
+            Function* selected = nullptr;
+            if (semantic_assign_pick(implicit, *n.children[1], module_->types.struct_of(base_cls),
+                                     &selected) == 1) return selected;
+        }
+    }
+    if (target->name != "operator=") return target;
     // Cheap pre-gate: the redirect can only fire when the pinned
     // operator's class is used as a base somewhere in the module.
     // Keeps the two `infer_type` probes below off every ordinary
@@ -1345,17 +1379,6 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
     }
     if (!is_a_base) return target;
 
-    auto class_from = [&](const Node* probe) -> Class* {
-        while (probe && (probe->kind == NodeKind::ReferenceType
-                          || probe->kind == NodeKind::QualifiedType)) {
-            if (probe->children.empty() || !probe->children[0]) return nullptr;
-            probe = probe->children[0].get();
-        }
-        if (!probe) return nullptr;
-        TypePtr irt = lower_type(*probe);
-        return (irt && irt->kind == TypeKind::Struct) ? irt->class_def
-                                                      : nullptr;
-    };
     NodePtr lhs_t = infer_type(*n.children[0], st_, current_scope_);
     Class* recv_cls = lhs_t ? class_from(lhs_t.get()) : nullptr;
     if (!recv_cls || recv_cls == base_cls) return target;

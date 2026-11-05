@@ -11745,6 +11745,7 @@ bool unpinned_field_type_is_class(const Declaration& f, SymbolTable& st) {
 }
 
 const Node* declared_type_of(const Declaration* d) {
+    if (d && d->synthesized_type) return d->synthesized_type.get();
     if (!d || !d->ast_node) return nullptr;
     const Node& n = *d->ast_node;
     if ((n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl)
@@ -11752,6 +11753,20 @@ const Node* declared_type_of(const Declaration* d) {
         return n.children[0].get();
     }
     return nullptr;
+}
+
+// Requires-expression parameters are bound in a temporary evaluation scope,
+// so their expressions may have no declaration pin after substitution.
+const Declaration* object_name_decl(const Node& e, SymbolTable* st, const Scope* scope) {
+    if (e.resolved_decl) return e.resolved_decl;
+    if (!st || !scope || e.kind != NodeKind::NameRef) return nullptr;
+    LookupRequest req;
+    req.path.push_back(e.text);
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult result = lookup(*st, req);
+    if (result.is_ambiguous || result.candidates.size() != 1) return nullptr;
+    return result.candidates[0];
 }
 
 RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
@@ -11825,13 +11840,16 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         }
     }
     if (e.kind == NodeKind::NameRef) {
-        const Declaration* d = e.resolved_decl;
+        const Declaration* d = object_name_decl(e, st, scope);
         const Node* t = declared_type_of(d);
         if (pointee) return declared_receiver_cv(t, true, st);
         // #2076 — a data member whose class name is unpinned
         // (`std::vector<Ctrl> ctrl_;`) is proven a class by lookup.
         const bool plain_class = st && d && d->kind == DeclKind::Variable
-            && unpinned_field_type_is_class(*d, *st);
+            && (unpinned_field_type_is_class(*d, *st)
+                || ((d->synthesized_type
+                     || (d->ast_node && d->ast_node->kind == NodeKind::ParamDecl))
+                    && written_type_names_class(t, *st, d->owning_scope, 0)));
         const RecvCv own = plain_class ? RecvCv::NonConst
                                        : declared_receiver_cv(t, false, st);
         // A non-static data member named bare is `this->m`: its cv is
@@ -11973,7 +11991,7 @@ RecvCat receiver_value_category(const Node& e, SymbolTable* st,
             // A variable / parameter (of any reference type) or a data
             // member named bare is an lvalue; anything else is not
             // judged.
-            const Declaration* d = e.resolved_decl;
+            const Declaration* d = object_name_decl(e, st, scope);
             return d && d->kind == DeclKind::Variable ? RecvCat::LValue
                                                        : RecvCat::Unknown;
         }
@@ -13450,15 +13468,19 @@ const Declaration* try_member_operator(SymbolTable& st,
                                         std::string_view name,
                                         InstanceRegistry* registry = nullptr,
                                         Diagnostics* diagnostics = nullptr,
-                                        PickProbe* outcome = nullptr) {
+                                        PickProbe* outcome = nullptr,
+                                        const Declaration** selected = nullptr,
+                                        const InstanceRegistry* query_registry = nullptr) {
+    const InstanceRegistry* active_registry = registry ? registry : query_registry;
+    if (selected) *selected = nullptr;
     if (args.empty()) return nullptr;
-    // #971 — the registry is what lets `infer_type` name the receiver
+    // #971 — the active_registry is what lets `infer_type` name the receiver
     // class of a member call on a class-template INSTANCE, so a
     // prvalue receiver (`r.begin() == …`) reaches its class scope here
     // the same way an lvalue one does.
     NodePtr lhs_hold;
     const Node* lhs_type =
-        infer_type_memo(*args[0], st, scope, registry, lhs_hold);
+        infer_type_memo(*args[0], st, scope, active_registry, lhs_hold);
     if (!lhs_type) return nullptr;
     // Peel one ReferenceType / QualifiedType wrapper — `v = u` where
     // `v` is `vector<int>&` (an lvalue param) should still find
@@ -13528,7 +13550,7 @@ const Declaration* try_member_operator(SymbolTable& st,
     const Declaration* class_d = nullptr;
     Scope* lookup_from = const_cast<Scope*>(scope);
     const Declaration* concrete_receiver = has_nested_template_head(*probe)
-        ? class_decl_for_type(*probe, st, scope, registry) : nullptr;
+        ? class_decl_for_type(*probe, st, scope, active_registry) : nullptr;
     if (concrete_receiver && !concrete_receiver->is_template
         && !concrete_receiver->is_dependent
         && scope_pred::is_class(concrete_receiver->introduced_scope))
@@ -13629,6 +13651,16 @@ const Declaration* try_member_operator(SymbolTable& st,
             && probe->resolved_decl
             && probe->resolved_decl->kind == DeclKind::Type) {
             class_d = probe->resolved_decl;
+        }
+        if (!class_d && probe->kind == NodeKind::TemplateId) {
+            // A deduced return type may retain its declaration's bare
+            // template head (e.g. n::make() returns n::iterator<T>).
+            // Its pinned type identity survives at a use outside n.
+            concrete_receiver = class_decl_for_type(*probe, st, scope, active_registry);
+            if (concrete_receiver && !concrete_receiver->is_template
+                && !concrete_receiver->is_dependent
+                && scope_pred::is_class(concrete_receiver->introduced_scope))
+                class_d = concrete_receiver;
         }
         if (!class_d) return nullptr;
         if (class_d->introduced_scope) break;
@@ -13731,7 +13763,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                         out.push_back(d);
                     }
                 }
-                for (const Declaration* b : concrete_member_bases(cd, st, registry)) {
+                for (const Declaration* b : concrete_member_bases(cd, st, active_registry)) {
                     if (b && visited.insert(b).second) next.push_back(b);
                 }
             }
@@ -13745,7 +13777,7 @@ const Declaration* try_member_operator(SymbolTable& st,
     // `materialise_pick_with_outer` binds the winner into below.
     const Declaration* tid_inst = class_d == concrete_receiver
         && class_d->is_specialization ? class_d : nullptr;
-    // #805 — the same instance, found through the registry instead of
+    // #805 — the same instance, found through the active_registry instead of
     // the owning scope. See the note at its assignment below.
     const Declaration* registry_inst = nullptr;
     if (!tid_inst && probe->kind == NodeKind::TemplateId
@@ -13766,16 +13798,16 @@ const Declaration* try_member_operator(SymbolTable& st,
             // #805 — the scope-bucket probe above misses whenever the
             // receiver is spelled QUALIFIED (`std::map<int,int>`): the
             // canonical spelling then carries the `std::` prefix while
-            // the registry entry is keyed on the bare template name.
-            // Ask the registry directly, with the same bare-name retry
+            // the active_registry entry is keyed on the bare template name.
+            // Ask the active_registry directly, with the same bare-name retry
             // `resolve_member_call` uses for its CB-106 instance-scope
             // swap. Kept in a SEPARATE variable so every pre-existing
             // `tid_inst` consumer (the CB-107 empty-member_fns rescue,
             // the outer binding for `materialise_pick_with_outer`) sees
             // exactly what it saw before; only the #805 retry below
             // reads it, and only that retry may promote it.
-            if (!tid_inst && registry) {
-                const Instance* inst = registry->find(canon);
+            if (!tid_inst && active_registry) {
+                const Instance* inst = active_registry->find(canon);
                 if (!inst
                     && probe->children[0]->kind == NodeKind::QualifiedName
                     && !probe->children[0]->children.empty()
@@ -13791,7 +13823,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                     }
                     std::string bare_canon;
                     if (spell_tid_canonical(bare, bare_canon, st.target_info())) {
-                        inst = registry->find(bare_canon);
+                        inst = active_registry->find(bare_canon);
                     }
                 }
                 if (inst && inst->decl && inst->decl->introduced_scope) {
@@ -13860,7 +13892,7 @@ const Declaration* try_member_operator(SymbolTable& st,
     const bool object_known = expression_object_arg(*args[0], scope, object, &st);
     PickProbe member_probe;
     PickResult pick = pick_best(member_fns, explicit_args, st, scope, nullptr,
-                                registry, &member_probe, object_known ? &object : nullptr,
+                                active_registry, &member_probe, object_known ? &object : nullptr,
                                 outcome != nullptr);
     // When the full object cv/category is unknown, retain the older
     // type-only const tie-break. A known object was ranked above by
@@ -13875,7 +13907,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         const std::vector<const Declaration*>& narrowed =
             !matched.empty() ? matched : fallback;
         if (!narrowed.empty() && narrowed.size() < member_fns.size()) {
-            pick = pick_best(narrowed, explicit_args, st, scope, nullptr, registry);
+            pick = pick_best(narrowed, explicit_args, st, scope, nullptr, active_registry);
         }
     }
     // #805 — the walk above starts at the PRIMARY template, so a member
@@ -13909,7 +13941,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         if (!from_inst.empty()) {
             PickProbe instance_probe;
             PickResult inst_pick =
-                pick_best(from_inst, explicit_args, st, scope, nullptr, registry,
+                pick_best(from_inst, explicit_args, st, scope, nullptr, active_registry,
                           &instance_probe, object_known ? &object : nullptr,
                           outcome != nullptr);
             member_probe = std::move(instance_probe);
@@ -13932,7 +13964,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                 const std::vector<const Declaration*>& narrowed =
                     !matched.empty() ? matched : fallback;
                 if (!narrowed.empty() && narrowed.size() < from_inst.size()) {
-                    inst_pick = pick_best(narrowed, explicit_args, st, scope, nullptr, registry);
+                    inst_pick = pick_best(narrowed, explicit_args, st, scope, nullptr, active_registry);
                 }
             }
             const bool primary_ranked = pick.concrete || pick.template_decl;
@@ -14019,6 +14051,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         }
     }
     if (outcome) *outcome = std::move(member_probe);
+    if (selected) *selected = pick.concrete ? pick.concrete : pick.template_decl;
     if (pick.concrete) return pick.concrete;
     if (registry && diagnostics) {
         // For a templated member belonging to a class template (e.g.
@@ -19492,6 +19525,29 @@ bool user_conversion_exists(const Node& from_type,
         }
     }
     return false;
+}
+
+bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope) {
+    if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
+        || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return false;
+    static thread_local int depth = 0;
+    if (depth >= 8) return false;
+    struct Guard { int& depth; explicit Guard(int& d) : depth(d) { ++depth; }
+                   ~Guard() { --depth; } } guard(depth);
+    UnevaluatedOperandScope unevaluated(scope);
+    NodePtr lhs = infer_type(*expr.children[0], st, scope, st.instance_registry());
+    NodePtr rhs = infer_type(*expr.children[1], st, scope, st.instance_registry());
+    const Declaration* target = lhs ? class_decl_for_type(*lhs, st, scope, st.instance_registry()) : nullptr;
+    if (!target || !rhs) return false;
+    const Declaration* selected = nullptr;
+    (void)try_member_operator(st, {expr.children[0].get(), expr.children[1].get()},
+        scope, "operator=", nullptr, nullptr, nullptr, &selected, st.instance_registry());
+    if (!selected || !selected->is_deleted) return false;
+    // The implicit copy/move candidates are synthesized by lowering;
+    // a same-class template winner alone cannot displace them here.
+    if (selected->is_template
+        && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target) return false;
+    return true;
 }
 
 bool can_construct_type(const Node& target_type,

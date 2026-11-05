@@ -1,0 +1,1 @@
+struct S {template<class U>S& operator=(U)=delete;};int main(){S s;s=3;return 42;}

@@ -3012,6 +3012,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // it answers through the one unevaluated ranker (see
     // `UnevaluatedOperand`).
     UnevaluatedOperandScope unevaluated(scope);
+    if (assignment_provably_deleted(*inner, st, scope)) return nullptr;
     NodePtr ty = infer_type(*inner, st, scope, registry);
     // A `decltype` operand inside a SUBSTITUTED instance body was
     // copied from wherever the use site wrote it — `array<decltype

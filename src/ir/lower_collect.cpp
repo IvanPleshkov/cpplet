@@ -4541,6 +4541,23 @@ void Lowerer::synthesize_implicit_constructors() {
             fn->ast_back = &own_synth_node(std::move(nd));
         };
 
+        // A template assignment competes with the implicit copy/move
+        // members. Keep their trivial bodies so overload selection can
+        // name them instead of treating a bitwise fallback as absent.
+        bool has_assignment_template = false;
+        if (anchor) for (const auto& body : anchor->children) {
+            if (!body || body->kind != NodeKind::ClassBody) continue;
+            for (const auto& member : body->children) {
+                if (!member || member->kind != NodeKind::TemplateDecl) continue;
+                const Node* fn = template_wrapped_decl(*member);
+                if (fn && (fn->kind == NodeKind::FuncDef || fn->kind == NodeKind::FuncDecl)
+                    && fn->children.size() > 1 && fn->children[1]
+                    && fn->children[1]->kind == NodeKind::OperatorName
+                    && fn->children[1]->punct_id == PunctuatorId::Assign)
+                    has_assignment_template = true;
+            }
+        }
+
         // ---- scan own special members ------------------------------
         bool has_any_ctor = false, has_copy = false, has_move = false;
         bool has_own_dtor = false;
@@ -5873,7 +5890,7 @@ void Lowerer::synthesize_implicit_constructors() {
             } else {
                 fn->body = build_assign_body(fn, false,
                                              fn->params[0].get(),
-                                             fn->params[1].get());
+                                             fn->params[1].get(), has_assignment_template);
                 if (!fn->body) discard_last_fn();
             }
         }
@@ -5910,7 +5927,7 @@ void Lowerer::synthesize_implicit_constructors() {
             } else {
                 fn->body = build_assign_body(fn, true,
                                              fn->params[0].get(),
-                                             fn->params[1].get());
+                                             fn->params[1].get(), has_assignment_template);
                 if (!fn->body) discard_last_fn();
             }
         }

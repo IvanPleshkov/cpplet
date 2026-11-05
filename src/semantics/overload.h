@@ -382,6 +382,10 @@ bool user_conversion_exists(const Node& from_type,
                             bool ranking = false,
                             int* second_standard_rank = nullptr);
 
+// A selected user-deleted assignment makes a requirement/substitution
+// ill-formed. Unknown implicit special-member competition stays unjudged.
+bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope);
+
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it
 // ([dcl.init]/17.6.2, [over.match.ctor]/1): only CONVERTING
