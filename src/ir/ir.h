@@ -509,6 +509,13 @@ struct Value {
         meta_bits_ = (meta_bits_ & kIndetBit) | from.ptr_meta_id();
         obj_off_ = from.obj_off_;
     }
+    // #2300 T7b — no pointer metadata, not indeterminate: a register
+    // about to receive a scalar loaded from bytes (the payload is set by
+    // the caller), without rebuilding the whole Value.
+    void clear_meta() {
+        meta_bits_ = 0;
+        obj_off_ = 0;
+    }
 
 private:
     static constexpr std::uint32_t kIndetBit = 0x80000000u;
@@ -1014,7 +1021,11 @@ struct IrNodePayload {
     double        float_value = 0.0;      // FloatConst
     bool          bool_value = false;     // BoolConst; on a New: value-initialise
                                           // (an array new with an initializer,
-                                          // #2300 T7a)
+                                          // #2300 T7a); on a VarDecl with no
+                                          // initializer child: value-initialise
+                                          // the storage before the element
+                                          // stores that follow (an array's
+                                          // brace list, #2300 T7b)
     Variable*     var_ref = nullptr;      // VarRef, VarDecl
     GlobalVar*    global_ref = nullptr;   // GlobalRef
     Function*     callee = nullptr;       // Call
@@ -1241,6 +1252,15 @@ struct Variable {
     // static / thread_local promotion carries it along with the object
     // instead of destroying it at the end of the initializer.
     bool lives_with_declaration = false;
+    // #2300 T7b — the executor's frame slot (docs/design/interp-byte-heap.md
+    // §1.6): the byte offset of this automatic object in the frame block
+    // of an activation of `frame_owner` (`Function::frame`). -1: not in a
+    // frame (a reference, a class object until T7c, a static or
+    // thread_local, a variable of no function). Computed by the backend
+    // from the module's target on the owner's first activation, like
+    // `Class::layout`.
+    mutable std::int64_t frame_offset = -1;
+    mutable const Function* frame_owner = nullptr;
     // NOTE: there is deliberately no `is_rvalue_ref_param` here any
     // more (it existed for #466). A parameter's `T&` vs `T&&` form
     // lives in its TYPE — `Type::ref_is_rvalue` — which synthesized
@@ -1666,6 +1686,17 @@ struct Function {
     // front so `VarRef` can point at them stably. `VarDecl` IR nodes
     // mark "initialise this var now" and reference the entry.
     std::vector<std::unique_ptr<Variable>> locals;
+    // #2300 T7b — the executor's frame record: every byte-representable
+    // parameter and local (temporaries included) at its target-layout
+    // offset (`Variable::frame_offset`), laid out once by the backend on
+    // the first activation. One block of `size` bytes per activation,
+    // released when the activation ends; no block when `size` is 0.
+    struct FrameLayout {
+        bool valid = false;
+        std::uint64_t size = 0;
+        std::uint64_t align = 1;
+    };
+    mutable FrameLayout frame;
     IrNodePtr body;   // null = declaration only (extern)
     Class*    owning_class = nullptr;  // non-null for methods
     bool is_constexpr = false;
@@ -1920,6 +1951,10 @@ struct Module {
     // global's init is lowered outside any function body, so the
     // Module owns these instead of `Function::locals`.
     std::vector<std::unique_ptr<Variable>> init_temps;
+    // #2300 T7b — the executor's frame record of the byte-representable
+    // `init_temps` (their `frame_offset`, `frame_owner` null): one block
+    // per evaluation of a namespace-scope initialiser, laid out once.
+    mutable Function::FrameLayout init_temps_frame;
     // Compile-time assertions to be checked by the constexpr pass.
     // Populated by lowering; consumed by `evaluate_static_asserts`.
     std::vector<StaticAssert>               static_asserts;

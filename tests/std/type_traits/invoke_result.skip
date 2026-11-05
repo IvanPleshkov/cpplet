@@ -1,0 +1,1 @@
+#2381 — `invoke_result_t<decltype(&func2), double, int>` folds to the callable's `F&&` (a function pointer), not `double`; check 2 binds `R2 r2 = 1.5;` to a function-pointer temporary. It passed only because temporaries were host cells that kept any payload; since #2300 T7b a temporary is a typed frame slot and `r2 * 2` is refused. Delete this file when #2381 is fixed.

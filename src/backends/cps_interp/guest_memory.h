@@ -66,6 +66,12 @@ public:
     // alignment checked; a load also requires initialised bytes and a
     // valid `bool`). `fail` throws.
     Value load(TypePtr t, GuestAddr at, const FailFn& fail);
+    // The hot path of `load` / `store` for an integer or `bool` (a valid,
+    // initialised, overlay-free access through provenance; `store_*`
+    // takes a value already of type `t`). False: take the general path,
+    // which checks and diagnoses everything.
+    bool load_scalar_fast(TypePtr t, GuestAddr at, Value& out);
+    bool store_scalar_fast(TypePtr t, GuestAddr at, const Value& v);
     void store(TypePtr t, GuestAddr at, const Value& v, const FailFn& fail);
     // Value-initialisation's zero of an object of type `t` (scalars and
     // arrays of them) at `at`.
@@ -77,6 +83,12 @@ public:
     // memset: `n` bytes of value `byte`, initialised, provenance cleared.
     void fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
               const FailFn& fail);
+    // #2300 T7b — `n` bytes at `at` start a new object with an
+    // indeterminate value (an automatic variable's declaration reached
+    // again): uninitialised, no provenance, no class object placed there.
+    void uninit(GuestAddr at, std::uint64_t n, const FailFn& fail);
+    // Were all `n` bytes at `at` written (bounds and liveness checked)?
+    bool initialised(GuestAddr at, std::uint64_t n, const FailFn& fail);
     // Make a static block read-only (a string literal, a typeinfo name)
     // once its contents are written.
     void seal(GuestAddr base);
@@ -106,18 +118,30 @@ public:
     // forged or mangled function pointer).
     const Function* function_at(std::uint64_t a) const;
 
-    // ---- the T7a cell proxies (deleted with the cell path, T7e) -------
-    // A pointer to a host cell stored into bytes: its bytes are the host
-    // address (what `(uintptr_t)p` has always answered for a cell) and
-    // its provenance record names this entry, which restores the whole
-    // pointer — cell, #452 provenance, #645 anchor — on a load. Only the
-    // record does: bytes copied without it (a character loop) or an
-    // integer converted back name no allocation and trap (the cell may be
-    // long dead; a host address alone cannot say — T7b gives locals
-    // addresses).
+    // ---- the cell proxies (deleted with the cell path, T7e) -----------
+    // A pointer to a host cell — since T7b only a class object or one of
+    // its members: every scalar object is bytes — stored into bytes: its
+    // bytes are the host address (what `(uintptr_t)p` has always answered
+    // for a cell) and its provenance record names a proxy entry, which
+    // restores the whole pointer — cell, #452 provenance, #645 anchor — on
+    // a load. The entry is OWNED by the pointer slot that holds it: a new
+    // one per store, copied with the slot by memcpy, freed when the slot is
+    // overwritten (`drop_prov`) or its block released, so the table holds
+    // exactly the cell pointers live bytes hold (a frame's `Node* p` dies
+    // with the frame). Only the record restores a pointer: bytes copied
+    // without it (a character loop) or an integer converted back name no
+    // allocation and trap (a host address alone cannot say whether the
+    // cell is alive).
     std::uint64_t cell_proxy(const Value& cell_ptr);
     const Value* cell_proxy_value(std::uint64_t rec) const;
-
+    // Clear the provenance of `[off, off + len)` of `b`, freeing the
+    // proxy entries it owned. Every provenance overwrite goes through it.
+    void drop_prov(mem::Block& b, std::uint64_t off, std::uint64_t len) {
+        if (!b.prov.empty() && len != 0) drop_prov_slow(b, off, len);
+    }
+    void drop_prov_slow(mem::Block& b, std::uint64_t off, std::uint64_t len);
+    // A scratch block is done with: its proxy entries are freed.
+    void drop_scratch(mem::Block& b) { drop_prov(b, 0, b.size); }
     // ---- byte images of host-cell objects ------------------------------
     // The scalar leaves of a cell object at their target-layout offsets
     // (arrays, and classes with no virtual function, virtual base, union
@@ -185,7 +209,7 @@ public:
                            const FailFn& fail);
 
     // Census.
-    std::uint64_t proxies() const { return proxy_values_.size(); }
+    std::uint64_t proxies() const { return proxy_values_.size() - proxy_free_.size(); }
     std::uint64_t overlay_count() const { return overlays_.size(); }
 
 private:
@@ -199,13 +223,25 @@ private:
 
     const ::target::Target& tg_;
     mem::VirtualAddressSpace space_;
+    // #2300 T7b — the codec's per-type facts (size, alignment, value
+    // bytes), asked of the target once per type and cached by address in
+    // a small direct-mapped table: every load and store needs them.
+    struct ScalarDesc {
+        const Type* t = nullptr;
+        std::uint64_t size = 0, align = 0, vbytes = 0;
+        IntShape shape;   // an integer kind's width and signedness
+    };
+    static constexpr std::size_t kDescCache = 256;
+    ScalarDesc desc_cache_[kDescCache];
+    const ScalarDesc& desc(TypePtr t);
+    bool host_little_ = true;
     std::unordered_map<const Function*, std::uint64_t> code_of_;
     std::unordered_map<std::uint64_t, const Function*> fn_at_;
     void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len);
     friend class OverlayAccess;
 
     std::vector<Value> proxy_values_;
-    std::unordered_map<std::uint64_t, std::uint64_t> proxy_index_;   // key hash -> entry
+    std::vector<std::uint64_t> proxy_free_;   // freed entries, reused first
     struct Overlay {
         std::uint64_t size = 0;
         bool ended = false;   // its destructor has started

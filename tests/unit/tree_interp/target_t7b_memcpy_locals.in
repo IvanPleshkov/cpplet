@@ -1,0 +1,70 @@
+// #2300 T7b — #2298's shapes over LOCALS: memcpy / memmove / memset of
+// scalar objects in a frame copy their bytes (and with them the init bits
+// and a pointer's provenance), and an `unsigned char*` view of the copy
+// sees the source's object representation. T7a ran these through a byte
+// IMAGE of host cells; since T7b the locals ARE bytes, and the view and
+// memcpy meet in one memory.
+// Returns 42; g++ / clang -m64 and -m32 agree.
+
+#include <cstdint>
+#include <cstring>
+
+static int sum_bytes(const unsigned char* p, unsigned n) {
+    int s = 0;
+    for (unsigned i = 0; i < n; ++i) s += p[i];
+    return s;
+}
+
+int main() {
+    // #2298: memcpy(b, a, sizeof a) over an int[2] walked 8 CELLS of a
+    // 2-cell buffer.
+    int a[2] = {0x01020304, 0x05060708};
+    int b[2] = {0, 0};
+    std::memcpy(b, a, sizeof a);
+    if (b[0] != a[0] || b[1] != a[1]) return 50;
+    const unsigned char* bv = (const unsigned char*)b;
+    if (bv[0] != 4 || bv[3] != 1 || bv[4] != 8 || bv[7] != 5) return 51;
+    if (sum_bytes(bv, sizeof b) != 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8) return 52;
+
+    // Type punning through memcpy (no TBAA): a double's bits.
+    double d = 1.0;
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &d, sizeof d);
+    if (bits != 0x3ff0000000000000ull) return 53;
+    float f = 0;
+    std::uint32_t fb = 0x40490fdbu;              // 3.14159274f
+    std::memcpy(&f, &fb, sizeof f);
+    float pi = 3.14159274f;                      // a float object: no excess
+    if (f != pi) return 54;                      // precision under -m32
+
+    // memmove over an overlapping local range, both ways.
+    char s[8] = {'a', 'b', 'c', 'd', 'e', 'f', 'g', 0};
+    std::memmove(s + 2, s, 4);                   // ababcdg
+    if (s[2] != 'a' || s[5] != 'd' || s[6] != 'g') return 55;
+    std::memmove(s, s + 3, 4);                   // bcdgcdg
+    if (s[0] != 'b' || s[1] != 'c' || s[2] != 'd' || s[3] != 'g') return 56;
+
+    // memset of a local array; then a view of a local short array.
+    unsigned char m[6];
+    std::memset(m, 0x5a, sizeof m);
+    if (sum_bytes(m, sizeof m) != 6 * 0x5a) return 57;
+    short sh[2] = {0x0102, 0x0304};
+    unsigned char out[4];
+    std::memcpy(out, sh, sizeof sh);
+    if (out[0] != 2 || out[1] != 1 || out[2] != 4 || out[3] != 3) return 58;
+
+    // A pointer to a local copied by memcpy still points at it, and a
+    // pointer-to-pointer copy through bytes keeps its target.
+    int x = 11;
+    int* px = &x;
+    int* py = nullptr;
+    std::memcpy(&py, &px, sizeof px);
+    if (py != &x || *py != 11) return 59;
+    *py = 12;
+    if (x != 12) return 60;
+    int* ptrs[2] = {&x, &a[1]};
+    int* ptrs2[2] = {nullptr, nullptr};
+    std::memcpy(ptrs2, ptrs, sizeof ptrs);
+    if (*ptrs2[0] != 12 || *ptrs2[1] != 0x05060708) return 61;
+    return 42;
+}

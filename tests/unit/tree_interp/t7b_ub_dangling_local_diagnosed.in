@@ -1,0 +1,28 @@
+// #2300 T7b — undefined behaviour the byte model traps: a pointer to a
+// local used after its function returned ([basic.stc.auto]/1: the
+// storage ends with the block; [basic.stc.general]/4: the pointer is then
+// invalid). Each activation's locals are ONE frame block, released when
+// the activation ends, so the pointer's provenance names a dead block:
+// a use after free, however many frames have reused the address since.
+// The cell model kept every frame's cells alive in the host map and read
+// the stale 5. g++ / clang: -Wreturn-local-addr / -Wreturn-stack-address
+// (here laundered through an out-parameter, so no warning);
+// ASan detect_stack_use_after_return=1: stack-use-after-return.
+// cpplet: an interpreter trap (exit 1).
+
+static void keep(int** out) {
+    int local = 5;
+    *out = &local;
+}
+
+static int other(int v) {
+    int filler[4] = {v, v, v, v};   // a later frame reuses the storage
+    return filler[0] + filler[3];
+}
+
+int main() {
+    int* p = nullptr;
+    keep(&p);
+    int r = other(9);
+    return *p == 5 ? 50 + r % 2 : 51;
+}

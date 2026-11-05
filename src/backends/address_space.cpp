@@ -38,11 +38,14 @@ const char* block_kind_name(BlockKind k) {
         case BlockKind::HeapArray: return "new[]";
         case BlockKind::Literal: return "static";
         case BlockKind::Code: return "code";
+        case BlockKind::Frame: return "frame";
+        case BlockKind::Static: return "static";
+        case BlockKind::ThreadLocal: return "thread_local";
     }
     return "?";
 }
 
-bool Block::range_init(std::uint64_t off, std::uint64_t len) const {
+bool Block::range_init_slow(std::uint64_t off, std::uint64_t len) const {
     for (std::uint64_t i = 0; i < len; ++i) {
         const std::uint64_t b = off + i;
         if ((b & 63) == 0 && len - i >= 64) {
@@ -55,7 +58,7 @@ bool Block::range_init(std::uint64_t off, std::uint64_t len) const {
     return true;
 }
 
-void Block::set_init(std::uint64_t off, std::uint64_t len, bool on) {
+void Block::set_init_slow(std::uint64_t off, std::uint64_t len, bool on) {
     for (std::uint64_t i = 0; i < len; ++i) {
         const std::uint64_t b = off + i;
         if ((b & 63) == 0 && len - i >= 64) {
@@ -184,6 +187,23 @@ bool VirtualAddressSpace::region_take(Region& r, std::uint64_t len,
     return true;
 }
 
+Block* VirtualAddressSpace::take_block(std::uint32_t slot) {
+    std::unique_ptr<Block> b;
+    if (!block_pool_.empty()) {
+        b = std::move(block_pool_.back());
+        block_pool_.pop_back();
+        b->live = true;
+        b->alloc_type = nullptr;
+        b->overlays = 0;
+        b->read_only = false;
+        b->prov.clear();
+    } else {
+        b.reset(new Block());
+    }
+    slots_[slot] = std::move(b);
+    return slots_[slot].get();
+}
+
 Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
                                       BlockKind kind) {
     // Every block starts on at least the target's
@@ -194,7 +214,17 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
     if (body < size) throw MemoryFault{"allocation size overflows the address space"};
     Region& r = region_for(kind);
     Address a = 0;
-    if (!region_take(r, reserved, align, a)) {
+    bool cached = false;
+    if (kind == BlockKind::Frame) {
+        auto fc = frame_cache_.find(reserved);
+        if (fc != frame_cache_.end() && !fc->second.empty()
+            && fc->second.back() % align == 0) {
+            a = fc->second.back();
+            fc->second.pop_back();
+            cached = true;
+        }
+    }
+    if (!cached && !region_take(r, reserved, align, a)) {
         retire_quarantine(0);
         if (!region_take(r, reserved, align, a))
             throw MemoryFault{"out of guest address space (an allocation of "
@@ -209,7 +239,7 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
         slots_.push_back(nullptr);
         generation_.push_back(0);
     }
-    std::unique_ptr<Block> b(new Block());
+    Block* b = take_block(slot);
     b->base = a;
     b->size = size;
     b->align = align;
@@ -222,7 +252,6 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
         b->bytes.assign(size, 0);
         b->init.assign((size + 63) / 64, 0);
     }
-    slots_[slot] = std::move(b);
     by_base_[a] = slot;
     ++live_blocks_;
     ++total_allocs_;
@@ -234,17 +263,29 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
 void VirtualAddressSpace::release(Address base) {
     auto it = by_base_.find(base);
     if (it == by_base_.end()) return;
-    Block* b = slots_[it->second].get();
+    const std::uint32_t slot = it->second;
+    Block* b = slots_[slot].get();
     if (!b || !b->live) return;
     b->live = false;
+    --live_blocks_;
+    live_bytes_ -= b->size;
+    if (b->kind == BlockKind::Frame) {
+        // A stack frame: its id dies now (the generation moves on, so
+        // `issued` still answers for it and `block_of` never again), its
+        // range waits in the frame cache, its record in the pool.
+        by_base_.erase(it);
+        frame_cache_[b->reserved].push_back(b->base);
+        block_pool_.push_back(std::move(slots_[slot]));
+        ++generation_[slot];
+        free_slots_.push_back(slot);
+        return;
+    }
     // The bytes go back to the host now; the record stays (dead) so a
     // stale pointer is diagnosed as what it is.
     std::vector<std::uint8_t>().swap(b->bytes);
     std::vector<std::uint64_t>().swap(b->init);
     std::vector<std::uint64_t>().swap(b->prov);
-    --live_blocks_;
-    live_bytes_ -= b->size;
-    quarantine_.push_back(Quarantined{it->second});
+    quarantine_.push_back(Quarantined{slot});
     quarantine_bytes_ += b->reserved;
     retire_quarantine(kQuarantineBytes);
 }

@@ -1,0 +1,29 @@
+// #2300 T7b — `(uintptr_t)&global` is DETERMINISTIC: a target address
+// in the executor's virtual address space, decided only by the program's
+// own allocation order (the module's static block is laid out once, in
+// declaration order, each object at its type's alignment), never by the
+// host's heap: it was a host cell address before, different on every
+// run. This file pins the exact addresses of a run on the default target
+// (x86_64: the data region starts at 2^44 and every block is at least
+// 16-aligned; main's frame is the first block, the static block the
+// second) — a run that answers otherwise is a determinism regression, so
+// it includes no header (a std/ global would move the layout). These
+// values are cpplet's own: a native build places .data / .bss elsewhere,
+// so this is not an oracle test (target_t7b_global_addresses is:
+// alignment, stability, round trip — 42 under g++ and clang).
+// Returns 42.
+
+char g_c = 1;
+double g_d = 2.5;
+int g_arr[3] = {4, 5, 6};
+long long g_zero;
+
+int main() {
+    using uptr = unsigned long;   // x86_64 LP64
+    const uptr base = uptr(1) << 44;
+    if (reinterpret_cast<uptr>(&g_c) != base + 0x20) return 50;
+    if (reinterpret_cast<uptr>(&g_d) != base + 0x28) return 51;
+    if (reinterpret_cast<uptr>(&g_arr[1]) != base + 0x34) return 52;
+    if (reinterpret_cast<uptr>(&g_zero) != base + 0x40) return 53;
+    return 42;
+}

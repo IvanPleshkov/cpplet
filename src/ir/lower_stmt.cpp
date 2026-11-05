@@ -4400,9 +4400,14 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         && n.children[2]->kind == NodeKind::InitList) {
         const Node& init_list = *n.children[2];
         auto block = make_node(IrKind::Block, n);
-        // 1. Default-init VarDecl — gives us the array's storage.
+        // 1. The VarDecl gives us the array's storage, VALUE-initialised
+        //    (`bool_value`, #2300 T7b): the elements the list does not
+        //    reach are value-initialised ([dcl.init.aggr]/5), i.e. zero
+        //    for a scalar element — an array in bytes otherwise starts
+        //    uninitialised, as a default-initialised one must.
         auto vd = make_node(IrKind::VarDecl, n);
         vd->var_ref = v_ptr;
+        vd->bool_value = true;
         IrNode* vd_raw = vd.get();
         block->children.push_back(std::move(vd));
         // 2. Per-element Assigns: subscript[i] = init_list[i].

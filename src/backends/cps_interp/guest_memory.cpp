@@ -52,6 +52,12 @@ GuestMemory::GuestMemory(const ::target::Target& tg)
     // 8 here, as its declaration promises).
     if (tg.info.char_bit != 8)
         throw std::runtime_error("cps-interp: guest memory needs CHAR_BIT 8");
+    // A host word copied whole is the target's little-endian word only on
+    // a little-endian host (the shift loops answer every other pair).
+    const std::uint16_t probe = 1;
+    std::uint8_t first = 0;
+    std::memcpy(&first, &probe, 1);
+    host_little_ = first == 1;
 }
 
 GuestMemory::~GuestMemory() = default;
@@ -104,6 +110,22 @@ GuestAddr GuestMemory::allocate(std::uint64_t size, std::uint64_t align,
 mem::Resolved GuestMemory::resolve(GuestAddr at, std::uint64_t len,
                                    std::uint64_t align, mem::Access acc,
                                    const FailFn& fail) {
+    // The common case — a live block named by provenance, an in-bounds,
+    // aligned data access (alignments are powers of two) — answered
+    // inline; anything else takes the full check and its diagnostic.
+    if (at.prov != 0) {
+        mem::Block* b = space_.live_block_of(at.prov);
+        if (b && b->kind != mem::BlockKind::Code
+            && !(acc == mem::Access::Write && b->read_only)
+            && at.addr >= b->base && at.addr - b->base <= b->size
+            && len <= b->size - (at.addr - b->base)
+            && (align <= 1 || (at.addr & (align - 1)) == 0)) {
+            mem::Resolved r;
+            r.block = b;
+            r.off = at.addr - b->base;
+            return r;
+        }
+    }
     try {
         return space_.resolve(at.addr, at.prov, len, align, acc);
     } catch (const mem::MemoryFault& f) {
@@ -209,7 +231,7 @@ private:
                 const std::uint64_t lo = sp.off + static_cast<std::uint64_t>(l.off);
                 const std::uint64_t vb = gm_.value_bytes(l.type);
                 b_.set_init(lo, vb, false);
-                b_.clear_prov(lo, vb);
+                gm_.drop_prov(b_, lo, vb);
             }
         }
         spills_.clear();
@@ -231,6 +253,10 @@ void GuestMemory::write_uint(mem::Block& b, std::uint64_t off,
                              std::uint64_t size, std::uint64_t lo,
                              std::uint64_t hi) {
     const bool big = tg_.info.endian == ::target::Endian::Big;
+    if (!big && size <= 8 && host_little_) {
+        std::memcpy(&b.bytes[off], &lo, size);
+        return;
+    }
     for (std::uint64_t i = 0; i < size; ++i) {
         const std::uint64_t word = i < 8 ? lo : hi;
         const std::uint8_t byte =
@@ -245,6 +271,10 @@ void GuestMemory::read_uint(const mem::Block& b, std::uint64_t off,
     const bool big = tg_.info.endian == ::target::Endian::Big;
     lo = 0;
     hi = 0;
+    if (!big && size <= 8 && host_little_) {
+        std::memcpy(&lo, &b.bytes[off], size);
+        return;
+    }
     for (std::uint64_t i = 0; i < size; ++i) {
         const std::uint64_t byte = b.bytes[off + (big ? size - 1 - i : i)];
         if (i < 8) lo |= byte << (8 * i);
@@ -252,12 +282,121 @@ void GuestMemory::read_uint(const mem::Block& b, std::uint64_t off,
     }
 }
 
+const GuestMemory::ScalarDesc& GuestMemory::desc(TypePtr t) {
+    ScalarDesc& d = desc_cache_[(reinterpret_cast<std::uintptr_t>(t) >> 4)
+                                & (kDescCache - 1)];
+    if (d.t != t) {
+        d.t = t;
+        d.size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
+        d.align = static_cast<std::uint64_t>(type_byte_align(tg_, t));
+        d.vbytes = d.size;
+        if (t && t->kind == TypeKind::Float)
+            d.vbytes = ::target::format_width_bits(
+                           tg_.info.float_format(t->float_.kind)) / 8;
+        d.shape = (t && t->kind == TypeKind::Int && !t->member_of)
+                      ? int_shape(tg_.info, t) : IntShape{};
+    }
+    return d;
+}
+
+// #2300 T7b — the hot path of every integer / bool variable: a valid,
+// initialised access through provenance to a block with no placed class
+// object. Anything else (a fault to diagnose, an overlay to spill, an
+// invalid bool) answers false and takes the general path.
+bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
+    if (!t || (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
+               && t->kind != TypeKind::Pointer)
+        || t->member_of || is_fn_pointer(t))
+        return false;
+    const ScalarDesc& d = desc(t);
+    mem::Block* b = space_.live_block_of(at.prov);
+    if (!b || b->overlays || b->kind == mem::BlockKind::Code
+        || at.addr < b->base || at.addr - b->base > b->size
+        || d.size > b->size - (at.addr - b->base)
+        || (d.align > 1 && (at.addr & (d.align - 1)) != 0))
+        return false;
+    const std::uint64_t off = at.addr - b->base;
+    if (!b->range_init(off, d.size)) return false;
+    std::uint64_t lo = 0, hi = 0;
+    read_uint(*b, off, d.size, lo, hi);
+    if (t->kind == TypeKind::Bool) {
+        if (lo > 1 || hi != 0) return false;
+        out.type = t;
+        out.clear_meta();
+        out.payload = lo != 0;
+        return true;
+    }
+    if (t->kind == TypeKind::Pointer) {
+        // A data pointer: its address and the provenance stored with it
+        // (a cell proxy's restore is the general path's).
+        const std::uint64_t rec = b->prov_at(off);
+        if (rec & mem::kCellProxyTag) return false;
+        out.type = t;
+        out.clear_meta();
+        if (lo == 0) {
+            out.payload = static_cast<Value*>(nullptr);
+        } else {
+            GuestAddr g;
+            g.addr = lo;
+            g.prov = rec;
+            out.payload = g;
+        }
+        return true;
+    }
+    // `make_int_value` with the shape the cache already holds.
+    out.type = t;
+    out.clear_meta();
+    out.payload = wide_wrap(Wide::from_words(lo, hi), d.shape.bits, d.shape.sgn);
+    return true;
+}
+
+bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
+    if (!t || (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
+               && t->kind != TypeKind::Pointer)
+        || t->member_of || is_fn_pointer(t))
+        return false;
+    // A data pointer: a byte address or null only (a cell pointer needs
+    // its proxy, an integer payload its wrap — the general path's).
+    const GuestAddr* pg = nullptr;
+    if (t->kind == TypeKind::Pointer) {
+        pg = std::get_if<GuestAddr>(&v.payload);
+        if (!pg) {
+            Value* const* cp = std::get_if<Value*>(&v.payload);
+            if (!cp || *cp) return false;
+        }
+    }
+    const ScalarDesc& d = desc(t);
+    mem::Block* b = space_.live_block_of(at.prov);
+    if (!b || b->overlays || b->read_only || b->kind == mem::BlockKind::Code
+        || at.addr < b->base || at.addr - b->base > b->size
+        || d.size > b->size - (at.addr - b->base)
+        || (d.align > 1 && (at.addr & (d.align - 1)) != 0))
+        return false;
+    std::uint64_t lo = 0, hi = 0;
+    if (t->kind == TypeKind::Bool) {
+        lo = to_bool(v) ? 1 : 0;
+    } else if (t->kind == TypeKind::Pointer) {
+        lo = pg ? pg->addr : 0;
+    } else {
+        const Wide* w = std::get_if<Wide>(&v.payload);
+        if (!w) return false;
+        lo = w->lo;
+        hi = w->hi;
+    }
+    const std::uint64_t off = at.addr - b->base;
+    drop_prov(*b, off, d.size);
+    write_uint(*b, off, d.size, lo, hi);
+    b->set_init(off, d.size, true);
+    if (pg && pg->prov != 0) b->set_prov(off, pg->prov);
+    return true;
+}
+
 Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
     if (!scalar_repr(t)) fail("byte load of a non-scalar type");
-    const std::uint64_t size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
-    const std::uint64_t align = static_cast<std::uint64_t>(type_byte_align(tg_, t));
-    const mem::Resolved r = resolve(at, size, align, mem::Access::Read, fail);
-    OverlayAccess oa(*this, *r.block, r.off, size, false, fail);
+    const ScalarDesc& d = desc(t);
+    const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Read, fail);
+    if (!r.block->overlays) return decode(*r.block, r.off, t, fail);
+    OverlayAccess oa(*this, *r.block, r.off, d.size, false, fail);
     return decode(*r.block, r.off, t, fail);
 }
 
@@ -265,12 +404,11 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
                           const FailFn& fail) {
     const ::target::TargetInfo& ti = tg_.info;
     if (!scalar_repr(t)) fail("byte load of a non-scalar type");
-    const std::uint64_t size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
     // The VALUE bytes of the type: all of them, except a floating
     // format's padding (x87's 80 bits in a 12- or 16-byte object).
-    std::uint64_t vbytes = size;
-    if (t->kind == TypeKind::Float)
-        vbytes = ::target::format_width_bits(ti.float_format(t->float_.kind)) / 8;
+    const ScalarDesc& d = desc(t);
+    const std::uint64_t size = d.size;
+    const std::uint64_t vbytes = d.vbytes;
     if (!b.range_init(off, vbytes))
         fail("read of uninitialised memory: the `" + type_text(t)
              + "` at offset " + std::to_string(off) + " of "
@@ -378,10 +516,13 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
 void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
                         const FailFn& fail) {
     if (!scalar_repr(t)) fail("byte store of a non-scalar type");
-    const std::uint64_t size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
-    const std::uint64_t align = static_cast<std::uint64_t>(type_byte_align(tg_, t));
-    const mem::Resolved r = resolve(at, size, align, mem::Access::Write, fail);
-    OverlayAccess oa(*this, *r.block, r.off, size, true, fail);
+    const ScalarDesc& d = desc(t);
+    const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Write, fail);
+    if (!r.block->overlays) {
+        encode(*r.block, r.off, t, v, fail);
+        return;
+    }
+    OverlayAccess oa(*this, *r.block, r.off, d.size, true, fail);
     encode(*r.block, r.off, t, v, fail);
     oa.commit(fail);
 }
@@ -390,8 +531,8 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
                          const Value& v, const FailFn& fail) {
     const ::target::TargetInfo& ti = tg_.info;
     if (!scalar_repr(t)) fail("byte store of a non-scalar type");
-    const std::uint64_t size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
-    b.clear_prov(off, size);
+    const std::uint64_t size = desc(t).size;
+    drop_prov(b, off, size);
     switch (t->kind) {
         case TypeKind::Bool:
             write_uint(b, off, size, to_bool(v) ? 1 : 0, 0);
@@ -503,8 +644,23 @@ void GuestMemory::fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
     OverlayAccess oa(*this, b, r.off, n, true, fail);
     for (std::uint64_t i = 0; i < n; ++i) b.bytes[r.off + i] = byte;
     b.set_init(r.off, n, true);
-    b.clear_prov(r.off, n);
+    drop_prov(b, r.off, n);
     oa.commit(fail);
+}
+
+void GuestMemory::uninit(GuestAddr at, std::uint64_t n, const FailFn& fail) {
+    if (n == 0) return;
+    const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
+    mem::Block& b = *r.block;
+    if (b.overlays) retire_overlays(b, r.off, n);
+    b.set_init(r.off, n, false);
+    drop_prov(b, r.off, n);
+}
+
+bool GuestMemory::initialised(GuestAddr at, std::uint64_t n, const FailFn& fail) {
+    if (n == 0) return true;
+    const mem::Resolved r = resolve(at, n, 1, mem::Access::Read, fail);
+    return r.block->range_init(r.off, n);
 }
 
 void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
@@ -547,25 +703,42 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
                                     sb.bytes.begin() + static_cast<std::ptrdiff_t>(s.off + n));
     std::vector<std::uint8_t> init(n);
     for (std::uint64_t i = 0; i < n; ++i) init[i] = sb.byte_init(s.off + i) ? 1 : 0;
-    // The pointers wholly inside the source range, at their offsets.
+    // The pointers wholly inside the source range, at their offsets. A
+    // cell pointer's proxy entry is owned by its slot, so the copy gets an
+    // entry of its own (taken before the destination's are dropped: the
+    // ranges may overlap).
     std::vector<std::pair<std::uint64_t, std::uint64_t>> provs;
+    std::vector<Value> proxied;
     if (!sb.prov.empty()) {
         const std::uint64_t st = sb.prov_stride;
         for (std::uint64_t o = ((s.off + st - 1) / st) * st; o + st <= s.off + n; o += st) {
             const std::uint64_t p = sb.prov_at(o);
-            if (p != 0) provs.push_back(std::make_pair(o - s.off, p));
+            if (p == 0) continue;
+            if (p & mem::kCellProxyTag) {
+                const Value* pv = cell_proxy_value(p);
+                if (!pv) continue;
+                provs.push_back(std::make_pair(o - s.off, mem::kCellProxyTag));
+                proxied.push_back(*pv);
+            } else {
+                provs.push_back(std::make_pair(o - s.off, p));
+            }
         }
     }
     for (std::uint64_t i = 0; i < n; ++i) db.bytes[d.off + i] = bytes[i];
-    db.clear_prov(d.off, n);
+    drop_prov(db, d.off, n);
     for (std::uint64_t i = 0; i < n; ++i) db.set_init(d.off + i, 1, init[i] != 0);
+    std::size_t next_proxied = 0;
     for (const auto& pr : provs) {
         const std::uint64_t o = d.off + pr.first;
+        const bool cell = pr.second == mem::kCellProxyTag;
+        const Value* pv = cell ? &proxied[next_proxied++] : nullptr;
         // A pointer copied to a misaligned place can never be loaded as
         // one (the load traps); its provenance has nowhere to live.
-        if (o % db.prov_stride == 0) db.set_prov(o, pr.second);
+        if (o % db.prov_stride != 0) continue;
+        db.set_prov(o, cell ? cell_proxy(*pv) : pr.second);
     }
 }
+
 
 bool GuestMemory::flatten(Value* cell, TypePtr t, std::int64_t off,
                           std::vector<CellLeaf>& out,
@@ -688,7 +861,7 @@ void GuestMemory::write_byte(GuestAddr at, std::uint8_t byte,
     OverlayAccess oa(*this, *r.block, r.off, 1, true, fail);
     r.block->bytes[r.off] = byte;
     r.block->set_init(r.off, 1, true);
-    r.block->clear_prov(r.off, 1);
+    drop_prov(*r.block, r.off, 1);
     oa.commit(fail);
 }
 
@@ -759,25 +932,18 @@ const Function* GuestMemory::function_at(std::uint64_t a) const {
 }
 
 std::uint64_t GuestMemory::cell_proxy(const Value& cell_ptr) {
-    Value* const* cp = std::get_if<Value*>(&cell_ptr.payload);
-    const std::uint64_t key =
-        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(cp ? *cp : nullptr))
-        ^ (static_cast<std::uint64_t>(cell_ptr.ptr_meta_id()) << 40)
-        ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cell_ptr.obj_off())) << 8);
-    auto it = proxy_index_.find(key);
-    if (it != proxy_index_.end()) {
-        const Value& pv = proxy_values_[it->second];
-        Value* const* pp = std::get_if<Value*>(&pv.payload);
-        if (pp && cp && *pp == *cp && pv.ptr_meta_id() == cell_ptr.ptr_meta_id()
-            && pv.obj_off() == cell_ptr.obj_off())
-            return mem::kCellProxyTag | it->second;
-    }
     Value rec = cell_ptr;
     rec.type = nullptr;
     rec.set_indeterminate(false);
-    proxy_values_.push_back(rec);
-    const std::uint64_t idx = proxy_values_.size() - 1;
-    proxy_index_[key] = idx;
+    std::uint64_t idx;
+    if (!proxy_free_.empty()) {
+        idx = proxy_free_.back();
+        proxy_free_.pop_back();
+        proxy_values_[idx] = std::move(rec);
+    } else {
+        idx = proxy_values_.size();
+        proxy_values_.push_back(std::move(rec));
+    }
     return mem::kCellProxyTag | idx;
 }
 
@@ -785,6 +951,25 @@ const Value* GuestMemory::cell_proxy_value(std::uint64_t rec) const {
     if (!(rec & mem::kCellProxyTag)) return nullptr;
     const std::uint64_t idx = rec & ~mem::kCellProxyTag;
     return idx < proxy_values_.size() ? &proxy_values_[idx] : nullptr;
+}
+
+void GuestMemory::drop_prov_slow(mem::Block& b, std::uint64_t off, std::uint64_t len) {
+    if (b.prov.empty() || len == 0) return;
+    const std::uint64_t st = b.prov_stride;
+    std::uint64_t first = off / st;
+    std::uint64_t last = (off + len - 1) / st;
+    if (last >= b.prov.size()) last = b.prov.size() - 1;
+    for (std::uint64_t k = first; k <= last && k < b.prov.size(); ++k) {
+        const std::uint64_t rec = b.prov[k];
+        if (rec & mem::kCellProxyTag) {
+            const std::uint64_t idx = rec & ~mem::kCellProxyTag;
+            if (idx < proxy_values_.size()) {
+                proxy_values_[idx] = Value{};
+                proxy_free_.push_back(idx);
+            }
+        }
+        b.prov[k] = 0;
+    }
 }
 
 void GuestMemory::release(GuestAddr base) {
@@ -798,6 +983,8 @@ void GuestMemory::release(GuestAddr base) {
         }
         b->overlays = 0;
     }
+    // The cell pointers the block holds own proxy entries: free them.
+    if (b) drop_prov(*b, 0, b->size);
     space_.release(base.addr);
 }
 
@@ -882,7 +1069,7 @@ Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
     ++b.overlays;
     // The bytes underneath hold no value of their own now.
     b.set_init(r.off, size, false);
-    b.clear_prov(r.off, size);
+    drop_prov(b, r.off, size);
     return cell;
 }
 

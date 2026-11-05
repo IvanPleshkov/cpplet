@@ -1,0 +1,83 @@
+// #2300 T7b — every scalar object is bytes in target layout
+// (docs/design/interp-byte-heap.md §1.6), so a character view of a LOCAL,
+// a parameter, a global or a function-local static addresses its bytes as
+// `sizeof` reports them. #2064's probe is check 50: the cell model stepped
+// ELEMENTS (`((char*)arr)[1]` read arr[1] == 2, where the little-endian
+// answer is the second byte of arr[0], 0).
+// Returns 42; g++ / clang -m64 and -m32 agree (x86_64 and i386 are both
+// little-endian, `int` 4 bytes, `short` 2, `long long` / `double` 8).
+
+#include <cstdint>
+#include <cstring>
+
+int g_arr[2] = {0x01020304, 0x05060708};
+short g_s = 0x1234;
+
+static int param_bytes(int v, double d) {
+    unsigned char* p = (unsigned char*)&v;
+    if (p[0] != 0x78 || p[3] != 0x12) return 1;
+    unsigned char* q = (unsigned char*)&d;
+    if (q[7] != 0x3f || q[6] != 0xf0) return 2;   // 1.0 = 0x3ff0000000000000
+    p[1] = 0;                                     // write a parameter's byte
+    return v == 0x12340078 ? 0 : 3;
+}
+
+static unsigned char* static_byte(int k) {
+    static unsigned int s = 0xa1b2c3d4u;
+    return (unsigned char*)&s + k;
+}
+
+int main() {
+    int arr[2] = {1, 2};
+    char* p = (char*)arr;
+    if (p[1] != 0) return 50;           // #2064: the second BYTE of arr[0]
+    if (p[4] != 2) return 51;           // arr[1] starts at byte 4
+    if ((char*)&arr[1] - p != 4) return 52;
+
+    // A write through the view changes the object.
+    p[5] = 1;
+    if (arr[1] != 0x102) return 53;
+
+    // Other scalar types and widths.
+    long long ll = 0x0102030405060708LL;
+    unsigned char* lb = (unsigned char*)&ll;
+    if (lb[0] != 8 || lb[7] != 1) return 54;
+    short sh = -2;
+    unsigned char* sb = (unsigned char*)&sh;
+    if (sb[0] != 0xfe || sb[1] != 0xff) return 55;
+    bool flag = true;
+    if (*(unsigned char*)&flag != 1) return 56;
+
+    // A parameter's bytes; a function-local static's.
+    if (param_bytes(0x12345678, 1.0) != 0) return 57;
+    if (*static_byte(0) != 0xd4 || *static_byte(3) != 0xa1) return 58;
+    *static_byte(0) = 0;
+    if (*static_byte(0) != 0) return 59;
+
+    // A global's.
+    unsigned char* gb = (unsigned char*)g_arr;
+    if (gb[0] != 4 || gb[4] != 8) return 60;
+    if (((unsigned char*)&g_s)[1] != 0x12) return 61;
+
+    // A local pointer's bytes are its address (T7a: a pointer to a local
+    // stored as bytes was a host-cell address the loop below could not
+    // carry — the b05 limit of the cell-proxy bridge).
+    int target = 7;
+    int* tp = &target;
+    unsigned char copy[sizeof(int*)];
+    for (unsigned i = 0; i < sizeof(int*); ++i)
+        copy[i] = ((unsigned char*)&tp)[i];
+    int* back = nullptr;
+    for (unsigned i = 0; i < sizeof(int*); ++i)
+        ((unsigned char*)&back)[i] = copy[i];
+    if (back != &target || *back != 7) return 62;
+    std::uintptr_t a = 0;
+    std::memcpy(&a, &tp, sizeof tp);
+    if (a != reinterpret_cast<std::uintptr_t>(&target)) return 63;
+
+    // Element strides are `sizeof`.
+    double ds[3] = {1.0, 2.0, 3.0};
+    if ((char*)&ds[2] - (char*)&ds[0] != 2 * (long)sizeof(double)) return 64;
+    if (*(double*)((char*)ds + sizeof(double)) != 2.0) return 65;
+    return 42;
+}

@@ -1,0 +1,71 @@
+// #2300 T7b — namespace-scope variables are bytes in the module's ONE
+// static block, laid out once (declaration order, each at its type's
+// target alignment) and zero-initialised before any initialiser runs:
+// `(uintptr_t)&g` is a target address, aligned as the type requires,
+// the same at every point of the run (it was a host cell address,
+// different on every run), and it converts back to a pointer that
+// reads the object. Function-local statics and thread_locals get blocks
+// of their own. Returns 42; g++ / clang -m64 and -m32 agree.
+
+#include <cstdint>
+
+char g_c = 1;
+double g_d = 2.5;
+short g_s;
+long long g_ll = 3;
+int g_arr[3] = {4, 5, 6};
+int* g_p = &g_arr[1];
+int g_zero;                     // zero-initialised ([basic.start.static]/2)
+int g_dyn = g_arr[2] + 1;       // dynamic init reads an earlier global
+thread_local int t_x = 9;
+
+static std::uintptr_t addr_of_d() { return reinterpret_cast<std::uintptr_t>(&g_d); }
+
+static int* stat_addr() {
+    static int s = 17;
+    return &s;
+}
+
+static int depth(int n) { return n == 0 ? 0 : 1 + depth(n - 1); }
+
+int main() {
+    const std::uintptr_t ac = reinterpret_cast<std::uintptr_t>(&g_c);
+    const std::uintptr_t ad = reinterpret_cast<std::uintptr_t>(&g_d);
+    const std::uintptr_t as = reinterpret_cast<std::uintptr_t>(&g_s);
+    const std::uintptr_t al = reinterpret_cast<std::uintptr_t>(&g_ll);
+    const std::uintptr_t aa = reinterpret_cast<std::uintptr_t>(&g_arr);
+    if (ac == 0 || ad == 0) return 50;
+    // Aligned to the TARGET's alignment of each type.
+    if (ad % alignof(double) != 0) return 51;
+    if (as % alignof(short) != 0) return 52;
+    if (al % alignof(long long) != 0) return 53;
+    if (aa % alignof(int) != 0) return 54;
+    // Distinct objects, distinct addresses; arrays contiguous.
+    if (ac == ad || ad == al || al == aa) return 55;
+    if (reinterpret_cast<std::uintptr_t>(&g_arr[2]) - aa != 2 * sizeof(int)) return 56;
+    // The same address wherever it is asked (another frame, after deep
+    // recursion and heap traffic).
+    int* h = new int[64];
+    if (depth(50) != 50) return 57;
+    if (addr_of_d() != ad) return 58;
+    delete[] h;
+    // Back from the integer: the object.
+    double* dp = reinterpret_cast<double*>(ad);
+    if (*dp != 2.5) return 59;
+    *reinterpret_cast<int*>(reinterpret_cast<std::uintptr_t>(&g_arr[0])) = 40;
+    if (g_arr[0] != 40) return 60;
+    // Initialisation: zero first, then the dynamic initialisers in order.
+    if (g_zero != 0 || g_s != 0) return 61;
+    if (g_dyn != 7) return 62;
+    if (*g_p != 5 || g_p != &g_arr[1]) return 63;
+    // A function-local static: stable, initialised once, aligned.
+    int* s1 = stat_addr();
+    *s1 += 1;
+    if (stat_addr() != s1 || *stat_addr() != 18) return 64;
+    if (reinterpret_cast<std::uintptr_t>(s1) % alignof(int) != 0) return 65;
+    // A thread_local's.
+    if (t_x != 9 || reinterpret_cast<std::uintptr_t>(&t_x) % alignof(int) != 0) return 66;
+    t_x = 10;
+    if (*&t_x != 10) return 67;
+    return 42;
+}

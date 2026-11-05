@@ -48,16 +48,24 @@ using ProvId = std::uint64_t;
 // a new-expression (a delete of the other form is undefined behaviour,
 // [expr.delete]/2); `Literal` a string literal, a typeinfo name or a
 // guest argv block (static storage, never released); `Code` a
-// function's address in the code region.
-enum class BlockKind : std::uint8_t { Heap, HeapArray, Literal, Code };
+// function's address in the code region. #2300 T7b: `Frame` one
+// activation's automatic objects (released when the activation ends —
+// a pointer to a local that outlives it is a use after free), `Static`
+// the namespace-scope variables of a module or one function-local
+// `static`, `ThreadLocal` one `thread_local` variable of one thread.
+enum class BlockKind : std::uint8_t {
+    Heap, HeapArray, Literal, Code, Frame, Static, ThreadLocal
+};
 const char* block_kind_name(BlockKind k);
 // "a 4-byte" / "an 8-byte": an allocation's size in a message.
 std::string sized(std::uint64_t n);
 
 // The tag bit of a provenance record that is not an allocation id: a
-// pointer to an object the executor still holds as a host cell (the
-// T7a mixed period — deleted with the cell path in T7e). The low bits
-// index the interpreter's cell-proxy table.
+// pointer to an object the executor still holds as a host cell (a class
+// object or one of its members — the mixed period, deleted with the cell
+// path in T7e). The low bits index the interpreter's cell-proxy table;
+// the record is OWNED by the pointer slot holding it (T7b: freed when
+// the slot is overwritten or its block released, copied by memcpy).
 constexpr std::uint64_t kCellProxyTag = std::uint64_t{1} << 63;
 
 struct Block {
@@ -89,8 +97,26 @@ struct Block {
     bool byte_init(std::uint64_t off) const {
         return (init[off >> 6] >> (off & 63)) & 1u;
     }
-    bool range_init(std::uint64_t off, std::uint64_t len) const;
-    void set_init(std::uint64_t off, std::uint64_t len, bool on);
+    // A range inside one 64-bit word of init bits (every scalar's) is
+    // one mask test; longer ones take the out-of-line walk.
+    bool range_init(std::uint64_t off, std::uint64_t len) const {
+        if (len != 0 && len < 64 && (off >> 6) == ((off + len - 1) >> 6)) {
+            const std::uint64_t m = ((std::uint64_t{1} << len) - 1) << (off & 63);
+            return (init[off >> 6] & m) == m;
+        }
+        return range_init_slow(off, len);
+    }
+    void set_init(std::uint64_t off, std::uint64_t len, bool on) {
+        if (len != 0 && len < 64 && (off >> 6) == ((off + len - 1) >> 6)) {
+            const std::uint64_t m = ((std::uint64_t{1} << len) - 1) << (off & 63);
+            if (on) init[off >> 6] |= m;
+            else init[off >> 6] &= ~m;
+            return;
+        }
+        set_init_slow(off, len, on);
+    }
+    bool range_init_slow(std::uint64_t off, std::uint64_t len) const;
+    void set_init_slow(std::uint64_t off, std::uint64_t len, bool on);
     // Forget every pointer whose stored bytes overlap [off, off + len).
     void clear_prov(std::uint64_t off, std::uint64_t len);
     void set_prov(std::uint64_t off, std::uint64_t p);
@@ -148,6 +174,14 @@ public:
 
     // The live block with id `p`, or null (dead / never issued).
     Block* block_of(ProvId p) const;
+    // `block_of` inline, for the access fast path.
+    Block* live_block_of(ProvId p) const {
+        if (p == 0 || (p & kCellProxyTag)) return nullptr;
+        const std::uint64_t slot = (p & 0xffffffffull) - 1;
+        if (slot >= slots_.size()) return nullptr;
+        Block* b = slots_[slot].get();
+        return (b && b->id == p && b->live) ? b : nullptr;
+    }
     // The block whose [base, base + size] holds `a` (the one-past-the-
     // end address included), live or quarantined; null if none.
     Block* block_containing(Address a) const;
@@ -190,6 +224,19 @@ private:
     std::uint64_t quarantine_bytes_ = 0;
     std::uint64_t live_blocks_ = 0, live_bytes_ = 0, peak_bytes_ = 0;
     std::uint64_t total_allocs_ = 0;
+    // #2300 T7b — frames (`BlockKind::Frame`) come and go with every
+    // activation, last in first out, as a hardware stack's do: a released
+    // frame's range is not quarantined but kept here, by its reserved
+    // length, and the next frame of that length takes the most recently
+    // released one (deterministic: it depends only on the program's own
+    // call order). Its id is dead at once (the slot's generation moves
+    // on), so a pointer to a local of a returned activation still traps
+    // through its provenance; one without provenance (an integer cast
+    // back) may name a later frame at the same address, as on hardware.
+    // The block records themselves are pooled, keeping their buffers.
+    std::map<std::uint64_t, std::vector<Address>> frame_cache_;
+    std::vector<std::unique_ptr<Block>> block_pool_;
+    Block* take_block(std::uint32_t slot);
 };
 
 }  // namespace mem

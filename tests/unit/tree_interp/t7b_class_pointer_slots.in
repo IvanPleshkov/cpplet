@@ -1,0 +1,62 @@
+// #2300 T7b — since every scalar object is bytes, the cell-proxy bridge
+// (interp-byte-heap.md §1.11) serves only pointers to class objects and
+// their members, which stay host cells until T7c. Such a pointer stored
+// into bytes — a local pointer variable in its frame, a heap array, a
+// global — keeps designating its object, and the proxy record it needs is
+// OWNED by the slot holding it: a memcpy gives the copy a record of its
+// own (overwriting or releasing the original must not disturb the copy),
+// and a frame's records die with the frame. Returns 42; g++ / clang -m64
+// and -m32 agree.
+
+#include <cstring>
+
+struct S {
+    int a;
+    int b;
+};
+
+S g_s = {1, 2};
+S* g_ps = &g_s;
+
+static S* pass_through(S* p) {
+    S* local = p;          // a class pointer in this frame
+    S* copy = nullptr;
+    std::memcpy(&copy, &local, sizeof local);
+    local = nullptr;       // overwrites the original slot's record
+    return copy;           // the copy's record is its own
+}
+
+int main() {
+    S s = {3, 4};
+    S* ps = &s;            // a frame slot holding a cell pointer
+    int* pb = &s.b;        // a pointer to a member, in the frame
+    if (ps->a != 3 || *pb != 4) return 50;
+    *pb = 40;
+    if (s.b != 40) return 51;
+
+    S** heap = new S*[2];
+    std::memcpy(heap, &ps, sizeof ps);
+    heap[1] = g_ps;
+    ps = nullptr;          // the heap copy keeps its own record
+    if (heap[0]->b != 40 || heap[1]->a != 1) return 52;
+    S** heap2 = new S*[2];
+    std::memmove(heap2, heap, 2 * sizeof(S*));
+    delete[] heap;         // releasing the block frees its records only
+    if (heap2[0] != &s || heap2[1] != &g_s) return 53;
+
+    for (int i = 0; i < 100; ++i)
+        if (pass_through(&s) != &s) return 54;
+    S* q = pass_through(heap2[1]);
+    q->b = 22;
+    if (g_s.b != 22) return 55;
+    delete[] heap2;
+
+    int* members[2] = {&s.a, &g_s.a};   // a local array of member pointers
+    int* copies[2];
+    std::memcpy(copies, members, sizeof members);
+    members[0] = nullptr;
+    *copies[0] += 1;
+    *copies[1] += 1;
+    if (s.a != 4 || g_s.a != 2) return 56;
+    return 42;
+}

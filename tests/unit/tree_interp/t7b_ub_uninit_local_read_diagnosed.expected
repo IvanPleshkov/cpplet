@@ -1,0 +1,2 @@
+cpplet: cps-interp: read of uninitialised variable 'a' (its value is erroneous, [basic.indet]/1) (near 19:16)
+  #0 main called from <entry>

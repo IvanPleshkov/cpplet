@@ -1,0 +1,22 @@
+// #2300 T7b — a default-initialised scalar local has an indeterminate
+// value ([dcl.init]/7.3, [basic.indet]/1); C++26 (P2795) makes reading
+// it ERRONEOUS behaviour, which an implementation may diagnose and
+// terminate on. Locals are bytes in their activation's frame since T7b,
+// and a default-initialised one starts with every init bit clear, so
+// the read traps (Miri-like UB detection) and the diagnostic names the
+// variable. Before T7b (this file was uninit_local_zero_init) the cell
+// model zero-filled every uninitialised local, and the program read 0.
+// g++ / clang: -Wuninitialized warns; MSan: use-of-uninitialized-value.
+// cpplet: an interpreter trap (exit 1). The loop pins that EVERY pass
+// over the declaration starts a new indeterminate object: the store of
+// the first pass does not leak into the second.
+
+int main() {
+    int sum = 0;
+    for (int i = 0; i < 2; ++i) {
+        int a;          // indeterminate on each pass
+        if (i == 0) a = 5;
+        sum += a;       // pass 0: 5; pass 1: erroneous read (traps)
+    }
+    return sum == 10 ? 50 : 51;
+}
