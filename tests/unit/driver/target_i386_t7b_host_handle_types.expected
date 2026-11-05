@@ -1,0 +1,179 @@
+(Module
+  (Class std::max_align_t
+    (Field __max_align_storage (Array (Int unsigned char) 48))
+    (Methods ~max_align_t))
+  (Class std::_IO_FILE
+    (Methods ~_IO_FILE))
+  (Class __cpplet_DIR
+    (Methods ~__cpplet_DIR))
+  (Function operator|= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitOr
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator| constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitOr
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator&= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitAnd
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator& constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitAnd
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator^= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitXor
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator^ constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitXor
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator~ constexpr
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (UnaryOp BitNot
+              (Convert
+                (LValueToRValue
+                  (VarRef b)))))))))
+  (Function main
+    (Returns (Int int))
+    (Local f (Pointer (Struct std::_IO_FILE)))
+    (Local g (Pointer (Struct std::_IO_FILE)))
+    (Local c (Int char))
+    (Local n (Int int))
+    (Body
+      (Block
+        (VarDecl f
+          (Call __cpplet_fs_file_open
+            (StringConst "f")
+            (IntConst 1)
+            (IntConst 8)))
+        (VarDecl g
+          (Convert
+            (Convert
+              (LValueToRValue
+                (VarRef f)))))
+        (VarDecl c
+          (IntConst 0))
+        (VarDecl n
+          (Call __cpplet_fs_file_read
+            (LValueToRValue
+              (VarRef g))
+            (UnaryOp AddrOf
+              (VarRef c))
+            (IntConst 1)))
+        (ExprStmt
+          (Call __cpplet_fs_file_close
+            (LValueToRValue
+              (VarRef f))))
+        (Return
+          (Ternary
+            (BinaryOp Eq
+              (LValueToRValue
+                (VarRef n))
+              (IntConst 1))
+            (IntConst 42)
+            (IntConst 50))))))
+  (Function std::max_align_t::~max_align_t
+    (Returns (Void))
+    (Param this (Pointer (Struct std::max_align_t)))
+    (Body
+      (Block)))
+  (Function std::_IO_FILE::~_IO_FILE
+    (Returns (Void))
+    (Param this (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block)))
+  (Function __cpplet_DIR::~__cpplet_DIR
+    (Returns (Void))
+    (Param this (Pointer (Struct __cpplet_DIR)))
+    (Body
+      (Block)))
+  (Entry main))

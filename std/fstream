@@ -18,17 +18,9 @@
 #include "string"
 #include "filesystem"
 
-// Compiler intrinsics — see `src/runtime/runtime_host.h` for the
-// `RuntimeHost` interface and `src/backends/cps_interp/cps_interp.cpp`
-// for the dispatch.
-extern "C" long __cpplet_fs_file_open(const char* p, long len, int mode);
-extern "C" void __cpplet_fs_file_close(long handle);
-extern "C" long __cpplet_fs_file_read(long handle, char* buf, long cap);
-extern "C" long __cpplet_fs_file_write(long handle, const char* buf, long len);
-extern "C" long __cpplet_fs_file_seek(long handle, long offset, int whence);
-extern "C" long __cpplet_fs_file_tell(long handle);
-extern "C" int  __cpplet_fs_file_eof(long handle);
-extern "C" void __cpplet_fs_file_flush(long handle);
+// The `__cpplet_fs_file_*` intrinsics (an open file is a `std::FILE*`
+// host handle — #2300 T7b) come with <filesystem>'s internal header.
+#include "__cpplet_host"
 
 namespace std {
 
@@ -66,7 +58,7 @@ public:
     basic_filebuf& operator=(const basic_filebuf&) = delete;
     basic_filebuf& operator=(basic_filebuf&&) { throw 0; }
     void swap(basic_filebuf& other) {
-        long h = handle_; handle_ = other.handle_; other.handle_ = h;
+        std::FILE* h = handle_; handle_ = other.handle_; other.handle_ = h;
     }
 
     bool is_open() const { return handle_ != 0; }
@@ -112,7 +104,7 @@ public:
     }
     long _tell() const {
         if (handle_ == 0) return -1;
-        long p = __cpplet_fs_file_tell(handle_);
+        long p = static_cast<long>(__cpplet_fs_file_tell(handle_));
         return p < 0 ? p : p - static_cast<long>(this->egptr() - this->gptr());
     }
     void _flush() { if (handle_) __cpplet_fs_file_flush(handle_); }
@@ -183,7 +175,7 @@ private:
         return handle_ != 0 ? this : nullptr;
     }
 
-    long handle_ = 0;
+    std::FILE* handle_ = nullptr;
 };
 
 // https://en.cppreference.com/w/cpp/io/basic_ifstream

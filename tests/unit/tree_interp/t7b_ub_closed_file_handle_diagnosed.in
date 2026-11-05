@@ -1,0 +1,28 @@
+// #2300 T7b — the host handle table never reissues an index, so a file
+// handle used after it was closed is diagnosed as what it is (C 7.21.5.1:
+// after fclose the FILE* is indeterminate; POSIX would hand the next open
+// the same descriptor and the stale use would silently read another
+// file). Before T7b the handle was the host's own pointer, and the host
+// was handed a freed object. cpplet-only (the intrinsics are cpplet's):
+// an interpreter trap, exit 1.
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+int main() {
+    const char* name = "test_output/t7b_ub_closed_file_handle.txt";
+    std::filesystem::create_directories("test_output");
+    {
+        std::ofstream out(name);
+        out << "x";
+    }
+    std::FILE* f = __cpplet_fs_file_open(name, std::strlen(name), 0x08);
+    if (!f) return 50;
+    __cpplet_fs_file_close(f);
+    std::FILE* g = __cpplet_fs_file_open(name, std::strlen(name), 0x08);
+    char c = 0;
+    long n = __cpplet_fs_file_read(f, &c, 1);   // f is closed
+    __cpplet_fs_file_close(g);
+    return n == 1 ? 51 : 52;
+}

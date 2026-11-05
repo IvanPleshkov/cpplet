@@ -1,0 +1,5 @@
+--target=i386-unknown-linux-gnu
+--dump-tree-ir
+-I
+std
+tests/unit/driver/target_i386_t7b_host_handle_types.in

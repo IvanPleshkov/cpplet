@@ -1,0 +1,25 @@
+// #2300 T7b — the host handle table (docs/design/interp-byte-heap.md
+// §1.5) under i386, dump mode (`--execute` waits for T7e): the
+// `__cpplet_fs_*` intrinsics take and return the std typedefs, so an open
+// file is a 4-byte `std::FILE*` whose value is a table index (never a
+// host address a 32-bit `long` would truncate), a length a 4-byte
+// `size_t`, a file position an 8-byte `int64_t`. The static_asserts are
+// checked under the i386 description; the IR pins the converted
+// arguments of a FILE* round trip (open, read through a copy that went
+// through `uintptr_t`, close). target_t7b_host_handle_index runs the same
+// round trip on x86_64.
+#include <__cpplet_host>
+
+static_assert(sizeof(std::FILE*) == 4 && sizeof(__cpplet_DIR*) == 4, "");
+static_assert(sizeof(std::size_t) == 4 && sizeof(std::ptrdiff_t) == 4, "");
+static_assert(sizeof(__cpplet_fs_file_tell(nullptr)) == 8, "");
+static_assert(sizeof(__cpplet_fs_file_open("", 0, 0)) == sizeof(std::uintptr_t), "");
+
+int main() {
+    std::FILE* f = __cpplet_fs_file_open("f", 1, 8);
+    std::FILE* g = reinterpret_cast<std::FILE*>(reinterpret_cast<std::uintptr_t>(f));
+    char c = 0;
+    std::ptrdiff_t n = __cpplet_fs_file_read(g, &c, 1);
+    __cpplet_fs_file_close(f);
+    return n == 1 ? 42 : 50;
+}

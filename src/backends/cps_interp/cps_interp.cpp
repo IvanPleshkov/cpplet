@@ -794,6 +794,14 @@ struct Unwind {
     ExcObject* exc = nullptr;
 };
 
+// #2300 T7b — one entry of the host handle table (`Shared::host_handles`).
+struct HostHandle {
+    enum Kind : std::uint8_t { None, File, Dir };
+    void* host = nullptr;
+    Kind kind = None;
+    bool open = false;
+};
+
 // Process-level shared state (§3 partition). Every Machine — entry and
 // nested — points at one of these; nested machines see the same globals,
 // heap, and string pool as the top-level run.
@@ -899,6 +907,12 @@ struct Shared {
     // intrinsics fall back to direct host stdio or surface as
     // Placeholder (filesystem ops).
     RuntimeHost* runtime_host = nullptr;
+    // #2300 T7b — the host handle table (docs/design/interp-byte-heap.md
+    // §1.5): index -> the host object (an open file, a directory walk)
+    // `runtime_host` returned. The guest holds only the index (as its
+    // `std::FILE*` / `__cpplet_DIR*` value); entry 0 is null. Indices are
+    // never reused, so a closed handle stays closed.
+    std::vector<HostHandle> host_handles = std::vector<HostHandle>(1);
     // #906 — machine steps taken by every Machine sharing this run's
     // state. Lives on Shared, not on Machine, for exactly the reason
     // `runtime_host` does: the count must span main, spawned threads and
@@ -3202,7 +3216,7 @@ private:
         // as Placeholder via the outer dispatch returning false.
         if (nm.size() > 12 && nm.substr(0, 12) == "__cpplet_fs_"
             && shared_->runtime_host) {
-            return dispatch_fs_intrinsic(nm, args, out);
+            return dispatch_fs_intrinsic(nm, args, fn.return_type, out);
         }
         return false;
     }
@@ -3308,7 +3322,7 @@ private:
 
     // Filesystem intrinsic dispatch.
     bool dispatch_fs_intrinsic(std::string_view nm,
-                               const std::vector<Value>& args,
+                               const std::vector<Value>& args, TypePtr ret,
                                Value& out) {
         auto* host = shared_->runtime_host;
         out = Value{};
@@ -3406,20 +3420,18 @@ private:
             out.payload = Wide::from_i64(write_str(buf, args[2], args[3]));
             return true;
         }
-        // Directory iteration. The host returns an opaque `void*`
-        // handle that we round-trip through `int64` (every supported
-        // platform has `sizeof(void*) <= 8`). The interpreter never
-        // dereferences the handle — `fs_dir_next` / `fs_dir_close`
-        // hand it straight back to the host, which interprets it.
+        // Directory iteration and file I/O. #2300 T7b — the host object
+        // (a `RuntimeHost` directory walk or open file) is an INDEX into
+        // the run's host handle table, handed to the guest as the value
+        // of its `__cpplet_DIR*` / `std::FILE*` (std/__cpplet_host): never
+        // a host address, so an ILP32 pointer holds it whole.
         if (nm == "__cpplet_fs_dir_open" && args.size() >= 2) {
-            void* h = host->fs_dir_open(read_str(args[0], args[1]));
-            out.payload = Wide::from_i64(static_cast<std::int64_t>(
-                reinterpret_cast<std::uintptr_t>(h)));
+            out = host_handle_value(ret, host->fs_dir_open(read_str(args[0], args[1])),
+                                    HostHandle::Dir);
             return true;
         }
         if (nm == "__cpplet_fs_dir_next" && args.size() >= 3) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
+            void* h = host_handle(args[0], HostHandle::Dir, nm);
             std::int64_t cap = to_int(args[2]);
             std::string buf(static_cast<std::size_t>(cap > 0 ? cap : 0), '\0');
             std::int64_t got = host->fs_dir_next(h, buf.data(), cap);
@@ -3431,29 +3443,22 @@ private:
             return true;
         }
         if (nm == "__cpplet_fs_dir_close" && args.size() >= 1) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
-            host->fs_dir_close(h);
+            host->fs_dir_close(close_host_handle(args[0], HostHandle::Dir, nm));
             return true;
         }
-        // File I/O — `<fstream>` backing. Handles are `void*` from
-        // the host round-tripped through `long`/`int64_t`.
         if (nm == "__cpplet_fs_file_open" && args.size() >= 3) {
-            void* h = host->file_open(read_str(args[0], args[1]),
-                                       static_cast<int>(to_int(args[2])));
-            out.payload = Wide::from_i64(static_cast<std::int64_t>(
-                reinterpret_cast<std::uintptr_t>(h)));
+            out = host_handle_value(ret,
+                                    host->file_open(read_str(args[0], args[1]),
+                                                    static_cast<int>(to_int(args[2]))),
+                                    HostHandle::File);
             return true;
         }
         if (nm == "__cpplet_fs_file_close" && args.size() >= 1) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
-            host->file_close(h);
+            host->file_close(close_host_handle(args[0], HostHandle::File, nm));
             return true;
         }
         if (nm == "__cpplet_fs_file_read" && args.size() >= 3) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
+            void* h = host_handle(args[0], HostHandle::File, nm);
             std::int64_t cap = to_int(args[2]);
             std::string buf(static_cast<std::size_t>(cap > 0 ? cap : 0), '\0');
             std::int64_t got = host->file_read(h, buf.data(), cap);
@@ -3463,40 +3468,95 @@ private:
             return true;
         }
         if (nm == "__cpplet_fs_file_write" && args.size() >= 3) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
+            void* h = host_handle(args[0], HostHandle::File, nm);
             std::string buf = read_str(args[1], args[2]);
             out.payload = Wide::from_i64(host->file_write(h, buf.data(),
                 static_cast<std::int64_t>(buf.size())));
             return true;
         }
         if (nm == "__cpplet_fs_file_seek" && args.size() >= 3) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
+            void* h = host_handle(args[0], HostHandle::File, nm);
             out.payload = Wide::from_i64(host->file_seek(h, to_int(args[1]),
                                             static_cast<int>(to_int(args[2]))));
             return true;
         }
         if (nm == "__cpplet_fs_file_tell" && args.size() >= 1) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
+            void* h = host_handle(args[0], HostHandle::File, nm);
             out.payload = Wide::from_i64(host->file_tell(h));
             return true;
         }
         if (nm == "__cpplet_fs_file_eof" && args.size() >= 1) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
+            void* h = host_handle(args[0], HostHandle::File, nm);
             out.payload = Wide::from_i64(static_cast<std::int64_t>(host->file_eof(h)));
             return true;
         }
         if (nm == "__cpplet_fs_file_flush" && args.size() >= 1) {
-            void* h = reinterpret_cast<void*>(
-                static_cast<std::uintptr_t>(to_int(args[0])));
-            host->file_flush(h);
+            host->file_flush(host_handle(args[0], HostHandle::File, nm));
             return true;
         }
         return false;
     }
+    // ---- #2300 T7b — the host handle table (§1.5) ----------------------
+    // A new host object as the guest's handle value: the next index, as
+    // an address with no provenance (below the code region, so no
+    // allocation is ever there and a dereference traps); null for none.
+    Value host_handle_value(TypePtr t, void* h, HostHandle::Kind kind) {
+        Value v;
+        v.type = t;
+        if (!h) {
+            v.payload = static_cast<Value*>(nullptr);
+            return v;
+        }
+        const std::uint64_t idx = shared_->host_handles.size();
+        if (idx >= tinfo().address_layout.code_base)
+            boom("too many host handles: the table's indices stay below the "
+                 "target's code region");
+        HostHandle e;
+        e.host = h;
+        e.kind = kind;
+        e.open = true;
+        shared_->host_handles.push_back(e);
+        GuestAddr g;
+        g.addr = idx;
+        v.payload = g;
+        return v;
+    }
+    // The host object a guest handle names. An index the table never
+    // issued, of the other kind, or already closed is the program's error.
+    HostHandle& host_handle_entry(const Value& v, HostHandle::Kind kind,
+                                  std::string_view what) {
+        std::uint64_t idx = 0;
+        if (auto* g = std::get_if<GuestAddr>(&v.payload)) idx = g->addr;
+        else if (auto* w = std::get_if<Wide>(&v.payload)) idx = w->lo;
+        else if (!std::holds_alternative<Value*>(v.payload)
+                 || std::get<Value*>(v.payload) != nullptr)
+            boom(std::string(what) + ": the handle is not a host handle");
+        const char* noun = kind == HostHandle::File ? "file" : "directory";
+        if (idx == 0)
+            boom(std::string(what) + ": a null " + noun + " handle");
+        if (idx >= shared_->host_handles.size()
+            || shared_->host_handles[idx].kind != kind)
+            boom(std::string(what) + ": " + std::to_string(idx)
+                 + " is not a " + noun + " handle the host issued");
+        HostHandle& e = shared_->host_handles[idx];
+        if (!e.open)
+            boom(std::string(what) + ": use of a closed " + noun + " handle");
+        return e;
+    }
+    void* host_handle(const Value& v, HostHandle::Kind kind, std::string_view what) {
+        return host_handle_entry(v, kind, what).host;
+    }
+    // Close: the index stays issued (never reused), so a stale handle
+    // traps as "closed" instead of naming a later object.
+    void* close_host_handle(const Value& v, HostHandle::Kind kind,
+                            std::string_view what) {
+        HostHandle& e = host_handle_entry(v, kind, what);
+        e.open = false;
+        void* h = e.host;
+        e.host = nullptr;
+        return h;
+    }
+
 
     // #626 — build/find the interned `std::type_info` cell for a type
     // identity. `ti_cls` is the lowered std::type_info class from the

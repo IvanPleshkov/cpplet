@@ -27,35 +27,11 @@
 #include "compare"
 
 // --- runtime intrinsics ---------------------------------------------
-// All filesystem mutation / status calls route through the host via
-// these compiler-builtin signatures. The cps_interp backend
-// intercepts every `__cpplet_fs_*` name and forwards to
-// `RuntimeHost::fs_*`. See src/runtime/runtime_host.h.
-extern "C" int  __cpplet_fs_exists(const char* p, long len);
-extern "C" int  __cpplet_fs_file_type(const char* p, long len);
-extern "C" long __cpplet_fs_file_size(const char* p, long len);
-extern "C" long __cpplet_fs_last_write_time(const char* p, long len);
-extern "C" int  __cpplet_fs_create_directory(const char* p, long len);
-extern "C" int  __cpplet_fs_create_directories(const char* p, long len);
-extern "C" long __cpplet_fs_remove(const char* p, long len);
-extern "C" long __cpplet_fs_remove_all(const char* p, long len);
-extern "C" int  __cpplet_fs_rename(const char* from, long flen,
-                                    const char* to,   long tlen);
-extern "C" int  __cpplet_fs_copy_file(const char* from, long flen,
-                                       const char* to,   long tlen,
-                                       int opts);
-extern "C" long __cpplet_fs_current_path_get(char* buf, long cap);
-extern "C" int  __cpplet_fs_current_path_set(const char* p, long len);
-extern "C" long __cpplet_fs_canonical(const char* p, long len,
-                                       char* buf, long cap);
-extern "C" long __cpplet_fs_absolute(const char* p, long len,
-                                      char* buf, long cap);
-// Directory iteration — handle round-tripped through `long` (every
-// supported target has `sizeof(void*) <= 8`). The interpreter never
-// dereferences the handle; it just hands it back to the host.
-extern "C" long __cpplet_fs_dir_open(const char* p, long len);
-extern "C" long __cpplet_fs_dir_next(long handle, char* buf, long cap);
-extern "C" void __cpplet_fs_dir_close(long handle);
+// Every filesystem mutation / status call routes through the host: the
+// `__cpplet_fs_*` intrinsics, declared with the std typedefs (a directory
+// walk is an `__cpplet_DIR*` host handle — #2300 T7b) in the internal
+// header below.
+#include "__cpplet_host"
 
 namespace std::filesystem {
 
@@ -800,7 +776,7 @@ private:
         // `leaf += buf[i]` would hit the broken
         // `string::operator+=(char)` routing).
         char buf[1024];
-        long n = __cpplet_fs_dir_next(handle_, buf, 1024);
+        std::ptrdiff_t n = __cpplet_fs_dir_next(handle_, buf, 1024);
         if (n <= 0) {
             if (owns_) __cpplet_fs_dir_close(handle_);
             handle_ = 0;
@@ -819,7 +795,7 @@ private:
         current_ = directory_entry(parent_ / leaf);
     }
 
-    long handle_ = 0;
+    __cpplet_DIR* handle_ = nullptr;
     path parent_;
     directory_entry current_;
     bool owns_ = false;
@@ -949,7 +925,7 @@ public:
         // the next sibling.
         if (recursion_pending_ && current_.is_directory()
             && depth_ < 64) {  // CB-239: literal, not kMaxDepth
-            long sub = __cpplet_fs_dir_open(
+            __cpplet_DIR* sub = __cpplet_fs_dir_open(
                 current_.path().c_str(),
                 static_cast<long>(current_.path().native().size()));
             if (sub != 0) {
@@ -978,7 +954,7 @@ public:
 
 private:
     // CB-239 workaround: `static constexpr int kMaxDepth = 64;`
-    // used as the bound for `long stack_handles_[kMaxDepth]`
+    // used as the bound for `stack_handles_[kMaxDepth]`
     // makes the interpreter treat any subscript on the array as
     // out-of-range. Inlining the literal in both the array bound
     // and the comparison sites avoids it. Restore once CB-239
@@ -990,7 +966,7 @@ private:
     void _advance_or_pop() {
         while (handle_ != 0) {
             char buf[1024];
-            long n = __cpplet_fs_dir_next(handle_, buf, 1024);
+            std::ptrdiff_t n = __cpplet_fs_dir_next(handle_, buf, 1024);
             if (n > 0) {
                 long len = n < 1023 ? n : 1023;
                 buf[len] = 0;
@@ -1007,13 +983,13 @@ private:
         }
     }
 
-    long handle_ = 0;
+    __cpplet_DIR* handle_ = nullptr;
     path current_dir_;  // directory whose handle is `handle_`
     directory_entry current_;
     int depth_ = 0;
     bool owns_ = false;
     bool recursion_pending_ = false;
-    long stack_handles_[64] = {};  // CB-239: literal, not kMaxDepth
+    __cpplet_DIR* stack_handles_[64] = {};  // CB-239: literal, not kMaxDepth
 };
 
 inline directory_iterator begin(directory_iterator iter) noexcept { return iter; }

@@ -2,6 +2,8 @@
   (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
+  (Class std::_IO_FILE
+    (Methods ~_IO_FILE))
   (Class std::fpos_t
     (Field __pos (Int long))
     (Field __state_count (Int int))
@@ -124,7 +126,7 @@
                 (LValueToRValue
                   (VarRef b)))))))))
   (Function fopen
-    (Returns (Pointer (Void)))
+    (Returns (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Param  (Pointer (Int char)))
     (Body
@@ -132,31 +134,31 @@
         (Throw
           (IntConst 0)))))
   (Function freopen
-    (Returns (Pointer (Void)))
+    (Returns (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Param  (Pointer (Int char)))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fclose
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fflush
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Return
           (IntConst 0)))))
   (Function setbuf
     (Returns (Void))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Body
       (Block
@@ -164,7 +166,7 @@
           (IntConst 0)))))
   (Function setvbuf
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Param  (Int int))
     (Param  (Int unsigned long))
@@ -177,7 +179,7 @@
     (Param  (Pointer (Void)))
     (Param  (Int unsigned long))
     (Param  (Int unsigned long))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -187,21 +189,21 @@
     (Param  (Pointer (Void)))
     (Param  (Int unsigned long))
     (Param  (Int unsigned long))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fgetc
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function getc
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -210,7 +212,7 @@
     (Returns (Pointer (Int char)))
     (Param  (Pointer (Int char)))
     (Param  (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -218,7 +220,7 @@
   (Function fputc
     (Returns (Int int))
     (Param  (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -226,7 +228,7 @@
   (Function putc
     (Returns (Int int))
     (Param  (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -234,7 +236,7 @@
   (Function fputs
     (Returns (Int int))
     (Param  (Pointer (Int char)))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -262,7 +264,7 @@
   (Function ungetc
     (Returns (Int int))
     (Param  (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -276,7 +278,7 @@
           (IntConst 0)))))
   (Function fscanf
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Body
       (Block
@@ -300,7 +302,7 @@
           (IntConst 0)))))
   (Function vfscanf
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
@@ -325,7 +327,7 @@
           (IntConst 0)))))
   (Function fprintf
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Body
       (Block
@@ -358,7 +360,7 @@
           (IntConst 0)))))
   (Function vfprintf
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Int char)))
     (Param  ?)
     (Body
@@ -386,14 +388,14 @@
           (IntConst 0)))))
   (Function ftell
     (Returns (Int long))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function fgetpos
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Struct std::fpos_t)))
     (Body
       (Block
@@ -401,7 +403,7 @@
           (IntConst 0)))))
   (Function fseek
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Int long))
     (Param  (Int int))
     (Body
@@ -410,7 +412,7 @@
           (IntConst 0)))))
   (Function fsetpos
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Param  (Pointer (Struct std::fpos_t)))
     (Body
       (Block
@@ -418,28 +420,28 @@
           (IntConst 0)))))
   (Function rewind
     (Returns (Void))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function clearerr
     (Returns (Void))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function feof
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
           (IntConst 0)))))
   (Function ferror
     (Returns (Int int))
-    (Param  (Pointer (Void)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -467,7 +469,7 @@
         (Throw
           (IntConst 0)))))
   (Function tmpfile
-    (Returns (Pointer (Void)))
+    (Returns (Pointer (Struct std::_IO_FILE)))
     (Body
       (Block
         (Throw
@@ -501,12 +503,17 @@
     (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
+  (Function std::_IO_FILE::~_IO_FILE
+    (Returns (Void))
+    (Param this (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block)))
   (Function std::fpos_t::~fpos_t
     (Returns (Void))
     (Param this (Pointer (Struct std::fpos_t)))
     (Body
       (Block)))
-  (GlobalVar stdin (Pointer (Void)))
-  (GlobalVar stdout (Pointer (Void)))
-  (GlobalVar stderr (Pointer (Void)))
+  (GlobalVar stdin (Pointer (Struct std::_IO_FILE)))
+  (GlobalVar stdout (Pointer (Struct std::_IO_FILE)))
+  (GlobalVar stderr (Pointer (Struct std::_IO_FILE)))
   (Entry main))

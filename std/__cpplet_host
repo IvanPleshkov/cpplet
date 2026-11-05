@@ -1,0 +1,71 @@
+#pragma once
+
+// Internal: the host-capability intrinsics behind <filesystem> and
+// <fstream> (#2300 T7b — docs/design/interp-byte-heap.md §1.5, target-abi.md
+// §6 "Host boundary"). The cps_interp backend intercepts every
+// `__cpplet_fs_*` name and forwards it to `RuntimeHost` (src/runtime/
+// runtime_host.h).
+//
+// The signatures use the std typedefs, never `long`: a length is a
+// `size_t`, a count or a signed result a `ptrdiff_t`, a file position a
+// `streamoff`. A host object the guest holds — an open file, a directory
+// walk — is a pointer to an opaque type (`std::FILE*`, `__cpplet_DIR*`)
+// whose value is an INDEX into the run's host handle table (0 = null),
+// never a host address: so a 4-byte ILP32 pointer carries it whole, and
+// dereferencing one traps (no allocation lies below the code region).
+
+#include "cstddef"
+#include "cstdint"
+
+namespace std {
+// <cstdio>'s FILE (an alias may be redeclared to the same type,
+// [dcl.typedef]/3): the host handle type of an open file.
+struct _IO_FILE;
+using FILE = _IO_FILE;
+}
+
+// A directory walk of the host (POSIX `DIR`): opaque.
+struct __cpplet_DIR;
+
+extern "C" int  __cpplet_fs_exists(const char* p, std::size_t len);
+extern "C" int  __cpplet_fs_file_type(const char* p, std::size_t len);
+// The size in bytes, or -1 (no such file / not a regular file).
+extern "C" std::int64_t __cpplet_fs_file_size(const char* p, std::size_t len);
+// Unix seconds.
+extern "C" std::int64_t __cpplet_fs_last_write_time(const char* p, std::size_t len);
+extern "C" int  __cpplet_fs_create_directory(const char* p, std::size_t len);
+extern "C" int  __cpplet_fs_create_directories(const char* p, std::size_t len);
+extern "C" std::ptrdiff_t __cpplet_fs_remove(const char* p, std::size_t len);
+extern "C" std::ptrdiff_t __cpplet_fs_remove_all(const char* p, std::size_t len);
+extern "C" int  __cpplet_fs_rename(const char* from, std::size_t flen,
+                                    const char* to,   std::size_t tlen);
+extern "C" int  __cpplet_fs_copy_file(const char* from, std::size_t flen,
+                                       const char* to,   std::size_t tlen,
+                                       int opts);
+extern "C" std::ptrdiff_t __cpplet_fs_current_path_get(char* buf, std::size_t cap);
+extern "C" int  __cpplet_fs_current_path_set(const char* p, std::size_t len);
+extern "C" std::ptrdiff_t __cpplet_fs_canonical(const char* p, std::size_t len,
+                                                 char* buf, std::size_t cap);
+extern "C" std::ptrdiff_t __cpplet_fs_absolute(const char* p, std::size_t len,
+                                                char* buf, std::size_t cap);
+
+// Directory iteration: null when the directory cannot be opened.
+extern "C" __cpplet_DIR* __cpplet_fs_dir_open(const char* p, std::size_t len);
+// The next entry's name into `buf[0, cap)`: its full length (0 = the end).
+extern "C" std::ptrdiff_t __cpplet_fs_dir_next(__cpplet_DIR* dir, char* buf,
+                                                std::size_t cap);
+extern "C" void __cpplet_fs_dir_close(__cpplet_DIR* dir);
+
+// File I/O (<fstream>): null when the file cannot be opened; `mode` is
+// `ios_base::openmode`'s bitmask.
+extern "C" std::FILE* __cpplet_fs_file_open(const char* p, std::size_t len, int mode);
+extern "C" void __cpplet_fs_file_close(std::FILE* f);
+extern "C" std::ptrdiff_t __cpplet_fs_file_read(std::FILE* f, char* buf, std::size_t cap);
+extern "C" std::ptrdiff_t __cpplet_fs_file_write(std::FILE* f, const char* buf,
+                                                  std::size_t len);
+// `whence`: 0 begin, 1 current, 2 end. The new position, or -1.
+extern "C" std::int64_t __cpplet_fs_file_seek(std::FILE* f, std::int64_t offset,
+                                                int whence);
+extern "C" std::int64_t __cpplet_fs_file_tell(std::FILE* f);
+extern "C" int  __cpplet_fs_file_eof(std::FILE* f);
+extern "C" void __cpplet_fs_file_flush(std::FILE* f);
