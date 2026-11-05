@@ -1,0 +1,1 @@
+namespace N{enum E{k=2};int operator-(const E&){return 42;}}int main(){return -N::k;}

@@ -1,0 +1,1 @@
+namespace N{enum E{k=2};template<class T>int operator-(T){return 42;}}int main(){return -N::k;}

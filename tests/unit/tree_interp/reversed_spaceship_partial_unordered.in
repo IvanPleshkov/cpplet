@@ -1,0 +1,2 @@
+#include <compare>
+struct X{};std::partial_ordering operator<=>(X,int){return std::partial_ordering::unordered;}int main(){X x; auto c=2<=>x;return !(c<0)&&!(c>0)&&!(c==0)?42:50;}

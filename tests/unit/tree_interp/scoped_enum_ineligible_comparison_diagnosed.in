@@ -1,0 +1,1 @@
+namespace N{enum class E{k};struct W{W(E){}W(int){}};bool operator==(W,W){return true;}}int main(){return N::E::k==1?42:50;}

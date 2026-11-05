@@ -1,0 +1,2 @@
+#include <compare>
+struct MP{enum Kind{k1=1};int n;MP(Kind k):n(k){}};auto operator<=>(MP a,MP::Kind b){return a.n<=>int(b);}int main(){MP m(MP::k1);return (MP::k1<=>m)==0?42:50;}

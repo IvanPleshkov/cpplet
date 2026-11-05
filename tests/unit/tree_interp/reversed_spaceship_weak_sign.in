@@ -1,0 +1,2 @@
+#include <compare>
+struct X{};std::weak_ordering operator<=>(X,int){return std::weak_ordering::less;}int main(){X x; auto c=2<=>x;return c>0?42:50;}

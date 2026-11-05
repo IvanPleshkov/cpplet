@@ -1,0 +1,1 @@
+namespace N{enum E{k=2};struct W{W(E){}};int operator-(W){return 50;}}int main(){return -N::k==-2?42:50;}

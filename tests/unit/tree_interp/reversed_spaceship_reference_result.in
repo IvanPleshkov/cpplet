@@ -1,0 +1,1 @@
+struct R{int n;};R r{-2};struct X{};R& operator<=>(X,int){return r;}R operator<=>(int,R& r){return R{-r.n};}int main(){auto r=0<=>X{};return r.n==2?42:50;}

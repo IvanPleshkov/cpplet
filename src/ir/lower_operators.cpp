@@ -1366,6 +1366,12 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
 
 
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
+    if (n.call_proven_unviable && constexpr_if_depth_ == 0) {
+        const std::string message = "no eligible operator for these operands";
+        if (deleted_call_reported_.insert(NodeKey{&n}).second)
+            report_lowering_error(diag_loc(n), message);
+        return placeholder(n, message);
+    }
     if (n.operator_proven_ambiguous && constexpr_if_depth_ == 0) {
         const std::string message = "call to overloaded operator is ambiguous";
         if (deleted_call_reported_.insert(NodeKey{&n}).second)
@@ -1555,6 +1561,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                         }
                         return zc;
                     }
+                    if (n.punct_id == PunctuatorId::Spaceship)
+                        return placeholder(n, "reversed spaceship zero comparison did not lower");
                     // No such operator recorded: read the category's
                     // single `value` field (strong / weak orderings:
                     // exactly what their friends do). A prvalue only.

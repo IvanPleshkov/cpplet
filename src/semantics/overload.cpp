@@ -14452,6 +14452,7 @@ void resolve_operator(SymbolTable& st,
                        std::string_view name) {
     if (name.empty()) return;
     op_node.operator_proven_ambiguous = false;
+    op_node.call_proven_unviable = false;
     // time7 — one memo of the operands' types for this site; every step
     // below that can instantiate or pin (`try_member_operator`,
     // `pick_best`, `materialise_pick`) is followed by an invalidation.
@@ -14470,8 +14471,9 @@ void resolve_operator(SymbolTable& st,
     // read only for `==` with a class-typed RIGHT operand (the #404
     // gate `try_rewritten` keeps) and only when the in-order winner is
     // not already an exact match on both operands.
-    const bool eq_reversible = op_node.punct_id == PunctuatorId::Equal
-        && name == "operator==" && args.size() == 2 && args[0] && args[1]
+    const bool eq_reversible = ((op_node.punct_id == PunctuatorId::Equal && name == "operator==")
+        || (op_node.punct_id == PunctuatorId::Spaceship && name == "operator<=>"))
+        && args.size() == 2 && args[0] && args[1]
         && operand_is_class_typed(*args[1], st, scope, &registry);
     const Declaration* member_in_order = nullptr;
     bool member_in_order_is_free = false;
@@ -14631,6 +14633,62 @@ void resolve_operator(SymbolTable& st,
     // friend forward-declaration (or any free forward decl), re-tying
     // the picker against the body-bearing definition. CB-167.
     drop_forward_redeclarations(functions);
+
+    // [over.match.oper]/3.2: when no operand is a class, an enum-only
+    // nonmember candidate must take the corresponding enumeration (or
+    // a reference to it). A converting constructor of an unrelated class
+    // does not make that function an eligible operator candidate.
+    std::vector<const Declaration*> operand_enums;
+    bool enum_only = true;
+    for (const Node* arg : args) {
+        NodePtr type = arg ? infer_type(*arg, st, scope, &registry) : nullptr;
+        const Node* core = type ? list_type_core(type.get(), st, scope, &registry) : nullptr;
+        const Declaration* ed = core ? enum_decl_of_type_node(core, true, st, scope) : nullptr;
+        operand_enums.push_back(ed);
+        if (!core || (core->kind == NodeKind::BuiltinType && core->keyword_id == KeywordId::Auto)
+            || (!ed && core->kind != NodeKind::BuiltinType
+            && core->kind != NodeKind::PointerType && core->kind != NodeKind::MemberPointerType))
+            enum_only = false;
+    }
+    if (enum_only) {
+        const std::size_t before_filter = functions.size();
+        functions.erase(std::remove_if(functions.begin(), functions.end(),
+            [&](const Declaration* fn) {
+                if (!fn || fn->is_template || param_count(*fn) != static_cast<int>(args.size()))
+                    return false;
+                bool unknown = false;
+                for (std::size_t i = 0; i < args.size(); ++i) {
+                    const Node* pt = param_type_at(*fn, static_cast<int>(i));
+                    pt = pt ? list_type_core(pt, st, fn->owning_scope, &registry) : nullptr;
+                    if (!pt) { unknown = true; continue; }
+                    const Declaration* ed = enum_decl_of_type_node(pt, true, st, fn->owning_scope);
+                    if (ed && ed == operand_enums[i]) return false;
+                    if (!ed && pt->kind != NodeKind::BuiltinType
+                        && pt->kind != NodeKind::PointerType && pt->kind != NodeKind::MemberPointerType
+                        && !class_decl_for_type(*pt, st, fn->owning_scope, &registry)) unknown = true;
+                }
+                return !unknown;
+            }), functions.end());
+        if (functions.empty() && before_filter && args.size() == 2
+            && operand_enums[0] != operand_enums[1]) {
+            bool scoped_enum = false;
+            for (const Declaration* ed : operand_enums)
+                scoped_enum |= ed && ed->ast_node
+                    && (ed->ast_node->keyword_id == KeywordId::Class
+                        || ed->ast_node->keyword_id == KeywordId::Struct);
+            const auto p = op_node.punct_id;
+            const bool comparison = p == PunctuatorId::Equal || p == PunctuatorId::NotEqual
+                || p == PunctuatorId::Less || p == PunctuatorId::Greater
+                || p == PunctuatorId::LessEqual || p == PunctuatorId::GreaterEqual
+                || p == PunctuatorId::Spaceship;
+            if (scoped_enum && comparison && unviable_verdict_wanted()
+                && !g_template_body_depth && !g_requirement_depth && !g_verdict_mute_depth) {
+                record_or_stamp_unviable(op_node, op_node,
+                    "no eligible operator for comparison of a scoped enumeration with a different type");
+                return;
+            }
+        }
+    }
 
     // C++20 [over.match.oper]/3.4 — the REWRITTEN candidates of the six
     // equality / relational operators, ranked in ONE place (#2026 r2).
@@ -14966,6 +15024,7 @@ void resolve_operator(SymbolTable& st,
                 || spaceship.ast_node->kind == NodeKind::FuncDecl)
             && !spaceship.ast_node->children.empty()
                 ? spaceship.ast_node->children[0].get() : nullptr;
+        const Node* declared_return = ret;
         while (ret && (ret->kind == NodeKind::ReferenceType
                        || ret->kind == NodeKind::QualifiedType)) {
             ret = ret->children.empty() ? nullptr : ret->children[0].get();
@@ -14996,6 +15055,7 @@ void resolve_operator(SymbolTable& st,
         drop_forward_redeclarations(z_fns);
         const std::size_t ci = rev ? 1 : 0;
         const Declaration* found = nullptr;
+        std::vector<const Declaration*> direct_candidates;
         for (const Declaration* f : z_fns) {
             if (!f || f->is_template || param_count(*f) != 2) continue;
             if (f->owning_scope && f->owning_scope->kind == ScopeKind::Class
@@ -15014,8 +15074,39 @@ void resolve_operator(SymbolTable& st,
             const Scope* fs = f->owning_scope ? f->owning_scope : scope;
             const Declaration* pc = class_decl_for_type(*cp, st, fs, &registry);
             if (pc != cat) continue;
-            if (found && found->ast_node != f->ast_node) return nullptr;
-            found = f;
+            if (op_node.punct_id == PunctuatorId::Spaceship) {
+                direct_candidates.push_back(f);
+            } else {
+                if (found && found->ast_node != f->ast_node) return nullptr;
+                found = f;
+            }
+        }
+        if (op_node.punct_id == PunctuatorId::Spaceship && declared_return) {
+            // The synthesized result has the category/cv of the declared
+            // return type. Run the common picker; a shape match cannot
+            // prove that a prvalue binds R& or an lvalue binds R&&.
+            Node result;
+            result.kind = NodeKind::CastExpr;
+            const Node* type = peel_type_alias_chain(declared_return, st, ret_scope, &registry);
+            if (!type) return nullptr;
+            result.children.push_back(deep_copy(*type));
+            Node* core = result.children[0].get();
+            while (core && (core->kind == NodeKind::ReferenceType || core->kind == NodeKind::QualifiedType))
+                core = core->children.empty() ? nullptr : core->children[0].get();
+            if (core && core->kind == NodeKind::NameRef && !core->resolved_decl)
+                core->resolved_decl = cat;
+            auto dummy = std::make_unique<Node>();
+            dummy->kind = NodeKind::IntegerLit;
+            result.children.push_back(std::move(dummy));
+            Node zero;
+            zero.kind = NodeKind::IntegerLit;
+            zero.text = "0";
+            const std::vector<const Node*> operands = rev
+                ? std::vector<const Node*>{&zero, &result}
+                : std::vector<const Node*>{&result, &zero};
+            PickProbe probe;
+            PickResult pick = pick_best(direct_candidates, operands, st, scope, nullptr, &registry, &probe);
+            return pick.concrete && !pick.concrete->is_deleted ? pick.concrete : nullptr;
         }
         return found;
     };
@@ -15027,13 +15118,14 @@ void resolve_operator(SymbolTable& st,
             || p == PunctuatorId::GreaterEqual;
         const bool eq = p == PunctuatorId::Equal;
         const bool ne = p == PunctuatorId::NotEqual;
-        if (!relational && !eq && !ne) return false;
+        const bool spaceship = p == PunctuatorId::Spaceship;
+        if (!relational && !eq && !ne && !spaceship) return false;
         if (args.size() != 2) return false;
         const bool l_cls = operand_is_class_typed(*args[0], st, scope, &registry);
         const bool r_cls = operand_is_class_typed(*args[1], st, scope, &registry);
         if (!l_cls && !r_cls) return false;
         const std::string_view target =
-            relational ? std::string_view("operator<=>")
+            (relational || spaceship) ? std::string_view("operator<=>")
                        : std::string_view("operator==");
         // The in-order rewritten candidate (`==` has none: its in-order
         // candidates are the non-rewritten set). A member form needs a
@@ -15104,12 +15196,17 @@ void resolve_operator(SymbolTable& st,
             reversed_pick = !take_reversed;
         }
         if (!picked) return false;
+        const Declaration* zero_compare = (relational || spaceship)
+            ? find_zero_compare(*picked, reversed_pick) : nullptr;
+        // An actual reversed <=> is 0 <=> (rhs <=> lhs). A class
+        // result is handled by its selected zero comparison, whose
+        // return type is retained by lowering.
+        if (spaceship && (!reversed_pick || !zero_compare)) return false;
         op_node.resolved_decl = picked;
         op_node.is_reversed_operands = reversed_pick;
-        if (relational) {
+        if (relational || spaceship) {
             op_node.is_rewritten_spaceship = true;
-            op_node.rewritten_zero_cmp =
-                find_zero_compare(*picked, reversed_pick);
+            op_node.rewritten_zero_cmp = zero_compare;
         }
         // `x != y` (either order) is `!(x == y)` — both marks apply.
         if (ne) op_node.is_rewritten_eq = true;
@@ -15130,6 +15227,7 @@ void resolve_operator(SymbolTable& st,
     // `MemberProof` under self-interpretation: the #2116 runaway). A tie
     // or a mixed comparison keeps the user candidate (as before); an
     // exact match on every operand cannot be beaten and skips the probe.
+    bool builtin_operator_ambiguous = false;
     auto builtin_beats_in_order = [&](const PickResult& p) -> bool {
         if (args.size() != 2 || !args[0] || !args[1]) return false;
         const PunctuatorId pid = op_node.punct_id;
@@ -15147,7 +15245,19 @@ void resolve_operator(SymbolTable& st,
             || pid == PunctuatorId::Amp || pid == PunctuatorId::Pipe
             || pid == PunctuatorId::Caret || pid == PunctuatorId::LeftShift
             || pid == PunctuatorId::RightShift;
-        if (!cmp && !arith) return false;
+        bool compound = false;
+        bool integral_only = false;
+        switch (pid) {
+        case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
+        case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign:
+            integral_only = true; [[fallthrough]];
+        case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
+            compound = true; break;
+        default: break;
+        }
+        if (!cmp && !arith && !compound) return false;
         RewriteCand rc;   // the in-order pick, in the shape the probe reads
         rc.pick.concrete = p.concrete;   // all the probe reads of a pick
         if (p.concrete) {
@@ -15173,6 +15283,41 @@ void resolve_operator(SymbolTable& st,
         if (rc.ranks[0] == kRankExact && rc.ranks[1] == kRankExact) {
             return false;
         }
+        if (compound) {
+            // [over.built]/22-25: the left parameter is the exact
+            // arithmetic lvalue type, not its promoted value type.
+            NodePtr lhs = infer_type(*args[0], st, scope, &registry);
+            NodePtr rhs = infer_type(*args[1], st, scope, &registry);
+            const Node* l = lhs ? list_type_core(lhs.get(), st, scope, &registry) : nullptr;
+            const Node* r = rhs ? list_type_core(rhs.get(), st, scope, &registry) : nullptr;
+            if (!l || !r || l->kind != NodeKind::BuiltinType
+                || arg_category(*args[0], lhs.get(), st, scope) != refbind::Category::LValue
+                || value_category::is_const_qualified_type(lhs.get(), {})) return false;
+            const auto li = semantics::int_kind_of(*l);
+            const bool lf = l->keyword_id == KeywordId::Float || l->keyword_id == KeywordId::Double;
+            if (!li && (!lf || integral_only)) return false;
+            int right_rank = kRankIncompat;
+            if (const Declaration* ed = enum_decl_of_type_node(r, true, st, scope)) {
+                if (!ed->ast_node || ed->ast_node->keyword_id == KeywordId::Class
+                    || ed->ast_node->keyword_id == KeywordId::Struct) return false;
+                right_rank = kRankPromotion;
+            } else if (const auto ri = semantics::int_kind_of(*r)) {
+                right_rank = semantics::promoted_int_kind(*ri, st.target_info()) == *ri
+                    ? kRankExact : kRankPromotion;
+            } else if (!integral_only && r->kind == NodeKind::BuiltinType
+                && (r->keyword_id == KeywordId::Float || r->keyword_id == KeywordId::Double)) {
+                right_rank = kRankExact;
+            }
+            if (right_rank == kRankIncompat) return false;
+            const std::vector<int> bi{kRankExact, right_rank};
+            bool user_better = false, builtin_better = false;
+            for (std::size_t i = 0; i < 2; ++i) {
+                user_better |= rc.ranks[i] < bi[i];
+                builtin_better |= bi[i] < rc.ranks[i];
+            }
+            builtin_operator_ambiguous = user_better && builtin_better;
+            return builtin_better && !user_better;
+        }
         const std::vector<const RewriteCand*> user_cands = {&rc};
         const std::vector<std::vector<int>> fams =
             builtin_operand_ranks(user_cands, cmp);
@@ -15195,7 +15340,8 @@ void resolve_operator(SymbolTable& st,
             return false;   // nothing is strictly better
         }
         const std::vector<const Node*> rev_args = {args[1], args[0]};
-        RewriteCand reversed = find_rewrite_candidate("operator==", rev_args);
+        RewriteCand reversed = find_rewrite_candidate(
+            op_node.punct_id == PunctuatorId::Spaceship ? "operator<=>" : "operator==", rev_args);
         if (!reversed.found || reversed.ranks.size() != 2) return false;
         const std::vector<int> rev_ranks = {reversed.ranks[1],
                                             reversed.ranks[0]};
@@ -15287,7 +15433,16 @@ void resolve_operator(SymbolTable& st,
         && reversed_beats_in_order(pick_ranks(pick)) && try_rewritten()) {
         return;
     }
-    if ((pick.concrete || pick.template_decl) && builtin_beats_in_order(pick)) {
+    const bool builtin_wins = (pick.concrete || pick.template_decl) && builtin_beats_in_order(pick);
+    if (builtin_operator_ambiguous && unviable_verdict_wanted()
+        && !g_template_body_depth && !g_requirement_depth && !g_verdict_mute_depth) {
+        if (g_record_unviable)
+            record_or_stamp_unviable(op_node, op_node,
+                "operator is ambiguous between a user function and a built-in candidate");
+        else op_node.operator_proven_ambiguous = true;
+        return;
+    }
+    if (builtin_wins) {
         // The built-in operator: no user candidate on the node.
         op_node.resolved_decl = nullptr;
         op_node.is_rewritten_eq = false;

@@ -1,0 +1,1 @@
+namespace N{enum E{k=1};struct W{W(int){}};int operator+=(W,int){return 50;}}int main(){int x=41;x+=N::k;return x;}

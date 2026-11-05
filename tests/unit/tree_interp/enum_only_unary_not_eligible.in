@@ -1,0 +1,1 @@
+namespace N{enum E{k=2};struct W{W(E){}};bool operator!(W){return true;}}int main(){return !N::k?50:42;}

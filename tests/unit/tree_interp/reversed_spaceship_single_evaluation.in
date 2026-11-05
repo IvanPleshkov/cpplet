@@ -1,0 +1,2 @@
+#include <compare>
+int n=0,m=0,k=0;struct X{int v;};X get(){++n;return X{3};}int val(){++m;return 2;}std::strong_ordering operator<=>(X x,int y){++k;return x.v<=>y;}int main(){auto c=val()<=>get();return c<0&&n==1&&m==1&&k==1?42:50;}

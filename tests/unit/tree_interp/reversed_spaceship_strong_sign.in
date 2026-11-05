@@ -1,0 +1,2 @@
+#include <compare>
+struct X{int n;}; std::strong_ordering operator<=>(X x,int y){return x.n<=>y;} int main(){X x{4};auto a=2<=>x;auto b=7<=>x;return a<0&&b>0?42:50;}
