@@ -123,6 +123,20 @@ bool constant_fits(std::int64_t v, bool v_is_u64, const Scalar& dst) {
     return v >= -limit && v <= limit - 1;
 }
 
+// Exact integer representability in the target binary floating format.
+bool integer_fits_float(std::int64_t value, bool is_unsigned, int precision) {
+    std::uint64_t magnitude = static_cast<std::uint64_t>(value);
+    if (!is_unsigned && value < 0) magnitude = 0 - magnitude;
+    if (!magnitude) return true;
+    while ((magnitude & 1) == 0) magnitude >>= 1;
+    int significant_bits = 0;
+    while (magnitude) {
+        ++significant_bits;
+        magnitude >>= 1;
+    }
+    return significant_bits <= precision;
+}
+
 // An integral constant the pass evaluates EXACTLY, with its TYPE: an
 // integer literal, or an expression over literals the ONE constant
 // folder reduces (`-1u`, `-0x80000000`, `1 << 40`) — the folder types
@@ -291,7 +305,8 @@ void check_var_decl(const Node& n, Scope* current, const SymbolTable& st,
     // and clang do: `int a{0x80000000}` narrows from 'unsigned int'.
     TypedConstant c;
     if (integral_constant(elem, st.target_info(), c)) {
-        if (!dst.is_float && !constant_fits(c.value, c.is_u64, dst)) {
+        if (dst.is_float ? !integer_fits_float(c.value, c.is_u64, dst.digits)
+                         : !constant_fits(c.value, c.is_u64, dst)) {
             const NodePtr src_t = semantics::int_kind_type_node(c.kind, *elem);
             report(diag, *elem, spell_builtin(*src_t), *type_n);
         }
@@ -309,6 +324,8 @@ void check_var_decl(const Node& n, Scope* current, const SymbolTable& st,
     } else if (!dst.is_float) {
         // 7.4 integer -> integer that cannot hold the whole range.
         narrows = !integer_range_covers(src, dst);
+    } else {
+        narrows = true; // nonconstant integral -> floating, [dcl.init.list]/7.3
     }
     if (narrows) report(diag, *elem, spell_builtin(*src_type), *type_n);
 }
@@ -387,17 +404,7 @@ bool list_conversion_provably_narrows(const Node& expression,
             // significand (`dst.digits`, the target format's). Avoid a
             // host float round trip (and any overflowing integer
             // conversion).
-            const int precision = dst.digits;
-            std::uint64_t magnitude = static_cast<std::uint64_t>(*value);
-            if (!src.is_unsigned && *value < 0) magnitude = 0 - magnitude;
-            if (!magnitude) return false;
-            while ((magnitude & 1) == 0) magnitude >>= 1;
-            int significant_bits = 0;
-            while (magnitude) {
-                ++significant_bits;
-                magnitude >>= 1;
-            }
-            return significant_bits > precision;
+            return !integer_fits_float(*value, src.is_unsigned, dst.digits);
         }
     }
 

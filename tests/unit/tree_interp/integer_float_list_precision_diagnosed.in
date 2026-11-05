@@ -1,0 +1,2 @@
+// #2320
+int main(){ float a{16777217}; double b{9007199254740993LL}; (void)a; (void)b; return 42; }

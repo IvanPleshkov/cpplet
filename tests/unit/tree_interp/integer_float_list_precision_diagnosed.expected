@@ -1,0 +1,2 @@
+<unknown>:2:21: error: narrowing conversion from 'int' to 'float' in a braced initializer
+<unknown>:2:41: error: narrowing conversion from 'long long int' to 'double' in a braced initializer

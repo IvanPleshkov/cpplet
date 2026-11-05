@@ -448,7 +448,7 @@ std::vector<const Node*> enumerators_of(const Node& ed) {
 // fold is `None`, and so is every implicit follower of it — never a
 // guess (the pre-n1 scope-build fold kept a running counter through a
 // non-literal initialiser, so `enum { A = 1 << 3, B }` read A == 0,
-// B == 1). A predecessor of INT64_MAX has no representable successor
+// B == 1). A predecessor of UINT64_MAX has no representable successor
 // here: `None` too. The list is folded front to back ONCE, so a chain
 // of initialisers naming their predecessors costs no recursion.
 //
@@ -458,7 +458,7 @@ std::vector<const Node*> enumerators_of(const Node& ed) {
 // so only the entries that did not fold are evaluated again.
 std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti, 
     const std::vector<const Node*>& es, std::size_t count, int depth,
-    EnumLeg leg, const std::vector<FoldedValue>* prior = nullptr) {
+    EnumLeg leg, bool unfixed, const std::vector<FoldedValue>* prior = nullptr) {
     std::vector<FoldedValue> vals;
     vals.reserve(count);
     for (std::size_t k = 0; k < count && k < es.size(); ++k) {
@@ -487,8 +487,11 @@ std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti,
                      : p.int_val == std::numeric_limits<std::int64_t>::max()) {
                 // 2^64 - 1 has no successor; INT64_MAX has one only in a
                 // 64-bit unsigned kind (stored as its bit pattern).
-                if (!pu64 && ity_unsigned(ti, p.ity) && ity_bits(ti, p.ity) >= 64) {
-                    v = int_of(ti, std::numeric_limits<std::int64_t>::min(), p.ity);
+                if (!pu64 && (unfixed || ity_unsigned(ti, p.ity))) {
+                    const std::int64_t next = std::numeric_limits<std::int64_t>::min();
+                    const std::optional<IntKind> wide =
+                        unfixed_enum_underlying_kind(0, next, true, ti);
+                    if (wide) v = int_of(ti, next, *wide);
                 }
             } else {
                 const std::int64_t next = static_cast<std::int64_t>(
@@ -599,7 +602,10 @@ std::vector<FoldedValue> folded_enumerator_list(const target::TargetInfo& ti,
     std::vector<FoldedValue> vals;
     {
         Nest nest;
-        vals = fold_enumerator_list(ti, es, es.size(), 0, leg,
+        const bool unfixed = !ast_helpers::enum_decl_parts(decl).base
+            && decl.keyword_id != KeywordId::Class
+            && decl.keyword_id != KeywordId::Struct;
+        vals = fold_enumerator_list(ti, es, es.size(), 0, leg, unfixed,
                                     prior.empty() ? nullptr : &prior);
     }
     bool complete = true;

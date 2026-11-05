@@ -3447,7 +3447,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return make_bool_lit(false, call);
     }
-    if (name == "__is_convertible_to" && args.children.size() >= 2) {
+    if ((name == "__is_convertible_to" || name == "__is_convertible")
+        && args.children.size() >= 2) {
         // v1 simplification: same-type or derived→base. Conversion
         // ranks (`is_convertible` in full) plug in via the overload
         // engine; for the type_traits caller's purposes this covers

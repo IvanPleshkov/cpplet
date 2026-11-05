@@ -1,0 +1,14 @@
+// #2313
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+enum Neg { neg_a = -1, neg_b = 1 };
+using T0 = int;
+using U_Neg = __underlying_type(Neg);
+static_assert(same<T0, int>::value, "alias");
+static_assert(same<U_Neg, int>::value, "underlying alias");
+int main() {
+    U_Neg x = 7;
+    constexpr bool b = same<U_Neg, int>::value;
+    if (!b) return 50;
+    return sizeof(x) == 4 ? 42 : 51;
+}

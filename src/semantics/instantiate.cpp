@@ -5338,6 +5338,11 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
         canonical::ReductionInProgress reducing;   // time6
         canonical::AliasExpansionGuard guard(a.resolved_decl);
         if (!guard.entered()) return nullptr;
+        // Type intrinsics must reduce before specialization matching and
+        // identity spelling, just like aliases and decltype (#2313).
+        if (const Node* arg = semantics::underlying_type_intrinsic_arg(a)) {
+            if (NodePtr r = semantics::underlying_type_for(*arg, st.target_info())) return r;
+        }
         g_alias_tid_depth_cut = false;
         if (NodePtr r = try_reduce_alias_template_id(a, st)) return r;
         if (g_alias_tid_depth_cut) {

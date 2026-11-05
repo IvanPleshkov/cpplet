@@ -1,0 +1,3 @@
+// #2318
+enum E { a = 0x7FFFFFFFFFFFFFFF, b };
+int main(){ return (unsigned long)b == 0x8000000000000000ul ? 42 : 50; }

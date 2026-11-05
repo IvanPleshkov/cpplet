@@ -1,0 +1,10 @@
+// #2320: exact large values and negative values remain valid.
+int main() {
+    float a{16777216}; float b{16777218}; float c{-16777216};
+    double d{9007199254740992LL}; double e{9007199254740994LL};
+    float z{0}; float power{0x8000000000000000ULL};
+    if (a != 16777216.0f || b != 16777218.0f || c != -16777216.0f) return 50;
+    if (d != 9007199254740992.0 || e != 9007199254740994.0) return 51;
+    if (z != 0 || power != 9223372036854775808.0f) return 52;
+    return 42;
+}
