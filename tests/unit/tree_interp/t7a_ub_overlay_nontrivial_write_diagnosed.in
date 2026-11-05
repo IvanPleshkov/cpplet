@@ -1,0 +1,14 @@
+// #2300 T7a review round 2 — a byte write into a LIVE class object that is not
+// trivially copyable (a user-provided destructor): before T7c such an
+// object is a host cell with no byte form the program may rely on, so the
+// executor refuses loudly instead of guessing (R2-1). Valid C++ — the
+// trap is the T7a bridge's documented limit, lifted in T7c.
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <new>
+struct N { int v; N(int x) : v(x) {} ~N() { v = 0; } };
+int main() {
+    unsigned char* buf = new unsigned char[sizeof(N)];
+    N* n = new (buf) N(4);
+    buf[0] = 9;
+    return n->v == 9 ? 42 : 50;
+}

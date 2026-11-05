@@ -1050,7 +1050,10 @@ struct IrNodePayload {
     // whose object is built by a store into `*p` — for a class whose
     // copy / move CONSTRUCTOR is trivial (a dtor-only class, the D5 row
     // of docs/design/by-value-param-ownership.md: `own_new_init`
-    // declines and the store IS the trivial copy construction). 4 = an
+    // declines and the store IS the trivial copy construction) — and
+    // (#2300 T7a) the store of a SCALAR placement new, which reuses the
+    // storage in the executor's byte heap (ending a class object that
+    // lived there, [basic.life]/1.5). 4 = an
     // assignment whose selected operator is DELETED, kept because the
     // refusal is DEFERRED (#493: an eagerly materialised member body a
     // conforming compiler never instantiates; the flushed error rejects

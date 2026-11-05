@@ -838,6 +838,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 assign->type = pointee;
                 assign->children.push_back(std::move(deref));
                 assign->children.push_back(std::move(zero));
+                // #2300 T7a — a placement CONSTRUCTION of a scalar: the
+                // executor's placement store, which reuses the storage
+                // (ending a class object that lived there).
+                assign->trivial_bitwise = 3;
                 IrNodePtr place_ret = place_again();
                 auto wrap = make_node(IrKind::ExprStmt, n);
                 wrap->children.push_back(std::move(assign));
@@ -871,6 +875,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             assign->type = pointee;
             assign->children.push_back(std::move(deref));
             assign->children.push_back(std::move(init_ir));
+            // #2300 T7a — a placement construction (see above).
+            assign->trivial_bitwise = 3;
             // The value of the placement-new expression is the
             // pointer to the constructed object. The assign's
             // value is the assigned scalar, not the pointer; wrap

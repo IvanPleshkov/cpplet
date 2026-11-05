@@ -1,0 +1,2 @@
+cpplet: cps-interp: the bytes of a class object placed in byte storage are not observable yet (#2300 T7c: classes become bytes; only a trivially copyable class has a byte form before that) (near 10:13)
+  #0 main called from <entry>

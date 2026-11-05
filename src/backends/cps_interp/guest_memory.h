@@ -110,15 +110,52 @@ public:
     // A pointer to a host cell stored into bytes: its bytes are the host
     // address (what `(uintptr_t)p` has always answered for a cell) and
     // its provenance record names this entry, which restores the whole
-    // pointer — cell, #452 provenance, #645 anchor — on a load.
+    // pointer — cell, #452 provenance, #645 anchor — on a load. Only the
+    // record does: bytes copied without it (a character loop) or an
+    // integer converted back name no allocation and trap (the cell may be
+    // long dead; a host address alone cannot say — T7b gives locals
+    // addresses).
     std::uint64_t cell_proxy(const Value& cell_ptr);
     const Value* cell_proxy_value(std::uint64_t rec) const;
-    // The cell pointer whose host address is `a` (the last one proxied),
-    // for an address that reached bytes or an integer WITHOUT its proxy
-    // record — copied through a character loop, cast to an integer and
-    // back. Null when `a` is in the virtual address space or no cell has
-    // that address.
-    const Value* cell_by_address(std::uint64_t a) const;
+
+    // ---- byte images of host-cell objects ------------------------------
+    // The scalar leaves of a cell object at their target-layout offsets
+    // (arrays, and classes with no virtual function, virtual base, union
+    // or reference member). `trivially_copyable`: also refuse a class
+    // with a user-provided destructor, copy / move constructor or
+    // assignment ([class.prop]/1) — what a byte write into a LIVE object
+    // requires.
+    struct CellLeaf {
+        Value* cell;
+        TypePtr type;
+        std::int64_t off;
+    };
+    bool flatten(Value* cell, TypePtr t, std::int64_t off,
+                 std::vector<CellLeaf>& out, bool trivially_copyable) const;
+    // A host-side scratch block (not in the address space) of `size`
+    // bytes, every byte uninitialised: the byte image of a cell object.
+    mem::Block scratch(std::uint64_t size) const;
+    // The codec on a block at an offset (no address checks: the caller
+    // owns the range). `decode` requires initialised value bytes and a
+    // valid bool, as a load does.
+    Value decode(const mem::Block& b, std::uint64_t off, TypePtr t,
+                 const FailFn& fail);
+    void encode(mem::Block& b, std::uint64_t off, TypePtr t, const Value& v,
+                const FailFn& fail);
+    // memmove of `n` bytes, init bits and provenance between two blocks.
+    void copy_blocks(mem::Block& db, std::uint64_t doff, const mem::Block& sb,
+                     std::uint64_t soff, std::uint64_t n);
+    // memmove of `n` bytes from a (scratch) block into guest memory, with
+    // the destination's checks (bounds, overlays) applied.
+    void copy_in(GuestAddr dst, const mem::Block& sb, std::uint64_t soff,
+                 std::uint64_t n, const FailFn& fail);
+    // memmove of `n` bytes from guest memory into a (scratch) block, with
+    // the source's checks (bounds, overlays) applied.
+    void copy_out(mem::Block& db, std::uint64_t doff, GuestAddr src,
+                  std::uint64_t n, const FailFn& fail);
+    // A guest range as (block, offset) for a whole-range access.
+    mem::Resolved range(GuestAddr at, std::uint64_t len, mem::Access acc,
+                        const FailFn& fail);
 
     // Release a heap block at its base (its overlays are retired, never
     // freed: a stale cell pointer into one stays a guest-level bug).
@@ -130,13 +167,15 @@ public:
     // a host cell until classes are bytes: it lives here, keyed by its
     // address, and the bytes it covers trap when accessed as bytes.
     Value* overlay_find(GuestAddr at, const FailFn& fail);
-    // The class object at `at` ends its lifetime: its destructor starts
-    // ([basic.life]/1.4). Its bytes then read as uninitialised and the
-    // next write over them retires it.
+    // The class object at `at` / held in `cell` ends its lifetime: its
+    // destructor starts ([basic.life]/1.4), however `this` arrived (a
+    // byte address, or already the overlay cell's pointer: `p->~T()`,
+    // destroy_at, a virtual destructor). Its bytes then read as
+    // uninitialised and the next write over them retires it.
     void end_overlay(GuestAddr at);
+    void end_overlay_cell(const Value* cell);
     // Storage reuse ([basic.life]/1.5): every class object overlapping
-    // [at, at + len) ends and is retired (a placement new of a scalar, a
-    // store, memcpy / memset into it).
+    // [at, at + len) ends and is retired — a placement new over it.
     void retire_overlays_at(GuestAddr at, std::uint64_t len, const FailFn& fail);
     Value* overlay_install(GuestAddr at, TypePtr t, Value v,
                            const FailFn& fail);
@@ -158,19 +197,18 @@ private:
     mem::VirtualAddressSpace space_;
     std::unordered_map<const Function*, std::uint64_t> code_of_;
     std::unordered_map<std::uint64_t, const Function*> fn_at_;
-    void check_overlay(const mem::Block& b, std::uint64_t off,
-                       std::uint64_t len, const FailFn& fail) const;
-    void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len,
-                         const FailFn& fail);
+    void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len);
+    friend class OverlayAccess;
 
     std::vector<Value> proxy_values_;
     std::unordered_map<std::uint64_t, std::uint64_t> proxy_index_;   // key hash -> entry
-    std::unordered_map<std::uint64_t, std::uint64_t> proxy_by_address_;   // host address -> entry
     struct Overlay {
         std::uint64_t size = 0;
         bool ended = false;   // its destructor has started
         std::unique_ptr<Value> cell;
     };
+    // overlay cell -> its key, to end an overlay from its `this`.
+    std::unordered_map<const Value*, std::pair<std::uint64_t, std::uint64_t>> overlay_of_cell_;
     // (block id, offset) -> the cell placed there.
     std::map<std::pair<std::uint64_t, std::uint64_t>, Overlay> overlays_;
     std::vector<std::unique_ptr<Value>> overlay_graveyard_;

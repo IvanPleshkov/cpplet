@@ -1,0 +1,45 @@
+// #2300 T7a review round 2 (R2-1, R2-2) — the bytes of a LIVE trivially
+// copyable class object placed into byte storage are its object
+// representation ([basic.types.general]/2-3): memcpy into it, memset over
+// it and a character store change its members, and memcpy out of it
+// copies them. After its destructor ran (however called) its storage is
+// plain bytes again. Round 1 retired the object on such a write and the
+// next member access read a fresh inert cell (a03: 50 instead of 42);
+// 814ba709 trapped. g++ / clang (-m64, -m32): 42.
+#include <new>
+#include <cstring>
+#include <memory>
+struct P { int a; int b; };
+struct N { int v = 1; ~N() { v = 0; } };
+int main() {
+    char* buf = new char[sizeof(P)];
+    P* p = new (buf) P{1, 2};
+    P q{7, 8};
+    std::memcpy(p, &q, sizeof(P));
+    if (p->a != 7 || p->b != 8) return 50;           // 50: memcpy into it
+    std::memset(p, 1, sizeof(int));
+    if (p->a != 0x01010101 || p->b != 8) return 51;  // 51: memset of a member
+    reinterpret_cast<unsigned char*>(buf)[4] = 9;    // b's low byte, LE
+    if (p->b != 9) return 52;                        // 52: a char store
+    P r{0, 0};
+    std::memcpy(&r, buf, sizeof(P));
+    if (r.a != 0x01010101 || r.b != 9) return 53;    // 53: memcpy out of it
+    if (buf[4] != 9) return 54;                      // 54: its bytes read back
+    p->a = 3;
+    if (reinterpret_cast<unsigned char*>(buf)[0] != 3) return 55;   // 55: member write, byte read
+    delete[] buf;
+    // A destroyed object's storage is bytes again, whichever way the
+    // destructor was called.
+    unsigned char* nb = new unsigned char[16];
+    N* n = new (nb) N;
+    n->~N();
+    unsigned char* dst = new unsigned char[16];
+    std::memcpy(dst, nb, 16);                        // indeterminate bytes copy fine
+    N* m = new (nb) N;
+    std::destroy_at(m);
+    nb[0] = 5;
+    if (nb[0] != 5) return 56;                       // 56: reused after destroy_at
+    delete[] dst;
+    delete[] nb;
+    return 42;
+}

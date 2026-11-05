@@ -1,9 +1,12 @@
-// #2300 T7a review round 1, finding 4 — a pointer to an object the
-// executor still holds as a host cell (a local), stored into bytes,
-// copied byte by byte through a character loop, or cast to an integer and
-// back, still designates that object. Before review round 1 the copy lost
-// the pointer's proxy record and the reload trapped; on main (26e8e7a5)
-// the program crashed the host. g++ / clang (-m64, -m32): 42.
+// #2300 T7a review rounds 1-2, finding 4 — a pointer to an object the
+// executor still holds as a host cell (a local), stored into bytes and
+// copied by memcpy, still designates that object: its proxy record
+// travels with its bytes. (A copy through a character loop, or an integer
+// cast back, carries no record; it names no allocation and traps until
+// T7b gives locals addresses — interp-byte-heap.md §1.11. Round 1 found
+// such pointers by host address instead, which review round 2 showed
+// reads a recycled cell once the local is dead.) On main (26e8e7a5) the
+// memcpy crashed the host. g++ / clang (-m64, -m32): 42.
 #include <cstdint>
 #include <cstring>
 int main() {
@@ -16,16 +19,8 @@ int main() {
     int** arr2 = new int*[2];
     std::memcpy(arr2, arr, 2 * sizeof(int*));
     if (*arr2[0] != 13) return 51;                   // 51: memcpy'd
-    int** arr3 = new int*[2];
-    unsigned char* d = reinterpret_cast<unsigned char*>(arr3);
-    const unsigned char* s = reinterpret_cast<const unsigned char*>(arr);
-    for (unsigned i = 0; i < 2 * sizeof(int*); ++i) d[i] = s[i];
-    if (*arr3[1] != 4) return 52;                    // 52: copied byte by byte
-    *arr3[1] = 6;
-    if (y != 6) return 53;                           // 53: the same object
-    std::uintptr_t u = reinterpret_cast<std::uintptr_t>(&x);
-    int* px = reinterpret_cast<int*>(u);
-    if (*px != 13) return 54;                        // 54: integer round trip
-    delete[] arr; delete[] arr2; delete[] arr3;
+    *arr2[1] = 6;
+    if (y != 6) return 52;                           // 52: the same object
+    delete[] arr; delete[] arr2;
     return 42;
 }

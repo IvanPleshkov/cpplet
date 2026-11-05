@@ -1,0 +1,14 @@
+// #2300 T7a review round 2 — a read of the storage of an object whose destructor
+// ran through `p->~N()` — `this` arrives as the object's own pointer, not
+// as the storage's address (R2-2 / mutant M11). The object is gone, so
+// its bytes are uninitialised and the read traps AS SUCH (without the
+// destructor ending the overlay it trapped as a live object's bytes).
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <new>
+struct N { int v = 1; ~N() { v = 0; } };
+int main() {
+    unsigned char* buf = new unsigned char[32];
+    N* p = new (buf) N;
+    p->~N();
+    return buf[0];
+}

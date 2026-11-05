@@ -102,8 +102,8 @@ exact). This is the Miri model with a coarser grain: Miri tracks
 provenance per byte; T7a tracks it per aligned pointer slot, and a pointer
 whose bytes are copied piecewise (a `char` loop) loses its provenance and
 becomes an "exposed" address — still dereferenceable (resolved by
-address, §1.4; a pointer to a host cell by the cell-proxy address map,
-§1.11), only its use-after-free detection weakens to the quarantine
+address, §1.4 — except a pointer to a host cell, §1.11), only its
+use-after-free detection weakens to the quarantine
 window (pinned by `t7a_ub_uaf_reused_address_diagnosed`, which needs the
 provenance of a pointer LOADED from memory, and
 `t7a_ub_uaf_exposed_quarantine_diagnosed`, which needs the quarantine).
@@ -136,7 +136,8 @@ provenance (memmove's overlap rule through a buffer). An object still held
 as host cells (a local, a global, a class: T7a–T7d) takes part through its
 BYTE IMAGE: it is flattened into its scalar leaves at their target-layout
 offsets (arrays, and classes with no virtual function, virtual base,
-union or reference member), encoded into a scratch block of its `sizeof`,
+union or reference member), encoded into a HOST scratch block of its
+`sizeof` (outside the address space: an image moves no guest address),
 the bytes move there, and a destination's leaves are decoded back (a leaf
 whose bytes are not all initialised becomes indeterminate). Anything else
 is refused loudly. The cell model's character loop, which stepped CELLS
@@ -302,12 +303,17 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   into bytes writes the cell's host address (what `(uintptr_t)p` has always
   answered for a cell) and records a proxy entry as its provenance, which
   restores the whole pointer — cell, #452 provenance, #645 anchor — on the
-  next load. The entry is also found by the host ADDRESS, for an address
-  that arrives without it: bytes copied through a character loop, or a
-  cell pointer converted to an integer (which registers it) and back
-  (`t7a_cell_pointer_in_bytes`). Integer arithmetic on those bytes reads
-  the host address: the existing cell-model leak, confined to cells and
-  deleted with them.
+  next load; memcpy carries it (`t7a_cell_pointer_in_bytes`). Bytes that
+  arrive WITHOUT the record — copied through a character loop, through a
+  local character array, or an integer converted back — name no
+  allocation and trap ("an address no allocation contains"): a host
+  address alone cannot say whether its cell is still alive (review round
+  2: a by-address registry read recycled cells of dead frames, and grew
+  with every conversion). T7b gives locals real addresses and lifts the
+  limit. Integer arithmetic on those bytes reads the host address: the
+  existing cell-model leak, confined to cells and deleted with them. The
+  registry grows by one entry per distinct cell pointer STORED into bytes
+  (deduplicated by cell, provenance and anchor), and is deleted in T7e.
 - **Overlays.** A CLASS object placed into byte storage (`new (buf) T`,
   `new (buf) T[n]`, or an implicit-lifetime object a cast names,
   [intro.object]/10) is still a host cell: it lives in an overlay map keyed
@@ -317,11 +323,19 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   `new (buf) T == (T*)buf`; inside its member functions `this` is the
   cell's pointer, so a member function comparing `this` with an outside
   byte pointer sees them differ. The overlay ends with the object's
-  lifetime: when its destructor starts ([basic.life]/1.4) its bytes read
-  as uninitialised, and any WRITE over its storage — a scalar placement
-  new, a store through another type, memcpy / memset, a pool's free-list
-  link — reuses the storage ([basic.life]/1.5) and retires it; a READ of
-  a live overlay's bytes traps (not observable before T7c)
+  lifetime: when its destructor starts ([basic.life]/1.4) — however
+  `this` arrives (the storage's address, or the cell's own pointer:
+  `p->~T()`, `std::destroy_at`, a virtual destructor) — its bytes read as
+  uninitialised and the next write over them retires it; a placement new
+  over it reuses the storage ([basic.life]/1.5) and retires it at once.
+  While it LIVES, an access to its bytes sees its object representation:
+  for a trivially copyable class ([class.prop]/1) the cell is encoded into
+  the bytes for the access and a write is decoded back, so memcpy into
+  it, memset and a character store change its members
+  (`t7a_overlay_live_bytes`); any other class traps "not observable yet"
+  (its byte form waits for T7c: `t7a_ub_overlay_nontrivial_*`). Round 1
+  retired a live object on a write, so the next member access read a
+  fresh inert cell — the silent wrong value review round 2 found
   (`t7a_placement_storage_reuse`). Releasing the block retires its
   overlays too. A retired overlay's cell is never freed: a stale cell
   pointer stays a guest-level bug.

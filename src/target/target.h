@@ -209,8 +209,11 @@ struct TargetInfo {
         std::uint64_t data_base = 0, data_limit = 0;
     };
     AddressLayout address_layout;
-    // The alignment of a function's code (its address), as the compilers
-    // align a function entry by default on this target.
+    // The alignment of a function's address in the executor's code
+    // region. NOT an ABI fact (the psABIs require none beyond the
+    // instruction set's): the value g++ / clang give a function entry at
+    // -O2 on this target, which a program comparing function addresses
+    // may observe; an implementation choice like the layout above.
     std::uint16_t function_align = 0;
     // In BITS, as clang's MaxAtomicInlineWidth: the widest object an
     // atomic operation handles without a lock (`__atomic_always_lock_free`).
