@@ -1,1 +1,0 @@
-tests/unit/tree_interp/reversed_spaceship_partial_unordered.in: error: '#include <compare>' file not found

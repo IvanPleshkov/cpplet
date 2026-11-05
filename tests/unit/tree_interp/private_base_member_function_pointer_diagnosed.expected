@@ -1,2 +1,1 @@
-tests/unit/tree_interp/private_base_member_function_pointer_diagnosed.in: error: '#include <functional>' file not found
-tests/unit/tree_interp/private_base_member_function_pointer_diagnosed.in: error: '#include <memory>' file not found
+<unknown>:242:21: error: member pointer receiver has an inaccessible or ambiguous base
