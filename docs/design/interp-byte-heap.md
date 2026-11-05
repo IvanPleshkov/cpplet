@@ -365,6 +365,7 @@ the CPU; base = main 26e8e7a5):
 |---|---|---|---|
 | `execute` rung wall / peak RSS | 1288 s / 4.15 GB | 1301 s / 4.25 GB | +1.0 % / +2.5 % (two more TUs to compile) |
 | `driver` rung (hello under cpplet's own main) | 1837 s / 4.63 GB | 1843 s / 4.73 GB | +0.3 % / +2.1 % |
+| after review round 1 (1060e80c), execute / driver | 1113 s / 4.15 GB, 1545 s / 4.63 GB | 1110 s / 4.26 GB, 1618 s / 4.74 GB | −0.3 % / +2.7 %, +4.7 % / +2.3 % (a cell pointer converted to an integer now registers its address: every `std::hash<T*>` of a cell pointer in the outer run) |
 | a 2 M `int` + 2 M `char` heap guest, peak RSS / wall | 164.5 MB / 10.6 s | 19.3 MB / 11.6 s | −88 % / +9 % |
 | int loop over locals (cells), wall / instructions | 5.6 s / 7.688 G | 5.9 s / 7.743 G | +5 % / +0.7 % |
 | heap `int[]` read-modify-write loop | 3.3 s | 3.8 s | +15 % |
