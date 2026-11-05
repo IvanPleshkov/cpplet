@@ -20,6 +20,10 @@
 
 namespace {
 
+thread_local bool g_c_language_linkage = false;
+thread_local bool g_internal_linkage = false;
+
+
 // For an OperatorName node, map (punct_id, keyword_id) to a stable
 // string view living in static storage. Used so operator-named
 // declarations (`Vec operator+(...)`) get registered in the symbol
@@ -701,6 +705,11 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
 
     Declaration* decl = st.make_declaration(nm, DeclKind::Function,
                                             parent, &fd);
+    if (scope_pred::is_namespace_like(parent)) {
+        decl->has_c_language_linkage = g_c_language_linkage;
+        decl->has_internal_linkage = g_internal_linkage;
+        if (decl->has_c_language_linkage) parent->c_linkage_declarations.push_back(decl);
+    }
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
     // #1124 — a NON-template function can carry a trailing
@@ -787,6 +796,11 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     }
     Declaration* decl = st.make_declaration(nm, DeclKind::Function,
                                             parent, &fd);
+    if (scope_pred::is_namespace_like(parent)) {
+        decl->has_c_language_linkage = g_c_language_linkage;
+        decl->has_internal_linkage = g_internal_linkage;
+        if (decl->has_c_language_linkage) parent->c_linkage_declarations.push_back(decl);
+    }
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
     decl->constraint_expr = trailing_requires_of(fd);   // #1124, as above
@@ -1308,6 +1322,13 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
 
 void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     if (nd.children.empty()) return;
+    // A language-linkage block is not an unnamed namespace and does
+    // not introduce a scope. Its declarations belong to the enclosing one.
+    if (nd.is_linkage_spec && nd.children[0]->kind == NodeKind::NamespaceBody) {
+        st.bind_node_scope(&nd, parent);
+        visit_children(st, *nd.children[0], parent);
+        return;
+    }
     // Anonymous namespace — the parser emits (NamespaceDecl
     // (NamespaceBody ...)) with NO name child, so the body is
     // children[0]. [namespace.unnamed]/1: behaves as
@@ -3308,6 +3329,34 @@ bool apply_using_directive(SymbolTable& st, const Node& node,
 }
 
 void visit(SymbolTable& st, const Node& node, Scope* current) {
+    struct LinkageRestore {
+        bool c = g_c_language_linkage;
+        bool internal = g_internal_linkage;
+        ~LinkageRestore() {
+            g_c_language_linkage = c;
+            g_internal_linkage = internal;
+        }
+    } restore;
+    if (node.is_linkage_spec) g_c_language_linkage = node.is_c_linkage_spec;
+    if (node.kind == NodeKind::DeclModifierList) {
+        bool ext = false;
+        const Node* language = nullptr;
+        for (const auto& child : node.children) {
+            if (!child) continue;
+            ext |= child->kind == NodeKind::TokenKw && child->keyword_id == KeywordId::Extern;
+            if (child->kind == NodeKind::StringLit) language = child.get();
+            if (child->kind == NodeKind::TokenKw && child->keyword_id == KeywordId::Static)
+                g_internal_linkage = true;
+        }
+        if (ext && language) g_c_language_linkage = language->text == "C";
+    }
+    // Keep the enclosing linkage across a class for namespace-scope
+    // friends. register_func_* applies it only to namespace owners,
+    // so ordinary member functions retain C++ linkage.
+    if (node.kind == NodeKind::TemplateDecl || node.kind == NodeKind::Block) {
+        g_c_language_linkage = false;
+        g_internal_linkage = false;
+    }
     switch (node.kind) {
         case NodeKind::FuncDef:
             register_func_def(st, node, current);

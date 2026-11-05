@@ -1,0 +1,3 @@
+int f(int*) { return 50; }
+inline namespace V { int f(long) { return 42; } }
+int main() { long value = 1; return ::f(value); }

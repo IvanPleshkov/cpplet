@@ -1206,6 +1206,7 @@ struct NodePayload {
     // A nameless NamespaceDecl produced by a braced language-linkage
     // specification, distinct from an actual unnamed namespace.
     bool is_linkage_spec = false;
+    bool is_c_linkage_spec = false;
     // #2356: a namespace-function overload set has no unique declaration
     // pin. Preserve its ordinary lookup context when the expression is
     // copied out of its definition; ADL still uses the call arguments.

@@ -1,0 +1,1 @@
+namespace A{extern "C" int f(int);int f(int){return 42;}}namespace B{extern "C" int f(int);}namespace Q{using namespace A;using namespace B;}int main(){return Q::f(1);}

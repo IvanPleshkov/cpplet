@@ -1,0 +1,3 @@
+namespace X { int f(long) { return 42; } }
+namespace I { inline namespace V { using namespace X; } }
+int main() { return I::f(0L); }

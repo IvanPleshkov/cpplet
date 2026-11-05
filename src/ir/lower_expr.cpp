@@ -3126,7 +3126,16 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         req.path = {n.text};
         req.from_scope = current_scope_;
         req.kind = LookupKind::Ordinary;
+        req.tu = n.tu_index;
+        apply_global_qualifier(st_, n, req);
         res = lookup(st_, req);
+    }
+
+    if (res.is_ambiguous && is_global_qualified_name(n)) {
+        const std::string message = "qualified lookup of '" + std::string(n.text) + "' is ambiguous";
+        if (deleted_call_reported_.insert(NodeKey{&n}).second)
+            report_lowering_error(diag_loc(n), message);
+        return placeholder(n, message);
     }
 
     // A using-declaration can pin a template primary's static before

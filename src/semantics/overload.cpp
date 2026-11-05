@@ -8566,7 +8566,8 @@ bool tparam_kinds_match(const Declaration* a, const Declaration* b) {
 // candidate. Distinct overloads that merely share a param-shape
 // (`get` by-index vs by-type) are kept apart by the param-kind and
 // return-type checks.
-bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
+bool function_param_lists_equal(const Declaration* a, const Declaration* b,
+                                const target::TargetInfo* ti = nullptr) {
     if (!a || !b || !a->ast_node || !b->ast_node) return false;
     if (!tparam_kinds_match(a, b)) return false;
     auto get_pl = [](const Node& n) -> const Node* {
@@ -8677,10 +8678,10 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
         if (xa->kind != NodeKind::ParamDecl
             || xb->kind != NodeKind::ParamDecl) return false;
         if (xa->children.empty() || xb->children.empty()) return false;
-        if (!types_equal_modulo_tparams(*xa->children[0], *xb->children[0],
-                                         ma, mb)) {
+        if (!types_equal_modulo_tparams(*xa->children[0], *xb->children[0], ma, mb)
+            && !(ti && !a->is_template && !b->is_template
+                 && same_canonical_type(*xa->children[0], *xb->children[0], *ti)))
             return false;
-        }
     }
     return true;
 }
@@ -8708,6 +8709,7 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
 // materialised between rounds change the buckets, and nothing may
 // dangle across passes.
 struct DropFwdCacheEntry {
+    bool canonical_types = false;
     std::vector<const Declaration*> in;
     std::vector<const Declaration*> out;
 };
@@ -8853,8 +8855,48 @@ bool equal_through_alias_template_hop(
                                       malias);
 }
 
+const Scope* function_namespace_owner(const Declaration* d) {
+    const Scope* s = d ? d->owning_scope : nullptr;
+    while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+    return s && (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) ? s : nullptr;
+}
+
+bool external_c_function(const Declaration* d, const target::TargetInfo* ti = nullptr) {
+    if (!d || d->is_template || !function_namespace_owner(d) || d->has_internal_linkage)
+        return false;
+    bool c_linkage = d->has_c_language_linkage;
+    if (const auto* family = d->owning_scope->find_direct(d->name)) {
+        for (const Declaration* r : *family) {
+            if (!r || r == d || !decl_visible_in_tu(r, d->ast_node ? d->ast_node->tu_index : 0)
+                || r->owning_scope != d->owning_scope
+                || r->kind != DeclKind::Function || r->is_template
+                || !function_param_lists_equal(d, r, ti)) continue;
+            if (r->has_internal_linkage) return false;
+            c_linkage |= r->has_c_language_linkage;
+        }
+    }
+    for (const Declaration* r : d->owning_scope->c_linkage_declarations) {
+        if (!r || r == d || !decl_visible_in_tu(r, d->ast_node ? d->ast_node->tu_index : 0)
+            || r->name != d->name
+            || !function_param_lists_equal(d, r, ti)) continue;
+        if (r->has_internal_linkage) return false;
+        c_linkage = true;
+    }
+    return c_linkage;
+}
+
+bool distinct_function_namespaces(const Declaration* a, const Declaration* b,
+                                  const target::TargetInfo* ti = nullptr) {
+    const Scope* sa = function_namespace_owner(a);
+    const Scope* sb = function_namespace_owner(b);
+    if (!sa || !sb || sa == sb) return false;
+    // External C names denote one function even in distinct namespaces.
+    return !(external_c_function(a, ti) && external_c_function(b, ti));
+}
+
 void drop_forward_redeclarations(
-    std::vector<const Declaration*>& functions) {
+    std::vector<const Declaration*>& functions,
+    const target::TargetInfo* ti = nullptr) {
     if (functions.size() < 2) return;
     std::size_t cache_h = functions.size();
     for (const Declaration* d : functions) {
@@ -8863,12 +8905,17 @@ void drop_forward_redeclarations(
     }
     auto& cache_bucket = g_drop_fwd_cache[cache_h];
     for (const DropFwdCacheEntry& e : cache_bucket) {
-        if (e.in == functions) {
+        if (e.canonical_types == (ti != nullptr) && e.in == functions) {
             functions = e.out;
             return;
         }
     }
     std::vector<const Declaration*> cache_input = functions;
+    auto same_parameters = [ti](const Declaration* a, const Declaration* b) {
+        const auto* identity = ti && external_c_function(a, ti) && external_c_function(b, ti)
+            ? ti : nullptr;
+        return function_param_lists_equal(a, b, identity);
+    };
     // For each candidate, find a sibling that:
     //   - has the same name (already true by lookup)
     //   - is also a function template (or both non-template)
@@ -8884,7 +8931,8 @@ void drop_forward_redeclarations(
             if (functions[i]->is_template
                 != functions[j]->is_template) continue;
             if (functions[i]->name != functions[j]->name) continue;
-            if (!function_param_lists_equal(functions[i], functions[j])) {
+            if (distinct_function_namespaces(functions[i], functions[j], ti)
+                || !same_parameters(functions[i], functions[j])) {
                 continue;
             }
             // Before the declaration disappears, move its default
@@ -8911,12 +8959,13 @@ void drop_forward_redeclarations(
     // (concepts subsumption picks the more-constrained one).
     // Skip dedup when either side carries a constraint, so the
     // concepts overload set survives intact.
-    auto same_signature = [](const Declaration* a,
+    auto same_signature = [ti, &same_parameters](const Declaration* a,
                               const Declaration* b) -> bool {
+        if (distinct_function_namespaces(a, b, ti)) return false;
         if (a->is_template != b->is_template) return false;
         if (a->name != b->name) return false;
         if (a->constraint_expr || b->constraint_expr) return false;
-        return function_param_lists_equal(a, b);
+        return same_parameters(a, b);
     };
     for (std::size_t i = 0; i < functions.size(); ++i) {
         if (drop[i] || !function_has_body(functions[i])) continue;
@@ -8962,7 +9011,7 @@ void drop_forward_redeclarations(
     // across declarations ([dcl.fct.default]/4), so they move to the
     // survivor before the loser goes, exactly as the forward-
     // declaration arm does.
-    auto same_return_type = [](const Declaration* a,
+    auto same_return_type = [ti](const Declaration* a,
                                 const Declaration* b) -> bool {
         if (!a->ast_node || !b->ast_node) return false;
         if (a->ast_node->children.empty()
@@ -8973,7 +9022,9 @@ void drop_forward_redeclarations(
         if (!ra) return true;
         const auto ma = tparam_index_map(a);
         const auto mb = tparam_index_map(b);
-        return types_equal_modulo_tparams(*ra, *rb, ma, mb)
+        return (ti && external_c_function(a, ti) && external_c_function(b, ti)
+                && same_canonical_type(*ra, *rb, *ti))
+            || types_equal_modulo_tparams(*ra, *rb, ma, mb)
             || equal_through_alias_template_hop(*ra, ma, *rb, mb)
             || equal_through_alias_template_hop(*rb, mb, *ra, ma);
     };
@@ -8995,7 +9046,7 @@ void drop_forward_redeclarations(
         if (!drop[i]) kept.push_back(functions[i]);
     }
     functions.swap(kept);
-    cache_bucket.push_back({std::move(cache_input), functions});
+    cache_bucket.push_back({ti != nullptr, std::move(cache_input), functions});
 }
 
 // What `drop_declarations_after` does when NOTHING in the set was
@@ -9031,11 +9082,11 @@ std::vector<const Declaration*> function_decls_of(const LookupResult& res) {
 // the early declaration of a function defined further down, which is
 // exactly the evidence "declared before the call" rests on.
 std::vector<const Declaration*> filter_functions(const LookupResult& res,
-                                                  const Node* call_site
-                                                      = nullptr) {
+                                                  const Node* call_site = nullptr,
+                                                  const target::TargetInfo* ti = nullptr) {
     std::vector<const Declaration*> out = function_decls_of(res);
     if (call_site) drop_declarations_after(out, *call_site);
-    drop_forward_redeclarations(out);
+    drop_forward_redeclarations(out, ti);
     return out;
 }
 
@@ -11140,13 +11191,14 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
             }
         }
     }
+    if (res.is_ambiguous) return true;
     // #682: point-of-declaration filtering applies to unqualified
     // ordinary lookup only. A qualified name names a scope, not a point
     // in the TU, and the ADL merge below is the point-of-instantiation
     // half of two-phase lookup — both stay unfiltered.
     auto& functions = out.functions;
-    functions = filter_functions(res, path.size() == 1 ? &callee
-                                                            : nullptr);
+    functions = filter_functions(res, path.size() == 1 ? &callee : nullptr,
+                                 &st.target_info());
 
     // Callable-object dispatch: if the callee is a Variable whose
     // type is a class with `operator()` in its scope, re-target the
@@ -11222,6 +11274,17 @@ void resolve_callee(SymbolTable& st,
     auto& args_v = cc.args_v;
     const bool went_callable_object = cc.went_callable_object;
 
+    if (res.is_ambiguous) {
+        if (unviable_verdict_wanted() && !g_template_body_depth
+            && !g_requirement_depth && !g_verdict_mute_depth)
+            record_or_stamp_unviable(callee, callee,
+                "qualified lookup of '" + callee_spelling(callee) + "' is ambiguous");
+        return;
+    }
+    bool qualified_free_set = is_global_qualified_name(callee)
+        || callee.kind == NodeKind::QualifiedName;
+    for (const Declaration* d : functions)
+        qualified_free_set &= d && !d->is_template && function_namespace_owner(d);
     if (functions.empty()) return;
     const Node* tpl_args = explicit_template_args_of(callee);
     // #1394 — the probe is what turns "no winner" into a VERDICT at
@@ -11239,7 +11302,7 @@ void resolve_callee(SymbolTable& st,
         }
     }
     PickResult pick = pick_best(functions, args_v, st, scope, tpl_args,
-                                 nullptr, &probe, object_known ? &object : nullptr);
+                                 nullptr, &probe, object_known ? &object : nullptr, qualified_free_set);
     // CB-135: callable-object dispatch on a class-template
     // instance (`s(42)` where `s : S<int>`) picked the inner
     // member-template `operator()`. Find the receiver's
@@ -11308,7 +11371,7 @@ void resolve_callee(SymbolTable& st,
         // VARIABLE, and the receiver is not one of `args_v`, so the
         // arity and the argument list the probe recorded describe a
         // different call than the one being judged.
-        if (probe.reference_ambiguity && !probe.undecided
+        if ((probe.reference_ambiguity || (qualified_free_set && probe.ambiguous)) && !probe.undecided
             && unviable_verdict_wanted() && !g_template_body_depth
             && !g_requirement_depth && !g_verdict_mute_depth) {
             std::string arg_spelling;

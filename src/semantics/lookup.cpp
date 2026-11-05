@@ -1583,13 +1583,26 @@ const std::vector<Declaration*>* qualified_direct_members(
 // candidate set, where overload ranking can prefer one of them. Sibling
 // directives are still independent: `using namespace A; using namespace B;`
 // unions S(A) and S(B), and B's subtree is searched even when A hit.
+bool using_declaration_visible(const Scope*, const Declaration*,
+                                std::uint32_t, std::uint32_t);
+void push_tu_directives(const Scope*, std::uint32_t, std::uint32_t,
+                        std::vector<const Scope*>&);
+
 void collect_from_using_directives(const Scope* ns,
                                    std::string_view name,
                                    std::vector<Declaration*>& out,
                                    std::unordered_set<const Scope*>& seen,
-                                   std::uint32_t tu) {
+                                   std::uint32_t tu, std::uint32_t order = 0) {
     if (!ns) return;
-    for (const Scope* ud : ns->using_directives) {
+    // Inline children participate in the enclosing namespace's lookup,
+    // including their directives when the complete direct set is empty.
+    for (const Scope* child : ns->inline_namespace_children) {
+        if (child && !child->is_unnamed_namespace && seen.insert(child).second)
+            collect_from_using_directives(child, name, out, seen, tu, order);
+    }
+    std::vector<const Scope*> nominees;
+    push_tu_directives(ns, tu, order, nominees);
+    for (const Scope* ud : nominees) {
         if (!ud) continue;
         if (!seen.insert(ud).second) continue;
         std::vector<Declaration*> direct_storage;
@@ -1597,7 +1610,7 @@ void collect_from_using_directives(const Scope* ns,
         bool visible_hit = false;
         if (hit) {
             for (Declaration* d : *hit) {
-                if (!visible_in_tu(d, tu)) continue;
+                if (!visible_in_tu(d, tu) || !using_declaration_visible(ud, d, tu, order)) continue;
                 visible_hit = true;
                 bool dup = false;
                 for (Declaration* e : out) {
@@ -1607,8 +1620,25 @@ void collect_from_using_directives(const Scope* ns,
             }
         }
         if (visible_hit) continue;  // ud's own declarations hide its nominees
-        collect_from_using_directives(ud, name, out, seen, tu);
+        collect_from_using_directives(ud, name, out, seen, tu, order);
     }
+}
+
+// A function cannot hide a declaration in another namespace in a
+// qualified union. A class tag and function in the SAME namespace keep
+// the ordinary tag-hiding rule. All-function sets belong to overload ranking.
+bool qualified_mixed_ambiguity(const std::vector<const Declaration*>& set) {
+    for (const Declaration* f : set) {
+        if (!f || f->kind != DeclKind::Function) continue;
+        for (const Declaration* d : set) {
+            if (!d || d->kind == DeclKind::Function) continue;
+            if (d->kind == DeclKind::Variable || d->kind == DeclKind::Enumerator)
+                return true;
+            if (d->owning_scope && f->owning_scope && d->owning_scope != f->owning_scope)
+                return true;
+        }
+    }
+    return false;
 }
 
 // Walk the scope chain upward, returning a union of direct hits,
@@ -2321,6 +2351,7 @@ void apply_global_qualifier(const SymbolTable& st, const Node& name_node,
                             LookupRequest& req) {
     if (!is_global_qualified_name(name_node)) return;
     req.from_scope = const_cast<Scope*>(&st.root());
+    req.global_qualified = true;
     // Root the WALK at the global namespace, but keep the use site's
     // TU: `req.tu = 0` switched OFF #798's TU-local filtering, so
     // under `--program` a `::f` bound to ANOTHER TU's file-static `f`
@@ -2342,6 +2373,25 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     // a lookup starting THERE has no TU context and filters nothing.
     std::uint32_t tu = req.tu;
     if (tu == 0) tu = req.from_scope->tu_index;
+
+    if (req.global_qualified && req.path.size() == 1) {
+        std::vector<Declaration*> direct;
+        const auto* hit = qualified_direct_members(req.from_scope, req.path[0], direct, tu);
+        if (hit) {
+            for (const Declaration* d : *hit)
+                if (visible_in_tu(d, tu) && using_declaration_visible(req.from_scope, d, tu, req.using_before_order))
+                    result.candidates.push_back(d);
+        }
+        if (result.candidates.empty()) {
+            std::vector<Declaration*> nominated;
+            std::unordered_set<const Scope*> seen;
+            collect_from_using_directives(req.from_scope, req.path[0], nominated, seen, tu, req.using_before_order);
+            result.candidates.assign(nominated.begin(), nominated.end());
+        }
+        prefer_body_bearing_types(result.candidates);
+        result.is_ambiguous = qualified_mixed_ambiguity(result.candidates);
+        return result;
+    }
 
     // First component: scope chain. `scratch` must outlive every use of
     // `first` below — the multi-component loop iterates it while
@@ -2485,17 +2535,18 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         // `using namespace N;` and N declares g. The own-scope hit hides
         // the nominated ones, so this only runs when `find_direct` missed.
         std::vector<Declaration*> ud_hits;
-        if (!hit && scope_pred::is_namespace_like(current)
-            && !current->using_directives.empty()) {
+        if (!hit && scope_pred::is_namespace_like(current)) {
             std::unordered_set<const Scope*> seen_ns;
             collect_from_using_directives(current, req.path[i], ud_hits,
-                                          seen_ns, tu);
+                                          seen_ns, tu, req.using_before_order);
             if (!ud_hits.empty()) hit = &ud_hits;
         }
         if (!hit) return {};
         if (i + 1 == req.path.size()) {
             for (const Declaration* d : *hit) result.candidates.push_back(d);
             prefer_body_bearing_types(result.candidates);
+            if (scope_pred::is_namespace_like(current))
+                result.is_ambiguous = qualified_mixed_ambiguity(result.candidates);
             return result;
         }
         // Step further: pick the next scope-introducing decl.

@@ -1,0 +1,1 @@
+int f(int*){return 50;}inline namespace V{int f(long){return 42;}}int main(){int(*p)(long)=&::f;return p(1);}

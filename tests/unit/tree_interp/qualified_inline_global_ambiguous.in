@@ -1,0 +1,1 @@
+struct S{};struct X{};int f(X&){return 50;}inline namespace V{int f(S&){return 42;}}inline namespace W{int f(S&){return 51;}}int main(){S s;return ::f(s);}

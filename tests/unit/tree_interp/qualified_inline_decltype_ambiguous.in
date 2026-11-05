@@ -1,0 +1,1 @@
+namespace N{inline namespace A{int f(long); }inline namespace B{int f(long); }}using T=decltype(N::f(0L));int main(){return 42;}

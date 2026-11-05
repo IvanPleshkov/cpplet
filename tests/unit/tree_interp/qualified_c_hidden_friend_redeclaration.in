@@ -1,0 +1,1 @@
+namespace A{extern "C"{struct X{friend int f(X){return 42;}};}int f(X);}namespace B{extern "C" int f(A::X);}namespace Q{using namespace A;using namespace B;}int main(){return Q::f(A::X{});}

@@ -1,0 +1,1 @@
+namespace A{} namespace B{using namespace A;int f(long){return 42;}}namespace A{inline namespace V{using namespace B;}}int main(){return A::f(0L);}

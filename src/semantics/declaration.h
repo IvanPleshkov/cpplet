@@ -128,6 +128,10 @@ struct Declaration {
     // instantiator (template specialization, e.g. `identity<int>`).
     // Used by the overload picker to break ties in favour of user-
     // written concrete declarations over auto-generated ones.
+    // Written language/storage linkage, recorded by the scope builder.
+    // Same-namespace redeclarations may inherit C linkage from this entry.
+    bool has_c_language_linkage = false;
+    bool has_internal_linkage = false;
     bool is_specialization = false;
     // C++ `explicit` specifier on conversion operators / single-arg
     // ctors. When true, this Declaration is excluded from the

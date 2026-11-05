@@ -1,0 +1,1 @@
+extern "C" int f(int){return 42;}inline namespace V{extern "C" int f(int);}int main(){return ::f(1);}

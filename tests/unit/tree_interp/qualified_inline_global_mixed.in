@@ -1,0 +1,1 @@
+int f=0;inline namespace V{int f(long){return 42;}}int main(){return ::f(0L);}

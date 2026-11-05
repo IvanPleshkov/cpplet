@@ -181,6 +181,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     auto rep = fresh(NodeKind::NamespaceDecl, *k, *b);
     rep->is_linkage_spec = true;
+    rep->is_c_linkage_spec = lang->text == "C";
     rep->children.push_back(std::move(inner_body));
     return Match{std::move(rep), 3};
 }

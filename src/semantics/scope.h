@@ -97,6 +97,10 @@ struct Scope {
     std::unordered_map<std::string_view,
                        std::vector<Declaration*>> by_name;
 
+    // C-linkage declarations remain entity-family evidence even when a
+    // hidden friend is removed from ordinary lookup's by_name buckets.
+    std::vector<Declaration*> c_linkage_declarations;
+
     // `using namespace foo;` adds `foo`'s scope here. Unqualified
     // lookup unions names from the current scope's `by_name` with the
     // direct names of each scope in `using_directives` — see
@@ -233,11 +237,13 @@ void remap_scope_links(Scope& s, const Scope& src, DeclMap&& decl,
 #if defined(__clang__) || defined(__GNUC__)
     static_assert(sizeof(void*) != 8
                       || sizeof(Scope) - sizeof(decltype(Scope::by_name))
-                             == 248,
+                             == 272,
                   "Scope changed: map its new link fields in "
                   "remap_scope_links, then update this size");
 #endif
     if (Declaration* t = decl(src.owning_decl)) s.owning_decl = t;
+    for (auto& p : s.c_linkage_declarations)
+        if (Declaration* d = decl(p)) p = d;
     for (auto& p : s.using_directives) p = scope(p);
     for (auto& origin : s.using_origins) {
         if (Declaration* d = decl(origin.declaration)) origin.declaration = d;

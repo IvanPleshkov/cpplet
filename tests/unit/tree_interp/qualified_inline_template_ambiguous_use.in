@@ -1,0 +1,1 @@
+namespace N{inline namespace A{int f(long){return 42;}}inline namespace B{int f(long){return 50;}}}template<class T>int g(T t){return N::f(t);}int main(){return g(1L);}

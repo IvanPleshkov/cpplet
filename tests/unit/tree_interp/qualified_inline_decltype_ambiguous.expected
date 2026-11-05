@@ -1,0 +1,1 @@
+<unknown>:1:97: error: call to function 'N::f' is ambiguous (no candidate has the best argument conversions)

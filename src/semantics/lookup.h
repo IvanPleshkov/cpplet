@@ -29,6 +29,7 @@ struct LookupRequest {
     // Unqualified lookup in a definition does not examine bases that
     // were dependent in its class pattern. Qualified suffixes do.
     bool definition_context = false;
+    bool global_qualified = false;
     // #798 — which translation unit is asking (`NodePayload::tu_index`
     // of the node being resolved), so that TU-local names (unnamed
     // namespace members, file-scope `static`, namespace aliases) merged

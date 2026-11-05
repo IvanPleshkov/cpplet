@@ -1,5 +1,7 @@
 # Overload resolution, deduction & instantiation — module map (2026-07-06)
 
+- Unevaluated assignment queries share member-operator selection and reject proven deleted assignments; requires-parameter object ranking reads synthesized types. Namespace-function redeclaration collapse preserves namespace identity, except matching external C declarations; scope building records written language/storage linkage (#2251, #2233).
+
 - Function-template overload resolution excludes cached specializations when their primary is present (#2267). Each argument deduces independently from explicit bindings; the merge checks type identity across deductions. Explicit-id request probes and materialization fill defaults on owned copies, so one overload's defaults cannot become another's explicit arguments.
 - Local function/block aliases participate in the template request concreteness gate (#2200), following targets with declaration-identity cycle detection. Class-scope aliases retain their instance-context behavior.
 
