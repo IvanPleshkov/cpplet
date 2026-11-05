@@ -1484,6 +1484,17 @@ region, and the two migration bridges — cell proxies and overlays — that
 T7c / T7e delete), `ir::GuestAddr {addr, prov}` as a register value
 (`sizeof(Value)` stays 40), byte `Place`s; corpus
 `tests/unit/tree_interp/target_t7a_*.in` and `t7a_ub_*_diagnosed.in`.
+*T7b as landed:* every scalar object in bytes — one `Frame` block per
+activation from a per-Function frame record (`Function::frame`,
+`Variable::frame_offset`), released at its end; the module's globals in
+one `Static` block, zeroed first; function statics and thread_locals in
+blocks of their own; default-initialised scalars uninitialised (P2795's
+erroneous read traps) — and the host handle table: a `std::FILE*` /
+`__cpplet_DIR*` the guest holds is an index, never a host address, and the
+`__cpplet_fs_*` intrinsics (std/__cpplet_host) take the std typedefs, so
+nothing on the host boundary depends on the width of `long`
+(interp-byte-heap.md §1.5, §1.6; corpus `target_t7b_*.in`, `t7b_*.in`,
+driver `target_i386_t7b_host_handle_types`).
 
 ## 7. Verification — proving nothing leaks
 

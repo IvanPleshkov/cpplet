@@ -56,6 +56,7 @@ target_t4_review_n2_offsetof_reference_diagnosed|*|*|*|ill-formed by design: it 
 target_t4_review2_ne_incomplete_alignas_diagnosed|*|*|*|ill-formed by design: alignas of an incomplete class, which both oracles reject; it pins the cpplet refusal
 target_t5_constant_ub_diagnosed|*|*|*|ill-formed by design: seven static_asserts whose conditions are undefined (division by zero, float -> int out of range, shift, overflow), which both oracles reject as non-constant; it pins the cpplet diagnostics
 target_t5_issue2319_const_overflow_diagnosed|*|*|*|ill-formed by design: six static_asserts whose conditions overflow a signed type, which both oracles reject as non-constant (#2319); it pins the cpplet diagnostics
+target_t7b_host_handle_index|*|*|std/|std/fstream and std/filesystem are written over the cpplet `__cpplet_fs_*` intrinsics and std/type_traits over `__is_void(T)` & co., which neither oracle defines — the hosted configuration (libstdc++) checks the std:: legs of this file
 '
 
 tmp=$(mktemp -d)

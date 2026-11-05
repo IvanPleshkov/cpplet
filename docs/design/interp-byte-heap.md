@@ -2,7 +2,10 @@
 
 **Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7).
 This revision (2026-11-04) re-specifies the 2026-10-01 proposal against
-target-abi.md, which supersedes it wherever they conflict.** The decisive
+target-abi.md, which supersedes it wherever they conflict.** Progress:
+T7a landed (5e885fcc); T7b — every scalar object in bytes, the host
+handle table — is described in §1.5, §1.6, §1.11 and §3 "T7b as landed"
+(2026-11-05). The decisive
 change: the `bit63|block31|off32` handle of the first draft is WITHDRAWN
 (target-abi.md decision 4). A guest pointer IS a target address, an
 unsigned integer of the target's pointer width, in a virtual address space
@@ -182,30 +185,79 @@ under a pointer type that neither dereferenced nor stepped in elements).
 
 ### 1.5 The host handle table (T7b)
 
-`RuntimeHost` handles (`FILE*`, `DIR*`) cross into the guest today as host
-addresses in a `long`. T7b replaces them by indices into a per-run host
-handle table (`Shared::host_handles`: index → host object, 0 = null); the
-`__cpplet_fs_*` intrinsic signatures use the std typedefs instead of
-`long`. The guest never sees a host address, and a 32-bit `long` cannot
-truncate one.
+`RuntimeHost` handles (an open file, a directory walk) crossed into the
+guest as host addresses in a `long`. Since T7b they are indices into a
+per-run host handle table (`Shared::host_handles`: index → `{host object,
+kind, open}`, entry 0 = null). The guest holds the index as the VALUE of a
+pointer to an opaque type — `std::FILE*` (std/cstdio's `FILE` is now an
+object type, glibc's `struct _IO_FILE`, instead of `void`) for a file,
+`__cpplet_DIR*` for a directory walk — an address with no provenance below
+the target's code region, where no allocation ever lies, so a dereference
+traps and an ILP32 pointer holds it whole. The `__cpplet_fs_*` intrinsics
+are declared once, in the internal header std/__cpplet_host (included by
+<filesystem> and <fstream>), with the std typedefs: `size_t` lengths,
+`ptrdiff_t` counts, `int64_t` file positions, `FILE*` / `__cpplet_DIR*`
+handles — never `long`. Indices are never reissued: a handle used after
+its close traps "use of a closed file handle" (POSIX would hand the next
+open the same descriptor), one of the other kind or never issued traps
+too (`host_handle_entry`). `FILE*` itself (fopen & co.) stays a stub in
+std/cstdio.
 
 ### 1.6 Frames, temporaries, globals and statics in bytes (T7b)
 
 `compile_module` lays out every `Function`'s byte-representable locals and
 parameters (`Function::params` + `locals` are known up front) into a frame
-record of offsets; an activation allocates ONE `Frame` block on entry and
-releases it at `FActivation` pop, so a pointer to a local that outlives its
-frame is a use after free. A temporary (`Materialize`, lowering's
-`commit_temp`) is a local of the frame; `passed_by_address`'s `&temp`
-becomes an address into the caller's frame. Globals are one `Static`
-block per module laid out in declaration order (zero-initialised bytes
-first, [basic.start.static]/2, then the dynamic initialisers in order);
-function-local statics and `thread_local`s get their own blocks (per
-thread for TLS). `[[indeterminate]]` (P2795) is the init bit: the slot's
-bytes start uninitialised and the existing trap becomes the byte model's.
-References stay register-held pointers in a slot (a reference is not an
-object).
+record (`layout_frames`: `Function::frame` — size and alignment — and
+`Variable::frame_offset` / `frame_owner`, parameters first, each at its
+type's target alignment); an activation allocates ONE `Frame` block on
+entry (none for an empty record) and releases it at `FActivation` pop
+(`pop_activation`), so a pointer to a local that outlives its frame is a
+use after free. A temporary (`Materialize`, lowering's `commit_temp`) is
+a local of the frame. A by-value scalar parameter is a frame slot, stored
+at entry through the binding point's conversion. `this` is a prvalue and a
+reference is not an object: both stay `Env::vars` registers, as does
+every class object until T7c — `passed_by_address`'s `&temp` (a class
+temporary) therefore stays a cell pointer until T7c.
 
+A variable reached from an activation that is not its own — a default
+argument's temporaries (lowered in the callee, evaluated at the call
+site), an initialiser a sub-Machine evaluates (a `constexpr` local's, a
+`static_assert` inside a body, evaluated before the run) — lives in an
+auxiliary frame block of that record owned by the reaching activation
+(`Env::aux_frames`, `aux_frame`), released with it. A namespace-scope
+initialiser's temporaries (`Module::init_temps`) form one more record
+(`Module::init_temps_frame`, owner null), a block per evaluation. So no
+byte-representable automatic object is ever a cell (the probe that
+checked it over the unit and std corpora found only `this`).
+
+Frame blocks are a hardware stack's: a released frame is not quarantined;
+its range waits in a per-length cache and the next frame of that length
+takes it (`VirtualAddressSpace::frame_cache_`, records pooled), so
+recursion costs no first-fit search. The id dies at once (the slot's
+generation moves on): a pointer with provenance to a dead local traps
+whatever now occupies the address; one without (an integer cast back) may
+name a later frame, as on hardware.
+
+Globals are one `Static` block per module laid out in declaration order
+(`layout_globals`: zero-initialised as a whole first, [basic.start.static]/
+2, then the dynamic initialisers in order, `global_place` keeping
+`global_slot`'s first-use and deferred-dynamic rules); function-local
+statics get a `Static` block each, `thread_local`s a `ThreadLocal` block
+per variable per thread (released when a spawned thread finishes). A
+static's once-guard is a byte `bool` too (`guard_is_set`).
+
+Initialisation: a declaration without an initializer leaves its object's
+bytes uninitialised — at every entry, so a loop's next pass starts a new
+indeterminate object ([dcl.init]/7.3, [basic.indet]/1) — and a read before
+a store traps, naming the variable ("read of uninitialised variable 'a'
+(its value is erroneous, [basic.indet]/1)": P2795's erroneous behaviour,
+which an implementation may diagnose and terminate on; the cell model
+zero-filled every such local). `[[indeterminate]]` is the same init bit
+and keeps its own message. An empty initializer (`int n{};`, a null
+initializer child) value-initialises to zero, and an array's brace list
+zeroes the storage before its element stores (`IrNode::bool_value` on the
+VarDecl, set by `lower_var_decl` — the elements the list does not reach
+are value-initialised, [dcl.init.aggr]/5).
 ### 1.7 Class objects (T7c, T7d)
 
 - **Layout** is `target::CXXABI::layout(RecordShape)` (T4), the one engine
@@ -264,8 +316,10 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | UB | where it traps | since |
 |---|---|---|
 | out-of-bounds access | `resolve`: `off + len > size` | T7a (heap), T7b (frames, globals), T7c (members) |
-| use after free | `resolve`: a dead provenance id, or an address in a quarantined block; `delete` of a released block (double delete) | T7a; a dangling pointer to a local in T7b |
-| uninitialised read | the load: a value byte whose init bit is clear (x87 padding is never read) | T7a |
+| use after free | `resolve`: a dead provenance id, or an address in a quarantined block; `delete` of a released block (double delete) | T7a; a pointer to a local of a returned activation, or to a finished thread's `thread_local`, in T7b |
+| uninitialised read | the load: a value byte whose init bit is clear (x87 padding is never read) | T7a; a default-initialised scalar local (P2795 erroneous value, named in the message) in T7b |
+| use of a closed or forged host handle | `host_handle_entry` | T7b |
+| `delete` of a local, a global or a static | `KDelete` ("automatic" / "static storage") | T7b |
 | misaligned access | `resolve`: `addr % align(T)` with the TARGET's alignment | T7a |
 | invalid `bool` | the load: a byte other than 0 / 1 | T7a |
 | forged / invalid function pointer | `KCallTarget`: an address that is no function's | T7a |
@@ -303,25 +357,34 @@ cells (classes). T7e deletes the cell heap, and with it the knob; its
 tests (tests/unit/tree_interp/*ownership*, std/string/*ownership*, … — ten
 files set it) keep their assertions, which then hold without it.
 
-### 1.11 The T7a mixed period
+### 1.11 The mixed period (T7a, narrowed by T7b)
 
-What stays cells in T7a, and the two bridges that exist only until T7e:
+What stays cells after T7b — class objects (locals, globals, members,
+heap, temporaries), the exception object, coroutine frames — and the two
+bridges that exist only until T7c / T7e:
 
-- **Cell proxies.** A pointer to a cell (a local, a class member) stored
-  into bytes writes the cell's host address (what `(uintptr_t)p` has always
-  answered for a cell) and records a proxy entry as its provenance, which
-  restores the whole pointer — cell, #452 provenance, #645 anchor — on the
-  next load; memcpy carries it (`t7a_cell_pointer_in_bytes`). Bytes that
-  arrive WITHOUT the record — copied through a character loop, through a
-  local character array, or an integer converted back — name no
-  allocation and trap ("an address no allocation contains"): a host
-  address alone cannot say whether its cell is still alive (review round
-  2: a by-address registry read recycled cells of dead frames, and grew
-  with every conversion). T7b gives locals real addresses and lifts the
-  limit. Integer arithmetic on those bytes reads the host address: the
-  existing cell-model leak, confined to cells and deleted with them. The
-  registry grows by one entry per distinct cell pointer STORED into bytes
-  (deduplicated by cell, provenance and anchor), and is deleted in T7e.
+- **Cell proxies.** A pointer to a cell — since T7b only a class object or
+  one of its members: every scalar object is bytes — stored into bytes
+  writes the cell's host address (what `(uintptr_t)p` has always answered
+  for a cell) and records a proxy entry as its provenance, which restores
+  the whole pointer — cell, #452 provenance, #645 anchor — on the next
+  load; memcpy carries it (`t7a_cell_pointer_in_bytes`,
+  `t7b_class_pointer_slots`). T7b made the entry OWNED by the pointer
+  slot holding it (`GuestMemory::cell_proxy` / `drop_prov`): a new entry
+  per store, a fresh copy per memcpy'd slot, freed when the slot is
+  overwritten, its block released (a frame's `Node* p` dies with the
+  frame) or a scratch image dropped — T7a's table was a deduplicated
+  registry that only grew, and with every class pointer local now in a
+  frame it would have grown with every distinct pointer a program ever
+  held in a local. Bytes that arrive WITHOUT the record — copied through a
+  character loop or an integer converted back — name no allocation and
+  trap ("an address no allocation contains"): a host address alone cannot
+  say whether its cell is still alive. For a pointer to a SCALAR this
+  limit is gone with T7b (b05: a pointer to a local copied through a
+  local `unsigned char[]` is the local's real address now,
+  `target_t7b_local_byte_views` check 62); for a class it ends in T7c.
+  Integer arithmetic on those bytes reads the host address: the existing
+  cell-model leak, confined to class cells and deleted with them.
 - **Overlays.** A CLASS object placed into byte storage (`new (buf) T`,
   `new (buf) T[n]`, or an implicit-lifetime object a cast names,
   [intro.object]/10) is still a host cell: it lives in an overlay map keyed
@@ -373,7 +436,12 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   fresh inert cell — the silent wrong value review round 2 found
   (`t7a_placement_storage_reuse`). Releasing the block retires its
   overlays too. A retired overlay's cell is never freed: a stale cell
-  pointer stays a guest-level bug.
+  pointer stays a guest-level bug. Since T7b a local, global or static
+  character buffer is byte storage too, so `alignas(T) unsigned char
+  buf[N]; new (buf) T` and a class-scope `operator new` serving an arena
+  (#689) make overlays; `delete p` of such an object runs its destructor
+  and hands the storage to the class's `operator delete` (from the dynamic
+  class, [class.free]/4), never releasing it (`KDelete`).
 - **Byte images of host cells.** memcpy / memset over a local or member
   class object (a cell, not bytes) runs through a byte IMAGE of it: the
   same leaf walk as the overlays, the same value-bytes rule on the way
@@ -382,11 +450,12 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   base, a reference member) traps "memcpy / memset over an object the
   executor cannot view as bytes yet"
   (`t7a_ub_bitfield_cell_memcpy_diagnosed`).
-- **Not bridged: a character VIEW of a host cell.** `((char*)&local)[i]`
-  still steps cells (#2064): reading past the first cell of a local walks
-  the host buffer exactly as on main (exit 139 on the review's probes
-  p03h / q01b / q01c, on main too). memcpy no longer does (above); the view
-  itself becomes bytes with the locals in T7b.
+- **Not bridged: a character VIEW of a host cell.** `((char*)&s)[i]`
+  over a CLASS object still steps cells (#2064's class half): reading past
+  the first cell walks the host buffer (exit 139 on the T7a review's
+  probes p03h / q01b / q01c, on main too). memcpy does not (above). For
+  every scalar object the view is bytes since T7b (#2064's probe,
+  `target_t7b_local_byte_views`); for classes in T7c.
 
 ## 2. Performance and memory
 
@@ -496,6 +565,42 @@ cross-checked with g++ and clang at -m64 and -m32, mutation-checked live.
   determinism and alignment, a FILE* round trip as an index under i386
   (dump-mode only until T7e).
 
+
+**T7b as landed.** §1.5, §1.6 and the §1.11 narrowing above; everything the
+plan listed except `passed_by_address`'s `&temp`, which is a CLASS
+temporary and so stays a cell pointer until T7c (no scalar is passed by
+address). Beyond the plan, found on the way and landed with it:
+- the cell-proxy table became slot-OWNED (§1.11) — with every class-pointer
+  local in a frame, the deduplicated registry would have grown without
+  bound;
+- a variable reached from another activation (a default argument's
+  temporaries, a sub-Machine's initialiser, `Module::init_temps`) gets an
+  auxiliary frame block (§1.6) — without it those stayed cells, and the
+  probe that checked the whole unit and std corpora for a scalar automatic
+  object still held as a cell found them (`static_assert`s inside a body,
+  constexpr locals, global initialisers); it now finds only `this`;
+- lowering stamps `IrNode::bool_value` on the VarDecl of an array brace
+  list (value-initialise the storage first): the cell model's zero-filled
+  slot hid that the elements the list does not reach were never written;
+- `delete` of a class object a class-scope `operator new` put in byte
+  storage (an arena — a global `char[]` now) hands it to the class's
+  `operator delete` without releasing it (#689 / #709 kept working);
+- `place_of_ptr` peels a reference glvalue type (`*&r` over a reference to
+  a scalar in bytes read an overlay cell — latent since T7a);
+- the `__cpplet_mutex_*` arms refuse a mutex word in byte storage (they
+  silently did not lock one);
+- the codec's hot path: a per-type size / alignment / shape cache, an inline
+  resolve for the valid access, word-wide init-bit masks, and integer /
+  `bool` / data-pointer loads and stores that skip the overlay machinery when
+  a block holds no placed class object.
+
+Adapted: `uninit_local_zero_init` pinned the cell model's zero read of a
+default-initialised local; it is `t7b_ub_uninit_local_read_diagnosed` now.
+tests/std/type_traits/invoke_result is skipped on #2381: its alias folds to
+a function-pointer type and the test passed only because the temporary
+was a cell that kept any payload. Issues filed: #2379 (a C-style cast to a
+qualified type before unary `&` / `*`), #2380 (an incomplete class gets an
+implicit destructor body), #2381.
 ### T7c — class objects in bytes (non-polymorphic), unions, member pointers, the cookie
 
 - **Content.** §1.7 except the vptr: every class object (heap, frame,
@@ -559,7 +664,7 @@ cross-checked with g++ and clang at -m64 and -m32, mutation-checked live.
 - **LOC.** −3 to −4 K net (deletion), +0.3 K harness.
 - **Red → green.** the whole unit corpus under i386; `sizeof(Value)` ≤ 24.
 
-## 4. T7a as landed
+## 4. As landed: T7a (and T7b, §4.1)
 
 See the T7a commit message for the gate table. Moved / kept: §3 T7a.
 Tests (each fails on the base, passes on the head, returns 42 under g++
@@ -619,3 +724,26 @@ dangling-arithmetic probe (not a legal shape; now a trap, above);
 `peelnone_pair_swap_via_container_alias` held a `std::set` iterator across a
 second insert, undefined behaviour under cpplet's sorted-vector set
 (#2351), and now uses two sets.
+
+### 4.1 T7b as landed: the tests
+
+T7b's tests (same contract; base 5e885fcc's answer in the last column):
+
+| test | pins | base |
+|---|---|---|
+| `target_t7b_local_byte_views` | #2064's probe `((char*)arr)[1]` over a local `int[2]`; parameter, function-static and global bytes; a write through a view; a local pointer's bytes = its address, copied through a local `unsigned char[]` (b05) | 50 |
+| `target_t7b_memcpy_locals` | #2298 over locals: memcpy / memmove (overlap both ways) / memset, punning through memcpy, pointers to locals copied | 51 |
+| `t7b_ub_dangling_local_diagnosed` | a local's address used after its function returned (ASan: stack-use-after-return) | a wrong `bad_array_new_length` |
+| `t7b_ub_uninit_local_read_diagnosed` | a default-initialised local read, on a loop's second pass (MSan); the message names the variable | 51 |
+| `target_t7b_global_addresses` | `(uintptr_t)&global` aligned, stable across frames and heap traffic, round-tripped; zero-then-dynamic init; a static's and a thread_local's | 56 |
+| `t7b_global_address_determinism` | the exact addresses of the static block (cpplet's own; no oracle) | 50 |
+| `t7b_class_pointer_slots` | class pointers in frame / heap / global bytes; slot-owned proxy entries survive the original's overwrite and its block's release | 42 |
+| `target_t7b_host_handle_index` | a FILE* / `__cpplet_DIR*` is a table index; round trips; indices never reissued | 52 |
+| `t7b_ub_closed_file_handle_diagnosed` | a closed file handle used again | 51 |
+| driver `target_i386_t7b_host_handle_types` | i386, dump mode: the intrinsics' std typedefs (4-byte FILE*, size_t) | no header |
+
+The unchanged `indeterminate_var_read` keeps its P2795 message through the
+init bits. run/local/2300-t7b/muts.sh kills a mutant of each mechanism
+(frame release, the frame id, init bits, the [[indeterminate]] message, the
+array brace list's value-initialisation, the globals' alignment and zero
+fill, the handle table's index, close and non-reuse, the proxy copy).
