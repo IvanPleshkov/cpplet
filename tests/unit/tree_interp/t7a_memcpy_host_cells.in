@@ -1,0 +1,43 @@
+// #2300 T7a review round 1 — memcpy / memset where one side (or both) is
+// an object the executor still holds as host cells (a local array, a
+// local struct): the copy goes through that object's byte image in target
+// layout. On 814ba709 the mixed case fell back to std/cstring's character
+// loop, which steps CELLS and walked off the host buffer (exit 139, the
+// #2298 shape). g++ / clang (-m64, -m32): 42.
+#include <cstring>
+struct S { char c; int i; double d; };
+int main() {
+    int* h = new int[4];
+    h[0] = 1;
+    h[1] = 0x01020304;                       // h[2], h[3] indeterminate
+    int loc[4];
+    std::memcpy(loc, h, 2 * sizeof(int));
+    if (loc[0] != 1 || loc[1] != 0x01020304) return 50;   // 50: heap -> local
+    int all[4];
+    std::memcpy(all, h, 4 * sizeof(int));   // indeterminate bytes copied as such
+    if (all[1] != 0x01020304) return 51;    // 51: the initialised part arrives
+    double d = 1.5;
+    unsigned char* raw = new unsigned char[sizeof(double)];
+    std::memcpy(raw, &d, sizeof d);          // local -> heap
+    if (raw[7] != 0x3f || raw[6] != 0xf8) return 52;      // 52: binary64 1.5, LE
+    double e = 0;
+    std::memcpy(&e, raw, sizeof e);          // heap -> local
+    if (e != 1.5) return 53;                 // 53: the value back
+    S s;
+    s.c = 'a'; s.i = 5; s.d = 2.25;
+    S t;
+    std::memcpy(&t, &s, sizeof(S));          // local struct -> local struct
+    if (t.c != 'a' || t.i != 5 || t.d != 2.25) return 54; // 54: memberwise by bytes
+    int a2[2] = {7, 8};
+    int b2[2] = {0, 0};
+    std::memcpy(b2, a2, sizeof a2);          // the #2298 shape
+    if (b2[0] != 7 || b2[1] != 8) return 55; // 55: local -> local
+    std::memset(b2, 0, sizeof b2);
+    if (b2[1] != 0) return 56;               // 56: memset of a local
+    int part[3] = {1, 2, 3};
+    std::memmove(part + 1, part, 2 * sizeof(int));
+    if (part[0] != 1 || part[1] != 1 || part[2] != 2) return 57;   // 57: overlap
+    delete[] raw;
+    delete[] h;
+    return 42;
+}

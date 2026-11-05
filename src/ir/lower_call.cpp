@@ -944,9 +944,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // "allocate AND fill", so build the fill explicitly: park the
         // block pointer in a temp, store each initializer through
         // `tmp[i]`, and yield the temp. Elements past the end of the
-        // list keep what the allocation gave them — zero for a scalar,
-        // the default ctor above for a class — which is what
-        // value-initialising the tail amounts to here.
+        // list keep what the allocation gave them — value-initialised:
+        // zero for a scalar (the executor reads `bool_value`, stamped
+        // below), the default ctor above for a class.
         const Node* init_n = (n.children.size() > type_index + 1)
                                  ? n.children[type_index + 1].get()
                                  : nullptr;

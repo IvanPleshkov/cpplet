@@ -1,0 +1,16 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a data read of a function's code. A function pointer
+// is an address in the CODE region; its bytes are not data the program
+// can read (cpplet's model: [expr.reinterpret.cast]/8 makes the
+// conversion conditionally-supported and gives the object no value).
+// (Review round 1, M6: allowing data reads of the code region survives
+// every other test.)
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <cstdint>
+int seven() { return 7; }
+int main() {
+    int (*fp)() = &seven;
+    std::uintptr_t u = reinterpret_cast<std::uintptr_t>(fp);
+    const unsigned char* c = reinterpret_cast<const unsigned char*>(u);
+    return *c == 0 ? 50 : 51;
+}

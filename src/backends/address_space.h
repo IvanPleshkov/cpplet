@@ -73,6 +73,10 @@ struct Block {
     // placed into this block (`GuestMemory::overlay_install`). Their
     // bytes are not observable until classes are bytes (T7c).
     std::uint32_t overlays = 0;
+    // A string literal's or a typeinfo name's storage: writing it is
+    // undefined ([lex.string]/9 — "the effect of attempting to modify a
+    // string literal object is undefined") and traps.
+    bool read_only = false;
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint64_t> init;    // bit i: byte i was written
     // Provenance of the pointer stored at offset `k * prov_stride` (a
@@ -80,7 +84,7 @@ struct Block {
     // slot per pointer-aligned offset is exact). Empty until the first
     // pointer store; 0 = no provenance there.
     std::vector<std::uint64_t> prov;
-    std::uint32_t prov_stride = 8;
+    std::uint32_t prov_stride = 1;   // the data pointer's alignment
 
     bool byte_init(std::uint64_t off) const {
         return (init[off >> 6] >> (off & 63)) & 1u;
@@ -123,8 +127,16 @@ public:
 
 class VirtualAddressSpace : public AddressSpace {
 public:
-    // `pointer_bits`: the target's data pointer width (32 or 64).
-    explicit VirtualAddressSpace(unsigned pointer_bits);
+    // Every number is the target's, asked by kind by the caller
+    // (GuestMemory): the code and data regions of its process image, the
+    // minimum alignment of a block (`__STDCPP_DEFAULT_NEW_ALIGNMENT__`)
+    // and the alignment of a data pointer (the provenance map's grain).
+    struct Params {
+        Address code_base = 0, code_limit = 0, data_base = 0, data_limit = 0;
+        std::uint64_t min_align = 1;
+        std::uint32_t pointer_align = 1;
+    };
+    explicit VirtualAddressSpace(const Params& p);
     ~VirtualAddressSpace() override;
 
     Address allocate(std::uint64_t size, std::uint64_t align,
@@ -133,9 +145,6 @@ public:
     Resolved resolve(Address a, ProvId prov, std::uint64_t len,
                      std::uint64_t align, Access acc) override;
 
-    unsigned pointer_bits() const { return pointer_bits_; }
-    // The highest address + 1 the space can name (2^pointer_bits).
-    Address limit() const { return limit_; }
 
     // The live block with id `p`, or null (dead / never issued).
     Block* block_of(ProvId p) const;
@@ -169,8 +178,7 @@ private:
     Region& region_for(BlockKind k) { return k == BlockKind::Code ? code_ : data_; }
     void retire_quarantine(std::uint64_t keep_bytes);
 
-    unsigned pointer_bits_;
-    Address limit_;
+    Params params_;
     Region code_, data_;
     std::vector<std::unique_ptr<Block>> slots_;
     std::vector<std::uint32_t> generation_;

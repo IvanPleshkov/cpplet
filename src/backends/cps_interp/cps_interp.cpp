@@ -2059,6 +2059,10 @@ private:
             if (auto* f = std::get_if<Function*>(&v.payload); f && *f)
                 return make_int_value(tinfo(), t,
                                       Wide::from_u64(gmem().code_address(*f)));
+            // A cell pointer's integer is its host address (the T7a
+            // mixed period); record it so the integer converts back.
+            if (auto* c = std::get_if<Value*>(&v.payload); c && *c)
+                gmem().cell_proxy(v);
         }
         // #2300 T7a — an integer converted to a pointer ([expr.reinterpret.
         // cast]/5) is the address it spells, of the target's pointer width.
@@ -2071,8 +2075,7 @@ private:
                 const unsigned pw = tinfo().pointer_rep(
                     fnp ? ::target::AddressSpace::Code
                         : ::target::AddressSpace::Data).width_bits;
-                std::uint64_t a = w->lo;
-                if (pw < 64) a &= (std::uint64_t{1} << pw) - 1;
+                const std::uint64_t a = wide_wrap(*w, pw, false).lo;
                 if (a == 0) {
                     if (fnp) out.payload = static_cast<Function*>(nullptr);
                     else out.payload = static_cast<Value*>(nullptr);
@@ -2083,6 +2086,12 @@ private:
                         out.payload = const_cast<Function*>(f);
                         return out;
                     }
+                } else if (const Value* pv = gmem().cell_by_address(a)) {
+                    // the integer of a cell pointer (T7a mixed period)
+                    out = *pv;
+                    out.type = t;
+                    out.set_indeterminate(false);
+                    return out;
                 }
                 GuestAddr g;
                 g.addr = a;
@@ -2619,7 +2628,17 @@ private:
             const std::int64_t n = to_int(args[2]);
             const bool dst_b = is_gptr(args[0]);
             const bool src_b = mv ? is_gptr(args[1]) : true;
-            if (!dst_b || !src_b || n < 0) { out.payload = false; return true; }
+            if (n <= 0) { out.payload = true; return true; }
+            if (!to_bool(args[0]) || (mv && !to_bool(args[1])))
+                boom(std::string(mv ? "memcpy / memmove" : "memset")
+                     + " through a null pointer");
+            if (!dst_b || !src_b) {
+                // A host-cell object on either side: through its image.
+                cell_memmove(args[0], mv ? &args[1] : nullptr,
+                             static_cast<std::uint8_t>(to_int(args[1]) & 0xff), n);
+                out.payload = true;
+                return true;
+            }
             if (mv)
                 gmem().copy(std::get<GuestAddr>(args[0].payload),
                            std::get<GuestAddr>(args[1].payload),
@@ -3172,6 +3191,7 @@ private:
                 std::vector<std::uint64_t> units;
                 for (char ch : key) units.push_back(static_cast<std::uint8_t>(ch));
                 name_at = static_chars(char_t, units);
+                gmem().seal(name_at);
             }
             auto chars = std::make_unique<std::vector<Value>>();
             chars->reserve(key.size() + 1);
@@ -3232,6 +3252,7 @@ private:
             e.addr += es * i;
             gmem().store(char_t, e, cells[i], fail);
         }
+        gmem().seal(g);
         shared_->string_bytes_index.emplace(&n, g);
         out = g;
         return true;
@@ -3441,7 +3462,14 @@ private:
             // #2300 T7a — a member function runs on cells: `this` at a
             // byte address (a class object placed into byte storage) is
             // its overlay cell.
-            if (i == 0 && fn.owning_class && p->name == "this") cellify_this(val);
+            if (i == 0 && fn.owning_class && p->name == "this") {
+                // A destructor starting on an object in byte storage ends
+                // its lifetime ([basic.life]/1.4): the overlay is then
+                // retired by the next write over its bytes.
+                if (fn.is_destructor && is_gptr(val))
+                    gmem().end_overlay(std::get<GuestAddr>(val.payload));
+                cellify_this(val);
+            }
             e.vars[p] = std::move(val);
         }
         if (fn.most_derived_local) {
@@ -4213,6 +4241,14 @@ private:
         p.set_bytes(g, t);
         return p;
     }
+    // An address computed by arithmetic, in the target's data pointer
+    // width (an exposed pointer that belongs to no block is not checked,
+    // but it still wraps as the target's pointer does).
+    std::uint64_t wrap_addr(std::uint64_t a) const {
+        return wide_wrap(Wide::from_u64(a),
+                         tinfo().pointer_rep(::target::AddressSpace::Data).width_bits,
+                         false).lo;
+    }
     static Value gptr_val(TypePtr t, GuestAddr g) {
         Value v;
         v.type = t;
@@ -4378,6 +4414,168 @@ private:
         }
         boom("element store through a null pointer");
     }
+    // ---- #2300 T7a — byte images of host-cell objects (memcpy / memset)
+    //
+    // An object the executor still holds as cells (a local, a global, a
+    // class) has no bytes, so a memcpy that touches one used to fall back
+    // to std/cstring's character loop, which steps CELLS: `memcpy(b, a,
+    // sizeof a)` over an `int[2]` walked 8 cells of a 2-cell buffer — host
+    // memory (#2298). Instead the object is FLATTENED into its scalar
+    // leaves at their target-layout offsets (arrays, and classes with no
+    // virtual function, virtual base or union), encoded into a scratch
+    // block of its `sizeof` (uninitialised: padding, indeterminate
+    // cells), the bytes are moved there, and a destination's leaves are
+    // decoded back (a leaf left without all its bytes initialised becomes
+    // indeterminate). An object that cannot be flattened is refused
+    // loudly — never a walk off a host buffer.
+    struct CellLeaf {
+        Value* cell;
+        TypePtr type;
+        std::int64_t off;
+    };
+    bool flatten_cells(Value* cell, TypePtr t, std::int64_t off,
+                       std::vector<CellLeaf>& out) {
+        if (!cell) return false;
+        if (!t) t = cell->type;
+        if (!t) return false;
+        if (t->kind == TypeKind::Array) {
+            ValueList* elems = get_list_if(&cell->payload);
+            const std::int64_t es = type_byte_size(module_->target, t->array.elem);
+            if (!elems || es <= 0 || elems->size() != t->array.size) return false;
+            for (std::size_t i = 0; i < elems->size(); ++i)
+                if (!flatten_cells(&(*elems)[i], t->array.elem,
+                                   off + static_cast<std::int64_t>(i) * es, out))
+                    return false;
+            return true;
+        }
+        if (t->kind == TypeKind::Struct) {
+            Class* c = t->class_def;
+            ValueList* fields = get_list_if(&cell->payload);
+            if (!c || !fields || !c->vtable.empty() || !c->virtual_subobjects.empty())
+                return false;
+            if (fields->size() != c->fields.size()) return false;
+            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0)
+                    return false;
+                const std::int64_t fo = field_byte_offset(module_->target, c, i);
+                TypePtr ft = c->fields[i].type;
+                if (fo < 0 || !ft || ft->kind == TypeKind::Reference) return false;
+                if (!flatten_cells(&(*fields)[i], ft, off + fo, out)) return false;
+            }
+            return true;
+        }
+        if (!byte_repr(t)) return false;
+        CellLeaf l;
+        l.cell = cell;
+        l.type = t;
+        l.off = off;
+        out.push_back(l);
+        return true;
+    }
+    // A cell pointer as (complete object, byte offset into it).
+    static bool cell_object(const Value& p, Value*& root, std::int64_t& off) {
+        Value* const* c = std::get_if<Value*>(&p.payload);
+        if (!c || !*c) return false;
+        if (Value* r = p.obj_root()) {
+            root = r;
+            off = p.obj_off();
+        } else {
+            root = *c;
+            off = 0;
+        }
+        return true;
+    }
+    // A scratch block holding the image of the cell object `root`.
+    GuestAddr cell_image(Value* root, std::vector<CellLeaf>& leaves,
+                         std::int64_t& size) {
+        TypePtr t = root->type;
+        size = t ? type_byte_size(module_->target, t) : -1;
+        if (size <= 0 || !flatten_cells(root, t, 0, leaves))
+            boom("memcpy / memset over an object the executor cannot view as "
+                 "bytes yet (a polymorphic class, a union, a virtual base or "
+                 "a reference member: #2300 T7c)");
+        GuestAddr img = gmem().allocate(static_cast<std::uint64_t>(size),
+                                        static_cast<std::uint64_t>(
+                                            type_byte_align(module_->target, t)),
+                                        mem::BlockKind::Heap, t);
+        const FailFn& fail = boom_fail();
+        for (const CellLeaf& l : leaves) {
+            if (l.cell->is_indeterminate()) continue;
+            GuestAddr e = img;
+            e.addr += static_cast<std::uint64_t>(l.off);
+            gmem().store(l.type, e, *l.cell, fail);
+        }
+        return img;
+    }
+    // Decode the leaves of `[lo, hi)` back from the image into the cells.
+    void cell_writeback(GuestAddr img, const std::vector<CellLeaf>& leaves,
+                        std::int64_t lo, std::int64_t hi) {
+        const FailFn& fail = boom_fail();
+        for (const CellLeaf& l : leaves) {
+            const std::int64_t ls = type_byte_size(module_->target, l.type);
+            if (l.off + ls <= lo || l.off >= hi) continue;
+            GuestAddr e = img;
+            e.addr += static_cast<std::uint64_t>(l.off);
+            mem::Block* b = gmem().block_for(img);
+            if (b && b->range_init(static_cast<std::uint64_t>(l.off),
+                                   static_cast<std::uint64_t>(ls))) {
+                Value v = gmem().load(l.type, e, fail);
+                v.type = l.type;
+                *l.cell = std::move(v);
+            } else {
+                l.cell->set_indeterminate(true);
+            }
+        }
+    }
+    // memmove / memset where at least one side is a host-cell object.
+    void cell_memmove(const Value& dst, const Value* src, std::uint8_t fill,
+                      std::int64_t n) {
+        const FailFn& fail = boom_fail();
+        auto range = [&](std::int64_t off, std::int64_t size) {
+            if (off < 0 || n > size - off)
+                boom("memcpy / memset of " + std::to_string(n)
+                     + " bytes at offset " + std::to_string(off) + " of a "
+                     + std::to_string(size) + "-byte object leaves it");
+        };
+        GuestAddr from;
+        bool from_image = false;
+        std::vector<CellLeaf> src_leaves;
+        if (src && !is_gptr(*src)) {
+            Value* root;
+            std::int64_t off, size;
+            if (!cell_object(*src, root, off)) boom("memcpy from a null pointer");
+            from = cell_image(root, src_leaves, size);
+            range(off, size);
+            from.addr += static_cast<std::uint64_t>(off);
+            from_image = true;
+        } else if (src) {
+            from = std::get<GuestAddr>(src->payload);
+        }
+        if (is_gptr(dst)) {
+            if (src) gmem().copy(std::get<GuestAddr>(dst.payload), from,
+                                 static_cast<std::uint64_t>(n), fail);
+            else gmem().fill(std::get<GuestAddr>(dst.payload), fill,
+                             static_cast<std::uint64_t>(n), fail);
+        } else {
+            Value* root;
+            std::int64_t off, size;
+            if (!cell_object(dst, root, off)) boom("memcpy to a null pointer");
+            std::vector<CellLeaf> leaves;
+            GuestAddr img = cell_image(root, leaves, size);
+            range(off, size);
+            GuestAddr to = img;
+            to.addr += static_cast<std::uint64_t>(off);
+            if (src) gmem().copy(to, from, static_cast<std::uint64_t>(n), fail);
+            else gmem().fill(to, fill, static_cast<std::uint64_t>(n), fail);
+            cell_writeback(img, leaves, off, off + n);
+            gmem().release(img);
+        }
+        if (from_image) {
+            GuestAddr base = from;
+            mem::Block* b = gmem().block_for(from);
+            if (b) { base.addr = b->base; gmem().release(base); }
+        }
+    }
     // A binary operation with a byte-address operand ([expr.add],
     // [expr.rel], [expr.eq]): `p ± n` steps whole elements of the static
     // pointee and may not leave the allocation (one past the end is the
@@ -4415,7 +4613,7 @@ private:
                 ? static_cast<std::int64_t>(0u - static_cast<std::uint64_t>(k)) : k;
             GuestAddr g = std::get<GuestAddr>(pv.payload);
             gmem().check_arith(g, step, es, "pointer arithmetic", fail);
-            g.addr += static_cast<std::uint64_t>(step * es);
+            g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(step * es));
             out.payload = g;
             if (!result_type || result_type->kind != TypeKind::Pointer)
                 out.type = pv.type;
@@ -4424,6 +4622,11 @@ private:
         if (op == BinOp::Sub) {
             mem::Block* lb = gmem().block_for(*lg);
             mem::Block* rb = gmem().block_for(*rg);
+            // A dangling operand: its value is invalid
+            // ([basic.stc.general]/4), the difference undefined.
+            if ((!lb && lg->prov && gmem().space().issued(lg->prov))
+                || (!rb && rg->prov && gmem().space().issued(rg->prov)))
+                boom("subtraction of a pointer into a released allocation");
             if (lb && rb && lb != rb)
                 boom("subtraction of pointers into different allocations "
                      "([expr.add]/5)");
@@ -5158,7 +5361,7 @@ private:
                         if (es <= 0) boom("Subscript through a pointer to an incomplete type");
                         GuestAddr g = std::get<GuestAddr>(reg_.payload);
                         gmem().check_arith(g, idx, es, "Subscript", fail);
-                        g.addr += static_cast<std::uint64_t>(idx * es);
+                        g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(idx * es));
                         Value ep = gptr_val(reg_.type, g);
                         place_of_ptr(ep, et, reg_place_);
                         break;
@@ -5528,6 +5731,16 @@ private:
                         const GuestAddr g = std::get<GuestAddr>(reg_.payload);
                         TypePtr pe = nn.type->pointee;
                         if (byte_repr(pe)) {
+                            // Storage reuse ends whatever class object
+                            // lived there ([basic.life]/1.5).
+                            gmem().retire_overlays_at(
+                                g, static_cast<std::uint64_t>(
+                                       type_byte_size(module_->target, pe)),
+                                fail);
+                            gmem().check_access(g, static_cast<std::uint64_t>(
+                                       type_byte_size(module_->target, pe)),
+                                static_cast<std::uint64_t>(
+                                    type_byte_align(module_->target, pe)), fail);
                             reg_ = gptr_val(nn.type, g);
                             break;
                         }
@@ -6516,7 +6729,7 @@ private:
             const GuestAddr before = *g;
             gmem().check_arith(before, delta, es, "pointer arithmetic", boom_fail());
             GuestAddr after = before;
-            after.addr += static_cast<std::uint64_t>(delta * es);
+            after.addr = wrap_addr(after.addr + static_cast<std::uint64_t>(delta * es));
             p.slot->payload = after;
             Value out;
             out.type = resultType;

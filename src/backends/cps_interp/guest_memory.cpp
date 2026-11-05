@@ -40,9 +40,23 @@ std::string type_text(TypePtr t) {
 
 }  // namespace
 
+// The address space of a run on `ti`: its process image, its
+// `__STDCPP_DEFAULT_NEW_ALIGNMENT__`, its data pointer's alignment — every
+// number asked of the target by kind.
+static mem::VirtualAddressSpace::Params space_params(const ::target::TargetInfo& ti) {
+    mem::VirtualAddressSpace::Params p;
+    p.code_base = ti.address_layout.code_base;
+    p.code_limit = ti.address_layout.code_limit;
+    p.data_base = ti.address_layout.data_base;
+    p.data_limit = ti.address_layout.data_limit;
+    p.min_align = ti.default_new_align;
+    p.pointer_align = ti.pointer_rep(::target::AddressSpace::Data).align;
+    return p;
+}
+
 GuestMemory::GuestMemory(const ::target::Target& tg)
     : tg_(tg),
-      space_(tg.info.pointer_rep(::target::AddressSpace::Data).width_bits) {
+      space_(space_params(tg.info)) {
     // The byte model addresses octets (TargetInfo::char_bit is asserted
     // 8 here, as its declaration promises).
     if (tg.info.char_bit != 8)
@@ -148,11 +162,11 @@ Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
     mem::Block& b = *r.block;
     const std::uint64_t off = r.off;
     if (b.overlays) check_overlay(b, off, size, fail);
-    // The VALUE bytes of the type: all of them, except x87's padding.
+    // The VALUE bytes of the type: all of them, except a floating
+    // format's padding (x87's 80 bits in a 12- or 16-byte object).
     std::uint64_t vbytes = size;
-    if (t->kind == TypeKind::Float
-        && ti.float_format(t->float_.kind) == ::target::FloatFormat::X87DoubleExtended)
-        vbytes = 10;
+    if (t->kind == TypeKind::Float)
+        vbytes = ::target::format_width_bits(ti.float_format(t->float_.kind)) / 8;
     if (!b.range_init(off, vbytes))
         fail("read of uninitialised memory: the `" + type_text(t)
              + "` at offset " + std::to_string(off) + " of "
@@ -180,7 +194,7 @@ Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
             const ::target::FloatFormat f = ti.float_format(t->float_.kind);
             switch (f) {
                 case ::target::FloatFormat::IEEESingle: {
-                    read_uint(b, off, 4, lo, hi);
+                    read_uint(b, off, vbytes, lo, hi);
                     const std::uint32_t bits = static_cast<std::uint32_t>(lo);
                     float x = 0;
                     std::memcpy(&x, &bits, sizeof x);
@@ -188,14 +202,14 @@ Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
                     return v;
                 }
                 case ::target::FloatFormat::IEEEDouble: {
-                    read_uint(b, off, 8, lo, hi);
+                    read_uint(b, off, vbytes, lo, hi);
                     double x = 0;
                     std::memcpy(&x, &lo, sizeof x);
                     v.payload = x;
                     return v;
                 }
                 case ::target::FloatFormat::X87DoubleExtended: {
-                    read_uint(b, off, 10, lo, hi);
+                    read_uint(b, off, vbytes, lo, hi);
                     SoftFloat x;
                     x.fmt = f;
                     x.sig = lo;
@@ -205,7 +219,7 @@ Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
                 }
                 case ::target::FloatFormat::IEEEHalf:
                 case ::target::FloatFormat::BFloat16: {
-                    read_uint(b, off, 2, lo, hi);
+                    read_uint(b, off, vbytes, lo, hi);
                     v.payload = soft_from_ieee_bits(f, soft_params(f), lo);
                     return v;
                 }
@@ -244,6 +258,16 @@ Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
                 v.payload = static_cast<Value*>(nullptr);
                 return v;
             }
+            // The bytes of a cell pointer whose record did not travel with
+            // them (a character-wise copy): found again by its address.
+            if (rec == 0) {
+                if (const Value* pv = cell_by_address(lo)) {
+                    Value out = *pv;
+                    out.type = t;
+                    out.set_indeterminate(false);
+                    return out;
+                }
+            }
             GuestAddr g;
             g.addr = lo;
             g.prov = (rec & mem::kCellProxyTag) ? 0 : rec;
@@ -266,7 +290,7 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
     const mem::Resolved r = resolve(at, size, align, mem::Access::Write, fail);
     mem::Block& b = *r.block;
     const std::uint64_t off = r.off;
-    if (b.overlays) check_overlay(b, off, size, fail);
+    if (b.overlays) retire_overlays(b, off, size, fail);
     b.clear_prov(off, size);
     switch (t->kind) {
         case TypeKind::Bool:
@@ -285,6 +309,8 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
         }
         case TypeKind::Float: {
             const ::target::FloatFormat f = ti.float_format(t->float_.kind);
+            // The format's value bytes; the rest of the object is padding.
+            const std::uint64_t vb = ::target::format_width_bits(f) / 8;
             Value cv = v;
             ::target::FloatFormat pf;
             if (!float_payload_format(cv, pf) || pf != f) {
@@ -298,38 +324,35 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
                     const float x = std::get<float>(cv.payload);
                     std::uint32_t bits = 0;
                     std::memcpy(&bits, &x, sizeof bits);
-                    write_uint(b, off, 4, bits, 0);
-                    b.set_init(off, 4, true);
+                    write_uint(b, off, vb, bits, 0);
                     break;
                 }
                 case ::target::FloatFormat::IEEEDouble: {
                     const double x = std::get<double>(cv.payload);
                     std::uint64_t bits = 0;
                     std::memcpy(&bits, &x, sizeof bits);
-                    write_uint(b, off, 8, bits, 0);
-                    b.set_init(off, 8, true);
+                    write_uint(b, off, vb, bits, 0);
                     break;
                 }
                 case ::target::FloatFormat::X87DoubleExtended: {
                     const SoftFloat x = std::get<SoftFloat>(cv.payload);
-                    write_uint(b, off, 10, x.sig, x.se);
-                    b.set_init(off, 10, true);
-                    // The padding is not part of the value: it reads as
-                    // uninitialised, as it is on the hardware.
-                    for (std::uint64_t i = 10; i < size; ++i) b.bytes[off + i] = 0;
-                    if (size > 10) b.set_init(off + 10, size - 10, false);
+                    write_uint(b, off, vb, x.sig, x.se);
                     break;
                 }
                 case ::target::FloatFormat::IEEEHalf:
                 case ::target::FloatFormat::BFloat16: {
                     const SoftFloat x = std::get<SoftFloat>(cv.payload);
-                    write_uint(b, off, 2, soft_ieee_bits(x, soft_params(f)), 0);
-                    b.set_init(off, 2, true);
+                    write_uint(b, off, vb, soft_ieee_bits(x, soft_params(f)), 0);
                     break;
                 }
                 default:
                     refuse_float_format(ti, t, fail);
             }
+            b.set_init(off, vb, true);
+            // The padding is not part of the value: it reads as
+            // uninitialised, as it is on the hardware.
+            for (std::uint64_t i = vb; i < size; ++i) b.bytes[off + i] = 0;
+            if (size > vb) b.set_init(off + vb, size - vb, false);
             return;
         }
         case TypeKind::Pointer: {
@@ -348,10 +371,14 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
             } else if (const Wide* w = std::get_if<Wide>(&v.payload)) {
                 addr = w->lo;
             }
-            if (size < 8) {
-                const std::uint64_t mask = (std::uint64_t{1} << (8 * size)) - 1;
-                addr &= mask;
-            }
+            // The address in the pointer's own width (an exposed integer
+            // may carry more bits than an ILP32 pointer holds).
+            addr = wide_wrap(Wide::from_u64(addr),
+                             tg_.info.pointer_rep(is_fn_pointer(t)
+                                                      ? ::target::AddressSpace::Code
+                                                      : ::target::AddressSpace::Data)
+                                 .width_bits,
+                             false).lo;
             write_uint(b, off, size, addr, 0);
             b.set_init(off, size, true);
             if (rec != 0) b.set_prov(off, rec);
@@ -373,7 +400,7 @@ void GuestMemory::fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
     if (n == 0) return;
     const mem::Resolved r = resolve(dst, n, 1, mem::Access::Write, fail);
     mem::Block& b = *r.block;
-    if (b.overlays) check_overlay(b, r.off, n, fail);
+    if (b.overlays) retire_overlays(b, r.off, n, fail);
     for (std::uint64_t i = 0; i < n; ++i) b.bytes[r.off + i] = byte;
     b.set_init(r.off, n, true);
     b.clear_prov(r.off, n);
@@ -387,7 +414,7 @@ void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
     mem::Block& sb = *s.block;
     mem::Block& db = *d.block;
     if (sb.overlays) check_overlay(sb, s.off, n, fail);
-    if (db.overlays) check_overlay(db, d.off, n, fail);
+    if (db.overlays) retire_overlays(db, d.off, n, fail);
     // Through a buffer: memmove's overlap rule for free.
     std::vector<std::uint8_t> bytes(sb.bytes.begin() + static_cast<std::ptrdiff_t>(s.off),
                                     sb.bytes.begin() + static_cast<std::ptrdiff_t>(s.off + n));
@@ -413,6 +440,10 @@ void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
     }
 }
 
+void GuestMemory::seal(GuestAddr base) {
+    if (mem::Block* b = space_.block_at(base.addr)) b->read_only = true;
+}
+
 void GuestMemory::check_access(GuestAddr at, std::uint64_t len,
                                std::uint64_t align, const FailFn& fail) {
     resolve(at, len, align, mem::Access::Write, fail);
@@ -431,7 +462,7 @@ std::uint8_t GuestMemory::read_byte(GuestAddr at, const FailFn& fail) {
 void GuestMemory::write_byte(GuestAddr at, std::uint8_t byte,
                              const FailFn& fail) {
     const mem::Resolved r = resolve(at, 1, 1, mem::Access::Write, fail);
-    if (r.block->overlays) check_overlay(*r.block, r.off, 1, fail);
+    if (r.block->overlays) retire_overlays(*r.block, r.off, 1, fail);
     r.block->bytes[r.off] = byte;
     r.block->set_init(r.off, 1, true);
     r.block->clear_prov(r.off, 1);
@@ -485,7 +516,11 @@ std::uint64_t GuestMemory::code_address(const Function* f) {
     if (it != code_of_.end()) return it->second;
     mem::Address a = 0;
     try {
-        a = space_.allocate(1, 16, mem::BlockKind::Code);
+        // A function's code occupies at least one byte (an allocation
+        // needs an extent; how many bytes it really has is unobservable,
+        // since the code region is not data) at the target's function
+        // alignment.
+        a = space_.allocate(1, tg_.info.function_align, mem::BlockKind::Code);
     } catch (const mem::MemoryFault& f) {
         throw std::runtime_error("cps-interp: " + f.what);
     }
@@ -519,7 +554,15 @@ std::uint64_t GuestMemory::cell_proxy(const Value& cell_ptr) {
     proxy_values_.push_back(rec);
     const std::uint64_t idx = proxy_values_.size() - 1;
     proxy_index_[key] = idx;
+    proxy_by_address_[static_cast<std::uint64_t>(
+        reinterpret_cast<std::uintptr_t>(cp ? *cp : nullptr))] = idx;
     return mem::kCellProxyTag | idx;
+}
+
+const Value* GuestMemory::cell_by_address(std::uint64_t a) const {
+    if (a == 0 || space_.block_containing(a)) return nullptr;
+    auto it = proxy_by_address_.find(a);
+    return it == proxy_by_address_.end() ? nullptr : &proxy_values_[it->second];
 }
 
 const Value* GuestMemory::cell_proxy_value(std::uint64_t rec) const {
@@ -543,13 +586,49 @@ void GuestMemory::release(GuestAddr base) {
 
 void GuestMemory::check_overlay(const mem::Block& b, std::uint64_t off,
                                 std::uint64_t len, const FailFn& fail) const {
+    // A READ of bytes a LIVE class object occupies: its representation is
+    // a host cell until T7c. An ended one's bytes are simply uninitialised
+    // (`overlay_install` cleared them), which the load reports itself.
     auto it = overlays_.lower_bound(std::make_pair(b.id, std::uint64_t{0}));
     for (; it != overlays_.end() && it->first.first == b.id; ++it) {
         const std::uint64_t o = it->first.second;
-        if (o < off + len && off < o + it->second.size)
+        if (!it->second.ended && o < off + len && off < o + it->second.size)
             fail("the bytes of a class object placed in byte storage are "
                  "not observable yet (#2300 T7c: classes become bytes)");
     }
+}
+
+void GuestMemory::retire_overlays(mem::Block& b, std::uint64_t off,
+                                  std::uint64_t len, const FailFn& fail) {
+    // A WRITE over the storage of a class object reuses it: the object's
+    // lifetime ends ([basic.life]/1.5) and its cell is retired (never
+    // freed — a stale cell pointer stays a guest-level bug).
+    (void)fail;
+    auto it = overlays_.lower_bound(std::make_pair(b.id, std::uint64_t{0}));
+    while (it != overlays_.end() && it->first.first == b.id) {
+        const std::uint64_t o = it->first.second;
+        if (o < off + len && off < o + it->second.size) {
+            overlay_graveyard_.push_back(std::move(it->second.cell));
+            it = overlays_.erase(it);
+            --b.overlays;
+        } else {
+            ++it;
+        }
+    }
+}
+
+void GuestMemory::end_overlay(GuestAddr at) {
+    mem::Block* b = block_for(at);
+    if (!b || !b->overlays) return;
+    auto it = overlays_.find(std::make_pair(b->id, at.addr - b->base));
+    if (it != overlays_.end()) it->second.ended = true;
+}
+
+void GuestMemory::retire_overlays_at(GuestAddr at, std::uint64_t len,
+                                     const FailFn& fail) {
+    mem::Block* b = block_for(at);
+    if (!b || !b->overlays) return;
+    retire_overlays(*b, at.addr - b->base, len, fail);
 }
 
 Value* GuestMemory::overlay_find(GuestAddr at, const FailFn& fail) {

@@ -711,7 +711,11 @@ template<class T>
     requires is_unbounded_array_v<T>
 unique_ptr<T> make_unique(size_t n) {
     using E = typename remove_extent<T>::type;
-    unique_ptr<T> r(new E[n]);
+    // [unique.ptr.create]/4: `new remove_extent_t<T>[n]()` — the elements
+    // are VALUE-initialised (zero for a scalar). Without the `()` they
+    // were indeterminate, which the cell model hid by zero-filling and
+    // the byte heap (#2300 T7a) reads as uninitialised.
+    unique_ptr<T> r(new E[n]());
     return r;
 }
 template<class T, class... Args>
@@ -719,13 +723,13 @@ template<class T, class... Args>
 void make_unique(Args&&...) = delete;
 // https://en.cppreference.com/w/cpp/memory/unique_ptr/make_unique_for_overwrite
 //
-// Spec: default-initialised T (vs value-initialised for make_unique).
-// cpplet's tagged-value model doesn't distinguish the two — both
-// yield a zero-valued slot. Same body as make_unique.
+// [unique.ptr.create]/7, /10: DEFAULT-initialised — `new T` /
+// `new remove_extent_t<T>[n]` — so a scalar is indeterminate until
+// written (reading it first traps under the byte heap, #2300 T7a).
 template<class T>
     requires (!is_array_v<T>)
 unique_ptr<T> make_unique_for_overwrite() {
-    unique_ptr<T> r(new T());
+    unique_ptr<T> r(new T);
     return r;
 }
 template<class T>

@@ -450,7 +450,10 @@ docs/pipeline-inventory.md.
   (ir.h, #477) with `copy_ir_payload` as the one copier.
 - **Node flags are overloaded per kind**: `is_pack` = variadic (params) /
   by-ref (captures) / array-form (delete) / placement (new); `int_value` on
-  IR `New` encodes mode 0–5; `punct_id` doubles as capture-default marker.
+  IR `New` encodes mode 0–6 and `bool_value` on it means "value-initialise"
+  (#2300 T7a: an array new with any initializer, so `new int[3]` is
+  indeterminate in the byte heap and `new int[3]()` zero); `punct_id`
+  doubles as capture-default marker.
   Check the consumer before reusing a flag.
 - **`punct_id` on a `ReferenceType` node IS the `&` vs `&&`
   discriminator** (`Amp` / `LogicalAnd`) — there is no separate

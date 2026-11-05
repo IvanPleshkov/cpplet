@@ -1,0 +1,61 @@
+// #2300 T7a review round 1, finding 1 — a class object placed into byte
+// storage ends its lifetime when its destructor starts ([basic.life]/1.4)
+// or its storage is reused ([basic.life]/1.5): a scalar placement new over
+// it, a store through another type, a pool's free-list link written into
+// a released slot. On 814ba709 each of these trapped "the bytes of a class
+// object placed in byte storage are not observable yet". g++ / clang
+// (-m64, -m32): 42.
+#include <new>
+struct P { int a; P(int x) : a(x) {} };
+struct Obj { int a, b; Obj(int x) : a(x), b(x + 1) {} };
+struct Pool {
+    unsigned char* mem;
+    void* free_head;
+    Pool() : mem(new unsigned char[sizeof(Obj) * 4]), free_head(nullptr) {
+        for (int i = 3; i >= 0; --i) {
+            void* s = mem + i * sizeof(Obj);
+            *static_cast<void**>(s) = free_head;
+            free_head = s;
+        }
+    }
+    Obj* make(int x) {
+        void* s = free_head;
+        free_head = *static_cast<void**>(s);
+        return new (s) Obj(x);
+    }
+    void drop(Obj* o) {
+        o->~Obj();
+        void* s = o;
+        *static_cast<void**>(s) = free_head;   // the slot's bytes, reused
+        free_head = s;
+    }
+    ~Pool() { delete[] mem; }
+};
+int main() {
+    // A scalar placed where a destroyed class object lived.
+    char* buf = new char[16];
+    P* p = new (buf) P(4);
+    if (p->a != 4) return 50;                 // 50: the placed object
+    p->~P();
+    int* ip = new (buf) int(9);
+    if (*ip != 9) return 51;                  // 51: the int placed after it
+    // Bytes written after the lifetime ended.
+    P* q = new (buf) P(5);
+    q->a = 6;
+    if (q->a != 6) return 52;                 // 52: the second object
+    q->~P();
+    buf[0] = 1;
+    if (buf[0] != 1) return 53;               // 53: the storage as chars
+    delete[] buf;
+    // A pool whose free list lives in the released slots.
+    Pool pool;
+    Obj* x = pool.make(1);
+    Obj* y = pool.make(5);
+    if (x->a + y->b != 7) return 54;          // 54: two live objects
+    pool.drop(x);
+    Obj* z = pool.make(9);
+    if (z != x) return 55;                    // 55: the released slot reused
+    if (z->b != 10) return 56;                // 56: the new object in it
+    if (y->a != 5) return 57;                 // 57: its neighbour intact
+    return 42;
+}

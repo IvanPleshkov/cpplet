@@ -1,0 +1,14 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a read of an x87 `long double`'s PADDING (bytes
+// 10..15 on x86_64, 10..11 on i386): not part of the value, never
+// written, so uninitialised. (Review round 1, M3: padding marked
+// initialised survives every other test.) MSan: use-of-uninitialized-value.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    long double* p = new long double(1.0L);
+    const unsigned char* c = reinterpret_cast<const unsigned char*>(p);
+    if (c[9] != 0x3f) return 50;    // the last value byte is fine
+    int v = c[10];                  // the first padding byte is not
+    delete p;
+    return v == 0 ? 51 : 52;
+}

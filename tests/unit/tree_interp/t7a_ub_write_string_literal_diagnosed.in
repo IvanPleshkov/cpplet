@@ -1,0 +1,11 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a write into a string literal ([lex.string]/9: "the
+// effect of attempting to modify a string literal object is undefined").
+// The literal's block is read-only. (Review round 1, finding 5.) g++:
+// SIGSEGV (.rodata).
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    char* p = const_cast<char*>("abc");
+    p[0] = 'x';
+    return p[0] == 'x' ? 50 : 51;
+}

@@ -79,6 +79,7 @@ void set_common_x86_linux(TargetInfo& t) {
     t.max_align = 16;
     t.max_align_size = 32;
     t.default_new_align = 16;
+    t.function_align = 16;           // g++ / clang -O2 on x86: 16
     t.max_atomic_inline_width = 64;  // 16-byte atomics need -mcx16
     t.bitfield_policy = BitFieldPolicy::SysV;
     t.enum_underlying_policy = EnumUnderlyingPolicy::UnsignedIfNonNegative;
@@ -98,6 +99,13 @@ TargetInfo make_x86_64_linux_gnu() {
     set_int(t, IntKind::UInt128, 128, 16, 16, false);
     set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 8);
     set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 16, 16);
+    // The text base of a non-PIE x86_64 ELF; data above 2^32 (so a
+    // pointer squeezed through 32 bits loses bits here too) and below the
+    // top of the 47-bit user range.
+    t.address_layout.code_base = 0x400000;
+    t.address_layout.code_limit = 0x10000000;
+    t.address_layout.data_base = 0x100000000000ull;
+    t.address_layout.data_limit = 0x7fff00000000ull;
     set_float(t, FloatKind::Float16, FloatFormat::IEEEHalf, 2, 2);
     set_float(t, FloatKind::BFloat16, FloatFormat::BFloat16, 2, 2);
     set_pointers(t, 64, 8, 8);
@@ -157,6 +165,11 @@ TargetInfo make_i386_linux_gnu() {
     t.max_align_size = 48;  // g++ -m32: + __float128
     t.default_new_align = 16;
     t.jmp_buf_words = 6;    // glibc __jmp_buf: int[6]
+    // The i386 ELF text base region; data up to the 3 GiB user split.
+    t.address_layout.code_base = 0x400000;
+    t.address_layout.code_limit = 0x10000000;
+    t.address_layout.data_base = 0x10000000;
+    t.address_layout.data_limit = 0xc0000000;
     // x87 arithmetic: every float and double operation in long double
     // (both oracles publish 2).
     t.flt_eval_method = 2;

@@ -1,0 +1,18 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): memcpy copies the INIT bits with the bytes: an
+// element never written in the source is still uninitialised in the
+// destination, and reading it traps. (Review round 1, M2: a memcpy that
+// marks the whole destination initialised survives every other test.)
+// MSan: use-of-uninitialized-value.
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <cstring>
+int main() {
+    int* a = new int[2];
+    a[0] = 1;                       // a[1] never written
+    int* b = new int[2];
+    std::memcpy(b, a, 2 * sizeof(int));
+    if (b[0] != 1) return 50;
+    int v = b[1];
+    delete[] b; delete[] a;
+    return v == 0 ? 51 : 52;
+}

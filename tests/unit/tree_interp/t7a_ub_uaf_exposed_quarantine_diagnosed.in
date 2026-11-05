@@ -1,0 +1,19 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a read through an integer cast back to a pointer whose
+// allocation was just released. Such a pointer has no provenance and is
+// resolved by address; the release QUARANTINE keeps the freed range out of
+// first fit for a while, so the address still meets the dead block, not
+// the next allocation. (Review round 1, M7: without the quarantine the
+// next `new int` takes the same address and the read succeeds.) ASan:
+// heap-use-after-free.
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <cstdint>
+int main() {
+    int* a = new int(7);
+    std::uintptr_t u = reinterpret_cast<std::uintptr_t>(a);
+    delete a;
+    int* b = new int(9);
+    int v = *reinterpret_cast<int*>(u);
+    delete b;
+    return v == 9 ? 50 : 51;
+}

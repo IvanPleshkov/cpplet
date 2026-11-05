@@ -9,10 +9,6 @@ namespace {
 // never the first byte of another allocation, and an access that strays
 // a few bytes past its block lands in no block at all.
 constexpr std::uint64_t kGuard = 16;
-// Every block starts on at least this boundary (the target's
-// `__STDCPP_DEFAULT_NEW_ALIGNMENT__` on both descriptions; a stricter
-// request is honoured as asked).
-constexpr std::uint64_t kMinAlign = 16;
 // A freed range is not handed out again until this many bytes of later
 // frees (or this many blocks) have passed through the quarantine, so a
 // stale pointer WITHOUT provenance (an integer cast back to a pointer)
@@ -94,23 +90,11 @@ std::uint64_t Block::prov_at(std::uint64_t off) const {
     return k < prov.size() ? prov[k] : 0;
 }
 
-VirtualAddressSpace::VirtualAddressSpace(unsigned pointer_bits)
-    : pointer_bits_(pointer_bits) {
-    // The layout of a Linux process, so an address looks like one: code
-    // from the ELF text base, data above it. On a 64-bit target the data
-    // region lies above 2^32, so a pointer squeezed through a 32-bit
-    // integer loses bits on the default target too (a leak detector).
-    limit_ = pointer_bits >= 64 ? ~std::uint64_t{0}
-                                : (std::uint64_t{1} << pointer_bits) - 1;
-    code_.lo = 0x400000;
-    code_.hi = 0x10000000;
-    if (pointer_bits >= 64) {
-        data_.lo = 0x100000000000ull;
-        data_.hi = 0x7fff00000000ull;
-    } else {
-        data_.lo = 0x10000000;
-        data_.hi = 0xc0000000;
-    }
+VirtualAddressSpace::VirtualAddressSpace(const Params& p) : params_(p) {
+    code_.lo = p.code_base;
+    code_.hi = p.code_limit;
+    data_.lo = p.data_base;
+    data_.hi = p.data_limit;
     code_.by_class.resize(64);
     data_.by_class.resize(64);
     region_insert(code_, code_.lo, code_.hi - code_.lo);
@@ -202,8 +186,10 @@ bool VirtualAddressSpace::region_take(Region& r, std::uint64_t len,
 
 Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
                                       BlockKind kind) {
-    if (align < kMinAlign) align = kMinAlign;
-    const std::uint64_t body = align_up(size == 0 ? 1 : size, kMinAlign);
+    // Every block starts on at least the target's
+    // `__STDCPP_DEFAULT_NEW_ALIGNMENT__`; a stricter request is honoured.
+    if (align < params_.min_align) align = params_.min_align;
+    const std::uint64_t body = align_up(size == 0 ? 1 : size, params_.min_align);
     const std::uint64_t reserved = body + kGuard;
     if (body < size) throw MemoryFault{"allocation size overflows the address space"};
     Region& r = region_for(kind);
@@ -231,7 +217,7 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
     b->kind = kind;
     b->id = (static_cast<std::uint64_t>(generation_[slot]) << 32)
             | (static_cast<std::uint64_t>(slot) + 1);
-    b->prov_stride = pointer_bits_ >= 64 ? 8 : 4;
+    b->prov_stride = params_.pointer_align;
     if (kind != BlockKind::Code) {
         b->bytes.assign(size, 0);
         b->init.assign((size + 63) / 64, 0);
@@ -358,6 +344,9 @@ Resolved VirtualAddressSpace::resolve(Address a, ProvId prov,
     if (b->kind == BlockKind::Code)
         throw MemoryFault{std::string(verb)
                           + " of a function's code (a function pointer is not data)"};
+    if (acc == Access::Write && b->read_only)
+        throw MemoryFault{"write to a string literal ([lex.string]/9: modifying "
+                          "a string literal object is undefined)"};
     if (a < b->base || a - b->base > b->size || len > b->size - (a - b->base))
         throw MemoryFault{std::string("out-of-bounds ") + verb + " of "
                           + std::to_string(len) + " byte"

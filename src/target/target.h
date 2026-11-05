@@ -198,6 +198,20 @@ struct TargetInfo {
     // i386 one is 24). A fact, so std/cstddef needs no layout guess.
     std::uint16_t max_align_size = 0;
     std::uint16_t default_new_align = 0;  // __STDCPP_DEFAULT_NEW_ALIGNMENT__
+    // #2300 T7a — the process image of a program this target RUNS: where
+    // the executor's virtual address space (src/backends/address_space.h)
+    // places functions and data. The OS's layout (the ELF text base, the
+    // user data range), not a compiler fact: no predefined macro or
+    // `--dump-target` assertion publishes it. Null is 0 and below
+    // `code_base` nothing is ever allocated.
+    struct AddressLayout {
+        std::uint64_t code_base = 0, code_limit = 0;   // [base, limit)
+        std::uint64_t data_base = 0, data_limit = 0;
+    };
+    AddressLayout address_layout;
+    // The alignment of a function's code (its address), as the compilers
+    // align a function entry by default on this target.
+    std::uint16_t function_align = 0;
     // In BITS, as clang's MaxAtomicInlineWidth: the widest object an
     // atomic operation handles without a lock (`__atomic_always_lock_free`).
     std::uint16_t max_atomic_inline_width = 0;

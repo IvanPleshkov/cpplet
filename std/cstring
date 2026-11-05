@@ -5,11 +5,12 @@
 #include "cstddef"
 
 // #2300 T7a — the executor's own byte copy (docs/design/interp-byte-heap.md
-// §2.3): when both ranges are guest memory it copies the bytes together
-// with their init bits and pointer provenance (memmove semantics, so an
-// overlap is fine) and returns true; otherwise (an object the executor
-// still holds as a host cell, until T7e) it returns false and the
-// character loop below does the copy. Likewise `__cpplet_memset`.
+// §1.2): it copies the bytes together with their init bits and pointer
+// provenance (memmove semantics, so an overlap is fine) — an object it
+// still holds as host cells through that object's byte image — and
+// returns true. The character loops below run only where no executor
+// intercepts the call (a host compiler's syntax check of these headers).
+// Likewise `__cpplet_memset`.
 extern "C" bool __cpplet_memmove(void* dest, const void* src, decltype(sizeof 0) count);
 extern "C" bool __cpplet_memset(void* dest, int ch, decltype(sizeof 0) count);
 

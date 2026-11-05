@@ -1,0 +1,23 @@
+// #2300 T7a — undefined behaviour the byte heap traps (owner decision 2,
+// Miri-like, no TBAA): a read through a stale pointer LOADED FROM MEMORY
+// after its address was handed out again. The pointer's provenance (the
+// allocation id stored beside its bytes) still names the released block,
+// so the access traps although the address is live again — an address
+// alone would read the new object. (Review round 1, M1: a load that drops
+// the stored provenance survives every other test.) cpplet-only: the
+// reuse loop relies on the executor's first-fit + quarantine allocator.
+// cpplet: an interpreter trap naming the access (exit 1).
+int main() {
+    int** slot = new int*[1];
+    int* a = new int(7);
+    int* later[1100];
+    for (int i = 0; i < 1100; ++i) later[i] = new int(i);
+    slot[0] = a;
+    delete a;
+    // 1100 more releases push `a`'s range through the quarantine (theirs
+    // stay in it), so first fit hands out `a`'s address next.
+    for (int i = 0; i < 1100; ++i) delete later[i];
+    int* b = new int(9);
+    if ((unsigned long)b != (unsigned long)slot[0]) return 51;   // 51: not reused
+    return *slot[0] == 9 ? 50 : 52;
+}

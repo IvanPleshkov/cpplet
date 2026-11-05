@@ -14,7 +14,7 @@
 // #2300 T7a — the recycling is the CELL heap's, which since T7a holds
 // class objects only (a scalar `new` is bytes in the virtual address
 // space, whose first-fit allocator quarantines a freed range before
-// reusing it — t7a_heap_*), so the probes allocate a one-field class.
+// reusing it — t7a_heap_first_fit_quarantine), so the probes allocate a one-field class.
 
 struct Box { int v = 0; };
 

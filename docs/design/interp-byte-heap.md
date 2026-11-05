@@ -47,19 +47,23 @@ class AddressSpace {
 };
 ```
 
-`VirtualAddressSpace(pointer_bits)` is the only implementation (a
-host-mapped one stays reserved for FFI, target-abi.md §6 "Host boundary").
+`VirtualAddressSpace(Params)` is the only implementation (a host-mapped
+one stays reserved for FFI, target-abi.md §6 "Host boundary"). Every number
+it uses is the target's, asked by kind (decision 7) by `GuestMemory`:
 
-- **Regions.** The layout of a Linux process so an address looks like one:
+- **Regions** — `TargetInfo::address_layout`, the process image a program
+  of the target runs in (the OS's, so no predefined macro publishes it):
   a CODE region `[0x400000, 0x10000000)` (the ELF text base) on both
-  descriptions, and a DATA region `[2^44, 0x7fff00000000)` for a 64-bit
-  pointer, `[0x10000000, 0xc0000000)` for a 32-bit one. Null is 0 and the
-  first page is never allocated. On the 64-bit target every data address is
-  above 2^32, so a pointer squeezed through a 32-bit integer loses bits on
-  the default target too — a leak detector, not an accident.
+  descriptions, and a DATA region `[2^44, 0x7fff00000000)` on x86_64,
+  `[0x10000000, 0xc0000000)` on i386. Null is 0 and nothing below the code
+  base is ever allocated. On x86_64 every data address is above 2^32, so a
+  pointer squeezed through a 32-bit integer loses bits on the default
+  target too — a leak detector, not an accident.
 - **Deterministic first fit.** The lowest address of any free range that
-  holds the request, aligned to `max(align, 16)` (`__STDCPP_DEFAULT_NEW_
-  ALIGNMENT__` of both descriptions), with a 16-byte **guard gap** after
+  holds the request, aligned to at least `TargetInfo::default_new_align`
+  (`__STDCPP_DEFAULT_NEW_ALIGNMENT__`; a function's block to
+  `TargetInfo::function_align`), with a 16-byte **guard gap** (executor
+  policy, not a target fact) after
   every block: a one-past-the-end address is never the first byte of
   another allocation. Free ranges are bucketed by size class; within a
   class above the request every range fits, so per class only its lowest
@@ -91,14 +95,18 @@ host-mapped one stays reserved for FFI, target-abi.md §6 "Host boundary").
 
 Every block holds `bytes` (its size), `init` (one bit per byte: written
 or not) and `prov`, the provenance side map: one `ProvId` per
-pointer-aligned offset, allocated lazily on the first pointer store (a
-pointer is stored aligned — a misaligned access traps — so one slot per
-pointer-aligned offset is exact). This is the Miri model with a coarser
-grain: Miri tracks provenance per byte; T7a tracks it per aligned pointer
-slot, and a pointer whose bytes are copied piecewise (a `char` loop) loses
-its provenance and becomes an "exposed" address — still dereferenceable
-(resolved by address, §1.4), only its use-after-free detection weakens to
-the quarantine window.
+pointer-aligned offset (the grain is `pointer_rep(Data).align`),
+allocated lazily on the first pointer store (a pointer is stored aligned —
+a misaligned access traps — so one slot per pointer-aligned offset is
+exact). This is the Miri model with a coarser grain: Miri tracks
+provenance per byte; T7a tracks it per aligned pointer slot, and a pointer
+whose bytes are copied piecewise (a `char` loop) loses its provenance and
+becomes an "exposed" address — still dereferenceable (resolved by
+address, §1.4; a pointer to a host cell by the cell-proxy address map,
+§1.11), only its use-after-free detection weakens to the quarantine
+window (pinned by `t7a_ub_uaf_reused_address_diagnosed`, which needs the
+provenance of a pointer LOADED from memory, and
+`t7a_ub_uaf_exposed_quarantine_diagnosed`, which needs the quarantine).
 
 The codec (src/backends/cps_interp/guest_memory.{h,cpp}, `GuestMemory`)
 converts a register value (`ir::Value`) to and from bytes. Every width,
@@ -124,9 +132,17 @@ provenance it overwrites and records the stored pointer's. Reading through
 another type reinterprets the bytes; there is no effective type.
 `memcpy` / `memmove` / `memset` (std/cstring) reach the intrinsics
 `__cpplet_memmove` / `__cpplet_memset`, which copy bytes, init bits and
-provenance (memmove's overlap rule through a buffer) when both ranges are
-bytes, and decline otherwise (the header's character loop then copies host
-cells, the T7a–T7d mixed period only).
+provenance (memmove's overlap rule through a buffer). An object still held
+as host cells (a local, a global, a class: T7a–T7d) takes part through its
+BYTE IMAGE: it is flattened into its scalar leaves at their target-layout
+offsets (arrays, and classes with no virtual function, virtual base,
+union or reference member), encoded into a scratch block of its `sizeof`,
+the bytes move there, and a destination's leaves are decoded back (a leaf
+whose bytes are not all initialised becomes indeterminate). Anything else
+is refused loudly. The cell model's character loop, which stepped CELLS
+and walked off the host buffer (#2298), is no longer reached
+(`t7a_memcpy_host_cells`). A string literal's and a typeinfo name's block
+is READ-ONLY: a write traps ([lex.string]/9).
 
 ### 1.3 Registers and places
 
@@ -253,7 +269,8 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | invalid `bool` | the load: a byte other than 0 / 1 | T7a |
 | forged / invalid function pointer | `KCallTarget`: an address that is no function's | T7a |
 | arithmetic leaving the allocation | `p ± n`, `p[n]`, `++p`: below 0 or beyond one past the end; any step on a dangling pointer | T7a |
-| `p - q` across allocations | `gptr_bin_op` | T7a |
+| `p - q` across allocations, or with a dangling operand | `gptr_bin_op` | T7a |
+| a write to a string literal | `resolve`: the block is read-only | T7a |
 | `delete` / `delete[]` mismatch, `delete` of an interior or static pointer | `KDelete` | T7a |
 
 No trap for strict aliasing / effective type (decision 2), for comparing
@@ -285,8 +302,12 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   into bytes writes the cell's host address (what `(uintptr_t)p` has always
   answered for a cell) and records a proxy entry as its provenance, which
   restores the whole pointer — cell, #452 provenance, #645 anchor — on the
-  next load. Integer arithmetic on those bytes reads the host address: the
-  existing cell-model leak, confined to cells and deleted with them.
+  next load. The entry is also found by the host ADDRESS, for an address
+  that arrives without it: bytes copied through a character loop, or a
+  cell pointer converted to an integer (which registers it) and back
+  (`t7a_cell_pointer_in_bytes`). Integer arithmetic on those bytes reads
+  the host address: the existing cell-model leak, confined to cells and
+  deleted with them.
 - **Overlays.** A CLASS object placed into byte storage (`new (buf) T`,
   `new (buf) T[n]`, or an implicit-lifetime object a cast names,
   [intro.object]/10) is still a host cell: it lives in an overlay map keyed
@@ -295,8 +316,20 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   accessed as bytes. The new-expression yields the storage's address, so
   `new (buf) T == (T*)buf`; inside its member functions `this` is the
   cell's pointer, so a member function comparing `this` with an outside
-  byte pointer sees them differ. Releasing the block retires its overlays
-  (never frees them: a stale cell pointer stays a guest-level bug).
+  byte pointer sees them differ. The overlay ends with the object's
+  lifetime: when its destructor starts ([basic.life]/1.4) its bytes read
+  as uninitialised, and any WRITE over its storage — a scalar placement
+  new, a store through another type, memcpy / memset, a pool's free-list
+  link — reuses the storage ([basic.life]/1.5) and retires it; a READ of
+  a live overlay's bytes traps (not observable before T7c)
+  (`t7a_placement_storage_reuse`). Releasing the block retires its
+  overlays too. A retired overlay's cell is never freed: a stale cell
+  pointer stays a guest-level bug.
+- **Not bridged: a character VIEW of a host cell.** `((char*)&local)[i]`
+  still steps cells (#2064): reading past the first cell of a local walks
+  the host buffer exactly as on main (exit 139 on the review's probes
+  p03h / q01b / q01c, on main too). memcpy no longer does (above); the view
+  itself becomes bytes with the locals in T7b.
 
 ## 2. Performance and memory
 

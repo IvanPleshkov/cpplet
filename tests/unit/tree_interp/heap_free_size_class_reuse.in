@@ -1,7 +1,7 @@
 // size-class policy (cpplet-only: addresses of freed blocks compared as integers)
 // #2300 T7a — the policy is the CELL heap's, which since T7a holds class
 // objects only (a scalar `new` is bytes in the virtual address space,
-// whose first-fit allocator quarantines a freed range — t7a_heap_*), so
+// whose first-fit allocator quarantines a freed range — t7a_heap_first_fit_quarantine), so
 // the element type is a one-field class.
 typedef unsigned long U;
 struct C { int v; };

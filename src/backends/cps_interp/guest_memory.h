@@ -77,6 +77,9 @@ public:
     // memset: `n` bytes of value `byte`, initialised, provenance cleared.
     void fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
               const FailFn& fail);
+    // Make a static block read-only (a string literal, a typeinfo name)
+    // once its contents are written.
+    void seal(GuestAddr base);
     // Is a write of `len` bytes aligned to `align` at `at` valid (bounds,
     // liveness, alignment)? Fails when not; writes nothing.
     void check_access(GuestAddr at, std::uint64_t len, std::uint64_t align,
@@ -110,6 +113,12 @@ public:
     // pointer — cell, #452 provenance, #645 anchor — on a load.
     std::uint64_t cell_proxy(const Value& cell_ptr);
     const Value* cell_proxy_value(std::uint64_t rec) const;
+    // The cell pointer whose host address is `a` (the last one proxied),
+    // for an address that reached bytes or an integer WITHOUT its proxy
+    // record — copied through a character loop, cast to an integer and
+    // back. Null when `a` is in the virtual address space or no cell has
+    // that address.
+    const Value* cell_by_address(std::uint64_t a) const;
 
     // Release a heap block at its base (its overlays are retired, never
     // freed: a stale cell pointer into one stays a guest-level bug).
@@ -121,6 +130,14 @@ public:
     // a host cell until classes are bytes: it lives here, keyed by its
     // address, and the bytes it covers trap when accessed as bytes.
     Value* overlay_find(GuestAddr at, const FailFn& fail);
+    // The class object at `at` ends its lifetime: its destructor starts
+    // ([basic.life]/1.4). Its bytes then read as uninitialised and the
+    // next write over them retires it.
+    void end_overlay(GuestAddr at);
+    // Storage reuse ([basic.life]/1.5): every class object overlapping
+    // [at, at + len) ends and is retired (a placement new of a scalar, a
+    // store, memcpy / memset into it).
+    void retire_overlays_at(GuestAddr at, std::uint64_t len, const FailFn& fail);
     Value* overlay_install(GuestAddr at, TypePtr t, Value v,
                            const FailFn& fail);
 
@@ -143,11 +160,15 @@ private:
     std::unordered_map<std::uint64_t, const Function*> fn_at_;
     void check_overlay(const mem::Block& b, std::uint64_t off,
                        std::uint64_t len, const FailFn& fail) const;
+    void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len,
+                         const FailFn& fail);
 
     std::vector<Value> proxy_values_;
     std::unordered_map<std::uint64_t, std::uint64_t> proxy_index_;   // key hash -> entry
+    std::unordered_map<std::uint64_t, std::uint64_t> proxy_by_address_;   // host address -> entry
     struct Overlay {
         std::uint64_t size = 0;
+        bool ended = false;   // its destructor has started
         std::unique_ptr<Value> cell;
     };
     // (block id, offset) -> the cell placed there.

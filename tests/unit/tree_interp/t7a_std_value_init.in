@@ -1,0 +1,35 @@
+// #2300 T7a review round 1, finding 2 — the std/ allocations the standard
+// VALUE-initialises read as zero; the cell model zero-filled every `new
+// T[n]`, which hid that std/memory's make_unique<T[]> used `new E[n]`
+// (default-initialised: indeterminate). On 814ba709
+// `std::make_unique<int[]>(5)[4]` trapped "read of uninitialised memory".
+// g++ / clang (-m64, -m32): 42.
+#include <memory>
+#include <vector>
+#include <string>
+#include <valarray>
+#include <deque>
+int main() {
+    std::unique_ptr<int[]> a = std::make_unique<int[]>(5);   // [unique.ptr.create]/4
+    if (a[0] != 0 || a[4] != 0) return 50;                   // 50: value-initialised ints
+    std::unique_ptr<double[]> d = std::make_unique<double[]>(3);
+    if (d[2] != 0.0) return 51;                              // 51: value-initialised doubles
+    using IP = int*;   // `int*[]` as a template argument: #2365
+    std::unique_ptr<IP[]> p = std::make_unique<IP[]>(2);
+    if (p[1] != nullptr) return 52;                          // 52: null pointers
+    std::unique_ptr<int> one = std::make_unique<int>();
+    if (*one != 0) return 53;                                // 53: make_unique<int>()
+    std::vector<int> v(4);                                   // [vector.cons]/3
+    if (v[3] != 0) return 54;                                // 54: vector(n)
+    v.resize(8);
+    if (v[7] != 0) return 55;                                // 55: resize appends zeros
+    std::vector<bool> vb(3);
+    if (vb[2]) return 56;                                    // 56: vector<bool>(n)
+    std::valarray<int> va(3);
+    if (va[2] != 0) return 57;                               // 57: valarray(n)
+    std::deque<int> dq(5);
+    if (dq[4] != 0) return 58;                               // 58: deque(n)
+    std::string s(3, '\0');
+    if (s[2] != '\0' || s.size() != 3) return 59;            // 59: string(n, c)
+    return 42;
+}

@@ -1,0 +1,2 @@
+cpplet: cps-interp: write to a string literal ([lex.string]/9: modifying a string literal object is undefined) (near 9:5)
+  #0 main called from <entry>

@@ -1,0 +1,35 @@
+// #2300 T7a — the byte heap's allocator (src/backends/address_space.h):
+// deterministic FIRST FIT with a GUARD GAP after every block and a release
+// QUARANTINE. cpplet-only (addresses compared as integers, the policy is
+// the executor's): checks 50-53 hold for glibc malloc too, while g++ /
+// clang stop at 54 — glibc's tcache hands a freed chunk straight back.
+// Review round 1, M4 / M7: a zero guard gap or no quarantine survived
+// every other test.
+typedef unsigned long U;
+int main() {
+    int* a = new int[4];
+    int* b = new int[4];
+    // The guard gap: one past the end of `a` is not the first byte of the
+    // next allocation, so `a + 4 == b` can never claim two objects.
+    if (a + 4 == b) return 50;                       // 50: no guard gap
+    // First fit: equal requests in a row get ascending addresses.
+    if ((U)b <= (U)a) return 51;                     // 51: not first fit
+    // Determinism: the addresses are aligned to new's alignment.
+    if ((U)a % __STDCPP_DEFAULT_NEW_ALIGNMENT__ != 0) return 52;
+    if ((U)b % __STDCPP_DEFAULT_NEW_ALIGNMENT__ != 0) return 53;
+    // The quarantine: a freed range is not handed out to the very next
+    // request of the same size...
+    U fa = (U)a;
+    delete[] a;
+    int* c = new int[4];
+    if ((U)c == fa) return 54;                       // 54: no quarantine
+    // ...but once enough later releases have passed through it, first
+    // fit returns the lowest free range — `a`'s.
+    int* later[1100];
+    for (int i = 0; i < 1100; ++i) later[i] = new int[4];
+    for (int i = 0; i < 1100; ++i) delete[] later[i];
+    int* d = new int[4];
+    if ((U)d != fa) return 55;                       // 55: not first fit after the quarantine
+    delete[] d; delete[] c; delete[] b;
+    return 42;
+}

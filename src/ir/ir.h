@@ -1012,7 +1012,9 @@ struct IrNodePayload {
     // ----- Per-kind payloads -----
     std::int64_t  int_value = 0;          // IntConst
     double        float_value = 0.0;      // FloatConst
-    bool          bool_value = false;     // BoolConst
+    bool          bool_value = false;     // BoolConst; on a New: value-initialise
+                                          // (an array new with an initializer,
+                                          // #2300 T7a)
     Variable*     var_ref = nullptr;      // VarRef, VarDecl
     GlobalVar*    global_ref = nullptr;   // GlobalRef
     Function*     callee = nullptr;       // Call
