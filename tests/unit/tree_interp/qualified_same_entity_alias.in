@@ -1,0 +1,1 @@
+namespace T{struct X{};} namespace N{int f(T::X&);using T::X;int f(X&){return 42;}}int main(){T::X x;return N::f(x);}

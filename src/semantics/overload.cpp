@@ -5476,6 +5476,7 @@ struct PickProbe {
     // candidates' conversion vectors cross ([over.match.best]/2).
     bool ambiguous = false;
     bool reference_ambiguity = false; // proven in identity-reference comparison
+    bool namespace_ambiguity = false; // tied candidates denote distinct namespace entities
     std::vector<NodePtr> arg_types;
 };
 
@@ -7280,6 +7281,9 @@ const Node* conversion_call_result_type(const Node& declared, SymbolTable& st,
     return result;
 }
 
+bool distinct_function_namespaces(const Declaration*, const Declaration*,
+                                  const target::TargetInfo*);
+
 PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
@@ -7288,7 +7292,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const InstanceRegistry* registry = nullptr,
                       PickProbe* probe = nullptr,
                       const ObjectArg* object = nullptr,
-                      bool report_equal_sequences = false) {
+                      bool report_equal_sequences = false,
+                      bool namespace_ambiguity_only = false) {
     PickResult none;
     if (functions.empty()) return none;
     // time6 — one ranking, one spelling per node (canonical_name.h).
@@ -7858,6 +7863,18 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         }
         if (!dominated) maximal.push_back(i);
     }
+    // Namespace unions can prove two different entities tied even when
+    // same-namespace redeclarations have not yet been fully normalized.
+    // The latter alone are not evidence of an ambiguous call (#2233).
+    bool distinct_namespace_tie = false;
+    if (namespace_ambiguity_only) {
+        for (std::size_t a = 0; a + 1 < maximal.size(); ++a)
+            for (std::size_t b = a + 1; b < maximal.size(); ++b)
+                distinct_namespace_tie |= distinct_function_namespaces(
+                    survivors[maximal[a]].decl, survivors[maximal[b]].decl,
+                    &st.target_info());
+        if (probe) probe->namespace_ambiguity = distinct_namespace_tie;
+    }
     for (std::size_t a = 0; a + 1 < maximal.size(); ++a) {
         for (std::size_t b = a + 1; b < maximal.size(); ++b) {
             const auto& ra = survivors[maximal[a]].ranks;
@@ -7949,7 +7966,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             bool unconstrained = true;
             for (std::size_t k : user_written)
                 unconstrained &= !survivors[k].decl->constraint_expr;
-            if (unconstrained) {
+            if (unconstrained && (reference_comparison_refined
+                || !namespace_ambiguity_only || distinct_namespace_tie)) {
                 probe->ambiguous = true;
                 probe->reference_ambiguity = reference_comparison_refined;
                 return none;
@@ -11302,7 +11320,8 @@ void resolve_callee(SymbolTable& st,
         }
     }
     PickResult pick = pick_best(functions, args_v, st, scope, tpl_args,
-                                 nullptr, &probe, object_known ? &object : nullptr, qualified_free_set);
+                                 nullptr, &probe, object_known ? &object : nullptr,
+                                 qualified_free_set, qualified_free_set);
     // CB-135: callable-object dispatch on a class-template
     // instance (`s(42)` where `s : S<int>`) picked the inner
     // member-template `operator()`. Find the receiver's
@@ -11371,7 +11390,8 @@ void resolve_callee(SymbolTable& st,
         // VARIABLE, and the receiver is not one of `args_v`, so the
         // arity and the argument list the probe recorded describe a
         // different call than the one being judged.
-        if ((probe.reference_ambiguity || (qualified_free_set && probe.ambiguous)) && !probe.undecided
+        if ((probe.reference_ambiguity
+             || (qualified_free_set && probe.ambiguous && probe.namespace_ambiguity)) && !probe.undecided
             && unviable_verdict_wanted() && !g_template_body_depth
             && !g_requirement_depth && !g_verdict_mute_depth) {
             std::string arg_spelling;
