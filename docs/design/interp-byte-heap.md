@@ -380,6 +380,7 @@ the CPU; base = main 26e8e7a5):
 | `execute` rung wall / peak RSS | 1288 s / 4.15 GB | 1301 s / 4.25 GB | +1.0 % / +2.5 % (two more TUs to compile) |
 | `driver` rung (hello under cpplet's own main) | 1837 s / 4.63 GB | 1843 s / 4.73 GB | +0.3 % / +2.1 % |
 | after review round 1 (1060e80c), execute / driver | 1113 s / 4.15 GB, 1545 s / 4.63 GB | 1110 s / 4.26 GB, 1618 s / 4.74 GB | −0.3 % / +2.7 %, +4.7 % / +2.3 % (a cell pointer converted to an integer now registers its address: every `std::hash<T*>` of a cell pointer in the outer run) |
+| after review round 2 (a45c8428), execute / driver | 1149 s / 4.15 GB, 1799 s / 4.63 GB | 1180 s / 4.27 GB, 1934 s / 4.75 GB | +2.7 % / +3.0 %, +7.5 % / +2.7 % — wall time on this container varies ±16 % between pairs (base driver 1545 s and 1799 s); callgrind instructions, base → head: a `vector<int>` + `std::string` guest +2.2 % (37.51 G → 38.33 G: the byte path's resolve / encode / layout lookups, the per-pointer `PtrMeta` interning it replaces −0.25 G), the same guest's compile-dominated small form +0.3 %, an int loop over locals +0.7 % |
 | a 2 M `int` + 2 M `char` heap guest, peak RSS / wall | 164.5 MB / 10.6 s | 19.3 MB / 11.6 s | −88 % / +9 % |
 | int loop over locals (cells), wall / instructions | 5.6 s / 7.688 G | 5.9 s / 7.743 G | +5 % / +0.7 % |
 | heap `int[]` read-modify-write loop | 3.3 s | 3.8 s | +15 % |
