@@ -1,0 +1,1 @@
+struct X{int operator+=(int)const{return 42;}};template<class T>concept C=requires(const T&t){t+=1;};int main(){return C<X>?42:50;}

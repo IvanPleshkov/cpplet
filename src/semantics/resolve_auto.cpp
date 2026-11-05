@@ -317,24 +317,21 @@ bool decltype_names_an_entity(const Node& e) {
 // returning call), and wrapping again would spell `T& &`.
 }  // namespace
 
-// #1203 — SHARED. `try_reduce_decltype_arg` (instantiate.cpp) used to
-// carry its own narrower copy of this rule for the registry KEY: it
-// applied the reference wrap only to the PARENTHESISED form, so
-// `decltype(*p)` / `decltype(p[0])` keyed as `int` instead of `int&`,
-// and the `ReferenceType` it built carried NO `punct_id` — the `&` vs
-// `&&` discriminator every consumer reads and two of them default
-// OPPOSITE ways. One rule, one definition.
-NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
-                                const DecltypeCategoryContext& ctx) {
+namespace {
+NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
+                                        const DecltypeCategoryContext& ctx) {
     if (!inferred) return inferred;
-    if (decltype_names_an_entity(e)) return inferred;
     const Node* inner = &e;
     while (inner->kind == NodeKind::ParenExpr && !inner->children.empty()
            && inner->children[0]) inner = inner->children[0].get();
-    if (ctx.st && inner->kind == NodeKind::MemberAccess
-        && !inner->children.empty() && inner->children[0]) {
-        const Declaration* field = member_access_field_decl(*inner, *ctx.st,
-            ctx.scope, ctx.registry);
+    if (ctx.st) {
+        const bool implicit = inner->kind == NodeKind::NameRef;
+        const Declaration* field = implicit ? inner->resolved_decl
+            : inner->kind == NodeKind::MemberAccess
+                ? member_access_field_decl(*inner, *ctx.st, ctx.scope, ctx.registry)
+                : nullptr;
+        if (implicit && (!field || !field->owning_scope
+            || field->owning_scope->kind != ScopeKind::Class)) return inferred;
         if (field && !field->is_static_member) {
             const Node* core = peel_type_alias_chain(inferred.get(), *ctx.st,
                 field->owning_scope, ctx.registry);
@@ -345,13 +342,15 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
                 inferred->punct_id = PunctuatorId::Amp;
                 return inferred;
             }
-            NodePtr object = infer_type(*inner->children[0], *ctx.st,
-                                       ctx.scope, ctx.registry);
+            NodePtr object = implicit ? infer_this_type(*inner, ctx.scope)
+                : !inner->children.empty() && inner->children[0]
+                    ? infer_type(*inner->children[0], *ctx.st, ctx.scope, ctx.registry)
+                    : nullptr;
             const Node* type = object.get();
             type = peel_type_alias_chain(type, *ctx.st, ctx.scope, ctx.registry);
             if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
                 type = type->children[0].get();
-            if (inner->punct_id == PunctuatorId::Arrow) {
+            if (implicit || inner->punct_id == PunctuatorId::Arrow) {
                 type = ast_helpers::peel_cv(type);
                 if (type && type->kind == NodeKind::PointerType && !type->children.empty())
                     type = type->children[0].get();
@@ -369,6 +368,22 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
             }
         }
     }
+    return inferred;
+}
+}  // namespace
+
+// #1203 — SHARED. `try_reduce_decltype_arg` (instantiate.cpp) used to
+// carry its own narrower copy of this rule for the registry KEY: it
+// applied the reference wrap only to the PARENTHESISED form, so
+// `decltype(*p)` / `decltype(p[0])` keyed as `int` instead of `int&`,
+// and the `ReferenceType` it built carried NO `punct_id` — the `&` vs
+// `&&` discriminator every consumer reads and two of them default
+// OPPOSITE ways. One rule, one definition.
+NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
+                                const DecltypeCategoryContext& ctx) {
+    if (!inferred) return inferred;
+    if (decltype_names_an_entity(e)) return inferred;
+    inferred = qualify_member_expression_type(std::move(inferred), e, ctx);
     if (inferred->kind == NodeKind::ReferenceType) return inferred;
     PunctuatorId spelling;
     if (is_xvalue_expr(e, ctx)) {
@@ -820,6 +835,9 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
                      inferred ? (int)mentions_dependent_name(*inferred) : -1,
                      inferred ? (int)contains_auto_anchor(*inferred) : -1);
     }
+    if (!is_decltype_auto(type))
+        inferred = qualify_member_expression_type(std::move(inferred), init,
+            DecltypeCategoryContext{&st, scope, reg});
     if (!inferred) return false;
     if (mentions_dependent_name(*inferred)) return false;
     // #1122 — the inferred spelling may still name an alias template

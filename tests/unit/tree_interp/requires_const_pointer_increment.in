@@ -1,0 +1,1 @@
+template<class T>concept C=requires(T*const&t){++t;};int main(){return !C<int>?42:50;}

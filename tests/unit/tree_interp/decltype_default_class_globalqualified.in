@@ -1,0 +1,2 @@
+// #2184 review
+struct V{};int f(V){return 1;}template<class T,class R=decltype(::f(T{}))>int h(T){return __is_same(R,int)?42:50;}int main(){return h(V{});}

@@ -5,10 +5,12 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/lookup.h"
 #include "semantics/intrinsics.h"
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
+#include "semantics/scope_builder.h"
 #include "semantics/symbol_table.h"
 
 #include <algorithm>
@@ -66,7 +68,8 @@ Declaration::Access using_declaration_access(const Node& cls,
             continue;
         }
         const Node* leaf = q->children.back().get();
-        if (!leaf || leaf->text != name) continue;
+        if (!leaf || (leaf->kind == NodeKind::OperatorName
+            ? simple_operator_name_text(*leaf) : leaf->text) != name) continue;
         if (found != Declaration::Access::Unspecified && found != current) {
             return Declaration::Access::Unspecified;
         }
@@ -867,4 +870,69 @@ bool qualified_member_provably_private(SymbolTable& st, const Node& name,
         return false;
     };
     return !inside(from);
+}
+
+namespace {
+// The late reader also sees member/closure bodies. Until their complete
+// friendship and protected-object relation is known, they are not judged.
+bool known_unrelated_context(const Declaration* context, const Declaration* cls, int depth = 0) {
+    if (!context || context == cls || depth > 16) return false;
+    for (const Declaration* base : context->bases)
+        if (!known_unrelated_context(base, cls, depth + 1)) return false;
+    return true;
+}
+bool unprivileged_context(const Declaration* cls, const Scope* from, int depth = 0) {
+    if (!cls || !cls->ast_node || depth > 16
+        || class_has_any_friend(*cls->ast_node)) return false;
+    for (const Scope* s = from; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class
+            && !known_unrelated_context(s->owning_decl, cls)) return false;
+        if (s->lambda_enclosing
+            && !unprivileged_context(cls, s->lambda_enclosing, depth + 1)) return false;
+    }
+    for (const Declaration* base : cls->bases)
+        if (!unprivileged_context(base, from, depth + 1)) return false;
+    return true;
+}
+}  // namespace
+
+bool base_access_provably_invalid(const Declaration* derived,
+    const Declaration* base, const Scope* from) {
+    if (semantics::base_provably_ambiguous(derived, base)) return true;
+    return unprivileged_context(derived, from)
+        && semantics::base_provably_inaccessible(derived, base);
+}
+
+bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
+    const Declaration& member, const Scope* from) {
+    if (access.kind != NodeKind::MemberAccess || access.children.empty()
+        || !access.children[0] || !member.owning_scope
+        || member.owning_scope->kind != ScopeKind::Class) return false;
+    // An explicit base qualifier names that base's member, irrespective of
+    // a hiding using-declaration on the receiver. The PRE validator owns it.
+    if (access.children.size() > 1 && access.children[1]
+        && ast_helpers::member_function_name(*access.children[1]).qualified) return false;
+    NodePtr object = infer_type(*access.children[0], st, from, st.instance_registry());
+    const Node* type = object.get();
+    type = peel_type_alias_chain(type, st, from, st.instance_registry());
+    if (type && type->kind == NodeKind::ReferenceType) type = child_at(*type, 0);
+    type = ast_helpers::peel_cv(type);
+    if (access.punct_id == PunctuatorId::Arrow && type
+        && type->kind == NodeKind::PointerType) type = child_at(*type, 0);
+    const Declaration* receiver = type
+        ? class_decl_for_type(*type, st, from, st.instance_registry()) : nullptr;
+    if (!receiver || !unprivileged_context(receiver, from)) return false;
+    // A protected static can be accessed by a friend of a derived class,
+    // even through a base object; that class need not appear in this scope.
+    if (member.is_static_member && member.access == Declaration::Access::Protected)
+        return false;
+    Declaration::Access level = member.access;
+    if (member.owning_scope->owning_decl != receiver) {
+        if (receiver->ast_node) {
+            auto imported = using_declaration_access(*receiver->ast_node, member.name);
+            if (imported != Declaration::Access::Unspecified) level = imported;
+        }
+    }
+    return level == Declaration::Access::Private
+        || level == Declaration::Access::Protected;
 }

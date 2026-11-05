@@ -180,6 +180,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         inner_body->children.push_back(std::move(c));
     }
     auto rep = fresh(NodeKind::NamespaceDecl, *k, *b);
+    rep->is_linkage_spec = true;
     rep->children.push_back(std::move(inner_body));
     return Match{std::move(rep), 3};
 }

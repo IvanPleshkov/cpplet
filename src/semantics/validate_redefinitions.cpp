@@ -6,6 +6,9 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/overload.h"
+#include "semantics/resolve_auto.h"
+#include "semantics/scope_builder.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
@@ -99,6 +102,82 @@ bool spell_type(const Node* t, std::string& out) {
         default:
             return false;
     }
+}
+
+// Resolve the named leaves of a non-template parameter in the declaration's
+// own scope before asking the shared type-identity reader. Unmodelled types
+// are not a proof of a conflicting declaration.
+NodePtr using_parameter_type(const Node& type, SymbolTable& st,
+                             const Scope* scope, int depth = 0) {
+    if (depth > 16 || type.is_dependent) return nullptr;
+    if (type.kind == NodeKind::NameRef || type.kind == NodeKind::QualifiedName) {
+        LookupRequest req;
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        if (type.kind == NodeKind::NameRef) req.path = {type.text};
+        else for (const auto& c : type.children) {
+            if (!c || c->kind != NodeKind::NameRef) return nullptr;
+            req.path.push_back(c->text);
+        }
+        apply_global_qualifier(st, type, req);
+        LookupResult found = lookup(st, req);
+        if (found.is_ambiguous) return nullptr;
+        const Declaration* decl = nullptr;
+        for (const Declaration* d : found.candidates) {
+            if (!d || (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias)) continue;
+            if (decl && decl != d) return nullptr;
+            decl = d;
+        }
+        if (!decl || decl->is_template || decl->is_dependent || !decl->ast_node) return nullptr;
+        if (const Node* alias = ast_helpers::alias_target_of(*decl->ast_node))
+            return using_parameter_type(*alias, st, decl->owning_scope, depth + 1);
+        if (decl->ast_node->kind != NodeKind::ClassDecl
+            && decl->ast_node->kind != NodeKind::EnumDecl) return nullptr;
+        auto out = std::make_unique<Node>();
+        out->kind = NodeKind::NameRef;
+        out->text = decl->name;
+        out->resolved_decl = decl;
+        return out;
+    }
+    if (type.kind == NodeKind::BuiltinType) {
+        if (type.keyword_id == KeywordId::Auto) return nullptr;
+        return deep_copy(type);
+    }
+    if ((type.kind != NodeKind::QualifiedType && type.kind != NodeKind::ReferenceType
+         && type.kind != NodeKind::PointerType && type.kind != NodeKind::ArrayType)
+        || type.children.empty() || !type.children[0]) return nullptr;
+    NodePtr inner = using_parameter_type(*type.children[0], st, scope, depth + 1);
+    if (!inner) return nullptr;
+    NodePtr out = deep_copy(type);
+    out->children[0] = std::move(inner);
+    return out;
+}
+
+bool using_function_signature_equal(const Declaration& a, const Declaration& b,
+                                    SymbolTable& st) {
+    if (a.is_template || b.is_template || !a.ast_node || !b.ast_node) return false;
+    const Node* pa = child_at(*a.ast_node, 2);
+    const Node* pb = child_at(*b.ast_node, 2);
+    if (!pa || !pb || pa->kind != NodeKind::ParamList || pb->kind != NodeKind::ParamList
+        || pa->children.size() != pb->children.size()) return false;
+    for (std::size_t i = 0; i < pa->children.size(); ++i) {
+        const Node* x = pa->children[i].get();
+        const Node* y = pb->children[i].get();
+        if (!x || !y) return false;
+        if (x->kind == NodeKind::VariadicEllipsis && y->kind == x->kind) continue;
+        if (x->kind != NodeKind::ParamDecl || y->kind != NodeKind::ParamDecl
+            || x->is_pack || y->is_pack || !child_at(*x, 0) || !child_at(*y, 0)) return false;
+        auto adjust = [&](const Node& type, const Scope* from) {
+            NodePtr t = using_parameter_type(type, st, from);
+            const Node* core = ast_helpers::peel_cv(t.get());
+            if (core && core->kind == NodeKind::ReferenceType) return deep_copy(*core);
+            return decay_auto_inference(std::move(t));
+        };
+        NodePtr xt = adjust(*x->children[0], a.owning_scope);
+        NodePtr yt = adjust(*y->children[0], b.owning_scope);
+        if (!xt || !yt || !same_canonical_type(*xt, *yt, st.target_info())) return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------
@@ -224,6 +303,35 @@ void collect_multiply_declared_classes(
 }
 
 struct Checker {
+    // Distinct namespace owners do not establish distinct entities when
+    // a language-linkage specification can make their names denote one.
+    std::unordered_set<const Node*> language_linkage_functions;
+    void collect_language_linkage(const Node& node, bool active = false) {
+        active = active || node.is_linkage_spec;
+        if (node.kind == NodeKind::DeclModifierList) {
+            bool ext = false, language = false;
+            for (const auto& c : node.children) {
+                if (!c) continue;
+                ext |= c->kind == NodeKind::TokenKw && c->keyword_id == KeywordId::Extern;
+                language |= c->kind == NodeKind::StringLit;
+            }
+            active |= ext && language;
+        }
+        if (node.kind == NodeKind::ClassDecl || node.kind == NodeKind::TemplateDecl) active = false;
+        if (node.kind == NodeKind::FuncDef || node.kind == NodeKind::FuncDecl) {
+            if (active) language_linkage_functions.insert(&node);
+            return;
+        }
+        for (const auto& c : node.children) if (c) collect_language_linkage(*c, active);
+    }
+    bool language_linkage_unknown(const Declaration& d) const {
+        if (language_linkage_functions.count(d.ast_node)) return true;
+        const auto* redecls = d.owning_scope ? d.owning_scope->find_direct(d.name) : nullptr;
+        if (redecls) for (const Declaration* r : *redecls)
+            if (r && r->owning_scope == d.owning_scope
+                && language_linkage_functions.count(r->ast_node)) return true;
+        return false;
+    }
     SymbolTable& st;
     Diagnostics& diag;
     std::unordered_map<std::string_view, int> class_head_counts;
@@ -884,6 +992,33 @@ struct Checker {
         }
     }
 
+    void check_using_function_conflict(const Node& n, const Scope* scope) {
+        if (!scope || (scope->kind != ScopeKind::Namespace && scope->kind != ScopeKind::Global)
+            || n.keyword_id == KeywordId::Enum || n.children.empty() || !n.children[0]) return;
+        const auto name = ast_helpers::member_function_name(*n.children[0]);
+        if (!name.qualified || !name.leaf) return;
+        std::string_view spelling = declared_name_of(*name.leaf, st);
+        const auto* entries = scope->find_direct(spelling);
+        if (!entries) return;
+        for (const auto& origin : scope->using_origins) {
+            const Declaration* imported = origin.declaration;
+            if (!imported || imported->name != spelling || imported->kind != DeclKind::Function
+                || imported->owning_scope == scope || origin.tu != n.tu_index
+                || origin.order != n.tu_order) continue;
+            for (const Declaration* own : *entries) {
+                if (!own || own->kind != DeclKind::Function || own->owning_scope != scope
+                    || (own->ast_node && own->ast_node->tu_index && n.tu_index
+                        && own->ast_node->tu_index != n.tu_index)) continue;
+                if (language_linkage_unknown(*own) || language_linkage_unknown(*imported)) continue;
+                if (using_function_signature_equal(*own, *imported, st)) {
+                    diag.error(loc_of(n), "using-declaration conflicts with function '"
+                        + std::string(spelling) + "' declared in this namespace");
+                    return;
+                }
+            }
+        }
+    }
+
     // ---- driver ------------------------------------------------------
 
     void walk(Node& n, Scope* outer, bool in_template, bool arity_only = false) {
@@ -915,6 +1050,9 @@ struct Checker {
                 case NodeKind::SwitchStmt:
                     if (!arity_only) check_switch(n, inner);
                     break;
+                case NodeKind::UsingDecl:
+                    if (!arity_only) check_using_function_conflict(n, inner);
+                    break;
                 case NodeKind::CallExpr:
                     check_call_arity(n, inner);
                     break;
@@ -938,7 +1076,8 @@ void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
         loc.column = static_cast<std::uint32_t>(source.column);
         diag.error(loc, "redefinition of default template argument");
     }
-    Checker ck{st, diag, {}};
+    Checker ck{{}, st, diag, {}};
+    ck.collect_language_linkage(root);
     collect_multiply_declared_classes(root, ck.class_head_counts, st.target_info());
     ck.walk(root, &st.root(), /*in_template=*/false);
 }
@@ -946,7 +1085,7 @@ void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
 // The early pass cannot count commas hidden in an unresolved template
 // alternative. Reuse the same call checker once the resolver has chosen.
 void validate_resolved_call_arity(SymbolTable& st, Diagnostics& diag, Node& root) {
-    Checker ck{st, diag, {}};
+    Checker ck{{}, st, diag, {}};
     collect_multiply_declared_classes(root, ck.class_head_counts, st.target_info());
     ck.walk(root, &st.root(), /*in_template=*/false, /*arity_only=*/true);
 }

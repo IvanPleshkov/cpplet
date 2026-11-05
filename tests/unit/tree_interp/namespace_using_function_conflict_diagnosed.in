@@ -1,0 +1,7 @@
+namespace A { int x(int) { return 50; } }
+namespace N {
+  int x(int) { return 42; }
+  int f() { return x(1); }
+  using A::x;
+}
+int main() { return N::f(); }

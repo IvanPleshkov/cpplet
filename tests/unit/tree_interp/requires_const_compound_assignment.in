@@ -1,0 +1,2 @@
+template<class T> concept C = requires(const T& t) { t += 1; };
+int main() { return !C<int> ? 42 : 50; }

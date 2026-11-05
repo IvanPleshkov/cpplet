@@ -1,0 +1,1 @@
+template<class A>struct O{template<class B>struct I{long v=0;template<class C>I&operator=(C c){v=long(c)+sizeof(A)+sizeof(B);return *this;}};};int main(){O<int>::I<short>i;i=2;return i.v==8?42:50;}

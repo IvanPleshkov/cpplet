@@ -335,7 +335,12 @@ NodePtr call_expr_return_type(const Node& call,
         && head->kind != NodeKind::QualifiedName) {
         return nullptr;
     }
-    if (!explicit_targs) {
+    // A unique ordinary function is not the complete candidate set when
+    // arguments can add ADL candidates, and its parameters must be viable.
+    if (!explicit_targs && (callee.kind == NodeKind::QualifiedName
+        || is_global_qualified_name(callee)
+        || (call.children.size() >= 2 && call.children[1]
+            && call.children[1]->children.empty()))) {
         if (const Node* rt =
                 unique_callee_return_type(callee, st, from_scope)) {
             // w118 (#2136) — a unique function TEMPLATE's declared
@@ -355,7 +360,8 @@ NodePtr call_expr_return_type(const Node& call,
         && !head->children.empty() && head->children.back()) {
         pin = head->children.back()->resolved_decl;
     }
-    Scope* rank_scope = from_scope;
+    Scope* rank_scope = from_scope ? from_scope
+        : const_cast<Scope*>(head->ordinary_lookup_scope);
     if (!rank_scope && pin && pin->kind == DeclKind::Function) {
         rank_scope = pin->owning_scope;
     }
@@ -1225,6 +1231,17 @@ const Node* find_local_alias(const std::vector<LocalTypeAlias>* aliases,
 }
 
 }  // namespace
+
+bool base_provably_ambiguous(const Declaration* derived,
+                              const Declaration* base) {
+    std::vector<const Declaration*> chain;
+    std::vector<BasePath> paths;
+    collect_base_paths(derived, base, chain, -1, true, paths, 0);
+    for (const BasePath& path : paths) {
+        if (path.subobject != paths.front().subobject) return true;
+    }
+    return false;
+}
 
 bool base_provably_inaccessible(const Declaration* derived,
                                 const Declaration* base) {

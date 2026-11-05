@@ -1,0 +1,1 @@
+struct V{V()=default;V(const V&)=delete;};int f(V);template<class T,class=decltype(f(T{}))>int h(){return 42;}int main(){return h<V>();}

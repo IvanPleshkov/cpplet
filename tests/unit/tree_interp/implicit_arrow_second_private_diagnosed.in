@@ -1,0 +1,1 @@
+struct H{int n=42;};class Q{H h;H*operator->(){return &h;}};struct P{Q q;Q&operator->(){return q;}};int main(){P p;return p->n;}

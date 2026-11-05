@@ -1,0 +1,1 @@
+template<class A>struct O{template<class B>struct I{template<class C>int f(C){return 50;}};};template<>template<>struct O<int>::I<short>{template<class C>int f(C){return 42;}};int main(){O<int>::I<short>a;return a.f(1);}

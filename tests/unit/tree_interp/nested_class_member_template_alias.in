@@ -1,0 +1,1 @@
+template<class A>struct O{template<class B>struct I{long v=0;template<class C>long f(C c){return long(c)+long(sizeof(A))+long(sizeof(B));}};};int main(){using J=O<int>::I<short>;J i;if(i.f(2)!=8)return 50;return 42;}

@@ -1,0 +1,6 @@
+// #2357
+template<class X, class Y> constexpr bool same = false;
+template<class X> constexpr bool same<X, X> = true;
+template<class T> struct W { static constexpr auto value = T(42); };
+static_assert(same<decltype(W<long>::value), const long>);
+int main() { return 42; }

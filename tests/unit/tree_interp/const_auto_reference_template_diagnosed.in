@@ -1,0 +1,6 @@
+template<class T> int f(const T& c) {
+    auto& r = c;
+    r = 5;
+    return 42;
+}
+int main() { int c = 42; return f(c); }

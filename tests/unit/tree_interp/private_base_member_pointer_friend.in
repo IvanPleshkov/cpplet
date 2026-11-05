@@ -1,0 +1,1 @@
+struct S{int get(){return 42;}};struct D:private S{friend struct F;};struct F{static int f(D&d){auto pm=&S::get;return (d.*pm)();}};int main(){D d;return F::f(d);}

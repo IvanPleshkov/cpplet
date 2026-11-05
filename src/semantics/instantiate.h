@@ -309,6 +309,10 @@ void sweep_declared_type_object_calls(SymbolTable& st, const Node& root,
                                       const InstanceRegistry& registry,
                                       DeclaredTypeSweepState& state);
 
+// A bare injected class-template name in a TYPE slot still denotes the
+// dependent current specialization; a template-template slot names the template.
+bool is_dependent_injected_class_name_arg(const Node& param, const Node* arg);
+
 // True when `arg` is a template-argument node that `build_mapping`
 // synthesised in-place from a template parameter's DEFAULT (rather
 // than one the user / deducer spelled). The instantiator mutates a

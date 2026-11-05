@@ -1206,6 +1206,34 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
     if (d.children.size() < 2 || !d.children[0] || !d.children[1]) return false;
     if (d.children[0]->kind != NodeKind::TemplateParamList) return false;
     if (!d.children[0]->children.empty()) return false;
+    // Each specialized enclosing template contributes an empty head.
+    // A fully specialized member class template replaces the entire inner
+    // instance, keyed by its qualified template-id, not a member of O<int>.
+    const Node* nested = d.children[1].get();
+    bool multiple_heads = false;
+    while (nested && nested->kind == NodeKind::TemplateDecl) {
+        if (nested->children.size() != 2 || !nested->children[0]
+            || nested->children[0]->kind != NodeKind::TemplateParamList
+            || !nested->children[0]->children.empty()) return false;
+        multiple_heads = true;
+        nested = nested->children[1].get();
+    }
+    if (multiple_heads && nested && nested->kind == NodeKind::ClassDecl
+        && !nested->children.empty() && nested->children[0]) {
+        const Node& name = *nested->children[0];
+        const bool qualified_id = name.kind == NodeKind::TemplateId
+            && !name.children.empty() && name.children[0]
+            && name.children[0]->kind == NodeKind::QualifiedName;
+        const bool qualified_leaf = name.kind == NodeKind::QualifiedName
+            && !name.children.empty() && name.children.back()
+            && name.children.back()->kind == NodeKind::TemplateId;
+        if (qualified_id || qualified_leaf) {
+            out.qualifier = &name;
+            out.def = nested;
+            out.replaces_class = true;
+            return true;
+        }
+    }
     const Node& def = *d.children[1];
     if (def.kind == NodeKind::ClassDecl && !def.children.empty()
         && def.children[0]) {

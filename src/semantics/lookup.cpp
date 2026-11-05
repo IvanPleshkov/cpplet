@@ -559,6 +559,7 @@ static Scope* written_template_id_instance_scope(const Node& written,
     }
     std::string spelled;
     canonical::spell_member_template_owner_prefix(primary, nullptr, spelled);
+    const std::size_t owner_prefix_size = spelled.size();
     auto spell_head = [](const Node& n, std::string& out,
                          const target::TargetInfo&) -> bool {
         canonical::spell_head_ns_prefix(n, out);
@@ -571,6 +572,13 @@ static Scope* written_template_id_instance_scope(const Node& written,
             owned->children.size() > 1 ? owned->children[1].get() : nullptr,
             spell_head, spell_type_canonical, spelled, ti)) return nullptr;
     const auto* bucket = primary->owning_scope->find_direct(spelled);
+    // A nested instance is registered under its local template-id in the
+    // already selected owner scope; the registry key also includes that
+    // owner's specialization. Keep the owner fixed while reading its bucket.
+    if (!bucket && owner_prefix_size && scope_pred::is_class(primary->owning_scope))
+        bucket = primary->owning_scope->find_direct(
+            std::string_view(spelled).substr(owner_prefix_size));
+
     if (!bucket) return nullptr;
     for (Declaration* inst : *bucket) {
         if (!inst || inst->kind != DeclKind::Type) continue;

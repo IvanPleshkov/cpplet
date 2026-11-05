@@ -1,0 +1,1 @@
+<unknown>:5:3: error: using-declaration conflicts with function 'x' declared in this namespace

@@ -1,0 +1,15 @@
+// #2189
+// [temp.local]/1: the injected-class-name used as a template-TEMPLATE
+// argument names the class template itself, not the current specialisation.
+template<template<class> class TT> struct TArg {
+  static constexpr int n = sizeof(TT<char>);
+};
+template<class T> struct Ctx {
+  T a; char b[7];
+  int k() const { return TArg<Ctx>::n; }   // TT = Ctx, TT<char> = Ctx<char>
+};
+int main() {
+  Ctx<int> q;
+  if (q.k() != 8) return 50;                 // sizeof(Ctx<char>) == 8
+  return 42;
+}

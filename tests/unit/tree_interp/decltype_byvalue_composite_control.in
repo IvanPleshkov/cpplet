@@ -1,0 +1,1 @@
+struct M{int n;};struct V{M m;};V& dv();long f(V);int main(){return __is_same(decltype(f(dv())),long)?42:50;}

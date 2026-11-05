@@ -1,0 +1,1 @@
+struct S{int get(){return 42;}};struct L:S{};struct R:S{};struct D:L,R{};int main(){D d;auto pm=&S::get;return (d.*pm)();}

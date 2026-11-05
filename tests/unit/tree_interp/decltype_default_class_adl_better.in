@@ -1,0 +1,2 @@
+// #2184 review
+char f(...);namespace N{struct V{};long f(V);}template<class T,class R=decltype(f(T{}))>int h(T){return __is_same(R,long)?42:50;}int main(){return h(N::V{});}

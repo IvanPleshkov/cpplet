@@ -1,0 +1,5 @@
+int main() {
+    auto f = [](const auto& c) { auto& r = c; r = 5; return 42; };
+    int c = 42;
+    return f(c);
+}

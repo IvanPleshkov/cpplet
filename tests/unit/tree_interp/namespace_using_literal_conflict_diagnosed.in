@@ -1,0 +1,1 @@
+namespace A{int operator""_x(unsigned long long){return 50;}} namespace N{int operator""_x(unsigned long long){return 42;} using A::operator""_x;} int main(){return 42;}

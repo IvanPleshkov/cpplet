@@ -1198,6 +1198,15 @@ struct NodePayload {
     // build_scopes) — the context its requirements' access checks belong
     // to. A payload field, so every substituted copy keeps it.
     const Scope* requires_definition_scope = nullptr;
+    // A nameless NamespaceDecl produced by a braced language-linkage
+    // specification, distinct from an actual unnamed namespace.
+    bool is_linkage_spec = false;
+    // #2356: a namespace-function overload set has no unique declaration
+    // pin. Preserve its ordinary lookup context when the expression is
+    // copied out of its definition; ADL still uses the call arguments.
+    const Scope* ordinary_lookup_scope = nullptr;
+    // The lexical context of an unevaluated operand, also used by key readers.
+    const Scope* decltype_definition_scope = nullptr;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

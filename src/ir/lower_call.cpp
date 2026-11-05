@@ -1,3 +1,4 @@
+#include "semantics/validate_member_access.h"
 #include "ir/lower_internal.h"
 #include <algorithm>
 #include "ir/callable_select.h"
@@ -2444,6 +2445,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     // #2260 — retain casts on callable expressions: erasing a cast to
     // dispatch as `name(args)` loses the receiver's cv/ref category.
     const Node& callee = *n.children[0];
+    const Declaration* selected = n.resolved_decl ? n.resolved_decl : callee.resolved_decl;
+    if (selected && constexpr_if_depth_ == 0
+        && selected_member_provably_inaccessible(st_, callee, *selected, current_scope_)) {
+        report_lowering_error(diag_loc(callee), "call to inaccessible member '"
+            + std::string(selected->name) + "'");
+        return placeholder(n, "inaccessible member call");
+    }
+
 
     // C-style cast parsed as a call: `(T)(arg)` and `(T)(a - b)` etc.
     // The parser can't tell `(NameRef)(args)` apart from a real call

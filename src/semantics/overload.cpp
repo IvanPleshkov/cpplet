@@ -10863,7 +10863,11 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
 
     LookupRequest req;
     req.path = path;
-    req.from_scope = scope;
+    const Node* lookup_name = &callee;
+    if (callee.kind == NodeKind::TemplateId && !callee.children.empty()
+        && callee.children[0]) lookup_name = callee.children[0].get();
+    req.from_scope = path.size() == 1 && lookup_name->ordinary_lookup_scope
+        ? const_cast<Scope*>(lookup_name->ordinary_lookup_scope) : scope;
     req.kind = LookupKind::Ordinary;
     // #1242 — a leading `::` names the global namespace exactly: the
     // candidate set comes from THERE, never from the enclosing class
@@ -12065,6 +12069,13 @@ std::vector<const Declaration*> member_call_candidates(
 // receiver) — set only once the receiver class is PROVEN, i.e. at the
 // point the member set is about to be read; untouched on every early
 // bail-out above it.
+bool has_nested_template_head(const Node& type) {
+    return type.kind == NodeKind::TemplateId && !type.children.empty()
+        && type.children[0] && type.children[0]->kind == NodeKind::QualifiedName
+        && std::any_of(type.children[0]->children.begin(), type.children[0]->children.end(),
+            [](const NodePtr& c) { return c && c->kind == NodeKind::TemplateId; });
+}
+
 void resolve_member_call(SymbolTable& st,
                           InstanceRegistry& registry,
                           Diagnostics& diagnostics,
@@ -12218,10 +12229,12 @@ void resolve_member_call(SymbolTable& st,
             }
         }
     }
+    bool nested_template_receiver = has_nested_template_head(*base_p);
     // A qualified receiver may cross a template instance, e.g.
     // O<long>::NN. The shared type resolver walks that instance's
     // scope; a name-only path cannot represent this qualifier.
-    if (!class_d && base_p->kind == NodeKind::QualifiedName) {
+    if (!class_d && (base_p->kind == NodeKind::QualifiedName
+                     || nested_template_receiver)) {
         const Declaration* nested = class_decl_for_type(*base_p, st, scope, &registry);
         if (nested && scope_pred::is_class(nested->introduced_scope)
             && !nested->is_template && !nested->is_dependent) {
@@ -12275,6 +12288,17 @@ void resolve_member_call(SymbolTable& st,
         }
     }
     for (int hop = 0; !class_d && hop < 4; ++hop) {
+        if (has_nested_template_head(*base_p)) {
+            const Declaration* nested = class_decl_for_type(*base_p, st, lookup_from, &registry);
+            if (nested && !nested->is_template && !nested->is_dependent
+                && scope_pred::is_class(nested->introduced_scope)) {
+                class_d = nested;
+                class_path = {nested->name};
+                nested_template_receiver = true;
+                break;
+            }
+        }
+
         class_path.clear();
         if (base_p->kind == NodeKind::NameRef
             || base_p->kind == NodeKind::QualifiedName) {
@@ -12360,7 +12384,8 @@ void resolve_member_call(SymbolTable& st,
     // specialization may declare other members, so that scope does not
     // prove which member names the receiver class has.
     bool receiver_class_proven = true;
-    if (base.kind == NodeKind::TemplateId) {
+    if (base.kind == NodeKind::TemplateId
+        && (class_d->is_template || class_d->is_dependent)) {
         receiver_class_proven = false;
         std::string instance_canon;
         // #1049 A5/A7 — CHECK the speller's verdict. A failed spell
@@ -12725,8 +12750,10 @@ void resolve_member_call(SymbolTable& st,
     //   * register the new method instance in the substituted
     //     class's scope so `collect_functions` can pick up
     //     `owning_class` for the `this` parameter.
-    const Declaration* outer_class_inst = nullptr;
-    if (pick.template_decl && base.kind == NodeKind::TemplateId) {
+    const Declaration* outer_class_inst = nested_template_receiver
+        && class_scope && class_scope->owning_decl
+        && !class_scope->owning_decl->is_template ? class_scope->owning_decl : nullptr;
+    if (!outer_class_inst && pick.template_decl && base.kind == NodeKind::TemplateId) {
         // Spell the receiver type's canonical name and look it up
         // in the registry. cpplet's canonical naming strips the
         // namespace prefix (`vector<int, allocator<int>>`, not
@@ -13314,7 +13341,13 @@ const Declaration* try_member_operator(SymbolTable& st,
     // from inside std), so each hop looks up from there.
     const Declaration* class_d = nullptr;
     Scope* lookup_from = const_cast<Scope*>(scope);
-    for (int hop = 0; hop < 4; ++hop) {
+    const Declaration* concrete_receiver = has_nested_template_head(*probe)
+        ? class_decl_for_type(*probe, st, scope, registry) : nullptr;
+    if (concrete_receiver && !concrete_receiver->is_template
+        && !concrete_receiver->is_dependent
+        && scope_pred::is_class(concrete_receiver->introduced_scope))
+        class_d = concrete_receiver;
+    for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (probe->kind == NodeKind::NameRef) {
             class_path.push_back(probe->text);
@@ -13560,11 +13593,12 @@ const Declaration* try_member_operator(SymbolTable& st,
     // canonical name in the primary's owning scope. Needed twice: as
     // a fallback member-lookup root here, and as the outer instance
     // `materialise_pick_with_outer` binds the winner into below.
-    const Declaration* tid_inst = nullptr;
+    const Declaration* tid_inst = class_d == concrete_receiver
+        && class_d->is_specialization ? class_d : nullptr;
     // #805 — the same instance, found through the registry instead of
     // the owning scope. See the note at its assignment below.
     const Declaration* registry_inst = nullptr;
-    if (probe->kind == NodeKind::TemplateId
+    if (!tid_inst && probe->kind == NodeKind::TemplateId
         && !probe->children.empty()
         && probe->children[0]
         && class_d->owning_scope) {
@@ -17507,7 +17541,7 @@ bool probe_construct(const Node& target_type,
                       const Scope* scope,
                       bool require_trivial,
                       bool require_nothrow,
-                      bool copy_init) {
+                      bool copy_init, bool* usable_copy = nullptr) {
     const Node* t = unwrap_type_for_probe(&target_type);
     if (!t) return false;
 
@@ -17592,6 +17626,8 @@ bool probe_construct(const Node& target_type,
             const auto* same_cls_ctors =
                 body ? body->find_direct(cls_decl->name) : ctors;
             bool user_copy_ctor = false, user_move = false;
+            const Declaration* best_copy = nullptr;
+            bool copy_tied = false;
             // A copy / move CONSTRUCTOR is declared, so no implicit
             // one stands in when none of the declared ones takes the
             // source ([class.copy.ctor]/6, /8). `user_move` may also be
@@ -17655,6 +17691,12 @@ bool probe_construct(const Node& target_type,
                     // considers only CONVERTING constructors; an
                     // explicit one is not a candidate at all.
                     if (copy_init && ctor->is_explicit) continue;
+                    if (!ctor->is_deleted) {
+                        if (cr + b < same_cls.best_usable) {
+                            best_copy = ctor;
+                            copy_tied = false;
+                        } else if (cr + b == same_cls.best_usable) copy_tied = true;
+                    }
                     same_cls.add(cr + b, ctor->is_deleted);
                 }
             }
@@ -17697,6 +17739,43 @@ bool probe_construct(const Node& target_type,
             if (copy_init && declared_copy_or_move_ctor
                 && !same_cls.has_usable()) {
                 return false;
+            }
+            if (usable_copy && body && !copy_tied) {
+                // A successful permissive trait probe is not a proof that
+                // an unevaluated call may initialize its by-value parameter.
+                // Access and implicitly deleted subobject operations must be
+                // known too. Unmodelled class-valued subobjects defer the type
+                // answer; they must never turn an invalid default into valid.
+                bool known = !best_copy || best_copy->access == Declaration::Access::Public
+                    || best_copy->access == Declaration::Access::Unspecified;
+                const bool user_body = best_copy && best_copy->ast_node
+                    && !best_copy->ast_node->is_defaulted;
+                if (!user_body && !cls_decl->bases.empty()) known = false;
+                for (const auto& bucket : body->by_name) {
+                    for (const Declaration* member : bucket.second) {
+                        if (!member || !member->ast_node || member->owning_scope != body) continue;
+                        const Node& n = *member->ast_node;
+                        if ((n.kind == NodeKind::DtorDecl || n.kind == NodeKind::DtorDef)
+                            && (member->is_deleted || member->access == Declaration::Access::Private
+                                || member->access == Declaration::Access::Protected)) known = false;
+                        if (user_body || member->kind != DeclKind::Variable
+                            || member->is_static_member || n.children.empty()) continue;
+                        const Node* type = peel_type_alias_chain(n.children[0].get(), st,
+                            body, st.instance_registry());
+                        for (int depth = 0; type && depth < 16; ++depth) {
+                            type = ast_helpers::peel_cv(type);
+                            if (!type || type->kind != NodeKind::ArrayType) break;
+                            type = type->children.empty() ? nullptr : type->children[0].get();
+                        }
+                        if (!type) { known = false; continue; }
+                        if (type->kind == NodeKind::ReferenceType) {
+                            if (type->punct_id == PunctuatorId::LogicalAnd) known = false;
+                        } else if (type->kind != NodeKind::BuiltinType
+                            && type->kind != NodeKind::PointerType
+                            && type->kind != NodeKind::MemberPointerType) known = false;
+                    }
+                }
+                *usable_copy = known;
             }
             if (!require_trivial && !require_nothrow) return true;
             bool found_user_copy = false;
@@ -18013,12 +18092,135 @@ bool return_needs_deduction(const Node& n) {
 // `h("x")` → `const char*`) — the substitution instantiation performs,
 // on the return type alone. Nothing when a deduction is still needed
 // afterwards (an `auto` / `decltype` return, a pack binding).
-UnevaluatedPick unevaluated_pick_of(const PickResult& pick, const target::TargetInfo& ti) {
+UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
+                                    const Scope* scope,
+                                    const std::vector<const Node*>& args,
+                                    bool require_usable_parameters = false) {
+    const auto& ti = st.target_info();
     UnevaluatedPick up;
     up.is_template = pick.template_decl != nullptr;
     up.decl = up.is_template ? pick.template_decl : pick.concrete;
     const Declaration* d = up.decl;
     if (!d || d->kind != DeclKind::Function || !d->ast_node) return up;
+    // Selection, including deletion and parameter initialization, must be
+    // usable even in an unevaluated operand. Do not instantiate any body.
+    if (d->is_deleted) return {};
+    if (require_usable_parameters && d->ast_node->children.size() > 2
+        && d->ast_node->children[2]) {
+        for (const auto& param : d->ast_node->children[2]->children)
+            if (param && param->is_pack) return {};
+    }
+    for (std::size_t i = 0; require_usable_parameters && i < args.size(); ++i) {
+        const Node* pt = ctor_param_type_at(*d, i);
+        NodePtr substituted;
+        if (pt && up.is_template) {
+            auto sr = substitute(*pt, pick.template_mapping, ti);
+            if (!sr.ok || !sr.tree) continue;
+            substituted = std::move(sr.tree);
+            pt = substituted.get();
+        }
+        pt = peel_type_alias_chain(pt, st, d->owning_scope, st.instance_registry());
+        pt = ast_helpers::peel_cv(pt);
+        if (!pt || !args[i]) return {};
+        const bool reference_parameter = pt->kind == NodeKind::ReferenceType;
+        NodePtr source = infer_type(*args[i], st, scope);
+        if (!source) return {};
+        const auto cat = arg_category(*args[i], source.get(), st, scope);
+        // A reference binding does not construct or destroy an existing
+        // object. A prvalue argument still owes its own initialization.
+        if (reference_parameter && (cat == refbind::Category::LValue
+            || cat == refbind::Category::XValue)) continue;
+        const Node* object_type = reference_parameter ? source.get() : pt;
+        const Declaration* target_class = class_decl_for_type(*object_type, st,
+            reference_parameter ? scope : d->owning_scope, st.instance_registry());
+        if (!target_class) {
+            if (object_type->kind == NodeKind::BuiltinType && object_type->keyword_id != KeywordId::Auto)
+                continue;
+            if (object_type->kind == NodeKind::PointerType || object_type->kind == NodeKind::MemberPointerType)
+                continue;
+            return {};
+        }
+        if (class_decl_for_type(*source, st, scope, st.instance_registry()) != target_class) return {};
+        const Scope* body = probe_class_body_scope(*target_class);
+        if (!body || !target_class->bases.empty()) return {};
+        // Elision removes copy/move initialization, never destruction. A
+        // class-valued subobject still needs a recursive destruction proof.
+        for (const auto& bucket : body->by_name) {
+            for (const Declaration* member : bucket.second) {
+                if (!member || !member->ast_node || member->owning_scope != body) continue;
+                const Node& node = *member->ast_node;
+                if ((node.kind == NodeKind::DtorDecl || node.kind == NodeKind::DtorDef)
+                    && (member->is_deleted || member->access == Declaration::Access::Private
+                        || member->access == Declaration::Access::Protected)) return {};
+                if (member->kind != DeclKind::Variable || member->is_static_member
+                    || node.children.empty()) continue;
+                const Node* field_type = peel_type_alias_chain(node.children[0].get(), st,
+                    body, st.instance_registry());
+                field_type = ast_helpers::peel_cv(field_type);
+                if (!field_type) return {};
+                if (field_type->kind != NodeKind::ReferenceType
+                    && field_type->kind != NodeKind::PointerType
+                    && field_type->kind != NodeKind::MemberPointerType
+                    && field_type->kind != NodeKind::BuiltinType) return {};
+            }
+        }
+        const Node* construction = ast_helpers::peel_parens(args[i]);
+        if (construction && construction->kind == NodeKind::CallExpr
+            && construction->children.size() == 2 && construction->children[0]
+            && construction->children[1]
+            && class_decl_for_type(*construction->children[0], st, scope, st.instance_registry())) {
+            // The argument's own construction must be usable too. The new
+            // default path proves empty direct/list initialization; richer
+            // constructor deduction stays deferred to the existing pipeline.
+            if (!construction->children[1]->children.empty()) return {};
+            bool declared_ctor = false;
+            bool defaulted_ctor = false;
+            std::size_t usable_default = 0;
+            for (const Declaration* ctor : class_constructor_candidates(*target_class)) {
+                if (!ctor || ctor->is_compiler_builtin) continue;
+                declared_ctor = true;
+                if (param_count_min(*ctor) != 0) continue;
+                if (ctor->is_template || ctor->is_deleted
+                    || ctor->access == Declaration::Access::Private
+                    || ctor->access == Declaration::Access::Protected) return {};
+                defaulted_ctor = ctor->ast_node && ctor->ast_node->is_defaulted;
+                ++usable_default;
+            }
+            if (declared_ctor && usable_default != 1) return {};
+            if (!declared_ctor || defaulted_ctor) {
+                for (const auto& bucket : body->by_name)
+                    for (const Declaration* field : bucket.second) {
+                        if (!field || field->kind != DeclKind::Variable || field->is_static_member
+                            || !field->ast_node || field->ast_node->children.empty()) continue;
+                        const Node* ft = peel_type_alias_chain(field->ast_node->children[0].get(),
+                            st, body, st.instance_registry());
+                        if (field->ast_node->children.size() < 3 && ft
+                            && (ft->kind == NodeKind::ReferenceType
+                                || (defaulted_ctor && value_category::is_cv_qualified_type(
+                                    ft, KeywordId::Const, {})))) return {};
+                    }
+            }
+        }
+        // Same-type prvalues initialize the parameter directly (guaranteed
+        // elision). Unknown categories cannot prove a deleted copy is needed.
+        if (cat == refbind::Category::PRValue
+            && class_decl_for_type(*source, st, scope, st.instance_registry()) == target_class) continue;
+        if (cat != refbind::Category::LValue && cat != refbind::Category::XValue)
+            return {};
+        if (source->kind != NodeKind::ReferenceType) {
+            auto ref = std::make_unique<Node>();
+            ref->kind = NodeKind::ReferenceType;
+            ref->punct_id = cat == refbind::Category::LValue
+                ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
+            ref->children.push_back(std::move(source));
+            source = std::move(ref);
+        }
+
+        bool usable_copy = false;
+        (void)probe_construct(*pt, {source.get()}, st, scope, false, false,
+                              true, &usable_copy);
+        if (!usable_copy) return {};
+    }
     const Node* fn = d->ast_node;
     if ((fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
         || fn->children.empty() || !fn->children[0]) {
@@ -18061,7 +18263,7 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, const target::Target
 UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
                                       const Node& callee,
                                       Scope* scope,
-                                      const Node& args) {
+                                      const Node& args, bool require_usable_parameters) {
     if (callee.is_dependent || args.kind != NodeKind::ArgList) return {};
     for (const auto& c : args.children) {
         if (!c) return {};
@@ -18078,7 +18280,7 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
                                 explicit_template_args_of(callee),
                                 nullptr, &probe);
-    return unevaluated_pick_of(pick, st.target_info());
+    return unevaluated_pick_of(pick, st, scope, cc.args_v, require_usable_parameters);
 }
 
 // #2031 — the member-call half, over the SAME set `resolve_member_call`
@@ -18122,7 +18324,7 @@ UnevaluatedPick pick_unevaluated_among(
     PickResult pick = pick_best(all, args_v, st, scope, nullptr, nullptr,
                                 &probe, object_known ? &object : nullptr);
     if (pick.template_decl || pick.concrete) {
-        return unevaluated_pick_of(pick, st.target_info());
+        return unevaluated_pick_of(pick, st, scope, args_v);
     }
     return {};
 }

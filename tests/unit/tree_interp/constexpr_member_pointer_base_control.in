@@ -1,0 +1,2 @@
+// #2359 review: retain a direct base-member initializer.
+struct B{int x;};struct D:B{int y;};template<class T>struct C{static constexpr int D::*p=&B::x;};int main(){D d;d.x=42;d.y=50;return d.*C<int>::p;}

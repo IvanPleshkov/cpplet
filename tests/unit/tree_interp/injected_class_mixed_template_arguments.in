@@ -1,0 +1,1 @@
+template<class T,template<class>class TT>struct P{static constexpr bool ok=__is_same(T,TT<int>);};template<class T>struct C{int f(){return P<C,C>::ok?42:50;}};int main(){C<int>c;return c.f();}

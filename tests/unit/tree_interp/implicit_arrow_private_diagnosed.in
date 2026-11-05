@@ -1,0 +1,6 @@
+struct H { int n = 42; };
+class P {
+    H h;
+    H* operator->() { return &h; }
+};
+int main() { P p; return p->n; }

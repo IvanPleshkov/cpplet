@@ -1,0 +1,7 @@
+// #2184 / #2141: a decltype default uses ordinary lookup at definition
+// plus ADL at instantiation; N::f wins over the ellipsis declaration.
+template<class T> T&& dv();
+char f(...);
+template<class T, class X = decltype(f(dv<T>()))> int g(T) { return sizeof(X); }
+namespace N { struct S {}; long f(S); }
+int main() { return g(N::S{}) == sizeof(long) ? 42 : 50; }

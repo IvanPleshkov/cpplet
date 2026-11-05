@@ -1,0 +1,8 @@
+// #2356
+namespace n {
+constexpr int choose(int) { return 42; }
+constexpr int choose(long) { return 43; }
+template<class T> struct C { static constexpr int value = choose(T{}); };
+}
+constexpr int choose(int) { return 50; }
+int main() { return n::C<int>::value; }

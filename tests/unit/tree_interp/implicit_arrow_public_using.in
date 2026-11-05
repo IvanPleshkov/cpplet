@@ -1,0 +1,1 @@
+struct V{int n=42;};struct B{V v;protected:V*operator->(){return &v;}};struct D:B{public:using B::operator->;};int main(){D d;return d->n;}

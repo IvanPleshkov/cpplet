@@ -59,3 +59,11 @@ void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root);
 // ([temp.deduct.general]/8). False = accessible or unknown.
 bool qualified_member_provably_private(SymbolTable& st, const Node& name,
                                        const Scope* from);
+
+// Late/on-use access proofs for selected members and member-pointer receivers.
+// An unknown or potentially privileged context gives no verdict.
+struct Declaration;
+bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
+    const Declaration& member, const Scope* from);
+bool base_access_provably_invalid(const Declaration* derived,
+    const Declaration* base, const Scope* from);

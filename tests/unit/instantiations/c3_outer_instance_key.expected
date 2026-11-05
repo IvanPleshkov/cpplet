@@ -89,17 +89,17 @@
           (BinaryOp &&
             (BinaryOp &&
               (BinaryOp ==
-                (CallExpr
+                (CallExpr -> tag@11:9
                   (MemberAccess .
                     (NameRef a -> a@17:5)
-                    (NameRef tag))
+                    (NameRef tag -> tag@11:9))
                   (ArgList))
                 (IntegerLit 3))
               (BinaryOp ==
-                (CallExpr
+                (CallExpr -> tag@11:9
                   (MemberAccess .
                     (NameRef b -> b@18:5)
-                    (NameRef tag))
+                    (NameRef tag -> tag@11:9))
                   (ArgList))
                 (CastExpr
                   (BuiltinType char)

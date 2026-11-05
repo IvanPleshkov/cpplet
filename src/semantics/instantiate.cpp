@@ -73,6 +73,45 @@ EnclosingInstanceDepth::~EnclosingInstanceDepth() {
     g_enclosing_instance_depth = prev_;
 }
 
+// #1496 family 2 — "is this argument, bound to a TYPE parameter, the
+// injected-class-name of a class template seen from inside that
+// template's own definition?" [temp.local]/1: a class template's name
+// used WITHOUT an argument list is the template itself only as the
+// argument of a template TEMPLATE parameter; everywhere else it is the
+// injected-class-name and means the CURRENT specialisation —
+// `basic_format_context<Out, CharT>` inside `basic_format_context`'s
+// own body. Nowhere else is a bare class-template name a well-formed
+// TYPE argument (a template argument is never a CTAD placeholder), so
+// the pin alone decides: a `Type` Declaration that `is_template` (the
+// primary or a partial specialisation — both carry their own
+// parameters, so the current specialisation is DEPENDENT) at a type
+// parameter's slot is that current specialisation. An instance body
+// never reaches here with the bare name: `materialize_one`'s
+// `InjectedClassNameMap` rewrites it into the synth TemplateId
+// (`Ctx<void*, int>`) before any scan sees it. Binding it as it stands
+// filed `Arg<Ctx>` under a key naming no specialisation at all, and
+// that decoy's body spelled `typename Ctx::char_type` as the primary's
+// unbound alias — `basic_format_arg<basic_format_context>` →
+// `basic_format_parse_context<basic_format_context::char_type>` →
+// `basic_string_view<basic_format_context::char_type, …>`, the 168
+// untyped operands per <format> TU. A full explicit specialisation's
+// Declaration does not `is_template`, so its concrete injected name is
+// left alone. (A bare ALIAS-template name is no type argument either.)
+bool is_dependent_injected_class_name_arg(const Node& param,
+                                          const Node* arg) {
+    if (param.kind != NodeKind::TemplateTypeParam || !arg) return false;
+    const Declaration* d = nullptr;
+    if (arg->kind == NodeKind::NameRef) {
+        d = arg->resolved_decl;
+    } else if (arg->kind == NodeKind::QualifiedName
+               && !arg->children.empty() && arg->children.back()
+               && arg->children.back()->kind == NodeKind::NameRef) {
+        d = arg->resolved_decl ? arg->resolved_decl
+                               : arg->children.back()->resolved_decl;
+    }
+    return d && d->kind == DeclKind::Type && d->is_template;
+}
+
 namespace {
 
 // CB-212: build a PreSpellHook over `st` that reduces alias-template
@@ -166,45 +205,6 @@ bool has_dependent(const Node& subtree) {
         if (has_dependent(*c)) return true;
     }
     return false;
-}
-
-// #1496 family 2 — "is this argument, bound to a TYPE parameter, the
-// injected-class-name of a class template seen from inside that
-// template's own definition?" [temp.local]/1: a class template's name
-// used WITHOUT an argument list is the template itself only as the
-// argument of a template TEMPLATE parameter; everywhere else it is the
-// injected-class-name and means the CURRENT specialisation —
-// `basic_format_context<Out, CharT>` inside `basic_format_context`'s
-// own body. Nowhere else is a bare class-template name a well-formed
-// TYPE argument (a template argument is never a CTAD placeholder), so
-// the pin alone decides: a `Type` Declaration that `is_template` (the
-// primary or a partial specialisation — both carry their own
-// parameters, so the current specialisation is DEPENDENT) at a type
-// parameter's slot is that current specialisation. An instance body
-// never reaches here with the bare name: `materialize_one`'s
-// `InjectedClassNameMap` rewrites it into the synth TemplateId
-// (`Ctx<void*, int>`) before any scan sees it. Binding it as it stands
-// filed `Arg<Ctx>` under a key naming no specialisation at all, and
-// that decoy's body spelled `typename Ctx::char_type` as the primary's
-// unbound alias — `basic_format_arg<basic_format_context>` →
-// `basic_format_parse_context<basic_format_context::char_type>` →
-// `basic_string_view<basic_format_context::char_type, …>`, the 168
-// untyped operands per <format> TU. A full explicit specialisation's
-// Declaration does not `is_template`, so its concrete injected name is
-// left alone. (A bare ALIAS-template name is no type argument either.)
-bool is_dependent_injected_class_name_arg(const Node& param,
-                                          const Node* arg) {
-    if (param.kind != NodeKind::TemplateTypeParam || !arg) return false;
-    const Declaration* d = nullptr;
-    if (arg->kind == NodeKind::NameRef) {
-        d = arg->resolved_decl;
-    } else if (arg->kind == NodeKind::QualifiedName
-               && !arg->children.empty() && arg->children.back()
-               && arg->children.back()->kind == NodeKind::NameRef) {
-        d = arg->resolved_decl ? arg->resolved_decl
-                               : arg->children.back()->resolved_decl;
-    }
-    return d && d->kind == DeclKind::Type && d->is_template;
 }
 
 // True when `t` still contains the bare `auto` placeholder anywhere
@@ -5463,10 +5463,10 @@ thread_local std::vector<semantics::MemberSpecialization> g_member_specs;
 void apply_member_specializations(SymbolTable& st,
                                   const std::string& canonical,
                                   const std::string& bare,
-                                  Node& class_tree,
+                                  NodePtr& class_tree,
                                   std::vector<const Node*>& spliced) {
     if (g_member_specs.empty()) return;
-    if (class_tree.kind != NodeKind::ClassDecl) return;
+    if (!class_tree || class_tree->kind != NodeKind::ClassDecl) return;
     for (const semantics::MemberSpecialization& ms : g_member_specs) {
         if (!ms.qualifier || !ms.def) continue;
         std::string key;
@@ -5476,8 +5476,16 @@ void apply_member_specializations(SymbolTable& st,
         // is the same answer the registry would give.
         if (!spell_with_st(*ms.qualifier, key, st)) continue;
         if (key != canonical && key != bare) continue;
+        if (ms.replaces_class) {
+            NodePtr replacement = deep_copy(*ms.def);
+            replacement->children[0] = std::move(class_tree->children[0]);
+            class_tree = std::move(replacement);
+            spliced.push_back(class_tree.get());
+            continue;
+        }
+
         if (const Node* sp =
-                semantics::splice_member_specialization(class_tree, *ms.def)) {
+                semantics::splice_member_specialization(*class_tree, *ms.def)) {
             spliced.push_back(sp);
         }
     }
@@ -8839,7 +8847,7 @@ Instance* materialize_one(const Node& template_decl,
     // #556: an explicit specialization of one member replaces that
     // member's substituted body before anything downstream sees it.
     inst->explicit_member_specializations.clear();
-    apply_member_specializations(st, canonical, bare_canonical, *inst->tree,
+    apply_member_specializations(st, inst->name, bare_canonical, inst->tree,
                                  inst->explicit_member_specializations);
 
     register_declaration(st, *inst->tree, outer);

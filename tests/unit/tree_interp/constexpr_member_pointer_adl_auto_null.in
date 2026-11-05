@@ -1,0 +1,2 @@
+// #2359
+struct O{int x;};using M=int O::*;namespace A{struct X{};constexpr auto nil(X){return nullptr;}}namespace N{constexpr M nil(...){return &O::x;}template<class T>struct C{static constexpr M p=nil(T{});};}int main(){return N::C<A::X>::p!=&O::x&&N::C<A::X>::p==nullptr?42:50;}

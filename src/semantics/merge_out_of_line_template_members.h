@@ -72,6 +72,7 @@ void merge_out_of_line_template_members(Node& root);
 struct MemberSpecialization {
     const Node* qualifier = nullptr;   // the `C<int>` TemplateId
     const Node* def = nullptr;         // the FuncDef / VarDecl / ClassDecl
+    bool replaces_class = false;      // fully specialized nested class template
 };
 void collect_member_specializations(const Node& root,
                                     std::vector<MemberSpecialization>& out);

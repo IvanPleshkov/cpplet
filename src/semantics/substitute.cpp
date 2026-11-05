@@ -86,7 +86,7 @@ NodePtr walk(const Node& subtree,
              const target::TargetInfo& ti,
              bool in_template_id_head,
              bool parent_is_type_shape,
-             bool& ok);
+             bool& ok, const Node* argument_params = nullptr);
 
 // Type-shape AST node kinds whose children are themselves types
 // (or, in the type-or-name slot variants like `VarDecl::children[0]`,
@@ -198,7 +198,7 @@ NodePtr walk(const Node& subtree,
              const target::TargetInfo& ti,
              bool in_template_id_head,
              bool parent_is_type_shape,
-             bool& ok);
+             bool& ok, const Node* argument_params);
 
 // True when `child_kind` occupies the *body* slot of the function
 // definition `parent_kind` (a plain Block, or a TryStmt for the
@@ -322,7 +322,7 @@ NodePtr walk(const Node& subtree,
              const target::TargetInfo& ti,
              bool in_template_id_head,
              bool parent_is_type_shape,
-             bool& ok) {
+             bool& ok, const Node* argument_params) {
     // C5 / P1306 — `template for (auto x : pack...)` over a bound
     // pack unrolls in place to a Block of iteration sub-Blocks.
     if (subtree.kind == NodeKind::TemplateForStmt) {
@@ -681,8 +681,28 @@ NodePtr walk(const Node& subtree,
         // of a TemplateId (`Box<…>` already names the class; we
         // must not expand the leading `Box` into another
         // TemplateId). Other children get the normal recursion.
+        bool template_template_argument = false;
+        if (argument_params && !argument_params->children.empty()) {
+            const std::size_t last = argument_params->children.size() - 1;
+            const Node* param = argument_params->children[i <= last ? i : last].get();
+            template_template_argument = param
+                && (i <= last || param->is_pack)
+                && param->kind == NodeKind::TemplateTemplateParam;
+        }
         const bool child_in_id_head =
-            subtree_is_template_id && i == 0;
+            (subtree_is_template_id && i == 0) || template_template_argument;
+        // [temp.local]/1: in a template-template argument the injected
+        // name denotes the template, not the current specialization.
+        const Node* child_argument_params = nullptr;
+        if (subtree_is_template_id && i == 1 && !out->children.empty()
+            && out->children[0]) {
+            const Node* head = out->children[0].get();
+            if (head->kind == NodeKind::QualifiedName && !head->children.empty())
+                head = head->children.back().get();
+            const Declaration* decl = head ? head->resolved_decl : nullptr;
+            const Node* td = decl ? decl->template_decl_node : nullptr;
+            if (td && !td->children.empty()) child_argument_params = td->children[0].get();
+        }
         const bool child_parent_is_type_shape =
             subtree_is_type_shape
             || (subtree_is_decl_type_slot && i == 0);
@@ -706,7 +726,7 @@ NodePtr walk(const Node& subtree,
         out->children.push_back(walk(c, mapping, pack_mapping, injected, ti,
                                       child_in_id_head,
                                       child_parent_is_type_shape,
-                                      child_ok));
+                                      child_ok, child_argument_params));
     }
 
     // Fold constant arithmetic NTTP arguments after substitution. A

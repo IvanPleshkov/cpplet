@@ -809,6 +809,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                bool declaration_head = false) {
     Scope* here = current;
     if (Scope* s = st.scope_for(&node)) here = s;
+    if (node.kind == NodeKind::DecltypeExpr && !node.decltype_definition_scope)
+        node.decltype_definition_scope = here;
     // #1660 — entering an enumerator-definition: its initialiser sees
     // only the enumerators before it (restored when this walk returns).
     const EnumeratorInProgress saved_enumerator = g_enumerator_in_progress;
@@ -902,7 +904,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
     if (node.kind == NodeKind::NameRef && !node.resolved_decl) {
         LookupRequest req;
         req.path = {node.text};
-        req.from_scope = here;
+        req.from_scope = node.ordinary_lookup_scope
+            ? const_cast<Scope*>(node.ordinary_lookup_scope) : here;
         req.kind = LookupKind::Ordinary;
         // #798: this NameRef's own TU is the asking TU — more precise
         // than the starting scope, which is 0 (shared) whenever the
@@ -915,6 +918,19 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         LookupResult res =
             lookup_before_enumerator(st, req, lookup(st, req));
         if (res.found_any() && !res.is_ambiguous) {
+            if (!defining && !wrong_scope_for_this_name
+                && !node.ordinary_lookup_scope && res.candidates.size() > 1) {
+                bool namespace_functions = true;
+                for (const Declaration* d : res.candidates) {
+                    if (!d || d->kind != DeclKind::Function || !d->owning_scope
+                        || (d->owning_scope->kind != ScopeKind::Namespace
+                            && d->owning_scope->kind != ScopeKind::Global)) {
+                        namespace_functions = false;
+                        break;
+                    }
+                }
+                if (namespace_functions) node.ordinary_lookup_scope = here;
+            }
             // Dependent flag: every candidate must be dependent for
             // the NameRef to be classified dependent. A mixed set
             // means the call site picks via other context and the

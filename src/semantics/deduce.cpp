@@ -1203,7 +1203,7 @@ const Node* strip_wrappers_and_aliases(const Node* t, SymbolTable& st,
 // non-class step answers null — the caller keeps whatever it had.
 const Declaration* instance_nested_class_decl(
         const Node& qn, SymbolTable& st, const Scope* scope,
-        const InstanceRegistry* registry) {
+        const InstanceRegistry* registry, bool allow_template_leaf = false) {
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
         return nullptr;
     }
@@ -1267,7 +1267,8 @@ const Declaration* instance_nested_class_decl(
         if (!hit) return nullptr;
         const Declaration* next = nullptr;
         for (const Declaration* d : *hit) {
-            if (d && d->kind == DeclKind::Type && !d->is_template
+            if (d && d->kind == DeclKind::Type
+                && (!d->is_template || (allow_template_leaf && i + 1 == qn.children.size()))
                 && d->introduced_scope) {
                 next = d;
                 break;
@@ -1324,6 +1325,13 @@ const Declaration* resolve_class_decl_for_type(
     const Declaration* primary =
         (!t->children.empty() && t->children[0])
             ? class_template_primary(*t->children[0]) : nullptr;
+    // A nested template head names the member template of its concrete
+    // enclosing specialization, not the member of the outer primary.
+    if (!t->children.empty() && t->children[0]
+        && t->children[0]->kind == NodeKind::QualifiedName) {
+        if (const Declaration* nested = instance_nested_class_decl(
+                *t->children[0], st, scope, registry, true)) primary = nested;
+    }
     if (primary && primary->owning_scope
         && primary->owning_scope->kind == ScopeKind::Class) {
         if (const Declaration* instance = class_template_instance_decl(*t, primary))
@@ -2973,6 +2981,7 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
                              const Scope* scope,
                              const InstanceRegistry* registry) {
     if (decltype_expr.kind != NodeKind::DecltypeExpr) return nullptr;
+
     if (decltype_expr.children.size() != 1 || !decltype_expr.children[0]) {
         return nullptr;
     }
@@ -2991,6 +3000,14 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
            && inner->children[0]) {
         inner = inner->children[0].get();
     }
+    // Operator selection needs the lexical ordinary-lookup context. A
+    // copied template body must instead use its substituted pins/scopes.
+    if (!scope && decltype_expr.decltype_definition_scope
+        && !scope_inside_template(decltype_expr.decltype_definition_scope)
+        && (inner->kind == NodeKind::UnaryOp || inner->kind == NodeKind::BinaryOp
+            || inner->kind == NodeKind::PostfixUnaryOp
+            || inner->kind == NodeKind::SubscriptExpr))
+        scope = decltype_expr.decltype_definition_scope;
     // w118 (#2136) — the operand is unevaluated: an unpinned call in
     // it answers through the one unevaluated ranker (see
     // `UnevaluatedOperand`).
@@ -9403,29 +9420,33 @@ bool decltype_operand_may_use_adl(const Node& n, SymbolTable& st,
     if (n.kind == NodeKind::CallExpr && n.children.size() >= 2
         && n.children[0] && n.children[1]) {
         const Node& callee = *n.children[0];
-        const Node* name =
-            callee.kind == NodeKind::NameRef ? &callee
-            : (callee.kind == NodeKind::TemplateId
-               && !callee.children.empty() && callee.children[0]
-               && callee.children[0]->kind == NodeKind::NameRef)
+        const Node* name = callee.kind == NodeKind::NameRef ? &callee
+            : callee.kind == NodeKind::TemplateId && !callee.children.empty()
                 ? callee.children[0].get() : nullptr;
-        // Ordinary lookup at the definition finding NOTHING leaves the
-        // call to ADL alone, and `infer_type`'s call arm asks ADL in
-        // exactly that case (#1283) — its answer is the whole set.
-        bool ordinary_found_any = false;
-        if (name) {
+        if (name && name->kind == NodeKind::NameRef
+            && !is_global_qualified_name(callee)) {
             LookupRequest req;
-            req.path.push_back(name->text);
+            req.path = {name->text};
             req.from_scope = const_cast<Scope*>(scope);
             req.kind = LookupKind::Ordinary;
-            ordinary_found_any = lookup(st, req).found_any();
-        }
-        if (name && ordinary_found_any) {
-            for (const auto& a : n.children[1]->children) {
-                if (a && may_associate(*a)) return true;
+            if (lookup(st, req).found_any()) {
+                for (const auto& a : n.children[1]->children) {
+                    if (a && may_associate(*a)) {
+                        // Enabling a formerly deferred default needs a proof
+                        // of usable parameter initialization as well as the
+                        // full ordinary+ADL selection. Unknown stays deferred.
+                        UnevaluatedPick pick = pick_unevaluated_call(st, callee,
+                            const_cast<Scope*>(scope), *n.children[1], true);
+                        if (!pick.return_type) return true;
+                        break;
+                    }
+                }
             }
         }
-    } else if (n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
+    }
+    // Calls use the full ordinary+ADL unevaluated picker. Only operator
+    // shapes whose shared selection is still undecided need this guard.
+    if (n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
                || n.kind == NodeKind::PostfixUnaryOp
                || n.kind == NodeKind::CommaExpr
                || n.kind == NodeKind::FoldExpr) {
@@ -9503,18 +9524,9 @@ NodePtr substitute_template_param_default(const Node& default_node,
     if (def_scope) {
         bind_zero_arg_calls_at_definition(*sr.tree, def_scope, st);
     }
-    // #2141 R2 — ... but ONLY a default whose calls and operators
-    // cannot reach a candidate by ADL at the point of instantiation. A
-    // dependent unqualified call is looked up at the definition AND by
-    // ADL at the point of instantiation ([temp.dep.candidate]); every
-    // consumer below (the answer from the definition scope, the key
-    // speller's scope-less reduction once `dv<T>()` is bound as a call)
-    // has only the first half, so for `decltype(f(dv<T>()))` with
-    // `T = N::S` it would read the definition's `char f(...)` and never
-    // `long N::f(N::S)` — silently wrong where the unbound tree stayed
-    // loud. Such a default is substituted afresh and left exactly as
-    // before #2141. Asked AFTER the binding, so `dv<double>()` reads as
-    // the call it is (a fundamental `double&&`, no associated entity).
+    // Operators whose complete candidate set is still unknown retain
+    // the conservative refusal. Calls use ordinary lookup plus ADL in
+    // the shared unevaluated picker (#2184).
     if (def_scope
         && decltype_operand_may_use_adl(*sr.tree, st, def_scope,
                                         st.instance_registry())) {

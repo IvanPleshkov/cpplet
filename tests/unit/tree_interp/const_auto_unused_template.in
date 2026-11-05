@@ -1,0 +1,1 @@
+template<class T>struct B{T n=42;int f()const{auto&r=n;r=5;return 50;}};int main(){B<int>b;return b.n;}

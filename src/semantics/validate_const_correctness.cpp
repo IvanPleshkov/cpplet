@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
 #include "semantics/scope.h"
@@ -207,43 +208,20 @@ struct Checker {
 
     void check_mutation(const Node& op, Scope* s, bool in_const_method,
                         const char* verb) const {
+        if (deduced_mutations_only) {
+            if (const Node* name = const_builtin_mutation_target(op, st, s)) {
+                diag.error(loc_of(*name), "cannot " + std::string(verb)
+                    + " const variable '" + std::string(name->text) + "'");
+            }
+            return;
+        }
         const Node* name = target_name(child_at(op, 0), in_const_method);
         if (!name || name->text.empty()) return;
-        // FINAL already has declaration identity, including global and TU
-        // qualification. Do not repeat bare-name lookup under a shadow.
-        const Declaration* d = deduced_mutations_only
-            ? name->resolved_decl : sole(name->text, s);
+        const Declaration* d = sole(name->text, s);
         if (!d || d->kind != DeclKind::Variable) return;
 
         const Node* type = declared_type_of(*d);
         bool is_const = declared_const(type);
-        if (deduced_mutations_only) {
-            // A class RHS can make even `const int& += rhs` an overloaded
-            // nonmember call. Its selected function owns that operation.
-            if (op.resolved_decl
-                && op.resolved_decl->kind == DeclKind::Function) return;
-            // #2182: deduction has supplied the variable's actual type.
-            // Class operators can be const-qualified without modifying their
-            // receiver. Only prove built-in scalar/pointer stores here.
-            is_const = value_category::is_const_qualified_type(type);
-            for (int hops = 0; type && hops != 16; ++hops) {
-                if (type->kind == NodeKind::ReferenceType) {
-                    type = child_at(*type, 0);
-                    // cv on a reference alias is ignored, even when the
-                    // reference is hidden below earlier cv/alias wrappers.
-                    is_const = value_category::is_const_qualified_type(type);
-                } else if (type->kind == NodeKind::QualifiedType) {
-                    type = child_at(*type, 0);
-                } else if (const Node* alias =
-                               value_category::alias_hop_through_pin(type)) {
-                    type = alias;
-                } else {
-                    break;
-                }
-            }
-            if (!type || (type->kind != NodeKind::PointerType
-                          && !concrete_builtin(type))) return;
-        }
         if (is_const) {
             diag.error(loc_of(*name),
                        "cannot " + std::string(verb) + " const variable '"
@@ -254,7 +232,7 @@ struct Checker {
         // member's referent. This also covers by-reference captures in
         // the now correctly const-qualified closure call operator.
         const auto category = value_category::return_type_category(type);
-        if (!deduced_mutations_only && in_const_method && is_data_member(*d)
+        if (in_const_method && is_data_member(*d)
             && member_object_is_const(*d, s)
             && category != value_category::OpCallCategory::LValue
             && category != value_category::OpCallCategory::XValue) {
@@ -489,4 +467,39 @@ void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
                                       Node& root) {
     Checker ck{st, diag, true};
     ck.walk(root, &st.root(), false);
+}
+
+const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
+                                          const Scope* scope) {
+    if ((!is_assignment(op) && !is_inc_dec(op))
+        || (op.resolved_decl && op.resolved_decl->kind == DeclKind::Function))
+        return nullptr;
+    const Node* name = ast_helpers::peel_parens(child_at(op, 0));
+    if (!name || name->kind != NodeKind::NameRef) return nullptr;
+    auto scalar = [](const Node* type, bool& is_const) {
+        is_const = value_category::is_const_qualified_type(type);
+        for (int hops = 0; type && hops != 16; ++hops) {
+            if (type->kind == NodeKind::ReferenceType) {
+                type = child_at(*type, 0);
+                is_const = value_category::is_const_qualified_type(type);
+            } else if (type->kind == NodeKind::QualifiedType) {
+                type = child_at(*type, 0);
+            } else if (const Node* alias = value_category::alias_hop_through_pin(type)) {
+                type = alias;
+            } else break;
+        }
+        return type && (type->kind == NodeKind::PointerType || concrete_builtin(type));
+    };
+    NodePtr type = infer_type(*name, st, scope, st.instance_registry());
+    bool is_const = false;
+    if (!scalar(type.get(), is_const) || !is_const) return nullptr;
+    if (is_assignment(op) && op.punct_id != PunctuatorId::Assign) {
+        const Node* rhs = child_at(op, 1);
+        if (!rhs) return nullptr;
+        NodePtr other = infer_type(*rhs, st, scope, st.instance_registry());
+        bool ignored = false;
+        // A class or enum RHS may supply a free overloaded operator.
+        if (!scalar(other.get(), ignored)) return nullptr;
+    }
+    return name;
 }

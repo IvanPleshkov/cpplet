@@ -1,4 +1,6 @@
+#include "semantics/validate_member_access.h"
 #include "ir/lower_internal.h"
+#include "semantics/validate_const_correctness.h"
 
 #include "ir/arith_conv.h"
 #include "ir/callable_select.h"
@@ -657,6 +659,16 @@ bool Lowerer::reject_invalid_member_pointer_receiver(const Node& application,
     }
     if (!type || type->kind != TypeKind::Struct || !type->class_def) return false;
     const Class* object = type->class_def;
+    const Scope* object_scope = object->ast_back ? st_.scope_for(object->ast_back) : nullptr;
+    const Scope* owner_scope = owner.ast_back ? st_.scope_for(owner.ast_back) : nullptr;
+    if (constexpr_if_depth_ == 0 && object_scope && owner_scope
+        && base_access_provably_invalid(object_scope->owning_decl,
+            owner_scope->owning_decl, current_scope_)) {
+        report_lowering_error(diag_loc(application),
+            "member pointer receiver has an inaccessible or ambiguous base");
+        return true;
+    }
+
     std::vector<const Class*> work{object};
     std::vector<const Class*> seen;
     while (!work.empty()) {
@@ -3485,6 +3497,11 @@ static const Node* peel_ast_type_alias(const Node* ty) {
 // funnel so an unused template member body is not instantiated by this check.
 void Lowerer::check_constexpr_mutation(const IrNode* target, const Node& src) {
     if (!target) return;
+    if (const Node* name = const_builtin_mutation_target(src, st_, current_scope_)) {
+        report_lowering_error(diag_loc(*name), "cannot modify const variable '"
+            + std::string(name->text) + "'");
+        return;
+    }
     if (target->kind == IrKind::GlobalRef && target->global_ref
         && target->global_ref->is_constexpr && target->type) {
         if (target->type->kind == TypeKind::Reference) {

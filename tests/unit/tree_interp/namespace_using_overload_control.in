@@ -1,0 +1,1 @@
+namespace A{int f(double){return 50;}}namespace N{int f(int){return 42;}using A::f;}int main(){return N::f(1);}

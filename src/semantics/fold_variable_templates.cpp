@@ -9,6 +9,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
+#include "semantics/overload.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
@@ -252,6 +253,7 @@ const Node* extract_value_expr(
             // constant (#581); and a CONSTANT one (#2058).
             const Node* probe = constant_static_data_member_decl(*c, mi);
             if (!probe) continue;
+
             if (probe->children.size() < 3) continue;
             const Node& name = *probe->children[1];
             if (name.kind != NodeKind::NameRef
@@ -821,6 +823,9 @@ void collect_templates(const Node& n, TargetMaps& out,
     }
     const bool descend_in_class =
         in_class_body || n.kind == NodeKind::ClassBody;
+    // decltype observes the declared type/category, not an initializer
+    // substituted for the named object (#2357).
+    if (n.kind == NodeKind::DecltypeExpr) return;
     std::string child_prefix = ns_prefix;
     if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
         && n.children[0] && n.children[0]->kind == NodeKind::NameRef
@@ -1477,7 +1482,8 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out, con
         const Node* name_node = nullptr;
         const Node* default_node = nullptr;
         if (p.kind == NodeKind::TemplateTypeParam
-            || p.kind == NodeKind::TemplateNonTypeParam) {
+            || p.kind == NodeKind::TemplateNonTypeParam
+            || p.kind == NodeKind::TemplateTemplateParam) {
             name_node = ast_helpers::template_param_name_node(p);
             default_node = ast_helpers::template_param_default(p);
         }
@@ -1487,6 +1493,8 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out, con
         // entry would be ignored by substitute either way.
         if (!name_node || name_node->kind != NodeKind::NameRef) continue;
         if (i < args.children.size()) {
+            if (is_dependent_injected_class_name_arg(p, args.children[i].get()))
+                return false;
             out[name_node->text] = args.children[i].get();
         } else {
             if (!default_node) return false;
@@ -1514,6 +1522,7 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out, con
                     bound = out_owned->back().get();
                 }
             }
+            if (is_dependent_injected_class_name_arg(p, bound)) return false;
             out[name_node->text] = bound;
         }
     }
@@ -1524,18 +1533,13 @@ bool build_mapping(const Node& tdecl, const Node& tid, SubstitutionMap& out, con
     // common case for traits like `is_constructible_v<T>` instantiated
     // with the single fixed param. CB-204.
     if (has_pack && out_packs && pack_param) {
-        const Node* pack_name_node = nullptr;
-        if (pack_param->kind == NodeKind::TemplateTypeParam
-            && !pack_param->children.empty()) {
-            pack_name_node = pack_param->children[0].get();
-        } else if (pack_param->kind == NodeKind::TemplateNonTypeParam
-                    && pack_param->children.size() >= 2) {
-            pack_name_node = pack_param->children[1].get();
-        }
+        const Node* pack_name_node = ast_helpers::template_param_name_node(*pack_param);
         if (pack_name_node && pack_name_node->kind == NodeKind::NameRef) {
             std::vector<const Node*>& pack_slot =
                 (*out_packs)[pack_name_node->text];
             for (std::size_t k = fixed_params; k < args.children.size(); ++k) {
+                if (is_dependent_injected_class_name_arg(*pack_param, args.children[k].get()))
+                    return false;
                 if (args.children[k]) pack_slot.push_back(args.children[k].get());
             }
         }
@@ -2342,6 +2346,7 @@ NodePtr try_inline_class_member(
     // member. The DeclModifierList wraps `static` / `constexpr`; the
     // wrapped VarDecl owns the init.
     const Node* init = nullptr;
+    const Node* member_type = nullptr;
     bool declared_without_init = false;
     for (const auto& c : cd->children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
@@ -2351,6 +2356,7 @@ NodePtr try_inline_class_member(
             // `constant_static_data_member_decl`.
             const Node* probe = constant_static_data_member_decl(*c, mi);
             if (!probe) continue;
+
             if (probe->children.size() < 2 || !probe->children[1]) continue;
             const Node& name = *probe->children[1];
             if (name.kind != NodeKind::NameRef
@@ -2360,6 +2366,7 @@ NodePtr try_inline_class_member(
                 continue;
             }
             init = probe->children[2].get();
+            member_type = probe->children[0].get();
             break;
         }
         if (init) break;
@@ -2444,6 +2451,36 @@ NodePtr try_inline_class_member(
     }
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
+    // #2359: nullptr_t -> member pointer needs contextual initialization.
+    // A lifted call would instead expose nullptr_t to its consumers. Prove
+    // the source type through the shared ordinary+ADL picker and inference;
+    // retain other initializers' existing fold behavior.
+    if (maps.st && member_type) {
+        SubstitutionResult mt = substitute(*member_type, mapping, pack_map, *maps.ti);
+        const Node* target = mt.tree ? peel_type_alias_chain(mt.tree.get(),
+            *maps.st, nullptr, maps.st->instance_registry()) : nullptr;
+        target = ast_helpers::peel_cv(target);
+        if (target && target->kind == NodeKind::MemberPointerType) {
+            NodePtr expression = deep_copy(*sub.tree);
+            if (expression->kind == NodeKind::CallExpr
+                && expression->children.size() == 2 && expression->children[0]
+                && expression->children[1]) {
+                const Node& callee = *expression->children[0];
+                Scope* from = callee.ordinary_lookup_scope
+                    ? const_cast<Scope*>(callee.ordinary_lookup_scope)
+                    : callee.resolved_decl ? callee.resolved_decl->owning_scope
+                                           : &maps.st->root();
+                UnevaluatedPick pick = pick_unevaluated_call(*maps.st, callee,
+                    from, *expression->children[1]);
+                if (pick.decl && !pick.is_template) expression->resolved_decl = pick.decl;
+            }
+            NodePtr source = infer_type(*expression, *maps.st, nullptr,
+                                        maps.st->instance_registry());
+            const Node* bare = ast_helpers::peel_cv(source.get());
+            if (bare && bare->kind == NodeKind::BuiltinType
+                && bare->keyword_id == KeywordId::Nullptr) return nullptr;
+        }
+    }
     // In-class names — CB-43's `struct radd { using type = rat<…>;
     // static constexpr int num = type::num; };` and #2028–#2030's
     // sibling statics / member aliases: the ONE rewrite shared with
@@ -3010,7 +3047,8 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         : nullptr;
     const bool has_specs =
         primary && !maps.st->specializations_of(primary).empty();
-    if (has_specs && any_dependent_name_ref(*tid.children[1])) {
+    if (has_specs && (any_dependent_name_ref(*tid.children[1])
+        || has_unresolved_decltype_argument(*tid.children[1], maps.st))) {
         return nullptr;
     }
     // Const-fold NTTP args (`fact<(4 - 1)>` → `fact<3>`) before
@@ -3143,6 +3181,9 @@ bool preserves_object_type(const Node* type, int depth = 0) {
 void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
               const std::string& ns_prefix = std::string(),
               bool preserve_objects) {
+    // decltype observes the declared type/category, not an initializer
+    // substituted for the named object (#2357).
+    if (n.kind == NodeKind::DecltypeExpr) return;
     std::string child_prefix = ns_prefix;
     if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
         && n.children[0] && n.children[0]->kind == NodeKind::NameRef

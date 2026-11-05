@@ -1,0 +1,24 @@
+// #2181
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+struct Box {
+    int v;
+    int& operator*() { return v; }
+    const int& operator*() const { return v; }
+    int& get() { return v; }
+    const int& get() const { return v; }
+};
+template<class T> struct H { static int n; };
+template<class T> int H<T>::n = 0;
+int main() {
+    const Box b{42};
+    constexpr bool s0 = same<decltype(b.get()), const int&>::v;  // member call: right
+    constexpr bool s1 = same<decltype(*b), const int&>::v;       // unary operator*: int&
+    if (!s0) return 50;
+    if (!s1) return 51;
+    using R = decltype(*b);
+    if (!same<R, const int&>::v) return 52;
+    H<decltype(*b)>::n = 7;                                     // must be ONE instance
+    if (H<const int&>::n != 7) return 53;
+    return 42;
+}

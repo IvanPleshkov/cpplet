@@ -1,0 +1,1 @@
+struct B{int f(){return 42;}};struct D:B{private:using B::f;};int main(){D d;return d.B::f();}

@@ -1,0 +1,6 @@
+// LOUD (prefix and w112 alike; clang 42): member templates of a class template NESTED in a class template
+// (`O<A>::I<B>`): `i.f(2)` "method not found"; `i = 1` with a member operator= template is not picked and
+// `i.v` then traps "FieldAccess parent is not a struct value".
+template<class A> struct O { template<class B> struct I { long v = 0;
+    template<class C> long f(C c) { return long(c) + long(sizeof(A)) + long(sizeof(B)); } }; };
+int main() { O<int>::I<short> i; if (i.f(2) != 8) return 50; return 42; }

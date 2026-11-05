@@ -47,3 +47,9 @@ void validate_const_correctness(SymbolTable& st, Diagnostics& diag,
 // the root AST, not eagerly materialized instance bodies in the registry.
 void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
                                       Node& root);
+
+struct Scope;
+// A proven builtin mutation of a const scalar/pointer named object.
+// Null means unknown or permitted; class/enum operands may overload it.
+const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
+                                          const Scope* scope);

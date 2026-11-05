@@ -1,4 +1,5 @@
 #include "semantics/constraint.h"
+#include "semantics/validate_const_correctness.h"
 
 #include "parser/ast.h"
 #include "semantics/builtin_kinds.h"
@@ -836,6 +837,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     bool req_undecided = false;
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
+        if (const_builtin_mutation_target(e, st, eval_scope)) return false;
         // CPO-style dispatcher: `obj(arg)` where `obj` is a
         // namespace-scope `inline constexpr` Variable of class type
         // (the customization-point-object shape) is satisfied when

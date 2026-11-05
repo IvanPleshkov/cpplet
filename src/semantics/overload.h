@@ -249,7 +249,9 @@ bool has_object_call_requests(SymbolTable& st);
 // type with the ranker's own deduced bindings substituted, owned by
 // `owned_return`. Null when no type answers without materialising (an
 // `auto` / `decltype` return, a pack, a binding left dependent). An
-// empty pick when there is no single best.
+// empty pick when there is no single best. `require_usable_parameters`
+// additionally requires proven parameter initialization/destruction without
+// materializing bodies; unknown refuses the newly enabled default argument.
 struct UnevaluatedPick {
     const Declaration* decl = nullptr;
     bool is_template = false;
@@ -259,7 +261,8 @@ struct UnevaluatedPick {
 UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
                                       const Node& callee,
                                       Scope* scope,
-                                      const Node& args);
+                                      const Node& args,
+                                      bool require_usable_parameters = false);
 // The member call `member_access(args)`: `hit` is the class scope's
 // same-name set, ranked as `resolve_member_call` ranks it.
 // `min_candidates` (w118 r4): below it the pick is empty; 1 ranks even a
