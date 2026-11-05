@@ -320,25 +320,53 @@ What stays cells in T7a, and the two bridges that exist only until T7e:
   by (block, offset), its member functions run on the cell (a `this` at a
   byte address is translated at entry), and the bytes it covers trap when
   accessed as bytes. The new-expression yields the storage's address, so
-  `new (buf) T == (T*)buf`; inside its member functions `this` is the
-  cell's pointer, so a member function comparing `this` with an outside
-  byte pointer sees them differ. The overlay ends with the object's
+  `new (buf) T == (T*)buf`. Every OTHER address of the object is still the
+  cell's: `this` inside a member function, and `&p->m` for any member,
+  the first one included. So the bridge stops at the object's own
+  address. `(void*)&p->a == (void*)buf` is false (review round 3, c15:
+  51 where g++ says 42). A member function comparing `this` with an
+  outside byte pointer sees them differ. Pointer arithmetic from a member
+  address back into the buffer (`(unsigned char*)&p->in.i - buf`, c01)
+  traps "invalid pointer arithmetic" instead of yielding the offset.
+  Both are the cell model's and end in T7c, when the object's members
+  are bytes at their offsets. The overlay ends with the object's
   lifetime: when its destructor starts ([basic.life]/1.4) — however
   `this` arrives (the storage's address, or the cell's own pointer:
   `p->~T()`, `std::destroy_at`, a virtual destructor) — its bytes read as
   uninitialised and the next write over them retires it; a placement new
   over it reuses the storage ([basic.life]/1.5) and retires it at once.
-  While it LIVES, an access to its bytes sees its object representation:
-  for a trivially copyable class ([class.prop]/1) the cell is encoded into
-  the bytes for the access and a write is decoded back, so memcpy into
-  it, memset and a character store change its members
-  (`t7a_overlay_live_bytes`); any other class traps "not observable yet"
-  (its byte form waits for T7c: `t7a_ub_overlay_nontrivial_*`). Round 1
+  While it LIVES, an access to its bytes sees its object representation.
+  For a trivially copyable class ([class.prop]/1; a deleted copy or move
+  member is not eligible and does not count against it), the cell is
+  encoded into the bytes for the access. A write is decoded back, so
+  memcpy into the object, memset and a character store change its
+  members (`t7a_overlay_live_bytes`). A member whose VALUE bytes are all
+  initialised decodes: for x87 `long double` that is 10 bytes of its 16
+  (i386: 12), and its padding is not consulted. Any other member becomes
+  indeterminate. An invalid representation (a `bool` byte of 2) traps at
+  the write with the codec's own diagnostic
+  (`t7a_ub_overlay_invalid_bool_diagnosed`). After the access, only the
+  members' value bytes go back to uninitialised: a byte the program wrote
+  into the object's padding keeps its value, as memory does
+  (`t7a_overlay_long_double_padding`). Any other class traps "not
+  observable yet", and so does one with a bit-field, a union or a
+  reference member: its byte form waits for T7c
+  (`t7a_ub_overlay_nontrivial_*`, `t7a_ub_bitfield_overlay_bytes_diagnosed`).
+  Review round 2 decoded a bit-field at full width over its neighbours,
+  a silent wrong value. Round 1
   retired a live object on a write, so the next member access read a
   fresh inert cell — the silent wrong value review round 2 found
   (`t7a_placement_storage_reuse`). Releasing the block retires its
   overlays too. A retired overlay's cell is never freed: a stale cell
   pointer stays a guest-level bug.
+- **Byte images of host cells.** memcpy / memset over a local or member
+  class object (a cell, not bytes) runs through a byte IMAGE of it: the
+  same leaf walk as the overlays, the same value-bytes rule on the way
+  back (`t7a_memcpy_host_cells`, `t7a_overlay_long_double_padding`). A
+  class the walk refuses (polymorphic, a union, a bit-field, a virtual
+  base, a reference member) traps "memcpy / memset over an object the
+  executor cannot view as bytes yet"
+  (`t7a_ub_bitfield_cell_memcpy_diagnosed`).
 - **Not bridged: a character VIEW of a host cell.** `((char*)&local)[i]`
   still steps cells (#2064): reading past the first cell of a local walks
   the host buffer exactly as on main (exit 139 on the review's probes
@@ -535,6 +563,24 @@ the sanitizers flag where they can):
 | `t7a_ub_delete_mismatch_diagnosed` | `delete` of `new[]` (ASan: alloc-dealloc-mismatch) |
 | `t7a_ub_double_delete_diagnosed` | (ASan: double-free) |
 | `t7a_ub_ptr_diff_alloc_diagnosed` | `b - a` across allocations |
+
+Added by the review rounds (same contract):
+
+| test | pins |
+|---|---|
+| `t7a_cell_pointer_in_bytes`, `t7a_memcpy_host_cells` | the cell-proxy bridge, memcpy of host-cell objects (§1.11) |
+| `t7a_heap_first_fit_quarantine`, `t7a_ub_uaf_reused_address_diagnosed`, `t7a_ub_uaf_exposed_quarantine_diagnosed` | first fit, and the quarantine that keeps a freed address from being reused at once |
+| `t7a_std_value_init` | `make_unique<T[]>` and the std value-initialising paths |
+| `t7a_ub_write_string_literal_diagnosed`, `t7a_ub_read_code_as_data_diagnosed`, `t7a_ub_memcpy_keeps_uninit_diagnosed`, `t7a_ub_long_double_padding_diagnosed` | read-only literals, the code space, uninitialised bytes carried by memcpy, x87 padding never read |
+| `t7a_placement_storage_reuse`, `t7a_overlay_live_bytes`, `t7a_ub_overlay_*_diagnosed` | the overlay lifetime: a live trivially copyable object's bytes are its members, a destructor ends it on every path, placement retires it, a non-trivially-copyable one traps |
+| `t7a_overlay_long_double_padding` (round 3) | memcpy into a `long double` member of a placed object, of a local struct, of a local scalar (value bytes, not `sizeof`); a write into a live object's padding kept; a deleted copy constructor beside a defaulted move is trivially copyable |
+| `t7a_ub_bitfield_overlay_bytes_diagnosed`, `t7a_ub_bitfield_cell_memcpy_diagnosed` (round 3) | a bit-field class has no byte form before T7c, on both byte-image paths (round 2: 90 / 70 where g++ says 95 / 79) |
+| `t7a_ub_overlay_invalid_bool_diagnosed` (round 3) | an invalid `bool` written into a live object reports itself, not "indeterminate" |
+| `t7a_ub_overlay_member_bytes_after_dtor_diagnosed` (round 3) | after `p->~P()` the member bytes an access spilled read as uninitialised (mutant M17) |
+
+`__is_trivially_copyable` itself misclassifies three shapes the byte path
+gets right (a deleted copy constructor, a member's user destructor, a user
+copy assignment): #2376, with #913.
 
 Found on the way and fixed here: std/vector redeclared the `std::hash`
 primary with two parameters, which under `--program` captured

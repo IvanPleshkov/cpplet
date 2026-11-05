@@ -1,0 +1,3 @@
+cpplet: cps-interp: memcpy / memset over an object the executor cannot view as bytes yet (a polymorphic class, a union, a bit-field, a virtual base or a reference member: #2300 T7c) (near 21:9)
+  #0 memcpy called from 10:5
+  #1 main called from <entry>

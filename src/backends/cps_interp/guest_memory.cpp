@@ -13,16 +13,6 @@ namespace ir {
 
 namespace {
 
-std::string hex_addr(std::uint64_t v) {
-    static const char* d = "0123456789abcdef";
-    std::string s;
-    do {
-        s.insert(s.begin(), d[v & 15]);
-        v >>= 4;
-    } while (v != 0);
-    return "0x" + s;
-}
-
 bool is_fn_pointer(TypePtr t) {
     return t && t->kind == TypeKind::Pointer && t->pointee
            && t->pointee->kind == TypeKind::Function;
@@ -163,8 +153,9 @@ public:
                 undo();
                 fail("the bytes of a class object placed in byte storage are "
                      "not observable yet (#2300 T7c: classes become bytes; "
-                     "only a trivially copyable class has a byte form before "
-                     "that)");
+                     "before that only a trivially copyable class without a "
+                     "bit-field, union, virtual function, virtual base or "
+                     "reference member has a byte form)");
             }
             for (const GuestMemory::CellLeaf& l : sp.leaves) {
                 if (l.cell->is_indeterminate()) continue;
@@ -173,50 +164,47 @@ public:
             spills_.push_back(sp);
         }
     }
-    ~OverlayAccess() { finish(); }
+    // The access is done: undo the spill (the cells stay the authority).
+    ~OverlayAccess() { undo(); }
+    // A WRITE completed: decode every spilled object's leaves back into
+    // its cells. A leaf without all its VALUE bytes initialised becomes
+    // indeterminate (copied from uninitialised bytes); any other decode
+    // failure — an invalid `bool` representation — is the program's error
+    // and is reported as such.
+    void commit(const FailFn& fail) {
+        if (!write_) return;
+        for (const Spill& sp : spills_) {
+            for (const GuestMemory::CellLeaf& l : sp.leaves) {
+                const std::uint64_t lo = sp.off + static_cast<std::uint64_t>(l.off);
+                if (b_.range_init(lo, gm_.value_bytes(l.type))) {
+                    Value v = gm_.decode(b_, lo, l.type, fail);
+                    v.type = l.type;
+                    *l.cell = std::move(v);
+                } else {
+                    l.cell->set_indeterminate(true);
+                }
+            }
+        }
+    }
 
 private:
     struct Spill {
         std::uint64_t off = 0, size = 0;
         std::vector<GuestMemory::CellLeaf> leaves;
     };
+    // Only the LEAVES' value bytes go back to uninitialised: padding the
+    // program wrote while the object lived keeps its bytes, as memory does
+    // (a padding byte is no part of the value, [basic.types.general]/4).
     void undo() {
         for (const Spill& sp : spills_) {
-            b_.set_init(sp.off, sp.size, false);
-            b_.clear_prov(sp.off, sp.size);
-        }
-        spills_.clear();
-    }
-    void finish() {
-        if (write_) {
-            const FailFn& nofail = no_fail();
-            for (const Spill& sp : spills_) {
-                for (const GuestMemory::CellLeaf& l : sp.leaves) {
-                    const std::uint64_t lo = sp.off + static_cast<std::uint64_t>(l.off);
-                    const std::uint64_t ls = static_cast<std::uint64_t>(
-                        type_byte_size(gm_.tg_, l.type));
-                    bool ok = false;
-                    if (b_.range_init(lo, ls)) {
-                        try {
-                            Value v = gm_.decode(b_, lo, l.type, nofail);
-                            v.type = l.type;
-                            *l.cell = std::move(v);
-                            ok = true;
-                        } catch (...) {
-                            ok = false;   // an invalid bool, say
-                        }
-                    }
-                    if (!ok) l.cell->set_indeterminate(true);
-                }
+            for (const GuestMemory::CellLeaf& l : sp.leaves) {
+                const std::uint64_t lo = sp.off + static_cast<std::uint64_t>(l.off);
+                const std::uint64_t vb = gm_.value_bytes(l.type);
+                b_.set_init(lo, vb, false);
+                b_.clear_prov(lo, vb);
             }
         }
-        undo();
-    }
-    static const FailFn& no_fail() {
-        static const FailFn f = [](const std::string& m) {
-            throw std::runtime_error(m);
-        };
-        return f;
+        spills_.clear();
     }
     GuestMemory& gm_;
     mem::Block& b_;
@@ -387,6 +375,7 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
     const mem::Resolved r = resolve(at, size, align, mem::Access::Write, fail);
     OverlayAccess oa(*this, *r.block, r.off, size, true, fail);
     encode(*r.block, r.off, t, v, fail);
+    oa.commit(fail);
 }
 
 void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
@@ -507,6 +496,7 @@ void GuestMemory::fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
     for (std::uint64_t i = 0; i < n; ++i) b.bytes[r.off + i] = byte;
     b.set_init(r.off, n, true);
     b.clear_prov(r.off, n);
+    oa.commit(fail);
 }
 
 void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
@@ -517,6 +507,7 @@ void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
     OverlayAccess src_access(*this, *s.block, s.off, n, false, fail);
     OverlayAccess dst_access(*this, *d.block, d.off, n, true, fail);
     copy_blocks(*d.block, d.off, *s.block, s.off, n);
+    dst_access.commit(fail);
 }
 
 void GuestMemory::copy_in(GuestAddr dst, const mem::Block& sb,
@@ -526,6 +517,7 @@ void GuestMemory::copy_in(GuestAddr dst, const mem::Block& sb,
     const mem::Resolved d = resolve(dst, n, 1, mem::Access::Write, fail);
     OverlayAccess dst_access(*this, *d.block, d.off, n, true, fail);
     copy_blocks(*d.block, d.off, sb, soff, n);
+    dst_access.commit(fail);
 }
 
 void GuestMemory::copy_out(mem::Block& db, std::uint64_t doff, GuestAddr src,
@@ -598,9 +590,13 @@ bool GuestMemory::flatten(Value* cell, TypePtr t, std::int64_t off,
                 // Not user-provided: minted by the synthesis (an
                 // implicit member carries the class's own AST node, or
                 // the `implicitly_declared` stamp), or defaulted.
+                // A DELETED member is not eligible ([special]/6,
+                // [class.prop]/1): `M(const M&) = delete` beside a
+                // defaulted move leaves M trivially copyable.
                 if (!m || m->owning_class != c || m->implicitly_declared
                     || (m->ast_back && m->ast_back == c->ast_back)
-                    || detail::callable_select::is_explicitly_defaulted(m))
+                    || detail::callable_select::is_explicitly_defaulted(m)
+                    || detail::callable_select::is_deleted_function(m))
                     continue;
                 if (m->is_destructor) return false;
                 const bool ctor = m->is_constructor;
@@ -617,6 +613,10 @@ bool GuestMemory::flatten(Value* cell, TypePtr t, std::int64_t off,
         for (std::size_t i = 0; i < c->fields.size(); ++i) {
             if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0)
                 return false;
+            // A bit-field shares its allocation unit with its neighbours:
+            // a byte image of it is T7c's (a leaf per field would overlap
+            // them at full width).
+            if (c->fields[i].bit_width >= 0) return false;
             const std::int64_t fo = field_byte_offset(tg_, c, i);
             TypePtr ft = c->fields[i].type;
             if (fo < 0 || !ft || ft->kind == TypeKind::Reference) return false;
@@ -632,6 +632,12 @@ bool GuestMemory::flatten(Value* cell, TypePtr t, std::int64_t off,
     l.off = off;
     out.push_back(l);
     return true;
+}
+
+std::uint64_t GuestMemory::value_bytes(TypePtr t) const {
+    if (t && t->kind == TypeKind::Float)
+        return ::target::format_width_bits(tg_.info.float_format(t->float_.kind)) / 8;
+    return static_cast<std::uint64_t>(type_byte_size(tg_, t));
 }
 
 mem::Block GuestMemory::scratch(std::uint64_t size) const {
@@ -675,6 +681,7 @@ void GuestMemory::write_byte(GuestAddr at, std::uint8_t byte,
     r.block->bytes[r.off] = byte;
     r.block->set_init(r.off, 1, true);
     r.block->clear_prov(r.off, 1);
+    oa.commit(fail);
 }
 
 mem::Block* GuestMemory::block_for(GuestAddr at) const {

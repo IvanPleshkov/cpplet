@@ -1,0 +1,12 @@
+// #2300 T7a review round 3 — memcpy between two LOCAL objects with bit-fields
+// (host cells, copied through their byte images): refused loudly for the
+// same reason (round 2: g++ 79, cpplet 70).
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <cstring>
+struct B { unsigned a : 3; unsigned b : 5; unsigned c : 8; };
+int main() {
+    B p{1, 2, 3};
+    B q{5, 6, 7};
+    std::memcpy(&p, &q, sizeof(B));
+    return p.b == 6 ? 42 : 50;
+}

@@ -121,7 +121,8 @@ public:
     // ---- byte images of host-cell objects ------------------------------
     // The scalar leaves of a cell object at their target-layout offsets
     // (arrays, and classes with no virtual function, virtual base, union
-    // or reference member). `trivially_copyable`: also refuse a class
+    // or reference member, and no bit-field: a bit-field's byte form is
+    // T7c's). `trivially_copyable`: also refuse a class
     // with a user-provided destructor, copy / move constructor or
     // assignment ([class.prop]/1) — what a byte write into a LIVE object
     // requires.
@@ -132,6 +133,9 @@ public:
     };
     bool flatten(Value* cell, TypePtr t, std::int64_t off,
                  std::vector<CellLeaf>& out, bool trivially_copyable) const;
+    // The VALUE bytes of a scalar of type `t`: its size, except a floating
+    // format's padding (x87's 10 bytes of a 16- or 12-byte object).
+    std::uint64_t value_bytes(TypePtr t) const;
     // A host-side scratch block (not in the address space) of `size`
     // bytes, every byte uninitialised: the byte image of a cell object.
     mem::Block scratch(std::uint64_t size) const;

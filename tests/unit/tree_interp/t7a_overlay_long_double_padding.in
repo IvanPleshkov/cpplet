@@ -1,0 +1,50 @@
+// #2300 T7a review round 3 — byte images and padding.
+// (1) memcpy into a `long double` member of a live placed object, of a
+//     local struct, of a local `long double`: x87 occupies 10 of its 16
+//     (i386: 12) bytes, the rest is padding, so the value is whole when
+//     its VALUE bytes are (round 2 tested `sizeof` bytes and called it
+//     indeterminate).
+// (2) a byte written into a live object's PADDING keeps its value, as
+//     memory does (round 2 cleared it with the spill).
+// (3) a class whose copy constructor is deleted beside a defaulted move
+//     is trivially copyable ([class.prop]/1: a deleted member is not
+//     eligible), so its bytes are writable.
+// g++ / clang (-m64, -m32): 42.
+#include <new>
+#include <cstring>
+struct L { long double x; int k; };
+struct S { char c; int i; };
+struct M {
+    int v;
+    M() = default;
+    M(const M&) = delete;
+    M(M&&) = default;
+    M& operator=(const M&) = default;
+    M& operator=(M&&) = default;
+};
+int main() {
+    unsigned char* buf = new unsigned char[sizeof(L)];
+    L* p = new (buf) L{1.0L, 2};
+    L q{3.0L, 4};
+    std::memcpy(p, &q, sizeof(L));
+    if (p->x != 3.0L || p->k != 4) return 50;      // 50: placed object
+    L a{1.0L, 2};
+    std::memcpy(&a, &q, sizeof(L));
+    if (a.x != 3.0L || a.k != 4) return 51;        // 51: local struct
+    long double y = 0, z = 5.0L;
+    std::memcpy(&y, &z, sizeof y);
+    if (y != 5.0L) return 52;                      // 52: local scalar
+    unsigned char* sb = new unsigned char[sizeof(S)];
+    S* s = new (sb) S{'a', 7};
+    sb[1] = 9;                                     // padding of a live S
+    if (sb[1] != 9) return 53;                     // 53: padding kept
+    if (s->c != 'a' || s->i != 7) return 54;       // 54: members intact
+    unsigned char* mb = new unsigned char[sizeof(M)];
+    M* m = new (mb) M;
+    m->v = 1;
+    int nv = 4;
+    std::memcpy(m, &nv, sizeof nv);
+    if (m->v != 4) return 55;                      // 55: trivially copyable
+    delete[] mb; delete[] sb; delete[] buf;
+    return 42;
+}

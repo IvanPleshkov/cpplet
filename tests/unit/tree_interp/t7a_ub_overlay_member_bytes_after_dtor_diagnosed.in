@@ -1,0 +1,14 @@
+// #2300 T7a review round 3 — a member's byte read after the object's
+// destructor: the bytes an access spilled the object into go back to
+// uninitialised when the access ends, so after `~P()` nothing of the dead
+// object can be read (mutant M17: stale member bytes outlive it).
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <new>
+struct P { int a; int b; };
+int main() {
+    unsigned char* buf = new unsigned char[sizeof(P)];
+    P* p = new (buf) P{1, 2};
+    if (buf[0] != 1) return 50;    // a live object's byte
+    p->~P();
+    return buf[0];                 // the dead object's byte
+}

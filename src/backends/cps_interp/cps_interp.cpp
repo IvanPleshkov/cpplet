@@ -4448,8 +4448,8 @@ private:
         img.size = t ? type_byte_size(module_->target, t) : -1;
         if (img.size <= 0 || !gmem().flatten(root, t, 0, img.leaves, false))
             boom("memcpy / memset over an object the executor cannot view as "
-                 "bytes yet (a polymorphic class, a union, a virtual base or "
-                 "a reference member: #2300 T7c)");
+                 "bytes yet (a polymorphic class, a union, a bit-field, a "
+                 "virtual base or a reference member: #2300 T7c)");
         img.block = gmem().scratch(static_cast<std::uint64_t>(img.size));
         const FailFn& fail = boom_fail();
         for (const GuestMemory::CellLeaf& l : img.leaves) {
@@ -4465,8 +4465,9 @@ private:
         for (const GuestMemory::CellLeaf& l : img.leaves) {
             const std::int64_t ls = type_byte_size(module_->target, l.type);
             if (l.off + ls <= lo || l.off >= hi) continue;
+            // Its VALUE bytes (an x87 long double's padding is none).
             if (img.block.range_init(static_cast<std::uint64_t>(l.off),
-                                     static_cast<std::uint64_t>(ls))) {
+                                     gmem().value_bytes(l.type))) {
                 Value v = gmem().decode(img.block, static_cast<std::uint64_t>(l.off),
                                         l.type, fail);
                 v.type = l.type;
