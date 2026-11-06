@@ -5125,20 +5125,6 @@ private:
             gmem().write_image(t, g, *img, len, fail);
             return;
         }
-        // The coroutine lowering's convention (lower_coroutines.cpp, and
-        // `pass_arg`'s note): the frame POINTER passed where a
-        // `std::coroutine_handle` is taken — a class whose one member is
-        // that pointer. Its object is the pointer stored in that member.
-        if ((std::holds_alternative<Value*>(v.payload) || is_gptr(v))
-            && t->class_def && t->class_def->fields.size() == 1
-            && t->class_def->fields[0].type
-            && t->class_def->fields[0].type->kind == TypeKind::Pointer) {
-            Place fp = field_place_bytes(g, t->class_def, 0, nullptr);
-            Value pv = v;
-            pv.type = t->class_def->fields[0].type;
-            store_place(fp, std::move(pv));
-            return;
-        }
         if (!holds_list(v.payload))
             boom("internal: a " + render_type_or_unknown(v.type)
                  + " value (not an object) stored into an object of type "

@@ -1050,11 +1050,13 @@
     (Local __tmp_0 (Struct std::suspend_never))
     (Local __tmp_1 (Bool))
     (Local __tmp_2 (Struct std::suspend_never))
-    (Local __tmp_3 (Struct std::suspend_never))
+    (Local __tmp_3 (Struct std::coroutine_handle<void>))
     (Local __tmp_4 (Struct std::suspend_never))
-    (Local __tmp_5 (Bool))
-    (Local __tmp_6 (Struct std::suspend_never))
+    (Local __tmp_5 (Struct std::suspend_never))
+    (Local __tmp_6 (Bool))
     (Local __tmp_7 (Struct std::suspend_never))
+    (Local __tmp_8 (Struct std::coroutine_handle<void>))
+    (Local __tmp_9 (Struct std::suspend_never))
     (Body
       (Block
         (If
@@ -1126,9 +1128,20 @@
                             (UnaryOp Deref
                               (LValueToRValue
                                 (VarRef __frame))))))))
-                  (LValueToRValue
-                    (VarRef __frame))))
+                  (ExprBlock
+                    (VarDecl __tmp_3)
+                    (ExprStmt
+                      (Call std::coroutine_handle<void>
+                        (UnaryOp AddrOf
+                          (VarRef __tmp_3))
+                        (LValueToRValue
+                          (VarRef __frame))))
+                    (VarRef __tmp_3))))
               (Cleanup
+                (ExprStmt
+                  (Call ~std::coroutine_handle<void>
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_3))))
                 (ExprStmt
                   (Call ~suspend_never
                     (UnaryOp AddrOf
@@ -1151,7 +1164,7 @@
             (ExprStmt
               (Call ~suspend_never
                 (UnaryOp AddrOf
-                  (VarRef __tmp_3))))))
+                  (VarRef __tmp_4))))))
         (Block
           (ExprStmt
             (Call return_void
@@ -1190,9 +1203,9 @@
                 (ExprStmt
                   (Call ~suspend_never
                     (UnaryOp AddrOf
-                      (VarRef __tmp_4))))))
+                      (VarRef __tmp_5))))))
             (LValueToRValue
-              (VarRef __tmp_5)))
+              (VarRef __tmp_6)))
           (Block
             (ExprStmt
               (Assign
@@ -1213,13 +1226,24 @@
                             (UnaryOp Deref
                               (LValueToRValue
                                 (VarRef __frame))))))))
-                  (LValueToRValue
-                    (VarRef __frame))))
+                  (ExprBlock
+                    (VarDecl __tmp_8)
+                    (ExprStmt
+                      (Call std::coroutine_handle<void>
+                        (UnaryOp AddrOf
+                          (VarRef __tmp_8))
+                        (LValueToRValue
+                          (VarRef __frame))))
+                    (VarRef __tmp_8))))
               (Cleanup
+                (ExprStmt
+                  (Call ~std::coroutine_handle<void>
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_8))))
                 (ExprStmt
                   (Call ~suspend_never
                     (UnaryOp AddrOf
-                      (VarRef __tmp_6))))))
+                      (VarRef __tmp_7))))))
             (Return)))
         (Label __coro_resume_2
           (Block))
@@ -1238,7 +1262,7 @@
             (ExprStmt
               (Call ~suspend_never
                 (UnaryOp AddrOf
-                  (VarRef __tmp_7)))))))))
+                  (VarRef __tmp_9)))))))))
   (Function foo
     (Returns (Struct task<int>))
     (Local __frame (Pointer (Struct __CoroFrame_foo)))

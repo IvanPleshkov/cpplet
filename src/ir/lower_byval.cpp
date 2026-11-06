@@ -735,14 +735,16 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
         TypePtr at = arg->type;
         if (at->kind == TypeKind::Reference) at = at->pointee;
         //
-        // Arithmetic operands only: a POINTER at a class parameter is
-        // the coroutine lowering's own convention (lower_coroutines
-        // hands the frame pointer to `coroutine_handle<void>`, a class
-        // whose one field IS that pointer), so it is not provably a
-        // missed conversion here.
+        // A POINTER too (#2300 T7c review r1): the coroutine lowering's
+        // frame pointer at `coroutine_handle<void>` used to arrive here
+        // raw, and the executor stored it into "the class's one pointer
+        // member" by guesswork; `convert_arg_via_ctor` now applies the
+        // `coroutine_handle(void*)` constructor, so a pointer still at
+        // a class parameter here is a missed conversion like any other.
         if (pc && pc->kind == TypeKind::Struct && pc->class_def && at
             && (at->kind == TypeKind::Int || at->kind == TypeKind::Bool
-                || at->kind == TypeKind::Float)) {
+                || at->kind == TypeKind::Float
+                || at->kind == TypeKind::Pointer)) {
             return placeholder(src, "no conversion from "
                                         + spell_ir_type_for_reason(at)
                                         + " to "

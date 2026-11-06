@@ -1,0 +1,30 @@
+// #2300 T7c review r1 — a pointer argument at a by-value class parameter
+// reaches it through the class's converting constructor: `int*` →
+// `void*` ([conv.ptr]/2) and then `H(void*)` ([over.ics.user]). Before,
+// the raw pointer reached the class slot and the executor guessed that
+// it was meant for "the class's one pointer member" — right here only by
+// luck, and wrong for `K`, whose constructor does more than store it.
+struct H {
+    void* p = nullptr;
+    H() = default;
+    H(void* q) : p(q) {}
+};
+struct K {
+    void* p = nullptr;
+    int tag = 0;
+    K(void* q) : p(q), tag(7) {}
+};
+int f(H h) { return h.p != nullptr ? 1 : 0; }
+int g(K k) { return k.tag; }
+const void* addr(H h) { return h.p; }
+int x;
+double d;
+int main() {
+    if (f(&x) != 1) return 50;
+    if (addr(&x) != &x) return 51;
+    if (addr(&d) != &d) return 52;
+    if (g(&x) != 7) return 53;
+    int* np = nullptr;
+    if (f(np) != 0) return 54;
+    return 42;
+}

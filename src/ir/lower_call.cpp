@@ -5565,12 +5565,15 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                ? cand->params[1]->type
                                : TypePtr{};
     // A pointer argument only feeds a ctor taking that EXACT pointer
-    // type (`const char*` → `basic_string(const CharT*)`). Pointer
-    // conversions are excluded, so a catch-all `C(void*)` ctor can't
-    // swallow every unrelated pointer: cpplet's coroutine desugaring
-    // hands `await_suspend(coroutine_handle<>)` the raw frame pointer,
-    // and turning that into a real handle here is a separate,
-    // Tree-IR-golden-visible change.
+    // type (`const char*` → `basic_string(const CharT*)`), or `void*`
+    // from a pointer to an OBJECT type ([conv.ptr]/2, #2300 T7c review
+    // r1): `H(void*)` IS the converting constructor of `f(&x)` at an
+    // `H` parameter, and cpplet's coroutine desugaring hands
+    // `await_suspend(coroutine_handle<>)` the frame pointer, which
+    // `coroutine_handle(void*)` turns into a real handle object here.
+    // Before, the raw pointer reached the class slot and the executor
+    // guessed — "a class whose one member is a pointer" — what it
+    // meant. Other pointer conversions (derived → base) stay excluded.
     //
     // #801 — a NULL POINTER CONSTANT is the standing exception. The
     // `nullptr` literal lowers to `NullPtrConst` typed `Pointer(Void)`
@@ -5607,7 +5610,10 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         if (pp && pp->kind == TypeKind::Reference) pp = pp->pointee;
         const bool function_conversion = pp && pp->kind == TypeKind::Pointer
             && function_pointer_type_compatible(probe_t->pointee, pp->pointee);
-        if (pp != probe_t && !function_conversion
+        const bool to_void_ptr = pp && pp->kind == TypeKind::Pointer
+            && pp->pointee && pp->pointee->kind == TypeKind::Void
+            && probe_t->pointee && probe_t->pointee->kind != TypeKind::Function;
+        if (pp != probe_t && !function_conversion && !to_void_ptr
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {
             return false;
         }
