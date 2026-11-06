@@ -331,8 +331,12 @@ host cell (§1.11). What landed of the list below:
   / `const_cast`, the same address); a handler `catch (B*)` receiving a
   thrown `C*` is adjusted by the executor at the match ([except.handle]/3,
   a run-time conversion; `catch (B* const&)` binds a converted temporary
-  the exception object owns, `catch (void*)` matches, `catch (B*&)` takes
-  no conversion — review r2). A GLVALUE source (`Reference(Pointer C)`:
+  the exception object owns and retires (never frees) with it,
+  `catch (void*)` matches, a reference to a non-const pointer — `B*&`, or
+  the same type through an alias, decided on the resolved type — takes no
+  conversion: review r2/r3). A pointer comparison or difference reads a
+  glvalue operand (`B*& == C*&`, `const T&` template operands) before
+  converting (review r3). A GLVALUE source (`Reference(Pointer C)`:
   a forwarded `U&&`, `std::forward`) is READ before it is converted
   (`detail::referent_value`, [conv.lval]), and a reference to `B*` bound
   to a `C*` glvalue binds a temporary `B*` (`bind_converted_temporary`,
@@ -1140,6 +1144,15 @@ Review round 2 (the last column is the r1 head, 83137bae):
 | `target_t7c_base_adjust_glvalue_sources` | a `C*` GLVALUE into a `B*`: a forwarded `U&&` member init (S6), `B* const&` from a `C*` lvalue / forwarded `C*&&` (a temporary), a forwarded pack into `initializer_list<B*>` (S4), a forwarded call (S5), an aggregate element from a forwarded `int*&&` (S8); `catch (B* const&)`, `catch (void*)`, `catch (const B*)`, a rethrow keeping the `C*` | 50 |
 | `t7c_base_adjust_std_forwarding` | `make_pair` into `pair<B*, int>` (S1), `make_tuple` into `tuple<B*>` (S2: std::tuple's converting constructors), `map::emplace` (S3), `vector::push_back` / `emplace_back` | 50 |
 | `t7c_ub_bitfield_unwritten_low_bits_diagnosed` | per-bit init the other way round: the high bits written, the low field read (Y2) | trap (correct already; the Y2 mutant survived every test) |
+
+Review round 3 (the last column is the r2 head, 462cd03a):
+
+| test | pins | r2 head |
+|---|---|---|
+| `t7c_base_adjust_compare_glvalues` | `==` / `!=` / `<` … / `-` with a glvalue pointer operand: `B*& == C*&`, a `const T&` template, `std::find` / `std::count` of a `C*` in a `vector<B*>`, a by-reference lambda capture (42 under g++ / clang++ -m64 / -m32) | 50 |
+| `t7c_catch_pointer_handler_forms` | `B*&`, `BP&`, `RR` (aliases) refuse a thrown `C*`; `const BP&`, `BP const&`, an alias of `B* const&`, `B* volatile const&`, `C*&` match (g++ / clang: 50 — they match `B*&`, against /3.3's text) | 51 |
+| `t7c_ub_catch_cref_temporary_after_handler_diagnosed` | the `catch (B* const&)` temporary read after the handler traps (was a host use-after-free) | null-deref trap |
+| `std/tuple/converting_ctors` | std::tuple's converting constructors construct the elements (copying / moving), the element-wise constructor too; `tuple<B*>` from `tuple<C*>` (constraint enforcement and conditional explicit: #2397) | 1 (rejected) |
 
 `target_t7c_zero_init_padding`'s copy check copies the object
 representation byte by byte (`P b = a;` is memberwise,

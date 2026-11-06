@@ -1,0 +1,53 @@
+// #2300 T7c review r2/r3: std::tuple's converting constructors
+// ([tuple.cnstr]/19-26) CONSTRUCT each element from the corresponding
+// source element — never default-construct and assign — copying from a
+// `const tuple<U...>&` and moving from a `tuple<U...>&&`, and a
+// one-element tuple's constructor leaves the element-wise / copy
+// constructors to their cases. `tuple<B*>` from `tuple<C*>` converts the
+// pointer to the base subobject. g++ / clang++: 42.
+//
+// Not pinned yet (#2397): the constraints are not enforced by
+// `is_constructible` or an implicit conversion, and the constructors are
+// not conditionally explicit.
+#include <tuple>
+#include <utility>
+int dflt = 0, conv = 0, moved = 0;
+struct Cnt {
+    int v;
+    Cnt() : v(0) { ++dflt; }
+    Cnt(int x) : v(x) { ++conv; }
+};
+struct Mv {
+    int v = 0;
+    Mv(int x) : v(x) {}
+    Mv(Mv&& o) : v(o.v) { o.v = -1; ++moved; }
+};
+struct Sink {
+    int v = 0;
+    Sink(Mv&& m) : v(m.v) { m.v = -2; }
+    Sink(const Mv& m) : v(m.v + 100) {}
+};
+struct Ex { int v = 0; explicit Ex(int x) : v(x) {} Ex() = default; };
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+C gc;
+int main() {
+    std::tuple<int> ti(5);
+    std::tuple<Cnt> tc = ti;
+    if (std::get<0>(tc).v != 5 || dflt != 0 || conv != 1) return 50;
+    std::tuple<long, double> tld = std::tuple<int, float>(7, 1.5f);
+    if (std::get<0>(tld) != 7 || std::get<1>(tld) != 1.5) return 51;
+    std::tuple<Mv> tm(3);
+    std::tuple<Sink> ts(tm);                       // const Mv& -> copy
+    if (std::get<0>(ts).v != 103 || std::get<0>(tm).v != 3) return 52;
+    std::tuple<Sink> ts2(std::move(tm));           // Mv&& -> move
+    if (std::get<0>(ts2).v != 3 || std::get<0>(tm).v != -2) return 53;
+    std::tuple<Ex> te(std::tuple<int>(7));         // direct: explicit is fine
+    if (std::get<0>(te).v != 7) return 54;
+    std::tuple<B*> tb = std::make_tuple(&gc);
+    if (std::get<0>(tb)->b != 2) return 55;
+    std::tuple<int> copy = ti;                     // same type: the copy ctor
+    if (std::get<0>(copy) != 5) return 56;
+    return 42;
+}
