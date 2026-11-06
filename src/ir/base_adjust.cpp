@@ -143,6 +143,23 @@ private:
             return nullptr;
         return class_of(t->pointee);
     }
+    // The class a POINTER value points to, seen through one reference
+    // (`C*&`, a forwarded `C*&&`: a glvalue whose value is a `C*`). Null
+    // for anything else. Every arm that asks "which class does this
+    // pointer operand name" asks this, never `pointee_class` (which
+    // reads `Reference(Pointer C)` as a reference to a non-class).
+    static const Class* ptr_value_class(TypePtr t) {
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t || t->kind != TypeKind::Pointer || t->member_of) return nullptr;
+        return class_of(t->pointee);
+    }
+    // Read a `Reference(Pointer X)` operand to its pointer value
+    // ([conv.lval]); anything else is left as it is.
+    static void read_pointer_glvalue(IrNodePtr& e) {
+        if (e && e->type && e->type->kind == TypeKind::Reference && e->type->pointee
+            && e->type->pointee->kind == TypeKind::Pointer)
+            e = detail::referent_value(std::move(e));
+    }
     bool base_offset(const Class* from, const Class* to, std::int64_t& out) {
         return base_subobject_offset(m_.target, from, to, out);
     }
@@ -502,14 +519,21 @@ private:
                     case BinOp::Sub:
                         if (x.children.size() == 2 && x.children[0] && x.children[1]
                             && x.children[0]->type && x.children[1]->type) {
-                            const Class* a = pointee_class(x.children[0]->type);
-                            const Class* b = pointee_class(x.children[1]->type);
+                            // Pointer operands, also read through a
+                            // reference (`rb == rc` over `B*&` / `C*&`, a
+                            // `const T&` template parameter, a lambda's
+                            // by-reference capture — review r3).
+                            const Class* a = ptr_value_class(x.children[0]->type);
+                            const Class* b = ptr_value_class(x.children[1]->type);
                             std::int64_t off = 0;
                             // The composite pointer type is the base's.
-                            if (a && b && a != b) {
+                            if (a && b && a != b
+                                && (base_offset(a, b, off) || base_offset(b, a, off))) {
+                                read_pointer_glvalue(x.children[0]);
+                                read_pointer_glvalue(x.children[1]);
                                 if (base_offset(a, b, off))
                                     adjust_to(x.children[0], x.children[1]->type);
-                                else if (base_offset(b, a, off))
+                                else
                                     adjust_to(x.children[1], x.children[0]->type);
                             }
                         }

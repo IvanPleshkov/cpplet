@@ -751,8 +751,11 @@ struct ExcObject {
     // POINTER type binds when the thrown pointer is converted to it
     // ([except.handle]/3.3: `catch (B* const& e)` of a thrown `C*` refers
     // to a `B*`, never into the `C*` object). They live as long as the
-    // object; a deque keeps their addresses stable.
-    std::deque<Value> converted;
+    // object, and are then RETIRED, never freed (`exc_release`): a guest
+    // pointer that kept `&e` past the handler is a guest-level use after
+    // the end of the temporary's lifetime, not host UB in the interpreter
+    // (the #451 rule `Shared::heap` follows).
+    std::vector<std::unique_ptr<Value>> converted;
 };
 
 // One entry on the unified control stack: either a continuation to run, or
@@ -1635,6 +1638,8 @@ private:
     // `catch (S& r)` still valid after an inner `catch` for the same
     // object exits (#1155).
     std::vector<ExcObject*> active_exceptions_;
+    // Retired `catch (B* const&)` temporaries (see ExcObject::converted).
+    std::vector<std::unique_ptr<Value>> dead_catch_temps_;
     // [except.uncaught]/1 — an exception is UNCAUGHT from the moment
     // its object is initialised until a handler for it is activated;
     // a rethrown exception is uncaught again. This counts exactly
@@ -3009,7 +3014,11 @@ private:
             for (std::size_t i = 0;
                  i < fc->fields.size() && i < f.size(); ++i) {
                 if (fc->fields[i].name == "promise") {
-                    out.payload = &f[i];
+                    // Through a typed `Value*` (#2395: `&f[i]` assigned
+                    // straight into the payload variant reached its copy
+                    // assignment as a raw pointer under self-interpretation).
+                    Value* slot = &f[i];
+                    out.payload = slot;
                     break;
                 }
             }
@@ -3111,7 +3120,8 @@ private:
                                 && m->owning_class == pft->class_def) { ueh = m; break; }
                     auto& fields = get_list(fp->payload);
                     if (ueh && ueh->body) {
-                        Value ta; ta.payload = &fields[pf];
+                        Value* slot = &fields[pf];   // #2395, as in `promise` above
+                        Value ta; ta.payload = slot;
                         Machine s2(*this, Nested{});
                         s2.run_entry(*ueh, {std::move(ta)});
                     }
@@ -5710,6 +5720,13 @@ private:
         // The last holder let go: [except.throw]/4's destruction, run
         // exactly once, here and nowhere else.
         run_complete_destruction(&o->value, o->type);
+        // #2300 T7c review r3 — the handler temporaries' lifetime ended
+        // with the object's: indeterminate (a read traps), kept alive.
+        for (auto& t : o->converted) {
+            t->set_indeterminate(true);
+            dead_catch_temps_.push_back(std::move(t));
+        }
+        o->converted.clear();
         // #1156 — and the `exception_ptr` handle slot, if the object
         // ever had one, goes back to the free list HERE: this is the
         // one moment at which nothing can name the object any more.
@@ -7755,8 +7772,9 @@ private:
                                     conv.payload = a;
                                 }
                                 conv.type = hp;
-                                exc_rec->converted.push_back(std::move(conv));
-                                bound = &exc_rec->converted.back();
+                                exc_rec->converted.push_back(
+                                    std::make_unique<Value>(std::move(conv)));
+                                bound = exc_rec->converted.back().get();
                             }
                             Value rv; rv.type = cc->var_ref->type;
                             rv.payload = bound;

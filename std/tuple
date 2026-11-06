@@ -17,11 +17,30 @@ namespace __tuple_detail {
 // value-initialised members. (Reference element types — `std::tie` — are
 // not supported by this storage yet.)
 template<class... Ts> struct storage;
-template<> struct storage<> {};
+template<> struct storage<> {
+    constexpr storage() = default;
+    // The end of a converting construction (below).
+    template<class... Us> constexpr storage(const storage<Us...>&) {}
+};
 template<class Head, class... Tail>
 struct storage<Head, Tail...> {
     Head head_{};
     storage<Tail...> tail_{};
+    constexpr storage() = default;
+    // The element-wise constructor's: each element copy-constructed from
+    // its argument (never default-constructed and then assigned — an
+    // element type need not be default-constructible or assignable).
+    constexpr explicit storage(const Head& h, const Tail&... t) : head_(h), tail_(t...) {}
+    // Element-wise CONSTRUCTION from the storage of a tuple of other
+    // element types — the converting constructors of `tuple`
+    // ([tuple.cnstr]/19-26): each element is initialised from the
+    // corresponding one, never default-constructed and assigned.
+    template<class UH, class... UT>
+    constexpr storage(const storage<UH, UT...>& o) : head_(o.head_), tail_(o.tail_) {}
+    template<class UH, class... UT>
+    constexpr storage(storage<UH, UT...>&& o)
+        : head_(static_cast<UH&&>(o.head_)),
+          tail_(static_cast<storage<UT...>&&>(o.tail_)) {}
 };
 
 // `get<I>` dispatcher — descends `I` levels into the storage chain.
@@ -42,43 +61,31 @@ struct getter<0, Head, Tail...> {
     }
 };
 
-// Assign each element from an argument list into default-built storage —
-// the construction path used by the element-wise constructor.
-template<class... Ts> struct assign;
-template<> struct assign<> {
-    static constexpr void run(storage<>&) {}
-};
-template<class Head, class... Tail>
-struct assign<Head, Tail...> {
-    static constexpr void run(storage<Head, Tail...>& s,
-                              const Head& h, const Tail&... t) {
-        s.head_ = h;
-        assign<Tail...>::run(s.tail_, t...);
-    }
-};
-
-// Element-wise conversion from the storage of a tuple of OTHER element
-// types (the converting constructors, [tuple.cnstr]/19-26): each element
-// is initialised from the corresponding one, converted — `tuple<B*>`
-// from `tuple<C*>` moves the pointer to the base subobject.
-template<class... Ts> struct convert_from;
-template<> struct convert_from<> {
-    template<class S> static constexpr void copy(storage<>&, const S&) {}
-    template<class S> static constexpr void move(storage<>&, S&) {}
-};
-template<class Head, class... Tail>
-struct convert_from<Head, Tail...> {
-    template<class UH, class... UT>
-    static constexpr void copy(storage<Head, Tail...>& s, const storage<UH, UT...>& o) {
-        s.head_ = o.head_;
-        convert_from<Tail...>::copy(s.tail_, o.tail_);
-    }
-    template<class UH, class... UT>
-    static constexpr void move(storage<Head, Tail...>& s, storage<UH, UT...>& o) {
-        s.head_ = static_cast<UH&&>(o.head_);
-        convert_from<Tail...>::move(s.tail_, o.tail_);
-    }
-};
+// [tuple.cnstr]/20.3 / 24.3: with ONE element, a converting constructor
+// steps aside when the element itself is constructible from (or
+// convertible from) the source tuple, or has the same type — the element-
+// wise constructor or the copy / move constructor is meant then.
+template<class Src, class Ts, class Us> struct single_elem_ok : true_type {};
+// Every `Ti` constructible from (`each_constructible`) / implicitly
+// convertible from (`each_convertible`) its `Ui` — `const Ui&` for the
+// copying constructor, `Ui&&` (`Move`) for the moving one. Recursive, not
+// a fold: `(is_convertible_v<const UTypes&, Types> && ...)` in a member of
+// a class template leaves `__is_convertible_to` unresolved in cpplet
+// (#2397, gap 3); revert to the folds when it closes.
+template<bool Move, class Ts, class Us> struct each_constructible : true_type {};
+template<bool Move, class T, class... Ts, class U, class... Us>
+struct each_constructible<Move, tuple<T, Ts...>, tuple<U, Us...>>
+    : bool_constant<is_constructible_v<T, conditional_t<Move, U&&, const U&>>
+                    && each_constructible<Move, tuple<Ts...>, tuple<Us...>>::value> {};
+template<bool Move, class Ts, class Us> struct each_convertible : true_type {};
+template<bool Move, class T, class... Ts, class U, class... Us>
+struct each_convertible<Move, tuple<T, Ts...>, tuple<U, Us...>>
+    : bool_constant<is_convertible_v<conditional_t<Move, U&&, const U&>, T>
+                    && each_convertible<Move, tuple<Ts...>, tuple<Us...>>::value> {};
+template<class Src, class T, class U>
+struct single_elem_ok<Src, tuple<T>, tuple<U>>
+    : bool_constant<!is_convertible_v<Src, T> && !is_constructible_v<T, Src>
+                    && !is_same_v<T, U>> {};
 
 }  // namespace __tuple_detail
 
@@ -89,23 +96,36 @@ public:
     __tuple_detail::storage<Types...> __elems_;
 
     constexpr tuple() = default;
-    constexpr tuple(const Types&... args) {
-        __tuple_detail::assign<Types...>::run(__elems_, args...);
-    }
+    constexpr tuple(const Types&... args) : __elems_(args...) {}
 
-    // [tuple.cnstr]/19-26: from a tuple of the same arity whose elements
-    // convert (the copy / move constructors below stay the better match
-    // for a tuple of the same type).
+    // [tuple.cnstr]/19-26: from a tuple of the same arity whose every
+    // element is constructible from the corresponding one (`const Ui&` /
+    // `Ui&&`), and — one element — that is not itself constructible from
+    // the source tuple; explicit unless every element converts
+    // implicitly (#2397, below). The elements are constructed from the
+    // source's.
     template<class... UTypes>
-        requires (sizeof...(UTypes) == sizeof...(Types))
-    constexpr tuple(const tuple<UTypes...>& o) {
-        __tuple_detail::convert_from<Types...>::copy(__elems_, o.__elems_);
-    }
+        requires (sizeof...(UTypes) == sizeof...(Types)
+                  && __tuple_detail::each_constructible<false, tuple<Types...>,
+                                                        tuple<UTypes...>>::value
+                  && __tuple_detail::single_elem_ok<const tuple<UTypes...>&,
+                                                    tuple<Types...>,
+                                                    tuple<UTypes...>>::value)
+    // NOT yet `explicit(!each_convertible<false, …>::value)`: a dependent
+    // explicit(cond) on a constructor template of a class template is
+    // always explicit in cpplet (#2397, gap 2) and rejected every implicit
+    // conversion; nor are these constraints enforced in an implicit
+    // conversion or by `is_constructible` yet (#2397, gap 1).
+    constexpr tuple(const tuple<UTypes...>& o) : __elems_(o.__elems_) {}
     template<class... UTypes>
-        requires (sizeof...(UTypes) == sizeof...(Types))
-    constexpr tuple(tuple<UTypes...>&& o) {
-        __tuple_detail::convert_from<Types...>::move(__elems_, o.__elems_);
-    }
+        requires (sizeof...(UTypes) == sizeof...(Types)
+                  && __tuple_detail::each_constructible<true, tuple<Types...>,
+                                                        tuple<UTypes...>>::value
+                  && __tuple_detail::single_elem_ok<tuple<UTypes...>&&,
+                                                    tuple<Types...>,
+                                                    tuple<UTypes...>>::value)
+    constexpr tuple(tuple<UTypes...>&& o)   // #2397, as above
+        : __elems_(static_cast<__tuple_detail::storage<UTypes...>&&>(o.__elems_)) {}
 
     tuple(const tuple&) = default;
     tuple(tuple&&) = default;

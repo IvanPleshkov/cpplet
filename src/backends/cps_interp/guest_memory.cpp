@@ -1079,7 +1079,12 @@ void GuestMemory::release(GuestAddr base) {
         while (it != overlays_.end() && it->first.first == b->id) {
             overlay_of_cell_.erase(it->second.cell.get());
             overlay_graveyard_.push_back(std::move(it->second.cell));
-            it = overlays_.erase(it);
+            // By key, then re-seek (#2395: cpplet's own std::map resolves
+            // `erase(it)` to `erase(const Key&)` with the iterator as the
+            // key, so its self-interpretation refused this line).
+            const auto key = it->first;
+            overlays_.erase(key);
+            it = overlays_.upper_bound(key);
         }
         b->overlays = 0;
     }
@@ -1099,7 +1104,12 @@ void GuestMemory::retire_overlays(mem::Block& b, std::uint64_t off,
         if (o < off + len && off < o + it->second.size) {
             overlay_of_cell_.erase(it->second.cell.get());
             overlay_graveyard_.push_back(std::move(it->second.cell));
-            it = overlays_.erase(it);
+            // By key, then re-seek (#2395: cpplet's own std::map resolves
+            // `erase(it)` to `erase(const Key&)` with the iterator as the
+            // key, so its self-interpretation refused this line).
+            const auto key = it->first;
+            overlays_.erase(key);
+            it = overlays_.upper_bound(key);
             --b.overlays;
         } else {
             ++it;
@@ -1153,7 +1163,12 @@ Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
         if (o < r.off + size && r.off < o + it->second.size) {
             overlay_of_cell_.erase(it->second.cell.get());
             overlay_graveyard_.push_back(std::move(it->second.cell));
-            it = overlays_.erase(it);
+            // By key, then re-seek (#2395: cpplet's own std::map resolves
+            // `erase(it)` to `erase(const Key&)` with the iterator as the
+            // key, so its self-interpretation refused this line).
+            const auto key = it->first;
+            overlays_.erase(key);
+            it = overlays_.upper_bound(key);
             --b.overlays;
         } else {
             ++it;
