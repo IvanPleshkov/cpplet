@@ -945,8 +945,11 @@ zeroed); a pointer cast keeps its operand's type (`reinterpret_cast<char*>
 gained one; both pre-existing). Filed: #2388 (multi-declarator bit-fields),
 #2389 (block-scope lifetime end), #2390 (intra-frame bounds), #2391 (a
 conditional of bit-field lvalues), #2392 (`K k = &c;` through `K(B*)`),
-#2393 (`DA d{{}, 4}` runs B's initializers twice); #2329 gained the
-multiple-inheritance shape of `int C::* mp = &B::b`.
+#2393 (`DA d{{}, 4}` runs B's initializers twice), #2394 (std/map has no
+range `erase`), #2395 (raw pointers reach class parameters in cpplet's own
+src/ — what blocks refusing a raw pointer at lowering; the executor traps
+it); #2329 gained the multiple-inheritance shape of `int C::* mp =
+&B::b`.
 
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
