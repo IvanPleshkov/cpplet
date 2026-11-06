@@ -735,20 +735,21 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
         TypePtr at = arg->type;
         if (at->kind == TypeKind::Reference) at = at->pointee;
         //
-        // Arithmetic operands only, for now. A POINTER here is a missed
-        // conversion too: the coroutine lowering's frame pointer at
-        // `coroutine_handle<void>` no longer arrives raw (#2300 T7c review
-        // r1: `convert_arg_via_ctor` applies `coroutine_handle(void*)`),
-        // and the executor no longer guesses "the class's one pointer
-        // member" — a raw pointer stored into a class object traps there.
-        // Refusing it HERE as well is blocked by #2395: two pre-existing
-        // wrong picks in cpplet's own src/ (`map::erase(iterator)` taken
-        // as `erase(const Key&)`, `get_list(fp->payload)`) would gain
-        // Placeholders on the ladder. Add `TypeKind::Pointer` below when
-        // #2395 closes.
+        // A POINTER too, at a by-value class parameter and at a
+        // reference to a class alike (#2300 T7c review r1/r2): the
+        // coroutine lowering's frame pointer at `coroutine_handle<void>`
+        // no longer arrives raw (`convert_arg_via_ctor` applies
+        // `coroutine_handle(void*)`), so a pointer still here is a missed
+        // conversion — a reference to a class bound to a pointer's
+        // address read the pointer's frame neighbours as the object
+        // (`map::erase(it)` resolved to `erase(const Key&)`, #2395: a
+        // silent 50 where the cell model trapped). The wrong picks of
+        // #2395 in cpplet's own src/ are refused here too, loudly, until
+        // that issue fixes the pick.
         if (pc && pc->kind == TypeKind::Struct && pc->class_def && at
             && (at->kind == TypeKind::Int || at->kind == TypeKind::Bool
-                || at->kind == TypeKind::Float)) {
+                || at->kind == TypeKind::Float
+                || at->kind == TypeKind::Pointer)) {
             return placeholder(src, "no conversion from "
                                         + spell_ir_type_for_reason(at)
                                         + " to "

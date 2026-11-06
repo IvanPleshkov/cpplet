@@ -1626,6 +1626,14 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
         }
         out->type = unwrap_for_match(full_t);
         out->class_ref = class_of_catch_type(out->type);
+        // #2300 T7c review r2 — `catch (B*& e)`: a reference to a
+        // non-const pointer (the IR carries no const, so the AST says).
+        if (!pd.children.empty() && pd.children[0]
+            && pd.children[0]->kind == NodeKind::ReferenceType
+            && pd.children[0]->punct_id == PunctuatorId::Amp
+            && !pd.children[0]->children.empty() && pd.children[0]->children[0]
+            && pd.children[0]->children[0]->kind == NodeKind::PointerType)
+            out->bool_value = true;
         if (pd.children.size() >= 2 && pd.children[1]
             && pd.children[1]->kind == NodeKind::NameRef) {
             auto v = std::make_unique<Variable>();

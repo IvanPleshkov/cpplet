@@ -3,6 +3,7 @@
 #include "runtime/runtime_host.h"
 #include "target/target.h"
 
+#include <deque>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -657,6 +658,18 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
     if (!handler.type) return true;
     if (!thrown_type) return false;
     if (handler.type == thrown_type) return true;
+    // [except.handle]/3.3: a pointer handler `cv T` / `const T&` matches
+    // a thrown pointer convertible to it — to a public unambiguous base
+    // (below), or to `void*` from a pointer to an object. A handler of
+    // type `T*&` (a reference to a NON-const pointer, `bool_value`)
+    // takes no conversion: only the exact type, matched above.
+    if (handler.bool_value) return false;
+    if (handler.type->kind == TypeKind::Pointer && handler.type->pointee
+        && handler.type->pointee->kind == TypeKind::Void
+        && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
+        && thrown_type->pointee->kind != TypeKind::Function
+        && !thrown_type->member_of)
+        return true;
     if (handler.class_ref) {
         // `handler.class_ref` is the class BEHIND the handler type, with
         // any pointer already peeled by `class_of_catch_type` — so the
@@ -734,6 +747,12 @@ struct ExcObject {
     TypePtr type = nullptr;     // its dynamic type
     long refs = 0;              // holders: activations + unwind + exception_ptrs
     long handle = 0;            // 1-based `captured_exceptions_` slot, 0 = none
+    // #2300 T7c review r2 — the temporaries a `const T&` handler of a
+    // POINTER type binds when the thrown pointer is converted to it
+    // ([except.handle]/3.3: `catch (B* const& e)` of a thrown `C*` refers
+    // to a `B*`, never into the `C*` object). They live as long as the
+    // object; a deque keeps their addresses stable.
+    std::deque<Value> converted;
 };
 
 // One entry on the unified control stack: either a continuation to run, or
@@ -7719,8 +7738,28 @@ private:
                     Value* exc_obj = &exc_rec->value;
                     if (cc->var_ref) {
                         if (by_ref) {
+                            Value* bound = exc_obj;
+                            // `catch (B* const& e)` of a thrown `C*`: the
+                            // reference binds a converted `B*`.
+                            TypePtr hp = pointee_of(cc->var_ref->type);
+                            const Class* tc = pointee_class_of(uw_.thrown_type);
+                            const Class* hc = hp && hp->kind == TypeKind::Pointer
+                                                  ? pointee_class_of(hp) : nullptr;
+                            std::int64_t off = 0;
+                            if (tc && hc && tc != hc
+                                && base_subobject_offset(module_->target, tc, hc, off)) {
+                                Value conv = *exc_obj;
+                                if (auto* g = std::get_if<GuestAddr>(&conv.payload)) {
+                                    GuestAddr a = *g;
+                                    a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(off));
+                                    conv.payload = a;
+                                }
+                                conv.type = hp;
+                                exc_rec->converted.push_back(std::move(conv));
+                                bound = &exc_rec->converted.back();
+                            }
                             Value rv; rv.type = cc->var_ref->type;
-                            rv.payload = exc_obj;
+                            rv.payload = bound;
                             envs_.back().vars[cc->var_ref] = std::move(rv);
                         } else {
                             Value sliced = *exc_obj;

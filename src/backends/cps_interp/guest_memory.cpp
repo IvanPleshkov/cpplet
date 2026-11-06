@@ -1348,6 +1348,18 @@ void GuestMemory::zero_members(GuestAddr at, TypePtr t, const FailFn& fail) {
     }
     if (t->kind == TypeKind::Struct && t->class_def) {
         const Class* c = t->class_def;
+        // A class with a USER-PROVIDED default constructor is value-
+        // initialised by calling it, nothing zeroed ([dcl.init.general]/9.1,
+        // reached through [dcl.init.aggr]/5 and [dcl.init.list]/3.5 for an
+        // element the list does not reach): the lowering's constructor
+        // call initialises what that constructor initialises, and the rest
+        // stays indeterminate (review r2's z12).
+        for (const Function* m : c->methods) {
+            if (m && m->is_constructor && m->params.size() == 1
+                && !m->implicitly_declared && !m->synth_default_ctor_body
+                && !detail::callable_select::is_explicitly_defaulted(m))
+                return;
+        }
         for (std::size_t i = 0; i < c->fields.size(); ++i) {
             // A union's first member is the one initialised; its other
             // members are shadow slots of the same storage.

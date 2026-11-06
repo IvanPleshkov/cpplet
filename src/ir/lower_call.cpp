@@ -51,6 +51,8 @@ bool reference_rvalue_needs_deref(const IrNode& n) {
     return !is_lvalue_kind(core->kind);
 }
 
+}  // namespace
+
 // #1706 — does evaluating the Reference-typed rvalue `n` already
 // yield the REFERENT's value? Exactly when it is `to_rvalue`'s own
 // wrap: an `LValueToRValue` over a node `to_rvalue_wraps` accepts (a
@@ -86,6 +88,48 @@ bool carries_bound_address(const IrNode& n) {
     return n.kind == IrKind::Call || n.kind == IrKind::VirtualCall
            || n.kind == IrKind::Ternary;
 }
+
+// #2300 T7c review r2 — see lower_internal.h. The value form of a
+// Reference-typed scalar / pointer expression, the one rule
+// `read_scalar_referent` and base_adjust's funnel share.
+IrNodePtr referent_value(IrNodePtr inner) {
+    if (!inner || !inner->type || inner->type->kind != TypeKind::Reference
+        || !inner->type->pointee)
+        return inner;
+    TypePtr referent = inner->type->pointee;
+    if (reads_through_reference(*inner)) {
+        inner->type = referent;
+        return inner;
+    }
+    const IrNode* core = inner.get();
+    while (core->kind == IrKind::LValueToRValue
+           && !core->children.empty() && core->children[0]) {
+        core = core->children[0].get();
+    }
+    if (carries_bound_address(*core)) {
+        auto deref = std::make_unique<IrNode>();
+        deref->kind = IrKind::UnaryOp;
+        deref->un_op = UnOp::Deref;
+        deref->type = referent;
+        deref->start_loc = inner->start_loc;
+        deref->tu_index = inner->tu_index;
+        deref->ast_back = inner->ast_back;
+        auto lvr = std::make_unique<IrNode>();
+        lvr->kind = IrKind::LValueToRValue;
+        lvr->type = referent;
+        lvr->start_loc = inner->start_loc;
+        lvr->tu_index = inner->tu_index;
+        lvr->ast_back = inner->ast_back;
+        deref->children.push_back(std::move(inner));
+        lvr->children.push_back(std::move(deref));
+        return lvr;
+    }
+    // A value carrying an over-propagated Reference label: relabel.
+    inner->type = referent;
+    return inner;
+}
+
+namespace {
 
 // True when evaluating `n` cannot have an observable effect, so the
 // node can simply be dropped instead of being evaluated for its side
@@ -2146,28 +2190,8 @@ IrNodePtr Lowerer::read_scalar_referent(IrNodePtr inner, const Node& n) {
             && referent->kind != TypeKind::Pointer)) {
         return inner;
     }
-    if (reads_through_reference(*inner)) {
-        inner->type = referent;
-        return inner;
-    }
-    const IrNode* core = inner.get();
-    while (core->kind == IrKind::LValueToRValue
-           && !core->children.empty() && core->children[0]) {
-        core = core->children[0].get();
-    }
-    if (carries_bound_address(*core)) {
-        auto deref = make_node(IrKind::UnaryOp, n);
-        deref->un_op = UnOp::Deref;
-        deref->type = referent;
-        deref->children.push_back(std::move(inner));
-        auto lvr = make_node(IrKind::LValueToRValue, n);
-        lvr->type = referent;
-        lvr->children.push_back(std::move(deref));
-        return lvr;
-    }
-    // A value carrying an over-propagated Reference label: relabel.
-    inner->type = referent;
-    return inner;
+    (void)n;
+    return referent_value(std::move(inner));
 }
 
 // #698 / #2160 — see lower_internal.h. Moved out of the direct

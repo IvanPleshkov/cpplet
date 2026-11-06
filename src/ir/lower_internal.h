@@ -168,6 +168,21 @@ private:
 // `peel_lvalue_to_rvalue`, the exact inverse (#900).
 bool to_rvalue_wraps(const IrNode& n);
 
+// #1706 (lower_call.cpp) — does evaluating the Reference-typed `n`
+// already yield the referent's value (`to_rvalue`'s own wrap)? And is
+// `n` a node whose payload IS a bound address (`AddrOf` of
+// `static_cast<T&&>(e)`, a reference-returning call, a glvalue
+// conditional)?
+bool reads_through_reference(const IrNode& n);
+bool carries_bound_address(const IrNode& n);
+
+// #2300 T7c review r2 — the VALUE of a Reference-typed expression:
+// relabelled when evaluating it already reads the referent, else
+// `LValueToRValue(Deref(inner))` when it carries the bound address
+// ([conv.lval]: a glvalue of type `C*` is read before any pointer
+// conversion applies to it). Non-reference input is returned as is.
+IrNodePtr referent_value(IrNodePtr inner);
+
 // Did `lower_expr` build this Ternary in its glvalue form
 // ([expr.cond]/4)? Mirrors the predicate used there: both arms
 // glvalue and of the same lowered type. Such a node names one of

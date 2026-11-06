@@ -32,6 +32,7 @@
 
 #include "ir/ir.h"
 #include "ir/lower.h"
+#include "ir/lower_internal.h"
 #include "target/target.h"
 
 namespace ir {
@@ -164,6 +165,38 @@ private:
     // the address changes.
     void adjust_to(IrNodePtr& e, TypePtr want) {
         if (!e || !want || !e->type) return;
+        // A GLVALUE of a class pointer type (`Reference(Pointer C)`: a
+        // forwarded `U&&` with `U = C*`, `std::forward`, a reference to a
+        // pointer) feeding a POINTER destination is read first
+        // ([conv.lval]), then converted: the conversion applies to the
+        // pointer VALUE, never to the reference's bound address (review
+        // r2: `make_pair(&c, 1)` into `pair<B*, int>` kept the `C*`).
+        if (want->kind == TypeKind::Pointer && !want->member_of
+            && e->type->kind == TypeKind::Reference && e->type->pointee
+            && e->type->pointee->kind == TypeKind::Pointer
+            && !e->type->pointee->member_of) {
+            std::int64_t d = 0;
+            if (delta(pointee_class(e->type->pointee), pointee_class(want), d) && d != 0)
+                e = detail::referent_value(std::move(e));
+        }
+        // A reference to a POINTER of one class bound to a pointer of
+        // another (`B* const& r = pc;`, `f(B* const&)` called with a `C*`
+        // lvalue or a forwarded `C*&&`): the two are not
+        // reference-compatible, so the reference binds a TEMPORARY of the
+        // destination pointer type holding the converted value
+        // ([dcl.init.ref]/5.4.2). Moving the bound address would point
+        // into the middle of the `C*` object.
+        if (e->type->kind == TypeKind::Reference && want->kind == TypeKind::Reference
+            && e->type->pointee && want->pointee
+            && e->type->pointee->kind == TypeKind::Pointer
+            && want->pointee->kind == TypeKind::Pointer
+            && !e->type->pointee->member_of && !want->pointee->member_of) {
+            std::int64_t d = 0;
+            if (delta(pointee_class(e->type->pointee), pointee_class(want->pointee), d)
+                && d != 0)
+                bind_converted_temporary(e, want);
+            return;
+        }
         TypePtr have = e->type;
         const bool ptrs = have->kind == TypeKind::Pointer && want->kind == TypeKind::Pointer;
         const bool refs = have->kind == TypeKind::Reference
@@ -181,6 +214,42 @@ private:
         cv->children.push_back(std::move(e));
         e = std::move(cv);
     }
+    // `AddrOf(Materialize(Convert(value of e)))`: a temporary of the
+    // pointer type `want` refers to, initialised from the value `e`'s
+    // reference reads. Only inside a function (the temporary is one of
+    // its locals; a pointer needs no destructor); elsewhere the edge is
+    // left as it is and the executor's `check_relabel` stays the net.
+    void bind_converted_temporary(IrNodePtr& e, TypePtr want) {
+        if (!fn_) return;
+        TypePtr ptr_t = want->pointee;
+        IrNodePtr val = detail::referent_value(std::move(e));
+        adjust_to(val, ptr_t);
+        auto v = std::make_unique<Variable>();
+        v->name = "__adj_tmp";
+        v->type = ptr_t;
+        v->start_loc = val->start_loc;
+        v->ast_back = val->ast_back;
+        v->is_temp = true;
+        Variable* vp = v.get();
+        fn_->locals.push_back(std::move(v));
+        auto mat = std::make_unique<IrNode>();
+        mat->kind = IrKind::Materialize;
+        mat->type = ptr_t;
+        mat->var_ref = vp;
+        mat->start_loc = val->start_loc;
+        mat->tu_index = val->tu_index;
+        mat->ast_back = val->ast_back;
+        auto addr = std::make_unique<IrNode>();
+        addr->kind = IrKind::UnaryOp;
+        addr->un_op = UnOp::AddrOf;
+        addr->type = want;
+        addr->start_loc = val->start_loc;
+        addr->tu_index = val->tu_index;
+        addr->ast_back = val->ast_back;
+        mat->children.push_back(std::move(val));
+        addr->children.push_back(std::move(mat));
+        e = std::move(addr);
+    }
     // A relabelling node typed `T*` over a value of another class pointer
     // type: retype the node to what it computes, then adjust.
     void unrelabel(IrNodePtr& n, TypePtr computed) {
@@ -188,6 +257,16 @@ private:
         if (!computed || !labelled || computed == labelled) return;
         std::int64_t d = 0;
         if (!delta(pointee_class(computed), pointee_class(labelled), d) || d == 0)
+            return;
+        n->type = computed;
+        adjust_to(n, labelled);
+    }
+    void unrelabel_ref_to_pointer(IrNodePtr& n, TypePtr computed) {
+        TypePtr labelled = n->type;
+        if (!computed || !labelled || computed == labelled) return;
+        std::int64_t d = 0;
+        if (!delta(pointee_class(computed->pointee), pointee_class(labelled->pointee), d)
+            || d == 0)
             return;
         n->type = computed;
         adjust_to(n, labelled);
@@ -219,7 +298,10 @@ private:
         Class* cls = x.class_ref;
         if (!cls) {
             if (x.type && x.type->kind == TypeKind::Array)
-                for (auto& c : x.children) adjust_to(c, x.type->array.elem);
+                for (auto& c : x.children) {
+                    element_value(c, x.type->array.elem);
+                    adjust_to(c, x.type->array.elem);
+                }
             return;
         }
         std::vector<std::size_t> order;
@@ -233,8 +315,22 @@ private:
             if (!own(i) || cls->is_union_shadow_slot(i)) continue;
             order.push_back(i);
         }
-        for (std::size_t k = 0; k < x.children.size() && k < order.size(); ++k)
+        for (std::size_t k = 0; k < x.children.size() && k < order.size(); ++k) {
+            element_value(x.children[k], cls->fields[order[k]].type);
             adjust_to(x.children[k], cls->fields[order[k]].type);
+        }
+    }
+    // An aggregate element is a VALUE stored into its member: a glvalue
+    // of a scalar or pointer type (`T(static_cast<A&&>(a))` over
+    // `struct W { int* p; }`, review r2's S8) is read first ([conv.lval])
+    // — `assemble_construct` stores the element's payload as it is, so a
+    // Reference-typed element put the bound ADDRESS into `p`.
+    static void element_value(IrNodePtr& c, TypePtr ft) {
+        if (!c || !c->type || c->type->kind != TypeKind::Reference || !ft) return;
+        if (ft->kind != TypeKind::Pointer && ft->kind != TypeKind::Int
+            && ft->kind != TypeKind::Bool && ft->kind != TypeKind::Float)
+            return;
+        c = detail::referent_value(std::move(c));
     }
 
     void walk(IrNodePtr& n) {
@@ -266,6 +362,12 @@ private:
                     TypePtr obj = peel_ref(x.children[0]->type);
                     if (obj && obj->kind == TypeKind::Struct)
                         unrelabel(n, retyped(x.type, obj));
+                    // `&pc` typed as a reference to a pointer of another
+                    // class (a `C*` lvalue bound to `B* const&`).
+                    else if (obj && obj->kind == TypeKind::Pointer && x.type
+                             && x.type->kind == TypeKind::Reference
+                             && x.type->pointee != obj)
+                        unrelabel_ref_to_pointer(n, retyped(x.type, obj));
                 }
                 break;
             case IrKind::LValueToRValue:
@@ -422,7 +524,7 @@ private:
     }
 
     Module& m_;
-    const Function* fn_ = nullptr;
+    Function* fn_ = nullptr;
 };
 
 }  // namespace

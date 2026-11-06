@@ -1028,6 +1028,11 @@ enum class IrKind {
                      //   - `var_ref` — handler's bound Variable when
                      //     the catch declares a name (`catch(T e)`).
                      //     Null for unnamed handlers and wildcards.
+                     //   - `bool_value` — the handler is an lvalue
+                     //     reference to a NON-const pointer (`B*& e`):
+                     //     [except.handle]/3.3 admits a pointer
+                     //     conversion only for `cv T` / `const T&`, so
+                     //     it matches its exact pointer type only.
     ExprStmt,        // children: [expr]
     VarDecl,         // children: [(init?)], payload: var_ref
     // C++26 / P2900 — contract check. Children = [cond]. Payload:

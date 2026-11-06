@@ -57,6 +57,29 @@ struct assign<Head, Tail...> {
     }
 };
 
+// Element-wise conversion from the storage of a tuple of OTHER element
+// types (the converting constructors, [tuple.cnstr]/19-26): each element
+// is initialised from the corresponding one, converted — `tuple<B*>`
+// from `tuple<C*>` moves the pointer to the base subobject.
+template<class... Ts> struct convert_from;
+template<> struct convert_from<> {
+    template<class S> static constexpr void copy(storage<>&, const S&) {}
+    template<class S> static constexpr void move(storage<>&, S&) {}
+};
+template<class Head, class... Tail>
+struct convert_from<Head, Tail...> {
+    template<class UH, class... UT>
+    static constexpr void copy(storage<Head, Tail...>& s, const storage<UH, UT...>& o) {
+        s.head_ = o.head_;
+        convert_from<Tail...>::copy(s.tail_, o.tail_);
+    }
+    template<class UH, class... UT>
+    static constexpr void move(storage<Head, Tail...>& s, storage<UH, UT...>& o) {
+        s.head_ = static_cast<UH&&>(o.head_);
+        convert_from<Tail...>::move(s.tail_, o.tail_);
+    }
+};
+
 }  // namespace __tuple_detail
 
 // https://en.cppreference.com/w/cpp/utility/tuple
@@ -68,6 +91,20 @@ public:
     constexpr tuple() = default;
     constexpr tuple(const Types&... args) {
         __tuple_detail::assign<Types...>::run(__elems_, args...);
+    }
+
+    // [tuple.cnstr]/19-26: from a tuple of the same arity whose elements
+    // convert (the copy / move constructors below stay the better match
+    // for a tuple of the same type).
+    template<class... UTypes>
+        requires (sizeof...(UTypes) == sizeof...(Types))
+    constexpr tuple(const tuple<UTypes...>& o) {
+        __tuple_detail::convert_from<Types...>::copy(__elems_, o.__elems_);
+    }
+    template<class... UTypes>
+        requires (sizeof...(UTypes) == sizeof...(Types))
+    constexpr tuple(tuple<UTypes...>&& o) {
+        __tuple_detail::convert_from<Types...>::move(__elems_, o.__elems_);
     }
 
     tuple(const tuple&) = default;
