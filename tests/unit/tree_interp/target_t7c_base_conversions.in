@@ -55,5 +55,12 @@ int main() {
     if (diff(fb, &f) != 0 || fb->b != 11) return 66;
     static_cast<B&>(d).b = 20;                 // a cast lvalue
     if (d.b != 20 || static_cast<B&>(*pd).b != 20) return 67;
+    int B::*pm = &B::b;                        // a pointer to a base's member
+    if (d.*pm != 20 || pd->*pm != 20 || (&d)->*pm != 20) return 68;
+    B sliced = d;                              // slicing copies the B subobject
+    if (sliced.b != 20) return 69;
+    B other{0};
+    other = d;                                 // ... and so does an assignment
+    if (other.b != 20) return 70;
     return 42;
 }

@@ -79,6 +79,10 @@ public:
     // `[[no_unique_address]]` member; `sizeof` otherwise).
     void write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
                      std::uint64_t len, const FailFn& fail);
+    // The same from a scratch block holding the object's representation
+    // at offset 0 (an encoded cell value).
+    void write_block(TypePtr t, GuestAddr at, const mem::Block& sb,
+                     std::uint64_t len, const FailFn& fail);
     // The data size of an object of type `t`: a class's `dsize`, any other
     // type's `sizeof`.
     std::uint64_t data_size(TypePtr t) const;

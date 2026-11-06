@@ -1267,6 +1267,26 @@ void GuestMemory::write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
     if (len == 0) return;
     const mem::Resolved r = resolve(at, len, a > 0 ? static_cast<std::uint64_t>(a) : 1,
                                     mem::Access::Write, fail);
+    if (!r.block->overlays && img.cells.empty()) {
+        // The common case, straight into the block: the bytes, their init
+        // bits, the provenance (the image holds allocation ids only).
+        mem::Block& b = *r.block;
+        std::memcpy(&b.bytes[r.off], img.bytes.data(), len);
+        drop_prov(b, r.off, len);
+        if (r.off % 64 == 0) {
+            const std::uint64_t words = len / 64;
+            for (std::uint64_t w = 0; w < words; ++w) b.init[r.off / 64 + w] = img.init[w];
+            for (std::uint64_t i = words * 64; i < len; ++i)
+                b.set_init(r.off + i, 1, (img.init[i >> 6] >> (i & 63)) & 1u);
+        } else {
+            for (std::uint64_t i = 0; i < len; ++i)
+                b.set_init(r.off + i, 1, (img.init[i >> 6] >> (i & 63)) & 1u);
+        }
+        for (const auto& p : img.prov)
+            if (p.first < len && (r.off + p.first) % b.prov_stride == 0)
+                b.set_prov(r.off + p.first, p.second);
+        return;
+    }
     mem::Block sb = image_to_block(img);
     if (!r.block->overlays) {
         copy_blocks(*r.block, r.off, sb, 0, len);
@@ -1274,6 +1294,17 @@ void GuestMemory::write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
         copy_in(at, sb, 0, len, fail);
     }
     drop_scratch(sb);
+}
+
+void GuestMemory::write_block(TypePtr t, GuestAddr at, const mem::Block& sb,
+                              std::uint64_t len, const FailFn& fail) {
+    const std::int64_t a = type_byte_align(tg_, t);
+    if (len > sb.size) len = sb.size;
+    if (len == 0) return;
+    const mem::Resolved r = resolve(at, len, a > 0 ? static_cast<std::uint64_t>(a) : 1,
+                                    mem::Access::Write, fail);
+    if (!r.block->overlays) copy_blocks(*r.block, r.off, sb, 0, len);
+    else copy_in(at, sb, 0, len, fail);
 }
 
 namespace {

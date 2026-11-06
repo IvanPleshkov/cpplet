@@ -5154,10 +5154,8 @@ private:
             static_cast<std::uint64_t>(type_byte_size(module_->target, t));
         mem::Block sb = gmem().scratch(n);
         gmem().encode_cells(sb, 0, t, v, fail);
-        ObjectImage img;
-        gmem().block_to_image(sb, 0, n, img);
+        gmem().write_block(t, g, sb, len, fail);
         gmem().drop_scratch(sb);
-        gmem().write_image(t, g, img, len, fail);
     }
     // #2300 T7c — `__builtin_bit_cast<To>(v)` where either side is a class
     // ([bit.cast]: the object representation of `v` read as a `To`; the two
@@ -8058,20 +8056,22 @@ private:
     // Member `index` of the object of class `c` at `obj`.
     Place field_place_bytes(GuestAddr obj, const Class* c, std::size_t index,
                             const IrNode* src) {
-        const std::string at = src ? loc_suffix(*src) : std::string();
+        // (The location is spelled only on a failure: this is every
+        // member access's path.)
+        auto at = [&]() { return src ? loc_suffix(*src) : std::string(); };
         if (index >= c->fields.size())
             boom("FieldAccess index out of range"
-                 + (src ? field_ident(*src, index) : std::string()) + at);
+                 + (src ? field_ident(*src, index) : std::string()) + at());
         const std::int64_t fo = field_byte_offset(module_->target, c, index);
         if (fo < 0)
             boom("FieldAccess on a class with no layout"
-                 + (src ? field_ident(*src, index) : std::string()) + at);
+                 + (src ? field_ident(*src, index) : std::string()) + at());
         const Field& f = c->fields[index];
         GuestAddr g = obj;
         g.addr += static_cast<std::uint64_t>(fo);
         Place pl = byte_place(g, f.type);
         if (f.bit_width >= 0) {
-            if (f.bit_width == 0) boom("access to a zero-width bit-field" + at);
+            if (f.bit_width == 0) boom("access to a zero-width bit-field" + at());
             pl.bit_shift = static_cast<std::uint8_t>(
                 field_bit_shift(module_->target, c, index));
             pl.bit_width = static_cast<std::uint16_t>(f.bit_width);

@@ -19,6 +19,9 @@ struct E { short s; char c; };
 struct NP { NP() = default; NP(int a, char b) : x(a), y(b) {} int get() const { return x + y; }
 private: int x; char y; };                        // non-POD for layout: lends its tail
 struct T : NP { char z; };
+struct Z3 { int a, b, c; };                       // aggregate: omitted members are 0
+struct ZB { int x; int y; ZB() = default; };      // value-initialised base
+struct ZD : ZB { int w; ZD() : ZB(), w(5) {} };
 P global_p{'g', 0x0a0b0c0d, 7};
 long walk(const void* obj, const void* member) {
     return static_cast<const unsigned char*>(member)
@@ -69,5 +72,9 @@ int main() {
     base = NP(3, 4);                               // writes NP's data size only
     if (t.z != 'Z' || t.get() != 7) return 64;
     if (sizeof(T) != sizeof(NP)) return 65;        // z lives in NP's tail
+    Z3 z{1};                                       // [dcl.init.aggr]/5
+    if (z.a != 1 || z.b != 0 || z.c != 0) return 66;
+    ZD zd;                                         // `: ZB()` zero-initialises
+    if (zd.x != 0 || zd.y != 0 || zd.w != 5) return 67;
     return 42;
 }
