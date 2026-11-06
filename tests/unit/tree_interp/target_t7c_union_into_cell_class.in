@@ -1,0 +1,25 @@
+// #2300 T7c review r1 (item 7, X3): a union value read from BYTES and stored
+// into a member of a class still held as host cells (here: not trivially
+// copyable, a user-provided destructor) is decoded as the member that covers
+// every initialised byte — the WIDEST such member, `i`. Decoding the first
+// member that is initialised (`c`) kept one byte of four (the X3 mutant: 50).
+// g++ / clang++ -m64 and -m32 all return 42.
+union U { char c; int i; };
+struct C {
+    U u;
+    int tag = 7;
+    ~C() {}
+};
+int main() {
+    U a;
+    a.i = 0x01020342;
+    C c;
+    c.u = a;
+    if (c.u.i != 0x01020342) return 50;
+    if (c.tag != 7) return 51;
+    U b;
+    b.c = 5;
+    c.u = b;
+    if (c.u.c != 5) return 52;
+    return 42;
+}

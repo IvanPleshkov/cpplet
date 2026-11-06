@@ -1,0 +1,41 @@
+// Split from crtp_base_nested_class_per_instance (#2300 T7c review r1):
+// that test is skipped on #1470 — two instances of `holder<V>::node` share
+// ONE `view_iface<node>` body, which the byte model reads out of bounds —
+// and its checks that do NOT depend on the collision keep running here:
+// a nested class of a NON-template class, and ONE instance of a template's
+// nested class. Delete this file with the .skip when #1470 closes (the
+// original covers all of it again).
+template<class D>
+struct view_iface {
+    D& derived() { return static_cast<D&>(*this); }
+    int first() { return derived().value(); }
+};
+
+// non-template enclosing class: the nested class has an identity of its
+// own, so its CRTP base must still be filed.
+struct outer {
+    struct inner : view_iface<inner> {
+        int v_;
+        explicit inner(int v) : v_(v) {}
+        int value() const { return v_; }
+    };
+};
+
+// a template whose nested class is used through the INSTANCE by
+// qualification.
+template<class V>
+struct holder {
+    struct node : view_iface<node> {
+        V v_;
+        explicit node(V v) : v_(v) {}
+        int value() const { return static_cast<int>(v_); }
+    };
+};
+
+int main() {
+    outer::inner a(3);
+    if (a.first() != 3) return 50;
+    holder<int>::node b(4);
+    if (b.first() != 4) return 51;
+    return 42;
+}

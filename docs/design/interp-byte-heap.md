@@ -305,7 +305,14 @@ host cell (§1.11). What landed of the list below:
   bit range (`Place::bit_shift`, `bit_width`; the engine's
   `field_bit_offsets`, exported as `field_bit_shift`) and is read / written
   by `GuestMemory::load_bits` / `store_bits` (little-endian bit order: a
-  big-endian target is refused loudly until it has an executor);
+  big-endian target is refused loudly until it has an executor). A bit-field
+  is never addressed as its unit: compound assignment (`bf.a += 1`)
+  captures the OBJECT's address and re-forms the member place, a
+  structured binding to a bit-field names the member (no reference
+  variable: `bitfield_binding_map_`), and `&` of a bit-field place is a
+  loud internal error. Init state is per BIT where a byte is partly
+  initialised (`mem::Block::partial`, carried by images and copies): a
+  bit-field store initialises its own bits only (review r1);
 - the explicit adjustment (#2065): a pass at the end of lowering,
   `make_base_adjustments_explicit` (src/ir/base_adjust.cpp), turns every
   derived ↔ base relabel whose address changes into a `Convert` with
@@ -314,11 +321,31 @@ host cell (§1.11). What landed of the list below:
   `LValueToRValue` / `Call` / `Deref`, an existing `Convert`, a variable's
   initializer, an assignment, a `return`, a call argument and `this`, a
   conditional's arms, a pointer comparison or difference, a member of a base
-  named on a derived glvalue); a zero offset stays a relabel (same address,
+  named on a derived glvalue — and since review r1 a default member
+  initializer, a call through a function pointer, a `Materialize`d
+  temporary (`B* const& r = getC()`), `new B*(e)` and a `new`'s
+  constructor arguments, every `Construct`'s constructor arguments and
+  aggregate elements); a pointer cast with a class on either side is a
+  `Convert` of its operand, never a relabel of it (`int_value` 0 for a
+  static / C-style cast, which the pass stamps; 5 for `reinterpret_cast`
+  / `const_cast`, the same address); a handler `catch (B*)` receiving a
+  thrown `C*` is adjusted by the executor at the match ([except.handle]/3,
+  a run-time conversion); a zero offset stays a relabel (same address,
   `Convert +N` is printed by the dump only for N ≠ 0). One predicate,
   `base_subobject_offset`, answers the offset for the pass and the
   executor, whose `check_relabel` traps a byte pointer relabelled across a
-  non-zero offset without it — the safety net under the pass;
+  non-zero offset without it — the safety net under the pass, at a
+  variable's binding, an assignment's store, a materialised temporary, a
+  `return` and `new T(init)`;
+- value-initialisation by a default constructor that is not user-provided
+  ([dcl.init.general]/9) is a `ZeroFill` of the object (the bytes no
+  initialiser wrote become zero, padding included) followed by ONE run of
+  the constructor: `T v{}`, `: B()` / `: B{}`, a delegating `: D()`,
+  `: m()` / `: m{}` for a class (or array-of-class) member; `T()` of an
+  aggregate is an image with every byte initialised. An aggregate's brace
+  list zeroes the MEMBERS before its element stores (`zero_members`) and
+  leaves the padding uninitialised — only zero-initialisation zeroes
+  padding (review r1);
 - class prvalues are images when read from bytes (`ImageBox` /
   `ObjectImage` in `ValuePayload`: `sizeof` bytes, init bits, the
   provenance of each pointer, and the host-cell pointers it holds — no small
@@ -385,7 +412,7 @@ access to the code region traps. Vtables (T7d) live in the same region.
 
 | UB | where it traps | since |
 |---|---|---|
-| out-of-bounds access | `resolve`: `off + len > size` | T7a (heap), T7b (frames, globals), T7c (members) |
+| out-of-bounds access | `resolve`: `off + len > size` of the ALLOCATION. A heap object, a global and a static are their own allocations; a function's automatic objects share ONE frame allocation, so an access that leaves one local but stays in the frame (`&p.y + 1` reading the next local) is NOT caught — per-object bounds within a frame are #2390 | T7a (heap), T7b (frames, globals) |
 | use after free | `resolve`: a dead provenance id, or an address in a quarantined block; `delete` of a released block (double delete) | T7a; a pointer to a local of a returned activation, or to a finished thread's `thread_local`, in T7b |
 | uninitialised read | the load: a value byte whose init bit is clear (x87 padding is never read) | T7a; a default-initialised scalar local (P2795 erroneous value, named in the message) in T7b |
 | use of a closed or forged host handle; a dereference of one | `host_handle_entry`; `resolve` (a `HostHandle` block is no data) | T7b |
@@ -401,6 +428,12 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | a pointer to a member of a dead class local; a class object read after its destructor completed | `resolve` (the frame is released); `KEndLifetime` marks the object's data bytes uninitialised | T7c-1 (#2382: a host crash before) |
 | a `char*` view of a class object still held as cells | `refuse_char_view_of_cell` (interp_ops.cpp: a character pointer stepping or reading a class cell) | T7c-1 (#2064's class half: a host crash before) |
 | an unadjusted derived ↔ base relabel of a byte pointer (an internal error) | `check_relabel`, `enter_field_bytes` | T7c-1 |
+| an unwritten bit-field read, also when a neighbour in the same byte was written | `decode_bits` / `decode_cells`: the field's own bits (per-bit init, `Block::partial`) | T7c-1 review r1 |
+| the padding of an aggregate-initialised object read (`P{1, 2}`); a member of `D d;` read with `D() = default` | the load (only zero-initialisation writes padding; `D d;` is default-initialisation) | T7c-1 review r1 |
+
+Not trapped yet: the end of a block-scope automatic object's lifetime —
+its bytes stay readable until the frame is released (#2389); the
+intra-frame bounds above (#2390).
 
 No trap for strict aliasing / effective type (decision 2), for comparing
 pointers into different allocations with `<` (unspecified, not undefined),
@@ -862,16 +895,21 @@ it — each a place where the cell model's zero cells or lazy remap had been
 answering for a missing step:
 
 - lowering writes the VALUE-initialisation it used to leave to zero cells:
-  `T v{}` / `T v()` through an implicit or defaulted default constructor
-  (`build_class_ctor_call_block`: `bool_value` on the VarDecl), an
-  aggregate brace list (`build_class_brace_init_block`), `new T()` / `new
-  (p) T()` (`bool_value` on the New; the paren-less `new (p) T` is
-  default-initialisation), a prvalue `T()` of such a class, `: B()` and a
-  delegating `: D()` (a value-initialising `Construct` ahead of the
-  constructor call), an aggregate member's brace or paren mem-initializer
-  (`emit_value_init_store`), a scalar array member's mem-initializer tail,
-  an empty `initializer_list`'s `begin_`, an empty default member
-  initializer `T w{};`;
+  `T v{}` through an implicit or defaulted default constructor
+  (`build_class_ctor_call_block`: a `ZeroFill` before the call since
+  review r1 — only for a WRITTEN `{}`, `T v;` reaching it with a
+  synthesised empty list is default-initialisation), an aggregate brace
+  list (`build_class_brace_init_block`: `bool_value` on the VarDecl, the
+  members zeroed and the padding not), `new T()` / `new (p) T()`
+  (`bool_value` on the New; the paren-less `new (p) T` is
+  default-initialisation), a prvalue `T()` of such a class (an aggregate's
+  `Construct` carries `bool_value`: every byte initialised), `: B()` /
+  `: B{}` and a delegating `: D()`, `: m()` / `: m{}` (a `ZeroFill` of the
+  subobject ahead of ONE constructor run since review r1), an aggregate
+  member's brace or paren mem-initializer (`emit_value_init_store`), a
+  scalar array member's mem-initializer tail, an empty
+  `initializer_list`'s `begin_`, an empty default member initializer
+  `T w{};`;
 - `const T&` bound to a reference-returning call of another arithmetic
   type gets its converted temporary ([dcl.init.ref]/5.4): `const long&`
   bound to a `const int&` conversion function read 8 bytes of a 4-byte
@@ -887,8 +925,28 @@ answering for a missing step:
 Pre-existing bugs the byte model made loud, filed and skipped: #2387 (a
 member call on an `A<char>` inside `D : A<int>` resolves to `A<int>::get`),
 #1470 (two class-template instances' nested classes share one CRTP base
-instance); and #2386 (`alignas` on a variable is not honoured by the frame
-/ static-block layout — T7b's, found when a placement buffer moved).
+instance; the checks of the two skipped tests that do not need two
+instances run on in `crtp_base_nested_class_single_instance` and
+`crtp_base_in_template_primary_single_instance`); and #2386 (`alignas` on
+a variable is not honoured by the frame / static-block layout — T7b's,
+found when a placement buffer moved).
+
+**Review round 1 (2026-11-06).** Bit-field places for every consumer
+(compound assignment, structured bindings) and init per bit; a default
+member initializer runs once under value-initialisation (`ZeroFill`); the
+base-adjust funnel's missing edges and the run-time handler conversion
+(§1.7); a pointer at a class parameter goes through its converting
+constructor — `coroutine_handle(void*)` for the coroutine lowering's frame
+pointer — and the executor's "class with one pointer member" guess is
+gone; aggregate padding stays indeterminate and zero-initialisation zeroes
+it; `D d;` with `D() = default` is default-initialisation again (it was
+zeroed); a pointer cast keeps its operand's type (`reinterpret_cast<char*>
+(static_cast<B*>(&c))` lost the adjustment, `reinterpret_cast<B*>(&c)`
+gained one; both pre-existing). Filed: #2388 (multi-declarator bit-fields),
+#2389 (block-scope lifetime end), #2390 (intra-frame bounds), #2391 (a
+conditional of bit-field lvalues), #2392 (`K k = &c;` through `K(B*)`),
+#2393 (`DA d{{}, 4}` runs B's initializers twice); #2329 gained the
+multiple-inheritance shape of `int C::* mp = &B::b`.
 
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
@@ -1049,6 +1107,22 @@ last column):
 | `t7c_ub_copied_indeterminate_member_diagnosed` | a copy carries the init bits (an indeterminate member stays indeterminate) | 0 |
 | `t7c_ub_copied_pointer_member_dangling_diagnosed` | a copy carries the provenance of a pointer member (a dangling pointer is not resolved by its bare address in a later frame) | 5 / 7 |
 | `t7c_ub_char_view_cell_class_diagnosed` | a `char*` view of a class still held as cells traps instead of walking cells | 139 (host crash) |
+
+Review round 1 (the last column is the reviewed T7c-1 head, bc367e26):
+
+| test | pins | T7c-1 |
+|---|---|---|
+| `target_t7c_bitfield_places` | compound assignment on bit-fields of every width leaves the neighbours (R1, also through `p->`, an indexed element evaluated once, a 33-bit field); structured bindings to bit-fields by copy and by reference read and write the member (R2) | 50 |
+| `t7c_ub_bitfield_unwritten_bits_diagnosed` | an unwritten bit-field sharing a byte with a written one is indeterminate (per-bit init; X5) | 0 |
+| `target_t7c_value_init_once` | every default member initializer runs once and the rest is zero under `: B()`, `: B{}`, a delegating `: DD()`, `: m()` / `: m{}` (class, defaulted ctor, NSDMI, array members), `new N`, a static, `T()`, `T{}`, `new T()` (R3, R4) | 52 |
+| `target_t7c_base_adjust_edges` | B at a non-zero offset through every edge: NSDMI, `B* const&`, a function pointer, an aggregate element (prvalue, assignment, `new H{..}`), a ctor argument, `new K(..)`, `new B*(..)`, an array element, a return, `throw` / `catch (B*)`, `reinterpret_cast` keeping the address; two and three levels of non-zero intermediate bases (R5–R9, X1) | 50 |
+| `class_param_void_ptr_converting_ctor` | `f(&x)` at an `H(void*)` parameter runs the converting constructor (`H`, one pointer member, passed only through the executor's guess; `K`, two members, trapped "not an object") | 1 (trap) |
+| `target_t7c_zero_init_padding` | zero-initialisation zeroes padding: `T()`, `Q{}` with a defaulted ctor, `new P()`, a static, a copy of one (clang 42; g++ 13 at -O0 leaves the padding of an automatic object: 50) | 1 (trap) |
+| `t7c_ub_aggregate_padding_diagnosed` | the padding of `P{1, 2}` is indeterminate (q10c, owner decision) | 0 |
+| `t7c_ub_defaulted_ctor_default_init_diagnosed` | `D d;` with `D() = default` leaves `v` indeterminate; `D d{}` zeroes it | 0 |
+| `t7c_ub_byvalue_param_indeterminate_member_diagnosed` | a by-value parameter copied from a local at a non-64-aligned frame offset keeps the init bits (X2) | trap |
+| `target_t7c_union_into_cell_class` | a byte union stored into a cell class's member decodes as the widest covering member (X3) | 42 |
+| `target_t7c_store_drops_stale_provenance` | a class store replaces the destination's provenance (X7) | 42 |
 
 Adapted: `heap_delete_recycles_block`, `heap_free_size_class_reuse` and
 `t7b_cell_proxy_release` pin the CELL heap's and the proxies' policies, so

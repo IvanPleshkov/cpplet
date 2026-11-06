@@ -1,0 +1,12 @@
+// #2300 T7c review r1 (item 8, X5): an unwritten bit-field that shares its
+// BYTE with a written one is still indeterminate ([basic.indet]/2), and
+// reading it is undefined (MSan: use-of-uninitialized-value). Init is
+// tracked per BIT where a byte is partly initialised. Before, storing `a`
+// made the whole byte initialised and `b` read silently as 0.
+struct S { int a : 3; int b : 5; };
+int main() {
+    S s;
+    s.a = 1;
+    if (s.a != 1) return 50;
+    return s.b;
+}

@@ -114,8 +114,16 @@ offset (`base_subobject_offset`, ir.h — the one predicate the executor's
 wrapped), `Deref` of a pointer to another class, `FieldAccess` of a base's
 member on a derived glvalue, an existing `Convert` (stamped in place), and
 the typed sinks (VarDecl init, Assign RHS, Return, call / `this` / pointer-
-to-member-call arguments, Ternary arms, pointer comparison / difference).
-A zero offset stays a relabel. Landmine: a new lowering route that
+to-member-call arguments, Ternary arms, pointer comparison / difference),
+and since review r1 a default member initializer (`field_init_ir[i]` to
+`fields[i].type`), an indirect call's arguments (the function pointer's
+`param_types`), `Materialize`, `New` mode 2 (the pointee) and modes 3 / 4
+(ctor parameters), and `Construct` (`construct_edges`: ctor parameters;
+an aggregate's elements in `assemble_construct`'s order). A pointer cast
+with a class on either side is a `Convert` (lower_expr.cpp CastExpr tail:
+`int_value` 0 static, stamped here; 5 reinterpret / const, never
+adjusted) — a relabel of the operand would lose what an inner cast
+computed. A zero offset stays a relabel. Landmine: a new lowering route that
 relabels a class pointer across a non-first base without going through one
 of these shapes is caught at run time by `check_relabel` /
 `enter_field_bytes` ("an unadjusted derived <-> base conversion, #2065") —
@@ -124,9 +132,23 @@ add the shape to the pass, never an adjustment in the executor.
 tool for finding such a shape.
 
 T7c-1 also made value-initialisation explicit wherever the cell model's
-zero cells used to answer it (VarDecl `bool_value` on the class routes,
-`New::bool_value` for `new T()` / `new (p) T()`, a value-initialising
-`Construct` with `bool_value` ahead of a defaulted base / delegated
-constructor, `emit_value_init_store` before an aggregate member's element
-stores): a new route that leaves a member unwritten now reads as
-uninitialised in bytes.
+zero cells used to answer it: `IrKind::ZeroFill(lvalue)` (review r1 —
+zero the bytes no initialiser wrote, padding included) before ONE run of a
+non-user-provided default constructor (`T v{}` with a WRITTEN `{}`, `: B()`
+/ `: B{}`, a delegating `: D()`, `: m()` / `: m{}` for a class member;
+`emit_zero_fill`), VarDecl `bool_value` on an aggregate's brace route
+(MEMBERS zeroed, padding left indeterminate), `bool_value` on an
+aggregate `Construct` for `T()` (every byte), `New::bool_value` for
+`new T()` / `new (p) T()`, `emit_value_init_store` before an aggregate
+member's element stores. Never run a default member initializer in two of
+these places (`emit_unsupplied_sibling_nsdmi`'s `nsdmi_applied`). A new
+route that leaves a member unwritten reads as uninitialised in bytes.
+
+Bit-fields (review r1): a bit-field is a place, never an address — the
+compound-assignment lowering (lower_operators.cpp) captures the OBJECT's
+address and re-forms `FieldAccess(Deref(__ca))`; a structured binding to
+a bit-field (lower_stmt.cpp) registers in `bitfield_binding_map_` and
+every use re-forms `FieldAccess(VarRef __sb)`. A pointer argument at a
+class parameter goes through the class's converting constructor
+(`convert_arg_via_ctor` accepts the object-pointer → `void*` step);
+`pass_arg` refuses one that still arrives raw.

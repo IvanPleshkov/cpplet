@@ -1,0 +1,16 @@
+// #2300 T7c review r1 (item 8, q10c; owner decision): AGGREGATE
+// initialisation from a braced list initialises the members — the ones the
+// list does not reach are value-initialised ([dcl.init.aggr]/5) — but NOT
+// the padding: only zero-initialisation zeroes padding bits
+// ([dcl.init.general]/6). The padding byte of `P{1, 2}` is indeterminate,
+// and reading it as `unsigned char` yields an indeterminate value whose use
+// here (as a return value) is undefined ([basic.indet]/2). Before, the
+// brace route zeroed the whole object first and the read returned 0.
+// (target_t7c_zero_init_padding pins the zero-initialised side.)
+struct P { char c; int y; };
+int main() {
+    P p{1, 2};
+    if (p.c != 1 || p.y != 2) return 50;
+    const unsigned char* b = reinterpret_cast<const unsigned char*>(&p);
+    return b[1];
+}

@@ -1,0 +1,32 @@
+// #2300 T7c review r1 (item 8): ZERO-initialisation zeroes PADDING too
+// ([dcl.init.general]/6.2: "...and padding bits are initialized to zero
+// bits"). Value-initialising a class whose default constructor is not
+// user-provided zero-initialises it first (/9), so every byte of `P()`,
+// `Q{}` for a non-aggregate `Q` with a defaulted constructor, `new P()`
+// and a static object reads 0 — while aggregate initialisation (`P{1, 2}`)
+// leaves padding indeterminate (t7c_ub_aggregate_padding_diagnosed).
+//
+// The padding byte is at offset 1 on every target (`char` then a 4-aligned
+// `int`). clang++ -m64 and -m32 return 42. g++ 13 at -O0 returns 50: it
+// zeroes the MEMBERS of a value-initialised automatic object but not its
+// padding (and so returns 51 for `Q{}` once `a` is skipped) — a deviation
+// from /6.2, not a different reading of it.
+struct P { char c; int y; };
+struct Q { char c; int y; Q() = default; private: int z; };
+static P sp;
+
+int pad(const void* p) { return static_cast<const unsigned char*>(p)[1]; }
+
+int main() {
+    P a = P();
+    if (pad(&a) != 0 || a.c != 0 || a.y != 0) return 50;
+    Q q{};
+    if (pad(&q) != 0 || q.c != 0 || q.y != 0) return 51;
+    P* hp = new P();
+    if (pad(hp) != 0 || hp->y != 0) return 52;
+    delete hp;
+    if (pad(&sp) != 0) return 53;
+    P b = a;                            // a trivial copy copies the padding
+    if (pad(&b) != 0) return 54;
+    return 42;
+}
