@@ -682,6 +682,88 @@ implicit destructor body), #2381.
   bless the golden; the local and placement forms of review round 4's
   e02–e04 follow with it), #2377's repro (padding inside a member kept).
 
+**Plan (2026-11-06): two sub-landings, split by a predicate.** The code
+decides the split. Every class-object operation of the executor (storage,
+construction, field places, loads, stores, `this`, the overlays) treats every
+class the same way, as a `ValueList` cell. So the machinery T7c needs, the
+byte form of a class object, is ONE piece of work whatever subset of classes
+first uses it. What differs between classes is the FALLOUT: a class with a
+user-provided copy / move / destructor is passed by address (`passed_by_
+address`, the `&temp` of D2), relies on the cell model's adoption of a
+source's cells (w61, #1941, the placement lends), and holds the std
+containers whose buffers the field-name intrinsics read. A trivially copyable
+class has none of that: its copy IS its bytes ([basic.types.general]/3), it
+is passed by value, and its destructor is trivial. So the split is the byte
+predicate `GuestMemory::byte_repr`, which was designed to widen per sub-step:
+
+- **T7c-1 (this landing): every object of a trivially copyable,
+  non-polymorphic class type is bytes**, wherever it lives (frame, global,
+  static, TLS, heap, temporary, placement), and so is an array of them.
+  Precisely: a complete class with a valid layout, no vptr, no virtual base,
+  trivially copyable ([class.prop]/1: no user-provided copy / move
+  constructor, copy / move assignment or destructor, and not every one of
+  them deleted), whose every base and member is itself byte-representable
+  (a scalar, an array of them, or such a class). A reference member or a
+  pointer-to-member member keeps the class a cell (the first is a binding
+  mechanism of its own, the second's encoding is T7c-2), and so does the
+  coroutine frame class (its intrinsics read it by field name, T7d). The
+  predicate is closed under subobjects. Content:
+  - storage: `frame_var` / globals / statics / TLS / `new` follow the
+    predicate. Default-initialisation leaves the bytes uninitialised except
+    the default member initialisers (the #787 / #704 modes of
+    `build_struct_fields`, applied as stores at field offsets);
+    value-initialisation zeroes first;
+  - field and base places by offset (`field_byte_offset`), union members at
+    their own offsets (real overlap, #2347), bit-fields as a bit range of
+    their allocation unit (`Place::bit_*`; the layout engine's
+    `field_bit_offsets`, exported by a new `field_bit_offset`);
+  - class prvalues in registers as an IMAGE (`ValuePayload` gains
+    `ImageBox`: the object representation — bytes, init bits, provenance,
+    and the cell pointers it holds — of `dsize` bytes); a load copies, a
+    store copies (a base subobject or a `[[no_unique_address]]` member
+    writes only its data size, never the tail padding a derived member may
+    occupy);
+  - lowering: a derived → base / base → derived conversion whose address
+    changes (a non-zero base offset) is an explicit `Convert` stamped with
+    the offset (one pass over the lowered IR, `make_base_adjustments_
+    explicit`); a zero-offset one stays a relabel (same address). The
+    executor adds the offset to a byte address; a null pointer stays null;
+    a cell pointer is relabelled as before (the lazy remap serves cells
+    until T7c-2 / T7d);
+  - the mixed period: an object of a byte class that is a SUBOBJECT of a
+    cell object (a member of a non-trivially-copyable class, the exception
+    object, a coroutine frame) is a cell, so a byte class's member functions
+    run on either `this`. A value crossing between the forms is converted at
+    the store: an image stored into a cell is decoded into its leaves, a
+    cell value stored into bytes is encoded (the T7a leaf walk, extended to
+    unions and bit-fields). A union image decoded into a cell whose bytes no
+    single member covers traps loudly;
+  - the overlay bridge narrows to the non-trivially-copyable classes (a
+    trivially copyable class placed into byte storage is real bytes, so its
+    `t7a_*overlay*` tests move to plain bytes) and the cell proxies to
+    pointers to cell objects; a class pointer to a byte object is an
+    address;
+  - red → green: #2065's probe, `offsetof` vs a `char*` walk, union punning
+    with real overlap, #2347, `t7c_ub_class_member_default_init_read_
+    diagnosed` with its local and placement forms, #2377, #2382, #2064's
+    class half, the flat walk `(&a[0][0][0])[i]` over a nested class array.
+- **T7c-2: every remaining non-polymorphic class; member pointers; the
+  cookie; the indeterminate register value.** The predicate widens to every
+  non-polymorphic class without a virtual base; `passed_by_address`'s
+  `&temp` becomes a frame address, the adoption / lend machinery becomes
+  byte copies, the field-name intrinsics read bytes; member pointers through
+  the new `CXXABI` encoders (data: the offset, −1 null; functions: `{ptr,
+  adj}` with the virtual form designed for T7d); `CXXABI::array_cookie` and
+  `delete[]` reading it (the cookie exists only for a class with a
+  non-trivial destructor, i.e. only for classes T7c-2 moves); [basic.indet]/2;
+  the overlay bridge and the class-pointer proxies deleted.
+
+Polymorphic classes (and classes containing one) stay cells until T7d in
+both, by the predicate; that boundary is loud where it can be crossed: a
+byte address reaching a cell-only consumer traps (`place_of_ptr`'s overlay
+arm serves only the non-trivially-copyable classes, and a polymorphic class
+in byte storage remains an overlay, never a silent reinterpretation).
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
