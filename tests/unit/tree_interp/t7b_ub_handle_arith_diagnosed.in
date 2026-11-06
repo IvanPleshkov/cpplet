@@ -1,0 +1,28 @@
+// #2300 T7b review round 2 — a host handle is a one-byte allocation of
+// its own (in the code region), so pointer arithmetic that leaves it is
+// undefined ([expr.add]/4) and traps like any other: a handle cannot be
+// forged from another one by stepping a `char*` the distance between
+// them. (The first round's arithmetic check skipped every block that is
+// not data, and `(FILE*)((char*)a + (ub - ua))` wrote through `b`.)
+// cpplet-only (the intrinsics are cpplet's): an interpreter trap, exit 1.
+
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+
+int main() {
+    std::filesystem::create_directories("test_output");
+    const char* na = "test_output/t7b_ub_handle_arith_a.txt";
+    const char* nb = "test_output/t7b_ub_handle_arith_b.txt";
+    std::FILE* a = __cpplet_fs_file_open(na, std::strlen(na), 0x10 | 0x20);
+    std::FILE* b = __cpplet_fs_file_open(nb, std::strlen(nb), 0x10 | 0x20);
+    if (!a || !b) return 50;
+    const std::uintptr_t ua = reinterpret_cast<std::uintptr_t>(a);
+    const std::uintptr_t ub = reinterpret_cast<std::uintptr_t>(b);
+    char* ca = reinterpret_cast<char*>(a);
+    std::FILE* forged = reinterpret_cast<std::FILE*>(ca + (ub - ua));   // leaves a
+    __cpplet_fs_file_write(forged, "x", 1);
+    __cpplet_fs_file_close(a);
+    __cpplet_fs_file_close(b);
+    return 51;
+}

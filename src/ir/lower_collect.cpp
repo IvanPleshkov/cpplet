@@ -3786,7 +3786,22 @@ void Lowerer::lower_global_initializers() {
                 }
             }
         }
-        if (vd.children.size() < 3 || !vd.children[2]) continue;
+        if (vd.children.size() < 3 || !vd.children[2]) {
+            // [dcl.init.general]/7.2 — a default-initialised array of a
+            // class with a constructor to run constructs every element
+            // (`E g[2];` left them zero, never constructed): the same
+            // value builder an initializer list's unreached tail uses.
+            TypePtr inner = gv->type;
+            while (inner && inner->kind == TypeKind::Array) inner = inner->array.elem;
+            if (gv->type && gv->type->kind == TypeKind::Array && inner
+                && inner->kind == TypeKind::Struct && inner->class_def
+                && class_needs_ctor_call(inner->class_def, 0)) {
+                std::size_t none = 0;
+                gv->init = build_array_value(synth_empty_init_list(vd), none,
+                                             gv->type, vd);
+            }
+            continue;
+        }
         const Node& init_ast = *vd.children[2];
         // Class-type aggregate init via brace-init list: emit a
         // `Construct` with each element as a child so the interp

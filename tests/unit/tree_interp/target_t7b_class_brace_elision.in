@@ -1,0 +1,56 @@
+// #2300 T7b review round 2 — brace elision ([dcl.init.aggr]/16) into an
+// array whose elements are class objects: every element the clause list
+// does not reach is value-initialised ([dcl.init.aggr]/5) — its default
+// constructor runs exactly once — at every depth, for a local, a
+// function-local static and a namespace-scope array, and so is every
+// element of a default-initialised namespace-scope class array. Round 1
+// left the unreached tail of a partly elided ROW unconstructed (v 0, no
+// constructor call); the cell model trapped. Returns 42; g++ / clang
+// -m64 and -m32 agree.
+
+static int ctors = 0;
+
+struct E {
+    int v;
+    E() : v(-1) { ++ctors; }
+    E(int x) : v(x) {}
+};
+
+E g1[2][2] = {E(1), E(2), E(3)};          // [1][1] default-constructed
+E g2[2][3] = {{E(1)}, E(2)};              // [0][1..2], [1][1..2]
+E g3[3];                                  // all three
+E g4[2][2][2] = {E(1), E(2), E(3)};       // five, across two depths
+
+static int stat_check() {
+    const int before = ctors;
+    static E s[2][2] = {E(7), E(8), E(9)};
+    const int made = ctors - before;      // 1 on the first call, 0 after
+    return (s[1][0].v == 9 && s[1][1].v == -1 ? 0 : 1) + made * 10;
+}
+
+int main() {
+    // Namespace scope, initialised before main: 1 + 4 + 3 + 5.
+    if (ctors != 13) return 50;
+    if (g1[1][0].v != 3 || g1[1][1].v != -1) return 51;
+    if (g2[0][0].v != 1 || g2[0][1].v != -1 || g2[0][2].v != -1
+        || g2[1][0].v != 2 || g2[1][2].v != -1) return 52;
+    if (g3[0].v != -1 || g3[2].v != -1) return 53;
+    if (g4[0][1][0].v != 3 || g4[0][1][1].v != -1 || g4[1][1][1].v != -1) return 54;
+
+    // Local.
+    ctors = 0;
+    E a[2][2] = {E(1), E(2), E(3)};
+    if (a[1][0].v != 3 || a[1][1].v != -1 || ctors != 1) return 55;
+    E b[2][2] = {{E(4)}, E(5)};
+    if (b[0][1].v != -1 || b[1][0].v != 5 || b[1][1].v != -1 || ctors != 3) return 56;
+    E c[2][2][2] = {E(1), E(2), E(3)};
+    if (c[0][1][0].v != 3 || c[0][1][1].v != -1 || c[1][0][0].v != -1 || ctors != 8)
+        return 57;
+    E d[2][2] = {{E(1), E(2)}, {E(3)}};    // fully braced
+    if (d[1][1].v != -1 || ctors != 9) return 58;
+
+    // Function-local static: constructed once.
+    if (stat_check() != 10) return 59;
+    if (stat_check() != 0) return 60;
+    return 42;
+}

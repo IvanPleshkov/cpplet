@@ -1943,12 +1943,21 @@ private:
     // an array, given a clause that is neither a braced list nor (for a
     // character array) a string literal, takes as many clauses as it has
     // elements, recursively. Advances `pos`; returns how many elements of
-    // `arr_type` it reached (the value-initialised tail starts there).
+    // `arr_type` it reached. The unreached tail of an ELIDED sub-array
+    // is value-initialised here (a class element's default constructor,
+    // `emit_array_default_ctors`); the caller owns the tail of
+    // `arr_type` itself. `linear_base`: the flat index of `lhs`'s first
+    // element in the declared object (the #696 progress stamps).
     std::size_t emit_array_elements(IrNode& block, const Node& list,
                                     std::size_t& pos, const IrNode& lhs,
-                                    TypePtr arr_type, const Node& src);
+                                    TypePtr arr_type, const Node& src,
+                                    std::size_t linear_base = 0);
     // The same walk building the array's VALUE (a namespace-scope
     // array's initialiser, an aggregate `Construct` per array level).
+    // Every element no clause reaches is value-initialised in the value
+    // too: a class element by its default constructor
+    // (`build_global_ctor_construct`), at every depth — a loud
+    // Placeholder where that cannot be built, never a silent zero.
     IrNodePtr build_array_value(const Node& list, std::size_t& pos,
                                 TypePtr arr_type, const Node& src);
     // Does `clause` initialise an element of type `elem` by itself, or

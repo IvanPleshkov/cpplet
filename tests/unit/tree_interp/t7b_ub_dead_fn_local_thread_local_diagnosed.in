@@ -1,0 +1,19 @@
+// #2300 T7b review round 2 — the function-local half of
+// t7b_ub_dead_thread_local_diagnosed: a block-scope `thread_local`
+// (`Machine::thread_local_bytes_`, a block per variable per thread) also
+// ends with its thread ([basic.stc.thread]/1), so a pointer to it used
+// after the thread finished is a use after free. cpplet: an interpreter
+// trap, exit 1.
+
+#include <thread>
+
+int* g_escaped = nullptr;
+
+int main() {
+    std::thread th([] {
+        thread_local int x = 5;
+        g_escaped = &x;
+    });
+    th.join();
+    return *g_escaped == 5 ? 50 : 51;
+}

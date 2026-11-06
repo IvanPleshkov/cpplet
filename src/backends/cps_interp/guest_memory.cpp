@@ -879,7 +879,10 @@ void GuestMemory::check_arith(GuestAddr at, std::int64_t k, std::int64_t elem,
             fail(std::string(what) + " on a pointer into a released allocation");
         return;
     }
-    if (!mem::holds_data(b->kind)) return;
+    // A code or host-handle block is an allocation too (one byte, its
+    // address the identity): arithmetic that leaves it is undefined
+    // ([expr.add]/4) and traps like any other — a handle forged as
+    // `(FILE*)((char*)a + (ub - ua))` included (#2300 T7b review round 2).
     const std::int64_t off = static_cast<std::int64_t>(at.addr - b->base);
     const std::int64_t size = static_cast<std::int64_t>(b->size);
     if (elem <= 0) elem = 1;

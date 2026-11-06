@@ -197,7 +197,11 @@ own in the target's code region (`BlockKind::HostHandle`,
 dereference traps ("through a host handle"), an ILP32 pointer holds it
 whole, and a value the program makes up (`(FILE*)(uintptr_t)1`, a
 handle plus one) names no entry and traps — the first T7b draft's dense
-indices made `(FILE*)1` the first open file (review round 1). A real
+indices made `(FILE*)1` the first open file (review round 1) — and so
+does pointer arithmetic that leaves a handle's one-byte block
+(`check_arith` checks code and host-handle blocks like any other
+allocation since review round 2: `(FILE*)((char*)a + (ub - ua))` wrote
+through `b` before). A real
 handle round-trips through an integer or a character copy as any exposed
 address does. The `__cpplet_fs_*` intrinsics are declared once, in the
 internal header std/__cpplet_host (included by <filesystem> and
@@ -273,8 +277,17 @@ first draft zeroing the storage and then storing each elided scalar over
 a whole ROW, which the codec dropped: `int n[3][2] = {1, 2, 3};` read all
 zeros where the cell model had trapped. `store_object` now refuses a
 non-array value for an array object loudly, so a clause that reaches the
-wrong element can never be silent again. Brace elision into CLASS
-aggregates (`S a[2] = {1, 2, 3, 4}`, an array member) is #2383 — loud.
+wrong element can never be silent again. Every element no clause
+reaches is value-initialised at every depth: the unreached tail of a
+partly ELIDED row of class elements runs its default constructor too
+(`emit_array_elements` keeps the recursion's reach; review round 2 found
+`E a[2][2] = {E(1), E(2), E(3)}` leaving `a[1][1]` unconstructed), and
+the namespace-scope value names a default-constructing `Construct` for
+each missing class element (`build_array_value`; a default-initialised
+`E g[2];` at namespace scope, which never ran its constructors on main
+either, goes through the same builder). Too many clauses is accepted
+silently (#2384, also on main). Brace elision into CLASS aggregates
+(`S a[2] = {1, 2, 3, 4}`, an array member) is #2383 — loud.
 ### 1.7 Class objects (T7c, T7d)
 
 - **Layout** is `target::CXXABI::layout(RecordShape)` (T4), the one engine
@@ -785,15 +798,22 @@ T7b's tests (same contract; base 5e885fcc's answer in the last column):
 | `target_t7b_brace_elision` (round 1) | brace elision into 2-D / 3-D arrays, mixed with braced and partial sub-lists and string literals, local / static / namespace scope; the zeroed tail; re-initialisation per pass | a trap |
 | `target_t7b_static_thread_zero_init` (round 1) | a static / thread_local without initializer reads zero, per thread | 42 |
 | `t7b_ub_dead_thread_local_diagnosed` (round 1) | a finished thread's thread_local used afterwards | 50 |
+| `target_t7b_class_brace_elision` (round 2) | class elements: the unreached tails of elided and braced rows default-constructed exactly once, at every depth, local / static / namespace scope; a default-initialised namespace-scope class array | 0 (silent) or a trap |
+| `t7b_ub_handle_arith_diagnosed` (round 2) | `char*` arithmetic from one handle to another traps | 139 (host crash) |
+| `t7b_ub_dead_fn_local_thread_local_diagnosed` (round 2) | a finished thread's block-scope thread_local | 50 |
 | `t7b_cell_proxy_release` (round 1) | the proxy census (`__cpplet_debug_cell_proxies`) is back where it started after 10 000 calls holding and copying class pointers | no intrinsic |
 | driver `target_i386_t7b_host_handle_types` | i386, dump mode: the intrinsics' std typedefs (4-byte FILE*, size_t) | no header |
 
 The unchanged `indeterminate_var_read` keeps its P2795 message through the
 init bits. run/local/2300-t7b/muts.sh kills a mutant of each mechanism
-with a T7b test (16 mutants: frame release, the frame id, init bits, the
+with a T7b test (20 mutants: frame release, the frame id, init bits, the
 [[indeterminate]] message, the array brace list's value-initialisation,
-brace elision, the globals' alignment and zero fill, static / thread_local
-zero fill and release, the handle's address, close, forgetting and
-forging, the proxy copy and its release). tests/std/type_traits/
+brace elision and the class-element tails of elided rows (local and
+namespace-scope), the globals' alignment and zero fill, static /
+thread_local zero fill, namespace-scope and block-scope thread_local
+release, the handle's address, close, forgetting, forging and arithmetic,
+the proxy copy and its release). The script touches every file it
+restores: `mv` keeps the backup's old mtime, and round 1's run left the
+last mutants' objects in the build until a later edit rebuilt them. tests/std/type_traits/
 invoke_result keeps its class-functor and lambda checks; the two
 function-pointer checks moved to invoke_result_fnptr, skipped on #2381.

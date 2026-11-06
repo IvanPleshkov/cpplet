@@ -3530,7 +3530,8 @@ bool Lowerer::clause_elides_into(const Node& clause, TypePtr elem) {
 
 std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
                                          std::size_t& pos, const IrNode& lhs,
-                                         TypePtr arr_type, const Node& src) {
+                                         TypePtr arr_type, const Node& src,
+                                         std::size_t linear_base) {
     if (!arr_type || arr_type->kind != TypeKind::Array) return 0;
     TypePtr elem = arr_type->array.elem;
     const std::size_t n = arr_type->array.size;
@@ -3547,8 +3548,14 @@ std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
         sub->children.push_back(std::move(idx));
         if (clause_elides_into(*clause, elem)) {
             // The braces of this element are elided: it takes the next
-            // clauses of the SAME list.
-            emit_array_elements(block, list, pos, *sub, elem, src);
+            // clauses of the SAME list, and the elements of it the list
+            // runs out before are value-initialised ([dcl.init.aggr]/5 —
+            // for a class element, its default constructor).
+            const std::size_t base = linear_base + j * array_flat_len(elem);
+            const std::size_t inner = emit_array_elements(
+                block, list, pos, *sub, elem, src, base);
+            if (inner < elem->array.size)
+                emit_array_default_ctors(block, *sub, elem, inner, src, base);
             continue;
         }
         emit_array_assigns(block, *clause, std::move(sub), elem, src);
@@ -3564,7 +3571,8 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
     out->type = arr_type;
     TypePtr elem = arr_type->array.elem;
     const std::size_t n = arr_type->array.size;
-    for (std::size_t j = 0; j < n && pos < list.children.size(); ++j) {
+    std::size_t j = 0;
+    for (; j < n && pos < list.children.size(); ++j) {
         const Node* clause = list.children[pos].get();
         if (!clause) { ++pos; continue; }
         if (clause_elides_into(*clause, elem)) {
@@ -3586,6 +3594,31 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
         // `lower_global_initializers`).
         auto ir = own_converted_aggregate_element(lower_expr(*clause), elem, *clause);
         if (ir) out->children.push_back(std::move(ir));
+    }
+    // [dcl.init.aggr]/5 — the elements no clause reached are value-
+    // initialised. A scalar's zero is the static block's own; a class
+    // element runs its default constructor, at every depth (the value
+    // must name each one: a missing trailing element of a class array
+    // would otherwise never be constructed).
+    TypePtr innermost = elem;
+    while (innermost && innermost->kind == TypeKind::Array)
+        innermost = innermost->array.elem;
+    if (j < n && innermost && innermost->kind == TypeKind::Struct
+        && innermost->class_def
+        && class_needs_ctor_call(innermost->class_def, 0)) {
+        for (; j < n; ++j) {
+            if (elem->kind == TypeKind::Array) {
+                const Node& empty = synth_empty_init_list(src);
+                std::size_t none = 0;
+                out->children.push_back(build_array_value(empty, none, elem, src));
+                continue;
+            }
+            auto ctor = build_global_ctor_construct(src, elem, {});
+            if (!ctor)
+                ctor = placeholder(src, "array element: no default constructor "
+                                        "to value-initialise it ([dcl.init.aggr]/5)");
+            out->children.push_back(std::move(ctor));
+        }
     }
     return out;
 }

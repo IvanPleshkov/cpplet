@@ -52,7 +52,7 @@ using ProvId = std::uint64_t;
 // activation's automatic objects (released when the activation ends —
 // a pointer to a local that outlives it is a use after free), `Static`
 // the namespace-scope variables of a module or one function-local
-// // `ThreadLocal` one `thread_local` variable of one thread, `HostHandle`
+// `static`, `ThreadLocal` one `thread_local` variable of one thread, `HostHandle`
 // the address of one host object the guest holds (an open file, a
 // directory walk: opaque, in the code region, never data).
 enum class BlockKind : std::uint8_t {

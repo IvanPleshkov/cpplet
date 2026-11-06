@@ -1,0 +1,2 @@
+cpplet: cps-interp: pointer arithmetic: index 32 is out of bounds for a block of 1 element (near 23:65)
+  #0 main called from <entry>
