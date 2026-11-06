@@ -1,0 +1,21 @@
+// #2300 T7b review round 1 — a thread_local object's storage ends with
+// its thread ([basic.stc.thread]/1): each lives in a block of its own
+// per thread, released when the thread finishes, so a pointer to a
+// finished thread's thread_local used afterwards is a use after free.
+// (The cell model kept every thread's cells forever and read the stale
+// 5; native code reads freed TLS memory — ASan/TSan class.) cpplet: an
+// interpreter trap, exit 1.
+
+#include <thread>
+
+thread_local int t_value = 1;
+int* g_escaped = nullptr;
+
+int main() {
+    std::thread th([] {
+        t_value = 5;
+        g_escaped = &t_value;
+    });
+    th.join();
+    return *g_escaped == 5 ? 50 : 51;
+}

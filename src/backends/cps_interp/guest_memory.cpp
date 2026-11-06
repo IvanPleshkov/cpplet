@@ -115,7 +115,7 @@ mem::Resolved GuestMemory::resolve(GuestAddr at, std::uint64_t len,
     // inline; anything else takes the full check and its diagnostic.
     if (at.prov != 0) {
         mem::Block* b = space_.live_block_of(at.prov);
-        if (b && b->kind != mem::BlockKind::Code
+        if (b && mem::holds_data(b->kind)
             && !(acc == mem::Access::Write && b->read_only)
             && at.addr >= b->base && at.addr - b->base <= b->size
             && len <= b->size - (at.addr - b->base)
@@ -310,7 +310,7 @@ bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
         return false;
     const ScalarDesc& d = desc(t);
     mem::Block* b = space_.live_block_of(at.prov);
-    if (!b || b->overlays || b->kind == mem::BlockKind::Code
+    if (!b || b->overlays || !mem::holds_data(b->kind)
         || at.addr < b->base || at.addr - b->base > b->size
         || d.size > b->size - (at.addr - b->base)
         || (d.align > 1 && (at.addr & (d.align - 1)) != 0))
@@ -367,7 +367,7 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
     }
     const ScalarDesc& d = desc(t);
     mem::Block* b = space_.live_block_of(at.prov);
-    if (!b || b->overlays || b->read_only || b->kind == mem::BlockKind::Code
+    if (!b || b->overlays || b->read_only || !mem::holds_data(b->kind)
         || at.addr < b->base || at.addr - b->base > b->size
         || d.size > b->size - (at.addr - b->base)
         || (d.align > 1 && (at.addr & (d.align - 1)) != 0))
@@ -879,7 +879,7 @@ void GuestMemory::check_arith(GuestAddr at, std::int64_t k, std::int64_t elem,
             fail(std::string(what) + " on a pointer into a released allocation");
         return;
     }
-    if (b->kind == mem::BlockKind::Code) return;
+    if (!mem::holds_data(b->kind)) return;
     const std::int64_t off = static_cast<std::int64_t>(at.addr - b->base);
     const std::int64_t size = static_cast<std::int64_t>(b->size);
     if (elem <= 0) elem = 1;
@@ -924,6 +924,14 @@ std::uint64_t GuestMemory::code_address(const Function* f) {
     code_of_.emplace(f, a);
     fn_at_.emplace(a, f);
     return a;
+}
+
+std::uint64_t GuestMemory::host_handle_address() {
+    try {
+        return space_.allocate(1, tg_.info.function_align, mem::BlockKind::HostHandle);
+    } catch (const mem::MemoryFault& f) {
+        throw std::runtime_error("cps-interp: " + f.what);
+    }
 }
 
 const Function* GuestMemory::function_at(std::uint64_t a) const {

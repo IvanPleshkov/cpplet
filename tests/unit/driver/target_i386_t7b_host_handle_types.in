@@ -1,7 +1,7 @@
 // #2300 T7b — the host handle table (docs/design/interp-byte-heap.md
 // §1.5) under i386, dump mode (`--execute` waits for T7e): the
 // `__cpplet_fs_*` intrinsics take and return the std typedefs, so an open
-// file is a 4-byte `std::FILE*` whose value is a table index (never a
+// file is a 4-byte `std::FILE*` whose value is a handle address (never a
 // host address a 32-bit `long` would truncate), a length a 4-byte
 // `size_t`, a file position an 8-byte `int64_t`. The static_asserts are
 // checked under the i386 description; the IR pins the converted

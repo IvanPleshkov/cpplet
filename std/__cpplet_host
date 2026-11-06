@@ -7,12 +7,13 @@
 // runtime_host.h).
 //
 // The signatures use the std typedefs, never `long`: a length is a
-// `size_t`, a count or a signed result a `ptrdiff_t`, a file position a
-// `streamoff`. A host object the guest holds — an open file, a directory
-// walk — is a pointer to an opaque type (`std::FILE*`, `__cpplet_DIR*`)
-// whose value is an INDEX into the run's host handle table (0 = null),
-// never a host address: so a 4-byte ILP32 pointer carries it whole, and
-// dereferencing one traps (no allocation lies below the code region).
+// `size_t`, a count or a signed result a `ptrdiff_t`, a file position an
+// `int64_t` (a `streamoff`). A host object the guest holds — an open
+// file, a directory walk — is a pointer to an opaque type (`std::FILE*`,
+// `__cpplet_DIR*`) whose value is an address the run's host handle table
+// issued (a block of its own in the code region; null for none), never a
+// host address: a 4-byte ILP32 pointer carries it whole, dereferencing
+// one traps, and a made-up value names no handle and traps too.
 
 #include "cstddef"
 #include "cstdint"

@@ -1,0 +1,39 @@
+// #2300 T7b review round 1 — a pointer to a class object (a host cell
+// until T7c) stored into bytes owns a cell-proxy entry, and the entry
+// is freed with the slot that holds it: when the slot is overwritten,
+// when its frame block is released at the end of the activation, when a
+// heap block holding it is deleted. The census intrinsic reads the live
+// count; 10 000 calls that each hold class pointers in their frame and
+// memcpy them into a heap array must leave the table where it started
+// (an entry that were never freed would leave 30 000 behind).
+// cpplet-only (the census intrinsic is cpplet's). Returns 42.
+
+#include <cstring>
+
+extern "C" unsigned long __cpplet_debug_cell_proxies();
+
+struct S { int v; };
+
+static int churn(S* s) {
+    S* local = s;                    // a frame slot: one entry
+    S** heap = new S*[2];
+    std::memcpy(heap, &local, sizeof local);   // a copy: its own entry
+    heap[1] = s;                     // another
+    local = heap[0];                 // overwrite: the old entry freed
+    const int v = heap[1]->v + local->v;
+    delete[] heap;                   // its two entries freed
+    return v;                        // the frame's entry freed at return
+}
+
+int main() {
+    S s{21};
+    const unsigned long before = __cpplet_debug_cell_proxies();
+    int sum = 0;
+    for (int i = 0; i < 10000; ++i) sum += churn(&s);
+    if (sum != 420000) return 50;
+    const unsigned long after = __cpplet_debug_cell_proxies();
+    if (after != before) return 51;
+    S* kept = &s;                    // a live slot keeps its entry
+    if (__cpplet_debug_cell_proxies() != before + 1) return 52;
+    return kept->v == 21 ? 42 : 53;
+}

@@ -1937,6 +1937,23 @@ private:
     // Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
     // ExprStmt.
     void emit_array_assigns(IrNode& block, const Node& elem_ast, IrNodePtr lhs_prefix, TypePtr elem_type, const Node& src);
+    // [dcl.init.aggr]/16 — brace elision. The initializer-clauses of
+    // `list` from `pos` on initialise the elements of the array
+    // `arr_type` designated by `lhs`, in order; an element that is itself
+    // an array, given a clause that is neither a braced list nor (for a
+    // character array) a string literal, takes as many clauses as it has
+    // elements, recursively. Advances `pos`; returns how many elements of
+    // `arr_type` it reached (the value-initialised tail starts there).
+    std::size_t emit_array_elements(IrNode& block, const Node& list,
+                                    std::size_t& pos, const IrNode& lhs,
+                                    TypePtr arr_type, const Node& src);
+    // The same walk building the array's VALUE (a namespace-scope
+    // array's initialiser, an aggregate `Construct` per array level).
+    IrNodePtr build_array_value(const Node& list, std::size_t& pos,
+                                TypePtr arr_type, const Node& src);
+    // Does `clause` initialise an element of type `elem` by itself, or
+    // does brace elision spread it over `elem`'s elements?
+    static bool clause_elides_into(const Node& clause, TypePtr elem);
 
     // #1205 — the two emitters of the ONE [dcl.init.string] leg.
     // `is_string_lit_array_init` is their shared gate and

@@ -186,21 +186,27 @@ under a pointer type that neither dereferenced nor stepped in elements).
 ### 1.5 The host handle table (T7b)
 
 `RuntimeHost` handles (an open file, a directory walk) crossed into the
-guest as host addresses in a `long`. Since T7b they are indices into a
-per-run host handle table (`Shared::host_handles`: index → `{host object,
-kind, open}`, entry 0 = null). The guest holds the index as the VALUE of a
-pointer to an opaque type — `std::FILE*` (std/cstdio's `FILE` is now an
-object type, glibc's `struct _IO_FILE`, instead of `void`) for a file,
-`__cpplet_DIR*` for a directory walk — an address with no provenance below
-the target's code region, where no allocation ever lies, so a dereference
-traps and an ILP32 pointer holds it whole. The `__cpplet_fs_*` intrinsics
-are declared once, in the internal header std/__cpplet_host (included by
-<filesystem> and <fstream>), with the std typedefs: `size_t` lengths,
-`ptrdiff_t` counts, `int64_t` file positions, `FILE*` / `__cpplet_DIR*`
-handles — never `long`. Indices are never reissued: a handle used after
-its close traps "use of a closed file handle" (POSIX would hand the next
-open the same descriptor), one of the other kind or never issued traps
-too (`host_handle_entry`). `FILE*` itself (fopen & co.) stays a stub in
+guest as host addresses in a `long`. Since T7b each is an entry of a
+per-run host handle table (`Shared::host_handles`: handle address →
+`{host object, kind, open}`). The guest holds the handle's ADDRESS as the
+value of a pointer to an opaque type — `std::FILE*` (std/cstdio's `FILE`
+is now an object type, glibc's `struct _IO_FILE`, instead of `void`) for a
+file, `__cpplet_DIR*` for a directory walk. The address is a block of its
+own in the target's code region (`BlockKind::HostHandle`,
+`GuestMemory::host_handle_address`), never released and never data: a
+dereference traps ("through a host handle"), an ILP32 pointer holds it
+whole, and a value the program makes up (`(FILE*)(uintptr_t)1`, a
+handle plus one) names no entry and traps — the first T7b draft's dense
+indices made `(FILE*)1` the first open file (review round 1). A real
+handle round-trips through an integer or a character copy as any exposed
+address does. The `__cpplet_fs_*` intrinsics are declared once, in the
+internal header std/__cpplet_host (included by <filesystem> and
+<fstream>), with the std typedefs: `size_t` lengths, `ptrdiff_t` counts,
+`int64_t` file positions, `FILE*` / `__cpplet_DIR*` handles — never
+`long`. Handles are never reissued: one used after its close traps "use
+of a closed file handle" (POSIX would hand the next open the same
+descriptor), one of the other kind or never issued traps too
+(`host_handle_entry`). `FILE*` itself (fopen & co.) stays a stub in
 std/cstdio.
 
 ### 1.6 Frames, temporaries, globals and statics in bytes (T7b)
@@ -257,7 +263,18 @@ and keeps its own message. An empty initializer (`int n{};`, a null
 initializer child) value-initialises to zero, and an array's brace list
 zeroes the storage before its element stores (`IrNode::bool_value` on the
 VarDecl, set by `lower_var_decl` — the elements the list does not reach
-are value-initialised, [dcl.init.aggr]/5).
+are value-initialised, [dcl.init.aggr]/5). Brace elision
+([dcl.init.aggr]/16) is the lowering's: a clause that is neither a braced
+list nor, for a character array, a string literal starts the element list
+of an element that is itself an array, to any depth and mixed with braced
+sub-lists (`Lowerer::emit_array_elements` for a local or static,
+`build_array_value` for a namespace-scope array). Review round 1 found the
+first draft zeroing the storage and then storing each elided scalar over
+a whole ROW, which the codec dropped: `int n[3][2] = {1, 2, 3};` read all
+zeros where the cell model had trapped. `store_object` now refuses a
+non-array value for an array object loudly, so a clause that reaches the
+wrong element can never be silent again. Brace elision into CLASS
+aggregates (`S a[2] = {1, 2, 3, 4}`, an array member) is #2383 — loud.
 ### 1.7 Class objects (T7c, T7d)
 
 - **Layout** is `target::CXXABI::layout(RecordShape)` (T4), the one engine
@@ -318,7 +335,7 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | out-of-bounds access | `resolve`: `off + len > size` | T7a (heap), T7b (frames, globals), T7c (members) |
 | use after free | `resolve`: a dead provenance id, or an address in a quarantined block; `delete` of a released block (double delete) | T7a; a pointer to a local of a returned activation, or to a finished thread's `thread_local`, in T7b |
 | uninitialised read | the load: a value byte whose init bit is clear (x87 padding is never read) | T7a; a default-initialised scalar local (P2795 erroneous value, named in the message) in T7b |
-| use of a closed or forged host handle | `host_handle_entry` | T7b |
+| use of a closed or forged host handle; a dereference of one | `host_handle_entry`; `resolve` (a `HostHandle` block is no data) | T7b |
 | `delete` of a local, a global or a static | `KDelete` ("automatic" / "static storage") | T7b |
 | misaligned access | `resolve`: `addr % align(T)` with the TARGET's alignment | T7a |
 | invalid `bool` | the load: a byte other than 0 / 1 | T7a |
@@ -604,6 +621,8 @@ address). Beyond the plan, found on the way and landed with it:
 - lowering stamps `IrNode::bool_value` on the VarDecl of an array brace
   list (value-initialise the storage first): the cell model's zero-filled
   slot hid that the elements the list does not reach were never written;
+  and it implements brace elision into array elements (§1.6, review
+  round 1);
 - `delete` of a class object a class-scope `operator new` put in byte
   storage (an arena — a global `char[]` now) hands it to the class's
   `operator delete` without releasing it (#689 / #709 kept working);
@@ -760,12 +779,21 @@ T7b's tests (same contract; base 5e885fcc's answer in the last column):
 | `target_t7b_global_addresses` | `(uintptr_t)&global` aligned, stable across frames and heap traffic, round-tripped; zero-then-dynamic init; a static's and a thread_local's | 56 |
 | `t7b_global_address_determinism` | the exact addresses of the static block (cpplet's own; no oracle) | 50 |
 | `t7b_class_pointer_slots` | class pointers in frame / heap / global bytes; slot-owned proxy entries survive the original's overwrite and its block's release | 42 |
-| `target_t7b_host_handle_index` | a FILE* / `__cpplet_DIR*` is a table index; round trips; indices never reissued | 52 |
+| `target_t7b_host_handle_index` | a FILE* / `__cpplet_DIR*` is a handle address in the code region; round trips; never reissued | 52 |
 | `t7b_ub_closed_file_handle_diagnosed` | a closed file handle used again | 51 |
+| `t7b_ub_forged_file_handle_diagnosed` (round 1) | `(FILE*)(uintptr_t)1` names no handle | 139 (host crash) |
+| `target_t7b_brace_elision` (round 1) | brace elision into 2-D / 3-D arrays, mixed with braced and partial sub-lists and string literals, local / static / namespace scope; the zeroed tail; re-initialisation per pass | a trap |
+| `target_t7b_static_thread_zero_init` (round 1) | a static / thread_local without initializer reads zero, per thread | 42 |
+| `t7b_ub_dead_thread_local_diagnosed` (round 1) | a finished thread's thread_local used afterwards | 50 |
+| `t7b_cell_proxy_release` (round 1) | the proxy census (`__cpplet_debug_cell_proxies`) is back where it started after 10 000 calls holding and copying class pointers | no intrinsic |
 | driver `target_i386_t7b_host_handle_types` | i386, dump mode: the intrinsics' std typedefs (4-byte FILE*, size_t) | no header |
 
 The unchanged `indeterminate_var_read` keeps its P2795 message through the
 init bits. run/local/2300-t7b/muts.sh kills a mutant of each mechanism
-(frame release, the frame id, init bits, the [[indeterminate]] message, the
-array brace list's value-initialisation, the globals' alignment and zero
-fill, the handle table's index, close and non-reuse, the proxy copy).
+with a T7b test (16 mutants: frame release, the frame id, init bits, the
+[[indeterminate]] message, the array brace list's value-initialisation,
+brace elision, the globals' alignment and zero fill, static / thread_local
+zero fill and release, the handle's address, close, forgetting and
+forging, the proxy copy and its release). tests/std/type_traits/
+invoke_result keeps its class-functor and lambda checks; the two
+function-pointer checks moved to invoke_result_fnptr, skipped on #2381.

@@ -1,0 +1,28 @@
+// #2300 T7b review round 1 — a host handle is an address the handle
+// table issued (a block of its own in the code region), so a value the
+// program makes up — here the integer 1 — names no host object and
+// traps, even while a real handle is open (the first draft's dense
+// indices made `(FILE*)(uintptr_t)1` the first open file). Using a
+// FILE* that fopen never returned is undefined (C 7.21.3); cpplet-only
+// (the intrinsics are cpplet's): an interpreter trap, exit 1.
+
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+int main() {
+    const char* name = "test_output/t7b_ub_forged_file_handle.txt";
+    std::filesystem::create_directories("test_output");
+    {
+        std::ofstream out(name);
+        out << "x";
+    }
+    std::FILE* f = __cpplet_fs_file_open(name, std::strlen(name), 0x08);
+    if (!f) return 50;
+    std::FILE* forged = reinterpret_cast<std::FILE*>(std::uintptr_t{1});
+    char c = 0;
+    long n = __cpplet_fs_file_read(forged, &c, 1);   // names nothing
+    __cpplet_fs_file_close(f);
+    return n == 1 ? 51 : 52;
+}

@@ -52,10 +52,16 @@ using ProvId = std::uint64_t;
 // activation's automatic objects (released when the activation ends —
 // a pointer to a local that outlives it is a use after free), `Static`
 // the namespace-scope variables of a module or one function-local
-// `static`, `ThreadLocal` one `thread_local` variable of one thread.
+// // `ThreadLocal` one `thread_local` variable of one thread, `HostHandle`
+// the address of one host object the guest holds (an open file, a
+// directory walk: opaque, in the code region, never data).
 enum class BlockKind : std::uint8_t {
-    Heap, HeapArray, Literal, Code, Frame, Static, ThreadLocal
+    Heap, HeapArray, Literal, Code, Frame, Static, ThreadLocal, HostHandle
 };
+// Does a block of this kind hold data (bytes a load or store may reach)?
+inline bool holds_data(BlockKind k) {
+    return k != BlockKind::Code && k != BlockKind::HostHandle;
+}
 const char* block_kind_name(BlockKind k);
 // "a 4-byte" / "an 8-byte": an allocation's size in a message.
 std::string sized(std::uint64_t n);
@@ -209,7 +215,7 @@ private:
     void region_free(Region& r, Address start, std::uint64_t len);
     bool region_take(Region& r, std::uint64_t len, std::uint64_t align,
                      Address& out);
-    Region& region_for(BlockKind k) { return k == BlockKind::Code ? code_ : data_; }
+    Region& region_for(BlockKind k) { return holds_data(k) ? data_ : code_; }
     void retire_quarantine(std::uint64_t keep_bytes);
 
     Params params_;

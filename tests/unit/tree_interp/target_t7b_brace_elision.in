@@ -1,0 +1,81 @@
+// #2300 T7b review round 1 — the initializer of a scalar array in bytes:
+// [dcl.init.aggr]/16 brace elision (a clause that is not a braced list
+// starts the element list of an element that is itself an array, to any
+// depth), mixed with braced sub-lists, partial lists and string
+// literals, and the value-initialised tail ([dcl.init.aggr]/5: the
+// elements no clause reaches are zero) — for a local, a function-local
+// static and a namespace-scope array. The first T7b draft zeroed the
+// storage and then stored each elided scalar into a whole ROW, which the
+// byte codec dropped: every element read 0 (the cell model trapped).
+// Returns 42; g++ / clang -m64 and -m32 agree.
+
+int g2[2][2] = {1, 2, 3, 4};
+int g3[2][2][2] = {1, 2, 3, 4, 5};
+int gm[3][2] = {{1}, 2, 3, {4}};
+char gs[2][3] = {"ab", 'c', 'd'};
+
+static int sum3(const int (*p)[2][2], int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < 2; ++j)
+            for (int k = 0; k < 2; ++k) s = s * 3 + p[i][j][k];
+    return s;
+}
+
+static int stat_check(int call) {
+    static int s[3][2] = {1, 2, 3};          // elided, partial
+    static int t[2][2][2] = {{1, 2, 3}, 4};  // braced row elided inside
+    int r = 0;
+    if (s[0][0] != 1 || s[0][1] != 2 || s[1][0] != 3 || s[1][1] != 0 || s[2][1] != (call == 0 ? 0 : 9)) r |= 1;
+    if (t[0][0][0] != 1 || t[0][0][1] != 2 || t[0][1][0] != 3 || t[0][1][1] != 0
+        || t[1][0][0] != 4 || t[1][1][1] != 0) r |= 2;
+    s[2][1] = 9;                              // initialised once only
+    return r;
+}
+
+int main() {
+    // Local, 2-D, every clause elided.
+    int a[3][2] = {1, 2, 3};
+    if (a[0][0] != 1 || a[0][1] != 2 || a[1][0] != 3 || a[1][1] != 0
+        || a[2][0] != 0 || a[2][1] != 0) return 50;
+    // Local, 3-D, elided to the innermost dimension.
+    int b[2][2][2] = {1, 2, 3, 4, 5, 6, 7};
+    if (sum3(b, 2) != ((((((1 * 3 + 2) * 3 + 3) * 3 + 4) * 3 + 5) * 3 + 6) * 3 + 7) * 3)
+        return 51;
+    // Mixed: a braced row, then elided rows, then a partial braced row.
+    int c[4][2] = {{1}, 2, 3, {4}};
+    if (c[0][0] != 1 || c[0][1] != 0 || c[1][0] != 2 || c[1][1] != 3
+        || c[2][0] != 4 || c[2][1] != 0 || c[3][0] != 0) return 52;
+    // A braced plane whose rows are elided.
+    int d[2][2][2] = {{1, 2, 3}, {4}};
+    if (d[0][0][0] != 1 || d[0][1][0] != 3 || d[0][1][1] != 0 || d[1][0][0] != 4
+        || d[1][1][1] != 0) return 53;
+    // Characters: a string literal initialises a row, single characters
+    // elide into the next one.
+    char s[3][3] = {"ab", 'c', 'd', 'e', "f"};
+    if (s[0][0] != 'a' || s[0][2] != 0 || s[1][0] != 'c' || s[1][2] != 'e'
+        || s[2][0] != 'f' || s[2][1] != 0) return 54;
+    // The tail of a plain partial list (no elision) is zero.
+    int e[5] = {7, 8};
+    if (e[1] != 8 || e[2] != 0 || e[4] != 0) return 55;
+    int f[2][3] = {{1}, {2}};
+    if (f[0][1] != 0 || f[0][2] != 0 || f[1][0] != 2 || f[1][2] != 0) return 56;
+    // Every pass over the declaration initialises the array again.
+    for (int i = 0; i < 2; ++i) {
+        int r[2][2] = {i, 1};
+        if (r[0][0] != i || r[0][1] != 1 || r[1][0] != 0 || r[1][1] != 0) return 57;
+        r[1][1] = 9;
+    }
+    // Namespace scope.
+    if (g2[0][1] != 2 || g2[1][0] != 3 || g2[1][1] != 4) return 58;
+    if (g3[0][0][0] != 1 || g3[0][1][1] != 4 || g3[1][0][0] != 5 || g3[1][1][1] != 0)
+        return 59;
+    if (gm[0][0] != 1 || gm[0][1] != 0 || gm[1][0] != 2 || gm[1][1] != 3
+        || gm[2][0] != 4 || gm[2][1] != 0) return 60;
+    if (gs[0][1] != 'b' || gs[0][2] != 0 || gs[1][0] != 'c' || gs[1][1] != 'd'
+        || gs[1][2] != 0) return 61;
+    // Function-local statics (twice: initialised once).
+    // (the second call sees the first call's store: initialised once).
+    if (stat_check(0) != 0 || stat_check(1) != 0) return 62;
+    return 42;
+}

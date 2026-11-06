@@ -908,11 +908,12 @@ struct Shared {
     // Placeholder (filesystem ops).
     RuntimeHost* runtime_host = nullptr;
     // #2300 T7b — the host handle table (docs/design/interp-byte-heap.md
-    // §1.5): index -> the host object (an open file, a directory walk)
-    // `runtime_host` returned. The guest holds only the index (as its
-    // `std::FILE*` / `__cpplet_DIR*` value); entry 0 is null. Indices are
-    // never reused, so a closed handle stays closed.
-    std::vector<HostHandle> host_handles = std::vector<HostHandle>(1);
+    // §1.5): handle address -> the host object (an open file, a
+    // directory walk) `runtime_host` returned. The guest holds only the
+    // address (as its `std::FILE*` / `__cpplet_DIR*` value: a block of
+    // its own in the code region). Addresses are never reused, so a
+    // closed handle stays closed.
+    std::unordered_map<std::uint64_t, HostHandle> host_handles;
     // #906 — machine steps taken by every Machine sharing this run's
     // state. Lives on Shared, not on Machine, for exactly the reason
     // `runtime_host` does: the count must span main, spawned threads and
@@ -2776,6 +2777,16 @@ private:
         // Each std::mutex carries a single `int __state_` cell; 0=free, 1=held.
         // The pointer the std header passes is `&__state_` — a `Value*` in
         // cps's payload, pointing at the cell that stores the int.
+        // #2300 T7b review — the live cell-proxy entries (slot-owned:
+        // freed with the slot that holds them). A census probe the unit
+        // corpus uses to pin that release (t7b_cell_proxy_release); it
+        // reads interpreter state and changes none.
+        if (nm == "__cpplet_debug_cell_proxies") {
+            out = Value{};
+            out.type = fn.return_type;
+            out.payload = Wide::from_u64(shared_->memory ? gmem().proxies() : 0);
+            return true;
+        }
         if (nm == "__cpplet_mutex_lock") {
             out = Value{};
             if (args.empty()) return true;
@@ -3497,9 +3508,12 @@ private:
         return false;
     }
     // ---- #2300 T7b — the host handle table (§1.5) ----------------------
-    // A new host object as the guest's handle value: the next index, as
-    // an address with no provenance (below the code region, so no
-    // allocation is ever there and a dereference traps); null for none.
+    // A new host object as the guest's handle value: a fresh address of
+    // its own in the code region (`GuestMemory::host_handle_address`,
+    // never released, so never reissued), with no provenance — what the
+    // guest holds names its table entry and nothing else: a dereference
+    // traps, and a FORGED value (`(FILE*)(uintptr_t)1`, a neighbour's
+    // address plus one) names no entry and traps too. Null for none.
     Value host_handle_value(TypePtr t, void* h, HostHandle::Kind kind) {
         Value v;
         v.type = t;
@@ -3507,38 +3521,35 @@ private:
             v.payload = static_cast<Value*>(nullptr);
             return v;
         }
-        const std::uint64_t idx = shared_->host_handles.size();
-        if (idx >= tinfo().address_layout.code_base)
-            boom("too many host handles: the table's indices stay below the "
-                 "target's code region");
         HostHandle e;
         e.host = h;
         e.kind = kind;
         e.open = true;
-        shared_->host_handles.push_back(e);
+        const std::uint64_t addr = gmem().host_handle_address();
+        shared_->host_handles.emplace(addr, e);
         GuestAddr g;
-        g.addr = idx;
+        g.addr = addr;
         v.payload = g;
         return v;
     }
-    // The host object a guest handle names. An index the table never
+    // The host object a guest handle names. An address the table never
     // issued, of the other kind, or already closed is the program's error.
     HostHandle& host_handle_entry(const Value& v, HostHandle::Kind kind,
                                   std::string_view what) {
-        std::uint64_t idx = 0;
-        if (auto* g = std::get_if<GuestAddr>(&v.payload)) idx = g->addr;
-        else if (auto* w = std::get_if<Wide>(&v.payload)) idx = w->lo;
+        std::uint64_t addr = 0;
+        if (auto* g = std::get_if<GuestAddr>(&v.payload)) addr = g->addr;
+        else if (auto* w = std::get_if<Wide>(&v.payload)) addr = w->lo;
         else if (!std::holds_alternative<Value*>(v.payload)
                  || std::get<Value*>(v.payload) != nullptr)
             boom(std::string(what) + ": the handle is not a host handle");
         const char* noun = kind == HostHandle::File ? "file" : "directory";
-        if (idx == 0)
+        if (addr == 0)
             boom(std::string(what) + ": a null " + noun + " handle");
-        if (idx >= shared_->host_handles.size()
-            || shared_->host_handles[idx].kind != kind)
-            boom(std::string(what) + ": " + std::to_string(idx)
+        auto it = shared_->host_handles.find(addr);
+        if (it == shared_->host_handles.end() || it->second.kind != kind)
+            boom(std::string(what) + ": " + hex_u64(addr)
                  + " is not a " + noun + " handle the host issued");
-        HostHandle& e = shared_->host_handles[idx];
+        HostHandle& e = it->second;
         if (!e.open)
             boom(std::string(what) + ": use of a closed " + noun + " handle");
         return e;
@@ -3546,7 +3557,7 @@ private:
     void* host_handle(const Value& v, HostHandle::Kind kind, std::string_view what) {
         return host_handle_entry(v, kind, what).host;
     }
-    // Close: the index stays issued (never reused), so a stale handle
+    // Close: the address stays issued (never reused), so a stale handle
     // traps as "closed" instead of naming a later object.
     void* close_host_handle(const Value& v, HostHandle::Kind kind,
                             std::string_view what) {
@@ -4786,6 +4797,15 @@ private:
         if (t && t->kind == TypeKind::Array) {
             const std::int64_t es = type_byte_size(module_->target, t->array.elem);
             const ValueList* elems = get_list_if(&v.payload);
+            // An array object takes an array value (its elements, a
+            // prefix of them for a partial initializer): anything else is
+            // a lowering that put a clause in the wrong element — never a
+            // silent no-op (#2300 T7b review: brace elision).
+            if (!elems)
+                boom("internal: a " + render_type_or_unknown(v.type)
+                     + " value stored into an array object of type "
+                     + render_type_or_unknown(t)
+                     + " (an initializer clause reached the wrong element)");
             for (std::uint32_t i = 0; i < t->array.size; ++i) {
                 GuestAddr e = g;
                 e.addr += static_cast<std::uint64_t>(es) * i;

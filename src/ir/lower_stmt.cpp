@@ -3517,6 +3517,79 @@ IrNodePtr Lowerer::build_string_lit_array_value(const Node& lit,
 }
 
 // Append per-element assignment IR for an array-typed lvalue prefix
+// [dcl.init.aggr]/16 — an element of array type initialised by a clause
+// that is not a braced list (and, for a character array, not a string
+// literal: [dcl.init.string]) has its braces elided: the clause starts
+// the element's own element list.
+bool Lowerer::clause_elides_into(const Node& clause, TypePtr elem) {
+    if (!elem || elem->kind != TypeKind::Array) return false;
+    if (clause.kind == NodeKind::InitList) return false;
+    if (string_lit_for_array_init(clause, elem)) return false;
+    return true;
+}
+
+std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
+                                         std::size_t& pos, const IrNode& lhs,
+                                         TypePtr arr_type, const Node& src) {
+    if (!arr_type || arr_type->kind != TypeKind::Array) return 0;
+    TypePtr elem = arr_type->array.elem;
+    const std::size_t n = arr_type->array.size;
+    std::size_t j = 0;
+    for (; j < n && pos < list.children.size(); ++j) {
+        const Node* clause = list.children[pos].get();
+        if (!clause) { ++pos; continue; }
+        auto sub = make_node(IrKind::Subscript, src);
+        sub->type = elem;
+        sub->children.push_back(clone_lvalue_ir(lhs, src));
+        auto idx = make_node(IrKind::IntConst, src);
+        idx->int_value = static_cast<std::int64_t>(j);
+        idx->type = module_->types.int_t(::target::IntKind::Int);
+        sub->children.push_back(std::move(idx));
+        if (clause_elides_into(*clause, elem)) {
+            // The braces of this element are elided: it takes the next
+            // clauses of the SAME list.
+            emit_array_elements(block, list, pos, *sub, elem, src);
+            continue;
+        }
+        emit_array_assigns(block, *clause, std::move(sub), elem, src);
+        ++pos;
+    }
+    return j;
+}
+
+IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
+                                     TypePtr arr_type, const Node& src) {
+    auto out = make_node(IrKind::Construct, src);
+    out->class_ref = nullptr;
+    out->type = arr_type;
+    TypePtr elem = arr_type->array.elem;
+    const std::size_t n = arr_type->array.size;
+    for (std::size_t j = 0; j < n && pos < list.children.size(); ++j) {
+        const Node* clause = list.children[pos].get();
+        if (!clause) { ++pos; continue; }
+        if (clause_elides_into(*clause, elem)) {
+            out->children.push_back(build_array_value(list, pos, elem, src));
+            continue;
+        }
+        ++pos;
+        if (elem && elem->kind == TypeKind::Array) {
+            if (const Node* str_lit = string_lit_for_array_init(*clause, elem)) {
+                out->children.push_back(build_string_lit_array_value(*str_lit, elem));
+                continue;
+            }
+            // A braced sub-list: its own clauses, from its first.
+            std::size_t sub_pos = 0;
+            out->children.push_back(build_array_value(*clause, sub_pos, elem, *clause));
+            continue;
+        }
+        // #924 / #1046 — an element through the ownership funnel (see
+        // `lower_global_initializers`).
+        auto ir = own_converted_aggregate_element(lower_expr(*clause), elem, *clause);
+        if (ir) out->children.push_back(std::move(ir));
+    }
+    return out;
+}
+
 // `lhs_prefix` (e.g. `Subscript(VarRef(v), k)`). When `elem_ast` is
 // itself an `InitList` and `elem_type` is an array, recurse —
 // emits nested `Subscript(Subscript(v, k), j) = e_kj` for 2D / N-D
@@ -3542,54 +3615,19 @@ void Lowerer::emit_array_assigns(IrNode& block,
     if (elem_ast.kind == NodeKind::InitList
         && elem_type
         && elem_type->kind == TypeKind::Array) {
-        TypePtr inner_type = elem_type->array.elem;
         const std::uint32_t inner_len = elem_type->array.size;
-        // Save lhs_prefix's IR layout so we can reproduce it per
-        // sub-index. `lhs_prefix` is consumed once; subsequent
-        // siblings re-build via the helper.
-        auto build_prefix = [&]() -> IrNodePtr {
-            // Deep-clone the Subscript/VarRef chain. Tree-IR nodes
-            // own their children, so a structural clone is needed.
-            std::function<IrNodePtr(const IrNode&)> clone =
-                [&](const IrNode& n) -> IrNodePtr {
-                auto out = make_node(n.kind, src);
-                out->type = n.type;
-                out->var_ref = n.var_ref;
-                out->callee = n.callee;
-                out->class_ref = n.class_ref;
-                out->field_index = n.field_index;
-                out->int_value = n.int_value;
-                out->float_value = n.float_value;
-                out->un_op = n.un_op;
-                out->bin_op = n.bin_op;
-                for (auto& c : n.children) {
-                    if (c) out->children.push_back(clone(*c));
-                }
-                return out;
-            };
-            return clone(*lhs_prefix);
-        };
-        for (std::size_t j = 0;
-             j < elem_ast.children.size() && j < inner_len; ++j) {
-            const Node* sub_ast = elem_ast.children[j].get();
-            if (!sub_ast) continue;
-            auto subscript = make_node(IrKind::Subscript, src);
-            subscript->type = inner_type;
-            subscript->children.push_back(build_prefix());
-            auto idx = make_node(IrKind::IntConst, src);
-            idx->int_value = static_cast<std::int64_t>(j);
-            idx->type = module_->types.int_t(::target::IntKind::Int);
-            subscript->children.push_back(std::move(idx));
-            emit_array_assigns(block, *sub_ast,
-                                std::move(subscript), inner_type, src);
-        }
+        // [dcl.init.aggr]/16 — the sub-list's clauses, with brace
+        // elision into a deeper array dimension.
+        std::size_t sub_pos = 0;
+        const std::size_t reached = emit_array_elements(
+            block, elem_ast, sub_pos, *lhs_prefix, elem_type, src);
         // Trailing elided slots of an inner dimension value-initialise
         // ([dcl.init.aggr]/4) — for a class element that means its
         // default ctor, not just the zero-fill `default_value` already
         // gave us (#629).
-        if (elem_ast.children.size() < inner_len) {
+        if (reached < inner_len) {
             emit_array_default_ctors(block, *lhs_prefix, elem_type,
-                                      elem_ast.children.size(), src);
+                                      reached, src);
         }
         return;
     }
@@ -4425,34 +4463,18 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             vr->type = v_ptr->type;
             return vr;
         };
-        for (std::size_t k = 0;
-             k < init_list.children.size()
-              && k < v_ptr->type->array.size;
-             ++k) {
-            const Node* elem_ast = init_list.children[k].get();
-            if (!elem_ast) continue;
-            auto subscript = make_node(IrKind::Subscript, n);
-            subscript->type = elem_type;
-            subscript->children.push_back(make_var_ref());
-            {
-                auto idx_const = make_node(IrKind::IntConst, n);
-                idx_const->int_value = static_cast<std::int64_t>(k);
-                idx_const->type = module_->types.int_t(::target::IntKind::Int);
-                subscript->children.push_back(std::move(idx_const));
-            }
-            emit_array_assigns(*block, *elem_ast,
-                                std::move(subscript), elem_type, n);
-        }
+        // [dcl.init.aggr]/16 — with brace elision into an element that
+        // is itself an array (`int n[3][2] = {1, 2, 3};`).
+        (void)elem_type;
+        std::size_t clause_pos = 0;
+        const std::size_t reached = emit_array_elements(
+            *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
         // 3. Elements the brace list did not reach value-initialise.
         //    For a class element that means running its default ctor
         //    once per slot — `E arr[3] = {}` and `E arr[3] = {E(1)}`
         //    both leave the tail to this loop (#629).
         {
-            const std::size_t arr_len = v_ptr->type->array.size;
-            const std::size_t covered =
-                init_list.children.size() < arr_len
-                    ? init_list.children.size()
-                    : arr_len;
+            const std::size_t covered = reached;
             const bool ctored = emit_array_default_ctors(
                 *block, *make_var_ref(), v_ptr->type, covered, n);
             // #787 — the tail elements get a real ctor call, which

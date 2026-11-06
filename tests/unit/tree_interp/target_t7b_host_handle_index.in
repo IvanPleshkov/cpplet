@@ -1,11 +1,12 @@
 // #2300 T7b — the host handle table (docs/design/interp-byte-heap.md
 // §1.5): an open file and a directory walk cross into the guest as a
-// `std::FILE*` / `__cpplet_DIR*` whose VALUE is an index into the run's
-// table, never a host address (they were host addresses in a `long`,
-// which a 32-bit `long` truncates). So the handle survives every trip a
-// pointer can make — through an integer, through a variable in bytes,
-// through a character copy — and a dereference of one traps (no
-// allocation lies below the target's code region). The std/fstream and
+// `std::FILE*` / `__cpplet_DIR*` whose VALUE is an address the table
+// issued in the target's code region — never a host address (they were
+// host addresses in a `long`, which a 32-bit `long` truncates). So the
+// handle survives every trip a pointer can make — through an integer,
+// through a variable in bytes, through a character copy — while a
+// dereference of one traps, and so does a made-up value
+// (t7b_ub_forged_file_handle_diagnosed). The std/fstream and
 // std/filesystem paths run on the same table. The intrinsic checks are
 // cpplet's (`__cpplet__`); the std:: legs return 42 under g++ / clang
 // -m64 and -m32 too.
@@ -29,8 +30,9 @@ int main() {
     std::FILE* f = __cpplet_fs_file_open(name, len, 0x08 /* in */);
     if (!f) return 51;
     const std::uintptr_t idx = reinterpret_cast<std::uintptr_t>(f);
-    // An index, not a host address: below the code region (4 MiB).
-    if (idx == 0 || idx >= 0x400000) return 52;
+    // An address of the target's code region (x86_64 and i386 alike:
+    // [4 MiB, 256 MiB)), not a host address.
+    if (idx < 0x400000 || idx >= 0x10000000) return 52;
     // Round trips: an integer, a pointer variable's bytes copied by hand.
     std::FILE* g = reinterpret_cast<std::FILE*>(idx);
     std::FILE* h = nullptr;
@@ -39,19 +41,21 @@ int main() {
     char buf[4] = {0, 0, 0, 0};
     if (__cpplet_fs_file_read(h, buf, 3) != 3 || std::strcmp(buf, "abc") != 0) return 53;
     if (__cpplet_fs_file_tell(g) != 3) return 54;
-    // The next handle is the next index; a closed one is never reissued.
+    // Every handle is a fresh address; a closed one is never reissued.
     std::FILE* f2 = __cpplet_fs_file_open(name, len, 0x08);
-    if (reinterpret_cast<std::uintptr_t>(f2) != idx + 1) return 55;
+    if (!f2 || f2 == f) return 55;
     __cpplet_fs_file_close(f2);
     __cpplet_fs_file_close(f);
     std::FILE* f3 = __cpplet_fs_file_open(name, len, 0x08);
-    if (reinterpret_cast<std::uintptr_t>(f3) != idx + 2) return 56;
+    if (!f3 || f3 == f || f3 == f2) return 56;
     __cpplet_fs_file_close(f3);
     // A file that cannot be opened is null.
     if (__cpplet_fs_file_open("test_output/t7b_no/such", 23, 0x08) != nullptr) return 57;
     // A directory walk: the same table.
     __cpplet_DIR* d = __cpplet_fs_dir_open("test_output", 11);
-    if (!d || reinterpret_cast<std::uintptr_t>(d) != idx + 3) return 58;
+    if (!d || reinterpret_cast<std::uintptr_t>(d) == idx
+        || reinterpret_cast<std::uintptr_t>(d) == reinterpret_cast<std::uintptr_t>(f3))
+        return 58;
     __cpplet_fs_dir_close(d);
 #endif
     // Through the std classes.

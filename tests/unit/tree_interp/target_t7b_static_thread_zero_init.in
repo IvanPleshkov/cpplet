@@ -1,0 +1,42 @@
+// #2300 T7b review round 1 — an object of static or thread storage
+// duration is zero-initialised before anything else
+// ([basic.start.static]/2): a function-local static and a thread_local
+// (local or namespace-scope) WITHOUT an initializer read as zero, in
+// every thread, and each lives in a block of its own (a static's
+// address is stable across calls). Returns 42; g++ / clang -m64 and
+// -m32 agree.
+
+#include <thread>
+
+thread_local int t_ns;
+thread_local double t_arr[3];
+
+static int* local_static() {
+    static int s;
+    static long a[4];
+    if (a[0] != 0 || a[3] != 0) return nullptr;
+    return &s;
+}
+
+static int thread_local_zero() {
+    thread_local int t;
+    thread_local short ts[2];
+    int r = t + ts[0] + ts[1] + t_ns + (t_arr[2] == 0.0 ? 0 : 1);
+    t += 5;
+    t_ns += 1;
+    return r;
+}
+
+int main() {
+    int* p = local_static();
+    if (!p || *p != 0) return 50;
+    *p = 7;
+    if (local_static() != p || *local_static() != 7) return 51;
+    if (thread_local_zero() != 0) return 52;
+    if (thread_local_zero() != 6) return 53;     // this thread's t, t_ns
+    int other = -1;
+    std::thread th([&other] { other = thread_local_zero(); });
+    th.join();
+    if (other != 0) return 54;                   // a fresh thread: zero again
+    return 42;
+}

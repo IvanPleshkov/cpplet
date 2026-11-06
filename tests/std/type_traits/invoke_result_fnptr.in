@@ -1,0 +1,22 @@
+// std::invoke_result_t of a function POINTER callable — split out of
+// invoke_result (checks 1 and 2 there) by the #2300 T7b review: with the
+// alias folded to the callable's own `F&&` (#2381) check 2 binds a
+// function-pointer temporary to 1.5 and traps since temporaries are
+// typed bytes, and check 1 passes only because a function pointer
+// holding the address 42 compares equal to 42.
+
+#include <type_traits>
+
+int func(int x) { return x * 2; }
+double func2(double a, int b) { return a + b; }
+
+int main() {
+    using R1 = std::invoke_result_t<decltype(&func), int>;
+    R1 r1 = 42;
+    if (r1 != 42) return 1;
+
+    using R2 = std::invoke_result_t<decltype(&func2), double, int>;
+    R2 r2 = 1.5;
+    if ((int)(r2 * 2) != 3) return 2;
+    return 0;
+}

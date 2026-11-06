@@ -1,0 +1,2 @@
+cpplet: cps-interp: __cpplet_fs_file_read: 0x1 is not a file handle the host issued (near 25:14)
+  #0 main called from <entry>

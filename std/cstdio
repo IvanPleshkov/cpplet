@@ -9,8 +9,8 @@ namespace std {
 
 // https://en.cppreference.com/w/cpp/io/c/FILE
 // An object type (C 7.21.1), opaque — glibc's `struct _IO_FILE`. A FILE*
-// the host hands out (std/__cpplet_host) is an index into the run's host
-// handle table, never a host address (#2300 T7b); it is only ever handed
+// the host hands out (std/__cpplet_host) is an address the run.s host
+// handle table issued, never a host address (#2300 T7b); it is only ever handed
 // back, never dereferenced.
 struct _IO_FILE;
 using FILE = _IO_FILE;

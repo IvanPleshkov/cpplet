@@ -41,6 +41,7 @@ const char* block_kind_name(BlockKind k) {
         case BlockKind::Frame: return "frame";
         case BlockKind::Static: return "static";
         case BlockKind::ThreadLocal: return "thread_local";
+        case BlockKind::HostHandle: return "host handle";
     }
     return "?";
 }
@@ -248,7 +249,7 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
     b->id = (static_cast<std::uint64_t>(generation_[slot]) << 32)
             | (static_cast<std::uint64_t>(slot) + 1);
     b->prov_stride = params_.pointer_align;
-    if (kind != BlockKind::Code) {
+    if (holds_data(kind)) {
         b->bytes.assign(size, 0);
         b->init.assign((size + 63) / 64, 0);
     }
@@ -385,6 +386,10 @@ Resolved VirtualAddressSpace::resolve(Address a, ProvId prov,
     if (b->kind == BlockKind::Code)
         throw MemoryFault{std::string(verb)
                           + " of a function's code (a function pointer is not data)"};
+    if (b->kind == BlockKind::HostHandle)
+        throw MemoryFault{std::string(verb)
+                          + " through a host handle (a FILE / directory handle "
+                            "is opaque, not data)"};
     if (acc == Access::Write && b->read_only)
         throw MemoryFault{"write to a string literal ([lex.string]/9: modifying "
                           "a string literal object is undefined)"};

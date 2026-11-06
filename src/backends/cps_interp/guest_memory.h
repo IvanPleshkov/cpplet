@@ -117,6 +117,11 @@ public:
     // The function whose address is exactly `a`; null otherwise (a
     // forged or mangled function pointer).
     const Function* function_at(std::uint64_t a) const;
+    // #2300 T7b — a fresh address for one host object the guest holds
+    // (an open file, a directory walk): a block of its own in the code
+    // region, never released, never data — so a handle value is an
+    // address no integer the program makes up can name by accident.
+    std::uint64_t host_handle_address();
 
     // ---- the cell proxies (deleted with the cell path, T7e) -----------
     // A pointer to a host cell — since T7b only a class object or one of
