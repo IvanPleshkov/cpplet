@@ -604,6 +604,9 @@ struct ObjectImage {
     std::vector<std::uint64_t> init;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> prov;
     std::vector<std::pair<std::uint64_t, Value>> cells;
+    // The bytes a bit-field store initialised only partly: offset -> the
+    // initialised bits (`mem::Block::partial`).
+    std::vector<std::pair<std::uint64_t, std::uint8_t>> partial;
 };
 inline ImageBox::ImageBox(const ImageBox& o)
     : p_(new ObjectImage(o.get())) {}
@@ -1045,6 +1048,18 @@ enum class IrKind {
     // flag is what tells a backend's storage build to stop applying
     // the same initializer eagerly.
     NsdmiInit,
+    // #2300 T7c — the zero-initialisation step of VALUE-initialisation
+    // ([dcl.init.general]/9: zero-initialise, then default-initialise) of
+    // an object whose storage the backend has already built — a base or
+    // member named by `: B()` / `: m{}`, the whole object of a delegating
+    // `: D()` — ahead of the constructor call (if any) that default-
+    // initialises it. children: [the object's place]. A backend zeroes the
+    // object's bytes that NOTHING has initialised yet: the storage build
+    // left the object uninitialised except for the default member
+    // initialisers it already evaluated, so those keep their values and
+    // no initialiser runs a second time (the constructor applies its own,
+    // #787). A host-cell object (the cell model) is zero already: no-op.
+    ZeroFill,
 
     // ----- Fallback -----
     // Carries an AST back-pointer + reason. Lowering pass emits this

@@ -728,7 +728,13 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
     }
     for (std::uint64_t i = 0; i < n; ++i) db.bytes[d.off + i] = bytes[i];
     drop_prov(db, d.off, n);
+    std::vector<std::pair<std::uint64_t, std::uint8_t>> partial;
+    if (!sb.partial.empty())
+        for (auto it = sb.partial.lower_bound(s.off);
+             it != sb.partial.end() && it->first < s.off + n; ++it)
+            partial.push_back(std::make_pair(it->first - s.off, it->second));
     for (std::uint64_t i = 0; i < n; ++i) db.set_init(d.off + i, 1, init[i] != 0);
+    for (const auto& q : partial) db.partial[d.off + q.first] = q.second;
     std::size_t next_proxied = 0;
     for (const auto& pr : provs) {
         const std::uint64_t o = d.off + pr.first;
@@ -1197,6 +1203,7 @@ mem::Block GuestMemory::image_to_block(const ObjectImage& img) {
         if (p.first % b.prov_stride == 0) b.set_prov(p.first, p.second);
     for (const auto& c : img.cells)
         if (c.first % b.prov_stride == 0) b.set_prov(c.first, cell_proxy(c.second));
+    for (const auto& q : img.partial) b.partial[q.first] = q.second;
     return b;
 }
 
@@ -1215,6 +1222,11 @@ void GuestMemory::block_to_image(const mem::Block& b, std::uint64_t off,
     }
     img.prov.clear();
     img.cells.clear();
+    img.partial.clear();
+    if (!b.partial.empty())
+        for (auto it = b.partial.lower_bound(off);
+             it != b.partial.end() && it->first < off + n; ++it)
+            img.partial.push_back(std::make_pair(it->first - off, it->second));
     if (b.prov.empty()) return;
     const std::uint64_t st = b.prov_stride;
     for (std::uint64_t o = ((off + st - 1) / st) * st; o + st <= off + n; o += st) {
@@ -1251,6 +1263,9 @@ void GuestMemory::read_image(TypePtr t, GuestAddr at, ObjectImage& img,
     for (std::uint64_t i = ds; i < n; ++i)
         img.init[i >> 6] &= ~(std::uint64_t{1} << (i & 63));
     if (ds < n) {
+        std::vector<std::pair<std::uint64_t, std::uint8_t>> qv;
+        for (const auto& q : img.partial) if (q.first < ds) qv.push_back(q);
+        img.partial.swap(qv);
         std::vector<std::pair<std::uint64_t, std::uint64_t>> pv;
         for (const auto& p : img.prov) if (p.first < ds) pv.push_back(p);
         img.prov.swap(pv);
@@ -1285,6 +1300,9 @@ void GuestMemory::write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
         for (const auto& p : img.prov)
             if (p.first < len && (r.off + p.first) % b.prov_stride == 0)
                 b.set_prov(r.off + p.first, p.second);
+        b.drop_partial(r.off, len);
+        for (const auto& q : img.partial)
+            if (q.first < len) b.partial[r.off + q.first] = q.second;
         return;
     }
     mem::Block sb = image_to_block(img);
@@ -1294,6 +1312,22 @@ void GuestMemory::write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
         copy_in(at, sb, 0, len, fail);
     }
     drop_scratch(sb);
+}
+
+void GuestMemory::zero_uninit(GuestAddr at, std::uint64_t n, const FailFn& fail) {
+    if (n == 0) return;
+    const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
+    mem::Block& b = *r.block;
+    OverlayAccess oa(*this, b, r.off, n, true, fail);
+    for (std::uint64_t i = 0; i < n; ++i) {
+        const std::uint64_t o = r.off + i;
+        const std::uint8_t bits = b.init_bits(o);
+        if (bits == 0xFF) continue;
+        b.bytes[o] = static_cast<std::uint8_t>(b.bytes[o] & bits);
+        drop_prov(b, o, 1);
+        b.set_init(o, 1, true);
+    }
+    oa.commit(fail);
 }
 
 void GuestMemory::write_block(TypePtr t, GuestAddr at, const mem::Block& sb,
@@ -1346,13 +1380,42 @@ void GuestMemory::encode_bits(mem::Block& b, std::uint64_t off, TypePtr t,
                    : static_cast<std::uint8_t>(byte & ~m);
     }
     drop_prov(b, off, nbytes);
-    b.set_init(off, nbytes, true);
+    // Only the field's own bits become initialised (a neighbour that
+    // shares the byte stays as it was): per BIT, `Block::partial`.
+    for (std::uint64_t k = 0; k < nbytes; ++k) {
+        const std::uint64_t lo = k * 8 < shift ? shift - k * 8 : 0;
+        const std::uint64_t end = shift + width - k * 8;
+        const std::uint64_t hi = end > 8 ? 8 : end;
+        std::uint8_t mask = 0;
+        for (std::uint64_t q = lo; q < hi; ++q) mask = static_cast<std::uint8_t>(mask | (1u << q));
+        const std::uint8_t now = static_cast<std::uint8_t>(b.init_bits(off + k) | mask);
+        if (now == 0xFF) {
+            b.set_init(off + k, 1, true);
+        } else {
+            b.partial[off + k] = now;
+        }
+    }
+}
+
+// Are the `width` bits starting `shift` bits into the byte at `off` all
+// initialised (per bit: `Block::partial`)?
+static bool bits_init(const mem::Block& b, std::uint64_t off, unsigned shift,
+                      unsigned width) {
+    const std::uint64_t nbytes = (shift + width + 7) / 8;
+    for (std::uint64_t k = 0; k < nbytes; ++k) {
+        const std::uint64_t lo = k * 8 < shift ? shift - k * 8 : 0;
+        const std::uint64_t end = shift + width - k * 8;
+        const std::uint64_t hi = end > 8 ? 8 : end;
+        std::uint8_t mask = 0;
+        for (std::uint64_t q = lo; q < hi; ++q) mask = static_cast<std::uint8_t>(mask | (1u << q));
+        if ((b.init_bits(off + k) & mask) != mask) return false;
+    }
+    return true;
 }
 
 Value GuestMemory::decode_bits(const mem::Block& b, std::uint64_t off, TypePtr t,
                                unsigned shift, unsigned width, const FailFn& fail) {
-    const std::uint64_t nbytes = (shift + width + 7) / 8;
-    if (!b.range_init(off, nbytes))
+    if (!bits_init(b, off, shift, width))
         fail("read of uninitialised memory: the bit-field at offset "
              + std::to_string(off) + " of " + mem::sized(b.size) + " "
              + mem::block_kind_name(b.kind) + " allocation was never written");
@@ -1488,7 +1551,7 @@ Value GuestMemory::decode_cells(const mem::Block& b, std::uint64_t off,
                 const unsigned w = static_cast<unsigned>(f.bit_width);
                 if (w == 0) {
                     fields.push_back(indeterminate_cell(tg_.info, f.type, fail));
-                } else if (b.range_init(off + fo, (sh + w + 7) / 8)) {
+                } else if (bits_init(b, off + fo, sh, w)) {
                     Value fv = decode_bits(b, off + fo, f.type, sh, w, fail);
                     fv.type = f.type;
                     fields.push_back(std::move(fv));

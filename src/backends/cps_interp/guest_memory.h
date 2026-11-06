@@ -83,6 +83,11 @@ public:
     // at offset 0 (an encoded cell value).
     void write_block(TypePtr t, GuestAddr at, const mem::Block& sb,
                      std::uint64_t len, const FailFn& fail);
+    // #2300 T7c — value-initialisation's zero step: each of the `n` bytes
+    // at `at` that is not initialised (wholly) becomes an initialised zero;
+    // initialised bytes keep their values. A partly initialised byte (a
+    // bit-field's) keeps its initialised bits and zeroes the rest.
+    void zero_uninit(GuestAddr at, std::uint64_t n, const FailFn& fail);
     // The data size of an object of type `t`: a class's `dsize`, any other
     // type's `sizeof`.
     std::uint64_t data_size(TypePtr t) const;

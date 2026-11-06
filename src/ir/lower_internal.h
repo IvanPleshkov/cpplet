@@ -2747,7 +2747,8 @@ private:
     // #704 — `sibling_covered` (optional) reports whether every
     // sibling-reading NSDMI slot was supplied or re-emitted, which is
     // what licenses `ctor_init_storage` on the caller's VarDecl.
-    bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr);
+    bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr,
+                                      bool nsdmi_applied = false);
     IrNodePtr build_returned_aggregate(const Node& init_list, TypePtr ret_t);
 
     // #702 — after the supplied elements have been assigned, every OWN
@@ -2759,7 +2760,7 @@ private:
     // defaults. Re-evaluate those initializers here, in declaration
     // order, against the object being initialised. `supplied[i]` is
     // true for every slot the element loop already wrote.
-    bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied);
+    bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied, bool nsdmi_applied = false);
 
     // Retarget a member initializer that was lowered against the
     // synthetic receiver `self` so it reads through `base_lvalue`
@@ -2794,6 +2795,9 @@ private:
     // zero cells used to answer) before an aggregate's element stores.
     void emit_value_init_store(IrNode& block, Class* cls,
                                const IrNode& lvalue, const Node& src);
+    // #2300 T7c — `ZeroFill(lvalue)`: value-initialisation's zero step
+    // ahead of the default-initialisation (ir.h `IrKind::ZeroFill`).
+    void emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src);
 
     // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
     // produced IR is a Block:
@@ -6115,6 +6119,18 @@ private:
     NodeKeyMap<Function*>  fn_ast_to_ir_;
     NodeKeyMap<Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
+    // #2300 T7c — a structured binding to a BIT-FIELD ([dcl.struct.bind]/
+    // 5: the name is an lvalue that refers to the member, not a reference,
+    // and a bit-field has no address): every use of the name lowers to the
+    // member access on the hidden `__sb` object itself.
+    struct BitFieldBinding {
+        Variable* sb = nullptr;
+        TypePtr sb_type = nullptr;      // `__sb`'s static (reference-peeled) type
+        Class* cls = nullptr;
+        std::uint32_t index = 0;
+        TypePtr type = nullptr;         // the member's (bit-field) type
+    };
+    std::unordered_map<const Declaration*, BitFieldBinding> bitfield_binding_map_;
     // Memoised `lower_type` results, keyed by (AST node,
     // current_scope_). The same alias body Node is reached from
     // many call sites when walking deep qualified-name chains

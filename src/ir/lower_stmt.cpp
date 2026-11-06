@@ -5434,6 +5434,26 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             ++bind_idx;
             continue;
         }
+        // #2300 T7c — a binding to a BIT-FIELD names the member itself:
+        // no reference variable (a reference cannot carry a bit range);
+        // its uses lower to `__sb.member` (`bitfield_binding_map_`).
+        if (src_class && bind_idx < own_slots.size()
+            && src_class->fields[own_slots[bind_idx]].bit_width > 0) {
+            if (decl) {
+                BitFieldBinding b;
+                b.sb = sb_ptr;
+                b.sb_type = sb_ptr->type;
+                if (b.sb_type && b.sb_type->kind == TypeKind::Reference
+                    && b.sb_type->pointee)
+                    b.sb_type = b.sb_type->pointee;
+                b.cls = src_class;
+                b.index = static_cast<std::uint32_t>(own_slots[bind_idx]);
+                b.type = elem_type;
+                bitfield_binding_map_[decl] = b;
+            }
+            ++bind_idx;
+            continue;
+        }
         // Same as `__sb` above: each binding is an internal alias for
         // its subobject's storage — an lvalue reference regardless of
         // how the declaration spelled the qualifier.

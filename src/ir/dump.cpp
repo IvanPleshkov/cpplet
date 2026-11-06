@@ -136,6 +136,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::VarDecl:        return "VarDecl";
         case IrKind::ContractCheck:  return "ContractCheck";
         case IrKind::NsdmiInit:      return "NsdmiInit";
+        case IrKind::ZeroFill:       return "ZeroFill";
         case IrKind::Placeholder:    return "Placeholder";
     }
     return "?";

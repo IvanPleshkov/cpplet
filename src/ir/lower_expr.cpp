@@ -3185,6 +3185,19 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             return out;
         }
         if (d->kind == DeclKind::Variable) {
+            if (auto bf = bitfield_binding_map_.find(d);
+                bf != bitfield_binding_map_.end()) {
+                // #2300 T7c — a structured binding to a bit-field.
+                auto sb = make_node(IrKind::VarRef, n);
+                sb->var_ref = bf->second.sb;
+                sb->type = bf->second.sb_type;
+                auto out = make_node(IrKind::FieldAccess, n);
+                out->class_ref = bf->second.cls;
+                out->field_index = bf->second.index;
+                out->type = bf->second.type;
+                out->children.push_back(std::move(sb));
+                return out;
+            }
             if (auto it = var_map_.find(d); it != var_map_.end()) {
                 auto out = make_node(IrKind::VarRef, n);
                 out->var_ref = it->second;

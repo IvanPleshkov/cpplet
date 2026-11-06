@@ -102,8 +102,15 @@ public:
         fn_ = nullptr;
         for (auto& c : m_.classes) {
             if (!c) continue;
-            for (auto& init : c->field_init_ir)
-                if (init) walk(init);
+            // A default member initializer is the member's initializer:
+            // its value is converted to the member's type (`B* p =
+            // getC();` in a class body).
+            for (std::size_t i = 0; i < c->field_init_ir.size(); ++i) {
+                IrNodePtr& init = c->field_init_ir[i];
+                if (!init) continue;
+                walk(init);
+                if (i < c->fields.size()) adjust_to(init, c->fields[i].type);
+            }
         }
         for (auto& g : m_.globals) {
             if (!g || !g->init) continue;
@@ -196,6 +203,38 @@ private:
     static TypePtr param_type(const Function* f, std::size_t i) {
         if (!f || i >= f->params.size() || !f->params[i]) return nullptr;
         return f->params[i]->type;
+    }
+
+    // A `Construct`'s children: a constructor's arguments convert to its
+    // parameters (`this` is implicit, so child k is parameter k + 1); an
+    // aggregate's elements to the members they initialise, mapped as the
+    // executor's `assemble_construct` maps them (`construct_covers_bases`:
+    // bases first; a union's shadow members take none).
+    void construct_edges(IrNode& x) {
+        if (x.callee) {
+            for (std::size_t i = 0; i < x.children.size(); ++i)
+                adjust_to(x.children[i], param_type(x.callee, i + 1));
+            return;
+        }
+        Class* cls = x.class_ref;
+        if (!cls) {
+            if (x.type && x.type->kind == TypeKind::Array)
+                for (auto& c : x.children) adjust_to(c, x.type->array.elem);
+            return;
+        }
+        std::vector<std::size_t> order;
+        auto own = [&](std::size_t i) {
+            return !(i < cls->field_origin.size() && cls->field_origin[i] != cls);
+        };
+        if (x.construct_covers_bases)
+            for (std::size_t i = 0; i < cls->fields.size(); ++i)
+                if (!own(i)) order.push_back(i);
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (!own(i) || cls->is_union_shadow_slot(i)) continue;
+            order.push_back(i);
+        }
+        for (std::size_t k = 0; k < x.children.size() && k < order.size(); ++k)
+            adjust_to(x.children[k], cls->fields[order[k]].type);
     }
 
     void walk(IrNodePtr& n) {
@@ -312,6 +351,18 @@ private:
                               m_.types.pointer_to(
                                   m_.types.struct_of(const_cast<Class*>(mc))));
                 }
+                // A call through a function POINTER (no callee): the
+                // arguments convert to the pointer's parameter types.
+                if (x.kind == IrKind::Call && !x.callee && x.int_value != 1
+                    && !x.children.empty() && x.children[0]) {
+                    TypePtr ft = peel_ref(x.children[0]->type);
+                    if (ft && ft->kind == TypeKind::Pointer) ft = ft->pointee;
+                    if (ft && ft->kind == TypeKind::Function && !ft->member_of) {
+                        for (std::size_t i = 1; i < x.children.size(); ++i)
+                            if (i - 1 < ft->param_types.size())
+                                adjust_to(x.children[i], ft->param_types[i - 1]);
+                    }
+                }
                 if (x.callee && !(x.kind == IrKind::Call && x.int_value == 1)) {
                     for (std::size_t i = 0; i < x.children.size(); ++i)
                         adjust_to(x.children[i], param_type(x.callee, i));
@@ -319,6 +370,28 @@ private:
                     // B2&>(getx(d))` lowered onto the call node itself).
                     if (x.kind == IrKind::Call) unrelabel(n, x.callee->return_type);
                 }
+                break;
+            case IrKind::Materialize:
+                // A temporary of the target type initialised from a value
+                // of another (`const B*& r = getC()`: the temporary is a
+                // `B*`).
+                if (!x.children.empty()) adjust_to(x.children[0], x.type);
+                break;
+            case IrKind::New:
+                // `new B*(getC())` (mode 2: the pointee initialised from
+                // the child); a constructor's arguments (mode 3, mode 4
+                // after the placement address) to its parameters.
+                if (x.int_value == 2 && !x.children.empty() && x.type
+                    && x.type->kind == TypeKind::Pointer)
+                    adjust_to(x.children[0], x.type->pointee);
+                if ((x.int_value == 3 || x.int_value == 4) && x.callee) {
+                    const std::size_t first = x.int_value == 4 ? 1 : 0;
+                    for (std::size_t i = first; i < x.children.size(); ++i)
+                        adjust_to(x.children[i], param_type(x.callee, i - first + 1));
+                }
+                break;
+            case IrKind::Construct:
+                construct_edges(x);
                 break;
             case IrKind::BinaryOp:
                 switch (x.bin_op) {

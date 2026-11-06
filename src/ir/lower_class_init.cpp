@@ -4980,19 +4980,20 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
 
 void Lowerer::emit_value_init_store(IrNode& block, Class* cls,
                                     const IrNode& lvalue, const Node& src) {
+    // Value-initialisation's zero step only: the default member
+    // initialisers the storage build applied keep their values (#2300 T7c
+    // review: a value-initialising `Construct` here evaluated them again).
     if (!cls) return;
     IrNodePtr dst = clone_lvalue_ir(lvalue, src);
     if (!dst) return;
-    auto zero = make_node(IrKind::Construct, src);
-    zero->class_ref = cls;
-    zero->type = module_->types.struct_of(cls);
-    auto asg = make_node(IrKind::Assign, src);
-    asg->type = zero->type;
-    asg->children.push_back(std::move(dst));
-    asg->children.push_back(std::move(zero));
-    auto st = make_node(IrKind::ExprStmt, src);
-    st->children.push_back(std::move(asg));
-    block.children.push_back(std::move(st));
+    emit_zero_fill(block, std::move(dst), src);
+}
+
+void Lowerer::emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src) {
+    if (!lvalue) return;
+    auto z = make_node(IrKind::ZeroFill, src);
+    z->children.push_back(std::move(lvalue));
+    block.children.push_back(std::move(z));
 }
 
 IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
@@ -5249,7 +5250,13 @@ bool Lowerer::rebind_minit_receiver(IrNodePtr& n, const Variable* self,
 
 bool Lowerer::emit_unsupplied_sibling_nsdmi(
         IrNode& block, Class* cls, const IrNode& base_lvalue,
-        const std::vector<bool>& supplied) {
+        const std::vector<bool>& supplied, bool nsdmi_applied) {
+    // #2300 T7c — `nsdmi_applied`: the object's storage build already
+    // evaluated its default member initialisers (a mem-initializer's
+    // member, initialised in a constructor prologue): an unsupplied
+    // member keeps that value — evaluating the initialiser again here
+    // ran its side effects twice (`H() : m{}` bumped a counter twice).
+    if (nsdmi_applied) return true;
     // Returns true when every sibling-reading slot is COVERED — i.e.
     // supplied by the list or given its re-emit assign here — which
     // is what licenses the #704 `ctor_init_storage` skip of the
@@ -5352,7 +5359,8 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
 bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const IrNode& base_lvalue,
                                            const Node& init_list,
-                                           bool* sibling_covered) {
+                                           bool* sibling_covered,
+                                           bool nsdmi_applied) {
     if (!cls) return false;
     // The block route has no #882 step-5 diversion yet — every
     // engagement it traces is a positional decomposition.
@@ -5980,7 +5988,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
 
     {
         const bool cov =
-            emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied);
+            emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied,
+                                          nsdmi_applied);
         if (sibling_covered) *sibling_covered = cov;
     }
     return true;

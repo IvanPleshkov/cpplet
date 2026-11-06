@@ -758,7 +758,7 @@ struct Ctrl {
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
         KResumeUnwind, KThrow, KPopException, KUnbindTemps, KCtorProgress,
-        KRestoreConstantEvaluation, KEndLifetime,
+        KRestoreConstantEvaluation, KEndLifetime, KZeroFill,
         // frame markers
         FActivation, FScope, FLoop, FTry, FContract,
     } tag;
@@ -4535,12 +4535,6 @@ private:
     Value assemble_construct(const IrNode& n, std::vector<Value>& childVals) {
         Value v; v.type = n.type;
         Class* cls = n.class_ref;
-        // #2300 T7c — a VALUE-initialising construct ahead of a default
-        // constructor that is not user-provided (`bool_value`: `: B()`, a
-        // delegating `: D()`): zero, plus the default member initialisers
-        // that constructor will not apply itself (`CtorOwned`, #787).
-        if (n.bool_value && cls && childVals.empty())
-            return default_value_m(n.type, NsdmiMode::CtorOwned);
         if (!cls) {
             // Array brace-init.
             if (n.type && n.type->kind == TypeKind::Array) {
@@ -6190,6 +6184,10 @@ private:
                         if (pc && pc != reg_place_.btype()->class_def)
                             check_class_relabel(reg_place_.btype()->class_def, pc);
                     }
+                    if (reg_place_.bit_width)   // #2300 T7c — [expr.unary.op]/5
+                        boom("internal: the address of a bit-field was taken "
+                             "(it has none; a lowering that needs the object "
+                             "once must hold the containing object's)");
                     reg_ = addr_of(reg_place_, c.type);
                     break;
                 case Ctrl::KDeref: {
@@ -6352,6 +6350,7 @@ private:
                 case Ctrl::KMaterialize: {
                     const IrNode& mn = *c.node;
                     Value v = std::move(reg_);  // #1941 — see KVarBind
+                    check_relabel(v, mn.type);   // #2065
                     if (mn.type) v.type = mn.type;
                     // #2175 — a temporary a namespace-scope REFERENCE's
                     // initialiser binds has static storage
@@ -6623,6 +6622,7 @@ private:
                         reg_ = ptr_val(nn.type, base);
                     } else if (byte_repr(nn.type->pointee)) {   // new T(init), #2300 T7a
                         Value iv = std::move(reg_);
+                        check_relabel(iv, nn.type->pointee);   // #2065
                         Value p = alloc_bytes(nn.type, nn.type->pointee, 1,
                                               /*array=*/false, false);
                         store_object(nn.type->pointee, std::get<GuestAddr>(p.payload), iv);
@@ -7066,6 +7066,7 @@ private:
                     // `view` drives the union-member punning below.
                     c.place = reg_place_;
                     Value v = std::move(c.held); Value* dst = c.place.slot;
+                    check_relabel(v, c.type);   // #2065 — the store's type
                     if (c.place.bytes) {
                         // #2300 T7a — a store into bytes: converted to the
                         // destination's static type (the binding point,
@@ -7397,6 +7398,8 @@ private:
                     break;
                 }
                 case Ctrl::KRet:
+                    if (!envs_.empty() && envs_.back().fn)   // #2065
+                        check_relabel(reg_, envs_.back().fn->return_type);
                     // NRVO (#460): the Return IR node carries the
                     // returned block-local (when the operand was that
                     // bare local) — skip its dtor during this unwind.
@@ -7537,6 +7540,13 @@ private:
                     break;
                 case Ctrl::KRestoreConstantEvaluation:
                     const_eval_ = c.flag;
+                    break;
+                case Ctrl::KZeroFill:
+                    // The bytes no initialiser has written become zero;
+                    // a cell object is zero already.
+                    if (reg_place_.bytes && !reg_place_.bit_width && reg_place_.btype())
+                        gmem().zero_uninit(reg_place_.gaddr(),
+                                           gmem().data_size(reg_place_.btype()), fail);
                     break;
                 case Ctrl::KEndLifetime:
                     // #2300 T7c — the destructor returned: the object's
@@ -7723,6 +7733,25 @@ private:
                                         cur = &(*f)[idx];
                                     }
                                     if (ok) { Value sc = *cur; sliced = std::move(sc); }
+                                }
+                            }
+                            // #2300 T7c — [except.handle]/3: a handler of
+                            // type `B*` catches a thrown `D*` through the
+                            // derived-to-base POINTER conversion, which
+                            // moves the address by the base's offset (a
+                            // run-time conversion: no IR site to adjust).
+                            {
+                                const Class* tc = pointee_class_of(uw_.thrown_type);
+                                const Class* hc = pointee_class_of(cc->var_ref->type);
+                                std::int64_t off = 0;
+                                if (tc && hc && tc != hc
+                                    && base_subobject_offset(module_->target, tc, hc, off)) {
+                                    if (auto* g = std::get_if<GuestAddr>(&sliced.payload)) {
+                                        GuestAddr a = *g;
+                                        a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(off));
+                                        sliced.payload = a;
+                                    }
+                                    sliced.type = cc->var_ref->type;
                                 }
                             }
                             if (Place bp; var_bytes(cc->var_ref, bp))   // #2300 T7b
@@ -8641,6 +8670,13 @@ private:
             // have (nested Machine, `field_init_this` bound to the
             // object) — the difference is WHEN, and that the storage
             // build skipped it (`Class::nsdmi_ctor_owned`).
+            case IrKind::ZeroFill: {
+                // #2300 T7c — value-initialisation's zero step (ir.h).
+                if (n.children.empty() || !n.children[0]) break;
+                push(mk_node(Ctrl::KZeroFill, &n));
+                push(evp(n.children[0].get()));
+                break;
+            }
             case IrKind::NsdmiInit: {
                 Class* c = n.class_ref;
                 const std::size_t fi = n.field_index;
