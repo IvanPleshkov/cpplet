@@ -1,5 +1,10 @@
 # Parser (rule-rewriting fixpoint) — module map (2026-07-06; `<` disambiguation section updated 2026-08-08, #318)
 
+- Qualified C-style casts before `*`/`&` share the named-cast spelling gate; cast/paren/unary rules defer together until postfix operands are complete (#2379).
+- Pointer-array template arguments reuse the array rule's closed argument-boundary proof (#2365). Named pointer, grouped and array declarators accept a trailing AttributeList so the existing modifier path retains GNU attributes (#2362).
+- Semicolons distinguish statement headers from parameter groups for multi-declarator splitting (#2364). Bit-field comma splitting replays the base type and modifiers, including unnamed padding (#2388).
+- A trailing requires-clause stays on an out-of-line constructor qualified through a class template; it must not become the enclosing class template-head constraint (#2361).
+
 Orientation first (what the pieces are, how to run the trace knobs, how to add a rule): **[src/parser/README.md](../../src/parser/README.md)**. This map is the deep reference — anchors, invariants, hotspots.
 
 Note: the post-parse rescue pass lives OUTSIDE src/parser — `semantics::parser_rescue` (src/semantics/parser_rescue.cpp), the `STEP("parser_rescue", …)` right after `parse_tokens_spike` in `Compiler::run_pipeline` (src/compiler.cpp:785, one site since #289).

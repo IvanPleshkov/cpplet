@@ -575,20 +575,31 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (req_kw_idx != SIZE_MAX) {
         rc = take_requires_clause(p, req_kw_idx, req_last_idx);
     }
-    // #2010 — hoist a constructor's TRAILING requires-clause, which
-    // ctor-decl / ctor-def park as the ctor's last child (every CtorDef
-    // consumer reads the body as `children.back()`), into the
-    // TemplateDecl's own clause slot. Both clauses are the template's
-    // associated constraints, leading first ([temp.constr.decl]/3.3).
+    // #2010 — a constructor template's leading and trailing constraints
+    // share the TemplateDecl clause slot. A member of a class template
+    // instead keeps its trailing clause on the constructor (#2361).
     Node* ctor = p.children[dec_idx].get();
     if (ctor->kind == NodeKind::DeclModifierList && !ctor->children.empty()) {
         ctor = ctor->children.back().get();
+    }
+    bool class_template_constructor = false;
+    if (ctor && (ctor->kind == NodeKind::CtorDef || ctor->kind == NodeKind::CtorDecl)
+        && !ctor->children.empty() && ctor->children[0]
+        && ctor->children[0]->kind == NodeKind::QualifiedName) {
+        const auto& parts = ctor->children[0]->children;
+        for (std::size_t k = 0; k + 1 < parts.size(); ++k)
+            if (parts[k] && parts[k]->kind == NodeKind::TemplateId)
+                class_template_constructor = true;
     }
     const std::size_t req_slot = ctor && ctor->children.size() > 2
         ? ctor->children.size() - (ctor->kind == NodeKind::CtorDef ? 2 : 1)
         : 0;
     if (ctor && (ctor->kind == NodeKind::CtorDef
                  || ctor->kind == NodeKind::CtorDecl)
+        // A qualified constructor belongs to an enclosing class; this
+        // template head can introduce that class's parameters, not the
+        // constructor's. Keep its constraint on the constructor itself.
+        && !class_template_constructor
         && req_slot >= 2 && ctor->children[req_slot]
         && ctor->children[req_slot]->kind == NodeKind::RequiresClause
         && !ctor->children[req_slot]->children.empty()) {

@@ -1,0 +1,9 @@
+template<class T> struct S { int x; S(int) requires(sizeof(T)>1); };
+template<class T> S<T>::S(int v) requires(sizeof(T)>1) : x(v) {}
+template<class T> struct C {
+ int x;
+ C(int) requires(sizeof(T)>1);
+ C(...) : x(42) {}
+};
+template<class T> C<T>::C(int v) requires(sizeof(T)>1) : x(v) {}
+int main() { S<int> a(42); C<char> b(50); C<int> c(42); return a.x == 42 && b.x == 42 && c.x == 42 ? 42 : 50; }
