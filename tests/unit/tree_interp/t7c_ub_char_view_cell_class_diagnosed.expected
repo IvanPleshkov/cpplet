@@ -1,0 +1,2 @@
+cpplet: cps-interp: a character view of a class object the executor still holds as host cells (not trivially copyable: #2300 T7c-2; polymorphic: T7d) is not observable yet (near 13:40)
+  #0 main called from <entry>

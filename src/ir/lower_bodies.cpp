@@ -1855,10 +1855,20 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // fields need the init's ADDRESS (the slot stores `Value*` at
         // the referent), not its rvalued value — route through
         // `bind_ref` like reference parameters do.
-        if (args_n.children.empty() || !args_n.children[0]) continue;
-        const Node& init_expr = *args_n.children[0];
+        // #2300 T7c — `m()` / `m{}` (or an empty pack expansion,
+        // `obj(static_cast<A&&>(a)...)` with no `a`) VALUE-initialises a
+        // scalar member: zero ([dcl.init]/9). The cell model's zero cell
+        // answered it before; skipping the member left it uninitialised.
+        const bool value_init_scalar =
+            args_n.children.empty() && field_type
+            && field_type->kind != TypeKind::Reference;
+        if (!value_init_scalar
+            && (args_n.children.empty() || !args_n.children[0])) continue;
+        const Node& init_expr = value_init_scalar ? args_n : *args_n.children[0];
         IrNodePtr rhs;
-        if (field_type && field_type->kind == TypeKind::Reference) {
+        if (value_init_scalar) {
+            rhs = zero_init_const(field_type, args_n);
+        } else if (field_type && field_type->kind == TypeKind::Reference) {
             rhs = bind_ref(lower_expr(init_expr), field_type, init_expr);
         } else {
             // #2160 — a CLASS initialiser of a scalar member (`W(const

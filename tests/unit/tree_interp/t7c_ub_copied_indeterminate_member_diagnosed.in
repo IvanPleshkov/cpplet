@@ -1,0 +1,15 @@
+// #2300 T7c — a class object copied by value carries its INIT BITS: a
+// member that was indeterminate in the source is indeterminate in the copy
+// (the copy is the object representation, an image, never a decoded set of
+// member values), so reading it traps "read of uninitialised memory"
+// (exit 1). Undefined behaviour ([basic.indet]/2; MSan reports the read).
+// Before T7c both objects were zero cells and the read returned 0.
+struct S { int a; int b; };
+S pass(S s) { return s; }
+int main() {
+    S s;
+    s.a = 1;
+    S t = pass(s);
+    if (t.a != 1) return 50;
+    return t.b;
+}

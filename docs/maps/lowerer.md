@@ -99,3 +99,34 @@ The `compiler.cpp` driver now runs ONE canonical pipeline (`run_pipeline`, see d
 - Closure pointer conversion checks `closure_matches_function_type` before creating a FuncAddr (#2278 review), including noexcept and static-call-operator arity. IR function types retain `kFnQualNoexcept`; `function_pointer_type_compatible` permits dropping it while retaining cv/ref qualifiers. Constructor pointer guards preserve that standard conversion.
 
 - Constructor nullptr evidence (#2249): `Lowerer::is_nullptr_argument` is shared by `select_init_ctor` and `convert_arg_via_ctor`. It distinguishes `nullptr_t` from the same `Pointer(Void)` IR carrier using the argument AST, peeling reference/cv/alias/decltype spellings; a null-valued `void*` variable is not nullptr_t.
+
+## #2300 T7c-1 — explicit derived <-> base adjustments (base_adjust.cpp)
+
+`make_base_adjustments_explicit` runs once at the end of `lower_to_ir`
+(after `precompute_class_layouts`) over every IR root (function bodies,
+`field_init_ir`, global initialisers, static-local dtors, static_asserts).
+Where a class pointer / reference type changes between a node and what it
+feeds and the two classes are a derived class and a base at a NON-ZERO
+offset (`base_subobject_offset`, ir.h — the one predicate the executor's
+`check_relabel` asks too), the value goes through a `Convert` with
+`int_value` 2 (+ `field_index` bytes) or 3 (−). Edges: a relabelling
+`AddrOf` / `LValueToRValue` / `Call` (retyped to what it computes, then
+wrapped), `Deref` of a pointer to another class, `FieldAccess` of a base's
+member on a derived glvalue, an existing `Convert` (stamped in place), and
+the typed sinks (VarDecl init, Assign RHS, Return, call / `this` / pointer-
+to-member-call arguments, Ternary arms, pointer comparison / difference).
+A zero offset stays a relabel. Landmine: a new lowering route that
+relabels a class pointer across a non-first base without going through one
+of these shapes is caught at run time by `check_relabel` /
+`enter_field_bytes` ("an unadjusted derived <-> base conversion, #2065") —
+add the shape to the pass, never an adjustment in the executor.
+`CPPLET_DUMP_IR_TYPES=1` prints each node's type in `--dump-tree-ir`, the
+tool for finding such a shape.
+
+T7c-1 also made value-initialisation explicit wherever the cell model's
+zero cells used to answer it (VarDecl `bool_value` on the class routes,
+`New::bool_value` for `new T()` / `new (p) T()`, a value-initialising
+`Construct` with `bool_value` ahead of a defaulted base / delegated
+constructor, `emit_value_init_store` before an aggregate member's element
+stores): a new route that leaves a member unwritten now reads as
+uninitialised in bytes.

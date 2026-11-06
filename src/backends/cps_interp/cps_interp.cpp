@@ -6203,6 +6203,7 @@ private:
                     }
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
+                    refuse_char_view_of_cell(reg_, *p, fail);   // #2300 T7c
                     reg_ = **p; break;
                 }
                 case Ctrl::KFieldBase:
@@ -6406,6 +6407,7 @@ private:
                     }
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
+                    refuse_char_view_of_cell(reg_, *p, fail);   // #2300 T7c
                     // An array and its first element have the same
                     // address, but distinct interpreter cells. Casting
                     // the decayed element pointer back to that array
