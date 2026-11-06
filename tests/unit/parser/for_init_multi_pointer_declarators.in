@@ -1,0 +1,10 @@
+int defaults(int* p = nullptr, int* q = nullptr) { return p == q; }
+int main() {
+ int a[4] = {1,2,3,4}; int sum = 0;
+ for (int* p = a, *e = a + 4; p != e; ++p) sum += *p;
+ if (sum != 10) return 50;
+ for (int *p = a, *q = a + 1, n = 2; n; --n, ++p, ++q) sum += *p + *q;
+ if (sum != 18 || !defaults()) return 51;
+ for (int &x = a[0], &y = a[1]; x < 3; ++x) y += x;
+ return a[0] == 3 && a[1] == 5 ? 42 : 52;
+}

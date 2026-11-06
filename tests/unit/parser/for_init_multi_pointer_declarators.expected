@@ -1,0 +1,157 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef defaults)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (NullPtrLit))
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef q)
+        (NullPtrLit)))
+    (Block
+      (ReturnStmt
+        (BinaryOp ==
+          (NameRef p)
+          (NameRef q)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 4))
+        (NameRef a)
+        (InitList
+          (IntegerLit 1)
+          (IntegerLit 2)
+          (IntegerLit 3)
+          (IntegerLit 4)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef sum)
+        (IntegerLit 0))
+      (ForStmt
+        (Block
+          (VarDecl
+            (PointerType
+              (BuiltinType int))
+            (NameRef p)
+            (NameRef a))
+          (VarDecl
+            (PointerType
+              (BuiltinType int))
+            (NameRef e)
+            (BinaryOp +
+              (NameRef a)
+              (IntegerLit 4))))
+        (ExprStmt
+          (BinaryOp !=
+            (NameRef p)
+            (NameRef e)))
+        (UnaryOp ++
+          (NameRef p))
+        (ExprStmt
+          (BinaryOp +=
+            (NameRef sum)
+            (UnaryOp *
+              (NameRef p)))))
+      (IfStmt
+        (BinaryOp !=
+          (NameRef sum)
+          (IntegerLit 10))
+        (ReturnStmt
+          (IntegerLit 50)))
+      (ForStmt
+        (Block
+          (VarDecl
+            (PointerType
+              (BuiltinType int))
+            (NameRef p)
+            (NameRef a))
+          (VarDecl
+            (PointerType
+              (BuiltinType int))
+            (NameRef q)
+            (BinaryOp +
+              (NameRef a)
+              (IntegerLit 1)))
+          (VarDecl
+            (BuiltinType int)
+            (NameRef n)
+            (IntegerLit 2)))
+        (ExprStmt
+          (NameRef n))
+        (CommaExpr
+          (UnaryOp --
+            (NameRef n))
+          (UnaryOp ++
+            (NameRef p))
+          (UnaryOp ++
+            (NameRef q)))
+        (ExprStmt
+          (BinaryOp +=
+            (NameRef sum)
+            (BinaryOp +
+              (UnaryOp *
+                (NameRef p))
+              (UnaryOp *
+                (NameRef q))))))
+      (IfStmt
+        (BinaryOp ||
+          (BinaryOp !=
+            (NameRef sum)
+            (IntegerLit 18))
+          (UnaryOp !
+            (CallExpr
+              (NameRef defaults)
+              (ArgList))))
+        (ReturnStmt
+          (IntegerLit 51)))
+      (ForStmt
+        (Block
+          (VarDecl
+            (ReferenceType
+              (BuiltinType int))
+            (NameRef x)
+            (SubscriptExpr
+              (NameRef a)
+              (IntegerLit 0)))
+          (VarDecl
+            (ReferenceType
+              (BuiltinType int))
+            (NameRef y)
+            (SubscriptExpr
+              (NameRef a)
+              (IntegerLit 1))))
+        (ExprStmt
+          (BinaryOp <
+            (NameRef x)
+            (IntegerLit 3)))
+        (UnaryOp ++
+          (NameRef x))
+        (ExprStmt
+          (BinaryOp +=
+            (NameRef y)
+            (NameRef x))))
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp &&
+            (BinaryOp ==
+              (SubscriptExpr
+                (NameRef a)
+                (IntegerLit 0))
+              (IntegerLit 3))
+            (BinaryOp ==
+              (SubscriptExpr
+                (NameRef a)
+                (IntegerLit 1))
+              (IntegerLit 5)))
+          (IntegerLit 42)
+          (IntegerLit 52))))))

@@ -1,0 +1,9 @@
+template<class T> struct W { int value = 42; };
+template<class A, class B> struct Pair { int value = 42; };
+template<class T> int f() { return 42; }
+int main() {
+ W<int*[]> a; W<int*[2][3]> b; W<int* const[]> c;
+ Pair<int*[], int> d; W<W<int*[]>> e;
+ if (a.value != 42 || b.value != 42 || c.value != 42 || d.value != 42 || e.value != 42) return 50;
+ return f<int*[]>();
+}

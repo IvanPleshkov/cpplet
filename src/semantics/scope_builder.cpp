@@ -1514,6 +1514,9 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
 void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                         const Node* mods = nullptr) {
     if (vd.children.size() < 2) return;
+    // An unnamed bit-field has (Type, Width), even when Width is a
+    // NameRef. It contributes layout but never introduces a member.
+    if (vd.kind == NodeKind::BitFieldDecl && vd.children.size() < 3) return;
     const Node& name_slot = *vd.children[1];
     if (name_slot.kind == NodeKind::QualifiedName) {
         // Build the lookup path from the QualifiedName parts. Skip

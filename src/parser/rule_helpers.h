@@ -13,6 +13,11 @@
 
 namespace rules {
 
+// Shared boundary proof for anonymous arrays in template arguments.
+// first_bracket_offset is relative to the type's position i.
+bool anonymous_array_template_argument(const Node& p, std::size_t i,
+                                       std::size_t lt_idx, int first_bracket_offset);
+
 inline bool is_expr_kind(NodeKind k) {
     switch (k) {
         case NodeKind::IntegerLit:

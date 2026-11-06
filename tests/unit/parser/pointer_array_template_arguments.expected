@@ -1,0 +1,130 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef W)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef value)
+          (IntegerLit 42)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef A))
+      (TemplateTypeParam class
+        (NameRef B)))
+    (ClassDecl struct
+      (NameRef Pair)
+      (ClassBody struct
+        (VarDecl
+          (BuiltinType int)
+          (NameRef value)
+          (IntegerLit 42)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 42)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (NameRef W)
+          (TemplateArgList
+            (ArrayType
+              (PointerType
+                (BuiltinType int)))))
+        (NameRef a))
+      (VarDecl
+        (TemplateId
+          (NameRef W)
+          (TemplateArgList
+            (ArrayType
+              (ArrayType
+                (PointerType
+                  (BuiltinType int))
+                (IntegerLit 3))
+              (IntegerLit 2))))
+        (NameRef b))
+      (VarDecl
+        (TemplateId
+          (NameRef W)
+          (TemplateArgList
+            (ArrayType
+              (QualifiedType const
+                (PointerType
+                  (BuiltinType int))))))
+        (NameRef c))
+      (VarDecl
+        (TemplateId
+          (NameRef Pair)
+          (TemplateArgList
+            (ArrayType
+              (PointerType
+                (BuiltinType int)))
+            (BuiltinType int)))
+        (NameRef d))
+      (VarDecl
+        (TemplateId
+          (NameRef W)
+          (TemplateArgList
+            (TemplateId
+              (NameRef W)
+              (TemplateArgList
+                (ArrayType
+                  (PointerType
+                    (BuiltinType int)))))))
+        (NameRef e))
+      (IfStmt
+        (BinaryOp ||
+          (BinaryOp ||
+            (BinaryOp ||
+              (BinaryOp ||
+                (BinaryOp !=
+                  (MemberAccess .
+                    (NameRef a)
+                    (NameRef value))
+                  (IntegerLit 42))
+                (BinaryOp !=
+                  (MemberAccess .
+                    (NameRef b)
+                    (NameRef value))
+                  (IntegerLit 42)))
+              (BinaryOp !=
+                (MemberAccess .
+                  (NameRef c)
+                  (NameRef value))
+                (IntegerLit 42)))
+            (BinaryOp !=
+              (MemberAccess .
+                (NameRef d)
+                (NameRef value))
+              (IntegerLit 42)))
+          (BinaryOp !=
+            (MemberAccess .
+              (NameRef e)
+              (NameRef value))
+            (IntegerLit 42)))
+        (ReturnStmt
+          (IntegerLit 50)))
+      (ReturnStmt
+        (CallExpr
+          (TemplateId
+            (NameRef f)
+            (TemplateArgList
+              (ArrayType
+                (PointerType
+                  (BuiltinType int)))))
+          (ArgList))))))

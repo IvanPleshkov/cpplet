@@ -28,6 +28,25 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
+        // A later declarator inherits its type only after the preceding
+        // field has split at the comma. Never read its name as a type.
+        if (!at_member_decl_start(p, i)
+            || is_punct(peek(p, i, -1), PunctuatorId::Comma)) return {};
+
+        auto finish = [&](NodePtr rep, std::size_t end_offset) {
+            const Node* term = peek(p, i, end_offset);
+            RuleResult result;
+            result.consumed = index_alive_offset(p, i, end_offset) + 1 - i;
+            if (is_punct(term, PunctuatorId::Comma)) {
+                auto modifiers = clone_leading_decl_modifiers(p, i);
+                modifiers.push_back(deep_copy(*rep->children[0]));
+                result.trailing = std::move(modifiers.front());
+                for (std::size_t k = 1; k < modifiers.size(); ++k)
+                    result.trailing_extra.push_back(std::move(modifiers[k]));
+            }
+            result.replacement = std::move(rep);
+            return result;
+        };
 
         // The `:` of a ternary `cond ? A : B` inside a member
         // initializer (`static constexpr int v = c ? x : y;`) is NOT a
@@ -56,11 +75,12 @@ public:
             const Node* w = peek(p, i, 2);
             const Node* s = peek(p, i, 3);
             if (!w || !is_expr_kind(w->kind)) return {};
-            if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+            if (!is_punct(s, PunctuatorId::Semicolon)
+            && !is_punct(s, PunctuatorId::Comma)) return {};
             auto rep = fresh(NodeKind::BitFieldDecl, *t, *s);
             rep->children.push_back(std::move(p.children[i]));
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
-            return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
+            return finish(std::move(rep), 3);
         }
 
         // Named bit-field: `Type Name : Width ;`. Also handles the
@@ -74,7 +94,8 @@ public:
         if (!n || n->kind != NodeKind::NameRef) return {};
         if (!is_punct(c, PunctuatorId::Colon)) return {};
         if (!w) return {};
-        if (!is_punct(s, PunctuatorId::Semicolon)) return {};
+        if (!is_punct(s, PunctuatorId::Semicolon)
+            && !is_punct(s, PunctuatorId::Comma)) return {};
 
         // Default-init form: `w` is a BinaryOp(=, Width, Init).
         if (w->kind == NodeKind::BinaryOp
@@ -89,7 +110,7 @@ public:
             auto& bin = *p.children[index_alive_offset(p, i, 3)];
             rep->children.push_back(std::move(bin.children[0]));
             rep->children.push_back(std::move(bin.children[1]));
-            return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
+            return finish(std::move(rep), 4);
         }
         if (!is_expr_kind(w->kind)) return {};
 
@@ -97,7 +118,7 @@ public:
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
-        return {index_alive_offset(p, i, 4) + 1 - i, std::move(rep)};
+        return finish(std::move(rep), 4);
     }
 };
 

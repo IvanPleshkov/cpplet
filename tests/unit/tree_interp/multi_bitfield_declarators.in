@@ -1,0 +1,9 @@
+struct S { unsigned long long a : 33, b : 33; };
+struct M { unsigned a : 3 = 1, b : 3 = 2, c; };
+struct P { static constexpr int width = 2; unsigned : width, a : 2, : 0, b : 3; };
+int main() {
+ S s; s.a = 1; s.b = 2;
+ M m; m.c = 4;
+ P p; p.a = 3; p.b = 5;
+ return s.a + s.b == 3 && m.a + m.b + m.c == 7 && p.a + p.b == 8 ? 42 : 50;
+}

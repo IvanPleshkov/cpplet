@@ -8,7 +8,7 @@
 
 using namespace rules;
 
-namespace {
+namespace rules {
 
 // #1528 — can the anonymous `Name [..]…` slot starting at `i` be a
 // template ARGUMENT of the `<` at raw index `lt_idx`? The only evidence
@@ -25,7 +25,7 @@ namespace {
 //     only counts when the `<` is actually closed before the statement
 //     ends (`bool r = a < k[b], s = 0;` has no `>` at all).
 // Anything else leaves the brackets to subscript-expr.
-bool anon_slot_is_template_arg(const Node& p, std::size_t i,
+bool anonymous_array_template_argument(const Node& p, std::size_t i,
                                std::size_t lt_idx, int first_bg_off) {
     const Node* head = peek(p, lt_idx, -1);
     if (!angle::head_matches(head, angle::kHeadTemplateIdLeading)) return false;
@@ -50,6 +50,10 @@ bool anon_slot_is_template_arg(const Node& p, std::size_t i,
             return false;
     }
 }
+
+} // namespace rules
+
+namespace {
 
 // `[Type, NameRef, BracketGroup+, term]` — collect all trailing
 // BracketGroups and wrap the Type from the rightmost dimension
@@ -144,7 +148,7 @@ public:
             // the template-arg reading closes; `return k[a] < k[b];`
             // in a function-body Block has a `]` head and a `;` after.
             && anon
-            && anon_slot_is_template_arg(p, i, index_alive_offset(p, i, -1),
+            && anonymous_array_template_argument(p, i, index_alive_offset(p, i, -1),
                                          /*first_bg_off=*/1);
         if (anon && t->kind == NodeKind::NameRef
             && p.kind != NodeKind::TemplateArgList
@@ -196,7 +200,7 @@ public:
                 p.kind == NodeKind::TemplateArgList
                 || prev_is_template_lt
                 || (enc.found
-                    && anon_slot_is_template_arg(p, i, enc.lt_idx,
+                    && anonymous_array_template_argument(p, i, enc.lt_idx,
                                                  /*first_bg_off=*/1));
             const bool decl_context_paren =
                 p.kind == NodeKind::ParenGroup && p.is_pack;
@@ -264,6 +268,8 @@ public:
             }
         }
         if (!term && p.kind == NodeKind::ParenGroup) term_ok = true;
+        // Postfix attributes follow the complete named declarator.
+        if (!anon && term && term->kind == NodeKind::AttributeList) term_ok = true;
         // #537: direct-list-init — `int s[2] {1, 2};` terminates the
         // declarator with a raw brace Block (or an already-folded
         // InitList), not a punctuator. Accept it only in declaration

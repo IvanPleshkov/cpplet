@@ -260,7 +260,16 @@ public:
         // contains a bare post-comma declarator (`f(int *p, q)` is not
         // C++), and inside a call's argument group the silhouettes are
         // ordinary expressions.
-        const bool decl_scope = p.kind != NodeKind::ParenGroup;
+        // A semicolon (possibly already consumed by expr-stmt) proves
+        // this is a statement header, not a function parameter list.
+        // Its init-statement admits the same declarators as a block.
+        bool statement_header = false;
+        if (p.kind == NodeKind::ParenGroup) {
+            for (const auto& c : p.children)
+                if (c && (is_punct(c.get(), PunctuatorId::Semicolon)
+                          || c->kind == NodeKind::ExprStmt)) statement_header = true;
+        }
+        const bool decl_scope = p.kind != NodeKind::ParenGroup || statement_header;
         const Node* next_name = peek(p, comma_idx, 1);
         if (!next_name) return {};
 
@@ -398,7 +407,7 @@ public:
         // takes extra skeleton passes to assemble, `multi-decl` wins
         // the race on the interior `T t, Rest...` and mis-splits the
         // param list, leaving the function unregistered.
-        if (p.kind == NodeKind::ParenGroup) {
+        if (p.kind == NodeKind::ParenGroup && !statement_header) {
             // #809 — `is_pack` on a ParenGroup is the prefold
             // declarator silhouette (CB-104 operator head, CB-194
             // `Type Name (`, #484 ctor head, #763 lambda): the group

@@ -1,0 +1,117 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (NameRef x))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v)
+        (IntegerLit 42))
+      (DeclModifierList
+        (AttributeList
+          (NameRef unused))
+        (VarDecl
+          (PointerType
+            (BuiltinType int))
+          (NameRef p)
+          (UnaryOp &
+            (NameRef v))))
+      (DeclModifierList
+        (AttributeList
+          (NameRef unused))
+        (VarDecl
+          (PointerType
+            (FunctionType
+              (BuiltinType int)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int)))))
+          (NameRef fp)
+          (NameRef f)))
+      (DeclModifierList
+        (AttributeList
+          (NameRef unused))
+        (VarDecl
+          (ArrayType
+            (ArrayType
+              (BuiltinType int)
+              (IntegerLit 2))
+            (IntegerLit 2))
+          (NameRef a)
+          (InitList
+            (InitList
+              (IntegerLit 1)
+              (IntegerLit 2))
+            (InitList
+              (IntegerLit 3)
+              (IntegerLit 42)))))
+      (DeclModifierList
+        (AttributeList
+          (NameRef unused))
+        (VarDecl
+          (QualifiedType const
+            (PointerType
+              (BuiltinType int)))
+          (NameRef cp)
+          (NameRef p)))
+      (IfStmt
+        (BinaryOp ||
+          (BinaryOp ||
+            (BinaryOp ||
+              (BinaryOp !=
+                (UnaryOp *
+                  (NameRef p))
+                (IntegerLit 42))
+              (BinaryOp !=
+                (CallExpr
+                  (NameRef fp)
+                  (ArgList
+                    (IntegerLit 42)))
+                (IntegerLit 42)))
+            (BinaryOp !=
+              (SubscriptExpr
+                (SubscriptExpr
+                  (NameRef a)
+                  (IntegerLit 1))
+                (IntegerLit 1))
+              (IntegerLit 42)))
+          (BinaryOp !=
+            (UnaryOp *
+              (NameRef cp))
+            (IntegerLit 42)))
+        (ReturnStmt
+          (IntegerLit 50)))
+      (DeclModifierList
+        (AttributeList
+          (NameRef maybe_unused))
+        (VarDecl
+          (ArrayType
+            (ArrayType
+              (BuiltinType int)
+              (IntegerLit 2))
+            (IntegerLit 2))
+          (NameRef b)
+          (InitList
+            (InitList
+              (IntegerLit 1)
+              (IntegerLit 2))
+            (InitList
+              (IntegerLit 3)
+              (IntegerLit 42)))))
+      (ReturnStmt
+        (SubscriptExpr
+          (SubscriptExpr
+            (NameRef b)
+            (IntegerLit 1))
+          (IntegerLit 1))))))

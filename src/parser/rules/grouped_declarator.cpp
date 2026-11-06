@@ -302,6 +302,7 @@ public:
                            || (param_context && is_punct(term, PunctuatorId::Comma))
                            || (template_parameter && is_punct(term, PunctuatorId::Greater))
                            || term->kind == NodeKind::Block
+                           || term->kind == NodeKind::AttributeList
                            || term->kind == NodeKind::TryStmt)) return {};
             // The multi-declarator rules retain the original base type
             // for the following declarator. Do not hand them a derived

@@ -1,0 +1,21 @@
+(Scope Global
+  (Decl Type S
+    (Scope Class
+      (Decl Variable a)
+      (Decl Variable b)))
+  (Decl Type M
+    (Scope Class
+      (Decl Variable a)
+      (Decl Variable b)
+      (Decl Variable c)))
+  (Decl Type P
+    (Scope Class
+      (Decl Variable width)
+      (Decl Variable a)
+      (Decl Variable b)))
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable s)
+        (Decl Variable m)
+        (Decl Variable p)))))

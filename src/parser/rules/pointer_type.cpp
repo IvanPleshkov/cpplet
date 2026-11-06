@@ -443,11 +443,16 @@ public:
         }
         // Anonymous array-of-pointer in a param list: `const char*[]`,
         // `int*[]`. The slot following `*` is a `BracketGroup` with no
-        // intervening name. Only inside a ParenGroup, since elsewhere
-        // (statements, initialisers) `T * arr[N]` is a named decl and
-        // a different code path handles it.
+        // intervening name. Also admitted in a proven template argument
+        // slot; a bare `<` alone is not enough to distinguish a comparison.
+        const auto array_angle = name && name->kind == NodeKind::BracketGroup
+            ? angle::find_enclosing_angle(p, i, angle::kBackPointerTypeInTemplate)
+            : angle::Enclosing{};
+        const bool array_template_arg = array_angle.found
+            && anonymous_array_template_argument(p, i, array_angle.lt_idx, 2);
         if (name && name->kind == NodeKind::BracketGroup
-            && p.kind == NodeKind::ParenGroup) {
+            && (p.kind == NodeKind::ParenGroup || array_template_arg
+                || p.kind == NodeKind::TemplateArgList)) {
             if (i > 0) {
                 const Node* prev = peek(p, i, -1);
                 if (prev && is_expr_kind(prev->kind)) return {};
@@ -677,6 +682,8 @@ public:
                 default:
                     break;
             }
+        } else if (term && term->kind == NodeKind::AttributeList) {
+            right_ok = true;
         } else if (term && (term->kind == NodeKind::Block
                              || term->kind == NodeKind::InitList)) {
             // Brace-init declarator: `char* p{};` / `T* p{q};` (#600).

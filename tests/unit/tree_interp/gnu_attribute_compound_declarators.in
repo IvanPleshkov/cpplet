@@ -1,0 +1,11 @@
+int f(int x) { return x; }
+int main() {
+ int v = 42;
+ int* p __attribute__((unused)) = &v;
+ int (*fp)(int) __attribute__((unused)) = f;
+ int a[2][2] __attribute__((unused)) = {{1,2},{3,42}};
+ int * const cp __attribute__((unused)) = p;
+ if (*p != 42 || fp(42) != 42 || a[1][1] != 42 || *cp != 42) return 50;
+ [[maybe_unused]] int b[2][2] = {{1,2},{3,42}};
+ return b[1][1];
+}

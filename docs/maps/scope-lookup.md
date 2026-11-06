@@ -1,5 +1,7 @@
 # Scopes & name lookup — module map (2026-07-06)
 
+- Unnamed BitFieldDecl nodes have `(Type, Width)` rather than `(Type, Name, Width)`; registration skips them even when the width is a NameRef (#2388).
+
 - Qualified-name heads ignore value/function declarations before hiding. Definition-context lookup excludes only the lexical class's dependent base edges, using pattern/instance provenance; explicit member specializations retain concrete lookup. Successful definition lookup is retained on copied expressions, so default arguments are not rejudged in the caller's dependent-base context. Qualified namespace lookup includes named inline children and their directives, with TU/import visibility. Mixed namespace lookup ambiguity is preserved for the call reader (#2196, #2310, #2352, #2233).
 
 - Using-declarations preserve qualified template heads and expand alias arguments/defaults/packs before reading members (#2258). An inherited injected-class-name is a type; when used as a template head it names the primary. `using_members_from_template` imports the primary/specialization pattern, and `class_own_member_set` maps it to the qualifier's concrete base instance. Field lowering reads that same denoted set (#2262).

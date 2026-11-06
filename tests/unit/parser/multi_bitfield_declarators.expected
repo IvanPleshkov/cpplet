@@ -1,0 +1,133 @@
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (BitFieldDecl
+        (BuiltinType unsigned long long int)
+        (NameRef a)
+        (IntegerLit 33))
+      (BitFieldDecl
+        (BuiltinType unsigned long long int)
+        (NameRef b)
+        (IntegerLit 33))))
+  (ClassDecl struct
+    (NameRef M)
+    (ClassBody struct
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef a)
+        (IntegerLit 3)
+        (IntegerLit 1))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef b)
+        (IntegerLit 3)
+        (IntegerLit 2))
+      (VarDecl
+        (BuiltinType unsigned int)
+        (NameRef c))))
+  (ClassDecl struct
+    (NameRef P)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw static)
+        (TokenKw constexpr)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef width)
+          (IntegerLit 2)))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef width))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef a)
+        (IntegerLit 2))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (IntegerLit 0))
+      (BitFieldDecl
+        (BuiltinType unsigned int)
+        (NameRef b)
+        (IntegerLit 3))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (NameRef S)
+        (NameRef s))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef s)
+            (NameRef a))
+          (IntegerLit 1)))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef s)
+            (NameRef b))
+          (IntegerLit 2)))
+      (VarDecl
+        (NameRef M)
+        (NameRef m))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef m)
+            (NameRef c))
+          (IntegerLit 4)))
+      (VarDecl
+        (NameRef P)
+        (NameRef p))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef p)
+            (NameRef a))
+          (IntegerLit 3)))
+      (ExprStmt
+        (BinaryOp =
+          (MemberAccess .
+            (NameRef p)
+            (NameRef b))
+          (IntegerLit 5)))
+      (ReturnStmt
+        (TernaryExpr
+          (BinaryOp &&
+            (BinaryOp &&
+              (BinaryOp ==
+                (BinaryOp +
+                  (MemberAccess .
+                    (NameRef s)
+                    (NameRef a))
+                  (MemberAccess .
+                    (NameRef s)
+                    (NameRef b)))
+                (IntegerLit 3))
+              (BinaryOp ==
+                (BinaryOp +
+                  (BinaryOp +
+                    (MemberAccess .
+                      (NameRef m)
+                      (NameRef a))
+                    (MemberAccess .
+                      (NameRef m)
+                      (NameRef b)))
+                  (MemberAccess .
+                    (NameRef m)
+                    (NameRef c)))
+                (IntegerLit 7)))
+            (BinaryOp ==
+              (BinaryOp +
+                (MemberAccess .
+                  (NameRef p)
+                  (NameRef a))
+                (MemberAccess .
+                  (NameRef p)
+                  (NameRef b)))
+              (IntegerLit 8)))
+          (IntegerLit 42)
+          (IntegerLit 50))))))
