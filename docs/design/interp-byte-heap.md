@@ -788,6 +788,7 @@ T7b's tests (same contract; base 5e885fcc's answer in the last column):
 | `target_t7b_local_byte_views` | #2064's probe `((char*)arr)[1]` over a local `int[2]`; parameter, function-static and global bytes; a write through a view; a local pointer's bytes = its address, copied through a local `unsigned char[]` (b05) | 50 |
 | `target_t7b_memcpy_locals` | #2298 over locals: memcpy / memmove (overlap both ways) / memset, punning through memcpy, pointers to locals copied | 51 |
 | `t7b_ub_dangling_local_diagnosed` | a local's address used after its function returned (ASan: stack-use-after-return) | a wrong `bad_array_new_length` |
+| `t7b_ub_dangling_local_reused_frame_diagnosed` (round 2) | the same while a later activation occupies the very frame address: only the dead id tells them apart | 50 (reads the later local) |
 | `t7b_ub_uninit_local_read_diagnosed` | a default-initialised local read, on a loop's second pass (MSan); the message names the variable | 51 |
 | `target_t7b_global_addresses` | `(uintptr_t)&global` aligned, stable across frames and heap traffic, round-tripped; zero-then-dynamic init; a static's and a thread_local's | 56 |
 | `t7b_global_address_determinism` | the exact addresses of the static block (cpplet's own; no oracle) | 50 |
@@ -813,7 +814,12 @@ namespace-scope), the globals' alignment and zero fill, static /
 thread_local zero fill, namespace-scope and block-scope thread_local
 release, the handle's address, close, forgetting, forging and arithmetic,
 the proxy copy and its release). The script touches every file it
-restores: `mv` keeps the backup's old mtime, and round 1's run left the
-last mutants' objects in the build until a later edit rebuilt them. tests/std/type_traits/
+restores: `mv` keeps the backup's old mtime, so before round 2 a restored
+file was not rebuilt and the earlier mutants' objects stayed in the
+build — round 1's tally was polluted by them. The first clean run showed
+the frame-id mutant (a released frame's id reissued) surviving
+t7b_ub_dangling_local_diagnosed, whose dangling read happens after the
+reusing frame has gone too; t7b_ub_dangling_local_reused_frame_diagnosed
+reads while it is live and kills it. tests/std/type_traits/
 invoke_result keeps its class-functor and lambda checks; the two
 function-pointer checks moved to invoke_result_fnptr, skipped on #2381.

@@ -1,0 +1,27 @@
+// #2300 T7b — a pointer to a local of a returned activation is a use
+// after free even while a LATER activation occupies the very same frame
+// address: frames are a stack (a released frame's range is taken by the
+// next frame of its length), so only the pointer's provenance — the dead
+// frame's id, never reissued — tells the two apart. Here `reader`'s frame
+// has `keep`'s length, sits at the address `keep`'s had, and holds 99
+// where `local` was; the dangling read must trap, not read 99. (A
+// mutant that reissued a released frame's id read 99 silently.)
+// ASan detect_stack_use_after_return=1: stack-use-after-return.
+// cpplet: an interpreter trap (exit 1).
+
+static void keep(int** out) {
+    int local = 5;
+    *out = &local;
+}
+
+static int reader(int* p) {
+    int same = 99;          // where `local` was
+    return *p + same;       // p dangles
+}
+
+int main() {
+    int* p = nullptr;
+    keep(&p);
+    const int r = reader(p);
+    return r == 198 ? 50 : r == 104 ? 51 : 52;
+}
