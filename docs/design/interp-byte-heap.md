@@ -507,6 +507,28 @@ access, ~10 % on a loop that does nothing else; the memory win on data is
 an order of magnitude. Medians of 7 interleaved runs (run/local/2300-t7/
 bench/).
 
+T7b measurements (same container, base = 5e885fcc; each rung pair run side
+by side, two processes, so both legs see the same contention; peak RSS
+sampled from /proc every second, run/local/2300-t7b/rung.sh):
+
+| run | base | T7b | Δ |
+|---|---|---|---|
+| `execute` rung wall / peak RSS | 1019 s / 3595 MB | 1027 s / 3626 MB | +0.8 % / +0.9 % |
+| `driver` rung (hello under cpplet's own main) | 1422 s / 3995 MB | 1428 s / 4030 MB | +0.4 % / +0.9 % |
+| int loop over locals (300 k iterations), callgrind instructions | 12.44 G | 13.51 G | +8.6 % |
+| scalar recursion (`fib(22)`: a frame block per call) | 1.076 G | 1.139 G | +5.8 % |
+| `vector<int>` growth + iteration, `std::string` appends | 21.29 G | 21.52 G | +1.0 % |
+
+The rungs' memory is the outer compile's class-typed cells, which T7b
+does not move; the slot-owned proxy entries and the frame blocks of the
+outer interpreter's activations cost < 1 %. A local's access went from a
+hash lookup and a 40-byte copy to a provenance lookup, an init-bit test
+and a decode; before the hot path (the codec's per-type cache, the inline
+resolve, word-wide init masks, the integer / bool / data-pointer fast
+loads and stores) the int loop was +32 % (16.41 G). Frames themselves are
+cheap: a released frame's range is cached by length and its record
+pooled, so `fib` pays one cached allocation and release per call.
+
 ## 3. Sub-steps
 
 Every sub-step lands only with every gate green: unit plain and
