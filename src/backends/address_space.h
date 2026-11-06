@@ -109,7 +109,11 @@ struct Block {
     std::map<std::uint64_t, std::uint8_t> partial;
     void drop_partial(std::uint64_t off, std::uint64_t len) {
         if (partial.empty() || len == 0) return;
-        partial.erase(partial.lower_bound(off), partial.lower_bound(off + len));
+        // One element at a time: cpplet's own std/map (which runs this file
+        // under self-interpretation) has no range `erase(first, last)` yet.
+        for (auto it = partial.lower_bound(off);
+             it != partial.end() && it->first < off + len;)
+            it = partial.erase(it);
     }
     // The initialised bits of byte `off` (0xFF: the whole byte).
     std::uint8_t init_bits(std::uint64_t off) const {
