@@ -1,6 +1,6 @@
 # Interpreter memory: guest objects as bytes in target layout (#2048, #2300 T7)
 
-**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7).
+**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2.
 This revision (2026-11-04) re-specifies the 2026-10-01 proposal against
 target-abi.md, which supersedes it wherever they conflict.** Progress:
 T7a landed (5e885fcc); T7b — every scalar object in bytes, the host
@@ -629,6 +629,27 @@ resolve, word-wide init masks, the integer / bool / data-pointer fast
 loads and stores) the int loop was +32 % (16.41 G). Frames themselves are
 cheap: a released frame's range is cached by length and its record
 pooled, so `fib` pays one cached allocation and release per call.
+
+T7c-1 measurements (same container, base = e5cc83ce; rung pairs side by
+side, run/local/2300-t7c/rung.sh; callgrind instruction totals,
+run/local/2300-t7c/bench/cg.sh):
+
+| run | base | T7c-1 | Δ |
+|---|---|---|---|
+| `execute` rung wall / peak RSS | 1077 s / 3625 MB | 1099 s / 3651 MB | +2.0 % / +0.7 % |
+| `driver` rung (hello under cpplet's own main) | 1537 s / 4030 MB | 1564 s / 4055 MB | +1.8 % / +0.6 % |
+| int loop over locals, instructions | 13.52 G | 13.66 G | +1.0 % |
+| scalar recursion (`fib(22)`) | 1.139 G | 1.144 G | +0.5 % |
+| `vector<int>` + `std::string` | 21.51 G | 21.57 G | +0.3 % |
+| small trivially copyable structs passed, returned, stored, read member-wise (20 000 iterations) | 1.383 G | 1.472 G | +6.5 % |
+
+The class-heavy guest pays for the image's three heap allocations per
+class load (the box, its bytes, its init bits; no small buffer yet) and
+for encoding an aggregate `Construct`'s `ValueList` at its store; before
+two fixes (a member access spelling its diagnostic location eagerly, a
+store going through a scratch block) it was +15.5 %. The rungs' memory is
+still the outer compile's cells (the AST and IR classes are not trivially
+copyable), which T7c-2 moves.
 
 ## 3. Sub-steps
 
