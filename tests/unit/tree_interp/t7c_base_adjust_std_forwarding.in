@@ -1,0 +1,33 @@
+// #2300 T7c review r2 (blocker 1): std's forwarding constructors hand a
+// `C*` GLVALUE (`U1&&` with `U1 = C*`) to a `B*` member, and `B` sits at a
+// non-zero offset in `C : A, B` — the pointer must be read, then
+// converted. Each read `A::a` (1) as `B::b` before: `pair` from
+// `make_pair` (S1), `tuple` from `make_tuple` (S2: std::tuple's converting
+// constructors, [tuple.cnstr]/19-26, were missing and the `tuple<C*>`
+// object was copied bitwise), `map::emplace` (S3), `vector::push_back` and
+// `emplace_back`. g++ / clang++: 42.
+#include <map>
+#include <tuple>
+#include <utility>
+#include <vector>
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+C gc;
+int main() {
+    std::pair<B*, int> pr = std::make_pair(&gc, 1);
+    if (pr.first->b != 2) return 50;
+    std::tuple<B*> t = std::make_tuple(&gc);
+    if (std::get<0>(t)->b != 2) return 51;
+    std::tuple<B*, int> t2(std::make_tuple(&gc, 7));
+    if (std::get<0>(t2)->b != 2 || std::get<1>(t2) != 7) return 52;
+    std::map<int, B*> m;
+    m.emplace(2, &gc);
+    if (m[2]->b != 2) return 53;
+    std::vector<B*> v;
+    C* pc = &gc;
+    v.push_back(pc);
+    v.emplace_back(pc);
+    if (v[0]->b != 2 || v[1]->b != 2) return 54;
+    return 42;
+}

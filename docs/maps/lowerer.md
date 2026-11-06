@@ -123,7 +123,14 @@ an aggregate's elements in `assemble_construct`'s order). A pointer cast
 with a class on either side is a `Convert` (lower_expr.cpp CastExpr tail:
 `int_value` 0 static, stamped here; 5 reinterpret / const, never
 adjusted) — a relabel of the operand would lose what an inner cast
-computed. A zero offset stays a relabel. Landmine: a new lowering route that
+computed. A zero offset stays a relabel. Every edge goes through
+`adjust_to`, which reads a GLVALUE source first: a `Reference(Pointer
+C)` feeding a `B*` becomes `detail::referent_value(e)` (lower_call.cpp,
+the rule `read_scalar_referent` uses) before the `Convert`, and one
+bound to a `B* const&` becomes `AddrOf(Materialize(Convert(value)))` over
+a fresh `__adj_tmp` local — never an offset on the reference's own
+address. An aggregate element feeding a scalar / pointer member is read
+the same way (`element_value`). Landmine: a new lowering route that
 relabels a class pointer across a non-first base without going through one
 of these shapes is caught at run time by `check_relabel` /
 `enter_field_bytes` ("an unadjusted derived <-> base conversion, #2065") —

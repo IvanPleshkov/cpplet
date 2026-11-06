@@ -1,0 +1,13 @@
+// #2300 T7c review r2 (Y2): per-bit init in the OTHER direction from
+// t7c_ub_bitfield_unwritten_bits_diagnosed — the HIGH bits of the byte are
+// written (`b`, bits 3..7) and the low ones (`a`, bits 0..2) never were, so
+// reading `a` is undefined ([basic.indet]/2). The Y2 mutant (the init mask
+// of a store ignoring the field's shift) marked bits 0..4 instead and read
+// `a` silently.
+struct S { unsigned a : 3; unsigned b : 5; };
+int main() {
+    S s;
+    s.b = 1;
+    if (s.b != 1) return 50;
+    return s.a;
+}

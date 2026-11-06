@@ -330,7 +330,13 @@ host cell (§1.11). What landed of the list below:
   static / C-style cast, which the pass stamps; 5 for `reinterpret_cast`
   / `const_cast`, the same address); a handler `catch (B*)` receiving a
   thrown `C*` is adjusted by the executor at the match ([except.handle]/3,
-  a run-time conversion); a zero offset stays a relabel (same address,
+  a run-time conversion; `catch (B* const&)` binds a converted temporary
+  the exception object owns, `catch (void*)` matches, `catch (B*&)` takes
+  no conversion — review r2). A GLVALUE source (`Reference(Pointer C)`:
+  a forwarded `U&&`, `std::forward`) is READ before it is converted
+  (`detail::referent_value`, [conv.lval]), and a reference to `B*` bound
+  to a `C*` glvalue binds a temporary `B*` (`bind_converted_temporary`,
+  [dcl.init.ref]/5.4.2); a zero offset stays a relabel (same address,
   `Convert +N` is printed by the dump only for N ≠ 0). One predicate,
   `base_subobject_offset`, answers the offset for the pass and the
   executor, whose `check_relabel` traps a byte pointer relabelled across a
@@ -1126,6 +1132,20 @@ Review round 1 (the last column is the reviewed T7c-1 head, bc367e26):
 | `t7c_ub_byvalue_param_indeterminate_member_diagnosed` | a by-value parameter copied from a local at a non-64-aligned frame offset keeps the init bits (X2) | trap |
 | `target_t7c_union_into_cell_class` | a byte union stored into a cell class's member decodes as the widest covering member (X3) | 42 |
 | `target_t7c_store_drops_stale_provenance` | a class store replaces the destination's provenance (X7) | 42 |
+
+Review round 2 (the last column is the r1 head, 83137bae):
+
+| test | pins | r1 head |
+|---|---|---|
+| `target_t7c_base_adjust_glvalue_sources` | a `C*` GLVALUE into a `B*`: a forwarded `U&&` member init (S6), `B* const&` from a `C*` lvalue / forwarded `C*&&` (a temporary), a forwarded pack into `initializer_list<B*>` (S4), a forwarded call (S5), an aggregate element from a forwarded `int*&&` (S8); `catch (B* const&)`, `catch (void*)`, `catch (const B*)`, a rethrow keeping the `C*` | 50 |
+| `t7c_base_adjust_std_forwarding` | `make_pair` into `pair<B*, int>` (S1), `make_tuple` into `tuple<B*>` (S2: std::tuple's converting constructors), `map::emplace` (S3), `vector::push_back` / `emplace_back` | 50 |
+| `t7c_ub_bitfield_unwritten_low_bits_diagnosed` | per-bit init the other way round: the high bits written, the low field read (Y2) | trap (correct already; the Y2 mutant survived every test) |
+
+`target_t7c_zero_init_padding`'s copy check copies the object
+representation byte by byte (`P b = a;` is memberwise,
+[class.copy.ctor]/14: its padding is unspecified). 9cf15256's message
+says its new test's `K` case returned 53 under the old executor guess; it
+trapped ("not an object"), as the row above says.
 
 Adapted: `heap_delete_recycles_block`, `heap_free_size_class_reuse` and
 `t7b_cell_proxy_release` pin the CELL heap's and the proxies' policies, so
