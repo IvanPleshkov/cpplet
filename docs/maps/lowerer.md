@@ -150,5 +150,7 @@ address and re-forms `FieldAccess(Deref(__ca))`; a structured binding to
 a bit-field (lower_stmt.cpp) registers in `bitfield_binding_map_` and
 every use re-forms `FieldAccess(VarRef __sb)`. A pointer argument at a
 class parameter goes through the class's converting constructor
-(`convert_arg_via_ctor` accepts the object-pointer → `void*` step);
-`pass_arg` refuses one that still arrives raw.
+(`convert_arg_via_ctor` accepts the object-pointer → `void*` step); one
+that still arrives raw traps in the executor ("not an object"), and
+`pass_arg` will refuse it at lowering once #2395's two wrong picks in
+cpplet's own src/ are fixed.
