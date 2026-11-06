@@ -1,0 +1,23 @@
+// #2300 T7c red -> green (review round 4, e03-e04): `new (buf) S`
+// default-initialises a NEW object in the storage, so its member holds an
+// indeterminate value even though the storage held bytes before
+// ([basic.indet]/1, [basic.life]/1.5): reading it is undefined. Since T7c-1
+// the placed object is those bytes, uninitialised again by the placement,
+// and the read traps "read of uninitialised memory" (exit 1); before, a T7a
+// overlay cell started as zero cells and cpplet returned 0.
+#include <new>
+#include <cstring>
+struct S { int a; int b; };
+int main() {
+    long long words[2];                       // storage aligned for S
+    unsigned char* local = reinterpret_cast<unsigned char*>(words);
+    std::memset(local, 0x11, sizeof(S));      // the storage had bytes
+    S* p = new (local) S;
+    p->a = 1;
+    unsigned char* heap = new unsigned char[sizeof(S)];
+    std::memset(heap, 0x22, sizeof(S));
+    S* q = new (heap) S;
+    q->b = 2;
+    if (p->a + q->b != 3) return 50;
+    return p->b;
+}

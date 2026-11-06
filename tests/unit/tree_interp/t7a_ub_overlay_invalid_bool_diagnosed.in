@@ -1,7 +1,9 @@
 // #2300 T7a review round 3 — a byte write that leaves an invalid `bool` in a
 // live object's member: decoding the object back reports the invalid
-// representation as such (round 2 called it "indeterminate"). The trap
-// fires at the write, before the read [basic.fundamental]/10 makes UB.
+// representation as such (round 2 called it "indeterminate"). Since T7c
+// the object IS its bytes, so the write is a plain byte store and the trap
+// fires at the read [basic.fundamental]/10 makes UB (the T7a overlay
+// trapped at the write, decoding the object back).
 // cpplet: an interpreter trap naming the access (exit 1).
 #include <new>
 struct Bo { bool b; int i; };

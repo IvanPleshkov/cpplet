@@ -1757,6 +1757,28 @@ void Lowerer::emit_il_field_fill(IrNode& container, Variable* il_var,
                                  const IlFields& f, Variable* arr_var,
                                  TypePtr arr_type, std::uint32_t n_elems,
                                  const Node& loc_ast) {
+    if (!arr_var) {
+        // <il>.begin_ = nullptr — an empty list has no backing array; its
+        // `begin_` is null, as `initializer_list()` makes it (#2300 T7c:
+        // the object is bytes, no longer a zero cell).
+        auto il_vr = make_node(IrKind::VarRef, loc_ast);
+        il_vr->var_ref = il_var;
+        il_vr->type = il_type;
+        auto fa = make_node(IrKind::FieldAccess, loc_ast);
+        fa->class_ref = il_cls;
+        fa->field_index = f.begin_idx;
+        fa->type = f.begin_type;
+        fa->children.push_back(std::move(il_vr));
+        auto null = make_node(IrKind::NullPtrConst, loc_ast);
+        null->type = f.begin_type;
+        auto assign = make_node(IrKind::Assign, loc_ast);
+        assign->type = f.begin_type;
+        assign->children.push_back(std::move(fa));
+        assign->children.push_back(std::move(null));
+        auto stmt = make_node(IrKind::ExprStmt, loc_ast);
+        stmt->children.push_back(std::move(assign));
+        container.children.push_back(std::move(stmt));
+    }
     if (arr_var) {
         // <il>.begin_ = &<arr>[0]
         auto vr = make_node(IrKind::VarRef, loc_ast);
@@ -4820,6 +4842,19 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     auto vd = make_node(IrKind::VarDecl, var_decl_ast);
     vd->var_ref = v_ptr;
     vd->ctor_init_storage = true;
+    // #2300 T7c — `T v{};` / `T v();`-shaped VALUE-initialisation by a
+    // default constructor that is not user-provided zeroes the object
+    // first ([dcl.init]/9; `bool_value` on the VarDecl: value-initialised
+    // storage). The cell model's zero cells hid that nothing did.
+    if (arg_irs.empty() && &args_holder != &var_decl_ast
+        && (args_holder.kind == NodeKind::InitList
+            || args_holder.kind == NodeKind::ArgList
+            || args_holder.kind == NodeKind::ParenGroup
+            || args_holder.kind == NodeKind::ParenExpr)
+        && (ctor->implicitly_declared
+            || callable_select::is_explicitly_defaulted(ctor)
+            || (ctor->ast_back && ctor->ast_back == cls->ast_back)))
+        vd->bool_value = true;
     block->children.push_back(std::move(vd));
     // 2) Call(ctor, &a, args...). Per-arg: bind_ref when the
     //    corresponding param's IR type is Reference (copy / move
@@ -4943,6 +4978,23 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
     }
 }
 
+void Lowerer::emit_value_init_store(IrNode& block, Class* cls,
+                                    const IrNode& lvalue, const Node& src) {
+    if (!cls) return;
+    IrNodePtr dst = clone_lvalue_ir(lvalue, src);
+    if (!dst) return;
+    auto zero = make_node(IrKind::Construct, src);
+    zero->class_ref = cls;
+    zero->type = module_->types.struct_of(cls);
+    auto asg = make_node(IrKind::Assign, src);
+    asg->type = zero->type;
+    asg->children.push_back(std::move(dst));
+    asg->children.push_back(std::move(zero));
+    auto st = make_node(IrKind::ExprStmt, src);
+    st->children.push_back(std::move(asg));
+    block.children.push_back(std::move(st));
+}
+
 IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
     auto out = make_node(n.kind, src);
     // #477 — whole payload in one assignment (copy_ir_payload, ir.h);
@@ -4974,6 +5026,12 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     // construct the class instance.
     auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
     vd_node->var_ref = v_ptr;
+    // #2300 T7c — VALUE-initialised storage (`bool_value`, as an array's
+    // brace list, T7b): a member the list does not reach and that has no
+    // default member initializer is value-initialised ([dcl.init.aggr]/5),
+    // i.e. zero — a class object in bytes otherwise starts uninitialised,
+    // as a default-initialised one must.
+    vd_node->bool_value = true;
     IrNode* vd_raw = vd_node.get();
     block->children.push_back(std::move(vd_node));
 

@@ -81,6 +81,8 @@ bool GuestMemory::byte_repr(const ::target::Target& tg, TypePtr t) {
         if (t->array.size == 0) return false;
         t = t->array.elem;
     }
+    // #2300 T7c-1 — a class object of a byte-representable class.
+    if (t && t->kind == TypeKind::Struct) return class_repr(tg, t->class_def);
     if (!scalar_repr(t)) return false;
     // A floating format the executor does not implement has no bytes to
     // speak of; it stays a loud refusal on the cell path.
@@ -740,6 +742,87 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
 }
 
 
+// #2300 T7c — [class.prop]/1, over the class's OWN special members (a
+// base's or member's are checked by the caller's walk): no user-provided
+// copy / move constructor, copy / move assignment or destructor, and at
+// least one of the copy / move constructors and assignments it declares
+// not deleted (a class whose every copy and move is deleted — a mutex, an
+// atomic — is not trivially copyable). Not user-provided: minted by the
+// synthesis (an implicit member carries the class's own AST node, or the
+// `implicitly_declared` stamp), or defaulted on its first declaration. A
+// DELETED member is not eligible ([special]/6): `M(const M&) = delete`
+// beside a defaulted move leaves M trivially copyable.
+bool GuestMemory::class_trivially_copyable(const Class* c) {
+    if (!c) return false;
+    // `declared`: a copy / move operation is declared; `ctor_declared`: a
+    // copy / move CONSTRUCTOR is — when none is, the implicit copy
+    // constructor exists (it is not materialised as a Function) and is
+    // eligible.
+    bool declared = false, eligible = false, ctor_declared = false;
+    for (const Function* m : c->methods) {
+        if (!m || m->owning_class != c) continue;
+        const bool ctor = m->is_constructor;
+        const bool assign = m->name == "operator=";
+        bool copy_or_move = false;
+        if ((ctor || assign) && m->params.size() == 2 && m->params[1]) {
+            TypePtr pt = m->params[1]->type;
+            copy_or_move = pt && pt->kind == TypeKind::Reference && pt->pointee
+                           && pt->pointee->kind == TypeKind::Struct
+                           && pt->pointee->class_def == c;
+        }
+        const bool deleted = detail::callable_select::is_deleted_function(m);
+        if (copy_or_move) {
+            declared = true;
+            if (ctor) ctor_declared = true;
+            if (!deleted) eligible = true;
+        }
+        if (m->implicitly_declared || (m->ast_back && m->ast_back == c->ast_back)
+            || detail::callable_select::is_explicitly_defaulted(m) || deleted)
+            continue;
+        if (m->is_destructor) return false;
+        if (copy_or_move) return false;
+    }
+    return !declared || eligible || !ctor_declared;
+}
+
+// #2300 T7c-1 — the class predicate (docs/design/interp-byte-heap.md §3
+// T7c): a complete class with a valid layout, no vptr and no virtual base,
+// trivially copyable, whose every base and member is byte-representable
+// and neither a reference nor a pointer to member. Closed under
+// subobjects. The coroutine frame stays a cell (its intrinsics read it by
+// field name: T7d). A class whose layout is not known yet (asked while
+// lowering still runs, by a constant evaluation) is answered "no" without
+// caching the verdict.
+bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
+    if (!c) return false;
+    if (c->byte_repr_verdict >= 0) return c->byte_repr_verdict == 1;
+    if (!c->flattened || c->incomplete) return false;
+    const std::int64_t ds = class_data_size(tg, c);
+    if (ds < 0) return false;
+    bool ok = c->vtable.empty() && c->virtual_subobjects.empty()
+              && c->leaf.substr(0, 12) != "__CoroFrame_"
+              && c->name.find("__CoroFrame_") == std::string_view::npos;
+    for (std::size_t k = 0; ok && k < c->base_is_virtual.size(); ++k)
+        if (c->base_is_virtual[k]) ok = false;
+    for (const Function* m : c->methods)
+        if (ok && m && m->is_virtual) ok = false;
+    // Guard a (malformed) self-containing class: asked again while being
+    // decided, it answers "cell".
+    c->byte_repr_verdict = 0;
+    if (ok) ok = class_trivially_copyable(c);
+    for (std::size_t i = 0; ok && i < c->fields.size(); ++i) {
+        TypePtr ft = c->fields[i].type;
+        if (!ft || field_byte_offset(tg, c, i) < 0) { ok = false; break; }
+        if (ft->kind == TypeKind::Reference || ft->member_of) { ok = false; break; }
+        TypePtr el = ft;
+        while (el && el->kind == TypeKind::Array) el = el->array.elem;
+        if (el && el->member_of) { ok = false; break; }
+        if (!byte_repr(tg, ft)) ok = false;
+    }
+    c->byte_repr_verdict = ok ? 1 : 0;
+    return ok;
+}
+
 bool GuestMemory::flatten(Value* cell, TypePtr t, std::int64_t off,
                           std::vector<CellLeaf>& out,
                           bool trivially_copyable) const {
@@ -1082,6 +1165,358 @@ Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
     b.set_init(r.off, size, false);
     drop_prov(b, r.off, size);
     return cell;
+}
+
+
+// ---- #2300 T7c — class objects in bytes ---------------------------------
+
+std::uint64_t GuestMemory::data_size(TypePtr t) const {
+    if (t && t->kind == TypeKind::Struct) {
+        const std::int64_t ds = class_data_size(tg_, t->class_def);
+        if (ds >= 0) return static_cast<std::uint64_t>(ds);
+    }
+    const std::int64_t s = type_byte_size(tg_, t);
+    return s > 0 ? static_cast<std::uint64_t>(s) : 0;
+}
+
+ObjectImage GuestMemory::blank_image(TypePtr t) const {
+    ObjectImage img;
+    const std::int64_t s = type_byte_size(tg_, t);
+    const std::uint64_t n = s > 0 ? static_cast<std::uint64_t>(s) : 0;
+    img.bytes.assign(n, 0);
+    img.init.assign((n + 63) / 64, 0);
+    return img;
+}
+
+mem::Block GuestMemory::image_to_block(const ObjectImage& img) {
+    mem::Block b = scratch(img.bytes.size());
+    b.bytes = img.bytes;
+    b.init = img.init;
+    b.init.resize((b.size + 63) / 64, 0);
+    for (const auto& p : img.prov)
+        if (p.first % b.prov_stride == 0) b.set_prov(p.first, p.second);
+    for (const auto& c : img.cells)
+        if (c.first % b.prov_stride == 0) b.set_prov(c.first, cell_proxy(c.second));
+    return b;
+}
+
+void GuestMemory::block_to_image(const mem::Block& b, std::uint64_t off,
+                                 std::uint64_t n, ObjectImage& img) const {
+    img.bytes.assign(b.bytes.begin() + static_cast<std::ptrdiff_t>(off),
+                     b.bytes.begin() + static_cast<std::ptrdiff_t>(off + n));
+    img.init.assign((n + 63) / 64, 0);
+    if (off % 64 == 0) {
+        for (std::uint64_t w = 0; w < img.init.size(); ++w)
+            img.init[w] = b.init[off / 64 + w];
+        if (n % 64) img.init.back() &= (std::uint64_t{1} << (n % 64)) - 1;
+    } else {
+        for (std::uint64_t i = 0; i < n; ++i)
+            if (b.byte_init(off + i)) img.init[i >> 6] |= std::uint64_t{1} << (i & 63);
+    }
+    img.prov.clear();
+    img.cells.clear();
+    if (b.prov.empty()) return;
+    const std::uint64_t st = b.prov_stride;
+    for (std::uint64_t o = ((off + st - 1) / st) * st; o + st <= off + n; o += st) {
+        const std::uint64_t p = b.prov_at(o);
+        if (p == 0) continue;
+        if (p & mem::kCellProxyTag) {
+            if (const Value* pv = cell_proxy_value(p))
+                img.cells.push_back(std::make_pair(o - off, *pv));
+        } else {
+            img.prov.push_back(std::make_pair(o - off, p));
+        }
+    }
+}
+
+void GuestMemory::read_image(TypePtr t, GuestAddr at, ObjectImage& img,
+                             const FailFn& fail) {
+    const std::int64_t s = type_byte_size(tg_, t);
+    const std::int64_t a = type_byte_align(tg_, t);
+    if (s <= 0) fail("byte load of an object with no layout");
+    const std::uint64_t n = static_cast<std::uint64_t>(s);
+    const mem::Resolved r = resolve(at, n, a > 0 ? static_cast<std::uint64_t>(a) : 1,
+                                    mem::Access::Read, fail);
+    if (!r.block->overlays) {
+        block_to_image(*r.block, r.off, n, img);
+    } else {
+        mem::Block sb = scratch(n);
+        copy_out(sb, 0, at, n, fail);
+        block_to_image(sb, 0, n, img);
+        drop_scratch(sb);
+    }
+    // The tail padding a derived member may occupy is no part of the
+    // object's value.
+    const std::uint64_t ds = data_size(t);
+    for (std::uint64_t i = ds; i < n; ++i)
+        img.init[i >> 6] &= ~(std::uint64_t{1} << (i & 63));
+    if (ds < n) {
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> pv;
+        for (const auto& p : img.prov) if (p.first < ds) pv.push_back(p);
+        img.prov.swap(pv);
+        std::vector<std::pair<std::uint64_t, Value>> cv;
+        for (auto& c : img.cells) if (c.first < ds) cv.push_back(c);
+        img.cells.swap(cv);
+    }
+}
+
+void GuestMemory::write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
+                              std::uint64_t len, const FailFn& fail) {
+    const std::int64_t a = type_byte_align(tg_, t);
+    if (len > img.bytes.size()) len = img.bytes.size();
+    if (len == 0) return;
+    const mem::Resolved r = resolve(at, len, a > 0 ? static_cast<std::uint64_t>(a) : 1,
+                                    mem::Access::Write, fail);
+    mem::Block sb = image_to_block(img);
+    if (!r.block->overlays) {
+        copy_blocks(*r.block, r.off, sb, 0, len);
+    } else {
+        copy_in(at, sb, 0, len, fail);
+    }
+    drop_scratch(sb);
+}
+
+namespace {
+// An indeterminate cell of scalar type `t` (its value bytes were not all
+// initialised): the cell model's "read traps" leaf.
+Value indeterminate_cell(const ::target::TargetInfo& ti, TypePtr t,
+                         const FailFn& fail) {
+    Value v;
+    v.type = t;
+    if (t && t->kind == TypeKind::Bool) v.payload = false;
+    else if (t && t->kind == TypeKind::Float) v = make_float_value(ti, t, 0.0, fail);
+    else if (is_fn_pointer(t)) v.payload = static_cast<Function*>(nullptr);
+    else if (t && t->kind == TypeKind::Pointer) v.payload = static_cast<Value*>(nullptr);
+    else v.payload = Wide{};
+    v.type = t;
+    v.set_indeterminate(true);
+    return v;
+}
+}  // namespace
+
+void GuestMemory::encode_bits(mem::Block& b, std::uint64_t off, TypePtr t,
+                              unsigned shift, unsigned width, const Value& v) {
+    const unsigned vbits = t && t->kind == TypeKind::Int ? int_value_bits(tg_.info, t)
+                                                         : 1u;
+    const unsigned w = width < vbits ? width : vbits;
+    const std::uint64_t nbytes = (shift + width + 7) / 8;
+    Wide x;
+    if (t && t->kind == TypeKind::Bool) x = Wide::from_u64(to_bool(v) ? 1 : 0);
+    else x = to_wide(v);
+    // The bits of the value (w of them), then the padding bits of a
+    // bit-field wider than its type, zero.
+    for (unsigned k = 0; k < width; ++k) {
+        bool bit = false;
+        if (k < w) bit = k < 64 ? ((x.lo >> k) & 1u) : ((x.hi >> (k - 64)) & 1u);
+        const std::uint64_t pos = shift + k;
+        std::uint8_t& byte = b.bytes[off + pos / 8];
+        const std::uint8_t m = static_cast<std::uint8_t>(1u << (pos % 8));
+        byte = bit ? static_cast<std::uint8_t>(byte | m)
+                   : static_cast<std::uint8_t>(byte & ~m);
+    }
+    drop_prov(b, off, nbytes);
+    b.set_init(off, nbytes, true);
+}
+
+Value GuestMemory::decode_bits(const mem::Block& b, std::uint64_t off, TypePtr t,
+                               unsigned shift, unsigned width, const FailFn& fail) {
+    const std::uint64_t nbytes = (shift + width + 7) / 8;
+    if (!b.range_init(off, nbytes))
+        fail("read of uninitialised memory: the bit-field at offset "
+             + std::to_string(off) + " of " + mem::sized(b.size) + " "
+             + mem::block_kind_name(b.kind) + " allocation was never written");
+    const unsigned vbits = t && t->kind == TypeKind::Int ? int_value_bits(tg_.info, t)
+                                                         : 1u;
+    const unsigned w = width < vbits ? width : vbits;
+    std::uint64_t lo = 0, hi = 0;
+    for (unsigned k = 0; k < w; ++k) {
+        const std::uint64_t pos = shift + k;
+        if ((b.bytes[off + pos / 8] >> (pos % 8)) & 1u) {
+            if (k < 64) lo |= std::uint64_t{1} << k;
+            else hi |= std::uint64_t{1} << (k - 64);
+        }
+    }
+    if (t && t->kind == TypeKind::Bool) {
+        Value v;
+        v.type = t;
+        v.payload = lo != 0;
+        return v;
+    }
+    return make_int_value(tg_.info, t, Wide::from_words(lo, hi));
+}
+
+Value GuestMemory::load_bits(TypePtr t, GuestAddr at, unsigned shift,
+                             unsigned width, const FailFn& fail) {
+    if (tg_.info.endian == ::target::Endian::Big)
+        fail("a bit-field in byte storage on a big-endian target is not "
+             "implemented (its bit order is the ABI's, #2300 T7e)");
+    const std::uint64_t nbytes = (shift + width + 7) / 8;
+    const mem::Resolved r = resolve(at, nbytes, 1, mem::Access::Read, fail);
+    OverlayAccess oa(*this, *r.block, r.off, nbytes, false, fail);
+    return decode_bits(*r.block, r.off, t, shift, width, fail);
+}
+
+void GuestMemory::store_bits(TypePtr t, GuestAddr at, unsigned shift,
+                             unsigned width, const Value& v, const FailFn& fail) {
+    if (tg_.info.endian == ::target::Endian::Big)
+        fail("a bit-field in byte storage on a big-endian target is not "
+             "implemented (its bit order is the ABI's, #2300 T7e)");
+    const std::uint64_t nbytes = (shift + width + 7) / 8;
+    const mem::Resolved r = resolve(at, nbytes, 1, mem::Access::Write, fail);
+    OverlayAccess oa(*this, *r.block, r.off, nbytes, true, fail);
+    encode_bits(*r.block, r.off, t, shift, width, v);
+    oa.commit(fail);
+}
+
+void GuestMemory::encode_cells(mem::Block& b, std::uint64_t off, TypePtr t,
+                               const Value& v, const FailFn& fail) {
+    if (!t) fail("internal: encode of an untyped cell");
+    if (const ObjectImage* img = get_image_if(&v.payload)) {
+        const std::uint64_t n = img->bytes.size();
+        if (off + n > b.size) fail("internal: an image larger than its object");
+        mem::Block sb = image_to_block(*img);
+        copy_blocks(b, off, sb, 0, n);
+        drop_scratch(sb);
+        return;
+    }
+    if (t->kind == TypeKind::Array) {
+        const ValueList* elems = get_list_if(&v.payload);
+        if (!elems)
+            fail("internal: a non-array value encoded as an array object");
+        const std::uint64_t es = static_cast<std::uint64_t>(type_byte_size(tg_, t->array.elem));
+        for (std::size_t i = 0; i < elems->size() && i < t->array.size; ++i)
+            encode_cells(b, off + i * es, t->array.elem, (*elems)[i], fail);
+        return;
+    }
+    if (t->kind == TypeKind::Struct) {
+        const Class* c = t->class_def;
+        const ValueList* fields = get_list_if(&v.payload);
+        if (!c || !fields || fields->size() != c->fields.size())
+            fail("internal: a class value of the wrong shape encoded as an object of "
+                 + std::string(c ? c->name : "?"));
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (c->is_union_shadow_slot(i)) continue;
+            const Field& f = c->fields[i];
+            const Value& fv = (*fields)[i];
+            const std::uint64_t fo = static_cast<std::uint64_t>(field_byte_offset(tg_, c, i));
+            if (f.bit_width >= 0) {
+                if (f.bit_width == 0 || fv.is_indeterminate()) continue;
+                encode_bits(b, off + fo, f.type,
+                            static_cast<unsigned>(field_bit_shift(tg_, c, i)),
+                            static_cast<unsigned>(f.bit_width), fv);
+                continue;
+            }
+            TypePtr ft = f.type;
+            std::uint64_t at = fo;
+            // A union's storage: the representative slot holds the member
+            // last written, in that member's own type.
+            if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0
+                && fv.type && fv.type != ft) {
+                for (std::size_t j = i + 1; j < c->fields.size(); ++j) {
+                    if (j < c->field_union_rep.size()
+                        && c->field_union_rep[j] == static_cast<int>(i)
+                        && c->fields[j].type == fv.type && c->fields[j].bit_width < 0) {
+                        ft = c->fields[j].type;
+                        at = static_cast<std::uint64_t>(field_byte_offset(tg_, c, j));
+                        break;
+                    }
+                }
+            }
+            encode_cells(b, off + at, ft, fv, fail);
+        }
+        return;
+    }
+    if (v.is_indeterminate()) return;
+    encode(b, off, t, v, fail);
+}
+
+Value GuestMemory::decode_cells(const mem::Block& b, std::uint64_t off,
+                                TypePtr t, const FailFn& fail) {
+    if (!t) fail("internal: decode of an untyped object");
+    if (t->kind == TypeKind::Array) {
+        const std::uint64_t es = static_cast<std::uint64_t>(type_byte_size(tg_, t->array.elem));
+        ValueList elems;
+        elems.reserve(t->array.size);
+        for (std::uint32_t i = 0; i < t->array.size; ++i)
+            elems.push_back(decode_cells(b, off + i * es, t->array.elem, fail));
+        Value v;
+        v.type = t;
+        v.payload = std::move(elems);
+        return v;
+    }
+    if (t->kind == TypeKind::Struct) {
+        const Class* c = t->class_def;
+        if (!c) fail("internal: decode of a class with no definition");
+        ValueList fields;
+        fields.reserve(c->fields.size());
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            const Field& f = c->fields[i];
+            const std::uint64_t fo = static_cast<std::uint64_t>(field_byte_offset(tg_, c, i));
+            if (f.bit_width >= 0) {
+                const unsigned sh = static_cast<unsigned>(field_bit_shift(tg_, c, i));
+                const unsigned w = static_cast<unsigned>(f.bit_width);
+                if (w == 0) {
+                    fields.push_back(indeterminate_cell(tg_.info, f.type, fail));
+                } else if (b.range_init(off + fo, (sh + w + 7) / 8)) {
+                    Value fv = decode_bits(b, off + fo, f.type, sh, w, fail);
+                    fv.type = f.type;
+                    fields.push_back(std::move(fv));
+                } else {
+                    fields.push_back(indeterminate_cell(tg_.info, f.type, fail));
+                }
+                continue;
+            }
+            const int rep = i < c->field_union_rep.size() ? c->field_union_rep[i] : -1;
+            if (rep == static_cast<int>(i)) {
+                // The representative slot of a union: the member whose value
+                // bytes cover every initialised byte of the union's storage.
+                std::uint64_t lo = ~std::uint64_t{0}, hi = 0;
+                for (std::size_t j = i; j < c->fields.size(); ++j) {
+                    if (j >= c->field_union_rep.size() || c->field_union_rep[j] != rep)
+                        continue;
+                    const std::uint64_t jo = static_cast<std::uint64_t>(field_byte_offset(tg_, c, j));
+                    const std::uint64_t js = static_cast<std::uint64_t>(type_byte_size(tg_, c->fields[j].type));
+                    if (jo < lo) lo = jo;
+                    if (jo + js > hi) hi = jo + js;
+                }
+                std::size_t best = c->fields.size();
+                std::uint64_t best_size = 0;
+                for (std::size_t j = i; j < c->fields.size(); ++j) {
+                    if (j >= c->field_union_rep.size() || c->field_union_rep[j] != rep
+                        || c->fields[j].bit_width >= 0)
+                        continue;
+                    const std::uint64_t jo = static_cast<std::uint64_t>(field_byte_offset(tg_, c, j));
+                    const std::uint64_t js = data_size(c->fields[j].type);
+                    if (js > best_size && b.range_init(off + jo, js)) {
+                        best = j;
+                        best_size = js;
+                    }
+                }
+                if (best == c->fields.size()) {
+                    fields.push_back(decode_cells(b, off + fo, f.type, fail));
+                    continue;
+                }
+                const std::uint64_t bo = static_cast<std::uint64_t>(field_byte_offset(tg_, c, best));
+                for (std::uint64_t k = lo; k < hi; ++k) {
+                    if ((k < bo || k >= bo + best_size) && b.byte_init(off + k))
+                        fail("a union value whose bytes no single member covers "
+                             "cannot move into a host cell (a member of a class "
+                             "still held as cells: #2300 T7c-2)");
+                }
+                fields.push_back(decode_cells(b, off + bo, c->fields[best].type, fail));
+                continue;
+            }
+            fields.push_back(decode_cells(b, off + fo, f.type, fail));
+        }
+        Value v;
+        v.type = t;
+        v.payload = std::move(fields);
+        return v;
+    }
+    if (!b.range_init(off, value_bytes(t))) return indeterminate_cell(tg_.info, t, fail);
+    Value v = decode(b, off, t, fail);
+    v.type = t;
+    return v;
 }
 
 }  // namespace ir

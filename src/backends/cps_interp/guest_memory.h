@@ -57,6 +57,68 @@ public:
     static bool byte_repr(const ::target::Target& tg, TypePtr t);
     // Is `t` a scalar the codec encodes directly?
     static bool scalar_repr(TypePtr t);
+    // #2300 T7c-1 — does an object of class `c` live in bytes? A complete,
+    // trivially copyable class with no vptr or virtual base whose bases
+    // and members are all byte-representable (no reference, no pointer to
+    // member) — docs/design/interp-byte-heap.md §3 T7c. Cached on the
+    // class (`Class::byte_repr_verdict`).
+    static bool class_repr(const ::target::Target& tg, const Class* c);
+    static bool class_trivially_copyable(const Class* c);
+
+    // ---- #2300 T7c — class objects in bytes ----------------------------
+    // A whole object of byte-representable type `t` (a class, or an array)
+    // as an IMAGE (`ObjectImage`: its object representation, padding and
+    // indeterminate bytes uninitialised, provenance and host-cell pointers
+    // carried). `read_image` reads its `sizeof` bytes; the bytes past the
+    // class's data size (`class_data_size`: tail padding a derived member
+    // may occupy) are marked uninitialised in the image.
+    void read_image(TypePtr t, GuestAddr at, ObjectImage& img,
+                    const FailFn& fail);
+    // Store an image of an object of type `t` at `at`: its first `len`
+    // bytes (the data size of a class written as a base or a
+    // `[[no_unique_address]]` member; `sizeof` otherwise).
+    void write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
+                     std::uint64_t len, const FailFn& fail);
+    // The data size of an object of type `t`: a class's `dsize`, any other
+    // type's `sizeof`.
+    std::uint64_t data_size(TypePtr t) const;
+    // An image of `sizeof(t)` uninitialised bytes.
+    ObjectImage blank_image(TypePtr t) const;
+    // The scratch block an image's contents become (its cell pointers get
+    // proxy entries the block owns: `drop_scratch` it when done), and back.
+    mem::Block image_to_block(const ObjectImage& img);
+    void block_to_image(const mem::Block& b, std::uint64_t off, std::uint64_t n,
+                        ObjectImage& img) const;
+    // The mixed period (until T7e): a CELL value of byte-representable
+    // type `t` — a class's `ValueList` of its fields (a member of a class
+    // still held as cells), an array's of its elements, a scalar —
+    // encoded into `b` at `off` through the target layout, every leaf at
+    // its offset: a union's active member (the representative slot's
+    // value, read in its own type), a bit-field into its bit range, an
+    // indeterminate leaf left uninitialised. An image value is copied.
+    void encode_cells(mem::Block& b, std::uint64_t off, TypePtr t,
+                      const Value& v, const FailFn& fail);
+    // ...and back: the cell value of an object of type `t` whose bytes are
+    // `b` at `off`. A leaf whose value bytes are not all initialised is an
+    // indeterminate cell. A union decodes into its representative slot as
+    // the member whose value bytes cover every initialised byte of the
+    // union (a union no single member covers traps: its cell form cannot
+    // hold it).
+    Value decode_cells(const mem::Block& b, std::uint64_t off, TypePtr t,
+                       const FailFn& fail);
+    // A bit-field of `width` bits starting `shift` bits into the byte at
+    // `at` (the SysV allocation: little-endian bit order), as a value of
+    // the field's type `t` — a load requires the bytes holding its bits
+    // initialised; a store rewrites only its bits (the bytes holding them
+    // become initialised).
+    Value load_bits(TypePtr t, GuestAddr at, unsigned shift, unsigned width,
+                    const FailFn& fail);
+    void store_bits(TypePtr t, GuestAddr at, unsigned shift, unsigned width,
+                    const Value& v, const FailFn& fail);
+    Value decode_bits(const mem::Block& b, std::uint64_t off, TypePtr t,
+                      unsigned shift, unsigned width, const FailFn& fail);
+    void encode_bits(mem::Block& b, std::uint64_t off, TypePtr t, unsigned shift,
+                     unsigned width, const Value& v);
 
     // A fresh block of `size` bytes, every byte uninitialised.
     GuestAddr allocate(std::uint64_t size, std::uint64_t align,

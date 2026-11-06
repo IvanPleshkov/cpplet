@@ -310,6 +310,33 @@ private:
     ValueList* p_ = nullptr;
 };
 
+// #2300 T7c — a class PRVALUE of a class whose objects live in bytes
+// (docs/design/interp-byte-heap.md §1.7 "Class prvalues"): the object
+// representation itself — `sizeof` bytes in the target's layout, one init
+// bit per byte (padding and indeterminate members are uninitialised), the
+// provenance of every pointer stored in it, and, for the mixed period
+// (deleted with the cell path in T7e), the host-cell pointers it holds —
+// never a decoded copy of its members, so a union, a bit-field, padding a
+// program wrote and a partly initialised member all survive a copy. Held
+// behind a pointer like `ValueListBox` (a copy is a deep copy, a move
+// steals), so `sizeof(Value)` does not grow. Self-contained: it names no
+// executor state, so a value that outlives its run stays an inert image.
+struct ObjectImage;
+class ImageBox {
+public:
+    explicit ImageBox(ObjectImage* p) : p_(p) {}
+    ImageBox(const ImageBox& o);
+    ImageBox(ImageBox&& o) noexcept : p_(o.p_) { o.p_ = nullptr; }
+    ImageBox& operator=(const ImageBox& o);
+    ImageBox& operator=(ImageBox&& o) noexcept;
+    ~ImageBox();
+    ObjectImage& get();
+    const ObjectImage& get() const;
+
+private:
+    ObjectImage* p_ = nullptr;
+};
+
 // #2300 T5 — the scalar alternatives are the executor's REGISTER values
 // (docs/design/target-abi.md §6): an integer is a `Wide` (ir/wide.h — up
 // to 128 bits, holding its kind's value under the representation
@@ -351,7 +378,8 @@ using ValuePayload = std::variant<
     Function*,
     float,
     SoftFloat,
-    GuestAddr
+    GuestAddr,
+    ImageBox
 >;
 
 // Issue #2048 — the pointer-only metadata a `Value` carries (#452
@@ -566,6 +594,53 @@ inline const ValueList& ValueListBox::get() const {
     return p_ ? *p_ : empty;
 }
 
+// #2300 T7c — the image's storage (see `ImageBox`). `bytes` is the
+// object's `sizeof`; `init` one bit per byte; `prov` the provenance of the
+// pointer stored at each offset (allocation ids, never a proxy record);
+// `cells` a pointer to a host cell stored at an offset (restored whole on
+// a store into bytes, the T7a cell-proxy rule).
+struct ObjectImage {
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::uint64_t> init;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> prov;
+    std::vector<std::pair<std::uint64_t, Value>> cells;
+};
+inline ImageBox::ImageBox(const ImageBox& o)
+    : p_(new ObjectImage(o.get())) {}
+inline ImageBox& ImageBox::operator=(const ImageBox& o) {
+    if (this != &o) get() = o.get();
+    return *this;
+}
+inline ImageBox& ImageBox::operator=(ImageBox&& o) noexcept {
+    if (this != &o) {
+        ObjectImage* taken = o.p_;
+        o.p_ = nullptr;
+        delete p_;
+        p_ = taken;
+    }
+    return *this;
+}
+inline ImageBox::~ImageBox() { delete p_; }
+inline ObjectImage& ImageBox::get() {
+    if (!p_) p_ = new ObjectImage();
+    return *p_;
+}
+inline const ObjectImage& ImageBox::get() const {
+    static const ObjectImage empty;
+    return p_ ? *p_ : empty;
+}
+inline bool holds_image(const ValuePayload& p) {
+    return std::holds_alternative<ImageBox>(p);
+}
+inline ObjectImage* get_image_if(ValuePayload* p) {
+    ImageBox* b = std::get_if<ImageBox>(p);
+    return b ? &b->get() : nullptr;
+}
+inline const ObjectImage* get_image_if(const ValuePayload* p) {
+    const ImageBox* b = std::get_if<ImageBox>(p);
+    return b ? &b->get() : nullptr;
+}
+
 // The ONE accessor set for a payload's list alternative (#2048).
 inline bool holds_list(const ValuePayload& p) {
     return std::holds_alternative<ValueListBox>(p);
@@ -624,6 +699,26 @@ std::int64_t type_byte_size(const ::target::Target& tg, TypePtr t);
 std::int64_t type_byte_align(const ::target::Target& tg, TypePtr t);
 std::int64_t field_byte_offset(const ::target::Target& tg,
                                const Class* cls, std::size_t index);
+// #2300 T7c — a bit-field's first bit, counted from the byte
+// `field_byte_offset` names (0..7; the layout engine's
+// `field_bit_offsets` minus 8 × that byte). 0 for every other field, -1
+// when the layout is unknown.
+std::int64_t field_bit_shift(const ::target::Target& tg,
+                             const Class* cls, std::size_t index);
+// #2300 T7c (#2065) — the byte offset of the base subobject `to` inside
+// an object of class `from`: the sum of the base slots' offsets along the
+// unique path. False when `to` is no base of `from`, is ambiguous, or is
+// reached through a virtual base (a dynamic offset). THE one answer the
+// lowering's explicit adjustment (base_adjust.cpp) and the executor's
+// check of an unadjusted relabel both ask.
+bool base_subobject_offset(const ::target::Target& tg, const Class* from,
+                           const Class* to, std::int64_t& out);
+// #2300 T7c — the class's DATA size (Itanium 2.4 `dsize`): the bytes an
+// object of it occupies as a potentially-overlapping subobject (a base,
+// a `[[no_unique_address]]` member) — its `sizeof` less the tail padding a
+// derived class may reuse. A store of a whole object writes only these.
+// -1 when the layout is unknown.
+std::int64_t class_data_size(const ::target::Target& tg, const Class* cls);
 // Compute (and cache on the Class) every class's layout up front, so
 // the interpreter — which may run guest threads — only ever READS the
 // cache. Called once at the end of lowering.
@@ -1494,6 +1589,11 @@ struct Class {
     // payload is a `Value*` is dereferenced exactly like a reference
     // cell. It decides nothing about who constructs or destroys.
     signed char passed_by_address = -1;
+    // #2300 T7c — the executor's verdict "does an object of this class
+    // live in bytes?" (`GuestMemory::class_repr`), computed once per run's
+    // target on first ask: -1 never asked, 0 a host cell, 1 bytes. A
+    // module has one target, so the cache is the class's.
+    mutable signed char byte_repr_verdict = -1;
     // Parallel to `fields`. [class.union]/1: all members of a union
     // share ONE storage, so every member of the same union maps to a
     // single slot — the index of the first member of that union (its
@@ -1626,6 +1726,9 @@ struct Class {
         ::target::RecordLayout record;
         std::vector<std::unique_ptr<AnonLayout>> groups;
         std::vector<std::int64_t> offsets;  // parallel to `fields`
+        // #2300 T7c — parallel to `fields`: a bit-field's first bit past
+        // its `offsets` byte (0 for every other slot).
+        std::vector<std::int64_t> bit_shifts;
     };
     mutable Layout layout;
 };

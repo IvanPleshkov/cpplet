@@ -573,6 +573,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 out->class_ref = cls;
                 out->callee = nullptr;
                 out->int_value = 4;  // placement-class marker
+                // #2300 T7c — `new (p) X()` / `new (p) X{}` VALUE-
+                // initialises ([dcl.init]/9: no user-provided default
+                // constructor, so zero first); the paren-less `new (p) X`
+                // default-initialises (indeterminate members). The
+                // executor's byte form reads the difference.
+                out->bool_value = args_holder != nullptr;
                 out->children.push_back(std::move(place_ir));
                 return out;
             }
@@ -1466,7 +1472,23 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     // Zero-arg mode 3 is handled by start_new_ctor's no-arg path.
     if (out->int_value == 0 && out->children.empty()
         && pointee->kind == TypeKind::Struct && pointee->class_def) {
+        // #2300 T7c — `new T()` / `new T{}` is VALUE-initialisation
+        // ([dcl.init]/9): a class with no user-provided default
+        // constructor is zero-initialised first (then its default
+        // constructor, if non-trivial, runs). `bool_value` on the New is
+        // the executor's "zero first" (as on an array new).
+        const Node* init = n.children.size() >= 2 ? n.children[1].get() : nullptr;
+        const bool empty_init =
+            init && init->children.empty()
+            && (init->kind == NodeKind::InitList || init->kind == NodeKind::ArgList
+                || init->kind == NodeKind::ParenGroup
+                || init->kind == NodeKind::ParenExpr);
         if (Function* dctor = default_ctor_or_template(pointee->class_def, n)) {
+            const bool user_provided =
+                !dctor->implicitly_declared
+                && !callable_select::is_explicitly_defaulted(dctor)
+                && !(dctor->ast_back && dctor->ast_back == pointee->class_def->ast_back);
+            if (empty_init && !user_provided) out->bool_value = true;
             if (callable_select::is_deleted_function(dctor)) {   // #1337 landing (see above)
                 report_deleted_ctor_pick(n, *dctor);
                 if (!lowering_error_defers()) {
@@ -1477,6 +1499,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             out->int_value = 3;   // class-with-ctor marker, zero args
             out->callee = dctor;
+        } else if (empty_init) {
+            out->bool_value = true;
         }
     }
     return apply_class_operator_new(std::move(out), n);

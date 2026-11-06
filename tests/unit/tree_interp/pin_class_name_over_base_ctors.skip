@@ -1,0 +1,1 @@
+#2387 — inside `D : A<int>`, `A<char>(c).get()` calls `A<int>::get` on the A<char> object (A<char>::get is never instantiated); silent under the cell model, an out-of-bounds trap since #2300 T7c made class objects bytes. Delete this file when #2387 closes.

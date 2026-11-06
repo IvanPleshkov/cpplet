@@ -5,6 +5,7 @@
 
 #include "ir/callable_select.h"
 
+#include <cstdlib>
 #include <ostream>
 #include <unordered_set>
 
@@ -256,6 +257,11 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             }
             out << '"';
             break;
+        case IrKind::Convert:
+            // #2300 T7c — a derived <-> base adjustment (base_adjust.cpp).
+            if (n.int_value == 2) out << " +" << n.field_index;
+            else if (n.int_value == 3) out << " -" << n.field_index;
+            break;
         case IrKind::VarRef:
             if (n.var_ref) out << ' ' << n.var_ref->name;
             else           out << " ?";
@@ -330,6 +336,13 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             break;
         default:
             break;
+    }
+    // CPPLET_DUMP_IR_TYPES=1 — every node's static type, `: (T)` (a
+    // debugging aid: off by default, so no golden moves).
+    static const bool with_types = std::getenv("CPPLET_DUMP_IR_TYPES") != nullptr;
+    if (with_types && n.type) {
+        out << " : ";
+        dump_type(out, *n.type);
     }
 
     if (n.children.empty() && n.cleanup.empty()) {

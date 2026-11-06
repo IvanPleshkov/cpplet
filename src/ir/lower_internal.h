@@ -917,6 +917,9 @@ public:
         // #785 — fill every class's layout cache now, so the backend
         // (which may run guest threads) only reads it.
         precompute_class_layouts(module_->target, module_->classes);
+        // #2300 T7c (#2065) — derived <-> base conversions that move the
+        // address become explicit `Convert`s (base_adjust.cpp).
+        make_base_adjustments_explicit(*module_);
         // docs/design/on-use-units.md — the explicit origin flags, read
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();
@@ -2786,6 +2789,11 @@ private:
     // their children, so an initialiser that needs the same base
     // lvalue once per member has to rebuild it each time.
     IrNodePtr clone_lvalue_ir(const IrNode& n, const Node& src);
+    // #2300 T7c — `lvalue = Construct(cls)`: the object VALUE-initialised
+    // (zero, then its default member initialisers — what the cell model's
+    // zero cells used to answer) before an aggregate's element stores.
+    void emit_value_init_store(IrNode& block, Class* cls,
+                               const IrNode& lvalue, const Node& src);
 
     // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
     // produced IR is a Block:
@@ -4357,7 +4365,15 @@ private:
         const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);
-        if (is_lv && how == RefBind::Initialise
+        // #2300 T7c — a REFERENCE-returning call is an lvalue too
+        // ([expr.call]/14): `const long& = conv()` with `conv` returning
+        // `const int&` binds a converted temporary ([dcl.init.ref]/5.4),
+        // never the `int` read as a `long` (an 8-byte read of a 4-byte
+        // object once the int is bytes).
+        const bool ref_call =
+            (expr->kind == IrKind::Call || expr->kind == IrKind::VirtualCall)
+            && expr->type && expr->type->kind == TypeKind::Reference;
+        if ((is_lv || ref_call) && how == RefBind::Initialise
             && arithmetic_lvalue_needs_temporary(module_->target.info,
                                                  expr->type, ref_type)) {
             IrNodePtr rv = promote_integral_if_needed(

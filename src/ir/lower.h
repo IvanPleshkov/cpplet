@@ -15,6 +15,13 @@ namespace ir {
 
 struct Module;
 
+// #2300 T7c (#2065) — every derived <-> base pointer / reference
+// conversion whose address changes (a non-zero base offset) becomes an
+// explicit `Convert` stamped with the offset (`int_value` 2: + `field_
+// index` bytes, 3: - them); base_adjust.cpp. Run once by `lower_to_ir`,
+// after the class layouts are computed.
+void make_base_adjustments_explicit(Module& m);
+
 // Lower a resolved AST into a Tree IR Module.
 //
 // Inputs (after the standard semantic prelude):

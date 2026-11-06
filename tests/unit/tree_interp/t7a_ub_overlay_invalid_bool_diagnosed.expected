@@ -1,2 +1,2 @@
-cpplet: cps-interp: invalid `bool` value 2 at offset 0 of an 8-byte new[] allocation (a bool's object representation is 0 or 1) (near 11:5)
+cpplet: cps-interp: invalid `bool` value 2 at offset 0 of an 8-byte new[] allocation (a bool's object representation is 0 or 1) (near 14:12)
   #0 main called from <entry>

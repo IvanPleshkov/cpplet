@@ -12,7 +12,10 @@
 
 extern "C" unsigned long __cpplet_debug_cell_proxies();
 
-struct S { int v; };
+// #2300 T7c — a class still held as cells (a user-provided destructor: not
+// trivially copyable); a pointer to a trivially copyable class is a byte
+// address and owns no proxy.
+struct S { int v; ~S() {} };
 
 static int churn(S* s) {
     S* local = s;                    // a frame slot: one entry

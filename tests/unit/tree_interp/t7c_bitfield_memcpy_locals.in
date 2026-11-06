@@ -1,0 +1,30 @@
+// #2300 T7c — bit-fields are bit ranges of their allocation unit (SysV):
+// memcpy between two local objects with bit-fields copies their bits, and
+// a char view of one reads them where the ABI puts them.
+// (T7a review round 3 refused this loudly — round 2 had decoded each field
+// at full width over the others: g++ 79, cpplet 70.)
+// Returns 42; a failing check returns its number (50...). g++ / clang
+// -m64 / -m32 agree.
+#include <cstring>
+struct B { unsigned a : 3; unsigned b : 5; unsigned c : 8; };
+struct W { unsigned short lo : 4; unsigned short : 0; unsigned short hi : 12; };
+int main() {
+    B p{1, 2, 3};
+    B q{5, 6, 7};
+    if (p.a != 1 || p.b != 2 || p.c != 3) return 50;
+    std::memcpy(&p, &q, sizeof(B));
+    if (p.a != 5 || p.b != 6 || p.c != 7) return 51;
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(&p);
+    if (bytes[0] != (5u | (6u << 3))) return 52;   // a in bits 0-2, b in 3-7
+    if (bytes[1] != 7u) return 53;                  // c is the next byte
+    p.b = 31;                                       // only b's bits change
+    if (p.a != 5 || p.c != 7 || p.b != 31) return 54;
+    p.a = 9;                                        // truncated to 3 bits
+    if (p.a != 1 || p.b != 31) return 55;
+    W w{};
+    w.lo = 0xF; w.hi = 0xABC;
+    if (sizeof(W) != 4) return 56;                  // the zero-width break
+    const unsigned char* wb = reinterpret_cast<const unsigned char*>(&w);
+    if (wb[0] != 0x0F || wb[2] != 0xBC || wb[3] != 0x0A) return 57;
+    return 42;
+}

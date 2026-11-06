@@ -1,0 +1,1 @@
+#1470 — a nested class of a class-template instance used as a template argument keys under its bare name, so used<int>::value_type and used<char>::value_type share ONE view_iface<value_type> body; the cell model read the wrong derived class without noticing, the byte model (#2300 T7c) traps out of bounds. Delete this file when #1470 closes.

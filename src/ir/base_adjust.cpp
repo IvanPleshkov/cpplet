@@ -1,0 +1,361 @@
+// #2300 T7c (#2065) — derived <-> base pointer conversions made EXPLICIT.
+//
+// The lowering spells a derived-to-base conversion of a pointer or a
+// reference ([conv.ptr]/3, [dcl.init.ref]/5) — and the inverse
+// `static_cast` ([expr.static.cast]/11) — as a bare RELABEL: the node's
+// static type says `B*` while the value it computes is the `D*` it was
+// given (`B* pb = &d` is `AddrOf(VarRef d)` typed `B*`; `up(pd)` returns
+// the `D*` typed `B*`). The cell model never needed the address to move:
+// a pointer kept naming the whole object and `enter_field_slot` remapped
+// the static class onto it lazily. An object in BYTES has no such remap —
+// a base subobject is `base_offsets[i]` bytes into its derived object
+// (docs/design/interp-byte-heap.md §1.7), and a pointer to it must say so.
+//
+// This pass runs once, at the end of lowering, over every IR root. Where
+// a value's static class pointer type changes between a node and what it
+// feeds — a relabelling node (`AddrOf`, `LValueToRValue`), an existing
+// `Convert`, or an edge whose consumer states its type (a variable's
+// initializer, an assignment, a `return`, a call argument, a conditional
+// arm, a pointer comparison) — and the two classes are a derived class
+// and one of its bases at a NON-ZERO offset, the value goes through a
+// `Convert` stamped with that offset: `int_value` 2 adds `field_index`
+// bytes (derived -> base), 3 subtracts them (base -> derived). A
+// zero-offset conversion stays a relabel: the address is the same. A
+// path through a virtual base, or an ambiguous one, is left alone (a
+// virtual base's offset is dynamic: T7d). The executor applies the
+// offset to a byte address, keeps a null pointer null, and relabels a
+// host-cell pointer as before (cells keep the lazy remap until T7c-2 /
+// T7d). The offsets are the module's target's (`field_byte_offset`), so
+// the IR stays exact per target, as every folded layout number is.
+#include <cstdint>
+#include <vector>
+
+#include "ir/ir.h"
+#include "ir/lower.h"
+#include "target/target.h"
+
+namespace ir {
+
+namespace {
+void collect_base(const ::target::Target& tg, const Class* cls, const Class* to,
+                  std::int64_t acc, int& hits, std::int64_t& found,
+                  bool& via_virtual) {
+    if (!cls || hits > 1) return;
+    const std::size_t nvb = cls->virtual_subobjects.size();
+    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+        if (i >= cls->field_origin.size() || cls->field_origin[i] == cls)
+            continue;
+        const Class* sub = cls->field_origin[i];
+        TypePtr ft = cls->fields[i].type;
+        if (!sub || !ft || ft->kind != TypeKind::Struct || ft->class_def != sub)
+            continue;   // not a base slot
+        const bool vslot = i < nvb;
+        const std::int64_t fo = field_byte_offset(tg, cls, i);
+        if (sub == to) {
+            ++hits;
+            found = acc + fo;
+            if (vslot || fo < 0) via_virtual = true;
+            continue;
+        }
+        if (vslot) {
+            // A virtual base on the way: any hit below it is dynamic.
+            int h = 0;
+            std::int64_t f = 0;
+            bool v = false;
+            collect_base(tg, sub, to, 0, h, f, v);
+            if (h) {
+                hits += h;
+                via_virtual = true;
+            }
+            continue;
+        }
+        if (fo < 0) continue;
+        collect_base(tg, sub, to, acc + fo, hits, found, via_virtual);
+    }
+}
+}  // namespace
+
+bool base_subobject_offset(const ::target::Target& tg, const Class* from,
+                           const Class* to, std::int64_t& out) {
+    if (!from || !to || from == to) return false;
+    int hits = 0;
+    std::int64_t found = 0;
+    bool via_virtual = false;
+    collect_base(tg, from, to, 0, hits, found, via_virtual);
+    if (hits != 1 || via_virtual) return false;
+    out = found;
+    return true;
+}
+
+namespace {
+
+class BaseAdjuster {
+public:
+    explicit BaseAdjuster(Module& m) : m_(m) {}
+
+    void run() {
+        for (auto& f : m_.functions) {
+            if (!f) continue;
+            fn_ = f.get();
+            if (f->body) walk(f->body);
+        }
+        fn_ = nullptr;
+        for (auto& c : m_.classes) {
+            if (!c) continue;
+            for (auto& init : c->field_init_ir)
+                if (init) walk(init);
+        }
+        for (auto& g : m_.globals) {
+            if (!g || !g->init) continue;
+            walk(g->init);
+            adjust_to(g->init, g->type);
+        }
+        for (auto& d : m_.static_local_dtors)
+            if (d.stmt) walk(d.stmt);
+        for (auto& sa : m_.static_asserts) {
+            if (sa.cond) walk(sa.cond);
+            if (sa.message_expr) walk(sa.message_expr);
+        }
+    }
+
+private:
+    static TypePtr peel_ref(TypePtr t) {
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t;
+    }
+    static const Class* class_of(TypePtr t) {
+        t = peel_ref(t);
+        return (t && t->kind == TypeKind::Struct) ? t->class_def : nullptr;
+    }
+    // The pointee class of a pointer or reference type (never a pointer
+    // to member).
+    static const Class* pointee_class(TypePtr t) {
+        if (!t || t->member_of) return nullptr;
+        if (t->kind != TypeKind::Pointer && t->kind != TypeKind::Reference)
+            return nullptr;
+        return class_of(t->pointee);
+    }
+    bool base_offset(const Class* from, const Class* to, std::int64_t& out) {
+        return base_subobject_offset(m_.target, from, to, out);
+    }
+    // The signed adjustment that turns a pointer to `from` into a pointer
+    // to `to`: +offset derived -> base, -offset base -> derived. False
+    // when the two are not so related (or the offset is not static).
+    bool delta(const Class* from, const Class* to, std::int64_t& d) {
+        if (!from || !to || from == to) return false;
+        std::int64_t off = 0;
+        if (base_offset(from, to, off)) { d = off; return true; }
+        if (base_offset(to, from, off)) { d = -off; return true; }
+        return false;
+    }
+    static void stamp(IrNode& cv, std::int64_t d) {
+        cv.int_value = d > 0 ? 2 : 3;
+        cv.field_index = static_cast<std::uint32_t>(d > 0 ? d : -d);
+    }
+    // Make the pointer / reference value `e` (whose own type is the one it
+    // computes) a value of type `want`, through an adjusting `Convert` when
+    // the address changes.
+    void adjust_to(IrNodePtr& e, TypePtr want) {
+        if (!e || !want || !e->type) return;
+        TypePtr have = e->type;
+        const bool ptrs = have->kind == TypeKind::Pointer && want->kind == TypeKind::Pointer;
+        const bool refs = have->kind == TypeKind::Reference
+                          && want->kind == TypeKind::Reference;
+        if (!ptrs && !refs) return;
+        std::int64_t d = 0;
+        if (!delta(pointee_class(have), pointee_class(want), d) || d == 0) return;
+        auto cv = std::make_unique<IrNode>();
+        cv->kind = IrKind::Convert;
+        cv->start_loc = e->start_loc;
+        cv->tu_index = e->tu_index;
+        cv->ast_back = e->ast_back;
+        cv->type = want;
+        stamp(*cv, d);
+        cv->children.push_back(std::move(e));
+        e = std::move(cv);
+    }
+    // A relabelling node typed `T*` over a value of another class pointer
+    // type: retype the node to what it computes, then adjust.
+    void unrelabel(IrNodePtr& n, TypePtr computed) {
+        TypePtr labelled = n->type;
+        if (!computed || !labelled || computed == labelled) return;
+        std::int64_t d = 0;
+        if (!delta(pointee_class(computed), pointee_class(labelled), d) || d == 0)
+            return;
+        n->type = computed;
+        adjust_to(n, labelled);
+    }
+    TypePtr retyped(TypePtr like, TypePtr pointee) {
+        if (!like || !pointee) return nullptr;
+        if (like->kind == TypeKind::Pointer) return m_.types.pointer_to(pointee);
+        if (like->kind == TypeKind::Reference)
+            return m_.types.reference_to(pointee, like->ref_is_rvalue ? RefKind::RValue
+                                                                      : RefKind::LValue);
+        return nullptr;
+    }
+    static TypePtr param_type(const Function* f, std::size_t i) {
+        if (!f || i >= f->params.size() || !f->params[i]) return nullptr;
+        return f->params[i]->type;
+    }
+
+    void walk(IrNodePtr& n) {
+        if (!n) return;
+        for (auto& c : n->children) walk(c);
+        for (auto& c : n->cleanup) walk(c);
+        IrNode& x = *n;
+        switch (x.kind) {
+            case IrKind::UnaryOp:
+                // `*p` typed as a base of what `p` points at: the pointer
+                // is converted first.
+                if (x.un_op == UnOp::Deref && x.children.size() == 1
+                    && x.children[0] && x.type) {
+                    TypePtr obj = peel_ref(x.type);
+                    TypePtr pt = peel_ref(x.children[0]->type);
+                    if (obj && obj->kind == TypeKind::Struct && pt
+                        && pt->kind == TypeKind::Pointer) {
+                        // A pointer read typed as a reference to it (the
+                        // value is the pointer all the same).
+                        std::int64_t d = 0;
+                        if (delta(pointee_class(pt), obj->class_def, d) && d != 0) {
+                            x.children[0]->type = pt;
+                            adjust_to(x.children[0], m_.types.pointer_to(obj));
+                        }
+                    }
+                }
+                if (x.un_op == UnOp::AddrOf && x.children.size() == 1
+                    && x.children[0] && x.children[0]->type) {
+                    TypePtr obj = peel_ref(x.children[0]->type);
+                    if (obj && obj->kind == TypeKind::Struct)
+                        unrelabel(n, retyped(x.type, obj));
+                }
+                break;
+            case IrKind::LValueToRValue:
+                if (x.children.size() == 1 && x.children[0] && x.type
+                    && x.type->kind == TypeKind::Pointer) {
+                    TypePtr src = peel_ref(x.children[0]->type);
+                    if (src && src->kind == TypeKind::Pointer) unrelabel(n, src);
+                }
+                break;
+            case IrKind::Convert:
+                if (x.int_value == 0 && x.children.size() == 1 && x.children[0]) {
+                    std::int64_t d = 0;
+                    TypePtr from = x.children[0]->type;
+                    const bool same_kind =
+                        from && x.type
+                        && ((from->kind == TypeKind::Pointer && x.type->kind == TypeKind::Pointer)
+                            || (from->kind == TypeKind::Reference
+                                && x.type->kind == TypeKind::Reference));
+                    if (same_kind
+                        && delta(pointee_class(from), pointee_class(x.type), d) && d != 0) {
+                        stamp(x, d);
+                    }
+                }
+                break;
+            case IrKind::FieldAccess:
+                // A member of a BASE named on a glvalue of the derived
+                // class with no base step in between (`static_cast<B2&>(
+                // getx(d)).acc` lowers to `FieldAccess B2.acc` over the
+                // `X&` call): the object is the base subobject, through
+                // an adjusted reference.
+                if (x.class_ref && !x.children.empty() && x.children[0]) {
+                    IrNodePtr& obj = x.children[0];
+                    const Class* oc = class_of(obj->type);
+                    std::int64_t off = 0;
+                    if (oc && oc != x.class_ref
+                        && base_offset(oc, x.class_ref, off) && off != 0) {
+                        TypePtr from_ref = m_.types.reference_to(
+                            peel_ref(obj->type), RefKind::LValue);
+                        if (!obj->type || obj->type->kind != TypeKind::Reference) {
+                            auto addr = std::make_unique<IrNode>();
+                            addr->kind = IrKind::UnaryOp;
+                            addr->un_op = UnOp::AddrOf;
+                            addr->start_loc = obj->start_loc;
+                            addr->tu_index = obj->tu_index;
+                            addr->ast_back = obj->ast_back;
+                            addr->type = from_ref;
+                            addr->children.push_back(std::move(obj));
+                            obj = std::move(addr);
+                        }
+                        adjust_to(obj, m_.types.reference_to(
+                                           m_.types.struct_of(x.class_ref),
+                                           RefKind::LValue));
+                    }
+                }
+                break;
+            case IrKind::VarDecl:
+                if (x.var_ref && !x.children.empty())
+                    adjust_to(x.children[0], x.var_ref->type);
+                break;
+            case IrKind::Return:
+                if (fn_ && !x.children.empty()) adjust_to(x.children[0], fn_->return_type);
+                break;
+            case IrKind::Assign:
+                if (x.children.size() == 2 && x.children[0])
+                    adjust_to(x.children[1], peel_ref(x.children[0]->type));
+                break;
+            case IrKind::Ternary:
+                if (x.children.size() >= 3 && x.type) {
+                    adjust_to(x.children[1], x.type);
+                    adjust_to(x.children[2], x.type);
+                }
+                break;
+            case IrKind::Call:
+            case IrKind::VirtualCall:
+                // A call through a pointer to member function (`(d.*f)()`,
+                // `int_value` 1: children[0] the pointer, [1] `this`): the
+                // object is converted to the member's class.
+                if (x.kind == IrKind::Call && x.int_value == 1 && x.children.size() >= 2
+                    && x.children[0] && x.children[0]->type
+                    && x.children[0]->type->member_of) {
+                    const Class* mc = x.children[0]->type->member_of;
+                    adjust_to(x.children[1],
+                              m_.types.pointer_to(
+                                  m_.types.struct_of(const_cast<Class*>(mc))));
+                }
+                if (x.callee && !(x.kind == IrKind::Call && x.int_value == 1)) {
+                    for (std::size_t i = 0; i < x.children.size(); ++i)
+                        adjust_to(x.children[i], param_type(x.callee, i));
+                    // A call relabelled as returning a base (`static_cast<
+                    // B2&>(getx(d))` lowered onto the call node itself).
+                    if (x.kind == IrKind::Call) unrelabel(n, x.callee->return_type);
+                }
+                break;
+            case IrKind::BinaryOp:
+                switch (x.bin_op) {
+                    case BinOp::Eq: case BinOp::Ne: case BinOp::Lt:
+                    case BinOp::Le: case BinOp::Gt: case BinOp::Ge:
+                    case BinOp::Sub:
+                        if (x.children.size() == 2 && x.children[0] && x.children[1]
+                            && x.children[0]->type && x.children[1]->type) {
+                            const Class* a = pointee_class(x.children[0]->type);
+                            const Class* b = pointee_class(x.children[1]->type);
+                            std::int64_t off = 0;
+                            // The composite pointer type is the base's.
+                            if (a && b && a != b) {
+                                if (base_offset(a, b, off))
+                                    adjust_to(x.children[0], x.children[1]->type);
+                                else if (base_offset(b, a, off))
+                                    adjust_to(x.children[1], x.children[0]->type);
+                            }
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    Module& m_;
+    const Function* fn_ = nullptr;
+};
+
+}  // namespace
+
+void make_base_adjustments_explicit(Module& m) {
+    BaseAdjuster(m).run();
+}
+
+}  // namespace ir
