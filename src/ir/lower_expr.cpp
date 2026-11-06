@@ -1073,6 +1073,37 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 return placeholder(n, "cast to class: no viable "
                                       "constructor for the operand");
             }
+            // #2300 T7c review r1 — a cast between POINTERS where a class
+            // is pointed to on either side keeps its operand's own type
+            // and becomes a `Convert`: a relabel of the operand node lost
+            // what the operand computes, so `reinterpret_cast<char*>(
+            // static_cast<B*>(&c))` restamped the `C*` as `char*` and the
+            // base adjustment the inner cast needs was never made (it
+            // read 0 for the offset of `B`), while `reinterpret_cast<B*>(
+            // &c)` — the SAME address, [expr.reinterpret.cast]/7 — was
+            // adjusted as if it were a `static_cast`. A static_cast / C-
+            // style / functional cast is `int_value` 0, which base_adjust
+            // stamps with the offset when the two classes are a derived
+            // class and its base; a `reinterpret_cast` / `const_cast` is
+            // `int_value` 5, the address unchanged (the executor
+            // relabels it; base_adjust leaves it alone).
+            if (inner->type && inner->type->kind == TypeKind::Pointer
+                && target_type->kind == TypeKind::Pointer
+                && inner->type != target_type
+                && !inner->type->member_of && !target_type->member_of) {
+                auto class_pointee = [](TypePtr t) -> bool {
+                    return t && t->pointee && t->pointee->kind == TypeKind::Struct;
+                };
+                if (class_pointee(inner->type) || class_pointee(target_type)) {
+                    auto cv = make_node(IrKind::Convert, n);
+                    cv->type = target_type;
+                    cv->int_value = (n.keyword_id == KeywordId::ReinterpretCast
+                                     || n.keyword_id == KeywordId::ConstCast)
+                                        ? 5 : 0;
+                    cv->children.push_back(std::move(inner));
+                    return cv;
+                }
+            }
             inner->type = target_type;
             return inner;
         }

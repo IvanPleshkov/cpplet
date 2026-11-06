@@ -864,7 +864,13 @@ enum class IrKind {
                      // element from base..base+N, where N comes from
                      // the heap-pool side table populated by array
                      // `new`.
-    Convert,         // children: [expr]; `type` = target type
+    Convert,         // children: [expr]; `type` = target type.
+                     // `int_value`: 0 a conversion (base_adjust stamps
+                     // a class pointer's base offset into it), 1
+                     // `__builtin_bit_cast`, 2 / 3 add / subtract
+                     // `field_index` bytes (derived <-> base), 5 an
+                     // address-preserving pointer cast
+                     // (`reinterpret_cast` / `const_cast`: a relabel)
     DynCast,         // `dynamic_cast` with a RUNTIME check (#624).
                      // children: [ptr-rvalue]; `class_ref` = the
                      // TARGET class (null = `dynamic_cast<void*>`,
@@ -1129,7 +1135,10 @@ struct IrNodePayload {
     // ----- Per-kind payloads -----
     std::int64_t  int_value = 0;          // IntConst
     double        float_value = 0.0;      // FloatConst
-    bool          bool_value = false;     // BoolConst; on a New: value-initialise
+    bool          bool_value = false;     // BoolConst; on a New: value-initialise;
+                                          // on an aggregate Construct: `T()`,
+                                          // zero-initialised (padding too);
+                                          // on a VarDecl: members zeroed
                                           // (an array new with an initializer,
                                           // #2300 T7a); on a VarDecl with no
                                           // initializer child: value-initialise

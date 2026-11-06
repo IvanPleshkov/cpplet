@@ -4666,6 +4666,25 @@ private:
         if (!byte_repr(n.type))
             for (Value& f : fields)
                 if (needs_cells(f)) f = cells_of(std::move(f));
+        // `T()` of a class without a user-provided default constructor
+        // (`bool_value`) is value-initialisation, i.e. ZERO-initialisation
+        // ([dcl.init]/9 → /6): its padding is zero too, so the object is
+        // an image with every byte initialised. (`T{}` is aggregate
+        // initialisation: its padding stays indeterminate.)
+        if (n.bool_value && byte_repr(n.type)) {
+            const FailFn& fail = boom_fail();
+            const std::uint64_t sz =
+                static_cast<std::uint64_t>(type_byte_size(module_->target, n.type));
+            mem::Block sb = gmem().scratch(sz);
+            gmem().encode_cells(sb, 0, n.type, v, fail);
+            gmem().zero_uninit_block(sb, 0, sz);
+            Value out;
+            out.type = n.type;
+            out.payload = ImageBox(new ObjectImage());
+            gmem().block_to_image(sb, 0, sz, *get_image_if(&out.payload));
+            gmem().drop_scratch(sb);
+            return out;
+        }
         return v;
     }
 
@@ -8574,15 +8593,20 @@ private:
                     // object: its value is indeterminate ([dcl.init]/7.3,
                     // [basic.indet]/1), its bytes uninitialised. An
                     // EMPTY initializer (`int n{};`, lowered as a null
-                    // child) or an array's brace list (`bool_value`: the
-                    // element stores follow) value-initialises it: zero.
+                    // child) value-initialises it: zero. An aggregate's
+                    // brace list (`bool_value`: the element stores
+                    // follow) zeroes its MEMBERS — the ones the list does
+                    // not reach are value-initialised — and leaves the
+                    // padding uninitialised (#2300 T7c review r1).
                     mark_indeterminate(bp);   // a new object (a loop's next pass)
-                    if (!n.children.empty() || n.bool_value) {
+                    if (!n.children.empty()) {
                         gmem().fill(bp.gaddr(),
                                     0,
                                     static_cast<std::uint64_t>(type_byte_size(
                                         module_->target, bp.btype())),
                                     boom_fail());
+                    } else if (n.bool_value) {
+                        gmem().zero_members(bp.gaddr(), bp.btype(), boom_fail());
                     }
                     // #2300 T7c — a class object's default member
                     // initialisers (the rest of it stays indeterminate,

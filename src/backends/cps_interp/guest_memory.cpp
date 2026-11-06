@@ -1319,15 +1319,58 @@ void GuestMemory::zero_uninit(GuestAddr at, std::uint64_t n, const FailFn& fail)
     const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
     mem::Block& b = *r.block;
     OverlayAccess oa(*this, b, r.off, n, true, fail);
+    zero_uninit_block(b, r.off, n);
+    oa.commit(fail);
+}
+
+void GuestMemory::zero_uninit_block(mem::Block& b, std::uint64_t off, std::uint64_t n) {
     for (std::uint64_t i = 0; i < n; ++i) {
-        const std::uint64_t o = r.off + i;
+        const std::uint64_t o = off + i;
         const std::uint8_t bits = b.init_bits(o);
         if (bits == 0xFF) continue;
         b.bytes[o] = static_cast<std::uint8_t>(b.bytes[o] & bits);
         drop_prov(b, o, 1);
         b.set_init(o, 1, true);
     }
-    oa.commit(fail);
+}
+
+void GuestMemory::zero_members(GuestAddr at, TypePtr t, const FailFn& fail) {
+    if (!t) fail("internal: zero of an untyped object");
+    if (t->kind == TypeKind::Array) {
+        const std::uint64_t es =
+            static_cast<std::uint64_t>(type_byte_size(tg_, t->array.elem));
+        for (std::uint64_t i = 0; i < t->array.size; ++i) {
+            GuestAddr e = at;
+            e.addr += i * es;
+            zero_members(e, t->array.elem, fail);
+        }
+        return;
+    }
+    if (t->kind == TypeKind::Struct && t->class_def) {
+        const Class* c = t->class_def;
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            // A union's first member is the one initialised; its other
+            // members are shadow slots of the same storage.
+            if (c->is_union_shadow_slot(i)) continue;
+            const Field& f = c->fields[i];
+            GuestAddr fa = at;
+            fa.addr += static_cast<std::uint64_t>(field_byte_offset(tg_, c, i));
+            if (f.bit_width >= 0) {
+                if (f.bit_width == 0) continue;   // an unnamed `:0` — no bits
+                Value z;
+                z.type = f.type;
+                if (f.type && f.type->kind == TypeKind::Bool) z.payload = false;
+                else z.payload = Wide::from_i64(0);
+                store_bits(f.type, fa,
+                           static_cast<unsigned>(field_bit_shift(tg_, c, i)),
+                           static_cast<unsigned>(f.bit_width), z, fail);
+                continue;
+            }
+            zero_members(fa, f.type, fail);
+        }
+        return;
+    }
+    zero(t, at, fail);
 }
 
 void GuestMemory::write_block(TypePtr t, GuestAddr at, const mem::Block& sb,

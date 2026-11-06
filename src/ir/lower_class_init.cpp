@@ -4843,19 +4843,34 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     vd->var_ref = v_ptr;
     vd->ctor_init_storage = true;
     // #2300 T7c — `T v{};` / `T v();`-shaped VALUE-initialisation by a
-    // default constructor that is not user-provided zeroes the object
-    // first ([dcl.init]/9; `bool_value` on the VarDecl: value-initialised
-    // storage). The cell model's zero cells hid that nothing did.
-    if (arg_irs.empty() && &args_holder != &var_decl_ast
-        && (args_holder.kind == NodeKind::InitList
-            || args_holder.kind == NodeKind::ArgList
-            || args_holder.kind == NodeKind::ParenGroup
-            || args_holder.kind == NodeKind::ParenExpr)
+    // default constructor that is not user-provided zero-INITIALISES the
+    // object first ([dcl.init]/9 → /6: padding included), a `ZeroFill`
+    // between the storage and the constructor call. The cell model's
+    // zero cells hid that nothing did.
+    //
+    // Only a WRITTEN empty brace list (`T v{};` — `T v();` declares a
+    // function) is that: `T v;` reaches this function with an empty
+    // InitList SYNTHESISED by the caller, not one of the declaration's
+    // own children, and is DEFAULT-initialisation — its members stay
+    // indeterminate ([dcl.init]/7.1; review r1: the old shape test
+    // zeroed `D d;` for a `D() = default`).
+    bool written_empty_braces = false;
+    for (const auto& c : var_decl_ast.children)
+        if (c.get() == &args_holder) written_empty_braces = true;
+    bool zero_first = false;
+    if (arg_irs.empty() && written_empty_braces
+        && args_holder.kind == NodeKind::InitList
         && (ctor->implicitly_declared
             || callable_select::is_explicitly_defaulted(ctor)
             || (ctor->ast_back && ctor->ast_back == cls->ast_back)))
-        vd->bool_value = true;
+        zero_first = true;
     block->children.push_back(std::move(vd));
+    if (zero_first) {
+        auto vr = make_node(IrKind::VarRef, var_decl_ast);
+        vr->var_ref = v_ptr;
+        vr->type = v_ptr->type;
+        emit_zero_fill(*block, std::move(vr), var_decl_ast);
+    }
     // 2) Call(ctor, &a, args...). Per-arg: bind_ref when the
     //    corresponding param's IR type is Reference (copy / move
     //    ctor param), else to_rvalue. Mirrors `lower_call_args`.
@@ -5027,11 +5042,12 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     // construct the class instance.
     auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
     vd_node->var_ref = v_ptr;
-    // #2300 T7c — VALUE-initialised storage (`bool_value`, as an array's
+    // #2300 T7c — member-wise zeroed storage (`bool_value`, as an array's
     // brace list, T7b): a member the list does not reach and that has no
     // default member initializer is value-initialised ([dcl.init.aggr]/5),
     // i.e. zero — a class object in bytes otherwise starts uninitialised,
-    // as a default-initialised one must.
+    // as a default-initialised one must. Its PADDING stays uninitialised:
+    // aggregate initialisation is not zero-initialisation (review r1).
     vd_node->bool_value = true;
     IrNode* vd_raw = vd_node.get();
     block->children.push_back(std::move(vd_node));

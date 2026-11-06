@@ -88,6 +88,15 @@ public:
     // initialised bytes keep their values. A partly initialised byte (a
     // bit-field's) keeps its initialised bits and zeroes the rest.
     void zero_uninit(GuestAddr at, std::uint64_t n, const FailFn& fail);
+    // The same on a scratch block's bytes [off, off + n).
+    void zero_uninit_block(mem::Block& b, std::uint64_t off, std::uint64_t n);
+    // #2300 T7c review r1 — the zero of an AGGREGATE initialised from a
+    // braced list: every scalar member (and bit-field), array element and
+    // the first member of a union becomes an initialised zero; PADDING
+    // keeps its state, uninitialised ([dcl.init.aggr]/5 value-initialises
+    // the members the list does not reach; nothing zero-initialises the
+    // padding — only zero-initialisation, [dcl.init]/6, does that).
+    void zero_members(GuestAddr at, TypePtr t, const FailFn& fail);
     // The data size of an object of type `t`: a class's `dsize`, any other
     // type's `sizeof`.
     std::uint64_t data_size(TypePtr t) const;

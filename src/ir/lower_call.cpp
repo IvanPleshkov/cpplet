@@ -1918,6 +1918,15 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
     }
     if (auto built = lower_class_construct(
             args, cls_type->class_def, cls_type)) {
+        // #2300 T7c review r1 — `T()` (an EMPTY parenthesised list; no
+        // constructor ran above) is value-initialisation, which for a
+        // class without a user-provided default constructor is
+        // zero-initialisation, padding included ([dcl.init]/9 → /6).
+        // `T{}` is aggregate initialisation and leaves padding alone.
+        if (args.kind == NodeKind::ArgList && args.children.empty()
+            && built->kind == IrKind::Construct && !built->callee
+            && built->class_ref)
+            built->bool_value = true;
         return built;
     }
     // #865, real-site half — `lower_class_construct` builds a bare
