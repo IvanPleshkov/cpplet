@@ -7,8 +7,7 @@ using namespace rules;
 namespace {
 
 // The spellings a typedef-name cast type can take. The `*` / `&` arms
-// below keep the bare NameRef they have always accepted; the SIGN arm
-// (#1472) takes all three, because
+// and SIGN arms share the same lookup-compatible spelling gate, because
 // `(char_traits<char16_t>::int_type)-1` — std/string:191's `eof()` —
 // is the shape that brought it.
 //
@@ -37,6 +36,10 @@ bool is_named_type_spelling(const Node& n) {
             && is_named_type_spelling(*n.children[0]);
     }
     return false;
+}
+
+bool is_pointer_punct(PunctuatorId pid) {
+    return pid == PunctuatorId::Star || pid == PunctuatorId::Amp;
 }
 
 // `-` / `+`: the two prefix operators that ALSO have a binary reading,
@@ -71,7 +74,7 @@ bool is_unary_only_punct(PunctuatorId pid) {
 // guard `cast-builtin` and `cast-named-primary-ambig` already run,
 // widened by the five multiplicative / pointer-to-member operators
 // that outrank a sign.
-bool sign_operand_tail_pending(const Node& p, std::size_t i) {
+bool sign_operand_tail_pending(const Node& p, std::size_t i, bool binary_tail = true) {
     const Node* after = peek(p, i, 3);
     if (!after) return false;
     if (is_punct(after, PunctuatorId::Less)
@@ -88,12 +91,13 @@ bool sign_operand_tail_pending(const Node& p, std::size_t i) {
         case PunctuatorId::Arrow:
         case PunctuatorId::PlusPlus:
         case PunctuatorId::MinusMinus:
+            return true;
         case PunctuatorId::Star:
         case PunctuatorId::Slash:
         case PunctuatorId::Percent:
         case PunctuatorId::DotStar:
         case PunctuatorId::ArrowStar:
-            return true;
+            return binary_tail;
         default:
             return false;
     }
@@ -231,7 +235,7 @@ bool sign_operand_unusable(const Node* rhs) {
 // fully-formed subtrees, each owning a deep-copy of the shared inputs.
 //
 // The two arms are gated differently: the original `*` / `&` arm keeps
-// its hand-rolled left-context guards and takes a bare NameRef only;
+// its hand-rolled left-context guards;
 // the `-` / `+` arm (#1472) takes all three named spellings and runs
 // the three shared gates above (`named_type_group_before_prefix`,
 // `sign_operand_tail_pending`,
@@ -296,7 +300,7 @@ public:
 
         if (op->punct_id != PunctuatorId::Star
             && op->punct_id != PunctuatorId::Amp) return {};
-        if (lhs->children[0]->kind != NodeKind::NameRef) return {};
+        if (!is_named_type_spelling(*lhs->children[0])) return {};
         // The value alternative may need to share its left operand with
         // operators outside this rule's window. The resolver's common
         // precedence rebuild handles that after choosing the alternative.
@@ -391,6 +395,10 @@ public:
             }
         }
 
+        // Both alternatives need the complete postfix operand: `(T)&a[i]`
+        // casts the address of the element, not an address later indexed.
+        if (named_type_group_before_prefix(p, i, is_pointer_punct)
+            && sign_operand_tail_pending(p, i, false)) return {};
         return build(p, i, *lhs, *op, *rhs);
     }
 
@@ -504,6 +512,8 @@ bool cast_named_type_defers_to_pending_prefix_operand(const Node& p,
         && !sign_operand_unusable(peek(p, i, 2))) {
         return true;
     }
+    if (named_type_group_before_prefix(p, i, is_pointer_punct, true)
+        && sign_operand_tail_pending(p, i, false)) return true;
     return named_type_group_before_prefix(p, i, is_unary_only_punct, true);
 }
 

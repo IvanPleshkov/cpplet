@@ -49,6 +49,11 @@ public:
             || is_punct(after, PunctuatorId::MinusMinus)) {
             return {};
         }
+        // While a named cast is waiting for its postfix operand, keep
+        // the operator available for both its cast and binary readings.
+        const auto group_idx = index_alive_offset(p, i, -1);
+        if (group_idx != static_cast<std::size_t>(-1)
+            && cast_named_type_defers_to_pending_prefix_operand(p, group_idx)) return {};
         // An unfolded postfix `a++` to our left is an Expr in waiting —
         // `a++ * 2` is a multiplication, not a dereference (#668).
         if (left_is_pending_postfix(p, i)) return {};

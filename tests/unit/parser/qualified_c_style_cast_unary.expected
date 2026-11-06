@@ -1,0 +1,194 @@
+(Root
+  (NamespaceDecl
+    (NameRef n)
+    (NamespaceBody
+      (UsingAliasDecl
+        (NameRef U)
+        (BuiltinType unsigned long int))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef mask)
+        (IntegerLit 6))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef factor)
+        (IntegerLit 7))))
+  (FuncDef
+    (PointerType
+      (BuiltinType int))
+    (NameRef ptr)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)))
+    (Block
+      (ReturnStmt
+        (NameRef p))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (ArrayType
+          (BuiltinType int)
+          (IntegerLit 2))
+        (NameRef a)
+        (InitList
+          (IntegerLit 5)
+          (IntegerLit 42)))
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)
+        (NameRef a))
+      (VarDecl
+        (QualifiedName
+          (NameRef n)
+          (NameRef U))
+        (NameRef address)
+        (Ambiguous
+          (CastExpr
+            (QualifiedName
+              (NameRef n)
+              (NameRef U))
+            (UnaryOp &
+              (SubscriptExpr
+                (NameRef a)
+                (IntegerLit 1))))
+          (BinaryOp &
+            (ParenExpr
+              (QualifiedName
+                (NameRef n)
+                (NameRef U)))
+            (SubscriptExpr
+              (NameRef a)
+              (IntegerLit 1)))))
+      (IfStmt
+        (BinaryOp ||
+          (UnaryOp !
+            (NameRef address))
+          (BinaryOp !=
+            (Ambiguous
+              (CastExpr
+                (QualifiedName
+                  (NameRef n)
+                  (NameRef U))
+                (UnaryOp *
+                  (CallExpr
+                    (NameRef ptr)
+                    (ArgList
+                      (BinaryOp +
+                        (NameRef p)
+                        (IntegerLit 1))))))
+              (BinaryOp *
+                (ParenExpr
+                  (QualifiedName
+                    (NameRef n)
+                    (NameRef U)))
+                (CallExpr
+                  (NameRef ptr)
+                  (ArgList
+                    (BinaryOp +
+                      (NameRef p)
+                      (IntegerLit 1))))))
+            (IntegerLit 42)))
+        (ReturnStmt
+          (IntegerLit 50)))
+      (IfStmt
+        (BinaryOp !=
+          (BinaryOp +
+            (Ambiguous
+              (CastExpr
+                (QualifiedName global-qualified
+                  (NameRef n)
+                  (NameRef U))
+                (UnaryOp *
+                  (NameRef p)))
+              (BinaryOp *
+                (ParenExpr
+                  (QualifiedName global-qualified
+                    (NameRef n)
+                    (NameRef U)))
+                (NameRef p)))
+            (IntegerLit 2))
+          (IntegerLit 7))
+        (ReturnStmt
+          (IntegerLit 51)))
+      (IfStmt
+        (BinaryOp ||
+          (BinaryOp !=
+            (ParenExpr
+              (Ambiguous
+                (CastExpr
+                  (QualifiedName
+                    (NameRef n)
+                    (NameRef mask))
+                  (UnaryOp &
+                    (IntegerLit 3)))
+                (BinaryOp &
+                  (ParenExpr
+                    (QualifiedName
+                      (NameRef n)
+                      (NameRef mask)))
+                  (IntegerLit 3))))
+            (IntegerLit 2))
+          (BinaryOp !=
+            (ParenExpr
+              (Ambiguous
+                (CastExpr
+                  (QualifiedName
+                    (NameRef n)
+                    (NameRef factor))
+                  (UnaryOp *
+                    (IntegerLit 6)))
+                (BinaryOp *
+                  (ParenExpr
+                    (QualifiedName
+                      (NameRef n)
+                      (NameRef factor)))
+                  (IntegerLit 6))))
+            (IntegerLit 42)))
+        (ReturnStmt
+          (IntegerLit 52)))
+      (IfStmt
+        (BinaryOp ==
+          (Ambiguous
+            (CastExpr
+              (QualifiedName
+                (NameRef n)
+                (NameRef U))
+              (UnaryOp &
+                (SubscriptExpr
+                  (NameRef a)
+                  (IntegerLit 0))))
+            (BinaryOp &
+              (ParenExpr
+                (QualifiedName
+                  (NameRef n)
+                  (NameRef U)))
+              (SubscriptExpr
+                (NameRef a)
+                (IntegerLit 0))))
+          (Ambiguous
+            (CastExpr
+              (QualifiedName
+                (NameRef n)
+                (NameRef U))
+              (UnaryOp &
+                (SubscriptExpr
+                  (NameRef a)
+                  (IntegerLit 1))))
+            (BinaryOp &
+              (ParenExpr
+                (QualifiedName
+                  (NameRef n)
+                  (NameRef U)))
+              (SubscriptExpr
+                (NameRef a)
+                (IntegerLit 1)))))
+        (ReturnStmt
+          (IntegerLit 53)))
+      (ReturnStmt
+        (IntegerLit 42)))))
