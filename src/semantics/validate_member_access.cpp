@@ -936,3 +936,13 @@ bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
     return level == Declaration::Access::Private
         || level == Declaration::Access::Protected;
 }
+
+bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from) {
+    const Scope* owner = member.owning_scope;
+    while (owner && owner->kind == ScopeKind::TemplateParams) owner = owner->parent;
+    if (!owner || owner->kind != ScopeKind::Class || !unprivileged_context(owner->owning_decl, from))
+        return false;
+    // Inherited constructors retain the access of the base constructor,
+    // independent of the access of the using-declaration.
+    return member.access == Declaration::Access::Private || member.access == Declaration::Access::Protected;
+}

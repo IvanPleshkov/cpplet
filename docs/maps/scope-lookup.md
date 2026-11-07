@@ -1,5 +1,8 @@
 # Scopes & name lookup — module map (2026-07-06)
 
+- Class-template redeclarations compare recursive parameter heads before merging defaults (#2363): kinds, pack positions and normalized non-type parameter types must agree, modulo parameter renaming, aliases, top-level parameter cv and array/function adjustment. Incompatible heads are recorded for validate_redefinitions, including merged translation units.
+- A concrete injected base instance does not fix the specialization denoted by an explicit TemplateId receiver (#2387): member-call resolution resolves the written arguments through the registry. Class/enum arguments nested in a concrete class-template instance include that instance's owner prefix in canonical keys (#1470); the IR collector uses the same prefix. Alias declarations retain their existing spelling contract.
+
 - Unnamed BitFieldDecl nodes have `(Type, Width)` rather than `(Type, Name, Width)`; registration skips them even when the width is a NameRef (#2388).
 
 - Qualified-name heads ignore value/function declarations before hiding. Definition-context lookup excludes only the lexical class's dependent base edges, using pattern/instance provenance; explicit member specializations retain concrete lookup. Successful definition lookup is retained on copied expressions, so default arguments are not rejudged in the caller's dependent-base context. Qualified namespace lookup includes named inline children and their directives, with TU/import visibility. Mixed namespace lookup ambiguity is preserved for the call reader (#2196, #2310, #2352, #2233).

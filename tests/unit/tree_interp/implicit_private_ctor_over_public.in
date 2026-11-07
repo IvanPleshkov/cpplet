@@ -1,0 +1,1 @@
+class S{S(int){};public:S(long){}};int f(const S&){return 42;}int main(){return f(1);}

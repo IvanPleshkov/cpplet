@@ -1,0 +1,1 @@
+template<class T>void f(T(&&)[1]);constexpr int small(){return 42;}constexpr int large(){return 1000;}template<class T>concept C=requires{f<T>({small()});};template<class T>concept D=requires{f<T>({large()});};int main(){return C<char>&&!D<char>?42:50;}

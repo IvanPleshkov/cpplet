@@ -1,0 +1,1 @@
+class S{S(S&&);public:S()=default;};int f(S&&){return 42;}int main(){S s;return f(static_cast<S&&>(s));}

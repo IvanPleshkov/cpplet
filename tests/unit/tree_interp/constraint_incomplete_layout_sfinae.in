@@ -1,0 +1,1 @@
+struct S;template<class T>requires(sizeof(T)>0)int f(T*){return 50;}int f(S*){return 42;}int main(){return f(static_cast<S*>(nullptr));}

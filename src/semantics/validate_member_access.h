@@ -67,3 +67,5 @@ bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
     const Declaration& member, const Scope* from);
 bool base_access_provably_invalid(const Declaration* derived,
     const Declaration* base, const Scope* from);
+
+bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from);

@@ -1,0 +1,4 @@
+--program
+-I
+std
+tests/unit/program/aux_auto_optional_enum.cpp

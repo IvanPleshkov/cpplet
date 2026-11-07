@@ -1,0 +1,1 @@
+class B{template<class T>B(T){}};int f(const B&){return 43;}int f(...){return 50;}int main(){return f(1);}

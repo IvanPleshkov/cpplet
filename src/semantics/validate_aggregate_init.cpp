@@ -5,6 +5,7 @@
 #include "semantics/aggregate.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -216,4 +217,21 @@ void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
 
 void validate_aggregate_init(SymbolTable& st, Diagnostics& diag, Node& root) {
     walk(root, &st.root(), st, diag);
+}
+
+namespace {
+void walk_arrays(Node& n, Scope* scope, SymbolTable& st, Diagnostics& diag) {
+    // Uninstantiated templates and discarded branches are not declarations
+    // to diagnose. Instance diagnostics retain their existing on-use owner.
+    if (n.kind == NodeKind::TemplateDecl) return;
+    if (Scope* own = st.scope_for(&n)) scope = own;
+    if (n.kind == NodeKind::VarDecl && n.children.size() >= 3 && n.children[0] && n.children[2])
+        if (const char* error = array_initialization_error(*n.children[2], *n.children[0], st, scope))
+            diag.error(loc_of(*n.children[2]), error);
+    for (auto& c : n.children) if (c) walk_arrays(*c, scope, st, diag);
+}
+}
+
+void validate_array_initializers(SymbolTable& st, Diagnostics& diag, Node& root) {
+    walk_arrays(root, &st.root(), st, diag);
 }

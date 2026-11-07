@@ -1004,7 +1004,29 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             const Node* callee = expr.children[0].get();
             const Node& args = *expr.children[1];
-            if (!nttp_param_builtin(*callee)) return {};
+            if (!nttp_param_builtin(*callee)) {
+                // A pinned, parameterless constexpr function whose entire body
+                // is one return expression needs no statement interpreter.
+                // Keep all other bodies unknown (including recursive calls).
+                const Declaration* d = callee->resolved_decl;
+                if (!d || (!d->is_constexpr && !d->is_consteval) || d->is_template
+                    || !d->ast_node || !args.children.empty() || depth >= kMaxNameFoldDepth) return {};
+                const Node* fn = d->ast_node;
+                const Node* body = nullptr;
+                const Node* params = nullptr;
+                for (const auto& child : fn->children) {
+                    if (child && child->kind == NodeKind::Block) body = child.get();
+                    if (child && child->kind == NodeKind::ParamList) params = child.get();
+                }
+                if (!params || !params->children.empty() || !body || body->children.size() != 1
+                    || !body->children[0] || body->children[0]->kind != NodeKind::ReturnStmt
+                    || body->children[0]->children.size() != 1 || !body->children[0]->children[0]
+                    || fn->children.empty() || !fn->children[0]) return {};
+                EvalCtx fresh(ti);
+                fresh.leg = ctx.leg;
+                return cast_to_builtin(ti, fn->children[0].get(),
+                    eval(*body->children[0]->children[0], depth + 1, fresh));
+            }
             if (args.kind != NodeKind::ArgList
                 && args.kind != NodeKind::InitList) {
                 return {};
@@ -1276,7 +1298,7 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
         case NodeKind::CharLit:
             return typed(character_literal_kind_of(arg));
         case NodeKind::IntegerLit: {
-            const std::optional<IntKind> k = integer_literal_kind_of(arg, ti);
+            const auto k = integer_literal_kind_of(arg, ti);
             return k ? typed(*k) : std::nullopt;
         }
         case NodeKind::ParenExpr:

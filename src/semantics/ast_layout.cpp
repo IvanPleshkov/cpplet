@@ -126,6 +126,7 @@ struct Ctx {
     // `ast_offsetof`: why the designator is ILL-FORMED (a bit-field, a
     // path through a reference member), left empty for "not known".
     std::string* ill_formed = nullptr;
+    AstLayoutRefusal* refusal = nullptr;
 };
 
 const AstRecord* class_record(const Declaration* d, Ctx& c, int depth);
@@ -412,7 +413,10 @@ bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
             return false;                          // not understood
         }
         if (md.is_static) continue;
-        if (md.alignas_unknown) return false;
+        if (md.alignas_unknown) {
+            if (c.refusal) *c.refusal = {AstLayoutRefusal::Unsupported, "class layout is not modelled: member layout attribute or invalid alignas"};
+            return false;
+        }
         if (m->children.empty() || !m->children[0]) return false;
         target::FieldShape fs;
         AstRecord::Member mem;
@@ -461,12 +465,18 @@ const AstRecord* class_record(const Declaration* d, Ctx& c, int depth) {
     const Node& cd = *d->ast_node;
     // A class-head GNU layout attribute the engine does not model
     // (`struct [[gnu::packed]] S`): no layout (review N1).
-    if (cd.unmodelled_layout_attribute) return nullptr;
+    if (cd.unmodelled_layout_attribute) {
+        if (c.refusal) *c.refusal = {AstLayoutRefusal::Unsupported, "class layout is not modelled: layout attribute"};
+        return nullptr;
+    }
     const Node* body = nullptr;
     for (const auto& ch : cd.children) {
         if (ch && ch->kind == NodeKind::ClassBody) body = ch.get();
     }
-    if (!body) return nullptr;
+    if (!body) {
+        if (c.refusal) *c.refusal = {AstLayoutRefusal::Incomplete, "class layout is unavailable: incomplete class"};
+        return nullptr;
+    }
     // Members' own names are looked up from the class's scope (an
     // instance's members are spelled where it is filed).
     const Scope* mscope = d->introduced_scope ? d->introduced_scope
@@ -506,7 +516,10 @@ const AstRecord* class_record(const Declaration* d, Ctx& c, int depth) {
                 ch->children.size() == 1 && ch->children[0]
                     ? alignas_of(*ch->children[0], bscope, c, depth)
                     : std::nullopt;
-            if (!a) ok = false;
+            if (!a) {
+                if (c.refusal) *c.refusal = {AstLayoutRefusal::Unsupported, "class layout is unavailable: invalid or unevaluated alignas"};
+                ok = false;
+            }
             else if (static_cast<std::uint64_t>(*a) > r->shape.align_req)
                 r->shape.align_req = static_cast<std::uint64_t>(*a);
         }
@@ -521,6 +534,7 @@ const AstRecord* class_record(const Declaration* d, Ctx& c, int depth) {
         r->shape.decl = class_decl_facts(d, c.st);
         r->layout = c.abi.layout(r->shape);
         ok = r->layout.valid;
+        if (!ok && c.refusal) *c.refusal = {AstLayoutRefusal::Unsupported, "class layout is refused by the target ABI"};
     }
     c.cache.active.erase(d);
     if (!ok) return nullptr;
@@ -583,7 +597,7 @@ SizeAlign object_layout(const target::TypeShape& ts, Ctx& c) {
     return e;
 }
 
-SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope) {
+SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope, AstLayoutRefusal* refusal) {
     const Node* t = &type;
     NodePtr denoted;
     bool resolved = false;
@@ -606,7 +620,7 @@ SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope) {
     // decltype. A reference FIELD still occupies pointer storage in
     // type_shape; only this standalone type query peels the reference.
     if (!resolved) return {};
-    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache()};
+    Ctx c{st, st.target_info(), st.cxx_abi(), st.ast_layout_cache(), nullptr, refusal};
     target::TypeShape ts;
     if (!type_shape(*t, scope, c, 0, ts)) return {};
     // A pointer TYPE operand standing alone is a data or function pointer;
@@ -616,12 +630,12 @@ SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope) {
 
 }  // namespace
 
-std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope) {
-    return layout_of(type, st, scope).size;
+std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope, AstLayoutRefusal* refusal) {
+    return layout_of(type, st, scope, refusal).size;
 }
 
-std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope) {
-    return layout_of(type, st, scope).align;
+std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope, AstLayoutRefusal* refusal) {
+    return layout_of(type, st, scope, refusal).align;
 }
 
 std::optional<bool> ast_record_is_empty(const Node& type, SymbolTable& st,

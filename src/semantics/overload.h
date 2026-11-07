@@ -365,8 +365,9 @@ ReferenceParamAnswer reference_param_binding(const Node& param_ref,
 // is not a class). `to_lvalue_ref`: To is a non-const `to_type&`, bound
 // only by a conversion function returning an lvalue reference. Shares
 // the converting-ctor statement with overload ranking. When requested, a
-// unique non-template winner supplies its declaration identity and second
-// standard conversion rank; unknown/template identities remain null.
+// unique winner supplies its declaration and second standard rank. A
+// conversion-template winner additionally supplies its substituted return
+// type and canonical argument identity; primary identity alone is insufficient.
 // Ranking-only viability does not produce this metadata. overload.cpp.
 bool user_conversion_exists(const Node& from_type,
                             const Declaration* from_cls,
@@ -380,7 +381,9 @@ bool user_conversion_exists(const Node& from_type,
                             bool allow_explicit = false,
                             const Declaration** selected_conversion = nullptr,
                             bool ranking = false,
-                            int* second_standard_rank = nullptr);
+                            int* second_standard_rank = nullptr,
+                            NodePtr* selected_result = nullptr,
+                            std::string* specialization_identity = nullptr);
 
 // A selected user-deleted assignment makes a requirement/substitution
 // ill-formed. Unknown implicit special-member competition stays unjudged.
@@ -494,3 +497,10 @@ enum class NumericLiteralProtocol { Unknown, Other, Cooked, Raw, CharacterPack }
 NumericLiteralProtocol numeric_literal_protocol(const Declaration& function,
     const Node& literal, SymbolTable& st, const Scope* scope);
 NodePtr numeric_literal_arguments(const Node& literal, NumericLiteralProtocol protocol);
+
+// Shared array list/appertainment proof for the final declaration validator.
+const char* array_initialization_error(const Node& argument, const Node& target,
+    SymbolTable& st, const Scope* scope);
+
+const char* implicit_conversion_access_error(const Node& argument, const Node& target,
+    SymbolTable& st, const Scope* scope, const Scope* target_scope);

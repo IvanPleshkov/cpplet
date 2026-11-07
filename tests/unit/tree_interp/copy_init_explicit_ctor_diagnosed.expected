@@ -1,5 +1,1 @@
-<unknown>:32:9: error: no viable conversion in copy-initialisation: the only constructor of 'B' that matches is explicit
-<unknown>:33:18: error: no viable conversion in copy-initialisation: the only constructor of 'B' that matches is explicit
-<unknown>:34:9: error: no viable conversion in copy-initialisation: the only constructor of 'B' that matches is explicit
-<unknown>:35:17: error: no viable conversion in copy-initialisation: the only constructor of 'B' that matches is explicit
-<unknown>:35:20: error: no viable conversion in copy-initialisation: the only constructor of 'B' that matches is explicit
+<unknown>:35:16: error: array element cannot be initialized from its initializer list

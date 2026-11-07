@@ -1,0 +1,1 @@
+class S{S(const S&);public:S()=default;};int f(S){return 42;}int main(){return f(S{});}

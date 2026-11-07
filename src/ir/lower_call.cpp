@@ -6157,6 +6157,15 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                     report_lowering_error(diag_loc(*a), error);
             }
         }
+        if (callee && pidx < callee->params.size() && callee->params[pidx]
+            && callee->params[pidx]->ast_back && constexpr_if_depth_ == 0) {
+            const Node& param = *callee->params[pidx]->ast_back;
+            if (param.kind == NodeKind::ParamDecl && !param.children.empty() && param.children[0]) {
+                const Scope* target_scope = callee->ast_back ? st_.scope_for(callee->ast_back) : nullptr;
+                if (const char* error = implicit_conversion_access_error(*a, *param.children[0], st_, current_scope_, target_scope))
+                    report_lowering_error(diag_loc(*a), error);
+            }
+        }
         TypePtr ref_type = nullptr;
         TypePtr pt = param_type_at(pidx);
         if (pt && pt->kind == TypeKind::Reference) {

@@ -39,8 +39,14 @@ class AstLayoutCache;
 // sized and aligned as the referenced type (/2, /3), cv is peeled, an
 // array aligns as its element. `scope` is where the names in `type` are
 // looked up when they are not already pinned.
-std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope);
-std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope);
+struct AstLayoutRefusal {
+    enum Kind { None, Unsupported, Incomplete } kind = None;
+    std::string reason;
+};
+std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope,
+                        AstLayoutRefusal* refusal = nullptr);
+std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope,
+                         AstLayoutRefusal* refusal = nullptr);
 
 // The record engine's empty-class property, when the type can be
 // described exactly. Non-record / unavailable layouts return nullopt.

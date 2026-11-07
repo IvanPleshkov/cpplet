@@ -1,0 +1,4 @@
+struct C { template<class T> operator T() { return 1; } };
+int f(int&&) { return 42; }
+int f(const int&) { return 50; }
+int main() { C c; return f(c); }

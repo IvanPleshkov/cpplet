@@ -1,0 +1,1 @@
+struct B{protected: B(int){}};struct D:B{using B::B;};int f(const D&){return 43;}int f(...){return 50;}int main(){return f(1);}

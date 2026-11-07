@@ -10692,7 +10692,7 @@ namespace {
 enum class PartialOrder { AMore, BMore, Equivalent, Unordered };
 
 PartialOrder partial_order(const Node& a, const Node& b,
-                           std::size_t call_args, const target::TargetInfo& ti) {
+                           std::size_t call_args, const target::TargetInfo& ti, bool conversion = false) {
     std::vector<const Node*> a_params, b_params;
     std::unordered_set<std::string_view> a_tp, b_tp;
     bool a_var = false, b_var = false;
@@ -10701,6 +10701,17 @@ PartialOrder partial_order(const Node& a, const Node& b,
     }
     if (!extract_function_template_shape(b, b_params, b_tp, &b_var)) {
         return PartialOrder::Unordered;
+    }
+    if (conversion) {
+        const Node* aw = template_wrapped_decl(a);
+        const Node* bw = template_wrapped_decl(b);
+        if (!aw || !bw || aw->children.empty() || bw->children.empty()
+            || !aw->children[0] || !bw->children[0]) return PartialOrder::Unordered;
+        // [temp.deduct.partial]/3.2: conversion templates are ordered on
+        // their conversion types, using the same partial-order deduction.
+        a_params = {aw->children[0].get()};
+        b_params = {bw->children[0].get()};
+        a_var = b_var = false;
     }
     // B2 (#1855 H3) — order on the parameters the call supplies
     // arguments for, not the whole list: `f(T&&, int = 0)` vs `f(T*)`
@@ -10787,6 +10798,11 @@ bool partial_order_equivalent(const Node& a, const Node& b,
                               const target::TargetInfo& ti,
                               std::size_t call_args) {
     return partial_order(a, b, call_args, ti) == PartialOrder::Equivalent;
+}
+
+bool conversion_template_more_specialized(const Node& a, const Node& b,
+                                           const target::TargetInfo& ti) {
+    return partial_order(a, b, SIZE_MAX, ti, true) == PartialOrder::AMore;
 }
 
 bool patterns_more_specialized(

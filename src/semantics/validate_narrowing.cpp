@@ -389,6 +389,16 @@ bool list_conversion_provably_narrows(const Node& expression,
             expr = pinned.get();
         }
     }
+    if (expr && expr->kind == NodeKind::CallExpr && expr->children.size() == 2
+        && expr->children[0] && expr->children[1]) {
+        const UnevaluatedPick pick = pick_unevaluated_call(st, *expr->children[0],
+            const_cast<Scope*>(scope), *expr->children[1]);
+        if (pick.decl && (pick.decl->is_constexpr || pick.decl->is_consteval)) {
+            pinned = deep_copy(*expr);
+            pinned->children[0]->resolved_decl = pick.decl;
+            expr = pinned.get();
+        }
+    }
     if (!src.is_float && expr) {
         if (auto value = semantics::nttp_value(*expr, st.target_info())) {
             // nttp_value stores an unsigned 64-bit constant's bits in

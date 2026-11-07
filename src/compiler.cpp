@@ -1663,6 +1663,14 @@ int Compiler::run_pipeline(Stage stop) {
     // #2182: auto reference deduction can reveal const qualification only
     // after PRE. Recheck the root's existing diagnostic ownership after the
     // final fold; eagerly materialized instance bodies are not root children.
+    for (const auto& refusal : st.constraint_layout_refusals()) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(refusal.location.line);
+        loc.column = static_cast<std::uint32_t>(refusal.location.column);
+        loc.tu_index = refusal.tu_index;
+        if (!diagnostics_.has_error_at(loc)) diagnostics_.error(loc, refusal.reason);
+    }
+    STEP("validate_array_initializers", validate_array_initializers(st, diagnostics_, *root));
     STEP("validate_deduced_const_mutations",
          validate_deduced_const_mutations(st, diagnostics_, *root));
     if (diagnostics_.has_errors()) {
@@ -1726,6 +1734,16 @@ int Compiler::run_pipeline(Stage stop) {
         module->source_file_path = input_path_;
         module->tu_paths = tu_paths;
         timed("compile_module#2", [&] { backend.compile_module(*module); });
+    }
+
+    // Direct concept values may first be queried by lowering, after the
+    // pre-lowering refusal drain. Preserve the same explicit layout error.
+    for (const auto& refusal : st.constraint_layout_refusals()) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(refusal.location.line);
+        loc.column = static_cast<std::uint32_t>(refusal.location.column);
+        loc.tu_index = refusal.tu_index;
+        if (!diagnostics_.has_error_at(loc)) diagnostics_.error(loc, refusal.reason);
     }
 
     // CPPLET_UNTYPED_STRICT=1 (C6 arming knob, docs/design/

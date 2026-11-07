@@ -1982,16 +1982,16 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
 // alias, a real expression operand) are left alone — `try_fold_constant`
 // then fails on the enclosing atom and the caller keeps its fail-open
 // default.
-void fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
+bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
                           const SubstitutionMap& mapping,
                           const SubstitutionPackMap& packs) {
     for (auto& c : n.children) {
-        if (c) fold_sizeof_in_place(*c, st, scope, mapping, packs);
+        if (c && !fold_sizeof_in_place(*c, st, scope, mapping, packs)) return false;
     }
     if (n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType) {
-        return;
+        return true;
     }
-    if (n.children.size() != 1 || !n.children[0]) return;
+    if (n.children.size() != 1 || !n.children[0]) return true;
     const Node* operand = n.children[0].get();
     NodePtr inferred;
     // Function-parameter expressions keep their declaration's dependent
@@ -2007,11 +2007,17 @@ void fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
             }
         }
     }
+    semantics::AstLayoutRefusal refusal;
     const std::int64_t v =
         n.keyword_id == KeywordId::Alignof
-            ? semantics::ast_alignof(*operand, st, scope)
-            : semantics::ast_sizeof(*operand, st, scope);
-    if (v < 0) return;
+            ? semantics::ast_alignof(*operand, st, scope, &refusal)
+            : semantics::ast_sizeof(*operand, st, scope, &refusal);
+    if (!tree_has_dependent_name_ref(*operand)) {
+        if (refusal.kind == semantics::AstLayoutRefusal::Incomplete) return false;
+        if (refusal.kind == semantics::AstLayoutRefusal::Unsupported)
+            st.note_constraint_layout_refusal(n.start_loc, std::move(refusal.reason), n.tu_index);
+    }
+    if (v < 0) return true;
     n.children.clear();
     n.kind = NodeKind::IntegerLit;
     n.int_value = v;
@@ -2023,6 +2029,7 @@ void fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
     n.type_modifiers = 0;
     n.keyword_id = KeywordId::Invalid;
     semantics::stamp_int_literal_kind(n, st.target_info().size_type);
+    return true;
 }
 
 // Substitute one atom, run the one-shot variable-template / value-
@@ -2438,7 +2445,8 @@ ConstraintResult evaluate_constraint(const Node& expr,
         || expr.kind == NodeKind::NameRef) {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
         if (sub.ok && sub.tree) {
-            fold_sizeof_in_place(*sub.tree, st, scope, mapping, pack_mapping);
+            if (!fold_sizeof_in_place(*sub.tree, st, scope, mapping, pack_mapping))
+                return {false, &expr, false};
             NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {

@@ -529,3 +529,6 @@ bool deduce_pattern_public(
     std::vector<NodePtr>& owned_storage, const target::TargetInfo& ti,
     bool strict_partial_spec = false,
     SubstitutionPackMap* out_pack_mapping = nullptr);
+
+// Conversion-function template ordering uses the return type ([temp.deduct.partial]/3.2).
+bool conversion_template_more_specialized(const Node& a, const Node& b, const target::TargetInfo& ti);

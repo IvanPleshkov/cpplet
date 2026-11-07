@@ -1,5 +1,8 @@
 # AST → Tree IR lowering — module map (2026-07-06; #471 picker consolidation folded in 2026-08-07)
 
+- Array list shape and omitted-tail checks come from `list_conversion` via `array_initialization_error` (#2384). The compiler validates root declarations before lowering; lower_var_decl calls the same semantic proof with the existing on-use diagnostic ownership for instantiated members. No array execution or storage rule is duplicated in the check.
+- Argument lowering checks access to a selected implicit converting constructor after overload selection (#2368), using the shared semantic query and access-context predicate. Direct reference binding and same-class guaranteed prvalue elision do not invoke a copy/move constructor and bypass that query.
+
 ## Entry points & flow
 
 - `bind_ref` applies array-to-pointer conversion before binding a pointer reference (#2100), including reference-returning calls and comma/conditional arrays. It materializes the pointer, while array-reference destinations and `SameObject` casts retain direct binding.

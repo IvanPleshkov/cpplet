@@ -24,3 +24,6 @@ class Diagnostics;
 // designated lists, `T{…}` prvalue expressions, new-expressions, NSDMIs
 // and member-init lists.
 void validate_aggregate_init(SymbolTable& st, Diagnostics& diag, Node& root);
+
+// #2384: final root-owned array list validation, shared with call SFINAE.
+void validate_array_initializers(SymbolTable& st, Diagnostics& diag, Node& root);

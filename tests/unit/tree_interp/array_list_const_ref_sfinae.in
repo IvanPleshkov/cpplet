@@ -1,0 +1,1 @@
+template<class T>void f(const T(&)[1]);template<class T>concept C=requires{f<T>({1.5});};int main(){return !C<int>&&C<double>?42:50;}

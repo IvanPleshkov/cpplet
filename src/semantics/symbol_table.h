@@ -271,6 +271,20 @@ public:
         return redefined_template_defaults_;
     }
 
+    struct ConstraintLayoutRefusal {
+        SourceLocation location;
+        std::uint32_t tu_index = 0;
+        std::string reason;
+    };
+    void note_constraint_layout_refusal(SourceLocation location, std::string reason, std::uint32_t tu_index) {
+        for (const auto& old : constraint_layout_refusals_)
+            if (old.location.line == location.line && old.location.column == location.column
+                && old.tu_index == tu_index && old.reason == reason) return;
+        constraint_layout_refusals_.push_back({location, tu_index, std::move(reason)});
+    }
+    const std::vector<ConstraintLayoutRefusal>& constraint_layout_refusals() const {
+        return constraint_layout_refusals_;
+    }
     void note_incompatible_template_parameters(SourceLocation location) {
         incompatible_template_parameters_.push_back(location);
     }
@@ -404,6 +418,7 @@ private:
     NodeKeyMap<Declaration*> template_ast_to_primary_;
     std::vector<SourceLocation> redefined_template_defaults_;
     std::vector<SourceLocation> incompatible_template_parameters_;
+    std::vector<ConstraintLayoutRefusal> constraint_layout_refusals_;
 
     // C++26 reflection registry. id 0 is reserved for the "null"
     // reflection (used by sentinels like out-of-range

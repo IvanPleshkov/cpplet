@@ -1,0 +1,4 @@
+// #2375: auto call result across a qualified enum declaration and alias-spelled definition.
+#include "aux_auto_optional_enum.h"
+namespace sem {namespace {using target::K;} std::optional<Result> run(const Node& n,const target::Info& ti){auto typed=[](K k)->std::optional<Result>{return Result{static_cast<int>(k)};}; const auto k=get(n,ti);return k?typed(*k):std::nullopt;}}
+int main(){Node n;target::Info ti;auto r=sem::run(n,ti);return r->v;}

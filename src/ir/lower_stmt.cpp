@@ -3995,6 +3995,11 @@ const std::string* Lowerer::undefined_template_member_head(const Node& type_node
 }
 
 IrNodePtr Lowerer::lower_var_decl(const Node& n) {
+    // The final semantic root pass cannot diagnose eagerly materialized
+    // template members. Use its same proof under the existing on-use owner.
+    if (constexpr_if_depth_ == 0 && n.children.size() >= 3 && n.children[0] && n.children[2])
+        if (const char* error = array_initialization_error(*n.children[2], *n.children[0], st_, current_scope_))
+            report_lowering_error(diag_loc(*n.children[2]), error);
     if (n.children.size() < 2) return placeholder(n, "var-decl missing parts");
     const Node& name_n = *n.children[1];
     if (name_n.kind != NodeKind::NameRef) {

@@ -8,6 +8,7 @@
 #include "semantics/adl.h"
 #include "semantics/aggregate.h"
 #include "semantics/validate_narrowing.h"
+#include "semantics/validate_member_access.h"
 #include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -2298,8 +2299,9 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
     if (!source) return false;
     const bool usable = best_usable != kRankIncompat && n_best_usable == 1
         && (best_deleted == kRankIncompat || best_usable < best_deleted);
-    // A primary template alone is not a specialization identity.
-    if (usable && selected && winner && !winner->is_template) *selected = winner;
+    // Constructor access belongs to the primary too; callers which compare
+    // specializations must also retain their deduced arguments.
+    if (usable && selected && winner) *selected = winner;
     return usable;
 }
 
@@ -7567,6 +7569,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         const Declaration* conversion = nullptr;
         int second_rank = kRankIncompat;
         NodePtr result_type;
+        std::string specialization;
         const Declaration* target_class = nullptr;
         bool target_reference = false;
     };
@@ -7602,8 +7605,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             (void)user_conversion_exists(at, from, *pt, to, st, scope,
                 cat == refbind::Category::LValue, (top_cv_quals(at) & kCvConst) != 0,
                 ps.is_ref && !ps.is_rvalue_ref && !ps.is_const, false,
-                &seq.conversion, false, &seq.second_rank);
-            if (seq.conversion && seq.conversion->ast_node) {
+                &seq.conversion, false, &seq.second_rank, &seq.result_type, &seq.specialization);
+            if (seq.conversion && seq.conversion->ast_node && !seq.result_type) {
                 const Node& conv = *seq.conversion->ast_node;
                 const Node* result = (conv.kind == NodeKind::CtorDef || conv.kind == NodeKind::CtorDecl)
                     ? refbind::peel_ref_and_cv(pt)
@@ -7807,7 +7810,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             // ordered by the reference binding of their result.
             if (!as.conversion || !bs.conversion) return 0;
             reference_comparison_refined = true;
-            if (as.conversion != bs.conversion) return 0;
+            if (as.conversion != bs.conversion || as.specialization != bs.specialization) return 0;
             // Preserve exact-match qualification refinements; numerical
             // conversion sub-bands still belong to a single standard rank.
             const Scope* result_scope = as.conversion->owning_scope;
@@ -8242,7 +8245,8 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (list.children.size() == 1 && list.children[0]
             && list.children[0]->kind != NodeKind::InitList) {
             NodePtr source = infer_operand_type(*list.children[0], st, scope, registry);
-            if (source) {
+            if (source && (list_type_core(t, st, target_scope, registry)->kind != NodeKind::ArrayType
+                || list_type_core(source.get(), st, scope, registry)->kind == NodeKind::ArrayType)) {
                 const int rank = conversion_rank(*source, *t, st, scope,
                     target_scope, false,
                     arg_category(*list.children[0], source.get(), st, scope));
@@ -8259,7 +8263,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         const Node* referred = t->children[0].get();
         bool is_const = false, is_volatile = false;
         const Node* cv = peel_type_alias_chain(referred, st, target_scope, registry);
-        while (cv && cv->kind == NodeKind::QualifiedType && !cv->children.empty()) {
+        while (cv && (cv->kind == NodeKind::QualifiedType || cv->kind == NodeKind::ArrayType) && !cv->children.empty()) {
             is_const |= cv->keyword_id == KeywordId::Const;
             is_volatile |= cv->keyword_id == KeywordId::Volatile;
             cv = cv->children[0].get();
@@ -8275,6 +8279,9 @@ ListConversion list_conversion(const Node& list, const Node& target,
                        const Scope* ps) -> ListConversion {
         if (arg.kind == NodeKind::InitList)
             return list_conversion(arg, param, st, scope, ps, registry);
+        const Node* parameter_core = list_type_core(&param, st, ps, registry);
+        if (arg.kind == NodeKind::StringLit && parameter_core && parameter_core->kind == NodeKind::ArrayType)
+            return unknown;
         NodePtr source = infer_operand_type(arg, st, scope, registry);
         if (!source) return unknown;
         const Node* a = source.get();
@@ -8305,21 +8312,59 @@ ListConversion list_conversion(const Node& list, const Node& target,
         return result;
     }
     if (t->kind == NodeKind::ArrayType) {
-        if (t->children.empty() || !t->children[0]) return unknown;
-        if (t->children.size() > 1 && t->children[1]) {
-            const auto extent = semantics::nttp_value(*t->children[1], st.target_info());
-            if (!extent) return unknown;
-            if (*extent < 0 || list.children.size() > static_cast<std::size_t>(*extent))
-                return ListConversion{};
-        }
-        ListConversion result;
-        result.rank = kRankExact;
-        for (const auto& arg : list.children) {
-            if (!arg) return unknown;
-            const ListConversion next = element(*arg, *t->children[0], target_scope);
-            if (!next.known || next.rank == kRankIncompat) return next;
-            result.rank = std::max(result.rank, next.rank);
-            if (next.error) result.error = next.error;
+        // [dcl.init.aggr]: consume clauses at each array dimension. Explicit
+        // braces end that subarray; unbraced clauses continue through it.
+        auto consume = [&](auto&& self, const Node& array, const Node& clauses,
+                           std::size_t& pos) -> ListConversion {
+            if (array.children.empty() || !array.children[0]) return unknown;
+            const Node* elem = list_type_core(array.children[0].get(), st, target_scope, registry);
+            if (!elem) return unknown;
+            std::optional<std::int64_t> extent;
+            if (array.children.size() > 1 && array.children[1]) {
+                extent = semantics::nttp_value(*array.children[1], st.target_info());
+                if (!extent || *extent < 0) return unknown;
+            }
+            ListConversion result;
+            result.rank = kRankExact;
+            std::size_t count = 0;
+            while (pos < clauses.children.size() && (!extent || count < static_cast<std::size_t>(*extent))) {
+                const Node* arg = clauses.children[pos].get();
+                if (!arg || arg->kind == NodeKind::PackExpansion || arg->kind == NodeKind::DesignatedInit)
+                    return unknown;
+                // String initialization and class-aggregate appertainment have
+                // separate rules; an unmodelled clause never proves excess.
+                if (arg->kind == NodeKind::StringLit) return unknown;
+                ListConversion next;
+                if (elem->kind == NodeKind::ArrayType && arg->kind != NodeKind::InitList) {
+                    const std::size_t before = pos;
+                    next = self(self, *elem, clauses, pos);
+                    if (pos == before) return unknown;
+                } else {
+                    const Declaration* ec = class_decl_for_type(*elem, st, target_scope, registry);
+                    if (ec && semantics::is_aggregate_class(ec) && arg->kind != NodeKind::InitList) {
+                        NodePtr source = infer_operand_type(*arg, st, scope, registry);
+                        if (!source || class_decl_for_type(*source, st, scope, registry) != ec) return unknown;
+                    }
+                    ++pos;
+                    next = element(*arg, *array.children[0], target_scope);
+                }
+                if (!next.known || next.rank == kRankIncompat || next.error) return next;
+                result.rank = std::max(result.rank, next.rank);
+                ++count;
+            }
+            if (extent && count < static_cast<std::size_t>(*extent)) {
+                Node empty;
+                empty.kind = NodeKind::InitList;
+                const ListConversion tail = element(empty, *array.children[0], target_scope);
+                if (!tail.known || tail.rank == kRankIncompat || tail.error) return tail;
+            }
+            return result;
+        };
+        std::size_t consumed = 0;
+        ListConversion result = consume(consume, *t, list, consumed);
+        if (result.known && result.rank != kRankIncompat && !result.error && consumed < list.children.size()) {
+            result.rank = kRankIncompat;
+            result.error = "too many initializers for array";
         }
         return result;
     }
@@ -19491,9 +19536,10 @@ int drain_object_call_requests(SymbolTable& st,
 // only a conversion function returning an lvalue reference to a
 // reference-compatible type binds it ([dcl.init.ref]/5.1.2); no
 // constructor does (its result is a prvalue).
-// A conversion-function / constructor TEMPLATE, and a converting
-// constructor competing with a conversion function, are not modelled
-// (one-sided: never true for a shape it cannot read).
+// Templates deduce their parameters before ranking; conversion functions
+// retain the complete substituted identity without instantiating a body.
+// Competition between a converting constructor and a conversion function
+// remains outside this one-sided query.
 // A class body the parser left with a bare `OperatorName` child — an
 // `operator T` member that never folded into a FuncDecl / FuncDef
 // (`operator int() const = delete;`, `operator int() &` — filed with
@@ -19522,7 +19568,11 @@ bool user_conversion_exists(const Node& from_type,
                             bool allow_explicit,
                             const Declaration** selected_conversion,
                             bool ranking,
-                            int* second_standard_rank) {
+                            int* second_standard_rank,
+                            NodePtr* selected_result,
+                            std::string* specialization_identity) {
+    if (selected_result) selected_result->reset();
+    if (specialization_identity) specialization_identity->clear();
     if (second_standard_rank) *second_standard_rank = kRankIncompat;
     if (selected_conversion) *selected_conversion = nullptr;
     if (from_cls && from_cls->kind == DeclKind::Type
@@ -19530,9 +19580,14 @@ bool user_conversion_exists(const Node& from_type,
         if (class_has_unfolded_operator_member(*from_cls)) return false;
         const Scope& cs = *from_cls->introduced_scope;
         const Scope* from_scope = scope ? scope : from_cls->owning_scope;
-        int best_band = -1, at_best = 0, best_tail = kRankIncompat;
-        bool deleted_at_best = false;
-        const Declaration* winner = nullptr;
+        struct Choice {
+            const Declaration* decl = nullptr;
+            NodePtr result;
+            std::string specialization;
+            int band = 0;
+            int tail = kRankIncompat;
+        };
+        std::vector<Choice> choices;
         ObjectArg object;
         object.is_const = src_const;
         object.is_volatile = value_category::is_cv_qualified_type(
@@ -19579,6 +19634,64 @@ bool user_conversion_exists(const Node& from_type,
                 if (obj == kRankIncompat) continue;
                 const Node* result = conversion_call_result_type(*fn.children[0], st, d->owning_scope);
                 if (!result) continue;
+                NodePtr specialized_result;
+                std::string specialization;
+                if (d->is_template && d->template_decl_node) {
+                    const Node& td = *d->template_decl_node;
+                    if (td.children.empty() || !td.children[0]) continue;
+                    const Node& parameters = *td.children[0];
+                    std::unordered_set<std::string_view> names;
+                    for (const auto& parameter : parameters.children)
+                        if (parameter) names.insert(ast_helpers::template_param_name(*parameter));
+                    SubstitutionMap mapping;
+                    SubstitutionPackMap packs;
+                    std::vector<NodePtr> storage;
+                    // [temp.deduct.conv]: references are removed before
+                    // deduction, and top-level cv of a value target is ignored.
+                    const Node* pattern = ast_helpers::peel_cv(result);
+                    const bool reference_result = pattern && pattern->kind == NodeKind::ReferenceType;
+                    if (reference_result && !pattern->children.empty()) pattern = pattern->children[0].get();
+                    const Node* target = ast_helpers::peel_cv(&to_type);
+                    const bool reference_target = target && target->kind == NodeKind::ReferenceType;
+                    if (reference_target && !target->children.empty()) target = target->children[0].get();
+                    // A value conversion initializes a temporary of the
+                    // referent type; reference conversions retain its cv.
+                    if (!reference_result || !reference_target) target = ast_helpers::peel_cv(target);
+                    if (!pattern || !target) continue;
+                    if (!deduce_pattern_public(*pattern, *target, names,
+                            mapping, storage, st.target_info(), false, &packs)) {
+                        mapping.clear(); packs.clear(); storage.clear();
+                        const Node* unqualified = ast_helpers::peel_cv(target);
+                        if (!reference_target || unqualified == target || !unqualified
+                            || !deduce_pattern_public(*pattern, *unqualified, names, mapping,
+                                storage, st.target_info(), false, &packs)) continue;
+                    }
+                    bool complete = true;
+                    for (const auto& parameter : parameters.children) {
+                        if (!parameter) { complete = false; break; }
+                        const std::string_view name = ast_helpers::template_param_name(*parameter);
+                        if (!mapping.count(name)) {
+                            const Node* def = ast_helpers::template_param_default(*parameter);
+                            if (parameter->is_pack || !def) { complete = false; break; }
+                            auto value = substitute(*def, mapping, packs, st.target_info());
+                            if (!value.ok || !value.tree) { complete = false; break; }
+                            storage.push_back(std::move(value.tree));
+                            mapping[name] = storage.back().get();
+                        }
+                        specialization += '|';
+                        if (!mapping[name] || (!canonical::spell_nttp_argument(*mapping[name], *parameter,
+                                specialization, st.target_info())
+                            && !canonical::spell(*mapping[name], canonical::registry_key(st.target_info()),
+                                specialization, canonical::Pos::Arg))) { complete = false; break; }
+                    }
+                    if (!complete || request_key_is_dependent(mapping, packs)) continue;
+                    if (d->constraint_expr && !evaluate_constraint(*d->constraint_expr, mapping, packs, st, d->owning_scope).satisfied)
+                        continue;
+                    auto sub = substitute(*result, mapping, packs, st.target_info());
+                    if (!sub.ok || !sub.tree) continue;
+                    specialized_result = std::move(sub.tree);
+                    result = specialized_result.get();
+                }
                 const Node& ret = *result;
                 if (d->is_explicit) {
                     const Node* rt = unwrap_type_for_probe(&ret);
@@ -19639,32 +19752,45 @@ bool user_conversion_exists(const Node& from_type,
                 // non-const member's object parameter better than a
                 // `const` one's ([over.ics.rank]/3.2.6) — and the second
                 // standard conversion's rank band only breaks a tie.
-                const int band = obj * 10 + r / 10;
-                if (best_band < 0 || band < best_band) {
-                    best_band = band;
-                    at_best = 1;
-                    deleted_at_best = d->is_deleted;
-                    winner = d;
-                    best_tail = r;
-                } else if (band == best_band) {
-                    ++at_best;
-                    deleted_at_best = deleted_at_best || d->is_deleted;
-                }
+                Choice choice;
+                choice.decl = d;
+                choice.result = deep_copy(ret);
+                choice.specialization = specialization;
+                choice.band = obj * 10 + r / 10;
+                choice.tail = r;
+                choices.push_back(std::move(choice));
             }
         }
-        if (at_best == 1) {
-            if (deleted_at_best || !winner
-                || winner->access == Declaration::Access::Private
+        auto better = [&](const Choice& a, const Choice& b) {
+            if (a.band != b.band) return a.band < b.band;
+            if (a.decl->is_template != b.decl->is_template) return !a.decl->is_template;
+            if (a.decl->is_template && a.decl->template_decl_node && b.decl->template_decl_node)
+                return conversion_template_more_specialized(*a.decl->template_decl_node,
+                    *b.decl->template_decl_node, st.target_info());
+            return false;
+        };
+        Choice* chosen = nullptr;
+        for (auto& candidate : choices) {
+            bool best = true;
+            for (const auto& other : choices)
+                if (&candidate != &other && !better(candidate, other)) { best = false; break; }
+            if (best) { chosen = &candidate; break; }
+        }
+        if (chosen) {
+            const Declaration* winner = chosen->decl;
+            if (winner->is_deleted || winner->access == Declaration::Access::Private
                 || winner->access == Declaration::Access::Protected) return false;
             const Scope* owner_scope = winner->owning_scope;
             const Declaration* owner = owner_scope ? owner_scope->owning_decl : nullptr;
             if (owner && owner != from_cls
                 && !semantics::derived_to_base_convertible(from_cls, owner)) return false;
-            if (selected_conversion && !winner->is_template) *selected_conversion = winner;
-            if (second_standard_rank && !winner->is_template) *second_standard_rank = best_tail;
+            if (selected_conversion) *selected_conversion = winner;
+            if (second_standard_rank) *second_standard_rank = chosen->tail;
+            if (selected_result) *selected_result = std::move(chosen->result);
+            if (specialization_identity) *specialization_identity = std::move(chosen->specialization);
             return true;
         }
-        if (at_best > 1) return false;
+        if (!choices.empty()) return false;
     }
     if (to_lvalue_ref) return false;
     if (to_cls && to_cls->kind == DeclKind::Type && to_cls->introduced_scope) {
@@ -20017,6 +20143,17 @@ const char* braced_argument_initialization_error(
     return seq.known ? seq.error : nullptr;
 }
 
+const char* array_initialization_error(const Node& argument, const Node& target,
+    SymbolTable& st, const Scope* scope) {
+    const Node* core = list_type_core(&target, st, scope, st.instance_registry());
+    if (!core || core->kind != NodeKind::ArrayType || argument.kind != NodeKind::InitList)
+        return nullptr;
+    const ListConversion seq = list_conversion(argument, target, st, scope, scope, st.instance_registry());
+    if (!seq.known) return nullptr;
+    if (seq.error) return seq.error;
+    return seq.rank == kRankIncompat ? "array element cannot be initialized from its initializer list" : nullptr;
+}
+
 // List narrowing is checked after overload selection. In an unevaluated
 // immediate context it invalidates the expression, rather than selecting
 // a worse overload which happens to avoid the narrowing conversion.
@@ -20038,7 +20175,9 @@ const char* call_braced_initialization_error(SymbolTable& st,
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
         explicit_template_args_of(callee), nullptr, &probe);
     const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
-    if (!winner || probe.undecided || probe.ambiguous) return nullptr;
+    if (probe.undecided || probe.ambiguous) return nullptr;
+    if (!winner) return probe.arity_matches > 0 && probe.viable == 0
+        ? "no viable conversion for braced argument" : nullptr;
     for (std::size_t i = 0; i < cc.args_v.size(); ++i) {
         if (cc.args_v[i]->kind != NodeKind::InitList) continue;
         const Node* type = param_type_at(*winner, i);
@@ -20124,4 +20263,36 @@ const Declaration* single_ordinary_function(
             && same_signature(pick, d)) pick = d;
     }
     return pick;
+}
+
+const char* implicit_conversion_access_error(const Node& argument, const Node& target,
+    SymbolTable& st, const Scope* scope, const Scope* target_scope) {
+    if (argument.kind == NodeKind::InitList) return nullptr;
+    NodePtr source = infer_operand_type(argument, st, scope, st.instance_registry());
+    if (!source) return nullptr;
+    const Node* to_type = peel_type_alias_chain(&target, st, target_scope, st.instance_registry());
+    if (!to_type) return nullptr;
+    const Declaration* from = class_decl_for_type(*source, st, scope, st.instance_registry());
+    const Declaration* to = class_decl_for_type(*to_type, st, target_scope, st.instance_registry());
+    if (!to && !from) return nullptr;
+    const Declaration* selected = nullptr;
+    const ProbeRefShape ps = probe_ref_shape(*to_type);
+    const auto cat = arg_category(argument, source.get(), st, scope);
+    if (cat == refbind::Category::Unknown) return nullptr;
+    if (!ps.is_ref && cat == refbind::Category::PRValue && from && from == to)
+        return nullptr; // guaranteed copy elision, [class.copy.elision]
+    // Direct reference binding invokes no copy/move constructor. Access is
+    // checked only for the user conversion actually needed by the argument.
+    const Node* reference = ast_helpers::peel_cv(to_type);
+    if (ps.is_ref && reference && reference->kind == NodeKind::ReferenceType
+        && !reference->children.empty() && reference->children[0]) {
+        const refbind::Result binding = refbind::ref_binding(*source, top_cv_quals(*source),
+            cat, *reference, st, scope, target_scope, false);
+        if (binding.verdict == refbind::Verdict::Direct) return nullptr;
+    }
+    (void)user_conversion_exists(*source, from, *to_type, to, st, scope,
+        cat == refbind::Category::LValue, (top_cv_quals(*source) & kCvConst) != 0,
+        ps.is_ref && !ps.is_const && !ps.is_rvalue_ref, false, &selected);
+    return selected && selected_conversion_provably_inaccessible(*selected, scope)
+        ? "selected implicit conversion is inaccessible" : nullptr;
 }

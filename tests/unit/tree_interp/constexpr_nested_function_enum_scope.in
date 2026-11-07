@@ -1,0 +1,1 @@
+constexpr int K=42;constexpr int g(){return K;}constexpr int f(){return g();}enum class E{K=1000,N=f()};int main(){return static_cast<int>(E::N)==42?42:50;}

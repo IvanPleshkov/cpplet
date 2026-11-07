@@ -1,0 +1,4 @@
+struct [[gnu::packed]] S { char c; long long i; };
+template <class T, decltype(sizeof 0) N> concept SizeIs = sizeof(T) == N;
+static_assert(SizeIs<S, 77>);          // g++ / clang: fails (S is 9)
+int main() { return 42; }
