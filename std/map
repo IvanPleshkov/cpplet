@@ -74,7 +74,7 @@ public:
     explicit map(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
     explicit map(const Allocator&) : _tree() {}
     map(const map& o) : _tree(o._tree) {}
-    map(map&& o) : _tree(static_cast<Tree&&>(o._tree)) {}
+    map(map&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
     map(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
         insert(il.begin(), il.end());
     }
@@ -83,7 +83,7 @@ public:
     }
     ~map() {}
     map& operator=(const map& o) { _tree = o._tree; return *this; }
-    map& operator=(map&& o) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    map& operator=(map&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
     allocator_type get_allocator() const noexcept { return Allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
@@ -97,7 +97,7 @@ public:
     const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
     const_reverse_iterator crbegin() const noexcept { return rbegin(); }
     const_reverse_iterator crend() const noexcept { return rend(); }
-    bool empty() const noexcept { return _tree.empty(); }
+    [[nodiscard]] bool empty() const noexcept { return _tree.empty(); }
     size_type size() const noexcept { return _tree.size(); }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<value_type>); }
     template<class P> pair<iterator, bool> _insert(P&& v) {
@@ -185,7 +185,7 @@ public:
         return iterator(last._node);
     }
     void clear() noexcept { _tree.clear(); }
-    void swap(map& other) { _tree.swap(other._tree); }
+    void swap(map& other) noexcept(noexcept(_tree.swap(other._tree))) { _tree.swap(other._tree); }
     key_compare key_comp() const { return _tree.key_comp(); }
     value_compare value_comp() const { return value_compare(_tree.key_comp()); }
     iterator find(const Key& k) { return iterator(_tree.find(k)); }
@@ -276,7 +276,7 @@ public:
     explicit multimap(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
     explicit multimap(const Allocator&) : _tree() {}
     multimap(const multimap& o) : _tree(o._tree) {}
-    multimap(multimap&& o) : _tree(static_cast<Tree&&>(o._tree)) {}
+    multimap(multimap&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
     multimap(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
         insert(il.begin(), il.end());
     }
@@ -285,7 +285,7 @@ public:
     }
     ~multimap() {}
     multimap& operator=(const multimap& o) { _tree = o._tree; return *this; }
-    multimap& operator=(multimap&& o) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    multimap& operator=(multimap&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
     allocator_type get_allocator() const noexcept { return Allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
@@ -299,7 +299,7 @@ public:
     const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
     const_reverse_iterator crbegin() const noexcept { return rbegin(); }
     const_reverse_iterator crend() const noexcept { return rend(); }
-    bool empty() const noexcept { return _tree.empty(); }
+    [[nodiscard]] bool empty() const noexcept { return _tree.empty(); }
     size_type size() const noexcept { return _tree.size(); }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<value_type>); }
     template<class P> iterator _insert(P&& v) {
@@ -341,7 +341,7 @@ public:
         return iterator(last._node);
     }
     void clear() noexcept { _tree.clear(); }
-    void swap(multimap& other) { _tree.swap(other._tree); }
+    void swap(multimap& other) noexcept(noexcept(_tree.swap(other._tree))) { _tree.swap(other._tree); }
     key_compare key_comp() const { return _tree.key_comp(); }
     value_compare value_comp() const { return value_compare(_tree.key_comp()); }
     iterator find(const Key& k) { return iterator(_tree.find(k)); }
@@ -373,7 +373,7 @@ bool operator==(const multimap<Key, T, Compare, Allocator>&, const multimap<Key,
 template<class Key, class T, class Compare, class Allocator>
 auto operator<=>(const multimap<Key, T, Compare, Allocator>&, const multimap<Key, T, Compare, Allocator>&) { throw 0; }
 template<class Key, class T, class Compare, class Allocator>
-void swap(multimap<Key, T, Compare, Allocator>& x, multimap<Key, T, Compare, Allocator>& y) noexcept { x.swap(y); }
+void swap(multimap<Key, T, Compare, Allocator>& x, multimap<Key, T, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 template<class Key, class T, class Compare, class Allocator, class Predicate>
 typename multimap<Key, T, Compare, Allocator>::size_type erase_if(multimap<Key, T, Compare, Allocator>& c, Predicate pred) {
     typename multimap<Key, T, Compare, Allocator>::size_type removed = 0;

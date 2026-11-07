@@ -3,6 +3,7 @@
 #include "cstddef"
 #include "iterator"
 #include "utility"
+#include "type_traits"
 
 namespace std {
 
@@ -164,13 +165,13 @@ public:
                 emplace_before(&_head, value(p));
         } catch (...) { clear(); throw; }
     }
-    __ordered_tree(__ordered_tree&& other)
+    __ordered_tree(__ordered_tree&& other) noexcept(is_nothrow_move_constructible_v<Compare>)
         : _head(), _size(0), _comp(static_cast<Compare&&>(other._comp)) { _take(other); }
     __ordered_tree& operator=(const __ordered_tree& other) {
         if (this != &other) { __ordered_tree copy(other); swap(copy); }
         return *this;
     }
-    __ordered_tree& operator=(__ordered_tree&& other) {
+    __ordered_tree& operator=(__ordered_tree&& other) noexcept(is_nothrow_move_assignable_v<Compare>) {
         if (this != &other) {
             clear();
             _comp = static_cast<Compare&&>(other._comp);
@@ -189,7 +190,7 @@ public:
         _size = 0;
         _repair_header();
     }
-    void swap(__ordered_tree& other) {
+    void swap(__ordered_tree& other) noexcept(noexcept(std::swap(_comp, other._comp))) {
         std::swap(_comp, other._comp);
         std::swap(_head.parent, other._head.parent);
         std::swap(_head.next, other._head.next);

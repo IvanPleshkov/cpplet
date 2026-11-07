@@ -41,7 +41,7 @@ public:
     explicit set(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
     explicit set(const Allocator&) : _tree() {}
     set(const set& o) : _tree(o._tree) {}
-    set(set&& o) : _tree(static_cast<Tree&&>(o._tree)) {}
+    set(set&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
     set(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
         insert(il.begin(), il.end());
     }
@@ -50,7 +50,7 @@ public:
     }
     ~set() {}
     set& operator=(const set& o) { _tree = o._tree; return *this; }
-    set& operator=(set&& o) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    set& operator=(set&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
     allocator_type get_allocator() const noexcept { return Allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
@@ -64,7 +64,7 @@ public:
     const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
     const_reverse_iterator crbegin() const noexcept { return rbegin(); }
     const_reverse_iterator crend() const noexcept { return rend(); }
-    bool empty() const noexcept { return _tree.empty(); }
+    [[nodiscard]] bool empty() const noexcept { return _tree.empty(); }
     size_type size() const noexcept { return _tree.size(); }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<Key>); }
     template<class U> pair<iterator, bool> _insert(U&& v) {
@@ -100,7 +100,7 @@ public:
         return iterator(last._node);
     }
     void clear() noexcept { _tree.clear(); }
-    void swap(set& other) { _tree.swap(other._tree); }
+    void swap(set& other) noexcept(noexcept(_tree.swap(other._tree))) { _tree.swap(other._tree); }
     key_compare key_comp() const { return _tree.key_comp(); }
     value_compare value_comp() const { return _tree.key_comp(); }
     iterator find(const Key& k) { return iterator(_tree.find(k)); }
@@ -159,7 +159,7 @@ auto operator<=>(const set<Key, Compare, Allocator>& a, const set<Key, Compare, 
     return strong_ordering::equal;
 }
 template<class Key, class Compare, class Allocator>
-void swap(set<Key, Compare, Allocator>& x, set<Key, Compare, Allocator>& y) noexcept { x.swap(y); }
+void swap(set<Key, Compare, Allocator>& x, set<Key, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 template<class Key, class Compare, class Allocator, class Predicate>
 typename set<Key, Compare, Allocator>::size_type erase_if(set<Key, Compare, Allocator>& c, Predicate pred) {
     typename set<Key, Compare, Allocator>::size_type removed = 0;
@@ -202,7 +202,7 @@ public:
     explicit multiset(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
     explicit multiset(const Allocator&) : _tree() {}
     multiset(const multiset& o) : _tree(o._tree) {}
-    multiset(multiset&& o) : _tree(static_cast<Tree&&>(o._tree)) {}
+    multiset(multiset&& o) noexcept(is_nothrow_move_constructible_v<Compare>) : _tree(static_cast<Tree&&>(o._tree)) {}
     multiset(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
         insert(il.begin(), il.end());
     }
@@ -211,7 +211,7 @@ public:
     }
     ~multiset() {}
     multiset& operator=(const multiset& o) { _tree = o._tree; return *this; }
-    multiset& operator=(multiset&& o) { _tree = static_cast<Tree&&>(o._tree); return *this; }
+    multiset& operator=(multiset&& o) noexcept(is_nothrow_move_assignable_v<Compare>) { _tree = static_cast<Tree&&>(o._tree); return *this; }
     allocator_type get_allocator() const noexcept { return Allocator(); }
     iterator begin() noexcept { return iterator(_tree.begin_node()); }
     const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
@@ -225,7 +225,7 @@ public:
     const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
     const_reverse_iterator crbegin() const noexcept { return rbegin(); }
     const_reverse_iterator crend() const noexcept { return rend(); }
-    bool empty() const noexcept { return _tree.empty(); }
+    [[nodiscard]] bool empty() const noexcept { return _tree.empty(); }
     size_type size() const noexcept { return _tree.size(); }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<Key>); }
     template<class U> iterator _insert(U&& v) {
@@ -263,7 +263,7 @@ public:
         return iterator(last._node);
     }
     void clear() noexcept { _tree.clear(); }
-    void swap(multiset& other) { _tree.swap(other._tree); }
+    void swap(multiset& other) noexcept(noexcept(_tree.swap(other._tree))) { _tree.swap(other._tree); }
     key_compare key_comp() const { return _tree.key_comp(); }
     value_compare value_comp() const { return _tree.key_comp(); }
     iterator find(const Key& k) { return iterator(_tree.find(k)); }
@@ -318,7 +318,7 @@ auto operator<=>(const multiset<Key, Compare, Allocator>& a, const multiset<Key,
     return strong_ordering::equal;
 }
 template<class Key, class Compare, class Allocator>
-void swap(multiset<Key, Compare, Allocator>& x, multiset<Key, Compare, Allocator>& y) noexcept { x.swap(y); }
+void swap(multiset<Key, Compare, Allocator>& x, multiset<Key, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 template<class Key, class Compare, class Allocator, class Predicate>
 typename multiset<Key, Compare, Allocator>::size_type erase_if(multiset<Key, Compare, Allocator>& c, Predicate pred) {
     typename multiset<Key, Compare, Allocator>::size_type removed = 0;
