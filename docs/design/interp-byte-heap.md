@@ -1161,7 +1161,10 @@ as null: the ABI's own collision). Filed: #2408 (static zero-init lost for
 a byte class with a user constructor), #2409 (`new T(forward<U>(u))` with
 a pointer glvalue), #2410 (`int B::** h` declares nothing), #2411
 (`__builtin_bit_cast` to a member pointer type); #780 gained the STRICT
-form.
+form. Rebased onto a5682aa3, whose array-initialisation validator
+rejects an element converted from a base's member pointer (#2412): the
+two array checks of `target_t7c2_member_pointer_conversions` (62, 80) are
+`t7c2_member_pointer_array_init`, skipped on #2412.
 
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 

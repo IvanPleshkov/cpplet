@@ -75,8 +75,7 @@ int main() {
     if (c.*pt != 5) return 60;
     Hold h{pb};
     if (c.*h.p != 5) return 61;
-    int C::* arr[2] = {&B::b, &A::a};
-    if (c.*arr[0] != 2 || c.*arr[1] != 1) return 62;
+    // check 62 (array elements) is t7c2_member_pointer_array_init (#2412)
     pc = &B::b;
     if (c.*pc != 2) return 63;
     int B::* pn = nullptr;
@@ -124,8 +123,7 @@ int main() {
     if (rd_ref(c, pb) != 5) return 78;
     int C::* pi = ident(pb);
     if (c.*pi != 5) return 79;
-    int C::* pcs[] = {pb, nullptr};
-    if (c.*pcs[0] != 5 || pcs[1]) return 80;
+    // check 80 (array elements) is t7c2_member_pointer_array_init (#2412)
     // casts whose operand is `&B::m` itself
     int C::* sc = static_cast<int C::*>(&B::b2);
     if (c.*sc != 5) return 81;

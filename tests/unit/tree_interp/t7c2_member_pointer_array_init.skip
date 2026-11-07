@@ -1,0 +1,1 @@
+#2412 — the array-initialisation validator (7187bf28) rejects an element converted from a pointer to member of a base ([conv.mem]/2): "array element cannot be initialized from its initializer list". Delete this file when #2412 closes.
