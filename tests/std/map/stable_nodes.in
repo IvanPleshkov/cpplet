@@ -1,0 +1,37 @@
+#include <map>
+#include <utility>
+int main() {
+    std::map<int, int> m;
+    std::map<int, int>::iterator saved[32];
+    const int* addresses[32] = {};
+    for (int i = 0; i < 32; ++i) {
+        int k = (i * 13) % 32;
+        auto r = m.emplace(k, 100 + k);
+        saved[k] = r.first;
+        addresses[k] = &r.first->second;
+        for (int j = 0; j < 32; ++j)
+            if (addresses[j] && (saved[j]->first != j || saved[j]->second != 100+j || &saved[j]->second != addresses[j])) return 1;
+    }
+    for (int k = 0; k < 32; k += 3) {
+        auto next = saved[k]; ++next;
+        if (m.erase(saved[k]) != next) return 2;
+        addresses[k] = nullptr;
+        for (int j = 0; j < 32; ++j)
+            if (addresses[j] && (saved[j]->second != 100+j || &saved[j]->second != addresses[j])) return 3;
+    }
+    const std::map<int, int>& cm = m;
+    std::map<int, int>::const_iterator cit = saved[1];
+    if (cit != saved[1] || saved[1] != cit || &cit->second != addresses[1]) return 4;
+    if (cm.begin()->first != 1 || cm.rbegin()->first != 31) return 5;
+    std::map<int, int> copy(m);
+    copy.at(1) = -1;
+    if (m.at(1) != 101) return 6;
+    std::map<int, int> moved(std::move(m));
+    auto tail = saved[31]; ++tail;
+    if (tail != moved.end() || !m.empty()) return 7;
+    m.emplace(99, 99);
+    moved.swap(m);
+    tail = saved[31]; ++tail;
+    if (tail != m.end() || saved[1]->second != 101 || &saved[1]->second != addresses[1]) return 8;
+    return 42;
+}

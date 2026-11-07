@@ -314,12 +314,14 @@ public:
     // https://en.cppreference.com/w/cpp/iterator/reverse_iterator/base
     constexpr Iterator base() const { return current; }
     constexpr reference operator*() const { auto t = current; return *--t; }
-    // Per [reverse.iter.elem]: address of the pointed-to element
-    // (one before `current`). For pointer iterators this collapses
-    // to `current - 1`. `rb->m` doesn't currently invoke this op
-    // through cpplet's lookup — the body lands but is unreachable
-    // through `->` member syntax. Direct `(*rb).m` works.
-    constexpr pointer operator->() const { return current - 1; }
+    // [reverse.iter.elem]: obtain the pointer from the decremented
+    // iterator; bidirectional node iterators have no subtraction.
+    constexpr pointer operator->() const {
+        auto t = current;
+        --t;
+        if constexpr (__is_pointer(Iterator)) return t;
+        else return t.operator->();
+    }
     constexpr reverse_iterator& operator++() { --current; return *this; }
     constexpr reverse_iterator operator++(int) { auto t = *this; --current; return t; }
     constexpr reverse_iterator& operator--() { ++current; return *this; }

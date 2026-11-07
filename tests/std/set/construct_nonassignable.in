@@ -1,0 +1,33 @@
+#include <set>
+#include <utility>
+struct NA {
+    int v;
+    NA(int x) : v(x) {}
+    NA(const NA&) = default;
+    NA& operator=(const NA&) = delete;
+    bool operator<(const NA& o) const { return v < o.v; }
+};
+struct Immovable {
+    int v;
+    explicit Immovable(int x) : v(x) {}
+    Immovable(const Immovable&) = delete;
+    Immovable(Immovable&&) = delete;
+    Immovable& operator=(const Immovable&) = delete;
+    bool operator<(const Immovable& o) const { return v < o.v; }
+};
+int main() {
+    std::set<NA> s;
+    auto a = s.insert(NA(5));
+    s.insert(NA(1)); s.insert(NA(7)); s.insert(NA(3));
+    if (a.first->v != 5 || s.size() != 4 || s.begin()->v != 1) return 1;
+    s.erase(s.find(NA(3)));
+    if (a.first->v != 5 || s.size() != 3) return 2;
+    std::set<Immovable> im;
+    auto r = im.emplace(4);
+    im.emplace(1); im.emplace(7);
+    if (r.first->v != 4 || im.size() != 3) return 3;
+    std::multiset<NA> m;
+    auto old = m.insert(NA(2)); m.insert(NA(2)); m.insert(NA(1));
+    if (old->v != 2 || m.count(NA(2)) != 2) return 4;
+    return 42;
+}

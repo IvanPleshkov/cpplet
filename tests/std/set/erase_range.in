@@ -1,0 +1,15 @@
+#include <set>
+int main() {
+    std::set<int> s{1,2,3,4,5};
+    auto last = s.find(4);
+    if (s.erase(s.find(2), last) != last || s.size() != 3 || *last != 4) return 1;
+    if (s.erase(s.begin(), s.begin()) != s.begin()) return 2;
+    if (s.erase(last, s.end()) != s.end() || s.size() != 1) return 3;
+    if (s.erase(s.begin(), s.end()) != s.end() || !s.empty()) return 4;
+    if (s.erase(s.begin(), s.end()) != s.end()) return 5;
+    std::multiset<int> m{1,2,2,3,4};
+    auto keep = m.find(4);
+    if (m.erase(m.lower_bound(2), keep) != keep || m.size() != 2 || *keep != 4) return 6;
+    if (m.erase(m.begin(), m.end()) != m.end() || !m.empty()) return 7;
+    return 42;
+}

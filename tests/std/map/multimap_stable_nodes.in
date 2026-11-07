@@ -1,0 +1,27 @@
+#include <map>
+#include <utility>
+int main() {
+    std::multimap<int, int> m;
+    auto a = m.emplace(2, 20);
+    auto b = m.emplace(2, 21);
+    const int* pa = &a->second;
+    const int* pb = &b->second;
+    for (int i = 0; i < 24; ++i) m.emplace(i, i*10);
+    if (a->second != 20 || b->second != 21 || &a->second != pa || &b->second != pb) return 1;
+    auto next = a; ++next;
+    if (next != b) return 2;
+    auto before = m.emplace_hint(a, 2, 19);
+    next = before; ++next;
+    if (next != a) return 3;
+    m.erase(1); m.erase(3); m.erase(9); m.erase(12);
+    if (a->second != 20 || b->second != 21 || &a->second != pa || &b->second != pb) return 4;
+    if (m.erase(a) != b || b->second != 21 || &b->second != pb) return 5;
+    std::multimap<int, int> copy(m);
+    copy.erase(2);
+    if (m.count(2) != 3) return 6;
+    std::multimap<int, int> moved(std::move(m));
+    if (!m.empty() || b->second != 21 || &b->second != pb) return 7;
+    auto last = moved.end(); --last;
+    if (last->first != 23) return 8;
+    return 42;
+}

@@ -1,0 +1,302 @@
+#pragma once
+
+#include "cstddef"
+#include "iterator"
+#include "utility"
+
+namespace std {
+
+// Shared AVL storage for the four ordered associative containers. Values
+// never move between nodes: rotations and erasure only change links.
+// The header has no Value, so empty containers require no default ctor.
+struct __ordered_link {
+    __ordered_link* parent;
+    __ordered_link* left;
+    __ordered_link* right;
+    __ordered_link* prev;
+    __ordered_link* next;
+    int height;
+    __ordered_link() : parent(nullptr), left(nullptr), right(nullptr),
+        prev(this), next(this), height(0) {}
+};
+
+template<class Value>
+struct __ordered_node : __ordered_link {
+    Value value;
+    template<class... Args> explicit __ordered_node(Args&&... args)
+        : __ordered_link(), value(static_cast<Args&&>(args)...) { height = 1; }
+};
+
+template<class Value>
+class __ordered_iterator {
+public:
+    __ordered_link* _node;
+    using value_type = Value;
+    using reference = Value&;
+    using pointer = Value*;
+    using difference_type = ptrdiff_t;
+    using iterator_category = bidirectional_iterator_tag;
+    __ordered_iterator() : _node(nullptr) {}
+    explicit __ordered_iterator(__ordered_link* p) : _node(p) {}
+    reference operator*() const { return static_cast<__ordered_node<Value>*>(_node)->value; }
+    pointer operator->() const { return &static_cast<__ordered_node<Value>*>(_node)->value; }
+    __ordered_iterator& operator++() { _node = _node->next; return *this; }
+    __ordered_iterator operator++(int) { auto old = *this; ++*this; return old; }
+    __ordered_iterator& operator--() { _node = _node->prev; return *this; }
+    __ordered_iterator operator--(int) { auto old = *this; --*this; return old; }
+};
+
+template<class Value>
+class __ordered_const_iterator {
+public:
+    __ordered_link* _node;
+    using value_type = Value;
+    using reference = const Value&;
+    using pointer = const Value*;
+    using difference_type = ptrdiff_t;
+    using iterator_category = bidirectional_iterator_tag;
+    __ordered_const_iterator() : _node(nullptr) {}
+    explicit __ordered_const_iterator(__ordered_link* p) : _node(p) {}
+    __ordered_const_iterator(const __ordered_iterator<Value>& p) : _node(p._node) {}
+    reference operator*() const { return static_cast<__ordered_node<Value>*>(_node)->value; }
+    pointer operator->() const { return &static_cast<__ordered_node<Value>*>(_node)->value; }
+    __ordered_const_iterator& operator++() { _node = _node->next; return *this; }
+    __ordered_const_iterator operator++(int) { auto old = *this; ++*this; return old; }
+    __ordered_const_iterator& operator--() { _node = _node->prev; return *this; }
+    __ordered_const_iterator operator--(int) { auto old = *this; --*this; return old; }
+};
+template<class V> bool operator==(const __ordered_iterator<V>& a, const __ordered_iterator<V>& b) { return a._node == b._node; }
+template<class V> bool operator!=(const __ordered_iterator<V>& a, const __ordered_iterator<V>& b) { return a._node != b._node; }
+template<class V> bool operator==(const __ordered_iterator<V>& a, const __ordered_const_iterator<V>& b) { return a._node == b._node; }
+template<class V> bool operator!=(const __ordered_iterator<V>& a, const __ordered_const_iterator<V>& b) { return a._node != b._node; }
+template<class V> bool operator==(const __ordered_const_iterator<V>& a, const __ordered_iterator<V>& b) { return a._node == b._node; }
+template<class V> bool operator!=(const __ordered_const_iterator<V>& a, const __ordered_iterator<V>& b) { return a._node != b._node; }
+template<class V> bool operator==(const __ordered_const_iterator<V>& a, const __ordered_const_iterator<V>& b) { return a._node == b._node; }
+template<class V> bool operator!=(const __ordered_const_iterator<V>& a, const __ordered_const_iterator<V>& b) { return a._node != b._node; }
+
+template<class Key> struct __ordered_identity {
+    const Key& operator()(const Key& v) const { return v; }
+};
+template<class Key, class T> struct __ordered_first {
+    const Key& operator()(const pair<const Key, T>& v) const { return v.first; }
+};
+
+template<class Key, class Value, class KeyOfValue, class Compare>
+class __ordered_tree {
+    using Link = __ordered_link;
+    using Node = __ordered_node<Value>;
+    Link _head;
+    size_t _size;
+    Compare _comp;
+
+    static int _height(Link* p) { return p ? p->height : 0; }
+    static void _update(Link* p) {
+        int l = _height(p->left), r = _height(p->right);
+        p->height = 1 + (l > r ? l : r);
+    }
+    void _replace(Link* old, Link* fresh) {
+        Link* parent = old->parent;
+        if (parent == &_head) _head.parent = fresh;
+        else if (parent->left == old) parent->left = fresh;
+        else parent->right = fresh;
+        if (fresh) fresh->parent = parent;
+    }
+    Link* _rotate_left(Link* p) {
+        Link* r = p->right;
+        p->right = r->left;
+        if (p->right) p->right->parent = p;
+        _replace(p, r);
+        r->left = p;
+        p->parent = r;
+        _update(p); _update(r);
+        return r;
+    }
+    Link* _rotate_right(Link* p) {
+        Link* l = p->left;
+        p->left = l->right;
+        if (p->left) p->left->parent = p;
+        _replace(p, l);
+        l->right = p;
+        p->parent = l;
+        _update(p); _update(l);
+        return l;
+    }
+    void _rebalance(Link* p) {
+        while (p != &_head) {
+            _update(p);
+            int balance = _height(p->left) - _height(p->right);
+            if (balance > 1) {
+                if (_height(p->left->left) < _height(p->left->right)) _rotate_left(p->left);
+                p = _rotate_right(p);
+            } else if (balance < -1) {
+                if (_height(p->right->right) < _height(p->right->left)) _rotate_right(p->right);
+                p = _rotate_left(p);
+            }
+            p = p->parent;
+        }
+    }
+    void _repair_header() {
+        if (_size == 0) {
+            _head.parent = nullptr;
+            _head.next = &_head;
+            _head.prev = &_head;
+        } else {
+            _head.parent->parent = &_head;
+            _head.next->prev = &_head;
+            _head.prev->next = &_head;
+        }
+    }
+    void _take(__ordered_tree& other) {
+        _head.parent = other._head.parent;
+        _head.next = other._head.next;
+        _head.prev = other._head.prev;
+        _size = other._size;
+        _repair_header();
+        other._size = 0;
+        other._repair_header();
+    }
+public:
+    __ordered_tree() : _head(), _size(0), _comp() {}
+    explicit __ordered_tree(const Compare& c) : _head(), _size(0), _comp(c) {}
+    __ordered_tree(const __ordered_tree& other) : _head(), _size(0), _comp(other._comp) {
+        try {
+            for (Link* p = other._head.next; p != &other._head; p = p->next)
+                emplace_before(&_head, value(p));
+        } catch (...) { clear(); throw; }
+    }
+    __ordered_tree(__ordered_tree&& other)
+        : _head(), _size(0), _comp(static_cast<Compare&&>(other._comp)) { _take(other); }
+    __ordered_tree& operator=(const __ordered_tree& other) {
+        if (this != &other) { __ordered_tree copy(other); swap(copy); }
+        return *this;
+    }
+    __ordered_tree& operator=(__ordered_tree&& other) {
+        if (this != &other) {
+            clear();
+            _comp = static_cast<Compare&&>(other._comp);
+            _take(other);
+        }
+        return *this;
+    }
+    ~__ordered_tree() { clear(); }
+    void clear() noexcept {
+        Link* p = _head.next;
+        while (p != &_head) {
+            Link* next = p->next;
+            delete static_cast<Node*>(p);
+            p = next;
+        }
+        _size = 0;
+        _repair_header();
+    }
+    void swap(__ordered_tree& other) {
+        std::swap(_comp, other._comp);
+        std::swap(_head.parent, other._head.parent);
+        std::swap(_head.next, other._head.next);
+        std::swap(_head.prev, other._head.prev);
+        std::swap(_size, other._size);
+        _repair_header(); other._repair_header();
+    }
+    static Value& value(Link* p) { return static_cast<Node*>(p)->value; }
+    const Key& key(Link* p) const { return KeyOfValue()(value(p)); }
+    Compare key_comp() const { return _comp; }
+    bool less(const Key& a, const Key& b) const { return _comp(a, b); }
+    bool equivalent(const Key& a, const Key& b) const { return !_comp(a, b) && !_comp(b, a); }
+    size_t size() const { return _size; }
+    bool empty() const { return _size == 0; }
+    Link* begin_node() const { return _head.next; }
+    Link* end_node() const { return const_cast<Link*>(&_head); }
+    Link* lower_bound(const Key& k) const {
+        Link* p = _head.parent;
+        Link* found = end_node();
+        while (p) {
+            if (_comp(key(p), k)) p = p->right;
+            else { found = p; p = p->left; }
+        }
+        return found;
+    }
+    Link* upper_bound(const Key& k) const {
+        Link* p = _head.parent;
+        Link* found = end_node();
+        while (p) {
+            if (_comp(k, key(p))) { found = p; p = p->left; }
+            else p = p->right;
+        }
+        return found;
+    }
+    Link* find(const Key& k) const {
+        Link* p = lower_bound(k);
+        return p != end_node() && !_comp(k, key(p)) ? p : end_node();
+    }
+    // hint is a position immediately after the new element. Equivalent
+    // keys may be inserted before the hint, provided both neighbours fit.
+    Link* hinted_position(Link* hint, const Key& k) const {
+        if ((hint == end_node() || !_comp(key(hint), k))
+            && (hint->prev == end_node() || !_comp(k, key(hint->prev)))) return hint;
+        return upper_bound(k);
+    }
+    Link* _attach_before(Link* pos, Node* n) {
+        Link* parent = &_head;
+        if (!_head.parent) _head.parent = n;
+        else if (pos == &_head) { parent = _head.prev; parent->right = n; }
+        else if (!pos->left) { parent = pos; parent->left = n; }
+        else { parent = pos->prev; parent->right = n; }
+        n->parent = parent;
+        n->next = pos; n->prev = pos->prev;
+        pos->prev->next = n; pos->prev = n;
+        ++_size;
+        _rebalance(parent);
+        return n;
+    }
+    template<class... Args> Link* emplace_before(Link* pos, Args&&... args) {
+        return _attach_before(pos, new Node(static_cast<Args&&>(args)...));
+    }
+    template<class... Args> pair<Link*, bool> emplace_unique(Args&&... args) {
+        Node* n = new Node(static_cast<Args&&>(args)...);
+        Link* pos;
+        try {
+            pos = lower_bound(key(n));
+            if (pos != end_node() && equivalent(key(n), key(pos))) {
+                delete n;
+                return pair<Link*, bool>(pos, false);
+            }
+        } catch (...) { delete n; throw; }
+        return pair<Link*, bool>(_attach_before(pos, n), true);
+    }
+    template<class... Args> Link* emplace_multi(Link* hint, Args&&... args) {
+        Node* n = new Node(static_cast<Args&&>(args)...);
+        Link* pos;
+        try { pos = hint ? hinted_position(hint, key(n)) : upper_bound(key(n)); }
+        catch (...) { delete n; throw; }
+        return _attach_before(pos, n);
+    }
+    Link* erase(Link* p) {
+        Link* next = p->next;
+        Link* repair;
+        if (!p->left || !p->right) {
+            repair = p->parent;
+            _replace(p, p->left ? p->left : p->right);
+        } else {
+            Link* successor = p->next;
+            if (successor->parent == p) repair = successor;
+            else {
+                repair = successor->parent;
+                _replace(successor, successor->right);
+                successor->right = p->right;
+                successor->right->parent = successor;
+            }
+            _replace(p, successor);
+            successor->left = p->left;
+            successor->left->parent = successor;
+            successor->height = p->height;
+        }
+        p->prev->next = p->next;
+        p->next->prev = p->prev;
+        --_size;
+        delete static_cast<Node*>(p);
+        _rebalance(repair);
+        return next;
+    }
+};
+
+} // namespace std

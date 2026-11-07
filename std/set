@@ -8,195 +8,115 @@
 #include "compare"
 #include "functional"
 #include "utility"
-#include "vector"
+#include "__ordered_tree"
 #include "memory_resource"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/container/set
 //
-// Sorted-vector implementation. Spec describes set as a node-based
-// container with O(log n) all ops via a self-balancing BST (red-
-// black tree in practice). cpplet's pragmatic impl keeps the
-// elements in a sorted `vector<Key>` instead: find / lower_bound /
-// upper_bound stay O(log n) (binary search); insert / erase degrade
-// to O(n) due to shifting. Iteration is still O(n) and stable, the
-// public API matches spec except for iterator invalidation
-// (vector reallocs may invalidate pointers; user code should treat
-// any insert/erase as potentially invalidating).
+// Node-based AVL storage: logarithmic lookup and insertion, stable
+// iterators/references, and no assignment requirement on element types.
 template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class set {
-    vector<Key> _data;
-    Compare _comp;
+    using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare>;
+    Tree _tree;
 public:
     using key_type = Key;
     using value_type = Key;
     using key_compare = Compare;
     using value_compare = Compare;
     using allocator_type = Allocator;
-    using pointer = typename allocator_traits<Allocator>::pointer;
-    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
     using reference = value_type&;
     using const_reference = const value_type&;
+    using pointer = typename allocator_traits<Allocator>::pointer;
+    using const_pointer = typename allocator_traits<Allocator>::const_pointer;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
-    using iterator = const Key*;
-    using const_iterator = const Key*;
+    using iterator = __ordered_const_iterator<Key>;
+    using const_iterator = iterator;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
-
-    set() : _data(), _comp() {}
-    explicit set(const Compare& c, const Allocator& = Allocator()) : _data(), _comp(c) {}
-    explicit set(const Allocator&) : _data(), _comp() {}
-    set(const set& other) : _data(other._data), _comp(other._comp) {}
-    set(set&& other) noexcept : _data(static_cast<vector<Key>&&>(other._data)), _comp(other._comp) {}
-    set(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator())
-        : _data(), _comp(c) {
-        const Key* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    set() : _tree() {}
+    explicit set(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
+    explicit set(const Allocator&) : _tree() {}
+    set(const set& o) : _tree(o._tree) {}
+    set(set&& o) : _tree(static_cast<Tree&&>(o._tree)) {}
+    set(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+        insert(il.begin(), il.end());
     }
-    template<class InputIt> set(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator())
-        : _data(), _comp(c) {
-        while (first != last) { insert(*first); ++first; }
+    template<class InputIt> set(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+        insert(first, last);
     }
     ~set() {}
-
-    set& operator=(const set& other) {
-        if (this == &other) return *this;
-        _data = other._data;
-        _comp = other._comp;
-        return *this;
-    }
-    set& operator=(set&& other) noexcept {
-        _data = static_cast<vector<Key>&&>(other._data);
-        _comp = other._comp;
-        return *this;
-    }
-    set& operator=(initializer_list<Key> il) {
-        clear();
-        const Key* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
-        return *this;
-    }
+    set& operator=(const set& o) { _tree = o._tree; return *this; }
+    set& operator=(set&& o) { _tree = static_cast<Tree&&>(o._tree); return *this; }
     allocator_type get_allocator() const noexcept { return Allocator(); }
-
-    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
-    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
-    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
-    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    iterator begin() noexcept { return iterator(_tree.begin_node()); }
+    const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
+    iterator end() noexcept { return iterator(_tree.end_node()); }
+    const_iterator end() const noexcept { return const_iterator(_tree.end_node()); }
+    const_iterator cbegin() const noexcept { return begin(); }
+    const_iterator cend() const noexcept { return end(); }
     reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
     const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
     reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
     const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
-    const_iterator cbegin() const noexcept { return begin(); }
-    const_iterator cend() const noexcept { return end(); }
     const_reverse_iterator crbegin() const noexcept { return rbegin(); }
     const_reverse_iterator crend() const noexcept { return rend(); }
-
-    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
-    size_type size() const noexcept { return _data.size(); }
-    size_type max_size() const noexcept { return size_type(-1) / sizeof(Key); }
-
-    // Binary search: returns index where key could be inserted to
-    // maintain sort. If key already present, returns its index.
-    size_t _bsearch(const Key& key) const {
-        size_t lo = 0, hi = _data.size();
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (_comp(_data[mid], key)) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
+    bool empty() const noexcept { return _tree.empty(); }
+    size_type size() const noexcept { return _tree.size(); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<Key>); }
+    template<class U> pair<iterator, bool> _insert(U&& v) {
+        auto pos = _tree.lower_bound(v);
+        if (pos != _tree.end_node() && _tree.equivalent(v, _tree.key(pos)))
+            return pair<iterator, bool>(iterator(pos), false);
+        return pair<iterator, bool>(iterator(_tree.emplace_before(pos, static_cast<U&&>(v))), true);
     }
-
-    pair<iterator, bool> insert(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) {
-            // Already present (equivalent: !comp(a,b) && !comp(b,a)).
-            return pair<iterator, bool>(&_data[0] + idx, false);
-        }
-        // Insert at idx by appending + shifting. vector::insert(it, v)
-        // exists but picker has trouble with iterator-pos overloads.
-        _data.push_back(v);
-        for (size_t i = _data.size() - 1; i > idx; --i) {
-            _data[i] = _data[i - 1];
-        }
-        _data[idx] = v;
-        return pair<iterator, bool>(&_data[0] + idx, true);
-    }
-    pair<iterator, bool> insert(Key&& v) { return insert(static_cast<const Key&>(v)); }
+    pair<iterator, bool> insert(const Key& v) { return _insert(v); }
+    pair<iterator, bool> insert(Key&& v) { return _insert(static_cast<Key&&>(v)); }
     iterator insert(const_iterator, const Key& v) { return insert(v).first; }
-    iterator insert(const_iterator, Key&& v) { return insert(static_cast<const Key&>(v)).first; }
+    iterator insert(const_iterator, Key&& v) { return insert(static_cast<Key&&>(v)).first; }
+    template<class... Args> pair<iterator, bool> emplace(Args&&... args) {
+        auto r = _tree.emplace_unique(static_cast<Args&&>(args)...);
+        return pair<iterator, bool>(iterator(r.first), r.second);
+    }
+    template<class... Args> iterator emplace_hint(const_iterator, Args&&... args) {
+        return emplace(static_cast<Args&&>(args)...).first;
+    }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
-    void insert(initializer_list<Key> il) {
-        const Key* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    void insert(initializer_list<Key> il) { insert(il.begin(), il.end()); }
+    size_type erase(const Key& k) {
+        auto first = lower_bound(k), last = upper_bound(k);
+        size_type n = 0;
+        while (first != last) { first = erase(first); ++n; }
+        return n;
     }
-
-    size_type erase(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx >= _data.size() || _comp(v, _data[idx])) return 0;
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
-        _data.pop_back();
-        return 1;
+    iterator erase(const_iterator pos) { return iterator(_tree.erase(pos._node)); }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = erase(first);
+        return iterator(last._node);
     }
-    iterator erase(const_iterator pos) {
-        size_t idx = pos - &_data[0];
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
-        _data.pop_back();
-        // Past-the-last (and erase-to-empty) must return exactly what
-        // `end()` returns, or `it != c.end()` loops such as `erase_if`
-        // never terminate (#336). `end()` is nullptr on an empty
-        // container, so `&_data[0] + 0` is NOT a valid stand-in —
-        // it also reads an element that pop_back just released.
-        if (idx >= _data.size()) return end();
-        return &_data[0] + idx;
+    void clear() noexcept { _tree.clear(); }
+    void swap(set& other) { _tree.swap(other._tree); }
+    key_compare key_comp() const { return _tree.key_comp(); }
+    value_compare value_comp() const { return _tree.key_comp(); }
+    iterator find(const Key& k) { return iterator(_tree.find(k)); }
+    const_iterator find(const Key& k) const { return const_iterator(_tree.find(k)); }
+    size_type count(const Key& k) const {
+        size_type n = 0;
+        for (auto it = lower_bound(k), last = upper_bound(k); it != last; ++it) ++n;
+        return n;
     }
-    void clear() noexcept { _data.clear(); }
-    void swap(set& other) noexcept {
-        _data.swap(other._data);
-        Compare tc = _comp; _comp = other._comp; other._comp = tc;
-    }
-
-    key_compare key_comp() const { return _comp; }
-    value_compare value_comp() const { return _comp; }
-
-    iterator find(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
-        return end();
-    }
-    const_iterator find(const Key& v) const {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
-        return end();
-    }
-    size_type count(const Key& v) const { return find(v) != end() ? 1 : 0; }
-    bool contains(const Key& v) const { return find(v) != end(); }
-
-    iterator lower_bound(const Key& v) {
-        size_t idx = _bsearch(v);
-        return _data.size() ? &_data[0] + idx : nullptr;
-    }
-    const_iterator lower_bound(const Key& v) const {
-        size_t idx = _bsearch(v);
-        return _data.size() ? &_data[0] + idx : nullptr;
-    }
-    iterator upper_bound(const Key& v) {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
-        return _data.size() ? &_data[0] + idx : nullptr;
-    }
-    const_iterator upper_bound(const Key& v) const {
-        size_t idx = _bsearch(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) ++idx;
-        return _data.size() ? &_data[0] + idx : nullptr;
-    }
+    bool contains(const Key& k) const { return find(k) != end(); }
+    iterator lower_bound(const Key& k) { return iterator(_tree.lower_bound(k)); }
+    const_iterator lower_bound(const Key& k) const { return const_iterator(_tree.lower_bound(k)); }
+    iterator upper_bound(const Key& k) { return iterator(_tree.upper_bound(k)); }
+    const_iterator upper_bound(const Key& k) const { return const_iterator(_tree.upper_bound(k)); }
+    pair<iterator, iterator> equal_range(const Key& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
+    pair<const_iterator, const_iterator> equal_range(const Key& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
 };
 
 // https://en.cppreference.com/w/cpp/container/set/deduction_guides
@@ -257,170 +177,109 @@ typename set<Key, Compare, Allocator>::size_type erase_if(set<Key, Compare, Allo
 
 // https://en.cppreference.com/w/cpp/container/multiset
 //
-// Sorted-vector duplicates-allowed companion to `std::set`. Same
-// strategy: `vector<Key>` kept sorted, O(log n) `find`/`count`,
-// O(n) `insert`/`erase` due to shifting. Equal keys are stored
-// contiguously in insertion order.
+// Equivalent-key companion, using the same stable node storage.
 template<class Key, class Compare = less<Key>, class Allocator = allocator<Key>>
 class multiset {
-    vector<Key> _data;
-    Compare _comp;
+    using Tree = __ordered_tree<Key, Key, __ordered_identity<Key>, Compare>;
+    Tree _tree;
 public:
     using key_type = Key;
     using value_type = Key;
     using key_compare = Compare;
     using value_compare = Compare;
     using allocator_type = Allocator;
-    using size_type = size_t;
-    using difference_type = ptrdiff_t;
     using reference = value_type&;
     using const_reference = const value_type&;
     using pointer = typename allocator_traits<Allocator>::pointer;
     using const_pointer = typename allocator_traits<Allocator>::const_pointer;
-    using iterator = const Key*;
-    using const_iterator = const Key*;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using iterator = __ordered_const_iterator<Key>;
+    using const_iterator = iterator;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
-
-    multiset() : _data(), _comp() {}
-    explicit multiset(const Compare& c, const Allocator& = Allocator()) : _data(), _comp(c) {}
-    multiset(const multiset& other) : _data(other._data), _comp(other._comp) {}
-    multiset(multiset&& other) noexcept
-        : _data(static_cast<vector<Key>&&>(other._data)), _comp(other._comp) {}
-    multiset(initializer_list<value_type> il, const Compare& c = Compare(), const Allocator& = Allocator())
-        : _data(), _comp(c) {
-        const Key* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    multiset() : _tree() {}
+    explicit multiset(const Compare& c, const Allocator& = Allocator()) : _tree(c) {}
+    explicit multiset(const Allocator&) : _tree() {}
+    multiset(const multiset& o) : _tree(o._tree) {}
+    multiset(multiset&& o) : _tree(static_cast<Tree&&>(o._tree)) {}
+    multiset(initializer_list<Key> il, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+        insert(il.begin(), il.end());
+    }
+    template<class InputIt> multiset(InputIt first, InputIt last, const Compare& c = Compare(), const Allocator& = Allocator()) : _tree(c) {
+        insert(first, last);
     }
     ~multiset() {}
-
-    multiset& operator=(const multiset& other) {
-        if (this == &other) return *this;
-        _data = other._data;
-        _comp = other._comp;
-        return *this;
-    }
-    multiset& operator=(multiset&& other) noexcept {
-        _data = static_cast<vector<Key>&&>(other._data);
-        _comp = other._comp;
-        return *this;
-    }
+    multiset& operator=(const multiset& o) { _tree = o._tree; return *this; }
+    multiset& operator=(multiset&& o) { _tree = static_cast<Tree&&>(o._tree); return *this; }
     allocator_type get_allocator() const noexcept { return Allocator(); }
-
-    iterator begin() noexcept { return _data.size() ? &_data[0] : nullptr; }
-    const_iterator begin() const noexcept { return _data.size() ? &_data[0] : nullptr; }
-    iterator end() noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
-    const_iterator end() const noexcept { return _data.size() ? &_data[0] + _data.size() : nullptr; }
+    iterator begin() noexcept { return iterator(_tree.begin_node()); }
+    const_iterator begin() const noexcept { return const_iterator(_tree.begin_node()); }
+    iterator end() noexcept { return iterator(_tree.end_node()); }
+    const_iterator end() const noexcept { return const_iterator(_tree.end_node()); }
     const_iterator cbegin() const noexcept { return begin(); }
     const_iterator cend() const noexcept { return end(); }
-
-    [[nodiscard]] bool empty() const noexcept { return _data.empty(); }
-    size_type size() const noexcept { return _data.size(); }
-    size_type max_size() const noexcept { return size_type(-1) / sizeof(Key); }
-
-    // Lower-bound binary search.
-    size_t _lower_bound_idx(const Key& key) const {
-        size_t lo = 0, hi = _data.size();
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (_comp(_data[mid], key)) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    const_reverse_iterator crbegin() const noexcept { return rbegin(); }
+    const_reverse_iterator crend() const noexcept { return rend(); }
+    bool empty() const noexcept { return _tree.empty(); }
+    size_type size() const noexcept { return _tree.size(); }
+    size_type max_size() const noexcept { return size_type(-1) / sizeof(__ordered_node<Key>); }
+    template<class U> iterator _insert(U&& v) {
+        auto pos = _tree.upper_bound(v);
+        return iterator(_tree.emplace_before(pos, static_cast<U&&>(v)));
     }
-    size_t _upper_bound_idx(const Key& key) const {
-        size_t lo = 0, hi = _data.size();
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (_comp(key, _data[mid])) hi = mid;
-            else lo = mid + 1;
-        }
-        return lo;
+    iterator insert(const Key& v) { return _insert(v); }
+    iterator insert(Key&& v) { return _insert(static_cast<Key&&>(v)); }
+    iterator insert(const_iterator hint, const Key& v) {
+        return iterator(_tree.emplace_before(_tree.hinted_position(hint._node, v), v));
     }
-
-    // Insert at upper_bound so equal keys retain insertion order.
-    iterator insert(const Key& v) {
-        size_t idx = _upper_bound_idx(v);
-        _data.push_back(v);
-        for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = v;
-        return &_data[0] + idx;
+    iterator insert(const_iterator hint, Key&& v) {
+        auto pos = _tree.hinted_position(hint._node, v);
+        return iterator(_tree.emplace_before(pos, static_cast<Key&&>(v)));
     }
-    iterator insert(Key&& v) { return insert(static_cast<const Key&>(v)); }
-    // Hinted forms. The hint is advisory ([associative.reqmts]); here
-    // it is discarded because a multiset stores bare keys — equivalent
-    // elements are indistinguishable, so the position within a run of
-    // equal keys is not observable (unlike multimap, whose hinted
-    // insert does honour the position because the mapped values
-    // differ). Same policy as `set`.
-    iterator insert(const_iterator, const Key& v) { return insert(v); }
-    iterator insert(const_iterator, Key&& v) { return insert(static_cast<const Key&>(v)); }
+    template<class... Args> iterator emplace(Args&&... args) {
+        return iterator(_tree.emplace_multi(nullptr, static_cast<Args&&>(args)...));
+    }
+    template<class... Args> iterator emplace_hint(const_iterator hint, Args&&... args) {
+        return iterator(_tree.emplace_multi(hint._node, static_cast<Args&&>(args)...));
+    }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
-    void insert(initializer_list<value_type> il) {
-        const Key* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    void insert(initializer_list<Key> il) { insert(il.begin(), il.end()); }
+    size_type erase(const Key& k) {
+        auto first = lower_bound(k), last = upper_bound(k);
+        size_type n = 0;
+        while (first != last) { first = erase(first); ++n; }
+        return n;
     }
-
-    // erase(key) removes ALL occurrences and returns the count.
-    size_type erase(const Key& v) {
-        size_t lo = _lower_bound_idx(v);
-        size_t hi = _upper_bound_idx(v);
-        if (lo >= hi) return 0;
-        size_type removed = hi - lo;
-        for (size_t i = lo; i + removed < _data.size(); ++i) {
-            _data[i] = _data[i + removed];
-        }
-        for (size_t k = 0; k < removed; ++k) _data.pop_back();
-        return removed;
+    iterator erase(const_iterator pos) { return iterator(_tree.erase(pos._node)); }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = erase(first);
+        return iterator(last._node);
     }
-    iterator erase(const_iterator pos) {
-        size_t idx = pos - &_data[0];
-        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
-        _data.pop_back();
-        // Same end()-agreement rule as set::erase above (#336).
-        if (idx >= _data.size()) return end();
-        return &_data[0] + idx;
+    void clear() noexcept { _tree.clear(); }
+    void swap(multiset& other) { _tree.swap(other._tree); }
+    key_compare key_comp() const { return _tree.key_comp(); }
+    value_compare value_comp() const { return _tree.key_comp(); }
+    iterator find(const Key& k) { return iterator(_tree.find(k)); }
+    const_iterator find(const Key& k) const { return const_iterator(_tree.find(k)); }
+    size_type count(const Key& k) const {
+        size_type n = 0;
+        for (auto it = lower_bound(k), last = upper_bound(k); it != last; ++it) ++n;
+        return n;
     }
-    void clear() noexcept { _data.clear(); }
-    void swap(multiset& other) noexcept {
-        _data.swap(other._data);
-        Compare tc = _comp; _comp = other._comp; other._comp = tc;
-    }
-
-    key_compare key_comp() const { return _comp; }
-    value_compare value_comp() const { return _comp; }
-
-    iterator find(const Key& v) {
-        size_t idx = _lower_bound_idx(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
-        return end();
-    }
-    const_iterator find(const Key& v) const {
-        size_t idx = _lower_bound_idx(v);
-        if (idx < _data.size() && !_comp(v, _data[idx])) return &_data[0] + idx;
-        return end();
-    }
-    // Multiset count returns the actual number of occurrences.
-    size_type count(const Key& v) const {
-        return _upper_bound_idx(v) - _lower_bound_idx(v);
-    }
-    bool contains(const Key& v) const { return find(v) != end(); }
-    iterator lower_bound(const Key& v) {
-        return _data.size() ? &_data[0] + _lower_bound_idx(v) : nullptr;
-    }
-    const_iterator lower_bound(const Key& v) const {
-        return _data.size() ? &_data[0] + _lower_bound_idx(v) : nullptr;
-    }
-    iterator upper_bound(const Key& v) {
-        return _data.size() ? &_data[0] + _upper_bound_idx(v) : nullptr;
-    }
-    const_iterator upper_bound(const Key& v) const {
-        return _data.size() ? &_data[0] + _upper_bound_idx(v) : nullptr;
-    }
+    bool contains(const Key& k) const { return find(k) != end(); }
+    iterator lower_bound(const Key& k) { return iterator(_tree.lower_bound(k)); }
+    const_iterator lower_bound(const Key& k) const { return const_iterator(_tree.lower_bound(k)); }
+    iterator upper_bound(const Key& k) { return iterator(_tree.upper_bound(k)); }
+    const_iterator upper_bound(const Key& k) const { return const_iterator(_tree.upper_bound(k)); }
+    pair<iterator, iterator> equal_range(const Key& k) { return pair<iterator, iterator>(lower_bound(k), upper_bound(k)); }
+    pair<const_iterator, const_iterator> equal_range(const Key& k) const { return pair<const_iterator, const_iterator>(lower_bound(k), upper_bound(k)); }
 };
 
 // https://en.cppreference.com/w/cpp/container/multiset/deduction_guides

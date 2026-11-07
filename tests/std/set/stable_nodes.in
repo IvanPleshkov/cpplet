@@ -1,0 +1,50 @@
+#include <set>
+#include <utility>
+int calls = 0;
+struct Compare { bool operator()(int a, int b) const { ++calls; return a < b; } };
+int main() {
+    std::set<int, Compare> s;
+    std::set<int, Compare>::iterator saved[64];
+    const int* addresses[64] = {};
+    for (int i = 0; i < 64; ++i) {
+        int k = (i * 17) % 64;
+        auto r = s.insert(k);
+        saved[k] = r.first;
+        addresses[k] = &*r.first;
+        for (int j = 0; j < 64; ++j)
+            if (addresses[j] && (*saved[j] != j || &*saved[j] != addresses[j])) return 1;
+    }
+    if (calls > 2000) return 2;
+    for (int k = 0; k < 64; k += 3) {
+        auto next = saved[k]; ++next;
+        if (s.erase(saved[k]) != next) return 3;
+        addresses[k] = nullptr;
+        for (int j = 0; j < 64; ++j)
+            if (addresses[j] && (*saved[j] != j || &*saved[j] != addresses[j])) return 4;
+    }
+    int prev = -1;
+    for (auto it = s.begin(); it != s.end(); ++it) {
+        if (*it <= prev || *it % 3 == 0) return 5;
+        prev = *it;
+    }
+    auto last = s.end(); --last;
+    if (*last != 62 || *s.rbegin() != 62) return 6;
+    std::set<int, Compare> copied(s);
+    copied.erase(1);
+    if (!s.count(1) || copied.count(1)) return 7;
+    std::set<int, Compare> moved(std::move(s));
+    if (!s.empty() || *saved[1] != 1 || &*saved[1] != addresses[1]) return 8;
+    auto tail = saved[62]; ++tail;
+    if (tail != moved.end()) return 9;
+    s.insert(99);
+    moved.swap(s);
+    if (*saved[1] != 1 || s.count(99) || !moved.count(99)) return 10;
+    tail = saved[62]; ++tail;
+    if (tail != s.end()) return 11;
+    std::set<int, Compare> empty;
+    empty.swap(s);
+    if (!s.empty() || *saved[1] != 1) return 12;
+    tail = saved[62]; ++tail;
+    if (tail != empty.end()) return 13;
+    return 42;
+}

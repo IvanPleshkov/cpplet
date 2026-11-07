@@ -1,0 +1,53 @@
+#include <set>
+#include <utility>
+struct Value {
+    static inline int live=0;
+    static inline int copies=-1;
+    int key;
+    explicit Value(int k):key(k) { ++live; }
+    Value(const Value& v):key(v.key) {
+        if(copies==0) throw 1;
+        if(copies>0) --copies;
+        ++live;
+    }
+    ~Value() { --live; }
+};
+struct Compare {
+    static inline bool fail=false;
+    bool reverse;
+    explicit Compare(bool r=false):reverse(r) {}
+    bool operator()(const Value& a,const Value& b) const {
+        if(fail) throw 2;
+        return reverse ? a.key>b.key : a.key<b.key;
+    }
+};
+int main() {
+    {
+        std::set<Value,Compare> s(Compare(true));
+        s.emplace(1); s.emplace(3); s.emplace(2);
+        if(Value::live!=3 || s.begin()->key!=3) return 1;
+        s.emplace(2);
+        if(Value::live!=3 || s.size()!=3) return 2;
+        Compare::fail=true;
+        bool caught=false;
+        try { s.emplace(4); } catch(int) { caught=true; }
+        Compare::fail=false;
+        if(!caught || Value::live!=3 || s.size()!=3) return 3;
+        Value::copies=1; caught=false;
+        try { std::set<Value,Compare> copy(s); } catch(int) { caught=true; }
+        Value::copies=-1;
+        if(!caught || Value::live!=3) return 4;
+        auto it=s.begin(); const Value* address=&*it;
+        std::set<Value,Compare> moved(std::move(s));
+        if(&*it!=address || moved.begin()!=it || !s.empty()) return 5;
+        std::set<Value,Compare> other;
+        other.swap(moved);
+        if(other.begin()!=it || !moved.empty() || !other.key_comp().reverse) return 6;
+        other.erase(it);
+        if(Value::live!=2) return 7;
+        other.clear();
+        if(Value::live!=0) return 8;
+    }
+    if(Value::live!=0) return 9;
+    return 42;
+}

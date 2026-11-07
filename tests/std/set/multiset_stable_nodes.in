@@ -1,0 +1,18 @@
+#include <set>
+struct Key { int v; int id; Key(int a,int b):v(a),id(b){} };
+struct Cmp { bool operator()(const Key& a,const Key& b) const { return a.v < b.v; } };
+int main() {
+    std::multiset<Key,Cmp> s;
+    auto a=s.emplace(2,20), b=s.emplace(2,21);
+    const Key* pa=&*a; const Key* pb=&*b;
+    for(int i=0;i<24;++i) s.emplace(i,i*10);
+    auto next=a; ++next;
+    if(next!=b || a->id!=20 || b->id!=21 || &*a!=pa || &*b!=pb) return 1;
+    auto before=s.emplace_hint(a,2,19);
+    next=before; ++next;
+    if(next!=a) return 2;
+    s.erase(Key(1,0)); s.erase(Key(3,0)); s.erase(Key(12,0));
+    if(a->id!=20 || b->id!=21 || &*a!=pa || &*b!=pb) return 3;
+    if(s.erase(a)!=b || b->id!=21) return 4;
+    return 42;
+}
