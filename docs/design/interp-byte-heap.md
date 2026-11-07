@@ -364,8 +364,26 @@ host cell (§1.11). What landed of the list below:
   that takes it. A store writes the class's data size
   (`class_data_size`, Itanium `dsize`: a base's tail padding may hold a
   derived member) and slices a derived value to its base (`store_class`);
-- the array cookie, member pointers through the ABI and the dynamic type
-  are T7c-2 / T7d.
+- the array cookie and the dynamic type are T7c-2d / T7d.
+
+**As landed in T7c-2a (2026-11-07): member pointers.** A pointer to
+member is the C++ ABI's bytes in memory (`CXXABI::encode_member_pointer`
+/ `decode_member_pointer`, the codec's `encode_member_ptr` /
+`decode_member_ptr`) and the decoded, ABI-neutral `MemberPtr` in a
+register (`{delta, word}`: a data member's byte offset, or a member
+function's code address and `this` adjustment; word 0 is null). It is a
+scalar of the byte model wherever it lives, so a trivially copyable class
+holding one is a byte class. `&C::m` is the member's offset in its
+DECLARING class; [conv.mem]/2 and its `static_cast` inverse are
+base_adjust `Convert`s that move the offset / adjustment by the base's
+offset. `o.*pm` is `object + offset` (a cell object: the member the
+layout puts at that offset with the pointer's member type), `(o.*pf)()`
+calls the function with `this + adj`. Zero-initialisation writes the
+ABI's null (Itanium −1 for a data member pointer) wherever an object is
+zeroed (`GuestMemory::null_member_ptrs`). A virtual member function is
+still the address of the function the pointer names and dispatches on the
+dynamic type at the call; its Itanium form (1 + the vtable offset) is
+designed in `target::MemberPointer::Virtual` and refused until T7d.
 
 - **Layout** is `target::CXXABI::layout(RecordShape)` (T4), the one engine
   `sizeof` and `offsetof` already ask: a field place is `object + field_
@@ -440,6 +458,8 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | an unadjusted derived ↔ base relabel of a byte pointer (an internal error) | `check_relabel`, `enter_field_bytes` | T7c-1 |
 | an unwritten bit-field read, also when a neighbour in the same byte was written | `decode_bits` / `decode_cells`: the field's own bits (per-bit init, `Block::partial`) | T7c-1 review r1 |
 | the padding of an aggregate-initialised object read (`P{1, 2}`); a member of `D d;` read with `D() = default` | the load (only zero-initialisation writes padding; `D d;` is default-initialisation) | T7c-1 review r1 |
+| a pointer to data member applied with a forged offset: outside the object's allocation, misaligned, or — on an object held as cells — no member of its type at that offset | `KMemPtrBase`: the step's `check_arith`, the load's alignment check; `enter_member_at_offset` | T7c-2a |
+| a call through a null pointer to member function, through bytes naming no function, or through the Virtual form before vtables exist | `KCallTarget` | T7c-2a |
 
 Not trapped yet: the end of a block-scope automatic object's lifetime —
 its bytes stay readable until the frame is released (#2389); the
@@ -1070,6 +1090,58 @@ replaced by the ABI's representation, end to end:
   (`&C::m` of an inherited member) turns Placeholders into values, never
   the reverse.
 
+**T7c-2a as landed (2026-11-07).** As planned (§1.7's T7c-2a paragraph,
+§1.9's two T7c-2a rows), with these additions found on the way:
+
+- `is_arith_type` (arith_conv.h) answered "arithmetic" for a pointer to
+  data member (its carrier kind is `Int`), so a conditional of two of them
+  took the usual arithmetic conversions' `long`; and a conditional of a
+  member pointer and `nullptr` took the `nullptr` arm's `void*`. Both take
+  the composite type now ([expr.cond]/7.3).
+- `f(args...)` with `f` a pointer to member (std::invoke's body for one,
+  #780) now traps naming it ("a pointer to member called as a function")
+  instead of "an indirect call through a null function pointer".
+- a null pointer constant that is the integer literal `0` (or `NULL`)
+  reaches a member pointer as the integer constant it spells; the #611
+  carrier read it as null by accident. base_adjust turns it into the null
+  member pointer at every edge (`null_member_pointer_constant`), a
+  comparison's included.
+- a cast TO a pointer to member is a `Convert` of its operand (a
+  `static_cast` stamped by base_adjust, `reinterpret_cast` / `const_cast`
+  a relabel), never a restamp of it, except `&C::f` for a member function
+  pointer, whose overload set the cast's type resolves ([over.over]):
+  base_adjust converts that `FuncAddr` from the class whose `this` the
+  function takes. `static_cast<int C::*>(0)` is null (a restamped literal
+  read as the member at offset 0).
+- a reference to a member pointer of one class bound to an lvalue of
+  another's (`int C::* const& r = pb;`) binds a converted temporary
+  ([dcl.init.ref]/5.4.2), as a reference to a class pointer does.
+- `U{}` of a union whose first member is a pointer to data member is null
+  by [dcl.init.aggr]/5.5 (clang: −1); g++ 13 zeroes the bytes, so the
+  target corpus checks `U()` only.
+
+Gates at fbc52b39 (base b522a462): unit 3951 passed / 0 failed / 11
+skipped through `cpplet-test`, plain and STRICT, and through `run-unit.sh`
+STRICT; std STRICT 1031 / 0 / 6; `target-oracle.sh` ok (79 corpus files:
+380 oracle compilations, 803 cpplet runs); the self-interp sweep 211 / 211
+clean, no timeout; the untyped ratchet 0 non-exempt; the ladder rc 0,
+`placeholders=6 concrete=1` on both, ladder-judge rc 0 with no gain and no
+new site; the ownership census unchanged in every `bad` count (parameter
+kinds 0, MaterializeInit 7 on both; `checked` grows with the landing's
+own code); `[key-stat]` instances = keys on every T7c-2a test and every std
+test using member pointers; every rung p1–p7, parser, tparser, scopes,
+resolve, instantiate, lower, execute, driver at 42 (execute 936 s / 3.69 GB
+vs base 922 s / 3.68 GB; driver 1237 s / 4.09 GB vs 1247 s / 4.08 GB, each
+pair run side by side). Callgrind (`--execute`, compile included): a
+member-pointer loop 1.85 G Ir vs 2.09 G, a general workload (vector of
+structs, sort, recursion) 152.0 G vs 173.3 G — the variant's destructor
+and `Ctrl`'s move became cheaper in the head's code generation (the
+`MemberPtr` alternative is trivial), not anything this landing does on
+purpose. Mutants: 24 of 24 killed (run/local/2300-t7c2/muts.py; M21 — the
+conditional's composite type — is equivalent, observable only through
+`typeid`, #2406). Filed: #2405 (a pointer-to-member NTTP defaulted to
+`nullptr`), #2406 (`typeid` of a member-pointer expression).
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
@@ -1277,3 +1349,22 @@ store is valid; the invalid `bool` is read); `class_conversion_indirect_
 nonconst_ref_diagnosed` (an ill-formed binding cpplet accepts) traps on
 the uninitialised byte it reads instead of a cell-shape mismatch;
 `il_ctor_new_expr`'s placement buffer is a `long double[8]` (#2386).
+
+### 4.3 T7c-2a as landed: the tests
+
+Same contract (42 or a `_diagnosed` trap; g++ and clang at -m64 and -m32
+agree on every positive test; the last column is base b522a462):
+
+| test | pins | base |
+|---|---|---|
+| `target_t7c2_member_pointer_bytes` | the bytes of a data member pointer (its offset; −1 null; offset 0 is not null) and of a member function pointer (`{ptr, adj}`, `adj` across a non-zero base); zero-initialisation writes −1 into a static, a member, an array element, a union's first member, `T{}`, `new T()`, `int C::* p{}`, a defaulted-ctor class; bytes written through a union or memcpy designate the member they name; a class holding member pointers copied as bytes | 1 (memcpy trapped) |
+| `target_t7c2_member_pointer_conversions` | #2329's two shapes; `&C::m` of an inherited member is an `int B::*`; every conversion edge (initialisation, argument, return, assignment, conditional, aggregate and array elements, comparison, `static_cast` back, a cast of `&B::m` itself, a reference bound to a converted temporary); member function pointers across a non-zero base; a virtual function through a converted pointer; member pointers held by a cell class, applied to bytes and to cells; a union member named by its type on a cell object | 51 |
+| `t7c2_member_pointer_templates` | NTTP member pointers, a deduced `T C::*`, `std::function` from `&M::add` / `&M::get`, `&N::x` of an inherited member | 1 (Placeholder) |
+| `t7c2_member_pointer_null_constants` | `0`, `NULL`, `nullptr`, a cast of `0`, `constexpr` / static member pointers, `static_assert` (a guard: the base passed it; an intermediate state of this landing trapped) | 42 |
+| `t7c2_ub_member_pointer_forged_offset_diagnosed` | a data member pointer forged to an offset outside the object's allocation | trap at memcpy (no bytes) |
+| `t7c2_ub_member_pointer_misaligned_offset_diagnosed` | forged to a misaligned offset inside the object | trap at memcpy |
+| `t7c2_ub_member_pointer_no_member_in_cell_diagnosed` | forged, applied to an object held as cells: no member of its type there | trap at memcpy |
+| `t7c2_ub_member_function_pointer_forged_diagnosed` | a member function pointer whose `ptr` names no function | trap at memcpy |
+| `t7c2_ub_member_function_pointer_virtual_form_diagnosed` | an odd `ptr` (the Itanium virtual form) before vtables exist | trap at memcpy |
+| `t7c2_ub_null_member_function_pointer_call_diagnosed` | a call through a null member function pointer, named as such | "indirect call through null fn-ptr" |
+

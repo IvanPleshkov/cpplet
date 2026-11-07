@@ -551,6 +551,32 @@ no variant read today differs between the two x86 descriptions).
 reaches it from semantics, `module_->target.cxx_abi()` from the IR; there
 is still no default and no process-global target.
 
+**As landed (T7c-2a, the member-pointer encoding).** The sketch's
+`encode` / `decode` of a `MemberPtrValue` landed with its first consumer,
+the executor's member pointers (docs/design/interp-byte-heap.md §3
+T7c-2a), as
+
+```cpp
+struct MemberPointer {   // the decoded, ABI-neutral value
+    enum class Form : uint8_t { Null, Data, Function, Virtual };
+    Form form; int64_t offset; uint64_t code; int64_t vtable_offset; int64_t adjustment;
+};
+virtual bool encode_member_pointer(MemberKind, const MemberPointer&, uint8_t* out) const = 0;
+virtual bool decode_member_pointer(MemberKind, const uint8_t* in, MemberPointer&) const = 0;
+virtual bool member_pointer_null_is_zero(MemberKind) const = 0;
+```
+
+Deviations from the sketch: no `RecordShape` parameter (as
+`member_pointer_rep`: no ABI described here needs it; the Microsoft ABI
+adds it with its description); a non-virtual member function is named by
+its CODE ADDRESS, not a `Function*` (the ABI layer names nothing of the
+IR), and a virtual one by its slot's vtable OFFSET (the Itanium encoding's
+own unit), not a slot index; `member_pointer_null_is_zero` answers what
+zero-initialisation writes ([dcl.init.general]/6.1 — Itanium's null data
+member pointer is −1). The Virtual form is decoded (an odd `ptr`) and
+refused by encode until T7d emits vtables. 32-bit ARM's variant (the
+virtual flag in `adj`) is to be a parameter of `ItaniumCXXABI`.
+
 The neutral description, as the real algorithm needed it (deviations from
 the sketch, each deliberate):
 
