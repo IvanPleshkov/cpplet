@@ -3,6 +3,6 @@ Identifier "char" 3:7
 Punctuator "*" 3:11
 Identifier "s" 3:13
 Punctuator "=" 3:15
-StringLiteral "\"VALUE\"" 2:16
+StringLiteral "\"VALUE\"" 3:17
 Punctuator ";" 3:27
 EndOfFile "" 4:1

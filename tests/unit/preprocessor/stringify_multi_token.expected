@@ -3,6 +3,6 @@ Identifier "char" 2:7
 Punctuator "*" 2:11
 Identifier "s" 2:13
 Punctuator "=" 2:15
-StringLiteral "\"a + b * c\"" 1:16
+StringLiteral "\"a + b * c\"" 2:17
 Punctuator ";" 2:31
 EndOfFile "" 3:1

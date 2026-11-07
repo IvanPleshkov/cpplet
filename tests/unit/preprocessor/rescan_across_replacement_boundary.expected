@@ -1,10 +1,10 @@
 PreprocessingNumber "1" 7:3
-Identifier "f" 1:11
+Identifier "f" 8:1
 Punctuator "+" 8:3
 PreprocessingNumber "2" 8:5
 PreprocessingNumber "4" 9:7
 PreprocessingNumber "5" 10:7
-Identifier "self" 6:17
+Identifier "self" 11:1
 Punctuator "(" 11:8
 PreprocessingNumber "7" 11:9
 Punctuator ")" 11:10

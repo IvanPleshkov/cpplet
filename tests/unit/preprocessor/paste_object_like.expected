@@ -1,10 +1,10 @@
 Identifier "int" 3:1
-Identifier "foobar" 1:14
+Identifier "foobar" 3:5
 Punctuator "=" 3:10
 PreprocessingNumber "1" 3:12
 Punctuator ";" 3:13
 Identifier "int" 4:1
-Identifier "abc" 2:15
+Identifier "abc" 4:5
 Punctuator "=" 4:11
 PreprocessingNumber "2" 4:13
 Punctuator ";" 4:14

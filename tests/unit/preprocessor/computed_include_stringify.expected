@@ -1,6 +1,6 @@
 Identifier "int" 4:1
 Identifier "z" 4:5
 Punctuator "=" 4:7
-PreprocessingNumber "42" 1:22
+PreprocessingNumber "42" 4:9
 Punctuator ";" 4:21
 EndOfFile "" 5:1

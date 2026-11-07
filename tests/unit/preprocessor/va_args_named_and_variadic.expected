@@ -1,9 +1,9 @@
-Identifier "f" 1:25
-Punctuator "(" 1:26
+Identifier "f" 2:1
+Punctuator "(" 2:1
 PreprocessingNumber "1" 2:5
-Punctuator "," 1:32
+Punctuator "," 2:1
 Identifier "x" 2:8
 Punctuator "," 2:1
 Identifier "y" 2:11
-Punctuator ")" 1:45
+Punctuator ")" 2:1
 EndOfFile "" 3:1

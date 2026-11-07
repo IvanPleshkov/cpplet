@@ -2,13 +2,13 @@ Identifier "int" 10:1
 Identifier "spliced" 10:5
 Punctuator "=" 10:13
 PreprocessingNumber "1" 10:17
-Punctuator "+" 6:18
+Punctuator "+" 10:15
 PreprocessingNumber "2" 11:1
 Punctuator ";" 11:3
 Identifier "int" 13:1
 Identifier "bailed" 13:5
 Punctuator "=" 13:12
-Identifier "f" 7:11
+Identifier "f" 13:14
 Punctuator "(" 13:15
 PreprocessingNumber "3" 13:16
 Punctuator "," 13:17

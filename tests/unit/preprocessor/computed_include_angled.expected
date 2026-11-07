@@ -1,6 +1,6 @@
 Identifier "int" 3:1
 Identifier "y" 3:5
 Punctuator "=" 3:7
-PreprocessingNumber "99" 1:22
+PreprocessingNumber "99" 3:9
 Punctuator ";" 3:21
 EndOfFile "" 4:1

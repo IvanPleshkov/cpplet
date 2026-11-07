@@ -1,0 +1,3 @@
+--diag-paths
+--execute
+tests/unit/driver/macro_integer_expansion_location.in

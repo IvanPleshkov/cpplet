@@ -3,10 +3,10 @@ Identifier "char" 2:7
 Punctuator "*" 2:11
 Identifier "s" 2:13
 Punctuator "=" 2:15
-StringLiteral "\"hello\"" 1:15
-Punctuator "+" 1:23
-StringLiteral "\" \"" 1:25
-Punctuator "+" 1:29
-StringLiteral "\"world\"" 1:31
+StringLiteral "\"hello\"" 2:17
+Punctuator "+" 2:17
+StringLiteral "\" \"" 2:17
+Punctuator "+" 2:17
+StringLiteral "\"world\"" 2:17
 Punctuator ";" 2:22
 EndOfFile "" 3:1

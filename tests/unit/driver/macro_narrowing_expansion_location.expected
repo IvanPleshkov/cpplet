@@ -1,0 +1,4 @@
+tests/unit/driver/macro_narrowing_expansion_location.in:3:13: error: narrowing conversion from 'long int' to 'short int' in a braced initializer
+tests/unit/driver/macro_narrowing_expansion_location.in:4:13: error: narrowing conversion from 'long int' to 'short int' in a braced initializer
+tests/unit/driver/macro_narrowing_expansion_location.in:5:13: error: narrowing conversion from 'long int' to 'short int' in a braced initializer
+tests/unit/driver/macro_narrowing_expansion_location.in:6:13: error: narrowing conversion from 'long int' to 'short int' in a braced initializer

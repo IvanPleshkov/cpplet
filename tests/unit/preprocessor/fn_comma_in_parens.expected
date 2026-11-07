@@ -1,12 +1,12 @@
 Identifier "int" 2:1
 Identifier "a" 2:5
 Punctuator "=" 2:7
-Punctuator "[" 1:17
+Punctuator "[" 2:9
 Punctuator "(" 2:14
 PreprocessingNumber "1" 2:15
 Punctuator "," 2:16
 PreprocessingNumber "2" 2:18
 Punctuator ")" 2:19
-Punctuator "]" 1:19
+Punctuator "]" 2:9
 Punctuator ";" 2:21
 EndOfFile "" 3:1

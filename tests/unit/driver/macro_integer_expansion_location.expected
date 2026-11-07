@@ -1,0 +1,2 @@
+tests/unit/driver/macro_integer_expansion_location.in:3:12: error: integer literal is too large to be represented in any of its allowed types ([lex.icon]/4: cpplet has no extended integer type)
+tests/unit/driver/macro_integer_expansion_location.in:5:9: error: integer literal is too large to be represented in any of its allowed types ([lex.icon]/4: cpplet has no extended integer type)

@@ -1,7 +1,7 @@
 Identifier "int" 2:1
 Identifier "a" 2:5
 Punctuator "=" 2:7
-PreprocessingNumber "42" 1:13
+PreprocessingNumber "42" 2:9
 Punctuator ";" 2:12
 Identifier "int" 4:1
 Identifier "b" 4:5

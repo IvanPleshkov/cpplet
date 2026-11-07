@@ -1,0 +1,8 @@
+#include "macro_diagnostic_header.h"
+int main() {
+    short a{__LONG_MAX__};
+    short b{BIG_HEADER};
+    short c{WRAP_BIG(0)};
+    short d{PASTE_BIG};
+    return 42;
+}

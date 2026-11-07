@@ -1,5 +1,5 @@
-Identifier "FOO" 1:16
-Punctuator "(" 1:19
+Identifier "FOO" 2:1
+Punctuator "(" 2:1
 PreprocessingNumber "5" 2:5
-Punctuator ")" 1:21
+Punctuator ")" 2:1
 EndOfFile "" 3:1

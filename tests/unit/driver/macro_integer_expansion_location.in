@@ -1,0 +1,7 @@
+#include "macro_diagnostic_header.h"
+int main() {
+    auto a=TOO_LARGE;
+    auto b=ARG_ID(
+        9223372036854775808);
+    return 42;
+}

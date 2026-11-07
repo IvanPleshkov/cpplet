@@ -1908,12 +1908,12 @@ void Preprocessor::expand_at_to_pp(
         ++position;
         const std::size_t out_base = out.size();
         disabled.insert(trigger.lexeme);
-        std::vector<PreprocessingToken> pasted_body;
-        if (definition.body_has_paste) {
-            pasted_body = apply_pastes(definition.replacement);
-        }
-        const std::vector<PreprocessingToken>& body =
-            definition.body_has_paste ? pasted_body : definition.replacement;
+        // Replacement tokens are emitted at the expansion site, not
+        // under the main file's name with a header's definition offsets.
+        // Stamp before rescan so nested __LINE__ also sees the invocation.
+        std::vector<PreprocessingToken> body = definition.replacement;
+        for (auto& token : body) token.location = trigger.location;
+        if (definition.body_has_paste) body = apply_pastes(body);
         std::size_t bp = 0;
         while (bp < body.size()) {
             expand_at_to_pp(body, bp, disabled, out);
@@ -2070,6 +2070,10 @@ void Preprocessor::expand_at_to_pp(
             i = j + 1;
         }
     }
+
+    // Only replacement-list tokens get the invocation location. Parameter
+    // substitution below retains the locations of the caller's arguments.
+    for (auto& token : rewritten_body) token.location = trigger.location;
 
     // Pass 1: substitute parameters into the body, handling `# param` for
     // stringification along the way. An empty argument adjacent to `##`

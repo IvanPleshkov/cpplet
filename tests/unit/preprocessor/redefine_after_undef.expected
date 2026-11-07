@@ -1,11 +1,11 @@
 Identifier "int" 2:1
 Identifier "a" 2:5
 Punctuator "=" 2:7
-PreprocessingNumber "1" 1:11
+PreprocessingNumber "1" 2:9
 Punctuator ";" 2:10
 Identifier "int" 5:1
 Identifier "b" 5:5
 Punctuator "=" 5:7
-PreprocessingNumber "2" 4:11
+PreprocessingNumber "2" 5:9
 Punctuator ";" 5:10
 EndOfFile "" 6:1

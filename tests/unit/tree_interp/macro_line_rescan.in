@@ -1,0 +1,17 @@
+// #2305: nested replacement rescans see the invocation's line.
+#define LINE __LINE__
+#define WRAP() LINE
+#define ID(x) x
+#define FN ID
+#define OPTIONAL(...) __VA_OPT__(LINE)
+int main() {
+    if (LINE != 8) return 50;
+    if (WRAP() != 9) return 51;
+    if (FN(LINE) != 10) return 52;
+    if (ID(
+        LINE) != 12) return 53;
+    if (OPTIONAL(x) != 13) return 54;
+#line 100
+    if (WRAP() != 100) return 55;
+    return 42;
+}
