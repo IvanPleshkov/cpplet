@@ -65,27 +65,52 @@ struct getter<0, Head, Tail...> {
 // steps aside when the element itself is constructible from (or
 // convertible from) the source tuple, or has the same type — the element-
 // wise constructor or the copy / move constructor is meant then.
-template<class Src, class Ts, class Us> struct single_elem_ok : true_type {};
+template<class Src, class Ts, class Us> struct single_elem_ok;
 // Every `Ti` constructible from (`each_constructible`) / implicitly
 // convertible from (`each_convertible`) its `Ui` — `const Ui&` for the
 // copying constructor, `Ui&&` (`Move`) for the moving one. Recursive, not
 // a fold: `(is_convertible_v<const UTypes&, Types> && ...)` in a member of
 // a class template leaves `__is_convertible_to` unresolved in cpplet
 // (#2397, gap 3); revert to the folds when it closes.
+// One partial specialisation per direction, not `conditional_t<Move,
+// U&&, const U&>`: inside the requires-clause of a class template's
+// constructor template that alias made `is_constructible_v` false for a
+// CLASS element (`tuple<ND, long>` from `tuple<ND, int>` was rejected;
+// #2397, gap 4).
 template<bool Move, class Ts, class Us> struct each_constructible : true_type {};
-template<bool Move, class T, class... Ts, class U, class... Us>
-struct each_constructible<Move, tuple<T, Ts...>, tuple<U, Us...>>
-    : bool_constant<is_constructible_v<T, conditional_t<Move, U&&, const U&>>
-                    && each_constructible<Move, tuple<Ts...>, tuple<Us...>>::value> {};
+template<class T, class... Ts, class U, class... Us>
+struct each_constructible<false, tuple<T, Ts...>, tuple<U, Us...>>
+    : bool_constant<is_constructible_v<T, const U&>
+                    && each_constructible<false, tuple<Ts...>, tuple<Us...>>::value> {};
+template<class T, class... Ts, class U, class... Us>
+struct each_constructible<true, tuple<T, Ts...>, tuple<U, Us...>>
+    : bool_constant<is_constructible_v<T, U&&>
+                    && each_constructible<true, tuple<Ts...>, tuple<Us...>>::value> {};
 template<bool Move, class Ts, class Us> struct each_convertible : true_type {};
-template<bool Move, class T, class... Ts, class U, class... Us>
-struct each_convertible<Move, tuple<T, Ts...>, tuple<U, Us...>>
-    : bool_constant<is_convertible_v<conditional_t<Move, U&&, const U&>, T>
-                    && each_convertible<Move, tuple<Ts...>, tuple<Us...>>::value> {};
+template<class T, class... Ts, class U, class... Us>
+struct each_convertible<false, tuple<T, Ts...>, tuple<U, Us...>>
+    : bool_constant<is_convertible_v<const U&, T>
+                    && each_convertible<false, tuple<Ts...>, tuple<Us...>>::value> {};
+template<class T, class... Ts, class U, class... Us>
+struct each_convertible<true, tuple<T, Ts...>, tuple<U, Us...>>
+    : bool_constant<is_convertible_v<U&&, T>
+                    && each_convertible<true, tuple<Ts...>, tuple<Us...>>::value> {};
+// The standard's condition, as a partial specialisation of an IMPL
+// template that `single_elem_ok` (declared above, used by the converting
+// constructors' requires-clauses) inherits from. Written as a partial
+// specialisation of `single_elem_ok` itself, with `single_elem_ok`'s
+// primary deriving from `true_type`, it excluded the right constructor of
+// `tuple<tuple<long>> t = tuple<tuple<int>>(..)` — valid, and accepted
+// before T7c review r2 (review r4, tu06). The same specialisation behind
+// this indirection answers correctly; the exact trigger in cpplet's trait
+// evaluation is not isolated yet (#2397, gap 5, with this repro).
+template<class Src, class Ts, class Us> struct single_elem_ok_impl : true_type {};
 template<class Src, class T, class U>
-struct single_elem_ok<Src, tuple<T>, tuple<U>>
+struct single_elem_ok_impl<Src, tuple<T>, tuple<U>>
     : bool_constant<!is_convertible_v<Src, T> && !is_constructible_v<T, Src>
                     && !is_same_v<T, U>> {};
+template<class Src, class Ts, class Us>
+struct single_elem_ok : single_elem_ok_impl<Src, Ts, Us> {};
 
 }  // namespace __tuple_detail
 

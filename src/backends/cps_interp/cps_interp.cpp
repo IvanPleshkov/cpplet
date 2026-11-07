@@ -1638,7 +1638,8 @@ private:
     // `catch (S& r)` still valid after an inner `catch` for the same
     // object exits (#1155).
     std::vector<ExcObject*> active_exceptions_;
-    // Retired `catch (B* const&)` temporaries (see ExcObject::converted).
+    // Retired `catch (B* const&)` temporaries (see ExcObject::converted);
+    // never recycled, so they grow with the program (#2399).
     std::vector<std::unique_ptr<Value>> dead_catch_temps_;
     // [except.uncaught]/1 — an exception is UNCAUGHT from the moment
     // its object is initialised until a handler for it is activated;

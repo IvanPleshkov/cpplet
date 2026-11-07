@@ -28,6 +28,8 @@ struct Sink {
     Sink(const Mv& m) : v(m.v + 100) {}
 };
 struct Ex { int v = 0; explicit Ex(int x) : v(x) {} Ex() = default; };
+struct ND { int v; ND(int x) : v(x) {} };        // no default constructor
+struct Agg { int v; };                            // an aggregate element
 struct A { int a = 1; };
 struct B { int b = 2; };
 struct C : A, B { int c = 3; };
@@ -49,5 +51,22 @@ int main() {
     if (std::get<0>(tb)->b != 2) return 55;
     std::tuple<int> copy = ti;                     // same type: the copy ctor
     if (std::get<0>(copy) != 5) return 56;
+    // Review r4 (tu02): a CLASS element beside a converted one, copy- and
+    // direct-initialised and moved (was "no viable constructor" / "a
+    // tuple<ND, int> value stored into storage<ND, long>").
+    std::tuple<ND, int> tn(ND(4), 5);
+    std::tuple<ND, long> un = tn;
+    if (std::get<0>(un).v != 4 || std::get<1>(un) != 5) return 57;
+    std::tuple<ND, long> vn(tn);
+    std::tuple<ND, long> wn(std::move(tn));
+    if (std::get<0>(vn).v != 4 || std::get<0>(wn).v != 4) return 58;
+    std::tuple<Agg, int> ta(Agg{6}, 1);
+    std::tuple<Agg, long> ua = ta;
+    if (std::get<0>(ua).v != 6) return 59;
+    // Review r4 (tu06): a one-element tuple of a tuple — its converting
+    // constructor must not be excluded as if `tuple<long>` were
+    // constructible from `tuple<tuple<int>>`.
+    std::tuple<std::tuple<long>> tt = std::tuple<std::tuple<int>>(std::tuple<int>(8));
+    if (std::get<0>(std::get<0>(tt)) != 8) return 60;
     return 42;
 }

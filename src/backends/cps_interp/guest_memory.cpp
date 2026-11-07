@@ -1082,9 +1082,9 @@ void GuestMemory::release(GuestAddr base) {
             // By key, then re-seek (#2395: cpplet's own std::map resolves
             // `erase(it)` to `erase(const Key&)` with the iterator as the
             // key, so its self-interpretation refused this line).
-            const auto key = it->first;
-            overlays_.erase(key);
-            it = overlays_.upper_bound(key);
+            const auto dead_key = it->first;
+            overlays_.erase(dead_key);
+            it = overlays_.upper_bound(dead_key);
         }
         b->overlays = 0;
     }
@@ -1107,9 +1107,9 @@ void GuestMemory::retire_overlays(mem::Block& b, std::uint64_t off,
             // By key, then re-seek (#2395: cpplet's own std::map resolves
             // `erase(it)` to `erase(const Key&)` with the iterator as the
             // key, so its self-interpretation refused this line).
-            const auto key = it->first;
-            overlays_.erase(key);
-            it = overlays_.upper_bound(key);
+            const auto dead_key = it->first;
+            overlays_.erase(dead_key);
+            it = overlays_.upper_bound(dead_key);
             --b.overlays;
         } else {
             ++it;
@@ -1166,9 +1166,9 @@ Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
             // By key, then re-seek (#2395: cpplet's own std::map resolves
             // `erase(it)` to `erase(const Key&)` with the iterator as the
             // key, so its self-interpretation refused this line).
-            const auto key = it->first;
-            overlays_.erase(key);
-            it = overlays_.upper_bound(key);
+            const auto dead_key = it->first;
+            overlays_.erase(dead_key);
+            it = overlays_.upper_bound(dead_key);
             --b.overlays;
         } else {
             ++it;
