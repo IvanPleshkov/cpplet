@@ -2,12 +2,11 @@
 // object. `new S` default-initialises S, so `b` holds an indeterminate value
 // ([dcl.init.general]/7, [basic.indet]/2) and the read is undefined.
 // Clang's MSan reports it as use-of-uninitialized-value.
-// Until T7c a class object is a host cell whose members start as zero cells,
-// so cpplet returns 0, as base did. The same happens for a local `S s;` and
-// for `new (buf) S` into a local or a heap buffer (review round 4, e01-e04).
-// T7c gives class objects bytes with init bits; this read must then trap
-// "read of uninitialised memory" (exit 1). Bless the golden when the .skip
-// goes.
+// Before T7c a class object was a host cell whose members started as zero
+// cells, so cpplet returned 0. Since T7c-1 the object is bytes with init
+// bits and the read traps "read of uninitialised memory" (exit 1). The
+// local and placement forms of review round 4 (e02-e04) are
+// t7c_ub_class_member_default_init_{local,placement}_diagnosed.
 struct S { int a; int b; };
 int main() {
     S* p = new S;

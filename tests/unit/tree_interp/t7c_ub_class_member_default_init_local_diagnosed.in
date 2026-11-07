@@ -1,0 +1,14 @@
+// #2300 T7c red -> green (review round 4, e02): a default-initialised LOCAL
+// class object's member holds an indeterminate value ([dcl.init.general]/7,
+// [basic.indet]/2): reading it is undefined (MSan: use-of-uninitialized-value).
+// Since T7c-1 the object is bytes in its frame and the read traps "read of
+// uninitialised memory" (exit 1); before, its members were zero cells and
+// cpplet returned 0. The member a default member initialiser covers is
+// written (`c`), and so is the one the program stored (`a`).
+struct S { int a; int b; int c = 7; };
+int main() {
+    S s;
+    s.a = 1;
+    if (s.c != 7) return 50;
+    return s.b;
+}

@@ -1,0 +1,70 @@
+// #2300 T7c review r2 (blockers 1, 2; HIGH 3; MEDIUM 5): a GLVALUE of a
+// derived-class pointer type — a forwarded `U&&` with `U = C*`, a
+// reference to a pointer, `forward`'s `static_cast<T&&>` — is READ first
+// ([conv.lval]) and the pointer value converted, wherever it feeds a `B*`.
+// `B` sits at a non-zero offset in `C : A, B`. Each case kept the `C*`
+// (read `A::a`, 1, as `B::b`) or trapped "relabelled without its
+// base-offset adjustment" on valid code:
+//
+//  * a member initialised from a forwarded `U&&` (S6, the shape of
+//    `pair(U1&&, U2&&)`, `make_pair`, `tuple`, `map::emplace`);
+//  * a `B* const&` parameter bound to a `C*` lvalue or a forwarded `C*&&`:
+//    a TEMPORARY `B*` ([dcl.init.ref]/5.4.2), never the `C*` object;
+//  * a forwarded pack into an `initializer_list<B*>` element, a forwarded
+//    argument to a callable taking `B*` (S4, S5);
+//  * an aggregate element from a forwarded `int*&&` (S8: the element stored
+//    the reference's own address);
+//  * handlers `catch (B* const& e)`, `catch (void* e)`, `catch (const B*)`
+//    of a thrown `C*` ([except.handle]/3.3).
+//
+// g++ / clang++ -m64 and -m32 all return 42.
+#include <initializer_list>
+
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+C gc;
+
+template <class T> T&& fwd(T& t) { return static_cast<T&&>(t); }
+
+template <class T> struct P {
+    T first;
+    template <class U> P(U&& u) : first(static_cast<U&&>(u)) {}
+};
+template <class T1, class T2> struct Pair {
+    T1 first; T2 second;
+    template <class U1, class U2>
+    Pair(U1&& x, U2&& y) : first(static_cast<U1&&>(x)), second(static_cast<U2&&>(y)) {}
+};
+
+int by_cref(B* const& p) { return p->b; }
+template <class T> int pass_on(T&& t) { return by_cref(static_cast<T&&>(t)); }
+int sum(std::initializer_list<B*> l) { int s = 0; for (B* p : l) s += p->b; return s; }
+template <class... T> int pack(T&&... t) { return sum({fwd<T>(t)...}); }
+template <class F, class T> int call(F f, T&& t) { return f(static_cast<T&&>(t)); }
+
+int arr[4] = {10, 11, 12, 13};
+struct W { int* p; };
+template <class T, class Arg> T make(Arg&& a) { return T(static_cast<Arg&&>(a)); }
+
+int main() {
+    C* pc = &gc;
+    P<B*> p1(pc);                 if (p1.first->b != 2) return 50;
+    P<B*> p2(&gc);                if (p2.first->b != 2) return 51;
+    Pair<B*, int> pr(pc, 1);      if (pr.first->b != 2) return 52;
+    if (by_cref(pc) != 2) return 53;
+    if (pass_on(&gc) != 2 || pass_on(pc) != 2) return 54;
+    B* const& cr = pc;            if (cr->b != 2) return 55;
+    if (pc->c != 3) return 56;    // the C* object itself is untouched
+    if (pack(&gc) != 2 || pack(pc, pc) != 4) return 57;
+    if (call([](B* b) { return b->b; }, pc) != 2) return 58;
+    if (call([](B* b) { return b->b; }, &gc) != 2) return 59;
+    W w = make<W>(arr + 1);       if (*w.p != 11) return 60;
+    try { throw &gc; } catch (B* const& e) { if (e->b != 2) return 61; }
+    try { throw &gc; } catch (void* e) { if (e != static_cast<void*>(&gc)) return 62; }
+    try { throw &gc; } catch (const B* e) { if (e->b != 2) return 63; }
+    try { throw &gc; } catch (const B* const& e) { if (e->b != 2) return 64; }
+    try { try { throw &gc; } catch (B* const&) { throw; } }
+    catch (C* e) { if (e->c != 3) return 65; }   // the rethrown object is still the C*
+    return 42;
+}

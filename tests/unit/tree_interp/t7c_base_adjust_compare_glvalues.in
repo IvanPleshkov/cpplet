@@ -1,0 +1,38 @@
+// #2300 T7c review r3 (finding 1): comparing a `C*` with a `B*` converts
+// the derived pointer to the base ([expr.eq]/3, the composite pointer
+// type) — also when an operand is a GLVALUE of a pointer type, read through
+// a reference. `B` sits at a non-zero offset in `C : A, B`, so the two
+// addresses differ until the conversion. Each shape compared the raw `C*`
+// with the `B*` and answered "unequal" since T7c-1 (the cell model and
+// g++ / clang++ -m64 / -m32 all return 42):
+//  * `B*& rb == C*& rc`, `!=`, `<=` and `-` after a cast (T4);
+//  * `a == b` in a template over `const T&` / `const U&` (T1);
+//  * `std::find` / `std::count` of a `C*` in a `vector<B*>` (T2);
+//  * a lambda capturing a `C*` by reference compared with its `B*`
+//    parameter (T3).
+#include <algorithm>
+#include <vector>
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+C g;
+template <class T, class U> bool eq(const T& a, const U& b) { return a == b; }
+template <class T, class U> bool le(const T& a, const U& b) { return a <= b; }
+int main() {
+    B* pb = &g;
+    C* pc = &g;
+    B*& rb = pb;
+    C*& rc = pc;
+    if (!(rb == rc) || rb != rc || !(rc == rb)) return 50;
+    if (!(rb <= rc) || !(rc >= rb) || rb < rc || rc > rb) return 51;
+    if (rc - static_cast<C*>(rb) != 0) return 52;
+    if (!eq(pb, pc) || !eq(pc, pb) || !le(pb, pc)) return 53;
+    std::vector<B*> v{nullptr, pb};
+    if (std::find(v.begin(), v.end(), pc) != v.begin() + 1) return 54;
+    if (std::count(v.begin(), v.end(), pc) != 1) return 55;
+    auto same = [&](B* p) { return p == pc; };
+    if (!same(pb) || same(nullptr)) return 56;
+    auto differ = [&](B* p) { return pc != p; };
+    if (differ(pb)) return 57;
+    return 42;
+}

@@ -1,0 +1,80 @@
+// #2300 T7c — a class object IS its bytes in the target's ABI layout
+// (docs/design/interp-byte-heap.md §1.7). Before T7c it was a run of host
+// cells: a `char*` view of it stepped CELLS and walked off the host buffer
+// (#2064's class half: exit 139), `offsetof` and a pointer walk disagreed
+// with the bytes the program could read, and the flat walk `(&a[0][0][0])[i]`
+// over a nested class array trapped. Checked here: `offsetof` == a `char*`
+// walk to each member; the bytes of a local, a heap and a global object
+// read through `unsigned char*` (padding never read); a write through the
+// view changes the member; the flat walk; a store through a base reference
+// writes only the base's DATA size, leaving a derived member that sits in
+// the base's tail padding alone (Itanium: a non-POD base lends its tail).
+// Returns 42; a failing check returns its number (50...). g++ / clang
+// -m64 / -m32 agree.
+#include <cstddef>
+#include <cstring>
+struct P { char c; int i; short s; };            // padding after c and s
+struct Q { P p; double d; char tail[3]; };
+struct E { short s; char c; };
+struct NP { NP() = default; NP(int a, char b) : x(a), y(b) {} int get() const { return x + y; }
+private: int x; char y; };                        // non-POD for layout: lends its tail
+struct T : NP { char z; };
+struct Z3 { int a, b, c; };                       // aggregate: omitted members are 0
+struct ZB { int x; int y; ZB() = default; };      // value-initialised base
+struct ZD : ZB { int w; ZD() : ZB(), w(5) {} };
+P global_p{'g', 0x0a0b0c0d, 7};
+long walk(const void* obj, const void* member) {
+    return static_cast<const unsigned char*>(member)
+         - static_cast<const unsigned char*>(obj);
+}
+int main() {
+    P p{'a', 0x01020304, 0x0506};
+    if (walk(&p, &p.c) != static_cast<long>(offsetof(P, c))) return 50;
+    if (walk(&p, &p.i) != static_cast<long>(offsetof(P, i))) return 51;
+    if (walk(&p, &p.s) != static_cast<long>(offsetof(P, s))) return 52;
+    Q q{p, 2.5, {'x', 'y', 'z'}};
+    if (walk(&q, &q.d) != static_cast<long>(offsetof(Q, d))) return 53;
+    if (walk(&q, &q.tail[2]) != static_cast<long>(offsetof(Q, tail) + 2)) return 54;
+    if (walk(&q, &q.p.s) != static_cast<long>(offsetof(Q, p) + offsetof(P, s))) return 55;
+    // The bytes, little-endian, at the ABI's offsets (padding unread).
+    const unsigned char* v = reinterpret_cast<const unsigned char*>(&p);
+    const std::size_t oi = offsetof(P, i), os = offsetof(P, s);
+    if (v[0] != 'a' || v[oi] != 0x04 || v[oi + 3] != 0x01) return 56;
+    if (v[os] != 0x06 || v[os + 1] != 0x05) return 57;
+    unsigned char* w = reinterpret_cast<unsigned char*>(&p);
+    w[oi + 1] = 0xff;                              // a write through the view
+    if (p.i != 0x0102ff04) return 58;
+    P* hp = new P{'h', 0x11223344, 1};
+    const unsigned char* hv = reinterpret_cast<const unsigned char*>(hp);
+    if (hv[0] != 'h' || hv[oi] != 0x44) return 59;
+    delete hp;
+    const unsigned char* gv = reinterpret_cast<const unsigned char*>(&global_p);
+    if (gv[oi] != 0x0d || gv[os] != 7) return 60;
+    // memcpy of the whole object (padding included) is the same object.
+    P copy;
+    std::memcpy(&copy, &p, sizeof p);
+    if (copy.c != 'a' || copy.i != 0x0102ff04 || copy.s != 0x0506) return 61;
+    // The flat walk over a nested array of class elements.
+    E a[2][2][2];
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            for (int k = 0; k < 2; ++k)
+                a[i][j][k] = E{static_cast<short>(i * 4 + j * 2 + k), 'x'};
+    const E* flat = &a[0][0][0];
+    int sum = 0;
+    for (int n = 0; n < 8; ++n) sum += flat[n].s;
+    if (sum != 28 || flat[7].c != 'x') return 62;
+    if (walk(&a, &a[1][1][1]) != static_cast<long>(7 * sizeof(E))) return 63;
+    // A base subobject's tail padding holding a derived member.
+    T t;
+    t.z = 'Z';
+    NP& base = t;
+    base = NP(3, 4);                               // writes NP's data size only
+    if (t.z != 'Z' || t.get() != 7) return 64;
+    if (sizeof(T) != sizeof(NP)) return 65;        // z lives in NP's tail
+    Z3 z{1};                                       // [dcl.init.aggr]/5
+    if (z.a != 1 || z.b != 0 || z.c != 0) return 66;
+    ZD zd;                                         // `: ZB()` zero-initialises
+    if (zd.x != 0 || zd.y != 0 || zd.w != 5) return 67;
+    return 42;
+}

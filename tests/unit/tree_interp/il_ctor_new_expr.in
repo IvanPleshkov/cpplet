@@ -39,7 +39,11 @@ struct Sum {
     ~Sum() { dtor_calls = dtor_calls + 1; }
 };
 
-char storage[128];
+// #2300 T7c — aligned for the objects placed in it (a std::string needs
+// its pointer alignment: a bare `char[128]` happened to sit at an aligned
+// offset of the old cell-model layout only by luck).
+long double storage_words[8];   // `alignas` on a variable is not honoured yet (#2386)
+char* const storage = reinterpret_cast<char*>(storage_words);
 
 int main() {
     // 1 — the issue's own repro.

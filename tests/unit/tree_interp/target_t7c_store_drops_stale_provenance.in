@@ -1,0 +1,21 @@
+// #2300 T7c review r1 (item 7, X7): storing a class object REPLACES the
+// provenance of the destination's bytes. `a.p` first carries the provenance
+// of a heap allocation that is then freed; `b.p` is a pointer made from an
+// integer (no provenance of its own: [expr.reinterpret.cast]/5, the
+// "exposed" address of `y`). After `a = b`, `a.p` must be `b.p` — the
+// address of `y` — and not the old allocation's provenance left behind on
+// the bytes (the X7 mutant: a use-after-free trap on valid code).
+// g++ / clang++ -m64 and -m32 all return 42.
+struct P { int* p; };
+int y = 42;
+int main() {
+    P a;
+    a.p = new int(5);
+    if (*a.p != 5) return 50;
+    delete a.p;
+    P b;
+    b.p = reinterpret_cast<int*>(reinterpret_cast<__UINTPTR_TYPE__>(&y));
+    a = b;
+    if (a.p != &y) return 51;
+    return *a.p;
+}

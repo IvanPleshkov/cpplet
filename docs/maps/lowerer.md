@@ -102,3 +102,65 @@ The `compiler.cpp` driver now runs ONE canonical pipeline (`run_pipeline`, see d
 - Closure pointer conversion checks `closure_matches_function_type` before creating a FuncAddr (#2278 review), including noexcept and static-call-operator arity. IR function types retain `kFnQualNoexcept`; `function_pointer_type_compatible` permits dropping it while retaining cv/ref qualifiers. Constructor pointer guards preserve that standard conversion.
 
 - Constructor nullptr evidence (#2249): `Lowerer::is_nullptr_argument` is shared by `select_init_ctor` and `convert_arg_via_ctor`. It distinguishes `nullptr_t` from the same `Pointer(Void)` IR carrier using the argument AST, peeling reference/cv/alias/decltype spellings; a null-valued `void*` variable is not nullptr_t.
+
+## #2300 T7c-1 — explicit derived <-> base adjustments (base_adjust.cpp)
+
+`make_base_adjustments_explicit` runs once at the end of `lower_to_ir`
+(after `precompute_class_layouts`) over every IR root (function bodies,
+`field_init_ir`, global initialisers, static-local dtors, static_asserts).
+Where a class pointer / reference type changes between a node and what it
+feeds and the two classes are a derived class and a base at a NON-ZERO
+offset (`base_subobject_offset`, ir.h — the one predicate the executor's
+`check_relabel` asks too), the value goes through a `Convert` with
+`int_value` 2 (+ `field_index` bytes) or 3 (−). Edges: a relabelling
+`AddrOf` / `LValueToRValue` / `Call` (retyped to what it computes, then
+wrapped), `Deref` of a pointer to another class, `FieldAccess` of a base's
+member on a derived glvalue, an existing `Convert` (stamped in place), and
+the typed sinks (VarDecl init, Assign RHS, Return, call / `this` / pointer-
+to-member-call arguments, Ternary arms, pointer comparison / difference),
+and since review r1 a default member initializer (`field_init_ir[i]` to
+`fields[i].type`), an indirect call's arguments (the function pointer's
+`param_types`), `Materialize`, `New` mode 2 (the pointee) and modes 3 / 4
+(ctor parameters), and `Construct` (`construct_edges`: ctor parameters;
+an aggregate's elements in `assemble_construct`'s order). A pointer cast
+with a class on either side is a `Convert` (lower_expr.cpp CastExpr tail:
+`int_value` 0 static, stamped here; 5 reinterpret / const, never
+adjusted) — a relabel of the operand would lose what an inner cast
+computed. A zero offset stays a relabel. Every edge goes through
+`adjust_to`, which reads a GLVALUE source first: a `Reference(Pointer
+C)` feeding a `B*` becomes `detail::referent_value(e)` (lower_call.cpp,
+the rule `read_scalar_referent` uses) before the `Convert`, and one
+bound to a `B* const&` becomes `AddrOf(Materialize(Convert(value)))` over
+a fresh `__adj_tmp` local — never an offset on the reference's own
+address. An aggregate element feeding a scalar / pointer member is read
+the same way (`element_value`). Landmine: a new lowering route that
+relabels a class pointer across a non-first base without going through one
+of these shapes is caught at run time by `check_relabel` /
+`enter_field_bytes` ("an unadjusted derived <-> base conversion, #2065") —
+add the shape to the pass, never an adjustment in the executor.
+`CPPLET_DUMP_IR_TYPES=1` prints each node's type in `--dump-tree-ir`, the
+tool for finding such a shape.
+
+T7c-1 also made value-initialisation explicit wherever the cell model's
+zero cells used to answer it: `IrKind::ZeroFill(lvalue)` (review r1 —
+zero the bytes no initialiser wrote, padding included) before ONE run of a
+non-user-provided default constructor (`T v{}` with a WRITTEN `{}`, `: B()`
+/ `: B{}`, a delegating `: D()`, `: m()` / `: m{}` for a class member;
+`emit_zero_fill`), VarDecl `bool_value` on an aggregate's brace route
+(MEMBERS zeroed, padding left indeterminate), `bool_value` on an
+aggregate `Construct` for `T()` (every byte), `New::bool_value` for
+`new T()` / `new (p) T()`, `emit_value_init_store` before an aggregate
+member's element stores. Never run a default member initializer in two of
+these places (`emit_unsupplied_sibling_nsdmi`'s `nsdmi_applied`). A new
+route that leaves a member unwritten reads as uninitialised in bytes.
+
+Bit-fields (review r1): a bit-field is a place, never an address — the
+compound-assignment lowering (lower_operators.cpp) captures the OBJECT's
+address and re-forms `FieldAccess(Deref(__ca))`; a structured binding to
+a bit-field (lower_stmt.cpp) registers in `bitfield_binding_map_` and
+every use re-forms `FieldAccess(VarRef __sb)`. A pointer argument at a
+class parameter goes through the class's converting constructor
+(`convert_arg_via_ctor` accepts the object-pointer → `void*` step); one
+that still arrives raw traps in the executor ("not an object"), and
+`pass_arg` will refuse it at lowering once #2395's two wrong picks in
+cpplet's own src/ are fixed.

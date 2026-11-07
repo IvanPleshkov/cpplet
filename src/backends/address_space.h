@@ -99,6 +99,29 @@ struct Block {
     // pointer store; 0 = no provenance there.
     std::vector<std::uint64_t> prov;
     std::uint32_t prov_stride = 1;   // the data pointer's alignment
+    // #2300 T7c — init BITS of the bytes a bit-field store initialised
+    // only partly (Miri tracks init per byte; a bit-field is narrower, and
+    // an unwritten bit-field sharing a byte with a written one must still
+    // read as uninitialised): offset -> the initialised bits of that byte.
+    // A byte here has its init bit CLEAR; a whole-byte init change
+    // (`set_init`) supersedes its entry; all eight bits make it a plain
+    // initialised byte.
+    std::map<std::uint64_t, std::uint8_t> partial;
+    void drop_partial(std::uint64_t off, std::uint64_t len) {
+        if (partial.empty() || len == 0) return;
+        // One element at a time: cpplet's own std/map (which runs this file
+        // under self-interpretation) has no range `erase(first, last)` yet.
+        for (auto it = partial.lower_bound(off);
+             it != partial.end() && it->first < off + len;)
+            it = partial.erase(it);
+    }
+    // The initialised bits of byte `off` (0xFF: the whole byte).
+    std::uint8_t init_bits(std::uint64_t off) const {
+        if (byte_init(off)) return 0xFF;
+        if (partial.empty()) return 0;
+        auto it = partial.find(off);
+        return it == partial.end() ? 0 : it->second;
+    }
 
     bool byte_init(std::uint64_t off) const {
         return (init[off >> 6] >> (off & 63)) & 1u;
@@ -113,6 +136,7 @@ struct Block {
         return range_init_slow(off, len);
     }
     void set_init(std::uint64_t off, std::uint64_t len, bool on) {
+        if (!partial.empty()) drop_partial(off, len);
         if (len != 0 && len < 64 && (off >> 6) == ((off + len - 1) >> 6)) {
             const std::uint64_t m = ((std::uint64_t{1} << len) - 1) << (off & 63);
             if (on) init[off >> 6] |= m;

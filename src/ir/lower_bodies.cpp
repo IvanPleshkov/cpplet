@@ -937,6 +937,22 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 block->children.push_back(std::move(stmt));
                 return block;
             }
+            // #2300 T7c — `: D()` delegating to a default constructor that
+            // is not user-provided VALUE-initialises the object ([class.
+            // base.init]/7 → [dcl.init]/9): `ZeroFill` first, as for a
+            // value-initialised base.
+            if (arg_irs.empty() && target
+                && (target->implicitly_declared
+                    || callable_select::is_explicitly_defaulted(target))) {
+                auto this_ref = make_node(IrKind::VarRef, *delegating_mi);
+                this_ref->var_ref = this_param;
+                this_ref->type = this_param->type;
+                auto deref = make_node(IrKind::UnaryOp, *delegating_mi);
+                deref->un_op = UnOp::Deref;
+                deref->type = module_->types.struct_of(cls);
+                deref->children.push_back(std::move(this_ref));
+                emit_zero_fill(*block, std::move(deref), *delegating_mi);
+            }
             if (target && target->ast_back) {
                 const Node& tb = *target->ast_back;
                 // #466: a filled `= default` / synthesized target
@@ -1068,6 +1084,27 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             continue;
         }
         Function* base_ctor = pick_base_ctor(base, arg_types);
+        // #2300 T7c — `: B()` / `: B{}` VALUE-initialises the base
+        // ([dcl.init]/9): with no user-provided default constructor that
+        // is zero-initialisation first, then the (implicit / defaulted)
+        // constructor — the cell model's zero cells hid that nothing
+        // wrote the zero. `ZeroFill` zeroes what nothing initialised (the
+        // default member initialisers the storage build applied are
+        // kept: none runs twice).
+        if (mem_init && arg_irs.empty()
+            && (!base_ctor || base_ctor->implicitly_declared
+                || callable_select::is_explicitly_defaulted(base_ctor))
+            && !callable_select::ctor_is_deleted(base_ctor)) {
+            const std::size_t bs = find_base_slot(base);
+            if (bs != SIZE_MAX) {
+                auto addr = build_base_addr(base, bs, *src_for_call);
+                auto deref = make_node(IrKind::UnaryOp, *src_for_call);
+                deref->un_op = UnOp::Deref;
+                deref->type = module_->types.struct_of(base);
+                deref->children.push_back(std::move(addr));
+                emit_zero_fill(*block, std::move(deref), *src_for_call);
+            }
+        }
         if (auto stmt = emit_base_ctor_call(
                 base, base_ctor, std::move(arg_irs), arg_asts,
                 *src_for_call)) {
@@ -1360,6 +1397,47 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         Class* field_cls = (field_type
                               && field_type->kind == TypeKind::Struct)
                                 ? field_type->class_def : nullptr;
+        // #2300 T7c — `: m()` / `: m{}` on a CLASS member (or an array of
+        // class elements) is VALUE-initialisation ([dcl.init.general]/9):
+        // with no user-provided default constructor the member is zero-
+        // initialised first, then default-initialised. `ZeroFill` is that
+        // zero step (the default member initialisers the storage build
+        // already applied keep their values; none runs twice); the routes
+        // below then run the default constructor, if any. A user-provided
+        // default constructor value-initialises by itself: no zero.
+        // The storage build applied the member's own default member
+        // initialisers unless the enclosing class's initializer for the
+        // member replaces the whole member (#787 `None`).
+        const bool member_nsdmi_applied =
+            !(field_idx < cls->field_init_ast.size() && cls->field_init_ast[field_idx]);
+        if (args_n.children.empty()) {
+            TypePtr leaf = field_type;
+            while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
+            Class* leaf_cls = (leaf && leaf->kind == TypeKind::Struct)
+                                  ? leaf->class_def : nullptr;
+            bool user_dctor = false;
+            if (leaf_cls) {
+                if (Function* dc = default_ctor_or_template(leaf_cls, *c))
+                    user_dctor = !dc->implicitly_declared
+                                 && !callable_select::is_explicitly_defaulted(dc)
+                                 && !(dc->ast_back && dc->ast_back == leaf_cls->ast_back);
+            }
+            if (leaf_cls && !user_dctor) {
+                auto this_ref = make_node(IrKind::VarRef, *c);
+                this_ref->var_ref = this_param;
+                this_ref->type = this_param->type;
+                auto deref = make_node(IrKind::UnaryOp, *c);
+                deref->un_op = UnOp::Deref;
+                deref->type = module_->types.struct_of(cls);
+                deref->children.push_back(std::move(this_ref));
+                auto fa = make_node(IrKind::FieldAccess, *c);
+                fa->class_ref = cls;
+                fa->field_index = field_idx;
+                fa->type = field_type;
+                fa->children.push_back(std::move(deref));
+                emit_zero_fill(*block, std::move(fa), *c);
+            }
+        }
         // #1054 — an ARRAY member named by a mem-initializer
         // (`struct H { E a[2]; H() : a{E(1), E(2)} {} };`). An array
         // type is not a Struct, so `field_cls` is null and every arm
@@ -1403,6 +1481,26 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             const std::size_t covered =
                 args_n.children.size() < arr_len ? args_n.children.size()
                                                  : arr_len;
+            // #2300 T7c — a SCALAR element the list does not reach is
+            // zero ([dcl.init.aggr]/5): the member is zeroed first (an
+            // array `Construct` of no elements). The cell model's zero
+            // cells used to answer it; a class element's tail is
+            // `emit_array_default_ctors`' below.
+            {
+                TypePtr leaf = field_type;
+                while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
+                if (leaf && leaf->kind != TypeKind::Struct) {
+                    auto zero = make_node(IrKind::Construct, *c);
+                    zero->type = field_type;
+                    auto asg = make_node(IrKind::Assign, *c);
+                    asg->type = field_type;
+                    asg->children.push_back(build_field_lvalue());
+                    asg->children.push_back(std::move(zero));
+                    auto st = make_node(IrKind::ExprStmt, *c);
+                    st->children.push_back(std::move(asg));
+                    block->children.push_back(std::move(st));
+                }
+            }
             for (std::size_t k = 0; k < covered; ++k) {
                 const Node* elem_ast = args_n.children[k].get();
                 if (!elem_ast) continue;
@@ -1468,10 +1566,17 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             // An AGGREGATE member (`Agg ag{1, 2}` with no ctor): the
             // positional decomposition the aggregate lowering uses.
-            if (!class_needs_ctor_call(field_cls, args_n.children.size())
-                && emit_class_aggregate_assigns(*block, field_cls, *fa,
-                                                args_n)) {
-                continue;
+            // #2300 T7c — on value-initialised storage: an element the
+            // list does not reach is value-initialised ([dcl.init.aggr]/
+            // 5), which the cell model's zero cells used to answer.
+            if (!class_needs_ctor_call(field_cls, args_n.children.size())) {
+                // (`: m{}` was zero-filled above.)
+                if (!args_n.children.empty())
+                    emit_value_init_store(*block, field_cls, *fa, *c);
+                if (emit_class_aggregate_assigns(*block, field_cls, *fa,
+                                                 args_n, nullptr,
+                                                 member_nsdmi_applied))
+                    continue;
             }
         }
         if (field_cls) {
@@ -1757,8 +1862,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 fa->field_index = field_idx;
                 fa->type = field_type;
                 fa->children.push_back(std::move(deref));
+                // #2300 T7c — value-initialised first, as above.
+                emit_value_init_store(*block, field_cls, *fa, *c);
                 if (emit_class_aggregate_assigns(*block, field_cls, *fa,
-                                                 args_n)) {
+                                                 args_n, nullptr,
+                                                 member_nsdmi_applied)) {
                     continue;
                 }
             }
@@ -1770,10 +1878,20 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // fields need the init's ADDRESS (the slot stores `Value*` at
         // the referent), not its rvalued value — route through
         // `bind_ref` like reference parameters do.
-        if (args_n.children.empty() || !args_n.children[0]) continue;
-        const Node& init_expr = *args_n.children[0];
+        // #2300 T7c — `m()` / `m{}` (or an empty pack expansion,
+        // `obj(static_cast<A&&>(a)...)` with no `a`) VALUE-initialises a
+        // scalar member: zero ([dcl.init]/9). The cell model's zero cell
+        // answered it before; skipping the member left it uninitialised.
+        const bool value_init_scalar =
+            args_n.children.empty() && field_type
+            && field_type->kind != TypeKind::Reference;
+        if (!value_init_scalar
+            && (args_n.children.empty() || !args_n.children[0])) continue;
+        const Node& init_expr = value_init_scalar ? args_n : *args_n.children[0];
         IrNodePtr rhs;
-        if (field_type && field_type->kind == TypeKind::Reference) {
+        if (value_init_scalar) {
+            rhs = zero_init_const(field_type, args_n);
+        } else if (field_type && field_type->kind == TypeKind::Reference) {
             rhs = bind_ref(lower_expr(init_expr), field_type, init_expr);
         } else {
             // #2160 — a CLASS initialiser of a scalar member (`W(const

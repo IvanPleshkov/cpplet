@@ -1,0 +1,105 @@
+// #2300 T7c review r1 (R5-R9, X1): every implicit derived-to-base pointer /
+// reference conversion moves the address to the base SUBOBJECT, and `B` sits
+// at a NON-zero offset in `C : A, B`. Each edge below used to keep the `C*`
+// address and read `A::a` as `B::b` (or trap "unadjusted" on valid code):
+//
+//  * a default member initializer (`B* p = getC();`, R5);
+//  * a temporary of the target pointer type bound to `B* const&` (R6);
+//  * a call through a function pointer (R7: a false trap);
+//  * `throw getC(); catch (B* e)` — a handler conversion at run time,
+//    [except.handle]/3 (R8);
+//  * `new B*(getC())`, an aggregate's element `H{getC()}`, a constructor's
+//    argument, `new K(...)`, an array element (R9);
+//  * a base reached through NON-zero intermediate bases (`D : X, C`, and
+//    `E : Y, D` one level further), where the offsets must be summed (X1).
+//
+// g++ / clang++ -m64 and -m32 all return 42.
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+struct X { int x = 4; };
+struct D : X, C { int d = 5; };
+struct Y { int y = 6; };
+struct E : Y, D { int e = 7; };
+
+C gc;
+C* getC() { gc.b = 22; return &gc; }
+int getbp(B* b) { return b->b; }
+int getbr(const B& b) { return b.b; }
+int getbcr(B* const& b) { return b->b; }
+
+struct H { B* p; int k; };
+struct Hd { B* p = getC(); };
+struct Hb { B* p{getC()}; };
+struct K { int v; K(const B& b) : v(b.b) {} };
+struct K2 { int v; K2(B* b) : v(b->b) {} };
+struct Km { B* p; Km(C* c) : p(c) {} };
+struct P2 { B* first; int second; };
+
+B* ret_base() { return getC(); }
+
+int main() {
+    if (reinterpret_cast<char*>(static_cast<B*>(&gc))
+        == reinterpret_cast<char*>(&gc)) return 50;   // B is not at offset 0
+    // A reinterpret_cast keeps the address ([expr.reinterpret.cast]/7).
+    if (reinterpret_cast<char*>(reinterpret_cast<B*>(&gc))
+        != reinterpret_cast<char*>(&gc)) return 78;
+    Hd hd;               if (hd.p->b != 22) return 51;
+    Hb hb;               if (hb.p->b != 22) return 52;
+    H h{getC(), 1};      if (h.p->b != 22) return 53;
+    H h2 = H{getC(), 2}; if (h2.p->b != 22) return 54;
+    H h3{nullptr, 0};
+    h3 = H{getC(), 3};   if (h3.p->b != 22) return 55;
+    P2 pr{getC(), 1};    if (pr.first->b != 22) return 56;
+    B* arr[2] = {getC(), &gc};
+    if (arr[0]->b != 22 || arr[1]->b != 22) return 57;
+    int (*fp)(B*) = getbp;
+    if (fp(&gc) != 22 || fp(getC()) != 22) return 58;
+    int (*fr)(const B&) = getbr;
+    if (fr(gc) != 22) return 59;
+    if (getbcr(getC()) != 22) return 60;
+    const B* const& cr = getC();
+    if (cr->b != 22) return 61;
+    K k(gc);             if (k.v != 22) return 62;
+    K* kp = new K(gc);   if (kp->v != 22) return 63;
+    delete kp;
+    K2 k2(getC());       if (k2.v != 22) return 64;
+    Km km(&gc);          if (km.p->b != 22) return 65;
+    B** pp = new B*(getC());
+    if ((*pp)->b != 22) return 66;
+    delete pp;
+    H* hp = new H{getC(), 4};
+    if (hp->p->b != 22) return 67;
+    delete hp;
+    if (ret_base()->b != 22) return 68;
+    B* q = nullptr; q = getC();
+    if (q->b != 22) return 69;
+    try { throw getC(); }
+    catch (B* e) { if (e->b != 22) return 70; }
+    catch (...) { return 71; }
+    try { throw &gc; }
+    catch (const B* e) { if (e->b != 22) return 72; }
+
+    // X1 — two levels, the intermediate base at a non-zero offset too.
+    D dd;
+    dd.b = 30;
+    B* pb = &dd;
+    if (reinterpret_cast<char*>(pb) - reinterpret_cast<char*>(&dd)
+        != reinterpret_cast<char*>(static_cast<B*>(static_cast<C*>(&dd)))
+               - reinterpret_cast<char*>(&dd)) return 73;
+    if (pb->b != 30) return 74;
+    if (static_cast<D*>(pb) != &dd) return 75;
+    B& rb = dd;
+    if (rb.b != 30 || &rb != pb) return 76;
+    C* pc = &dd;
+    if (pc->a != 1 || pc->b != 30 || pc->c != 3) return 77;
+    // Three levels, every intermediate base at a non-zero offset.
+    E ee;
+    ee.b = 31;
+    B* pe = &ee;
+    if (reinterpret_cast<char*>(pe)
+        != reinterpret_cast<char*>(
+               static_cast<B*>(static_cast<C*>(static_cast<D*>(&ee))))) return 79;
+    if (pe->b != 31 || static_cast<E*>(pe) != &ee) return 80;
+    return 42;
+}

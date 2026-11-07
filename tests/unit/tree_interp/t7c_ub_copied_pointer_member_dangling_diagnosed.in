@@ -1,0 +1,16 @@
+// #2300 T7c — a class object copied by value carries the PROVENANCE of the
+// pointers it holds: `h.p` names the local `x` of `mk`'s returned frame, and
+// a later call's frame reuses that very address (frames are a stack). With
+// the provenance kept, the read through the copied pointer is a use after
+// free (exit 1); a copy that dropped it would resolve the bare address and
+// read the later frame's local instead (the 7 below). Undefined behaviour
+// (ASan with detect_stack_use_after_return=1: stack-use-after-return).
+struct H { int* p; int pad; };
+H mk() { int x = 5; H h{&x, 0}; return h; }
+int other() { int y = 7; return y; }
+int main() {
+    H h = mk();
+    H copy = h;
+    (void)other();
+    return *copy.p;
+}

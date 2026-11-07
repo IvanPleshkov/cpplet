@@ -51,6 +51,8 @@ bool reference_rvalue_needs_deref(const IrNode& n) {
     return !is_lvalue_kind(core->kind);
 }
 
+}  // namespace
+
 // #1706 — does evaluating the Reference-typed rvalue `n` already
 // yield the REFERENT's value? Exactly when it is `to_rvalue`'s own
 // wrap: an `LValueToRValue` over a node `to_rvalue_wraps` accepts (a
@@ -86,6 +88,48 @@ bool carries_bound_address(const IrNode& n) {
     return n.kind == IrKind::Call || n.kind == IrKind::VirtualCall
            || n.kind == IrKind::Ternary;
 }
+
+// #2300 T7c review r2 — see lower_internal.h. The value form of a
+// Reference-typed scalar / pointer expression, the one rule
+// `read_scalar_referent` and base_adjust's funnel share.
+IrNodePtr referent_value(IrNodePtr inner) {
+    if (!inner || !inner->type || inner->type->kind != TypeKind::Reference
+        || !inner->type->pointee)
+        return inner;
+    TypePtr referent = inner->type->pointee;
+    if (reads_through_reference(*inner)) {
+        inner->type = referent;
+        return inner;
+    }
+    const IrNode* core = inner.get();
+    while (core->kind == IrKind::LValueToRValue
+           && !core->children.empty() && core->children[0]) {
+        core = core->children[0].get();
+    }
+    if (carries_bound_address(*core)) {
+        auto deref = std::make_unique<IrNode>();
+        deref->kind = IrKind::UnaryOp;
+        deref->un_op = UnOp::Deref;
+        deref->type = referent;
+        deref->start_loc = inner->start_loc;
+        deref->tu_index = inner->tu_index;
+        deref->ast_back = inner->ast_back;
+        auto lvr = std::make_unique<IrNode>();
+        lvr->kind = IrKind::LValueToRValue;
+        lvr->type = referent;
+        lvr->start_loc = inner->start_loc;
+        lvr->tu_index = inner->tu_index;
+        lvr->ast_back = inner->ast_back;
+        deref->children.push_back(std::move(inner));
+        lvr->children.push_back(std::move(deref));
+        return lvr;
+    }
+    // A value carrying an over-propagated Reference label: relabel.
+    inner->type = referent;
+    return inner;
+}
+
+namespace {
 
 // True when evaluating `n` cannot have an observable effect, so the
 // node can simply be dropped instead of being evaluated for its side
@@ -573,6 +617,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 out->class_ref = cls;
                 out->callee = nullptr;
                 out->int_value = 4;  // placement-class marker
+                // #2300 T7c — `new (p) X()` / `new (p) X{}` VALUE-
+                // initialises ([dcl.init]/9: no user-provided default
+                // constructor, so zero first); the paren-less `new (p) X`
+                // default-initialises (indeterminate members). The
+                // executor's byte form reads the difference.
+                out->bool_value = args_holder != nullptr;
                 out->children.push_back(std::move(place_ir));
                 return out;
             }
@@ -1466,7 +1516,23 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     // Zero-arg mode 3 is handled by start_new_ctor's no-arg path.
     if (out->int_value == 0 && out->children.empty()
         && pointee->kind == TypeKind::Struct && pointee->class_def) {
+        // #2300 T7c — `new T()` / `new T{}` is VALUE-initialisation
+        // ([dcl.init]/9): a class with no user-provided default
+        // constructor is zero-initialised first (then its default
+        // constructor, if non-trivial, runs). `bool_value` on the New is
+        // the executor's "zero first" (as on an array new).
+        const Node* init = n.children.size() >= 2 ? n.children[1].get() : nullptr;
+        const bool empty_init =
+            init && init->children.empty()
+            && (init->kind == NodeKind::InitList || init->kind == NodeKind::ArgList
+                || init->kind == NodeKind::ParenGroup
+                || init->kind == NodeKind::ParenExpr);
         if (Function* dctor = default_ctor_or_template(pointee->class_def, n)) {
+            const bool user_provided =
+                !dctor->implicitly_declared
+                && !callable_select::is_explicitly_defaulted(dctor)
+                && !(dctor->ast_back && dctor->ast_back == pointee->class_def->ast_back);
+            if (empty_init && !user_provided) out->bool_value = true;
             if (callable_select::is_deleted_function(dctor)) {   // #1337 landing (see above)
                 report_deleted_ctor_pick(n, *dctor);
                 if (!lowering_error_defers()) {
@@ -1477,6 +1543,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             out->int_value = 3;   // class-with-ctor marker, zero args
             out->callee = dctor;
+        } else if (empty_init) {
+            out->bool_value = true;
         }
     }
     return apply_class_operator_new(std::move(out), n);
@@ -1894,6 +1962,15 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
     }
     if (auto built = lower_class_construct(
             args, cls_type->class_def, cls_type)) {
+        // #2300 T7c review r1 — `T()` (an EMPTY parenthesised list; no
+        // constructor ran above) is value-initialisation, which for a
+        // class without a user-provided default constructor is
+        // zero-initialisation, padding included ([dcl.init]/9 → /6).
+        // `T{}` is aggregate initialisation and leaves padding alone.
+        if (args.kind == NodeKind::ArgList && args.children.empty()
+            && built->kind == IrKind::Construct && !built->callee
+            && built->class_ref)
+            built->bool_value = true;
         return built;
     }
     // #865, real-site half — `lower_class_construct` builds a bare
@@ -2113,28 +2190,8 @@ IrNodePtr Lowerer::read_scalar_referent(IrNodePtr inner, const Node& n) {
             && referent->kind != TypeKind::Pointer)) {
         return inner;
     }
-    if (reads_through_reference(*inner)) {
-        inner->type = referent;
-        return inner;
-    }
-    const IrNode* core = inner.get();
-    while (core->kind == IrKind::LValueToRValue
-           && !core->children.empty() && core->children[0]) {
-        core = core->children[0].get();
-    }
-    if (carries_bound_address(*core)) {
-        auto deref = make_node(IrKind::UnaryOp, n);
-        deref->un_op = UnOp::Deref;
-        deref->type = referent;
-        deref->children.push_back(std::move(inner));
-        auto lvr = make_node(IrKind::LValueToRValue, n);
-        lvr->type = referent;
-        lvr->children.push_back(std::move(deref));
-        return lvr;
-    }
-    // A value carrying an over-propagated Reference label: relabel.
-    inner->type = referent;
-    return inner;
+    (void)n;
+    return referent_value(std::move(inner));
 }
 
 // #698 / #2160 — see lower_internal.h. Moved out of the direct
@@ -5541,12 +5598,15 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                ? cand->params[1]->type
                                : TypePtr{};
     // A pointer argument only feeds a ctor taking that EXACT pointer
-    // type (`const char*` → `basic_string(const CharT*)`). Pointer
-    // conversions are excluded, so a catch-all `C(void*)` ctor can't
-    // swallow every unrelated pointer: cpplet's coroutine desugaring
-    // hands `await_suspend(coroutine_handle<>)` the raw frame pointer,
-    // and turning that into a real handle here is a separate,
-    // Tree-IR-golden-visible change.
+    // type (`const char*` → `basic_string(const CharT*)`), or `void*`
+    // from a pointer to an OBJECT type ([conv.ptr]/2, #2300 T7c review
+    // r1): `H(void*)` IS the converting constructor of `f(&x)` at an
+    // `H` parameter, and cpplet's coroutine desugaring hands
+    // `await_suspend(coroutine_handle<>)` the frame pointer, which
+    // `coroutine_handle(void*)` turns into a real handle object here.
+    // Before, the raw pointer reached the class slot and the executor
+    // guessed — "a class whose one member is a pointer" — what it
+    // meant. Other pointer conversions (derived → base) stay excluded.
     //
     // #801 — a NULL POINTER CONSTANT is the standing exception. The
     // `nullptr` literal lowers to `NullPtrConst` typed `Pointer(Void)`
@@ -5583,7 +5643,10 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         if (pp && pp->kind == TypeKind::Reference) pp = pp->pointee;
         const bool function_conversion = pp && pp->kind == TypeKind::Pointer
             && function_pointer_type_compatible(probe_t->pointee, pp->pointee);
-        if (pp != probe_t && !function_conversion
+        const bool to_void_ptr = pp && pp->kind == TypeKind::Pointer
+            && pp->pointee && pp->pointee->kind == TypeKind::Void
+            && probe_t->pointee && probe_t->pointee->kind != TypeKind::Function;
+        if (pp != probe_t && !function_conversion && !to_void_ptr
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {
             return false;
         }

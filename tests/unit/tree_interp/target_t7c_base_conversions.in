@@ -1,0 +1,66 @@
+// #2300 T7c (#2065) — a derived -> base conversion to a base at a non-zero
+// offset MOVES the address, and the inverse static_cast moves it back
+// ([conv.ptr]/3, [expr.static.cast]/11). Before T7c the IR relabelled the
+// pointer and the interpreter remapped members lazily: `pb->b` was right but
+// `(char*)pb - (char*)&d` was 0 (clang 4). Since T7c-1 lowering emits an
+// explicit adjusting `Convert` (base_adjust.cpp) and class objects are
+// bytes, so every spelling of the conversion lands on the base subobject.
+// Returns 42; a failing check returns its number (50...). g++ / clang
+// -m64 / -m32 agree.
+struct A { int a; };
+struct B { int b; int getb() const { return b; } int* addr() { return &b; } };
+struct D : A, B { int d; };
+struct E : D { int e; };                       // B two levels down
+struct Empty {};
+struct F : Empty, B { int f; };                // an empty base at offset 0
+D* idd(D* p) { return p; }
+B* up(D* p) { return p; }                      // returned through a call
+int take(const B& r) { return r.b; }           // bound to a reference parameter
+int takep(B* p) { return p ? p->b : -1; }      // passed as a pointer argument
+long diff(const void* x, const void* y) {
+    return static_cast<const char*>(x) - static_cast<const char*>(y);
+}
+int main() {
+    D d; d.a = 1; d.b = 2; d.d = 3;
+    B* pb = &d;
+    if (pb->b != 2) return 50;
+    if (diff(pb, &d) != static_cast<long>(sizeof(A))) return 51;   // #2065's probe
+    if (pb != &d) return 52;                   // &d converted for the comparison
+    if (static_cast<D*>(pb) != &d) return 53;  // base -> derived moves back
+    if (static_cast<D*>(pb)->d != 3) return 54;
+    B& r = d;
+    if (&r != pb || r.b != 2) return 55;
+    if (d.getb() != 2 || take(d) != 2 || takep(&d) != 2) return 56;
+    if (up(&d) != pb || up(idd(&d))->b != 2) return 57;
+    if (d.addr() != &d.b) return 58;           // `this` of a base member function
+    D* pd = &d;
+    B* p3 = pd;                                // from a pointer variable
+    if (p3 != pb || !(p3 == pd)) return 59;
+    B* t = d.d == 3 ? pd : p3;                 // a conditional's arms
+    if (t != pb) return 60;
+    D* nd = nullptr;                           // a null pointer stays null
+    B* nb = nd;
+    if (nb != nullptr || takep(nd) != -1) return 61;
+    if (static_cast<D*>(static_cast<B*>(nullptr)) != nullptr) return 62;
+    E e; e.b = 7;
+    B* eb = &e;
+    if (diff(eb, &e) != static_cast<long>(sizeof(A)) || eb->b != 7) return 63;
+    if (static_cast<E*>(eb) != &e) return 64;
+    D arr[3];
+    arr[2].b = 9;
+    B* ab = &arr[2];
+    if (diff(ab, &arr[2]) != static_cast<long>(sizeof(A)) || ab->b != 9) return 65;
+    F f; f.b = 11;
+    B* fb = &f;                                // empty first base: offset 0
+    if (diff(fb, &f) != 0 || fb->b != 11) return 66;
+    static_cast<B&>(d).b = 20;                 // a cast lvalue
+    if (d.b != 20 || static_cast<B&>(*pd).b != 20) return 67;
+    int B::*pm = &B::b;                        // a pointer to a base's member
+    if (d.*pm != 20 || pd->*pm != 20 || (&d)->*pm != 20) return 68;
+    B sliced = d;                              // slicing copies the B subobject
+    if (sliced.b != 20) return 69;
+    B other{0};
+    other = d;                                 // ... and so does an assignment
+    if (other.b != 20) return 70;
+    return 42;
+}

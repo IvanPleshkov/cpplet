@@ -318,6 +318,7 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
     ::target::RecordLayout rec;
     if (ok) rec = tg.cxx_abi().layout(shape);
     std::vector<std::int64_t> off(n, -1);
+    std::vector<std::int64_t> bits(n, 0);
     if (rec.valid) {
         for (std::size_t i = 0; i < n; ++i) {
             const SlotMap& m = slots[i];
@@ -335,6 +336,7 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
                     break;
                 case SlotMap::Field:
                     off[i] = rec.field_offsets[m.index];
+                    bits[i] = rec.field_bit_offsets[m.index] - 8 * off[i];
                     break;
                 case SlotMap::Group: {
                     // Its offset in its record, plus that record's offset
@@ -343,6 +345,8 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
                     std::int64_t at =
                         groups[static_cast<std::size_t>(g)]->layout
                             .field_offsets[m.index];
+                    bits[i] = groups[static_cast<std::size_t>(g)]->layout
+                                  .field_bit_offsets[m.index] - 8 * at;
                     while (g >= 0) {
                         const std::size_t gs = static_cast<std::size_t>(g);
                         const int p = group_parent[gs];
@@ -361,6 +365,7 @@ const Class::Layout& class_layout(const ::target::Target& tg, const Class* cls) 
     L.groups = std::move(groups);
     L.record = std::move(rec);
     L.offsets = std::move(off);
+    L.bit_shifts = std::move(bits);
     L.nfields = n;
     L.dynamic = dynamic;
     L.flattened = cls->flattened;
@@ -452,6 +457,20 @@ std::int64_t field_byte_offset(const ::target::Target& tg,
     if (!cls || index >= cls->fields.size()) return -1;
     const Class::Layout& l = class_layout(tg, cls);
     return index < l.offsets.size() ? l.offsets[index] : -1;
+}
+
+std::int64_t field_bit_shift(const ::target::Target& tg,
+                             const Class* cls, std::size_t index) {
+    if (!cls || index >= cls->fields.size()) return -1;
+    const Class::Layout& l = class_layout(tg, cls);
+    if (index >= l.offsets.size() || l.offsets[index] < 0) return -1;
+    return index < l.bit_shifts.size() ? l.bit_shifts[index] : 0;
+}
+
+std::int64_t class_data_size(const ::target::Target& tg, const Class* cls) {
+    if (!cls) return -1;
+    const Class::Layout& l = class_layout(tg, cls);
+    return l.record.valid ? l.record.dsize : -1;
 }
 
 void precompute_class_layouts(

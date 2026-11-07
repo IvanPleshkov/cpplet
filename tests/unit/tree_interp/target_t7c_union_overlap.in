@@ -1,0 +1,53 @@
+// #2300 T7c — union members overlap for real: every member at offset 0 of
+// one storage, and reading another member reinterprets the bytes
+// (-fno-strict-aliasing; the pun through a union is what C allows and the
+// compilers define). Before T7c a union was ONE host cell holding the last
+// written member's value, so a member of another SIZE or shape read the
+// wrong thing or trapped — #2347's repro (`u.b.m` over `long double ld`)
+// died "FieldAccess parent is not a struct value", and so did
+// `__builtin_bit_cast` to an aggregate. Also: an anonymous union inside a
+// class, a union copied by value keeps all its bytes, and the x87 padding
+// inside a `long double` member of a placed object survives (#2377: the T7a
+// overlay re-encoded the member and wiped a byte the program wrote).
+// Returns 42; a failing check returns its number (50...). g++ / clang
+// -m64 / -m32 agree (the x87 layout differs: 16 / 12 bytes, read through
+// sizeof).
+#include <new>
+union IF { unsigned u; float f; unsigned char b[4]; };
+union Mixed { char c; unsigned long long q; };
+struct WithAnon { int tag; union { short s; unsigned char raw[2]; }; };
+struct X87 { unsigned long long m; unsigned short se; };
+union LD { long double ld; X87 x; };
+struct L { long double x; };
+int main() {
+    IF a;
+    a.f = 1.0f;
+    if (a.u != 0x3f800000u) return 50;            // float bits, little-endian
+    if (a.b[3] != 0x3f || a.b[2] != 0x80) return 51;
+    a.b[0] = 1;                                    // a byte of the shared storage
+    if (a.u != 0x3f800001u) return 52;
+    Mixed m;
+    m.q = 0x0102030405060708ull;
+    if (m.c != 0x08) return 53;                    // the low byte, not a cell
+    m.c = 0x7f;                                    // writes one byte only
+    if (m.q != 0x010203040506077full) return 54;
+    WithAnon w{};
+    w.s = 0x1234;
+    if (w.raw[0] != 0x34 || w.raw[1] != 0x12) return 55;
+    IF copy = a;                                   // a union copies its bytes
+    if (copy.u != 0x3f800001u) return 56;
+    LD u;                                          // #2347
+    u.ld = 1.0L;
+    if (u.x.m != 0x8000000000000000ull) return 57;
+    if (u.x.se != 0x3fff) return 58;
+    X87 bits = __builtin_bit_cast(X87, (LD{1.5L}));
+    if (bits.m != 0xc000000000000000ull || bits.se != 0x3fff) return 59;
+    unsigned char* buf = new unsigned char[sizeof(L)];   // #2377
+    L* p = new (buf) L{1.0L};
+    buf[sizeof(L) - 1] = 5;                        // x87 padding, while L lives
+    if (buf[sizeof(L) - 1] != 5) return 60;
+    if (p->x != 1.0L) return 61;
+    if (buf[sizeof(L) - 1] != 5) return 62;
+    delete[] buf;
+    return 42;
+}

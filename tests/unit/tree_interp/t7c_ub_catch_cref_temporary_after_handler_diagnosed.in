@@ -1,0 +1,17 @@
+// #2300 T7c review r3 (c03): `catch (B* const& e)` of a thrown `C*` binds a
+// TEMPORARY `B*` holding the converted pointer ([except.handle]/3.3,
+// [dcl.init.ref]/5.4.2), owned by the exception object. Its lifetime ends
+// with the object's when the handler exits, so `*pp` afterwards reads a
+// dead object — undefined. The temporary is retired, never freed (a stale
+// guest pointer must stay a guest-level bug, not host memory reuse), and
+// the read traps. (The message still says `[[indeterminate]]` — the cell
+// model's wording for a dead cell.)
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+C gc;
+int main() {
+    B* const* pp = nullptr;
+    try { throw &gc; } catch (B* const& e) { if (e->b != 2) return 50; pp = &e; }
+    return (*pp)->b;
+}

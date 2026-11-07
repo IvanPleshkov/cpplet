@@ -1,0 +1,16 @@
+// #2300 T7c review r1 (item 7, X2): a class object copied into a by-value
+// parameter keeps its members' INIT state, from wherever in its block the
+// source lives. `a` sits after `pad` in main's frame — not at a 64-byte
+// boundary, the path that copies init bits one byte at a time — and its `y`
+// was never written, so `p.y` in `take` is indeterminate and reading it is
+// undefined ([basic.indet]/2). The X2 mutant (that path marking every byte
+// initialised) returned 0 here.
+struct P { int x; int y; };
+int take(P p) { return p.y; }
+int main() {
+    int pad = 1;
+    P a;
+    a.x = pad;
+    if (a.x != 1) return 50;
+    return take(a);
+}

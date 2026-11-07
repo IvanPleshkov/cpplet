@@ -198,6 +198,7 @@ Block* VirtualAddressSpace::take_block(std::uint32_t slot) {
         b->overlays = 0;
         b->read_only = false;
         b->prov.clear();
+        b->partial.clear();
     } else {
         b.reset(new Block());
     }

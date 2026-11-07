@@ -16,7 +16,9 @@
 // space, whose first-fit allocator quarantines a freed range before
 // reusing it — t7a_heap_first_fit_quarantine), so the probes allocate a one-field class.
 
-struct Box { int v = 0; };
+// #2300 T7c — a class still held as cells: its user-provided destructor
+// makes it not trivially copyable (a trivially copyable class is bytes).
+struct Box { int v = 0; ~Box() {} };
 
 struct Tracker {
     int* counter;

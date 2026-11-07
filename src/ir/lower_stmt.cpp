@@ -1607,6 +1607,47 @@ IrNodePtr Lowerer::lower_try(const Node& n) {
     return out;
 }
 
+namespace {
+// A type-id node with its alias names resolved (`using BP = B*;` → the
+// `B*` node). Null when a name does not resolve (a dependent name, an
+// unresolved one): the caller then answers "unknown".
+const Node* peel_type_alias_node(const Node* t) {
+    for (int hop = 0; t && hop < 32; ++hop) {
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName)
+            return t;
+        if (t->is_dependent) return nullptr;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back())
+            d = t->children.back()->resolved_decl;
+        if (!d || !d->ast_node) return nullptr;
+        t = ast_helpers::alias_target_of(*d->ast_node);
+    }
+    return nullptr;
+}
+}  // namespace
+
+// [except.handle]/3.3 admits a pointer conversion only for a handler of
+// type `cv T` or `const T&`: is the declared type an lvalue reference to
+// a pointer that is NOT const-qualified (`B*&`, `BP&`, `B* volatile&`)?
+// Unknown (an unresolved alias) answers false — the permissive old rule.
+static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
+    t = peel_type_alias_node(t);
+    if (!t || t->kind != NodeKind::ReferenceType
+        || t->punct_id != PunctuatorId::Amp || t->children.empty())
+        return false;
+    bool is_const = false;
+    const Node* r = t->children[0].get();
+    for (int hop = 0; r && hop < 64; ++hop) {
+        r = peel_type_alias_node(r);
+        if (!r) return false;
+        if (r->kind != NodeKind::QualifiedType) break;
+        if (r->keyword_id == KeywordId::Const) is_const = true;
+        r = r->children.empty() ? nullptr : r->children[0].get();
+    }
+    return r && r->kind == NodeKind::PointerType && !is_const;
+}
+
 IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
     auto out = make_node(IrKind::Catch, n);
     // Wildcard form `catch(...)`: parser tags the CatchClause node
@@ -1626,6 +1667,14 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
         }
         out->type = unwrap_for_match(full_t);
         out->class_ref = class_of_catch_type(out->type);
+        // #2300 T7c review r2/r3 — `catch (B*& e)`: a reference to a
+        // non-const pointer. The IR carries no const, so the declared
+        // type is read from the AST — RESOLVED through type aliases
+        // (`using BP = B*; catch (BP& e)` is the same type, and so is
+        // `using RR = B*&; catch (RR e)`), never by its spelling.
+        if (!pd.children.empty() && pd.children[0]
+            && handler_is_ref_to_nonconst_pointer(pd.children[0].get()))
+            out->bool_value = true;
         if (pd.children.size() >= 2 && pd.children[1]
             && pd.children[1]->kind == NodeKind::NameRef) {
             auto v = std::make_unique<Variable>();
@@ -5436,6 +5485,26 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             if (bind_idx < array_size) elem_type = array_elem;
         }
         if (!elem_type) {
+            ++bind_idx;
+            continue;
+        }
+        // #2300 T7c — a binding to a BIT-FIELD names the member itself:
+        // no reference variable (a reference cannot carry a bit range);
+        // its uses lower to `__sb.member` (`bitfield_binding_map_`).
+        if (src_class && bind_idx < own_slots.size()
+            && src_class->fields[own_slots[bind_idx]].bit_width > 0) {
+            if (decl) {
+                BitFieldBinding b;
+                b.sb = sb_ptr;
+                b.sb_type = sb_ptr->type;
+                if (b.sb_type && b.sb_type->kind == TypeKind::Reference
+                    && b.sb_type->pointee)
+                    b.sb_type = b.sb_type->pointee;
+                b.cls = src_class;
+                b.index = static_cast<std::uint32_t>(own_slots[bind_idx]);
+                b.type = elem_type;
+                bitfield_binding_map_[decl] = b;
+            }
             ++bind_idx;
             continue;
         }

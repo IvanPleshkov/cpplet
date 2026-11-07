@@ -1757,6 +1757,28 @@ void Lowerer::emit_il_field_fill(IrNode& container, Variable* il_var,
                                  const IlFields& f, Variable* arr_var,
                                  TypePtr arr_type, std::uint32_t n_elems,
                                  const Node& loc_ast) {
+    if (!arr_var) {
+        // <il>.begin_ = nullptr — an empty list has no backing array; its
+        // `begin_` is null, as `initializer_list()` makes it (#2300 T7c:
+        // the object is bytes, no longer a zero cell).
+        auto il_vr = make_node(IrKind::VarRef, loc_ast);
+        il_vr->var_ref = il_var;
+        il_vr->type = il_type;
+        auto fa = make_node(IrKind::FieldAccess, loc_ast);
+        fa->class_ref = il_cls;
+        fa->field_index = f.begin_idx;
+        fa->type = f.begin_type;
+        fa->children.push_back(std::move(il_vr));
+        auto null = make_node(IrKind::NullPtrConst, loc_ast);
+        null->type = f.begin_type;
+        auto assign = make_node(IrKind::Assign, loc_ast);
+        assign->type = f.begin_type;
+        assign->children.push_back(std::move(fa));
+        assign->children.push_back(std::move(null));
+        auto stmt = make_node(IrKind::ExprStmt, loc_ast);
+        stmt->children.push_back(std::move(assign));
+        container.children.push_back(std::move(stmt));
+    }
     if (arr_var) {
         // <il>.begin_ = &<arr>[0]
         auto vr = make_node(IrKind::VarRef, loc_ast);
@@ -4820,7 +4842,35 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     auto vd = make_node(IrKind::VarDecl, var_decl_ast);
     vd->var_ref = v_ptr;
     vd->ctor_init_storage = true;
+    // #2300 T7c — `T v{};` / `T v();`-shaped VALUE-initialisation by a
+    // default constructor that is not user-provided zero-INITIALISES the
+    // object first ([dcl.init]/9 → /6: padding included), a `ZeroFill`
+    // between the storage and the constructor call. The cell model's
+    // zero cells hid that nothing did.
+    //
+    // Only a WRITTEN empty brace list (`T v{};` — `T v();` declares a
+    // function) is that: `T v;` reaches this function with an empty
+    // InitList SYNTHESISED by the caller, not one of the declaration's
+    // own children, and is DEFAULT-initialisation — its members stay
+    // indeterminate ([dcl.init]/7.1; review r1: the old shape test
+    // zeroed `D d;` for a `D() = default`).
+    bool written_empty_braces = false;
+    for (const auto& c : var_decl_ast.children)
+        if (c.get() == &args_holder) written_empty_braces = true;
+    bool zero_first = false;
+    if (arg_irs.empty() && written_empty_braces
+        && args_holder.kind == NodeKind::InitList
+        && (ctor->implicitly_declared
+            || callable_select::is_explicitly_defaulted(ctor)
+            || (ctor->ast_back && ctor->ast_back == cls->ast_back)))
+        zero_first = true;
     block->children.push_back(std::move(vd));
+    if (zero_first) {
+        auto vr = make_node(IrKind::VarRef, var_decl_ast);
+        vr->var_ref = v_ptr;
+        vr->type = v_ptr->type;
+        emit_zero_fill(*block, std::move(vr), var_decl_ast);
+    }
     // 2) Call(ctor, &a, args...). Per-arg: bind_ref when the
     //    corresponding param's IR type is Reference (copy / move
     //    ctor param), else to_rvalue. Mirrors `lower_call_args`.
@@ -4943,6 +4993,24 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
     }
 }
 
+void Lowerer::emit_value_init_store(IrNode& block, Class* cls,
+                                    const IrNode& lvalue, const Node& src) {
+    // Value-initialisation's zero step only: the default member
+    // initialisers the storage build applied keep their values (#2300 T7c
+    // review: a value-initialising `Construct` here evaluated them again).
+    if (!cls) return;
+    IrNodePtr dst = clone_lvalue_ir(lvalue, src);
+    if (!dst) return;
+    emit_zero_fill(block, std::move(dst), src);
+}
+
+void Lowerer::emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src) {
+    if (!lvalue) return;
+    auto z = make_node(IrKind::ZeroFill, src);
+    z->children.push_back(std::move(lvalue));
+    block.children.push_back(std::move(z));
+}
+
 IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
     auto out = make_node(n.kind, src);
     // #477 — whole payload in one assignment (copy_ir_payload, ir.h);
@@ -4974,6 +5042,13 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     // construct the class instance.
     auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
     vd_node->var_ref = v_ptr;
+    // #2300 T7c — member-wise zeroed storage (`bool_value`, as an array's
+    // brace list, T7b): a member the list does not reach and that has no
+    // default member initializer is value-initialised ([dcl.init.aggr]/5),
+    // i.e. zero — a class object in bytes otherwise starts uninitialised,
+    // as a default-initialised one must. Its PADDING stays uninitialised:
+    // aggregate initialisation is not zero-initialisation (review r1).
+    vd_node->bool_value = true;
     IrNode* vd_raw = vd_node.get();
     block->children.push_back(std::move(vd_node));
 
@@ -5191,7 +5266,13 @@ bool Lowerer::rebind_minit_receiver(IrNodePtr& n, const Variable* self,
 
 bool Lowerer::emit_unsupplied_sibling_nsdmi(
         IrNode& block, Class* cls, const IrNode& base_lvalue,
-        const std::vector<bool>& supplied) {
+        const std::vector<bool>& supplied, bool nsdmi_applied) {
+    // #2300 T7c — `nsdmi_applied`: the object's storage build already
+    // evaluated its default member initialisers (a mem-initializer's
+    // member, initialised in a constructor prologue): an unsupplied
+    // member keeps that value — evaluating the initialiser again here
+    // ran its side effects twice (`H() : m{}` bumped a counter twice).
+    if (nsdmi_applied) return true;
     // Returns true when every sibling-reading slot is COVERED — i.e.
     // supplied by the list or given its re-emit assign here — which
     // is what licenses the #704 `ctor_init_storage` skip of the
@@ -5294,7 +5375,8 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
 bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const IrNode& base_lvalue,
                                            const Node& init_list,
-                                           bool* sibling_covered) {
+                                           bool* sibling_covered,
+                                           bool nsdmi_applied) {
     if (!cls) return false;
     // The block route has no #882 step-5 diversion yet — every
     // engagement it traces is a positional decomposition.
@@ -5922,7 +6004,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
 
     {
         const bool cov =
-            emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied);
+            emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied,
+                                          nsdmi_applied);
         if (sibling_covered) *sibling_covered = cov;
     }
     return true;

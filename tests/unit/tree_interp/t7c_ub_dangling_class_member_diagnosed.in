@@ -1,0 +1,12 @@
+// #2300 T7c red -> green (#2382): a pointer to a member of a CLASS local
+// used after the function returned. Undefined behaviour ([basic.stc.auto]/
+// 1, [basic.life]/7); ASan with detect_stack_use_after_return=1 reports
+// stack-use-after-return, g++ -O0 reads the dead slot. Before T7c the class
+// local was a host cell in the activation's variable map, destroyed with
+// it, and the read crashed the HOST (rc 139). Since T7c-1 the object is
+// bytes in the activation's frame block, released with it: the pointer's
+// provenance names a dead block and the read traps "use after free" (exit 1).
+struct C { int v; };
+int* gp;
+void f() { C c{7}; gp = &c.v; }
+int main() { f(); return *gp; }

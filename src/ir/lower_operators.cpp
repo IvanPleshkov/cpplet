@@ -2154,11 +2154,34 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                         elem_t, rhs_t);
         }
 
+        // #2300 T7c — a BIT-FIELD has no address ([expr.unary.op]/5): the
+        // once-evaluated part of `obj.bf OP= E2` is the OBJECT, so the
+        // scratch pointer holds `&obj` and `*__ca` is `(*__ca).bf` — a
+        // member place that keeps the bit range. A pointer to the bit-field
+        // itself named its allocation unit's first byte, and the store
+        // through it rewrote the whole unit (`bf.a += 1` zeroed `b`).
+        const IrNode* bf_field = lhs_lv.get();
+        const bool bit_field_lhs =
+            bf_field && bf_field->kind == IrKind::FieldAccess && bf_field->class_ref
+            && bf_field->field_index < bf_field->class_ref->fields.size()
+            && bf_field->class_ref->fields[bf_field->field_index].bit_width > 0
+            && !bf_field->children.empty() && bf_field->children[0]
+            && bf_field->children[0]->type;
+        Class* bf_class = bit_field_lhs ? bf_field->class_ref : nullptr;
+        const std::uint32_t bf_index = bit_field_lhs ? bf_field->field_index : 0;
+        TypePtr bf_type = bit_field_lhs ? bf_field->type : nullptr;
+        TypePtr addr_t = elem_t;
+        if (bit_field_lhs) {
+            addr_t = bf_field->children[0]->type;
+            if (addr_t->kind == TypeKind::Reference && addr_t->pointee)
+                addr_t = addr_t->pointee;
+            lhs_lv = std::move(lhs_lv->children[0]);
+        }
         // A scratch POINTER holding the compound assignment's
         // once-evaluated left operand: no object of its own, so
         // `is_temp` stays false and nothing registers it (#1050 B8).
         Variable* ptr_var = mint_temp(
-            module_->types.pointer_to(elem_t), n, SlotPolicy::ConsumerOwns,
+            module_->types.pointer_to(addr_t), n, SlotPolicy::ConsumerOwns,
             TempSpec{"__ca_", /*numbered=*/true, /*is_temp=*/false});
 
         auto ptr_ref = [&]() {
@@ -2167,12 +2190,18 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             vr->type = ptr_var->type;
             return vr;
         };
-        auto deref = [&]() {                 // `*__ca` — an lvalue of elem_t
+        auto deref = [&]() -> IrNodePtr {    // `*__ca` — an lvalue of elem_t
             auto d = make_node(IrKind::UnaryOp, n);
             d->un_op = UnOp::Deref;
-            d->type = elem_t;
+            d->type = addr_t;
             d->children.push_back(ptr_ref());
-            return d;
+            if (!bit_field_lhs) return d;
+            auto fa = make_node(IrKind::FieldAccess, n);   // `(*__ca).bf`
+            fa->class_ref = bf_class;
+            fa->field_index = bf_index;
+            fa->type = bf_type;
+            fa->children.push_back(std::move(d));
+            return fa;
         };
 
         auto eb = make_node(IrKind::ExprBlock, n);
@@ -3564,6 +3593,9 @@ TypePtr Lowerer::ast_named_expr_type(const Node& e) {
         return ast_named_expr_type(*e.children[0]);
     }
     if (e.kind == NodeKind::NameRef && e.resolved_decl) {
+        if (auto bf = bitfield_binding_map_.find(e.resolved_decl);
+            bf != bitfield_binding_map_.end())
+            return bf->second.type;
         auto it = var_map_.find(e.resolved_decl);
         if (it != var_map_.end() && it->second && it->second->type) {
             return it->second->type;

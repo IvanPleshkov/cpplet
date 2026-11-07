@@ -168,6 +168,21 @@ private:
 // `peel_lvalue_to_rvalue`, the exact inverse (#900).
 bool to_rvalue_wraps(const IrNode& n);
 
+// #1706 (lower_call.cpp) — does evaluating the Reference-typed `n`
+// already yield the referent's value (`to_rvalue`'s own wrap)? And is
+// `n` a node whose payload IS a bound address (`AddrOf` of
+// `static_cast<T&&>(e)`, a reference-returning call, a glvalue
+// conditional)?
+bool reads_through_reference(const IrNode& n);
+bool carries_bound_address(const IrNode& n);
+
+// #2300 T7c review r2 — the VALUE of a Reference-typed expression:
+// relabelled when evaluating it already reads the referent, else
+// `LValueToRValue(Deref(inner))` when it carries the bound address
+// ([conv.lval]: a glvalue of type `C*` is read before any pointer
+// conversion applies to it). Non-reference input is returned as is.
+IrNodePtr referent_value(IrNodePtr inner);
+
 // Did `lower_expr` build this Ternary in its glvalue form
 // ([expr.cond]/4)? Mirrors the predicate used there: both arms
 // glvalue and of the same lowered type. Such a node names one of
@@ -917,6 +932,9 @@ public:
         // #785 — fill every class's layout cache now, so the backend
         // (which may run guest threads) only reads it.
         precompute_class_layouts(module_->target, module_->classes);
+        // #2300 T7c (#2065) — derived <-> base conversions that move the
+        // address become explicit `Convert`s (base_adjust.cpp).
+        make_base_adjustments_explicit(*module_);
         // docs/design/on-use-units.md — the explicit origin flags, read
         // by the flush and by `drop_unreferenced_instance_bodies`.
         stamp_on_use_origin();
@@ -2744,7 +2762,8 @@ private:
     // #704 — `sibling_covered` (optional) reports whether every
     // sibling-reading NSDMI slot was supplied or re-emitted, which is
     // what licenses `ctor_init_storage` on the caller's VarDecl.
-    bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr);
+    bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr,
+                                      bool nsdmi_applied = false);
     IrNodePtr build_returned_aggregate(const Node& init_list, TypePtr ret_t);
 
     // #702 — after the supplied elements have been assigned, every OWN
@@ -2756,7 +2775,7 @@ private:
     // defaults. Re-evaluate those initializers here, in declaration
     // order, against the object being initialised. `supplied[i]` is
     // true for every slot the element loop already wrote.
-    bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied);
+    bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied, bool nsdmi_applied = false);
 
     // Retarget a member initializer that was lowered against the
     // synthetic receiver `self` so it reads through `base_lvalue`
@@ -2786,6 +2805,14 @@ private:
     // their children, so an initialiser that needs the same base
     // lvalue once per member has to rebuild it each time.
     IrNodePtr clone_lvalue_ir(const IrNode& n, const Node& src);
+    // #2300 T7c — `lvalue = Construct(cls)`: the object VALUE-initialised
+    // (zero, then its default member initialisers — what the cell model's
+    // zero cells used to answer) before an aggregate's element stores.
+    void emit_value_init_store(IrNode& block, Class* cls,
+                               const IrNode& lvalue, const Node& src);
+    // #2300 T7c — `ZeroFill(lvalue)`: value-initialisation's zero step
+    // ahead of the default-initialisation (ir.h `IrKind::ZeroFill`).
+    void emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src);
 
     // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
     // produced IR is a Block:
@@ -4357,7 +4384,15 @@ private:
         const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp
                                    && expr->un_op == UnOp::Deref);
-        if (is_lv && how == RefBind::Initialise
+        // #2300 T7c — a REFERENCE-returning call is an lvalue too
+        // ([expr.call]/14): `const long& = conv()` with `conv` returning
+        // `const int&` binds a converted temporary ([dcl.init.ref]/5.4),
+        // never the `int` read as a `long` (an 8-byte read of a 4-byte
+        // object once the int is bytes).
+        const bool ref_call =
+            (expr->kind == IrKind::Call || expr->kind == IrKind::VirtualCall)
+            && expr->type && expr->type->kind == TypeKind::Reference;
+        if ((is_lv || ref_call) && how == RefBind::Initialise
             && arithmetic_lvalue_needs_temporary(module_->target.info,
                                                  expr->type, ref_type)) {
             IrNodePtr rv = promote_integral_if_needed(
@@ -6099,6 +6134,18 @@ private:
     NodeKeyMap<Function*>  fn_ast_to_ir_;
     NodeKeyMap<Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
+    // #2300 T7c — a structured binding to a BIT-FIELD ([dcl.struct.bind]/
+    // 5: the name is an lvalue that refers to the member, not a reference,
+    // and a bit-field has no address): every use of the name lowers to the
+    // member access on the hidden `__sb` object itself.
+    struct BitFieldBinding {
+        Variable* sb = nullptr;
+        TypePtr sb_type = nullptr;      // `__sb`'s static (reference-peeled) type
+        Class* cls = nullptr;
+        std::uint32_t index = 0;
+        TypePtr type = nullptr;         // the member's (bit-field) type
+    };
+    std::unordered_map<const Declaration*, BitFieldBinding> bitfield_binding_map_;
     // Memoised `lower_type` results, keyed by (AST node,
     // current_scope_). The same alias body Node is reached from
     // many call sites when walking deep qualified-name chains

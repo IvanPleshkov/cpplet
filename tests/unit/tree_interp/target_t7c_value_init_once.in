@@ -1,0 +1,66 @@
+// #2300 T7c review r1 (R3, R4): VALUE-initialisation by a default
+// constructor that is not user-provided zero-initialises the object and
+// then calls that constructor ([dcl.init.general]/9) — ONCE. Each default
+// member initializer runs exactly once and every other member is zero.
+//
+//  * `: B()` / `: B{}` / a delegating `: DD()` ran B's initializers twice
+//    (the zero step evaluated them, then the constructor did again);
+//    `H2() : m{}` ran them three times;
+//  * `: m()` / `: m{}` on a CLASS member (and a member array of them) did
+//    not zero at all: reading `m.b` trapped "read of uninitialised memory".
+//
+// g++ / clang++ -m64 and -m32 all return 42.
+int cnt = 0;
+int bump() { return ++cnt; }
+
+struct M { int a = bump(); int b; };
+struct M0 { int a; int b; };
+struct M1 { int a = 4; int b; };
+struct M2 { int a; int b; M2() = default; };
+struct B { int x = bump(); int y; };
+struct D : B { int z; D() : B() {} };
+struct D2 : B { int z; D2() : B{} {} };
+struct DD { int x = bump(); int y; DD() = default; DD(int) : DD() {} };
+struct Agg { M m; int q; };
+struct Agg2 { int k; M m; };
+struct H { M m; H() : m() {} };
+struct H2 { M m; H2() : m{} {} };
+struct N { M0 m; N() : m() {} };
+struct N1 { M1 m; N1() : m() {} };
+struct N2 { M2 m; N2() : m() {} };
+struct N3 { M2 m; N3() : m{} {} };
+struct B1 : M1 { B1() : M1() {} };
+struct B2 : M2 { B2() : M2() {} };
+struct Arr { M1 m[2]; Arr() : m() {} };
+struct ArrM { M m[2]; ArrM() : m() {} };
+
+int main() {
+    cnt = 0; M m1{};       if (cnt != 1 || m1.a != 1 || m1.b != 0) return 50;
+    cnt = 0; M m2 = M();   if (cnt != 1 || m2.a != 1 || m2.b != 0) return 51;
+    cnt = 0; D d;          if (cnt != 1 || d.x != 1 || d.y != 0) return 52;
+    cnt = 0; D2 d2;        if (cnt != 1 || d2.x != 1 || d2.y != 0) return 53;
+    cnt = 0; DD dd(1);     if (cnt != 1 || dd.x != 1 || dd.y != 0) return 54;
+    cnt = 0; Agg g{};      if (cnt != 1 || g.m.a != 1 || g.m.b != 0 || g.q != 0) return 55;
+    cnt = 0; Agg2 a2{5};   if (cnt != 1 || a2.m.a != 1 || a2.m.b != 0) return 56;
+    cnt = 0; H h;          if (cnt != 1 || h.m.a != 1 || h.m.b != 0) return 57;
+    cnt = 0; H2 h2;        if (cnt != 1 || h2.m.a != 1 || h2.m.b != 0) return 58;
+    cnt = 0; ArrM am;      if (cnt != 2 || am.m[0].a != 1 || am.m[1].a != 2
+                               || am.m[1].b != 0) return 59;
+    cnt = 0; M* p = new M();
+    if (cnt != 1 || p->a != 1 || p->b != 0) return 60;
+    delete p;
+    cnt = 0; M arr[2]{};   if (cnt != 2 || arr[1].a != 2 || arr[1].b != 0) return 61;
+    cnt = 0; M t = M{};    if (cnt != 1 || t.a != 1 || t.b != 0) return 62;
+
+    N n;    if (n.m.a != 0 || n.m.b != 0) return 64;
+    N1 n1;  if (n1.m.a != 4 || n1.m.b != 0) return 65;
+    N2 n2;  if (n2.m.a != 0 || n2.m.b != 0) return 66;
+    N3 n3;  if (n3.m.a != 0 || n3.m.b != 0) return 67;
+    B1 b1;  if (b1.a != 4 || b1.b != 0) return 68;
+    B2 b2;  if (b2.a != 0 || b2.b != 0) return 69;
+    Arr ar; if (ar.m[0].a != 4 || ar.m[1].a != 4 || ar.m[1].b != 0) return 70;
+    N* np = new N; if (np->m.a != 0 || np->m.b != 0) return 71;
+    delete np;
+    static N sn; if (sn.m.b != 0) return 72;
+    return 42;
+}

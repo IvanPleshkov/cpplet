@@ -1,0 +1,14 @@
+// #2300 T7c review r1: `D d;` is DEFAULT-initialisation even when D's
+// default constructor is `= default` — it does not initialise `v`, whose
+// value is indeterminate ([dcl.init.general]/7.1, [basic.indet]/2). Only a
+// WRITTEN `D d{};` value-initialises (zero, then the constructor). The
+// lowering told the two apart by the SHAPE of the initializer it was handed,
+// and `D d;` reaches it with a synthesised empty brace list: the object was
+// zeroed and the read returned 0. The `d2{}` half must still read zero.
+struct D { int v; D() = default; };
+int main() {
+    D d2{};
+    if (d2.v != 0) return 50;
+    D d;
+    return d.v;
+}
