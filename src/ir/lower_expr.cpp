@@ -2160,6 +2160,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         callable_select::class_is_base_of(tt->member_of,
                                                           et->member_of)
                             ? et : tt;
+                } else if (then_e && et && et->member_of
+                           && then_e->kind == IrKind::IntConst && then_e->int_value == 0
+                           && tt && !tt->member_of) {
+                    // #2300 T7c-2a — `c ? 0 : pm`: the literal is a null
+                    // pointer constant and the composite type the member
+                    // pointer's ([expr.cond]/7.3), as `c ? pm : 0` already
+                    // takes; base_adjust makes the arm the null value.
+                    out->type = et;
                 } else if (then_e && then_e->kind == IrKind::NullPtrConst
                            && et && (et->kind == TypeKind::Pointer || et->member_of)) {
                     // #1940 — [expr.cond]/7.3 + [expr.type]/4.1: the

@@ -862,6 +862,17 @@ void put_word(const TargetInfo& ti, std::uint8_t* out, std::uint16_t size,
         out[big ? size - 1 - i : i] =
             static_cast<std::uint8_t>(i < 8 ? (v >> (8 * i)) & 0xff : 0);
 }
+// Does `v` fit a word of `size` bytes — as a signed value (an offset, an
+// adjustment) or an unsigned one (an address)? A value that does not is
+// refused, never truncated into another member's or function's encoding.
+bool fits_signed(std::int64_t v, std::uint16_t size) {
+    if (size >= 8) return true;
+    const std::int64_t lim = std::int64_t{1} << (8 * size - 1);
+    return v >= -lim && v < lim;
+}
+bool fits_unsigned(std::uint64_t v, std::uint16_t size) {
+    return size >= 8 || v < (std::uint64_t{1} << (8 * size));
+}
 // The word, sign-extended to 64 bits (no target has a wider `ptrdiff_t`).
 std::int64_t get_word(const TargetInfo& ti, const std::uint8_t* in,
                       std::uint16_t size) {
@@ -883,7 +894,10 @@ std::int64_t get_word(const TargetInfo& ti, const std::uint8_t* in,
 // code addresses are even. 32-bit ARM's variant (`ptr` the plain slot
 // offset, the virtual flag in `adj`'s low bit, `adj` doubled) is to be a
 // PARAMETER of this class, declared with the first description that uses
-// it. `adj` is the `this` adjustment in bytes.
+// it. `adj` is the `this` adjustment in bytes. A value no word holds is
+// refused, never truncated. A data offset of exactly -1 (a member pointer
+// cast down to a base whose offset is one past the member's) encodes as
+// null: the ABI's own collision, kept as the hardware has it.
 bool ItaniumCXXABI::encode_member_pointer(MemberKind kind, const MemberPointer& v,
                                           std::uint8_t* out) const {
     const std::uint16_t w = info_.int_rep(info_.ptrdiff_type).size;
@@ -893,7 +907,8 @@ bool ItaniumCXXABI::encode_member_pointer(MemberKind kind, const MemberPointer& 
             put_word(info_, out, w, ~std::uint64_t{0});
             return true;
         }
-        if (v.form != F::Data) return false;
+        if (v.form != F::Data || !fits_signed(v.offset, w))
+            return false;
         put_word(info_, out, w, static_cast<std::uint64_t>(v.offset));
         return true;
     }
@@ -906,7 +921,9 @@ bool ItaniumCXXABI::encode_member_pointer(MemberKind kind, const MemberPointer& 
             // A code address is never 0 (the null page) and is even (every
             // function's allocation is 16-aligned), so it can be mistaken
             // neither for null nor for the virtual form.
-            if (v.code == 0 || (v.code & 1) != 0) return false;
+            if (v.code == 0 || (v.code & 1) != 0 || !fits_unsigned(v.code, w)
+                || !fits_signed(v.adjustment, w))
+                return false;
             put_word(info_, out, w, v.code);
             put_word(info_, out + w, w, static_cast<std::uint64_t>(v.adjustment));
             return true;

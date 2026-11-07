@@ -1,0 +1,64 @@
+// #2300 T7c-2a review round 1 (F1) — value-initialising a pointer to member
+// gives its NULL value ([dcl.init.general]/9 -> /6.1). Lowering's
+// zero_init_const typed an `IntConst 0` as the member pointer type, and the
+// first T7c-2a executor read every member-typed constant as a data member's
+// offset: `PM()` was `&C::first` (non-null, a silent wrong answer), and a
+// member function pointer's zero came out in the Virtual form, which the
+// codec then refused (a false trap). `&C::m` has a constant kind of its own
+// since (`MemberOffsetConst`), and any other zero of a member pointer type
+// is the null value. Every value-initialisation form, of a data and of a
+// member function pointer, directly and through templates and std/.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <vector>
+#include <tuple>
+#include <utility>
+#include <array>
+struct C { int a = 1, b = 2; int f() { return 1; } };
+using PM = int C::*;
+using PF = int (C::*)();
+template<class T> T make() { return T(); }
+template<class T> T make2() { return T{}; }
+template<class T> struct Box { T v{}; T w = T(); };
+struct H { PM p; PF f; H() : p(), f() {} };
+struct H2 { PM p; PF f; H2() : p{}, f{} {} };
+int main() {
+    PM w = PM();       if (w) return 50;
+    PM x = PM{};       if (x) return 51;
+    if (make<PM>())    return 52;
+    if (make2<PM>())   return 53;
+    PM y{};            if (y) return 54;
+    PF f = PF();       if (f) return 55;
+    PF g = PF{};       if (g) return 56;
+    if (make<PF>() || make2<PF>()) return 57;
+    Box<PM> b;         if (b.v || b.w) return 58;
+    Box<PF> bf;        if (bf.v || bf.w) return 59;
+    PM* h = new PM();  if (*h) return 60;
+    PM* h2 = new PM{}; if (*h2) return 61;
+    PF* hf = new PF(); if (*hf) return 62;
+    delete h; delete h2; delete hf;
+    H hh;              if (hh.p || hh.f) return 63;
+    H2 hh2;            if (hh2.p || hh2.f) return 64;
+    std::vector<PM> v(3);
+    if (v[0] || v[2]) return 65;
+    v.resize(5);
+    if (v[4]) return 66;
+    std::vector<PF> vf(2);
+    if (vf[1]) return 67;
+    std::pair<PM, PF> pr;
+    if (pr.first || pr.second) return 68;
+    std::tuple<PM, int> tp;
+    if (std::get<0>(tp)) return 69;
+    std::array<PM, 3> arr{};
+    if (arr[0] || arr[2]) return 70;
+    C c;
+    PM ex = &C::b;
+    PM old = std::exchange(ex, PM{});
+    if (ex || c.*old != 2) return 71;
+    std::pair<PM, int> pz{};
+    if (pz.first) return 72;
+    // the offset-0 member is not the null value, and `&C::a` is true
+    PM first = &C::a;
+    if (!first || first == PM()) return 73;
+    if (!(&C::a)) return 74;
+    return 42;
+}

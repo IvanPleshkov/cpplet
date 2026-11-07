@@ -801,6 +801,14 @@ const char* scalar_kind_spelling(TypePtr t);
 enum class IrKind {
     // ----- Expression nodes -----
     IntConst,        // payload: int_value
+    MemberOffsetConst, // #2300 T7c-2a — `&C::m` for a data member: the
+                     // member's byte offset in its declaring class
+                     // (`int_value`), `type` the data member pointer
+                     // type. A kind of its own so that no other
+                     // constant can be read as a member pointer (an
+                     // `IntConst` of a member pointer type is a
+                     // lowering bug the executor refuses: a zero is a
+                     // `NullPtrConst`).
     FloatConst,      // payload: float_value
     BoolConst,       // payload: bool_value
     IsConstantEvaluated,

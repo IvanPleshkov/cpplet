@@ -2,12 +2,14 @@
 // ([conv.mem]/1): the literal `0` and `NULL` (an integer constant the
 // lowering spells as itself) at an initialisation, an argument, a return,
 // an assignment, a comparison and a cast; `nullptr`; the conversion to
-// `bool`; a `constexpr` member pointer in a `static_assert`. The #611
+// `bool`; a `constexpr` member pointer in a `static_assert`; `c ? 0 : pm`
+// and a forwarded `nullptr_t` glvalue (review round 1's F2, F4). The #611
 // carrier read the integer 0 as null by accident; a `MemberPtr` needs the
 // literal turned into the null value (base_adjust's
 // `null_member_pointer_constant`) — without it the store traps loudly.
 // Returns 42; a failing check its number (50 upward). g++ / clang agree.
 #include <cstddef>
+#include <utility>
 struct S { int a = 1; int b = 2; int f() { return a; } };
 int S::* zero() { return 0; }
 bool isnull(int S::* p) { return !p; }
@@ -43,5 +45,17 @@ int main() {
     if (np || !pa || s.*pa != 1) return 63;
     if (s.*T::m != 2 || T::z) return 64;
     static_assert(!np && pa, "");
+    // review r1 F2: the literal in the FIRST arm of a conditional
+    int S::* u = p ? 0 : &S::b;
+    if (u) return 65;
+    int (S::*uf)() = p ? 0 : &S::f;
+    if (uf) return 66;
+    int S::* v = !p ? 0 : &S::b;
+    if (!v || s.*v != 2) return 67;
+    // review r1 F4: `nullptr` forwarded as a `nullptr_t` glvalue
+    // (std::exchange's `U&&`) into a member pointer
+    int S::* ex = &S::a;
+    int S::* old = std::exchange(ex, nullptr);
+    if (ex || s.*old != 1) return 68;
     return 42;
 }

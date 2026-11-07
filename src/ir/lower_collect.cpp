@@ -3959,6 +3959,7 @@ std::optional<bool> ir_constant_truth(const IrNode& n) {
     switch (n.kind) {
         case IrKind::BoolConst: return n.bool_value;
         case IrKind::IntConst:  return n.int_value != 0;
+        case IrKind::MemberOffsetConst: return true;   // `&C::m` is never null
         case IrKind::Convert:
             if (n.children.size() == 1 && n.children[0]) {
                 return ir_constant_truth(*n.children[0]);

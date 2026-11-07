@@ -1905,6 +1905,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 z->bool_value = false;
                 z->type = target;
                 rhs_rv = std::move(z);
+            } else if (target && target->member_of) {
+                // #2300 T7c-2a — a pointer to member's zero: its null value.
+                auto z = make_node(IrKind::NullPtrConst, n);
+                z->type = target;
+                rhs_rv = std::move(z);
             } else if (target && (target->kind == TypeKind::Int
                                    || target->kind == TypeKind::Pointer)) {
                 auto z = make_node(IrKind::IntConst, n);
@@ -2853,10 +2858,17 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
                 if (!mt || off < 0)
                     return placeholder(n, "pointer to data member of a class "
                                           "with no layout");
-                if (decl->fields[idx].bit_width >= 0)
+                if (decl->fields[idx].bit_width >= 0) {
+                    // [expr.unary.op]/4 (a bit-field has no address, nor
+                    // a pointer to member): a diagnostic, not a run-time
+                    // Placeholder.
+                    report_lowering_error(diag_loc(n),
+                        "cannot form a pointer to bit-field member '"
+                        + std::string(member.text) + "'");
                     return placeholder(n, "pointer to a bit-field member "
                                           "([expr.unary.op]/4: ill-formed)");
-                auto out = make_node(IrKind::IntConst, n);
+                }
+                auto out = make_node(IrKind::MemberOffsetConst, n);
                 out->int_value = off;
                 // Its type is the pointer to member `T B::*` (#2291): the
                 // carrier kind decorated with the class and the member's
@@ -4194,6 +4206,7 @@ Function* Lowerer::find_method(Class* cls, std::string_view name,
 static bool ir_may_have_side_effects(const IrNode& n) {
     switch (n.kind) {
         case IrKind::IntConst:
+        case IrKind::MemberOffsetConst:
         case IrKind::FloatConst:
         case IrKind::BoolConst:
         case IrKind::NullPtrConst:

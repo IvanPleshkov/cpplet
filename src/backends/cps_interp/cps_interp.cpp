@@ -8285,7 +8285,24 @@ private:
     void enter_member_at_offset(const IrNode& mn, const Class* pmc, std::int64_t off,
                                 TypePtr mt) {
         std::vector<std::size_t> path;
-        if (!pmc || !member_path_at(pmc, off, mt, path))
+        // A member pointer cast down to a base's type (`static_cast<int
+        // B::*>(&D::d)`) designates a member OUTSIDE the base subobject,
+        // valid when the object's dynamic type contains it
+        // ([expr.mptr.oper]/4): the offset is resolved in the complete
+        // object, the base's own offset in it added.
+        if (pmc && !member_path_at(pmc, off, mt, path) && reg_place_.slot
+            && reg_place_.slot->type && reg_place_.slot->type->kind == TypeKind::Struct
+            && reg_place_.slot->type->class_def != pmc) {
+            const Class* dyn = reg_place_.slot->type->class_def;
+            std::int64_t boff = 0;
+            path.clear();
+            if (base_subobject_offset(module_->target, dyn, pmc, boff)
+                && member_path_at(dyn, off + boff, mt, path))
+                pmc = dyn;
+            else
+                path.clear();
+        }
+        if (!pmc || (path.empty() && !member_path_at(pmc, off, mt, path)))
             boom("access through an invalid pointer to member: no member of type `"
                  + render_type_or_unknown(mt) + "` at offset " + std::to_string(off)
                  + " of " + (pmc ? std::string(pmc->name) : std::string("<class>"))
@@ -8656,6 +8673,7 @@ private:
                                       bool require_constexpr_callee) {
         switch (n.kind) {
             case IrKind::IntConst:
+            case IrKind::MemberOffsetConst:
             case IrKind::FloatConst:
             case IrKind::BoolConst:
             case IrKind::IsConstantEvaluated:
@@ -9048,14 +9066,26 @@ private:
             // statement form ([expr.throw]/1). #568 stage C.
             case IrKind::Throw:      begin_throw(n); return;
             // #2300 T5 — a literal's bits as a value of its kind.
+            case IrKind::MemberOffsetConst:
+                // #2300 T7c-2a — `&C::m`: the data member's byte offset.
+                if (!n.type || !n.type->member_of || n.type->kind != TypeKind::Int)
+                    boom("internal: a member offset constant not of a pointer "
+                         "to data member type");
+                reg_.type = n.type;
+                reg_.clear_meta();
+                reg_.payload = MemberPtr{n.int_value, MemberPtr::kData};
+                return;
             case IrKind::IntConst:
-                if (n.type && n.type->member_of) {
-                    // #2300 T7c-2a — `&C::m`: the data member's byte offset.
-                    reg_.type = n.type;
-                    reg_.clear_meta();
-                    reg_.payload = MemberPtr{n.int_value, MemberPtr::kData};
-                    return;
-                }
+                if (n.type && n.type->member_of)
+                    // #2300 T7c-2a — no integer constant is a member
+                    // pointer: `&C::m` is a `MemberOffsetConst`, a zero
+                    // (zero_init_const) or a null pointer constant
+                    // (base_adjust) a `NullPtrConst`. A route that types
+                    // one directly is a lowering bug, loud here rather
+                    // than read as the member at that offset.
+                    boom("internal: the integer constant "
+                         + std::to_string(n.int_value)
+                         + " typed as a pointer to member (#2300 T7c-2a)");
                 if (n.type && (n.type->kind == TypeKind::Int
                                || n.type->kind == TypeKind::Bool)) {
                     reg_ = make_int_value(tinfo(), n.type,

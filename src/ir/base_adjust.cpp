@@ -492,6 +492,14 @@ private:
                 if (x.type && x.type->member_of
                     && null_member_pointer_constant(n, x.type))
                     break;   // `(int C::*)0`
+                // #2300 T7c-2a — a conversion to a pointer to member
+                // converts a VALUE ([conv.lval] first): a glvalue operand
+                // (`static_cast<U&&>(v)` with `U = nullptr_t` forwarded
+                // into `obj = …`, a reference to a member pointer) is read.
+                if (x.type && x.type->member_of && x.children.size() == 1
+                    && x.children[0] && x.children[0]->type
+                    && x.children[0]->type->kind == TypeKind::Reference)
+                    x.children[0] = detail::referent_value(std::move(x.children[0]));
                 if (x.int_value == 0 && x.children.size() == 1 && x.children[0]) {
                     std::int64_t d = 0;
                     TypePtr from = x.children[0]->type;

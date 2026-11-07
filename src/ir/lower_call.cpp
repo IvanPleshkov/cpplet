@@ -284,7 +284,11 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
 IrNodePtr Lowerer::zero_init_const(const TypePtr& t, const Node& site) {
     if (!t) return nullptr;
     IrNodePtr zero;
-    if (t->kind == TypeKind::Int) {
+    if (t->member_of) {
+        // #2300 T7c-2a — a pointer to member's zero is its null value
+        // ([dcl.init.general]/6.1), whatever its bytes are.
+        zero = make_node(IrKind::NullPtrConst, site);
+    } else if (t->kind == TypeKind::Int) {
         zero = make_node(IrKind::IntConst, site);
         zero->int_value = 0;
     } else if (t->kind == TypeKind::Bool) {
@@ -3087,7 +3091,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         // typename iter_traits<It>::value_type;`
                         // resolving to `int*`) — `T()` value-inits
                         // to a null pointer.
-                        if (alias_t->kind == TypeKind::Pointer) {
+                        // #2300 T7c-2a — and a pointer to member, the
+                        // null member pointer ([dcl.init.general]/6.1).
+                        if (alias_t->kind == TypeKind::Pointer || alias_t->member_of) {
                             auto z = make_node(IrKind::NullPtrConst, n);
                             z->type = alias_t;
                             return z;
@@ -3893,7 +3899,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // already emits `NullPtrConst`; keep the two in step
                 // so `T()` behaves the same whichever spelling of the
                 // pointer type reaches here.
-                if (target_type->kind == TypeKind::Pointer) {
+                if (target_type->kind == TypeKind::Pointer
+                    || target_type->member_of) {   // #2300 T7c-2a
                     auto z = make_node(IrKind::NullPtrConst, n);
                     z->type = target_type;
                     return z;

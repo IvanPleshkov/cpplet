@@ -93,6 +93,7 @@ const char* un_op_name(UnOp op) {
 const char* ir_kind_name(IrKind k) {
     switch (k) {
         case IrKind::IntConst:       return "IntConst";
+        case IrKind::MemberOffsetConst: return "MemberOffsetConst";
         case IrKind::FloatConst:     return "FloatConst";
         case IrKind::BoolConst:      return "BoolConst";
         case IrKind::IsConstantEvaluated: return "IsConstantEvaluated";
@@ -232,6 +233,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
     // Per-kind inline payload (single-line additions before children).
     switch (n.kind) {
         case IrKind::IntConst:
+        case IrKind::MemberOffsetConst:
             out << ' ' << n.int_value;
             break;
         case IrKind::FloatConst:
