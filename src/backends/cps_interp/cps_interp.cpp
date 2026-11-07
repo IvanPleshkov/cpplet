@@ -6338,12 +6338,17 @@ private:
                 case Ctrl::KMemPtrBase: {
                     // #2300 T7c-2a — the member a pointer to data member
                     // designates is at its byte offset in the object of
-                    // the pointer's class (`class_ref`). A null one is
-                    // undefined to apply ([expr.mptr.oper]/4: no member).
+                    // the class the pointer's type names (the operand's
+                    // own type: the offset is relative to it; the access's
+                    // `class_ref` when the operand is untyped). A null one
+                    // is undefined to apply ([expr.mptr.oper]/4).
                     const IrNode& mn = *c.node;
-                    const MemberPtr m = member_ptr_value(
-                        c.held, mn.children.size() > 1 && mn.children[1]
-                                    ? mn.children[1]->type : nullptr);
+                    TypePtr pmt = mn.children.size() > 1 && mn.children[1]
+                                      ? mn.children[1]->type : nullptr;
+                    while (pmt && pmt->kind == TypeKind::Reference) pmt = pmt->pointee;
+                    const Class* pmc = pmt && pmt->member_of ? pmt->member_of
+                                                             : mn.class_ref;
+                    const MemberPtr m = member_ptr_value(c.held, pmt);
                     if (m.is_null())
                         boom("access through a null pointer to member");
                     TypePtr mt = mn.type;
@@ -6356,11 +6361,11 @@ private:
                         GuestAddr g = reg_place_.gaddr();
                         TypePtr ot = reg_place_.btype();
                         while (ot && ot->kind == TypeKind::Reference) ot = ot->pointee;
-                        if (mn.class_ref && ot && ot->kind == TypeKind::Struct
-                            && ot->class_def != mn.class_ref) {
+                        if (pmc && ot && ot->kind == TypeKind::Struct
+                            && ot->class_def != pmc) {
                             std::int64_t off = 0;
                             if (base_subobject_offset(module_->target, ot->class_def,
-                                                      mn.class_ref, off))
+                                                      pmc, off))
                                 g.addr += static_cast<std::uint64_t>(off);
                         }
                         gmem().check_arith(g, m.delta, 1, "pointer-to-member access",
@@ -6369,7 +6374,7 @@ private:
                         reg_place_ = byte_place(g, mt);
                         break;
                     }
-                    enter_member_at_offset(mn, m.delta, mt);
+                    enter_member_at_offset(mn, pmc, m.delta, mt);
                     break;
                 }
                 case Ctrl::KSubIndex: {
@@ -7459,12 +7464,12 @@ private:
                         if (pm.is_null())
                             boom("call through a null pointer to member function");
                         if (pm.word & 1)
-                            // The Itanium virtual form (1 + a vtable slot's
-                            // offset): no executor makes one before T7d, so
-                            // these bytes were not made by `&C::f`.
+                            // The Virtual form (a vtable slot's offset): no
+                            // executor makes one before T7d, so these bytes
+                            // were not made by `&C::f`.
                             boom("call through an invalid pointer to member "
                                  "function: its bytes name a virtual function's "
-                                 "vtable slot (" + hex_u64(pm.word - 1)
+                                 "vtable slot (" + hex_u64(pm.word >> 1)
                                  + "), and no vtable exists (T7d)");
                         callee = gmem().function_at(pm.word);
                         if (!callee)
@@ -8277,15 +8282,15 @@ private:
     // byte offset mapped back to its field path by the layout, then
     // entered field by field exactly as a FieldAccess would (the receiver's
     // base remap, a union's representative slot).
-    void enter_member_at_offset(const IrNode& mn, std::int64_t off, TypePtr mt) {
+    void enter_member_at_offset(const IrNode& mn, const Class* pmc, std::int64_t off,
+                                TypePtr mt) {
         std::vector<std::size_t> path;
-        if (!mn.class_ref || !member_path_at(mn.class_ref, off, mt, path))
+        if (!pmc || !member_path_at(pmc, off, mt, path))
             boom("access through an invalid pointer to member: no member of type `"
                  + render_type_or_unknown(mt) + "` at offset " + std::to_string(off)
-                 + " of " + (mn.class_ref ? std::string(mn.class_ref->name)
-                                          : std::string("<class>"))
+                 + " of " + (pmc ? std::string(pmc->name) : std::string("<class>"))
                  + loc_suffix(mn));
-        const Class* cur = mn.class_ref;
+        const Class* cur = pmc;
         for (std::size_t step : path) {
             IrNode fa;
             fa.kind = IrKind::FieldAccess;

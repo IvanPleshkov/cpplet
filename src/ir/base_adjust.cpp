@@ -350,17 +350,6 @@ private:
         TypePtr labelled = n->type;
         if (!computed || !labelled || computed == labelled) return;
         std::int64_t d = 0;
-        // #2300 T7c-2a — a pointer to member relabelled as one of another
-        // class (`static_cast<int (B::*)()>(pf)` lowered onto the read).
-        if (computed->member_of || labelled->member_of) {
-            if (computed->member_of && labelled->member_of
-                && computed->kind == labelled->kind
-                && member_delta(computed->member_of, labelled->member_of, d) && d != 0) {
-                n->type = computed;
-                adjust_to(n, labelled);
-            }
-            return;
-        }
         if (!delta(pointee_class(computed), pointee_class(labelled), d) || d == 0)
             return;
         n->type = computed;
@@ -494,10 +483,9 @@ private:
                 break;
             case IrKind::LValueToRValue:
                 if (x.children.size() == 1 && x.children[0] && x.type
-                    && (x.type->kind == TypeKind::Pointer || x.type->member_of)) {
+                    && x.type->kind == TypeKind::Pointer) {
                     TypePtr src = peel_ref(x.children[0]->type);
-                    if (src && (src->kind == TypeKind::Pointer || src->member_of))
-                        unrelabel(n, src);
+                    if (src && src->kind == TypeKind::Pointer) unrelabel(n, src);
                 }
                 break;
             case IrKind::Convert:
@@ -585,19 +573,6 @@ private:
                         adjust_to(n, labelled);
                     }
                 }
-                break;
-            case IrKind::MemberPtrAccess:
-                // #2300 T7c-2a — `o.*pm`: the member pointer is one of the
-                // class the access names (`class_ref`; `&D::x` of an
-                // inherited `x` is an `int B::*`).
-                if (x.class_ref && x.children.size() > 1 && x.children[1]
-                    && x.children[1]->type && x.children[1]->type->member_of
-                    && x.children[1]->type->kind == TypeKind::Int
-                    && x.children[1]->type->member_type)
-                    adjust_to(x.children[1],
-                              m_.types.data_member_pointer_t(
-                                  m_.target.info.ptrdiff_type, x.class_ref,
-                                  x.children[1]->type->member_type));
                 break;
             case IrKind::VarDecl:
                 if (x.var_ref && !x.children.empty())

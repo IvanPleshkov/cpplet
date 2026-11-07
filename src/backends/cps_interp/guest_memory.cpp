@@ -119,7 +119,7 @@ void GuestMemory::encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
         mp.offset = m.delta;
     } else if (m.word & 1) {
         mp.form = F::Virtual;
-        mp.vtable_offset = static_cast<std::int64_t>(m.word - 1);
+        mp.vtable_offset = static_cast<std::int64_t>(m.word >> 1);
         mp.adjustment = m.delta;
     } else {
         mp.form = F::Function;
@@ -156,7 +156,7 @@ Value GuestMemory::decode_member_ptr(const mem::Block& b, std::uint64_t off,
         case F::Function: m = MemberPtr{mp.adjustment, mp.code}; break;
         case F::Virtual:
             m = MemberPtr{mp.adjustment,
-                          static_cast<std::uint64_t>(mp.vtable_offset) + 1};
+                          (static_cast<std::uint64_t>(mp.vtable_offset) << 1) | 1};
             break;
     }
     Value v;

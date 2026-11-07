@@ -381,8 +381,9 @@ inline bool operator==(const GuestAddr& a, const GuestAddr& b) {
 //     (even, never 0 — what `GuestMemory::code_address` answers, so the
 //     value of bytes naming no function survives until a call traps on
 //     it), `delta` the `this` adjustment in bytes. An ODD word is the
-//     Virtual form (1 + the slot's vtable offset), designed for T7d and
-//     produced by nothing before it.
+//     Virtual form, `(vtable offset << 1) | 1` — the executor's own
+//     packing of `target::MemberPointer::Virtual`, not any ABI's bytes —
+//     designed for T7d and produced by nothing but a decode before it.
 // 16 bytes: `sizeof(Value)` does not grow.
 struct MemberPtr {
     static constexpr std::uint64_t kData = 1;
@@ -842,13 +843,12 @@ enum class IrKind {
     MemberPtrAccess, // `obj .* mp` / `ptr ->* mp` for a POINTER-TO-DATA
                      // -MEMBER (#611). children: [object, member
                      // pointer]; payload: `class_ref` (the member
-                     // pointer's class, whose type base_adjust gives
-                     // the member pointer child); lvalue. Since #2300
-                     // T7c-2a the member pointer's value is the
-                     // member's BYTE OFFSET in `class_ref` (a
+                     // pointer's class); lvalue. Since #2300 T7c-2a the
+                     // member pointer's value is the member's BYTE
+                     // OFFSET in the class its own type names (a
                      // `MemberPtr`): an object in bytes is entered at
-                     // `object + offset` (the object converted to
-                     // `class_ref` first), a cell object at the member
+                     // `object + offset` (the object converted to that
+                     // class first), a cell object at the member
                      // the layout puts at that offset (the shared
                      // `FieldAccess` walk). `type` is the member's
                      // type.
