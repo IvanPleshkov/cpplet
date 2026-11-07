@@ -1,0 +1,27 @@
+#include <expected>
+#include <utility>
+struct E {
+    int v;
+    E(int x = 0) : v(x) {}
+    E(const E& o) : v(o.v) {}
+    E(E&& o) : v(o.v) { o.v = -1; }
+};
+int main() {
+    std::expected<int, E> a(std::unexpect, 7);
+    try { std::move(a).value(); return 1; }
+    catch (const std::bad_expected_access<E>& e) { if (e.error().v != 7) return 2; }
+    if (a.error().v != -1) return 3;
+    const std::expected<int, E> b(std::unexpect, 11);
+    try { std::move(b).value(); return 4; }
+    catch (const std::bad_expected_access<E>& e) { if (e.error().v != 11) return 5; }
+    if (b.error().v != 11) return 6;
+    std::expected<void, E> c(std::unexpect, 13);
+    try { std::move(c).value(); return 7; }
+    catch (const std::bad_expected_access<E>& e) { if (e.error().v != 13) return 8; }
+    if (c.error().v != -1) return 9;
+    std::expected<int, E> d(std::unexpect, 17);
+    try { d.value(); return 10; }
+    catch (const std::bad_expected_access<E>& e) { if (e.error().v != 17) return 11; }
+    if (d.error().v != 17) return 12;
+    return 42;
+}

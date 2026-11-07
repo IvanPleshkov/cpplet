@@ -20,13 +20,10 @@ public:
     template<class... Args> constexpr explicit unexpected(in_place_t, Args&&... args) : value_(static_cast<Args&&>(args)...) {}
     template<class U, class... Args> constexpr explicit unexpected(in_place_t, initializer_list<U> il, Args&&... args) : value_(il, static_cast<Args&&>(args)...) {}
 
-    // https://en.cppreference.com/w/cpp/utility/expected/unexpected/error.
-    // Standard has 4 ref-qualified overloads (lvalue / const lvalue /
-    // rvalue / const rvalue). cpplet's member picker doesn't yet
-    // discriminate the full ref-qualified set; collapse to lvalue /
-    // const lvalue. Same observable result for the supported subset.
-    constexpr E& error() noexcept { return value_; }
-    constexpr const E& error() const noexcept { return value_; }
+    constexpr E& error() & noexcept { return value_; }
+    constexpr const E& error() const& noexcept { return value_; }
+    constexpr E&& error() && noexcept { return static_cast<E&&>(value_); }
+    constexpr const E&& error() const&& noexcept { return static_cast<const E&&>(value_); }
 
     // https://en.cppreference.com/w/cpp/utility/expected/unexpected/swap
     constexpr void swap(unexpected& other) noexcept { auto t = value_; value_ = other.value_; other.value_ = t; }
@@ -148,28 +145,42 @@ public:
     // https://en.cppreference.com/w/cpp/utility/expected/operator*
     constexpr const T* operator->() const noexcept { return &value_; }
     constexpr T* operator->() noexcept { return &value_; }
-    constexpr const T& operator*() const noexcept { return value_; }
-    constexpr T& operator*() noexcept { return value_; }
+    constexpr const T& operator*() const& noexcept { return value_; }
+    constexpr T& operator*() & noexcept { return value_; }
+    constexpr T&& operator*() && noexcept { return static_cast<T&&>(value_); }
+    constexpr const T&& operator*() const&& noexcept { return static_cast<const T&&>(value_); }
     // https://en.cppreference.com/w/cpp/utility/expected/operator_bool
     constexpr explicit operator bool() const noexcept { return has_value_; }
     constexpr bool has_value() const noexcept { return has_value_; }
 
     // https://en.cppreference.com/w/cpp/utility/expected/value
-    constexpr T& value() {
+    constexpr T& value() & {
         if (!has_value_) throw bad_expected_access<E>(error_);
         return value_;
     }
-    constexpr const T& value() const {
+    constexpr const T& value() const& {
         if (!has_value_) throw bad_expected_access<E>(error_);
         return value_;
+    }
+    constexpr T&& value() && {
+        if (!has_value_) throw bad_expected_access<E>(static_cast<E&&>(error_));
+        return static_cast<T&&>(value_);
+    }
+    constexpr const T&& value() const&& {
+        if (!has_value_) throw bad_expected_access<E>(static_cast<const E&&>(error_));
+        return static_cast<const T&&>(value_);
     }
     // https://en.cppreference.com/w/cpp/utility/expected/error
-    constexpr E& error() noexcept { return error_; }
-    constexpr const E& error() const noexcept { return error_; }
+    constexpr E& error() & noexcept { return error_; }
+    constexpr const E& error() const& noexcept { return error_; }
+    constexpr E&& error() && noexcept { return static_cast<E&&>(error_); }
+    constexpr const E&& error() const&& noexcept { return static_cast<const E&&>(error_); }
     // https://en.cppreference.com/w/cpp/utility/expected/value_or
-    template<class U> constexpr T value_or(U&& v) const { return has_value_ ? value_ : T(static_cast<U&&>(v)); }
+    template<class U> constexpr T value_or(U&& v) const& { return has_value_ ? value_ : T(static_cast<U&&>(v)); }
+    template<class U> constexpr T value_or(U&& v) && { return has_value_ ? static_cast<T&&>(value_) : T(static_cast<U&&>(v)); }
     // https://en.cppreference.com/w/cpp/utility/expected/error_or
-    template<class G = E> constexpr E error_or(G&& g) const { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
+    template<class G = E> constexpr E error_or(G&& g) const& { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
+    template<class G = E> constexpr E error_or(G&& g) && { return has_value_ ? E(static_cast<G&&>(g)) : static_cast<E&&>(error_); }
 
     // Monadic ops — V1 spec departure:
     //   1. Only one overload (cpplet picker fails on 4 ref-qual'd ones).
@@ -258,14 +269,14 @@ public:
         if (!has_value_) throw bad_expected_access<E>(error_);
     }
     constexpr void value() && {
-        if (!has_value_) throw bad_expected_access<E>(error_);
+        if (!has_value_) throw bad_expected_access<E>(static_cast<E&&>(error_));
     }
-    // Spec has 4 ref-qualified `error()` overloads; cpplet's member
-    // picker doesn't yet disambiguate the full set (CB-… ambiguous
-    // member). Collapse to lvalue / const lvalue like `unexpected`.
-    constexpr E& error() noexcept { return error_; }
-    constexpr const E& error() const noexcept { return error_; }
-    template<class G = E> constexpr E error_or(G&& g) const { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
+    constexpr E& error() & noexcept { return error_; }
+    constexpr const E& error() const& noexcept { return error_; }
+    constexpr E&& error() && noexcept { return static_cast<E&&>(error_); }
+    constexpr const E&& error() const&& noexcept { return static_cast<const E&&>(error_); }
+    template<class G = E> constexpr E error_or(G&& g) const& { return has_value_ ? E(static_cast<G&&>(g)) : error_; }
+    template<class G = E> constexpr E error_or(G&& g) && { return has_value_ ? E(static_cast<G&&>(g)) : static_cast<E&&>(error_); }
 
     // Monadic ops — V1 single-overload (cpplet picker bug on 4-way
     // ref qualifiers). Same-type constraint: F must return

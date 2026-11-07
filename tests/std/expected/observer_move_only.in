@@ -1,0 +1,28 @@
+#include <expected>
+#include <utility>
+struct M {
+    int v;
+    M(int x = 0) : v(x) {}
+    M(const M&) = delete;
+    M(M&& o) : v(o.v) { o.v = -1; }
+    M& operator=(const M&) = delete;
+};
+int main() {
+    std::expected<M, int> a(std::in_place, 17);
+    M av = std::move(a).value_or(M(99));
+    if (av.v != 17 || a->v != -1) return 1;
+    std::expected<M, int> b(std::unexpect, 4);
+    M fallback(23);
+    M bv = std::move(b).value_or(std::move(fallback));
+    if (bv.v != 23 || fallback.v != -1 || b.error() != 4) return 2;
+    std::expected<M, int> c(std::in_place, 31);
+    M cv = *std::move(c);
+    if (cv.v != 31 || c->v != -1) return 3;
+    std::expected<int, M> d(std::unexpect, 37);
+    M dv = std::move(d).error_or(M(99));
+    if (dv.v != 37 || d.error().v != -1) return 4;
+    std::expected<void, M> e(std::unexpect, 41);
+    M ev = std::move(e).error_or(M(99));
+    if (ev.v != 41 || e.error().v != -1) return 5;
+    return 42;
+}

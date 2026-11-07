@@ -1,0 +1,36 @@
+#include <expected>
+#include <utility>
+struct M { int v; };
+struct A { M m; };
+int category(A&) { return 1; }
+int category(const A&) { return 2; }
+int category(A&&) { return 3; }
+int category(const A&&) { return 4; }
+int error_category(int&) { return 1; }
+int error_category(const int&) { return 2; }
+int error_category(int&&) { return 3; }
+int error_category(const int&&) { return 4; }
+int take(M&& m) { return m.v; }
+int main() {
+    std::expected<A, int> e(A{M{42}});
+    const std::expected<A, int> c(A{M{42}});
+    if (category(e.value()) != 1 || category(*e) != 1) return 1;
+    if (category(c.value()) != 2 || category(*c) != 2) return 2;
+    if (category(std::move(e).value()) != 3 || category(*std::move(e)) != 3) return 3;
+    if (category(std::move(c).value()) != 4 || category(*std::move(c)) != 4) return 4;
+    A&& a = std::move(e).value();
+    if (&a != &*e || take(std::move(e).value().m) != 42) return 5;
+    std::expected<A, int> er(std::unexpect, 7);
+    const std::expected<A, int> cer(std::unexpect, 7);
+    if (error_category(er.error()) != 1 || error_category(cer.error()) != 2) return 6;
+    if (error_category(std::move(er).error()) != 3 || error_category(std::move(cer).error()) != 4) return 7;
+    std::expected<void, int> v(std::unexpect, 7);
+    const std::expected<void, int> cv(std::unexpect, 7);
+    if (error_category(v.error()) != 1 || error_category(cv.error()) != 2) return 8;
+    if (error_category(std::move(v).error()) != 3 || error_category(std::move(cv).error()) != 4) return 9;
+    std::unexpected<int> u(7);
+    const std::unexpected<int> cu(7);
+    if (error_category(u.error()) != 1 || error_category(cu.error()) != 2) return 10;
+    if (error_category(std::move(u).error()) != 3 || error_category(std::move(cu).error()) != 4) return 11;
+    return 42;
+}
