@@ -1,0 +1,34 @@
+struct V {
+    int x;
+    V(int n):x(n) {}
+    V(const V&)=default;
+    template<class R> V(R&& r):x(r.x) {}
+};
+// Materialize V<V>(V&&) before copying V through its real special member.
+struct Trigger { V v; Trigger(V& source):v(static_cast<V&&>(source)) {} };
+struct P {
+    V v;
+    P(const V& a):v(a) {}
+    P(const P&)=default;
+    P(P&&)=default;
+};
+struct N { P p; N(const P& a):p(a) {} };
+int by_value(P p) { return p.v.x; }
+struct Nontrivial {
+    static inline int copies=0;
+    int x;
+    Nontrivial(int n):x(n) {}
+    Nontrivial(const Nontrivial& o):x(o.x) { ++copies; }
+};
+struct Holder { Nontrivial v; Holder(const Nontrivial& n):v(n) {} };
+int main() {
+    V source(42);
+    Trigger t(source);
+    P p(t.v);
+    N n(p);
+    if(n.p.v.x!=42 || by_value(p)!=42) return 1;
+    Nontrivial original(7);
+    Holder h(original);
+    if(h.v.x!=7 || Nontrivial::copies!=1) return 2;
+    return 42;
+}

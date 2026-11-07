@@ -2755,7 +2755,11 @@ bool Lowerer::class_has_nontrivial_copy_or_move(const Class* c, int depth) {
     bool any_copy_or_move = false;
     bool all_deleted = true;
     for (const Function* m : c->methods) {
-        if (!m || m->owning_class != c) continue;
+        // [class.copy.ctor]: an instantiated constructor template is
+        // never a copy/move special member, even when its substituted
+        // parameter is V& or V&&. Materializing one must not change
+        // the calling convention or trivial-copy status of V.
+        if (!m || m->owning_class != c || m->is_template_instance) continue;
         if (!m->is_constructor || m->params.size() != 2
             || !m->params[1] || !m->params[1]->type
             || m->params[1]->type->kind != TypeKind::Reference
