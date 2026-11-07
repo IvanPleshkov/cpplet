@@ -59,6 +59,14 @@ public:
         const bool is_decltype = type_node->kind == NodeKind::DecltypeExpr;
         if (!is_decltype && type_node->kind != NodeKind::BuiltinType) return {};
         if (!tail) return {};
+        // A concrete builtin scalar prvalue cannot be called. A second parenthesized
+        // suffix belongs to a function-pointer declarator, including
+        // the init-statement of a for/if header (#2403).
+        const Node* suffix = peek(p, i, 2);
+        if (!is_decltype && type_node->keyword_id != KeywordId::Auto && suffix
+            && (suffix->kind == NodeKind::ParenGroup
+                || suffix->kind == NodeKind::ParenExpr
+                || suffix->kind == NodeKind::ParamList)) return {};
         // C++23 P0849 `auto(x)` / `auto{x}` — the decay-copy spelling.
         // `auto` is a valid functional-cast destination ONLY in the
         // one-operand form: `auto()` and `auto(a, b)` are ill-formed,

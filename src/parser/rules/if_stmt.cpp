@@ -78,11 +78,19 @@ public:
             && cond->children.size() == 1) {
             cond_expr = cond->children[0].get();
         } else if (cond->kind == NodeKind::ParenGroup
-                    && cond->children.size() == 2
-                    && is_header_stmt(cond->children[0].get())
-                    && is_expr_kind(cond->children[1]->kind)) {
+                    && cond->children.size() >= 2
+                    && is_expr_kind(cond->children.back()->kind)) {
+            for (std::size_t j = 0; j + 1 < cond->children.size(); ++j) {
+                const Node* statement = cond->children[j].get();
+                if (!is_header_stmt(statement)) return {};
+                while (statement->kind == NodeKind::DeclModifierList
+                       && !statement->children.empty())
+                    statement = statement->children.back().get();
+                if (statement->declaration_continues
+                    != (j + 2 < cond->children.size())) return {};
+            }
             init_stmt = cond->children[0].get();
-            cond_expr = cond->children[1].get();
+            cond_expr = cond->children.back().get();
         } else if (cond->kind == NodeKind::ParenGroup
                     && cond->children.size() == 1
                     && cond->children[0]->kind == NodeKind::ParamList
@@ -149,8 +157,16 @@ public:
             }
             rep->children.push_back(std::move(vd));
         } else if (cond->kind == NodeKind::ParenGroup) {
-            rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
-            rep->children.push_back(std::move(p.children[cond_idx]->children[1]));
+            auto& hc = p.children[cond_idx]->children;
+            if (hc.size() == 2) {
+                rep->children.push_back(std::move(hc[0]));
+            } else {
+                auto init = fresh(NodeKind::Block, *hc[0], *hc[hc.size() - 2]);
+                for (std::size_t j = 0; j + 1 < hc.size(); ++j)
+                    init->children.push_back(std::move(hc[j]));
+                rep->children.push_back(std::move(init));
+            }
+            rep->children.push_back(std::move(hc.back()));
         } else {
             rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
         }

@@ -1,0 +1,3 @@
+// #2400: compound modification also needs a modifiable bit-field.
+struct S { const unsigned b:4=3; };
+int main() { S s; ++s.b; return 42; }

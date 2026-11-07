@@ -1,0 +1,18 @@
+// #2403: the full init-statement shares its scope with the condition/body.
+int f(int x) { return x; }
+int destroyed=0;
+struct Guard { int v; Guard(int n):v(n){} ~Guard(){ destroyed+=v; } };
+int main() {
+    int x=42;
+    if (int *p=&x,*q=p; p==q) { if (*q!=42) return 50; }
+    else return 51;
+    if (Guard a(1),b(2); a.v+b.v==3) {
+        if (destroyed) return 52;
+    } else return 53;
+    if (destroyed!=3) return 54;
+    if (Guard a{4},b{8}; false) return 55;
+    else { if (destroyed!=3 || a.v+b.v!=12) return 56; }
+    if (destroyed!=15) return 57;
+    for (int (*p)(int)=f,(*q)(int)=p; p;) return q(x);
+    return 58;
+}

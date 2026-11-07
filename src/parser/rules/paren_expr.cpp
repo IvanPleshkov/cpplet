@@ -81,7 +81,7 @@ public:
         if (cast_named_type_defers_to_pending_prefix_operand(p, i)) return {};
         auto rep = fresh(NodeKind::ParenExpr, *g, *g);
         rep->children.push_back(std::move(p.children[i]->children[0]));
-        return {1, std::move(rep)};
+        return {1, std::move(rep), {}, {}};
     }
 };
 

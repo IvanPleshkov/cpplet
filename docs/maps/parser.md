@@ -69,3 +69,6 @@ Note: the post-parse rescue pass lives OUTSIDE src/parser — `semantics::parser
 - Parenthesized `sizeof` operands retain pending member/index/postfix-increment suffixes. `left_is_pending_prefix_unary` also guards a pending sizeof keyword, so nested sizeof completes before a following binary operator. Calls after the parenthesized operand remain a separate ambiguity.
 
 - Class-head attributes remain transparent to base-clause recognition, whose backward scan uses alive indices. `alignas-spec` accepts all three class keys; `cast-builtin` leaves an alignas operand to its owning rule, including multiword builtin types.
+
+- Multi-declarator splits stamp `VarDecl::declaration_continues` when they consume a comma (#2403). The if-init rule uses this source boundary to assemble one init-statement without accepting multiple semicolon-separated statements. Its synthetic Block shares the if scope and lifetime, like the existing for-init Block.
+- Qualified-template C-style cast ambiguities survive until instance lookup/alias expansion supplies type or value evidence (#2402). Name marking then runs the existing ambiguity/reassociation walk; literal-folded values and expanded concrete types decide opposite alternatives.

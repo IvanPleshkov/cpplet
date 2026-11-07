@@ -661,7 +661,7 @@ public:
     }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (auto m = template_decl_logic::try_match(p, i)) {
-            return {m->consumed, std::move(m->node)};
+            return {m->consumed, std::move(m->node), {}, {}};
         }
         return {};
     }

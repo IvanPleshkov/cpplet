@@ -1,0 +1,3 @@
+// #2400: the bit-field's declared const qualifier is load-bearing.
+struct S { const unsigned b:4=3; };
+int main() { S s; s.b=4; return 42; }

@@ -903,6 +903,10 @@ enum class LambdaPointerConversion : std::uint8_t {
 };
 
 struct NodePayload {
+    // A VarDecl emitted by splitting a comma-separated declaration.
+    // Its terminating comma is not an init-statement semicolon (#2403).
+    bool declaration_continues = false;
+
     NodeKind kind = NodeKind::Root;
     SourceLocation start_loc{};
     SourceLocation end_loc{};

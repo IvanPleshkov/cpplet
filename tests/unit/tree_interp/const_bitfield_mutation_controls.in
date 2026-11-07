@@ -1,0 +1,8 @@
+// #2400: const does not propagate through reference members or mutable fields.
+struct S { mutable unsigned b:4=3; int& r; S(int& x):r(x){} };
+struct T { const unsigned b:4=3; template<class U> void unused(U& u){ u.b=4; } };
+int main() {
+    int n=35; const S s(n); s.b+=4; s.r+=0;
+    T t; if (t.b!=3) return 50;
+    return s.r+s.b;
+}

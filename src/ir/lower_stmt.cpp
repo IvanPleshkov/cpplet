@@ -873,7 +873,7 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
     // not on the enclosing block's (same contract as `lower_for`'s
     // for-init).
     FullExprFrame scope(*this, FrameKind::Scope);
-    IrNodePtr init_ir = lower_stmt(*init_ast);
+    IrNodePtr init_ir = lower_for_init(*init_ast);
     IrNodePtr cond_ir;
     if (cond_ast) {
         cond_ir = lower_condition(*cond_ast);

@@ -1,0 +1,15 @@
+// #2402: resolve both readings after instantiating the qualifier.
+template<class T> struct W { using type=T; static constexpr int value=6; };
+namespace N { using I=int; template<class T> using A=T; }
+template<class T> int cast(T* p) { return (W<T>::type)**&p; }
+int main() {
+    long a=42,*p=&a;
+    int b=7,*q=&b;
+    if ((W<long>::type)*p!=42) return 50;
+    if ((N::I)**&q!=7) return 51;
+    if ((W<int>::value)*b!=42) return 52;
+    if ((W<int>::value)-b*2!=-8) return 53;
+    if ((W<long>::type)-a*2!=-84) return 54;
+    if (cast(p)!=42 || (N::A<long>)*p!=42) return 55;
+    return 42;
+}

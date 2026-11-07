@@ -247,6 +247,8 @@ public:
                 default:
                     break;
             }
+        } else if (term && term->kind == NodeKind::AttributeList) {
+            right_ok = true;
         } else if (term && term->kind == NodeKind::ParenGroup) {
             // `int& f(…)` — reference return type of a function
             // declarator. Mirror pointer-type's treatment. Inside an

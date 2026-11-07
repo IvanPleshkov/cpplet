@@ -11,23 +11,14 @@ namespace {
 // `(char_traits<char16_t>::int_type)-1` — std/string:191's `eof()` —
 // is the shape that brought it.
 //
-// It is not enough that the node LOOKS like a type name: the Ambiguous
-// this file builds is collapsed by `try_resolve_cast_ambig`
-// (resolver.cpp) through `path_of`, and an Ambiguous `path_of` cannot
-// spell is never collapsed at all — it reaches the lowerer as
-// `Placeholder "unsupported expression kind: Ambiguous"`. So the gate
-// is `path_of`'s own shape, mirrored: a NameRef, a QualifiedName of
-// NameRefs, or a TemplateId over either. `(W<int>::A)-1` — a qualified
-// name whose QUALIFIER is a template-id — is deliberately left to the
-// pre-existing (also broken) path rather than turned into an
-// unresolvable Ambiguous; naming a type through an instance's scope is
-// a lookup gap of its own.
+// Qualified template components are resolved through the declaration pin
+// established by the resolver's instance-aware qualified lookup (#2402).
 bool is_named_type_spelling(const Node& n) {
     if (n.kind == NodeKind::NameRef) return true;
     if (n.kind == NodeKind::QualifiedName) {
         if (n.children.empty()) return false;
         for (const auto& c : n.children) {
-            if (!c || c->kind != NodeKind::NameRef) return false;
+            if (!c || !is_named_type_spelling(*c)) return false;
         }
         return true;
     }
@@ -151,17 +142,24 @@ bool named_type_group_before_prefix(const Node& p, std::size_t i,
     if (!rhs) return false;
     if (!is_expr_kind(rhs->kind)) {
         if (!allow_pending_operand) return false;
-        if (rhs->kind != NodeKind::ParenGroup) return false;
-        if (rhs->children.size() != 1 || !rhs->children[0]) return false;
-        const Node& inner = *rhs->children[0];
-        // Only the shapes that are GUARANTEED to fold into an
-        // expression next pass — a parenthesised value (paren-expr) or
-        // a nested cast type (cast-builtin /
-        // cast-named-primary-ambig). Anything else keeps today's
-        // behaviour rather than stalling the group forever.
-        if (!is_expr_kind(inner.kind) && !is_type_kind(inner.kind)
-            && !is_named_type_spelling(inner)) {
-            return false;
+        if (rhs->kind == NodeKind::TokenPunct
+            && (is_pointer_punct(rhs->punct_id) || is_sign_punct(rhs->punct_id)
+                || is_unary_only_punct(rhs->punct_id))) {
+            // An inner prefix folds independently; retain the outer cast
+            // group until its complete operand is available.
+        } else {
+            if (rhs->kind != NodeKind::ParenGroup) return false;
+            if (rhs->children.size() != 1 || !rhs->children[0]) return false;
+            const Node& inner = *rhs->children[0];
+            // Only the shapes that are GUARANTEED to fold into an
+            // expression next pass — a parenthesised value (paren-expr) or
+            // a nested cast type (cast-builtin /
+            // cast-named-primary-ambig). Anything else keeps today's
+            // behaviour rather than stalling the group forever.
+            if (!is_expr_kind(inner.kind) && !is_type_kind(inner.kind)
+                && !is_named_type_spelling(inner)) {
+                return false;
+            }
         }
     }
     if (i > 0) {
@@ -513,7 +511,8 @@ bool cast_named_type_defers_to_pending_prefix_operand(const Node& p,
         return true;
     }
     if (named_type_group_before_prefix(p, i, is_pointer_punct, true)
-        && sign_operand_tail_pending(p, i, false)) return true;
+        && (sign_operand_tail_pending(p, i, false)
+            || (peek(p, i, 2) && !is_expr_kind(peek(p, i, 2)->kind)))) return true;
     return named_type_group_before_prefix(p, i, is_unary_only_punct, true);
 }
 

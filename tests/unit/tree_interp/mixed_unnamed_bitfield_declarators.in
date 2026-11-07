@@ -1,0 +1,7 @@
+// #2401: an unnamed bit-field does not end the declaration list.
+struct S { unsigned a, :0, b:4, c:3; };
+int main() {
+    S s{}; s.a=30; s.b=12; s.c=5;
+    if (s.a+s.b!=42 || s.c!=5) return 50;
+    return 42;
+}

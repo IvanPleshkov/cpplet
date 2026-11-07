@@ -17,7 +17,8 @@ const Node* peel_declarator_layers(const Node* t) {
     while (t
            && (t->kind == NodeKind::PointerType
                || t->kind == NodeKind::ReferenceType
-               || t->kind == NodeKind::ArrayType)
+               || t->kind == NodeKind::ArrayType
+               || t->kind == NodeKind::FunctionType)
            && !t->children.empty()
            && t->children[0]) {
         t = t->children[0].get();
@@ -263,13 +264,8 @@ public:
         // A semicolon (possibly already consumed by expr-stmt) proves
         // this is a statement header, not a function parameter list.
         // Its init-statement admits the same declarators as a block.
-        bool statement_header = false;
-        if (p.kind == NodeKind::ParenGroup) {
-            for (const auto& c : p.children)
-                if (c && (is_punct(c.get(), PunctuatorId::Semicolon)
-                          || c->kind == NodeKind::ExprStmt)) statement_header = true;
-        }
-        const bool decl_scope = p.kind != NodeKind::ParenGroup || statement_header;
+        const bool decl_scope = p.kind != NodeKind::ParenGroup
+            || is_statement_header(p);
         const Node* next_name = peek(p, comma_idx, 1);
         if (!next_name) return {};
 
@@ -282,16 +278,24 @@ public:
         // `**pp`, and in that gap `*np ;` becomes `ExprStmt(UnaryOp)`.
         // Unwrap it and re-emit the `;` expr-stmt consumed, so
         // `var-decl` still sees a terminated declaration. #489.
+        auto is_direct_init = [](const Node* n) {
+            return n && n->kind == NodeKind::CallExpr && n->children.size() == 2
+                && n->children[0] && n->children[0]->kind == NodeKind::NameRef
+                && n->children[1] && (n->children[1]->kind == NodeKind::ArgList
+                                     || n->children[1]->kind == NodeKind::InitList);
+        };
         bool next_was_expr_stmt = false;
         if (decl_scope
             && next_name->kind == NodeKind::ExprStmt
             && next_name->children.size() == 1
             && next_name->children[0]
-            && is_folded_declarator(next_name->children[0].get())) {
+            && (is_folded_declarator(next_name->children[0].get())
+                || is_direct_init(next_name->children[0].get()))) {
             next_was_expr_stmt = true;
             next_name = next_name->children[0].get();
         }
 
+        const bool next_is_direct_init = decl_scope && is_direct_init(next_name);
         const bool next_is_folded_declarator =
             decl_scope
             && (next_name->kind == NodeKind::UnaryOp
@@ -340,7 +344,10 @@ public:
         }
         if (next_name->kind != NodeKind::NameRef
             && !next_is_folded_declarator
-            && !next_is_paren_declarator) return {};
+            && !next_is_paren_declarator
+            && !next_is_direct_init
+            && !(p.kind == NodeKind::ClassBody
+                 && is_punct(next_name, PunctuatorId::Colon))) return {};
 
         // A post-comma ARRAY declarator can also arrive fully unfolded:
         // `struct S { int a, b[2]; };` at class / namespace scope,
@@ -407,7 +414,7 @@ public:
         // takes extra skeleton passes to assemble, `multi-decl` wins
         // the race on the interior `T t, Rest...` and mis-splits the
         // param list, leaving the function unregistered.
-        if (p.kind == NodeKind::ParenGroup && !statement_header) {
+        if (p.kind == NodeKind::ParenGroup && !is_statement_header(p)) {
             // #809 — `is_pack` on a ParenGroup is the prefold
             // declarator silhouette (CB-104 operator head, CB-194
             // `Type Name (`, #484 ctor head, #763 lambda): the group
@@ -462,6 +469,7 @@ public:
 
         // Build VarDecl for the first declarator.
         auto vd = fresh(NodeKind::VarDecl, *t, *p.children[comma_idx]);
+        vd->declaration_continues = true;
         vd->children.push_back(std::move(p.children[i]));
         vd->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         if (init_idx != SIZE_MAX) {
@@ -489,6 +497,26 @@ public:
             rebuild_declarator(*base_type, std::move(decl_node),
                                cloned, rebuilt_name);
             last_idx = decl_idx;
+        } else if (next_is_direct_init) {
+            // The later declarator can fold as a call before its shared
+            // declaration type is replayed, especially inside if-init.
+            const std::size_t at = index_alive_offset(p, comma_idx, 1);
+            NodePtr call = std::move(p.children[at]);
+            if (next_was_expr_stmt) {
+                rebuilt_semi = fresh(NodeKind::TokenPunct, *call, *call);
+                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
+                call = std::move(call->children[0]);
+            }
+            cloned = deep_copy(*base_type);
+            rebuilt_name = std::move(call->children[0]);
+            if (call->children[1]->kind == NodeKind::InitList) {
+                unfolded.push_back(std::move(call->children[1]));
+            } else {
+                auto parens = fresh(NodeKind::ParenGroup, *call, *call);
+                parens->children.push_back(std::move(call->children[1]));
+                unfolded.push_back(std::move(parens));
+            }
+            last_idx = at;
         } else if (!next_dims.empty()) {
             // Wrap the base from the RIGHTMOST dimension inward — the
             // same nesting `array-type` produces for `int m[3][4]`.

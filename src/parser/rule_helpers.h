@@ -239,6 +239,18 @@ inline bool is_stmt_kind(NodeKind k) {
 // declaration above (#1710) -- the one predicate the parser rules, the
 // scope builder and the lowering share, so the three can never
 // classify one header differently.
+// A top-level semicolon or a folded statement distinguishes a control
+// header from a function parameter/argument group.
+inline bool is_statement_header(const Node& n) {
+    if (n.kind != NodeKind::ParenGroup) return false;
+    for (const auto& c : n.children)
+        if (c && ((c->kind == NodeKind::TokenPunct
+                   && c->punct_id == PunctuatorId::Semicolon)
+                  || c->kind == NodeKind::ExprStmt
+                  || c->kind == NodeKind::VarDecl)) return true;
+    return false;
+}
+
 inline bool is_header_stmt(const Node* n) {
     return n && (is_stmt_kind(n->kind) || is_modified_var_decl(n));
 }

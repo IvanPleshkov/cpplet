@@ -124,11 +124,46 @@ std::vector<std::string_view> template_ambig_name(const Node& amb,
     return path_of(*tid.children[0]);
 }
 
+bool is_type_node(const Node& n);
+
 bool try_resolve_cast_ambig(Node& amb, Scope* current,
                              const SymbolTable& st) {
     const Node* name_node = nullptr;
     auto path = cast_ambig_inner_name(amb, name_node);
-    if (path.empty()) return false;
+    if (!name_node) return false;
+    if (is_type_node(*name_node)) {
+        // Alias expansion can replace the formerly ambiguous name with
+        // its concrete type before a later resolution round.
+        auto chosen = std::move(amb.children[0]);
+        amb.ambig_rel_chain = chosen->ambig_rel_chain;
+        collapse_to(amb, std::move(chosen));
+        return true;
+    }
+    // A template-id qualifier has no simple path_of spelling. The
+    // instance-aware qualified-name walk pins it before the next round.
+    if (path.empty()) {
+        if (name_node->kind == NodeKind::IntegerLit
+            || name_node->kind == NodeKind::BoolLit
+            || name_node->kind == NodeKind::FloatLit
+            || name_node->kind == NodeKind::CharLit
+            || name_node->kind == NodeKind::NullPtrLit) {
+            // Constant folding may erase a static member's declaration
+            // pin. A literal still proves the value interpretation.
+            auto chosen = std::move(amb.children[1]);
+            amb.ambig_rel_chain = chosen->ambig_rel_chain;
+            collapse_to(amb, std::move(chosen));
+            return true;
+        }
+        if (!name_node->resolved_decl) return true;
+        LookupResult pinned;
+        pinned.candidates.push_back(name_node->resolved_decl);
+        if (pinned.is_type_only() || pinned.is_value_only()) {
+            auto chosen = std::move(amb.children[pinned.is_type_only() ? 0 : 1]);
+            amb.ambig_rel_chain = chosen->ambig_rel_chain;
+            collapse_to(amb, std::move(chosen));
+        }
+        return true;
+    }
 
     LookupRequest req;
     req.path = std::move(path);
@@ -1363,11 +1398,17 @@ void resolve_ambiguous(SymbolTable& st, Node& root) {
 
 void mark_dependent_names(SymbolTable& st, Node& root) {
     mark_walk(st, root, &st.root(), NodeKind::Root, 0);
+    // Instantiation/alias expansion can supply the evidence missing in
+    // PRE. Resolve through the same chain reassociation walk (#2402).
+    walk(st, root, &st.root());
 }
 
 void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
                                           InstanceRegistry& registry) {
     mark_walk(st, root, &st.root(), NodeKind::Root, 0);
+    // Instantiation/alias expansion can supply the evidence missing in
+    // PRE. Resolve through the same chain reassociation walk (#2402).
+    walk(st, root, &st.root());
     mark_dependent_names_in_registry_tail(st, registry, 0);
 }
 
@@ -1398,5 +1439,6 @@ void mark_dependent_names_in_registry_tail(SymbolTable& st,
             start = inst->decl->owning_scope;
         }
         mark_walk(st, *inst->tree, start, NodeKind::Root, 0);
+        walk(st, *inst->tree, start);
     }
 }

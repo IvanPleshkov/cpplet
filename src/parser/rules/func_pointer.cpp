@@ -162,9 +162,10 @@ public:
     // ParenGroup joins ParenExpr for the unsized-array declarator
     // `T (*ops[])(…)`, whose empty bracket keeps the slot unfolded.
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup; }
-    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block || k == NodeKind::ParenGroup; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind == NodeKind::ParenGroup && !is_statement_header(p)) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
         const std::size_t decl_at = index_alive_offset(p, i, 1);
@@ -183,6 +184,12 @@ public:
         bool spec_noexcept = false;
         k = absorb_exception_spec(p, k, &spec_noexcept);
         if (k == static_cast<std::size_t>(-1)) return {};
+        std::vector<std::size_t> attributes;
+        while (p.children[k]->kind == NodeKind::AttributeList) {
+            attributes.push_back(k);
+            k = index_alive_offset(p, k, 1);
+            if (k == static_cast<std::size_t>(-1)) return {};
+        }
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
             const Node* init = peek(p, k, 1);
@@ -219,6 +226,7 @@ public:
         ptr = wrap_in_array_dims(std::move(ptr), declr.dims);
 
         auto vd = fresh(NodeKind::VarDecl, *ptr, *p.children[k]);
+        vd->declaration_continues = multi;
         vd->children.push_back(std::move(ptr));
         // Extract the NameRef out of the `(*name…)` declarator shape.
         vd->children.push_back(std::move(declr.name_parent->children[0]));
@@ -227,6 +235,13 @@ public:
         }
         RuleResult r;
         r.consumed = k + 1 - i;
+        if (!attributes.empty()) {
+            auto modified = fresh(NodeKind::DeclModifierList, *vd, *vd);
+            for (std::size_t at : attributes)
+                modified->children.push_back(std::move(p.children[at]));
+            modified->children.push_back(std::move(vd));
+            vd = std::move(modified);
+        }
         r.replacement = std::move(vd);
         if (multi) emit_multi_decl_tail(r, std::move(mods), std::move(base_clone));
         return r;
@@ -1623,6 +1638,7 @@ public:
         wrap->children.push_back(std::move(elem));
 
         auto vd = fresh(NodeKind::VarDecl, *wrap, *p.children[k]);
+        vd->declaration_continues = multi;
         vd->children.push_back(std::move(wrap));
         // Extract Name from ParenExpr(UnaryOp(_, NameRef)).
         auto name_owned = std::move(
@@ -1754,7 +1770,7 @@ public:
         // (the dispatcher's parent_kind filter alone isn't enough
         // because cpplet hits this rule earlier than `paren-group`'s
         // child-rules can settle a non-param-context paren).
-        if (p.kind != NodeKind::ParenGroup) return {};
+        if (p.kind != NodeKind::ParenGroup || is_statement_header(p)) return {};
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
         const Node* declarator = peek(p, i, 1);

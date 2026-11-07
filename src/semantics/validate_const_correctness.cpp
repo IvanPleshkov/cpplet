@@ -91,7 +91,8 @@ bool concrete_builtin(const Node* type) {
 const Node* declared_type_of(const Declaration& d) {
     const Node* decl = d.ast_node;
     if (!decl) return nullptr;
-    if (decl->kind != NodeKind::VarDecl && decl->kind != NodeKind::ParamDecl) {
+    if (decl->kind != NodeKind::VarDecl && decl->kind != NodeKind::ParamDecl
+        && decl->kind != NodeKind::BitFieldDecl) {
         return nullptr;
     }
     return child_at(*decl, 0);
@@ -475,7 +476,8 @@ const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
         || (op.resolved_decl && op.resolved_decl->kind == DeclKind::Function))
         return nullptr;
     const Node* name = ast_helpers::peel_parens(child_at(op, 0));
-    if (!name || name->kind != NodeKind::NameRef) return nullptr;
+    if (!name || (name->kind != NodeKind::NameRef
+                  && name->kind != NodeKind::MemberAccess)) return nullptr;
     auto scalar = [](const Node* type, bool& is_const) {
         is_const = value_category::is_const_qualified_type(type);
         for (int hops = 0; type && hops != 16; ++hops) {
@@ -501,5 +503,5 @@ const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
         // A class or enum RHS may supply a free overloaded operator.
         if (!scalar(other.get(), ignored)) return nullptr;
     }
-    return name;
+    return name->kind == NodeKind::MemberAccess ? child_at(*name, 1) : name;
 }

@@ -92,11 +92,11 @@ public:
         // The `return` / `co_return` leg: the semicolon was only a shape
         // check — it belongs to the return statement, which folds next.
         if (operand_of_return) {
-            return {index_alive_offset(p, i, at.back()) + 1 - i, std::move(comma)};
+            return {index_alive_offset(p, i, at.back()) + 1 - i, std::move(comma), {}, {}};
         }
         auto stmt = fresh(NodeKind::ExprStmt, *comma, *semi);
         stmt->children.push_back(std::move(comma));
-        return {index_alive_offset(p, i, d) + 1 - i, std::move(stmt)};
+        return {index_alive_offset(p, i, d) + 1 - i, std::move(stmt), {}, {}};
     }
 };
 

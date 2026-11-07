@@ -4113,7 +4113,13 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 Scope* if_scope = st.make_scope(ScopeKind::Block, current,
                                                  &node);
                 st.bind_node_scope(&node, if_scope);
-                visit_children(st, node, if_scope);
+                for (std::size_t j = 0; j < node.children.size(); ++j) {
+                    if (!node.children[j]) continue;
+                    if (j == 0 && node.children[j]->kind == NodeKind::Block) {
+                        st.bind_node_scope(node.children[j].get(), if_scope);
+                        visit_children(st, *node.children[j], if_scope);
+                    } else visit(st, *node.children[j], if_scope);
+                }
                 return;
             }
             visit_children(st, node, current);

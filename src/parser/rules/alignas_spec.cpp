@@ -93,7 +93,7 @@ public:
                 p.children[i]->has_alignment_spec = true;
                 p.children[i]->unmodelled_layout_attribute = layout_attribute;
                 p.children[i]->children.push_back(std::move(spec));
-                return {arg_idx + 1 - i, std::move(p.children[i])};
+                return {arg_idx + 1 - i, std::move(p.children[i]), {}, {}};
             }
             return {};
         }
@@ -136,9 +136,9 @@ public:
             } else {
                 rep->children.push_back(std::move(p.children[dec_idx]));
             }
-            return {dec_idx + 1 - i, std::move(rep)};
+            return {dec_idx + 1 - i, std::move(rep), {}, {}};
         }
-        return {dec_idx + 1 - i, std::move(p.children[dec_idx])};
+        return {dec_idx + 1 - i, std::move(p.children[dec_idx]), {}, {}};
     }
 };
 

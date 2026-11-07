@@ -1,0 +1,11 @@
+// #2404: postfix attributes belong to their own declarator.
+int f(int x) { return x; }
+int main() {
+    int x=42;
+    int &r __attribute__((unused))=x;
+    int (*p)(int) __attribute__((unused))=f,
+        (*q)(int) __attribute__((unused))=p, n=7;
+    if (r!=42 || n!=7) return 50;
+    int (*a)(int) __attribute__((unused))=q, (*b)(int)=a;
+    return b(r);
+}
