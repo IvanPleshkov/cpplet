@@ -1,0 +1,3 @@
+// #2238: invalid builtin operands are diagnosed before execution.
+enum class E { v=1 };
+int main(){ E e=E::v; return +e; }

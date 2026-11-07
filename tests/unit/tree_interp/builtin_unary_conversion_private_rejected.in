@@ -1,0 +1,2 @@
+// #2238: invalid builtin unary conversion must be diagnosed.
+struct S{private:operator int(){return 42;}};int main(){S s;+s;return 42;}

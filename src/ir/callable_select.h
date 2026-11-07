@@ -487,6 +487,7 @@ struct ScalarConversionQuery {
     TypePtr dst;
     bool allow_explicit = false;
     bool src_const = false;
+    bool src_volatile = false;
     int src_category = 0;
     std::vector<Function*> template_specs;
     std::vector<const Function*> not_exact;

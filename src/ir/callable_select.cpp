@@ -737,7 +737,7 @@ struct ScalarConvCand {
 // non-const source the less cv-qualified binding (`S&` over `const
 // S&`).
 static int implicit_object_compare(const Function* a, const Function* b,
-                                   bool src_const, int src_category) {
+                                   int src_category) {
     using RQ = Function::RefQualifier;
     // H5 r2 — an UNKNOWN category (0) decides nothing here: the pair
     // stays a tie (`unproven` when both yield one type), never ranked
@@ -749,8 +749,13 @@ static int implicit_object_compare(const Function* a, const Function* b,
         if (a->ref_qualifier == want) return 1;
         if (b->ref_qualifier == want) return -1;
     }
-    if (!src_const && a->is_const_method != b->is_const_method) {
-        return a->is_const_method ? -1 : 1;
+    const unsigned acv = (a->is_const_method ? 1u : 0u)
+        | (a->ast_back && a->ast_back->is_volatile_method ? 2u : 0u);
+    const unsigned bcv = (b->is_const_method ? 1u : 0u)
+        | (b->ast_back && b->ast_back->is_volatile_method ? 2u : 0u);
+    if (acv != bcv) {
+        if ((acv & bcv) == acv) return 1;
+        if ((acv & bcv) == bcv) return -1;
     }
     return 0;
 }
@@ -758,8 +763,7 @@ static int implicit_object_compare(const Function* a, const Function* b,
 static bool scalar_conv_better(const ScalarConvCand& a,
                                const ScalarConvCand& b,
                                const ScalarConversionQuery& q) {
-    const int o = implicit_object_compare(a.fn, b.fn, q.src_const,
-                                          q.src_category);
+    const int o = implicit_object_compare(a.fn, b.fn, q.src_category);
     if (o != 0) return o > 0;
     if (a.rank != b.rank) return a.rank > b.rank;
     return !a.is_template && b.is_template;
@@ -784,8 +788,10 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
         // source binds no non-const one; an rvalue binds no non-const
         // `&` one; an lvalue binds no `&&` one. A function declared
         // without a ref-qualifier binds an rvalue too (/5).
+        const bool method_volatile = m->ast_back && m->ast_back->is_volatile_method;
         if (q.src_const && !m->is_const_method) return;
-        if (m->ref_qualifier == RQ::Lvalue && !m->is_const_method
+        if (q.src_volatile && !method_volatile) return;
+        if (m->ref_qualifier == RQ::Lvalue && (!m->is_const_method || method_volatile)
             && q.src_category == 2) {
             return;
         }

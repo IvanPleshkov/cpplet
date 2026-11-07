@@ -2993,6 +2993,106 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
             return call;
         }
     }
+    // One operand gate for builtin +, - and ~, after overloaded
+    // operators have had their opportunity. IR references denote their
+    // referents here; enum category still comes from semantic type data.
+    auto arithmetic_operand = [&](IrNodePtr operand) -> IrNodePtr {
+        if (!operand || !operand->type) return operand;
+        TypePtr t = operand->type;
+        if (t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t) return operand;
+        auto fits = [&](TypePtr type) {
+            if (!type) return false;
+            if (type->kind == TypeKind::Reference) type = type->pointee;
+            if (!type || type->member_of) return false;
+            return type->kind == TypeKind::Int || type->kind == TypeKind::Bool
+                || (type->kind == TypeKind::Float && n.punct_id != PunctuatorId::Tilde)
+                || (type->kind == TypeKind::Pointer && n.punct_id == PunctuatorId::Plus);
+        };
+        bool conversion_unknown = false;
+        AstScalarCat converted_category;
+        if (t->kind == TypeKind::Struct && t->class_def) {
+            Class* cls = t->class_def;
+            const bool src_const = ast_receiver_is_const(*n.children[0]);
+            const int src_category = conversion_source_category(operand.get(), *n.children[0]);
+            auto result_type = [](Function* fn) {
+                TypePtr result = fn ? fn->return_type : TypePtr{};
+                if (result && result->kind == TypeKind::Reference) result = result->pointee;
+                return result;
+            };
+            auto scalar_pick = [&](TypePtr type) {
+                return pick_class_scalar_conversion(cls, type, false, src_const,
+                    src_category, nullptr, *n.children[0]);
+            };
+            auto target_of = [&](Function* fn) -> TypePtr {
+                TypePtr result = result_type(fn);
+                if (!fn || !fits(result)) return nullptr;
+                const AstScalarCat category = ast_type_scalar_category(fn->ret_type_ast, result);
+                if (category.kind == AstScalarCat::Enum && category.scoped) return nullptr;
+                // Object cv/ref viability and competing functions come from
+                // the ordinary scalar picker, not a second object rule.
+                const auto selected = scalar_pick(result);
+                conversion_unknown = conversion_unknown || selected.unproven;
+                if (!selected.fn || !same_scalar_type(result_type(selected.fn), result))
+                    return nullptr;
+                return result;
+            };
+            const auto visible = callable_select::conversion_functions_in_hierarchy(cls);
+            const auto choice = builtin_operand_conversion::pick<TypePtr, Function*>(
+                visible, TypePtr{}, false, target_of,
+                [](Function* fn) { return fn->is_explicit; },
+                [](TypePtr a, TypePtr b) { return same_scalar_type(a, b); });
+            if (choice.target) {
+                const auto selected = scalar_pick(choice.target);
+                if (selected.fn) {
+                    if (selected.fn->ast_back && selected.fn->ast_back->is_deleted) {
+                        report_lowering_error(diag_loc(n), "deleted conversion for built-in unary operator");
+                        return placeholder(n, "deleted unary conversion");
+                    }
+                    const Node* function_ast = selected.fn->ast_back;
+                    const Declaration* declaration = function_ast ? instance_decl_of(*function_ast) : nullptr;
+                    if (function_ast && !declaration)
+                        for (const auto& d : st_.all_decls())
+                            if (d->ast_node == function_ast) { declaration = d.get(); break; }
+                    if (declaration && selected_conversion_provably_inaccessible(*declaration, current_scope_)) {
+                        report_lowering_error(diag_loc(n), "inaccessible conversion for built-in unary operator");
+                        return placeholder(n, "inaccessible unary conversion");
+                    }
+                    converted_category = ast_type_scalar_category(
+                        selected.fn->ret_type_ast, selected.fn->return_type);
+                    operand = peel_lvalue_to_rvalue(std::move(operand));
+                    operand = materialize_if_class_prvalue(std::move(operand), *n.children[0]);
+                    auto address = make_node(IrKind::UnaryOp, *n.children[0]);
+                    address->un_op = UnOp::AddrOf;
+                    address->type = module_->types.pointer_to(module_->types.struct_of(cls));
+                    address->children.push_back(std::move(operand));
+                    operand = to_rvalue(make_conversion_call(selected.fn, cls,
+                        std::move(address), *n.children[0]));
+                    t = operand ? operand->type : nullptr;
+                    if (t && t->kind == TypeKind::Reference) t = t->pointee;
+                }
+            }
+        }
+        if (!operand || !t) return operand;
+        AstScalarCat category = converted_category.kind != AstScalarCat::Unknown
+            ? converted_category : ast_operand_scalar_category(*n.children[0], *operand);
+        // Deduced aliases and reference-returning calls may carry the enum
+        // identity only in the inferred AST type, never in its integer IR carrier.
+        if (category.kind == AstScalarCat::Unknown) {
+            NodePtr type = infer_type(*n.children[0], st_, current_scope_, &reg_);
+            if (type) category = ast_type_scalar_category(type.get(), t);
+        }
+        const bool invalid = !fits(t)
+            || category.kind == AstScalarCat::NullPtr
+            || (category.kind == AstScalarCat::Enum && category.scoped);
+        if (invalid) {
+            const std::string reason = "invalid operand to built-in unary '"
+                + std::string(punct_spelling(n.punct_id)) + "'";
+            if (!conversion_unknown) report_lowering_error(diag_loc(n), reason);
+            return placeholder(n, reason);
+        }
+        return operand;
+    };
     // Unary `+` ([expr.unary.op]/7). It is the IDENTITY on an
     // arithmetic / unscoped-enum / pointer operand: the result is the
     // operand's VALUE after the lvalue-to-rvalue conversion and the
@@ -3009,7 +3109,8 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     // `return COUNT() + 0 + 7;` — lowered to a Placeholder and the
     // interpreter refused the program.
     if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Plus) {
-        IrNodePtr operand = to_rvalue(get_operand());
+        IrNodePtr operand = arithmetic_operand(to_rvalue(get_operand()));
+        if (operand && operand->kind == IrKind::Placeholder) return operand;
         if (operand && operand->type
             && operand->type->kind != TypeKind::Struct) {
             // [conv.prom]: `+e` is the PROMOTED operand — `+c` on a
@@ -3125,30 +3226,9 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
                                      BuiltinOperand::Bool, "operand of `!`",
                                      *n.children[0]);
     }
-    // H5 r5 — [over.match.oper]/3.3 + [over.built]/9, /11: a CLASS
-    // operand of the built-in unary `-` / `~` (no user operator was
-    // pinned) reaches the promoted arithmetic / integral candidates only
-    // through its conversion function — the #619 rule every built-in
-    // operand uses (class and bases), run by the one emitter. `-d`
-    // negated the raw struct (silent) or trapped inside `operator int`.
-    if ((op == UnOp::Neg || op == UnOp::BitNot) && operand && operand->type
-        && n.children[0]) {
-        TypePtr ct = operand->type;
-        if (ct->kind == TypeKind::Reference && ct->pointee) ct = ct->pointee;
-        if (ct->kind == TypeKind::Struct && ct->class_def) {
-            TypePtr via = pick_builtin_operand_conversion(
-                ct->class_def, nullptr, /*allow_explicit=*/false, nullptr,
-                ast_receiver_is_const(*n.children[0]));
-            const bool fits = via
-                && (op == UnOp::Neg ? is_arithmetic_kind(via)
-                                    : (via->kind == TypeKind::Int
-                                       || via->kind == TypeKind::Bool));
-            if (fits) {
-                operand = to_rvalue(apply_user_conversion(
-                    peel_lvalue_to_rvalue(std::move(operand)), via,
-                    *n.children[0], ConvInit::Copy, n.children[0].get()));
-            }
-        }
+    if (op == UnOp::Neg || op == UnOp::BitNot) {
+        operand = arithmetic_operand(std::move(operand));
+        if (operand && operand->kind == IrKind::Placeholder) return operand;
     }
     // [expr.unary.op]/8, /10: the operand of unary `-` / `~` undergoes
     // integral promotion and the result has the PROMOTED type — `-c`

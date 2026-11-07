@@ -1,0 +1,2 @@
+// #2238: invalid builtin unary conversion must be diagnosed.
+enum class E{e=42};struct S{operator E()const{return E::e;}};int main(){S s;+s;return 42;}

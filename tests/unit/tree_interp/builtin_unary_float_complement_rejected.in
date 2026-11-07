@@ -1,0 +1,2 @@
+// #2238: invalid builtin operands are diagnosed before execution.
+int main(){ double a=1.5; double& r=a; auto z=~r; return 42; }

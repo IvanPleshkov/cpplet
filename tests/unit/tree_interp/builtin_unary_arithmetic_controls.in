@@ -1,0 +1,35 @@
+// #2238: overloaded operators and viable implicit conversions win first.
+enum E { e=5 };
+enum class Scoped { v=3 };
+int operator-(Scoped){return 7;}
+struct Int { operator int() const {return 6;} };
+struct Float { operator double() const {return 2.5;} };
+struct Op { int operator~() const {return 11;} };
+int f(int n){return n;}
+int value=9;
+struct Ref { operator int&(){return value;} };
+struct Cv { operator int() const {return 7;} operator long() volatile {return 8;} };
+struct Private {
+private: operator int(){return 10;}
+public: int own(){return +*this;}
+friend int permitted(Private& p){return +p;}
+};
+template<class T> struct Unused { int bad(T t){return -t;} };
+int main(){
+    char c=5; char& r=c; E a=e;
+    if (+r!=5 || -r!=-5 || ~r!=-6) return 50;
+    if (-a!=-5 || ~a!=-6 || +a!=5) return 51;
+    int n=42,*p=&n; int*& pr=p;
+    if (+pr!=p || (+f)(42)!=42) return 52;
+    Int i; Int& ir=i;
+    if (-ir!=-6 || ~ir!=-7 || +ir!=6) return 53;
+    Float d; if (-d!=-2.5 || +d!=2.5) return 54;
+    Op o; if (~o!=11 || -Scoped::v!=7) return 55;
+    Unused<int*> unused;
+    if constexpr(false){ auto invalid=-p; }
+    Ref ref; if (+ref!=9 || -ref!=-9 || ~ref!=-10) return 56;
+    const Cv cv{}; volatile Cv vv{};
+    if (+cv!=7 || +vv!=8) return 57;
+    Private priv; if(priv.own()!=10 || permitted(priv)!=10) return 58;
+    return 42;
+}

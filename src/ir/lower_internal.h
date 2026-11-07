@@ -5030,6 +5030,9 @@ private:
         q.dst = dst;
         q.allow_explicit = allow_explicit;
         q.src_const = src_const;
+        NodePtr source_type = infer_type(src, st_, current_scope_, &reg_);
+        q.src_volatile = source_type && value_category::is_cv_qualified_type(
+            source_type.get(), KeywordId::Volatile, {});
         q.src_category = src_category;
         const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
         if (dst_bt) {

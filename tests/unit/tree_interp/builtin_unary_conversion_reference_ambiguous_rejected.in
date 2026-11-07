@@ -1,0 +1,2 @@
+// #2238: invalid builtin unary conversion must be diagnosed.
+int v=7;struct S{operator int&(){return v;}operator double(){return 42.0;}};int main(){S s;+s;return 42;}

@@ -1,0 +1,2 @@
+// #2238: invalid builtin operands are diagnosed before execution.
+int main(){ int a=0; int* p=&a; int*& r=p; auto z=-r; return 42; }

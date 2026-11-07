@@ -1,0 +1,3 @@
+// #2238: invalid builtin operands are diagnosed before execution.
+struct C {};
+int main(){ C c; C& r=c; auto z=-r; return 42; }

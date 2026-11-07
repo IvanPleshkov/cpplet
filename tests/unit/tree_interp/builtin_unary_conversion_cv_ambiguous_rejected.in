@@ -1,0 +1,2 @@
+// #2238: invalid builtin unary conversion must be diagnosed.
+struct S{operator int()const{return 42;}operator long()volatile{return 42;}};int main(){S s;+s;return 42;}
