@@ -1,0 +1,22 @@
+#include <type_traits>
+#include <tuple>
+#include <utility>
+int f(int x) { return x; }
+int g(int x, ...) { return x; }
+int h(int x) noexcept { return x; }
+int j(int x, ...) noexcept { return x; }
+using F = decltype(f);
+using G = decltype(g);
+using H = decltype(h);
+using J = decltype(j);
+static_assert(std::is_same_v<std::decay_t<F>, decltype(&f)>);
+static_assert(std::is_same_v<std::decay_t<F&>, decltype(&f)>);
+static_assert(std::is_same_v<std::decay_t<G>, decltype(&g)>);
+static_assert(std::is_same_v<std::decay_t<H>, decltype(&h)>);
+static_assert(std::is_same_v<std::decay_t<J>, decltype(&j)>);
+int main() {
+    auto a=std::make_tuple(f,g,h,j);
+    if(std::get<0>(a)(42)!=42 || std::get<1>(a)(42,7)!=42) return 1;
+    if(std::get<2>(a)(42)!=42 || std::get<3>(a)(42,7)!=42) return 2;
+    return 42;
+}

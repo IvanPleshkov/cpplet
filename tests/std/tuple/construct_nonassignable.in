@@ -1,0 +1,24 @@
+#include <tuple>
+#include <memory>
+#include <utility>
+struct NA {
+    int v;
+    explicit NA(int x) : v(x) {}
+    NA(const NA&) = default;
+    NA& operator=(const NA&) = delete;
+};
+int main() {
+    NA n(7);
+    std::tuple<NA, int> a(n, 11);
+    if (std::get<0>(a).v != 7 || std::get<1>(a) != 11) return 1;
+    auto b = std::make_tuple(NA(13));
+    if (std::get<0>(b).v != 13) return 2;
+    std::unique_ptr<int> p(new int(17));
+    std::tuple<std::unique_ptr<int>, int> c(std::move(p), 19);
+    if (p || *std::get<0>(c) != 17 || std::get<1>(c) != 19) return 3;
+    auto d = std::make_tuple(std::unique_ptr<int>(new int(23)));
+    if (*std::get<0>(d) != 23) return 4;
+    std::tuple<NA, int> copied(a);
+    if (std::get<0>(copied).v != 7) return 5;
+    return 42;
+}

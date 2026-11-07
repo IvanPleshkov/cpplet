@@ -387,6 +387,10 @@ template<size_t Len, class... Types> struct aligned_union { struct type { aligna
 // folds correctly); array specs decay before cv-strip so the element
 // type's cv is preserved (`decay<const int[3]> == const int*`).
 template<class T> struct decay { using type = T; };
+template<class R, class... Args> struct decay<R(Args...)> { using type = R(*)(Args...); };
+template<class R, class... Args> struct decay<R(Args..., ...)> { using type = R(*)(Args..., ...); };
+template<class R, class... Args> struct decay<R(Args...) noexcept> { using type = R(*)(Args...) noexcept; };
+template<class R, class... Args> struct decay<R(Args..., ...) noexcept> { using type = R(*)(Args..., ...) noexcept; };
 template<class T> struct decay<T&> { using type = typename decay<T>::type; };
 template<class T> struct decay<T&&> { using type = typename decay<T>::type; };
 template<class T> struct decay<T[]> { using type = T*; };

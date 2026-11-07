@@ -19,6 +19,7 @@ namespace __tuple_detail {
 template<class... Ts> struct storage;
 template<> struct storage<> {
     constexpr storage() = default;
+    constexpr storage(in_place_t) {}
     // The end of a converting construction (below).
     template<class... Us> constexpr storage(const storage<Us...>&) {}
 };
@@ -31,6 +32,9 @@ struct storage<Head, Tail...> {
     // its argument (never default-constructed and then assigned — an
     // element type need not be default-constructible or assignable).
     constexpr explicit storage(const Head& h, const Tail&... t) : head_(h), tail_(t...) {}
+    template<class UH, class... UT>
+    constexpr storage(in_place_t, UH&& h, UT&&... t)
+        : head_(static_cast<UH&&>(h)), tail_(in_place, static_cast<UT&&>(t)...) {}
     // Element-wise CONSTRUCTION from the storage of a tuple of other
     // element types — the converting constructors of `tuple`
     // ([tuple.cnstr]/19-26): each element is initialised from the
@@ -80,6 +84,10 @@ struct single_elem_ok<Src, tuple<T>, tuple<U>>
     : bool_constant<!is_convertible_v<Src, T> && !is_constructible_v<T, Src>
                     && !is_same_v<T, U>> {};
 
+template<class Self, class... Us> struct element_ctor_ok : true_type {};
+template<class Self, class U> struct element_ctor_ok<Self, U>
+    : bool_constant<!is_same_v<remove_cvref_t<U>, Self>> {};
+
 }  // namespace __tuple_detail
 
 // https://en.cppreference.com/w/cpp/utility/tuple
@@ -89,7 +97,16 @@ public:
     __tuple_detail::storage<Types...> __elems_;
 
     constexpr tuple() = default;
-    constexpr tuple(const Types&... args) : __elems_(args...) {}
+    constexpr tuple(const Types&... args)
+        requires (is_copy_constructible_v<Types> && ...)
+        : __elems_(args...) {}
+    template<class... UTypes>
+        requires (sizeof...(UTypes) == sizeof...(Types)
+                  && __tuple_detail::element_ctor_ok<tuple<Types...>, UTypes...>::value
+                  && __tuple_detail::each_constructible<true, tuple<Types...>, tuple<UTypes...>>::value)
+    explicit(!(is_convertible_v<UTypes&&, Types> && ...))
+    constexpr tuple(UTypes&&... args)
+        : __elems_(in_place, static_cast<UTypes&&>(args)...) {}
 
     // [tuple.cnstr]/19-26: from a tuple of the same arity whose every
     // element is constructible from the corresponding one (`const Ui&` /
@@ -140,16 +157,9 @@ template<class... UTypes> tuple(UTypes...) -> tuple<UTypes...>;
 template<class T1, class T2> tuple(pair<T1, T2>) -> tuple<T1, T2>;
 
 // https://en.cppreference.com/w/cpp/utility/tuple/make_tuple
-// The textbook signature is `make_tuple(Types&&...) -> tuple<decay_t
-// <Types>...>`, but cpplet cannot yet expand a dependent-typedef pack
-// (`decay<Types>::type...`). By-value parameters achieve the same
-// element types — template argument deduction for a by-value parameter
-// already decays (strips ref/cv, array/function→pointer) — so this is
-// observably conformant for copyable element types. (Move-only / perfect
-// forwarding is not supported until the decay-pack limitation lifts.)
 template<class... Types>
-constexpr tuple<Types...> make_tuple(Types... args) {
-    return tuple<Types...>(args...);
+constexpr tuple<unwrap_ref_decay_t<Types>...> make_tuple(Types&&... args) {
+    return tuple<unwrap_ref_decay_t<Types>...>(static_cast<Types&&>(args)...);
 }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/tie

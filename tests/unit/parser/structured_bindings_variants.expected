@@ -3131,6 +3131,108 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef decay)
+            (TemplateArgList
+              (FunctionType
+                (NameRef R)
+                (ParamList
+                  (ParamDecl
+                    (PackExpansion
+                      (NameRef Args)))))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (PointerType
+                (FunctionType
+                  (NameRef R)
+                  (ParamList
+                    (ParamDecl pack
+                      (NameRef Args)))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef decay)
+            (TemplateArgList
+              (FunctionType
+                (NameRef R)
+                (ParamList
+                  (ParamDecl pack
+                    (NameRef Args))
+                  (VariadicEllipsis)))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (PointerType
+                (FunctionType
+                  (NameRef R)
+                  (ParamList
+                    (ParamDecl pack
+                      (NameRef Args))
+                    (VariadicEllipsis))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef decay)
+            (TemplateArgList
+              (FunctionType noexcept
+                (NameRef R)
+                (ParamList
+                  (ParamDecl
+                    (PackExpansion
+                      (NameRef Args)))))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (PointerType
+                (FunctionType noexcept
+                  (NameRef R)
+                  (ParamList
+                    (ParamDecl pack
+                      (NameRef Args)))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef decay)
+            (TemplateArgList
+              (FunctionType noexcept
+                (NameRef R)
+                (ParamList
+                  (ParamDecl pack
+                    (NameRef Args))
+                  (VariadicEllipsis)))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (PointerType
+                (FunctionType noexcept
+                  (NameRef R)
+                  (ParamList
+                    (ParamDecl pack
+                      (NameRef Args))
+                    (VariadicEllipsis))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
             (NameRef T)))
         (ClassDecl struct
           (TemplateId

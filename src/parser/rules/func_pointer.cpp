@@ -1956,13 +1956,30 @@ public:
     std::string_view name() const override { return "func-type-template-arg"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr; }
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         const Node* pg = peek(p, i, 1);
-        const Node* term = peek(p, i, 2);
+        bool is_noexcept = false;
+        const std::size_t term_index = absorb_exception_spec(
+            p, index_alive_offset(p, i, 2), &is_noexcept);
+        const Node* term = term_index < p.children.size() ? p.children[term_index].get() : nullptr;
         if (!t || !is_type_kind(t->kind)) return {};
         if (!pg) return {};
+        // `(Args..., ...)` may have been folded as a comma fold before
+        // its enclosing type-id is known. A pack expansion followed by
+        // an ellipsis is a parameter pack plus C varargs here.
+        const Node* pack_varargs = nullptr;
+        if ((pg->kind == NodeKind::ParenExpr || pg->kind == NodeKind::ParenGroup)
+            && pg->children.size() == 1 && pg->children[0]) {
+            const Node& fold = *pg->children[0];
+            if (fold.kind == NodeKind::FoldExpr && fold.punct_id == PunctuatorId::Comma
+                && fold.int_value == 0 && fold.children.size() == 1
+                && fold.children[0] && fold.children[0]->kind == NodeKind::PackExpansion
+                && fold.children[0]->children.size() == 1 && fold.children[0]->children[0]
+                && is_type_kind(fold.children[0]->children[0]->kind))
+                pack_varargs = fold.children[0]->children[0].get();
+        }
         if (!is_punct(term, PunctuatorId::Greater)
             && !is_punct(term, PunctuatorId::RightShift)
             && !is_punct(term, PunctuatorId::Comma)) return {};
@@ -2049,7 +2066,7 @@ public:
             //     main-fixpoint instance (pre-#661 behaviour for that
             //     one spelling). A ParenExpr is likewise expression
             //     evidence.
-            if (pg->kind == NodeKind::ParenExpr) return {};
+            if (pg->kind == NodeKind::ParenExpr && !pack_varargs) return {};
             {
                 const Node* sole = nullptr;
                 std::size_t alive = 0;
@@ -2095,11 +2112,25 @@ public:
             }
         }
 
+        if (pack_varargs) {
+            auto pl = fresh(NodeKind::ParamList, *pg, *pg);
+            auto pd = fresh(NodeKind::ParamDecl, *pack_varargs, *pack_varargs);
+            pd->is_pack = true;
+            pd->children.push_back(deep_copy(*pack_varargs));
+            pl->children.push_back(std::move(pd));
+            pl->children.push_back(fresh(NodeKind::VariadicEllipsis, *pg, *pg));
+            auto fnt = fresh(NodeKind::FunctionType, *t, *pg);
+            fnt->is_noexcept = is_noexcept;
+            fnt->children.push_back(std::move(p.children[i]));
+            fnt->children.push_back(std::move(pl));
+            return {term_index - i, std::move(fnt), {}, {}};
+        }
         if (pg->kind == NodeKind::ParenGroup) {
             if (!is_param_paren_alive_aware(pg)) return {};
             auto fn_type = build_function_type(std::move(p.children[i]),
                                                  *p.children[index_alive_offset(p, i, 1)]);
-            return {index_alive_offset(p, i, 1) + 1 - i, std::move(fn_type)};
+            fn_type->is_noexcept = is_noexcept;
+            return {term_index - i, std::move(fn_type), {}, {}};
         }
         // Single-arg case: `(SingleType)` got lifted by paren-expr to
         // `ParenExpr(NameRef/QualifiedName/…)`. If the wrapped operand
@@ -2115,11 +2146,12 @@ public:
             pl->children.push_back(std::move(pd));
             auto fnt = std::make_unique<Node>();
             fnt->kind = NodeKind::FunctionType;
+            fnt->is_noexcept = is_noexcept;
             fnt->start_loc = t->start_loc;
             fnt->end_loc = pg->end_loc;
             fnt->children.push_back(std::move(p.children[i]));
             fnt->children.push_back(std::move(pl));
-            return {index_alive_offset(p, i, 1) + 1 - i, std::move(fnt)};
+            return {term_index - i, std::move(fnt), {}, {}};
         }
         return {};
     }
