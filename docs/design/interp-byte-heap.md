@@ -961,6 +961,115 @@ src/ — what blocks refusing a raw pointer at lowering; the executor traps
 it); #2329 gained the multiple-inheritance shape of `int C::* mp =
 &B::b`.
 
+**T7c-2 plan (2026-11-07): four sub-landings.** T7c-2 as listed above is
+four independent pieces of work with four different blast radii, and only
+one of them widens the byte predicate:
+
+| sub-step | content | widens `class_repr`? | depends on |
+|---|---|---|---|
+| **T7c-2a** (this landing) | member pointers through `CXXABI` | only to trivially copyable classes holding a member pointer | — |
+| T7c-2b | [basic.indet]/2: the indeterminate register value | no | — |
+| T7c-2c | every non-polymorphic class without a virtual base: storage, `passed_by_address`'s `&temp` a frame address, adoption / lends as byte copies, the field-name intrinsics read bytes | yes (the step itself) | 2a (a member pointer member must be bytes first) |
+| T7c-2d | `CXXABI::array_cookie`, `delete[]` reading it | no | 2c (a cookie exists only for a class with a non-trivial destructor, i.e. only for classes 2c moves) |
+
+The split is by the predicate, as T7c-1's was: 2a and 2b change how a value
+is represented whatever its storage, so they are reviewable on today's
+corpus; 2c is the one landing whose fallout (std containers, the #1050
+ownership funnel, w61 / #1941 adoption, the self-interp rungs) is the
+whole program, and it must not be mixed with an encoding change. 2d is
+small but has nothing to read before 2c.
+
+*Coordinator decision needed (raised with 2a):* "delete the overlay bridge
+and the class-pointer proxies" cannot be done inside T7c-2 while
+polymorphic classes are cells (§3 T7c's last paragraph: a polymorphic
+class placed into byte storage IS an overlay, and a pointer to a
+polymorphic cell stored into bytes needs its proxy). 2c narrows both to
+the polymorphic classes (and the classes containing one); they are
+deleted with the cells in T7d / T7e.
+
+**T7c-2a — member pointers through the ABI.** The executor's carriers
+(#611: a data member pointer is a +1-biased index into the class's field
+vector, a member function pointer the plain function pointer) are
+replaced by the ABI's representation, end to end:
+
+- *ABI* (src/target/cxx_abi.h): the decoded, ABI-neutral value
+  `target::MemberPointer` — `{Null | Data offset | Function code address
+  + this adjustment | Virtual vtable offset + this adjustment}` — and
+  `encode_member_pointer(kind, value, out)` /
+  `decode_member_pointer(kind, in)` writing / reading
+  `member_pointer_rep(kind).size` bytes in the target's byte order.
+  Itanium: a data member pointer is the offset, −1 for null; a member
+  function pointer `{ptr, adj}` with ptr = the code address (0: null),
+  adj = the `this` adjustment in bytes. The Virtual form (Itanium x86:
+  ptr = 1 + the slot's vtable offset; 32-bit ARM puts the flag in
+  `adj`'s low bit and doubles adj — the variant is a parameter of
+  `ItaniumCXXABI`, never a subclass) is DESIGNED here and refused loudly
+  by encode until T7d emits vtables; decoding an odd ptr answers Virtual,
+  so a forged member function pointer is never read as a code address.
+  `member_pointer_null_is_zero(kind)` says whether zero-initialisation
+  can write zero bytes (Itanium: no for data, yes for functions).
+- *Register value*: `ValuePayload` gains `MemberPtr` (16 bytes:
+  the offset / adjustment and the member function, a tag for the data
+  form and null), the decoded value; memory holds the ABI's bytes. A
+  member pointer value is a `MemberPtr` wherever its static type is a
+  pointer to member: `&C::m` (an `IntConst` typed `T C::*` whose
+  `int_value` is the byte offset), `&C::f` (a `FuncAddr` typed as the
+  member function pointer), `nullptr` converted to one, a load, a
+  conversion. `scalar_repr` accepts member pointers, so a member pointer
+  object (local, global, heap, member) is bytes, and `class_repr` stops
+  refusing a class with a member pointer member.
+- *Lowering*: `&C::m` names the member's DECLARING class
+  ([expr.unary.op]/3: `&D::x` for an inherited `x` is an `int B::*`; it
+  lowered to a Placeholder) and its value is the member's byte offset in
+  that class (the engine's, `field_byte_offset`). The conversions
+  [conv.mem]/2 (`T B::*` → `T D::*`) and its `static_cast` inverse
+  ([expr.static.cast]/12) are explicit `Convert`s stamped by
+  `make_base_adjustments_explicit` on the same edges as the class pointer
+  conversions (2 adds `field_index` bytes, 3 subtracts; the member
+  pointer's direction is the class pointer's reversed: B::* → D::* ADDS
+  B's offset in D), to the offset of a data member pointer or the
+  adjustment of a member function pointer; null stays null. A comparison
+  of `T B::*` with `T D::*` converts to the derived one's type (the
+  composite type, [expr.eq]/3). `null_to_zero_index` (the IntConst 0 a
+  null compared as) goes.
+- *Executor*: `MemberPtrAccess` adds the offset to the object's byte
+  address (a cell object: the offset is mapped back to the member it
+  names by the layout — the base subobject containing it, the field at
+  that offset whose type is the member type, never a different member at
+  the same offset; no member there traps); `(o.*pf)(…)` adds `adj` to
+  the object address (a cell object: `adj` must name a base subobject
+  path, the same mapping); a virtual member function still dispatches on
+  the dynamic type (the T7c-1 rule: the callee's `is_virtual`, until T7d
+  encodes the Virtual form); `==` / `!=` / `!` / the conversion to `bool`
+  read the decoded value; zero-initialisation (the static block, a
+  `ZeroFill`, an aggregate's members) writes the ABI's null where it is
+  not zero bytes.
+- *Red → green* (probes run/local/2300-t7c2/probes, g++ / clang
+  -m64 / -m32 = 42): p01 #2329 (`int D::* pdd = pd` from `&B::x`: 51), p02
+  #2329's MI shape (`int C::* mp = &B::b`: 50), p03 a member pointer's
+  bytes (offset, −1 null: memcpy of a local traps), p05 `int (C::*)() =
+  &B::fb` at a non-zero base and back by `static_cast` (internal error
+  #2065), p06 `&D::x` of an inherited member (a Placeholder).
+- *Tests*: `target_t7c2_member_pointer_bytes` (the bytes of data and
+  function member pointers, null, zero-initialisation of a static, a
+  member, an array, `T{}` / `new T()` — the offsets per target),
+  `target_t7c2_member_pointer_conversions` (#2329 both shapes, every
+  edge base_adjust covers, `static_cast` back, composite comparison, the
+  member function adjustment, a virtual member function through a
+  converted pointer), `t7c2_member_pointer_class_members` (a class
+  holding member pointers is bytes: copy, memcpy, a union of them), and
+  `_diagnosed` traps: a forged data member pointer (an offset the object
+  does not contain), a forged member function pointer (bytes that are no
+  function's address), a member function pointer whose bytes carry the
+  Virtual form.
+- *Risks*: the std invokers (`__fn_invoker<R, M C::*>`, std::function's
+  holder) carry member pointers through templates — every edge now goes
+  through the codec; NTTP member pointers (`template<int M::* P>`) fold
+  through the same `IntConst`; constant evaluation (`constexpr` member
+  pointers) runs the same executor. Ladder-judge: the lowering change
+  (`&C::m` of an inherited member) turns Placeholders into values, never
+  the reverse.
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
