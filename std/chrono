@@ -634,8 +634,8 @@ template<class Duration> using sys_time = time_point<system_clock, Duration>;
 using sys_seconds = sys_time<seconds>;
 using sys_days = sys_time<days>;
 
-template<class Clock, class Duration> struct local_t;
-template<class Duration> using local_time = time_point<local_t<system_clock, Duration>, Duration>;
+struct local_t;
+template<class Duration> using local_time = time_point<local_t, Duration>;
 using local_seconds = local_time<seconds>;
 using local_days = local_time<days>;
 
@@ -761,7 +761,7 @@ struct local_info {
 };
 
 // https://en.cppreference.com/w/cpp/chrono/local_t
-template<class T> struct local_t {};
+struct local_t {};
 
 // https://en.cppreference.com/w/cpp/chrono/ambiguous_local_time
 class ambiguous_local_time : public runtime_error {

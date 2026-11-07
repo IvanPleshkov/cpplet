@@ -1,0 +1,12 @@
+// #2381: a call returning a callable is not the outer call's target.
+template<class T> T&& dv();
+int f(int x) { return x + 1; }
+double g(double x) { return x + 0.5; }
+using FP = int (*)(int);
+FP factory() { return &f; }
+static_assert(__is_same(decltype(dv<FP>()(1)), int));
+static_assert(__is_same(decltype(dv<decltype(&g)>()(1.0)), double));
+int main() {
+    auto x = factory()(41);
+    return x == 42 && __is_same(decltype(x), int) ? 42 : 50;
+}

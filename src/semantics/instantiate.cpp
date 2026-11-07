@@ -8922,28 +8922,10 @@ Instance* materialize_one(const Node& template_decl,
     // Plain explicit inherits the primary's verdict. A dependent
     // explicit(condition), however, must be evaluated after substituting
     // this specialization's arguments (#2021), by the same evaluator.
-    if (inst->decl && inst->decl->specialization_of
-        && inst->decl->specialization_of->is_explicit) {
-        inst->decl->is_explicit = true;
-        for (const auto& tc : template_decl.children) {
-            for (const Node* mods = tc.get();
-                 mods && mods->kind == NodeKind::DeclModifierList;
-                 mods = mods->children.empty() ? nullptr
-                                               : mods->children.back().get()) {
-                for (std::size_t k = 0; k + 2 < mods->children.size(); ++k) {
-                    const Node* kw = mods->children[k].get();
-                    const Node* cond = mods->children[k + 1].get();
-                    if (!kw || kw->kind != NodeKind::TokenKw
-                        || kw->keyword_id != KeywordId::Explicit || !cond)
-                        continue;
-                    SubstitutionResult condition = substitute(
-                        *cond, effective_mapping, combined_pack, st.target_info());
-                    if (condition.ok && condition.tree
-                        && semantics::explicit_condition_is_false(*condition.tree, st.target_info()))
-                        inst->decl->is_explicit = false;
-                }
-            }
-        }
+    if (inst->decl && inst->decl->specialization_of) {
+        inst->decl->is_explicit = template_specialization_is_explicit(template_decl,
+            inst->decl->specialization_of->is_explicit, effective_mapping,
+            combined_pack, st.target_info());
     }
 
     // [dcl.constexpr]/1, [temp.spec.general] — likewise a specialisation
@@ -9873,4 +9855,27 @@ void print_instances(const InstanceRegistry& registry, std::ostream& out) {
         print_ast(*entry->tree, out);
         out << '\n';
     }
+}
+
+// The same explicit(condition) answer is needed before overload viability
+// and after materialization; the primary's conservative bit is not final.
+bool template_specialization_is_explicit(const Node& td, bool written_explicit,
+        const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+        const target::TargetInfo& ti) {
+    if (!written_explicit) return false;
+    for (const auto& child : td.children) {
+        for (const Node* mods = child.get(); mods && mods->kind == NodeKind::DeclModifierList;
+             mods = mods->children.empty() ? nullptr : mods->children.back().get()) {
+            for (std::size_t k = 0; k + 2 < mods->children.size(); ++k) {
+                const Node* kw = mods->children[k].get();
+                const Node* cond = mods->children[k + 1].get();
+                if (!kw || kw->kind != NodeKind::TokenKw || kw->keyword_id != KeywordId::Explicit || !cond)
+                    continue;
+                auto result = substitute(*cond, mapping, packs, ti);
+                if (result.ok && result.tree && semantics::explicit_condition_is_false(*result.tree, ti))
+                    return false;
+            }
+        }
+    }
+    return true;
 }

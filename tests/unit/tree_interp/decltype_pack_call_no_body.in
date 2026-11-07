@@ -1,0 +1,7 @@
+namespace N {
+template<class T> T&& dv();
+template<class T> int poison(T) { static_assert(sizeof(T)==0); return 0; }
+template<class... T> struct R { using type=decltype(poison(dv<T>()...)); };
+template<class T> using A=typename R<T>::type;
+}
+int main(){ N::A<int> a=42; return a; }

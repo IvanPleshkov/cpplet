@@ -1,0 +1,1 @@
+template<class...T>struct C;template<class...T>int f(C<T...>*){return sizeof...(T)==2?42:50;}template<class...T>struct C{int g(){return f(this);}};int main(){C<int,long>c;return c.g();}

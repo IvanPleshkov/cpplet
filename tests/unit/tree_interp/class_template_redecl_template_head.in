@@ -1,0 +1,3 @@
+template<template<class> class C> struct H;
+template<template<class, class> class C> struct H {};
+int main() { return 42; }

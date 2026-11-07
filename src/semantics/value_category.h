@@ -303,6 +303,16 @@ inline bool is_cv_qualified_type(const Node* t, KeywordId qualifier,
     return false;
 }
 
+// Qualification sets order by inclusion, not by the number of bits.
+inline bool cv_qualifiers_incomparable(const Node* a, const Node* b) {
+    const auto bits = [](const Node* t) {
+        return (is_cv_qualified_type(t, KeywordId::Const, {}) ? 1u : 0u)
+            | (is_cv_qualified_type(t, KeywordId::Volatile, {}) ? 2u : 0u);
+    };
+    const unsigned aq = bits(a), bq = bits(b);
+    return (aq & ~bq) && (bq & ~aq);
+}
+
 inline bool is_const_qualified_type(const Node* t, const AliasReducer& reduce) {
     return is_cv_qualified_type(t, KeywordId::Const, reduce);
 }

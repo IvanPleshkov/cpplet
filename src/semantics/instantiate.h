@@ -666,3 +666,8 @@ void drain_pending_instances(SymbolTable& st,
                               Diagnostics& diagnostics,
                               int depth = 1,
                               int max_depth = 1024);
+
+// Shared explicit(condition) evaluation for viability and materialization.
+bool template_specialization_is_explicit(const Node& td, bool written_explicit,
+    const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
+    const target::TargetInfo& ti);

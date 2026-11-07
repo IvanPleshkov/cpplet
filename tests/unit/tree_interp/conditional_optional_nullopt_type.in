@@ -1,0 +1,3 @@
+#include <optional>
+std::optional<int> f() { return 42; }
+int main() { const auto k = true ? f() : std::nullopt; return k ? *k : 50; }

@@ -1,0 +1,1 @@
+struct B{template<class T,class...U>B(T,U...){}};int f(const B&){return 42;}int f(...){return 50;}int main(){return f(1);}

@@ -1,0 +1,11 @@
+// #2387: make the selected specialization observable without a layout trap.
+template<class T> struct A {
+    T x;
+    A(T v) : x(v) {}
+    int get() const { return __is_same(T, char) ? 42 : 50; }
+};
+struct D : A<int> {
+    D() : A<int>(1) {}
+    int other() { return A<char>('a').get(); }
+};
+int main() { D d; return d.get() == 50 ? d.other() : 51; }

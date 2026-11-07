@@ -1,0 +1,1 @@
+struct B{template<class T>explicit(sizeof(T)==1) B(T){}};int f(const B&){return 43;}int f(...){return 50;}int main(){return f(1)==43&&f(char(1))==50?42:51;}

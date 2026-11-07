@@ -1,0 +1,4 @@
+// #2367: incomparable cv sets do not have a best reference binding.
+int f(volatile int&) { return 42; }
+int f(const int&) { return 50; }
+int main() { int i = 0; return f(i); }

@@ -1,6 +1,7 @@
 #include "semantics/deduce.h"
 
 #include "semantics/adl.h"
+#include "semantics/aggregate.h"
 #include "semantics/canonical_name.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
@@ -4683,7 +4684,7 @@ NodePtr infer_type(const Node& expr,
                 && !expr.children.empty()
                 && expr.children[0]) {
                 if (NodePtr callee_ty =
-                        infer_type(*expr.children[0], st, scope, registry)) {
+                        infer_operand_type(*expr.children[0], st, scope, registry)) {
                     const Node* leaf = callee_ty.get();
                     bool through_indirection = false;
                     for (int hop = 0; leaf && hop < 8; ++hop) {
@@ -5487,6 +5488,8 @@ NodePtr infer_type(const Node& expr,
             // `const S` operand ([over.match.funcs]/4).
             const bool t_const = value_category::is_const_qualified_type(t.get());
             const bool e_const = value_category::is_const_qualified_type(e.get());
+            const bool t_volatile = value_category::is_cv_qualified_type(t.get(), KeywordId::Volatile, {});
+            const bool e_volatile = value_category::is_cv_qualified_type(e.get(), KeywordId::Volatile, {});
             // An arithmetic conditional is a PRVALUE ([expr.cond]/7),
             // so the reference / cv wrappers an lvalue arm carries are
             // not part of its type — and `const int` has no rank. Peel
@@ -5550,20 +5553,32 @@ NodePtr infer_type(const Node& expr,
             t = peel_prvalue(std::move(t));
             e = peel_prvalue(std::move(e));
             if (!t || !e) return nullptr;
-            // #2193: the same-type lvalue form retains the union of the
-            // operands' constness. The prvalue arithmetic peel above is not
-            // the type of `(condition ? object : const_object)`.
-            if ((t_const || e_const)
-                && value_category::is_lvalue_expr_shape(*expr.children[1])
-                && value_category::is_lvalue_expr_shape(*expr.children[2])
+            // [expr.cond]/3-4: compatible glvalue arms keep their common
+            // category and cv. Incomparable arithmetic cv sets instead
+            // undergo lvalue-to-rvalue conversion; class arms are invalid.
+            const unsigned tq = (t_const ? 1u : 0u) | (t_volatile ? 2u : 0u);
+            const unsigned eq = (e_const ? 1u : 0u) | (e_volatile ? 2u : 0u);
+            const bool incomparable = (tq & ~eq) && (eq & ~tq);
+            const DecltypeCategoryContext category{&st, scope, registry};
+            const bool common_glvalue =
+                (value_category::is_lvalue_expr_shape(*expr.children[1])
+                 && value_category::is_lvalue_expr_shape(*expr.children[2]))
+                || (expression_is_xvalue(*expr.children[1], category)
+                    && expression_is_xvalue(*expr.children[2], category));
+            if ((tq || eq) && common_glvalue
                 && same_canonical_type(*t, *e, st.target_info())) {
-                auto cv = std::make_unique<Node>();
-                cv->kind = NodeKind::QualifiedType;
-                cv->keyword_id = KeywordId::Const;
-                cv->start_loc = expr.start_loc;
-                cv->end_loc = expr.end_loc;
-                cv->children.push_back(std::move(t));
-                return cv;
+                if (incomparable && resolve_class_decl_for_type(t.get(), st, scope, registry)) return nullptr;
+                if (!incomparable) {
+                    auto qualify = [&](KeywordId kw) {
+                        auto cv = std::make_unique<Node>();
+                        cv->kind = NodeKind::QualifiedType; cv->keyword_id = kw;
+                        cv->start_loc = expr.start_loc; cv->end_loc = expr.end_loc;
+                        cv->children.push_back(std::move(t)); t = std::move(cv);
+                    };
+                    if (t_const || e_const) qualify(KeywordId::Const);
+                    if (t_volatile || e_volatile) qualify(KeywordId::Volatile);
+                    return t;
+                }
             }
             // [expr.cond]/7 first sentence: operands of the SAME type
             // give the conditional that type — the conversions never
@@ -5736,9 +5751,9 @@ NodePtr infer_type(const Node& expr,
                     return d;
                 };
                 const Declaration* tc = class_decl_of(*t);
-                const Declaration* ec = tc ? nullptr : class_decl_of(*e);
-                const bool t_is_cls = tc && provably_non_class(*e);
-                const bool e_is_cls = ec && provably_non_class(*t);
+                const Declaration* ec = class_decl_of(*e);
+                const bool t_is_cls = tc && (ec || provably_non_class(*e));
+                const bool e_is_cls = ec && (tc || provably_non_class(*t));
                 if (t_is_cls || e_is_cls) {
                     const Declaration* cd = t_is_cls ? tc : ec;
                     const Node& cls_ty = t_is_cls ? *t : *e;
@@ -5750,10 +5765,10 @@ NodePtr infer_type(const Node& expr,
                     const bool oth_lv = oth_ex.kind != NodeKind::StringLit
                         && value_category::is_lvalue_expr_shape(oth_ex);
                     const bool to_class = user_conversion_exists(
-                        oth_ty, nullptr, cls_ty, cd, st, scope,
+                        oth_ty, t_is_cls ? ec : tc, cls_ty, cd, st, scope,
                         oth_lv, oth_const, /*to_lvalue_ref=*/false);
                     const bool to_other = user_conversion_exists(
-                        cls_ty, cd, oth_ty, nullptr, st, scope,
+                        cls_ty, cd, oth_ty, t_is_cls ? ec : tc, st, scope,
                         value_category::is_lvalue_expr_shape(cls_ex),
                         cls_const, /*to_lvalue_ref=*/false);
                     if (to_class == to_other) return nullptr;
@@ -7985,14 +8000,16 @@ bool deduce_pattern(const Node& pattern,
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage, ti,
-                                   /*arg_is_lvalue=*/false, strict_partial_spec);
+                                   /*arg_is_lvalue=*/false, strict_partial_spec,
+                                   /*under_reference=*/false, pack_mapping);
         }
         // Array-to-pointer decay only applies in function-call
         // deduction; partial-spec mode requires a literal pointer.
         if (!strict_partial_spec && arg.kind == NodeKind::ArrayType) {
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
-                                   type_param_names, mapping, owned_storage, ti);
+                                   type_param_names, mapping, owned_storage, ti,
+                                   false, strict_partial_spec, false, pack_mapping);
         }
         // CB-142 — function-to-pointer decay per [conv.fctptr].
         // A function-name lvalue (`f` where `int f(int)`) gets
@@ -8006,7 +8023,8 @@ bool deduce_pattern(const Node& pattern,
             && pattern.children[0]
             && pattern.children[0]->kind == NodeKind::FunctionType) {
             return deduce_pattern(*pattern.children[0], arg,
-                                   type_param_names, mapping, owned_storage, ti);
+                                   type_param_names, mapping, owned_storage, ti,
+                                   false, strict_partial_spec, false, pack_mapping);
         }
         // #975 — the pointee is a NON-DEDUCED context
         // (`typename E<sizeof(T) == 1>::type*`, `decltype(&T::foo)*`),
@@ -10215,6 +10233,8 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     NodePtr ta = infer_type(a, st, scope_of(a));
     NodePtr tb = infer_type(b, st, scope_of(b));
     if (!ta || !tb) return false;
+    if (value_category::cv_qualifiers_incomparable(ta.get(), tb.get())) return true;
+
     auto peel = [](const Node* t) {
         while (t && (t->kind == NodeKind::ReferenceType
                      || t->kind == NodeKind::QualifiedType)
@@ -10248,6 +10268,29 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
                 return false;
         }
     };
+    // #2374: syntactically lvalue operands can produce a class prvalue
+    // through a converting constructor or a by-value conversion function.
+    // Preserve reference-returning conversions and leave unknown picks alone.
+    if (!same_canonical_type(*pa, *pb, st.target_info())) {
+        const Declaration* ac = class_decl_for_type(*pa, st, scope_of(a), st.instance_registry());
+        const Declaration* bc = class_decl_for_type(*pb, st, scope_of(b), st.instance_registry());
+        if (ac && bc) {
+            const Declaration* ab = nullptr;
+            const Declaration* ba = nullptr;
+            const bool to_b = user_conversion_exists(*ta, ac, *tb, bc, st, scope_of(a),
+                true, value_category::is_const_qualified_type(ta.get()), false, false, &ab);
+            const bool to_a = user_conversion_exists(*tb, bc, *ta, ac, st, scope_of(b),
+                true, value_category::is_const_qualified_type(tb.get()), false, false, &ba);
+            const Declaration* conversion = to_b != to_a ? (to_b ? ab : ba) : nullptr;
+            if (conversion && conversion->ast_node) {
+                const Node& fn = *conversion->ast_node;
+                if (semantics::is_ctor_node(fn)) return true;
+                if (!fn.children.empty() && fn.children[0]
+                    && value_category::return_type_category(fn.children[0].get())
+                        == value_category::OpCallCategory::PRValue) return true;
+            }
+        }
+    }
     if (!provably_non_class(*pa) || !provably_non_class(*pb)) return false;
     if (types_equal(*pa, *pb)) return false;
     std::string sa;

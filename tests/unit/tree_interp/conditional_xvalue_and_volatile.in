@@ -1,0 +1,17 @@
+// #2372: common glvalue category and complete cv survive a conditional.
+struct V { int g() { return 50; } int g() volatile { return 42; } };
+int&& rx();
+int main() {
+    int i=0, j=1;
+    if (!__is_same(decltype(true ? static_cast<int&&>(i) : static_cast<int&&>(j)), int&&)) return 51;
+    if (!__is_same(decltype(true ? rx() : rx()), int&&)) return 52;
+    if (!__is_same(decltype(true ? static_cast<int&&>(i) : 1), int)) return 53;
+    const int ci = 0; volatile int vi = 0;
+    if (!__is_same(decltype(true ? ci : vi), int)) return 56;
+    if (!__is_same(decltype(true ? static_cast<const int&&>(ci) : static_cast<volatile int&&>(vi)), int)) return 57;
+    if (!__is_same(decltype(true ? static_cast<int&&>(i) : static_cast<const int&&>(ci)), const int&&)) return 58;
+    V a; volatile V b, c;
+    if ((true ? a : b).g() != 42) return 54;
+    if ((true ? b : a).g() != 42) return 55;
+    return (true ? b : c).g();
+}

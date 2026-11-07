@@ -1,0 +1,12 @@
+// #2374: class conversions determine the conditional's value category.
+struct A {};
+struct B { operator A() const { return {}; } };
+struct R { operator A&() const; };
+int main() {
+    A a; B b; R r;
+    if (!__is_same(decltype(true ? a : b), A)) return 50;
+    if (!__is_same(decltype(true ? b : a), A)) return 51;
+    if (!__is_same(decltype(true ? a : r), A&)) return 52;
+    if (!__is_same(decltype(true ? r : a), A&)) return 53;
+    return 42;
+}

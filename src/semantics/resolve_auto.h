@@ -44,6 +44,8 @@ struct DecltypeCategoryContext {
     const Scope* scope = nullptr;
     const InstanceRegistry* registry = nullptr;
 };
+// Shared xvalue proof used by decltype and conditional type inference.
+bool expression_is_xvalue(const Node& operand, const DecltypeCategoryContext& ctx);
 NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
                                 const DecltypeCategoryContext& ctx = {});
 

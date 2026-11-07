@@ -8,6 +8,7 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/overload.h"
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -271,6 +272,30 @@ bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
         && ctx.st && member_access_field_decl(e, *ctx.st, ctx.scope, ctx.registry)) {
         return !is_lvalue_expr(e, ctx);
     }
+    // #2372: two xvalue arms of the same type keep their category.
+    // Calls need their semantic return type here, since the conditional
+    // type inference strips the arms' reference wrappers.
+    if (e.kind == NodeKind::CallExpr && ctx.st) {
+        NodePtr type = infer_unevaluated_type(e, *ctx.st, ctx.scope);
+        return type && value_category::return_type_category(type.get())
+            == value_category::OpCallCategory::XValue;
+    }
+    if (e.kind == NodeKind::TernaryExpr && e.children.size() == 3
+        && e.children[1] && e.children[2] && ctx.st
+        && is_xvalue_expr(*e.children[1], ctx)
+        && is_xvalue_expr(*e.children[2], ctx)) {
+        NodePtr a = infer_operand_type(*e.children[1], *ctx.st, ctx.scope, ctx.registry);
+        NodePtr b = infer_operand_type(*e.children[2], *ctx.st, ctx.scope, ctx.registry);
+        auto core = [](const Node* t) {
+            while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+                   && !t->children.empty()) t = t->children[0].get();
+            return t;
+        };
+        const Node* at = core(a.get());
+        const Node* bt = core(b.get());
+        return at && bt && !value_category::cv_qualifiers_incomparable(a.get(), b.get())
+            && same_canonical_type(*at, *bt, ctx.st->target_info());
+    }
     // w118 r5 (#2136) — a user operator pinned with a `T&&` return is
     // an xvalue call ([expr.call]/14); `infer_type` usually surfaces
     // that reference itself, this covers a return slot it spells
@@ -379,6 +404,10 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
 // and the `ReferenceType` it built carried NO `punct_id` — the `&` vs
 // `&&` discriminator every consumer reads and two of them default
 // OPPOSITE ways. One rule, one definition.
+bool expression_is_xvalue(const Node& operand, const DecltypeCategoryContext& ctx) {
+    return is_xvalue_expr(operand, ctx);
+}
+
 NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
                                 const DecltypeCategoryContext& ctx) {
     if (!inferred) return inferred;

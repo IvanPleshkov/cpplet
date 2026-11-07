@@ -1,0 +1,3 @@
+template<class T> struct H { int f() { return 42; } };
+template<class T, class U> struct H;
+int main() { return H<int>{}.f(); }

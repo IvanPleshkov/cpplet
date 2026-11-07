@@ -271,6 +271,13 @@ public:
         return redefined_template_defaults_;
     }
 
+    void note_incompatible_template_parameters(SourceLocation location) {
+        incompatible_template_parameters_.push_back(location);
+    }
+    const std::vector<SourceLocation>& incompatible_template_parameters() const {
+        return incompatible_template_parameters_;
+    }
+
     // Bind / look up the primary template Declaration that owns a
     // given TemplateDecl AST node. Used by the instantiator to
     // locate the primary Declaration when given only the AST (e.g.
@@ -396,6 +403,7 @@ private:
     // CB-215: composite NodeKey — see node_to_scope_ above.
     NodeKeyMap<Declaration*> template_ast_to_primary_;
     std::vector<SourceLocation> redefined_template_defaults_;
+    std::vector<SourceLocation> incompatible_template_parameters_;
 
     // C++26 reflection registry. id 0 is reserved for the "null"
     // reflection (used by sentinels like out-of-range

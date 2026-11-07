@@ -5,6 +5,7 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/deduce.h"
 #include "semantics/default_args.h"
+#include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -2313,20 +2314,8 @@ void register_specialization_body(SymbolTable& st, const Node& wrapped,
 // the primary, with specs reached through the side table.
 // #2271: a function specialization belongs to the primary whose
 // substituted function type it declares, not the first same-name template.
-bool function_specialization_matches(const Node& td, const Node& spec,
-                                     const Node* args, NodePtr& completed,
-                                     SymbolTable& st, const Scope* primary_scope,
-                                     const Scope* spec_scope) {
-    const auto& ti = st.target_info();
-    const Node* fn = template_wrapped_decl(td);
-    if (!fn || fn->children.size() < 3 || !fn->children[2]
-        || spec.children.size() < 3 || !spec.children[2]
-        || td.children.empty() || !td.children[0]) return false;
-    const Node& params = *td.children[0];
-    SubstitutionMap mapping;
-    SubstitutionPackMap packs;
-    std::unordered_set<std::string_view> names;
-    std::vector<NodePtr> storage;
+void normalize_template_signature_type(NodePtr& type, SymbolTable& st,
+                                       const Scope* scope) {
     // Scope construction precedes the ordinary name-resolution pass.
     // Normalize owned signature copies with lookup from each declaration's
     // own scope, so an already-declared alias has its usual type identity.
@@ -2370,6 +2359,23 @@ bool function_specialization_matches(const Node& td, const Node& spec,
             self(self, n->children[k], scope, depth + 1);
         }
     };
+    normalize(normalize, type, scope, 0);
+}
+
+bool function_specialization_matches(const Node& td, const Node& spec,
+                                     const Node* args, NodePtr& completed,
+                                     SymbolTable& st, const Scope* primary_scope,
+                                     const Scope* spec_scope) {
+    const auto& ti = st.target_info();
+    const Node* fn = template_wrapped_decl(td);
+    if (!fn || fn->children.size() < 3 || !fn->children[2]
+        || spec.children.size() < 3 || !spec.children[2]
+        || td.children.empty() || !td.children[0]) return false;
+    const Node& params = *td.children[0];
+    SubstitutionMap mapping;
+    SubstitutionPackMap packs;
+    std::unordered_set<std::string_view> names;
+    std::vector<NodePtr> storage;
     for (std::size_t i = 0; i < params.children.size(); ++i) {
         if (!params.children[i]) continue;
         const Node* name = ast_helpers::template_param_name_node(*params.children[i]);
@@ -2377,7 +2383,7 @@ bool function_specialization_matches(const Node& td, const Node& spec,
         names.insert(name->text);
         if (args && i < args->children.size() && args->children[i]) {
             NodePtr arg = deep_copy(*args->children[i]);
-            normalize(normalize, arg, spec_scope, 0);
+            normalize_template_signature_type(arg, st, spec_scope);
             mapping[name->text] = arg.get();
             storage.push_back(std::move(arg));
         }
@@ -2396,8 +2402,8 @@ bool function_specialization_matches(const Node& td, const Node& spec,
     if (!fn->children[0] || !spec.children[0]) return false;
     NodePtr pattern = signature(*fn);
     NodePtr actual = signature(spec);
-    normalize(normalize, pattern, primary_scope, 0);
-    normalize(normalize, actual, spec_scope, 0);
+    normalize_template_signature_type(pattern, st, primary_scope);
+    normalize_template_signature_type(actual, st, spec_scope);
     if (!deduce_pattern_public(*pattern, *actual, names, mapping, storage,
                                 ti, /*strict_partial_spec=*/true, &packs))
         return false;
@@ -2431,6 +2437,64 @@ bool function_specialization_matches(const Node& td, const Node& spec,
         }
     }
     completed = std::move(full);
+    return true;
+}
+
+// #2363: names/defaults may change between declarations; parameter
+// kinds, pack positions and the types of value parameters may not.
+bool template_parameter_lists_match(const Node& old, const Node& fresh,
+        SymbolTable& st, const Scope* old_scope, const Scope* new_scope,
+        std::unordered_map<std::string_view, std::string_view> renamed = {}) {
+    if (old.children.size() != fresh.children.size()) return false;
+    for (std::size_t i = 0; i < old.children.size(); ++i) {
+        const Node* a = old.children[i].get();
+        const Node* b = fresh.children[i].get();
+        if (!a || !b) continue;
+        if (a->kind != b->kind || a->is_pack != b->is_pack) return false;
+        const auto an = ast_helpers::template_param_name(*a);
+        const auto bn = ast_helpers::template_param_name(*b);
+        if (!an.empty() && !bn.empty()) renamed[an] = bn;
+        if (a->kind == NodeKind::TemplateTemplateParam) {
+            if (!a->children.empty() && !b->children.empty()
+                && !template_parameter_lists_match(*a->children[0], *b->children[0],
+                    st, old_scope, new_scope, renamed)) return false;
+        } else if (a->kind == NodeKind::TemplateNonTypeParam
+                   && !a->children.empty() && !b->children.empty()) {
+            NodePtr at = deep_copy(*a->children[0]);
+            NodePtr bt = deep_copy(*b->children[0]);
+            normalize_template_signature_type(at, st, old_scope);
+            normalize_template_signature_type(bt, st, new_scope);
+            auto rename = [&](auto&& self, Node& n) -> void {
+                if (n.kind == NodeKind::NameRef) {
+                    const auto hit = renamed.find(n.text);
+                    if (hit != renamed.end()) { n.text = hit->second; n.resolved_decl = nullptr; }
+                }
+                for (std::size_t j = 0; j < n.children.size(); ++j) {
+                    // Only the head of a qualified-id names a parameter.
+                    if (n.kind == NodeKind::QualifiedName && j > 0) continue;
+                    if (n.children[j]) self(self, *n.children[j]);
+                }
+            };
+            rename(rename, *at);
+            // NTTPs apply the same array/function adjustment and discard
+            // the same top-level cv as function parameters. Ask the shared
+            // canonical parameter speller through a function-type shell.
+            auto signature = [](NodePtr t) {
+                auto fn = std::make_unique<Node>(); fn->kind = NodeKind::FunctionType;
+                auto result = std::make_unique<Node>(); result->kind = NodeKind::BuiltinType;
+                result->keyword_id = KeywordId::Void;
+                auto pl = std::make_unique<Node>(); pl->kind = NodeKind::ParamList;
+                auto pd = std::make_unique<Node>(); pd->kind = NodeKind::ParamDecl;
+                pd->children.push_back(std::move(t)); pl->children.push_back(std::move(pd));
+                fn->children.push_back(std::move(result)); fn->children.push_back(std::move(pl));
+                return fn;
+            };
+            NodePtr af = signature(std::move(at)), bf = signature(std::move(bt));
+            std::string ak, bk;
+            if (canonical::spell(*af, ak, st.target_info())
+                && canonical::spell(*bf, bk, st.target_info()) && ak != bk) return false;
+        }
+    }
     return true;
 }
 
@@ -2837,6 +2901,12 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         && td.children[0]->kind == NodeKind::TemplateParamList) {
         Node& new_params = const_cast<Node&>(*td.children[0]);
         const Node& old_params = *d->template_decl_node->children[0];
+        if (inner_decl.kind == NodeKind::ClassDecl
+            && !template_parameter_lists_match(old_params, new_params, st,
+                st.scope_for(d->template_decl_node), tparam_scope)) {
+            st.note_incompatible_template_parameters(td.start_loc);
+            return;
+        }
         const std::size_t n = std::min(new_params.children.size(),
                                          old_params.children.size());
         for (std::size_t i = 0; i < n; ++i) {

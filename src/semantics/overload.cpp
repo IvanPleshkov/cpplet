@@ -1016,6 +1016,8 @@ thread_local int g_template_body_depth = 0;
 // Failed deduction inside a requirement is a requirement failure, not a
 // diagnostic at its enclosing declaration.
 thread_local int g_requirement_depth = 0;
+thread_local int g_decltype_depth = 0;
+bool return_needs_deduction(const Node& n);
 // c2-r2 — depth of instance-body walks (`resolve_one_instance_tree`, the
 // ONE funnel every materialised instance is resolved through). An
 // instance body is a copy of the pattern and carries the DEFINITION's
@@ -1399,7 +1401,16 @@ int param_count_min(const Declaration& decl) {
 // arguments"). One predicate for every "single-argument ctor" question.
 bool callable_with_one_arg(const Declaration& decl) {
     const int n = param_count(decl);
-    const int n_min = param_count_min(decl);
+    int n_min = param_count_min(decl);
+    // A function parameter pack does not require an argument. Deduction
+    // below decides its actual expansion (#2369).
+    if (decl.is_template && decl.ast_node) {
+        for (const auto& child : decl.ast_node->children) {
+            if (!child || child->kind != NodeKind::ParamList) continue;
+            for (const auto& p : child->children)
+                if (p && p->kind == NodeKind::ParamDecl && p->is_pack) --n_min;
+        }
+    }
     return n >= 1 && n_min >= 0 && n_min <= 1;
 }
 
@@ -2117,7 +2128,7 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
         && src_cls->ast_node->kind == NodeKind::ClassDecl;
     {
         for (const Declaration* d : class_constructor_candidates(*target_cls)) {
-            if (d->is_explicit) continue;
+            if (d->is_explicit && !d->is_template) continue;
             if (!d->ast_node) continue;
             const Node& cd = *d->ast_node;
             if (cd.kind != NodeKind::CtorDecl
@@ -2178,6 +2189,8 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                 std::vector<NodePtr> storage;
                 if (!deduce_template_args(*d->template_decl_node, arguments,
                         st, scope, mapping, packs, storage, true)) continue;
+                if (template_specialization_is_explicit(*d->template_decl_node,
+                        d->is_explicit, mapping, packs, st.target_info())) continue;
                 if (used_template_default_prunes(*d->template_decl_node, mapping,
                         packs, st, scope)
                     || function_template_signature_prunes(*d->template_decl_node,
@@ -2185,9 +2198,27 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                 if (d->constraint_expr
                     && !evaluate_constraint(*d->constraint_expr, mapping, packs,
                                             st, scope).satisfied) continue;
-                auto sub = substitute(*param, mapping, packs, st.target_info());
-                if (!sub.tree) continue;
-                substituted_param = std::move(sub.tree);
+                // Expand the whole parameter-type list using the shared
+                // pack substituter. The supplied argument may bind the
+                // first pack element or a fixed parameter after an empty
+                // pack; substituting a bare pack name cannot tell which.
+                Node types;
+                types.kind = NodeKind::ArgList;
+                for (const Node* pd : params) {
+                    if (pd->children.empty() || !pd->children[0]) continue;
+                    NodePtr type = deep_copy(*pd->children[0]);
+                    if (pd->is_pack) {
+                        auto expansion = std::make_unique<Node>();
+                        expansion->kind = NodeKind::PackExpansion;
+                        expansion->children.push_back(std::move(type));
+                        type = std::move(expansion);
+                    }
+                    types.children.push_back(std::move(type));
+                }
+                auto sub = substitute(types, mapping, packs, st.target_info());
+                if (!sub.ok || !sub.tree || sub.tree->children.empty()) continue;
+                substituted_param = std::move(sub.tree->children[0]);
+                if (!substituted_param) continue;
                 param = substituted_param.get();
             }
             const Node& ctor_param_type = *param;
@@ -7825,6 +7856,10 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             const unsigned aq = reference_quals[a][pos], bq = reference_quals[b][pos];
             x = y = kRankExact;
             if (aq != bq) {
+                // #2367: const and volatile are incomparable sets.
+                // An unchanged numerical tie must still retain the
+                // ambiguity instead of the legacy declaration-order pick.
+                if ((aq & ~bq) && (bq & ~aq)) reference_comparison_refined = true;
                 if ((aq & ~bq) == 0) y = kRankCvAdjust;
                 if ((bq & ~aq) == 0) x = kRankCvAdjust;
             }
@@ -11352,7 +11387,27 @@ void resolve_callee(SymbolTable& st,
             }
         }
     }
-    const Declaration* picked = cb135_outer_class_inst
+    // #2373: resolve an unevaluated call normally, but do not demand a
+    // function body merely to read a non-dependent explicit return type.
+    // Calls using default arguments retain their instantiation path: those
+    // defaults themselves must be checked even in an unevaluated operand.
+    const Declaration* signature_only = nullptr;
+    if (g_decltype_depth && pick.template_decl && !went_callable_object) {
+        const Declaration& d = *pick.template_decl;
+        const Node* fn = d.ast_node;
+        int fixed = param_count(d);
+        if (fn && fn->children.size() > 2 && fn->children[2]) {
+            for (const auto& p : fn->children[2]->children)
+                if (p && p->kind == NodeKind::ParamDecl && p->is_pack) --fixed;
+        }
+        if (fn && (fn->kind == NodeKind::FuncDef || fn->kind == NodeKind::FuncDecl)
+            && !fn->children.empty() && fn->children[0]
+            && fixed >= 0 && args_v.size() >= static_cast<std::size_t>(fixed)
+            && !return_needs_deduction(*fn->children[0])) {
+            signature_only = &d;
+        }
+    }
+    const Declaration* picked = signature_only ? signature_only : cb135_outer_class_inst
         ? materialise_pick_with_outer(pick, cb135_outer_class_inst,
                                        st, registry, diagnostics)
         : materialise_pick(pick, st, registry, diagnostics);
@@ -12680,8 +12735,11 @@ void resolve_member_call(SymbolTable& st,
     // specialization may declare other members, so that scope does not
     // prove which member names the receiver class has.
     bool receiver_class_proven = true;
-    if (base.kind == NodeKind::TemplateId
-        && (class_d->is_template || class_d->is_dependent)) {
+    // #2387: lookup of the head can find an inherited injected class
+    // name (A<int> inside D : A<int>). Written template arguments still
+    // select their own specialization, e.g. A<char>, even when that
+    // lookup result is already a concrete class.
+    if (base.kind == NodeKind::TemplateId) {
         receiver_class_proven = false;
         std::string instance_canon;
         // #1049 A5/A7 — CHECK the speller's verdict. A failed spell
@@ -17610,6 +17668,8 @@ void walk(SymbolTable& st,
     // eager instantiation vs [temp.inst]/3, #1398).
     const bool tpl_wrapper = (node.kind == NodeKind::TemplateDecl);
     if (tpl_wrapper) ++g_template_body_depth;
+    const bool decltype_operand = node.kind == NodeKind::DecltypeExpr;
+    if (decltype_operand) ++g_decltype_depth;
     const bool requirement = node.kind == NodeKind::RequiresExpr;
     if (requirement) ++g_requirement_depth;
     const bool mute = node.kind == NodeKind::LambdaExpr
@@ -17624,6 +17684,7 @@ void walk(SymbolTable& st,
     resolve_arrow_receiver(st, registry, diagnostics, node, here);
     if (tpl_wrapper) --g_template_body_depth;
     if (requirement) --g_requirement_depth;
+    if (decltype_operand) --g_decltype_depth;
     if (mute) --g_verdict_mute_depth;
 
     // Address-taking and target-free expression contexts can identify a
@@ -17706,18 +17767,18 @@ void walk(SymbolTable& st,
             if (callee.children.size() == 2) {
                 node.resolved_decl = callee.children[1]->resolved_decl;
             }
-        } else if ((callee.kind == NodeKind::CallExpr
+        } else if (callee.kind == NodeKind::CallExpr
                     || callee.kind == NodeKind::LambdaExpr
                     || callee.kind == NodeKind::ParenExpr
                     || callee.kind == NodeKind::NamedCast
-                    || callee.kind == NodeKind::CastExpr)
-                   && resolve_object_expression_call(
-                          st, registry, diagnostics, node, callee, here,
-                          args)) {
+                    || callee.kind == NodeKind::CastExpr) {
+            resolve_object_expression_call(st, registry, diagnostics,
+                                           node, callee, here, args);
             // #1940 — an object of class type called through its
             // `operator()`; the callee's own pin (the class of a
             // functional cast, the function of a call result) never
-            // describes the outer call.
+            // describes the outer call. This also holds when the result
+            // is a function pointer (#2381): it has no operator() pin.
         } else {
             resolve_callee(st, registry, diagnostics, callee, here, args);
             if (callee.resolved_decl) {

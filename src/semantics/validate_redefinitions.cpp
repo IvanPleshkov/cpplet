@@ -1070,6 +1070,12 @@ struct Checker {
 }  // namespace
 
 void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
+    for (const SourceLocation& source : st.incompatible_template_parameters()) {
+        DiagnosticLocation loc;
+        loc.line = static_cast<std::uint32_t>(source.line);
+        loc.column = static_cast<std::uint32_t>(source.column);
+        diag.error(loc, "incompatible template parameter list in class template redeclaration");
+    }
     for (const SourceLocation& source : st.redefined_template_defaults()) {
         DiagnosticLocation loc;
         loc.line = static_cast<std::uint32_t>(source.line);

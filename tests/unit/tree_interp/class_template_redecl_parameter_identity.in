@@ -1,0 +1,13 @@
+// #2363: names/defaults, aliases and parameter adjustment preserve identity.
+using I = int;
+template<class T, T N> struct H;
+template<class U, U M> struct H { static constexpr int value = M; };
+template<const I N> struct V;
+template<int N> struct V { static constexpr int value = N; };
+template<int X[]> struct P;
+template<int* Q> struct P {};
+template<template<class T> class C> struct TT;
+template<template<class U> class D> struct TT {};
+template<class T = int> struct Default;
+template<class U> struct Default {};
+int main() { Default<> d; return H<int, 21>::value + V<21>::value; }
