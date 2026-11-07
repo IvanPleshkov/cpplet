@@ -1,0 +1,47 @@
+// #2300 T7c-2a — the null member pointer from every null pointer constant
+// ([conv.mem]/1): the literal `0` and `NULL` (an integer constant the
+// lowering spells as itself) at an initialisation, an argument, a return,
+// an assignment, a comparison and a cast; `nullptr`; the conversion to
+// `bool`; a `constexpr` member pointer in a `static_assert`. The #611
+// carrier read the integer 0 as null by accident; a `MemberPtr` needs the
+// literal turned into the null value (base_adjust's
+// `null_member_pointer_constant`) — without it the store traps loudly.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <cstddef>
+struct S { int a = 1; int b = 2; int f() { return a; } };
+int S::* zero() { return 0; }
+bool isnull(int S::* p) { return !p; }
+constexpr int S::* np = nullptr;
+constexpr int S::* pa = &S::a;
+struct T { static constexpr int S::* m = &S::b; static constexpr int S::* z = nullptr; };
+int main() {
+    int S::* p = 0;
+    if (p) return 50;
+    int S::* q = NULL;
+    if (q) return 51;
+    if (zero()) return 52;
+    if (!isnull(0)) return 53;
+    int (S::*f)() = 0;
+    if (f) return 54;
+    p = &S::a;
+    if (p == 0) return 55;
+    p = 0;
+    if (p != 0) return 56;
+    bool b = p;
+    if (b) return 57;
+    p = &S::a;
+    if (!(p && true)) return 58;
+    if (!p) return 59;
+    constexpr int S::* cp = &S::b;
+    static_assert(cp != nullptr, "");
+    S s;
+    if (s.*cp != 2) return 60;
+    int S::* cast = (int S::*)0;
+    if (cast || static_cast<int (S::*)()>(0)) return 61;
+    int S::* t = p ? &S::b : 0;
+    if (!t || s.*t != 2) return 62;
+    if (np || !pa || s.*pa != 1) return 63;
+    if (s.*T::m != 2 || T::z) return 64;
+    static_assert(!np && pa, "");
+    return 42;
+}

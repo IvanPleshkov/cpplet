@@ -360,6 +360,52 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 return placeholder(n, "cast: missing parts");
             }
             TypePtr target_type = lower_type(*n.children[0]);
+            // #2300 T7c-2a — a cast TO a pointer to member is a `Convert`
+            // of its operand, never a restamp of it: the operand's own
+            // class is what base_adjust reads to stamp a `static_cast`'s
+            // base offset ([expr.static.cast]/12; `int_value` 5 for
+            // `reinterpret_cast` / `const_cast`, the same value,
+            // [expr.reinterpret.cast]/10), and a restamped literal `0`
+            // (`static_cast<int C::*>(0)`) would read as the member at
+            // offset 0. The literal is the null member pointer
+            // ([conv.mem]/1).
+            // An `&C::f` operand of a member FUNCTION pointer cast is left
+            // to the path below: its overload
+            // set is resolved against the cast's type there ([over.over];
+            // `static_cast<int (M::*)() const>(&M::im)`), and its value is
+            // a member pointer of the operand's own class already.
+            const Node* cast_op = n.children[1].get();
+            while (cast_op && cast_op->kind == NodeKind::ParenExpr
+                   && cast_op->children.size() == 1)
+                cast_op = cast_op->children[0].get();
+            const bool member_address_operand =
+                cast_op && cast_op->kind == NodeKind::UnaryOp
+                && cast_op->punct_id == PunctuatorId::Amp;
+            if (target_type && target_type->member_of
+                && !(member_address_operand && target_type->kind == TypeKind::Pointer)) {
+                IrNodePtr op = to_rvalue(lower_expr(*n.children[1]));
+                if (!op || !op->type)
+                    return placeholder(n, "cast: operand didn't lower");
+                if (op->kind == IrKind::IntConst && op->int_value == 0
+                    && !op->type->member_of && op->type->kind == TypeKind::Int) {
+                    auto np = make_node(IrKind::NullPtrConst, n);
+                    np->type = target_type;
+                    return np;
+                }
+                if (op->kind == IrKind::NullPtrConst) {
+                    op->type = target_type;
+                    return op;
+                }
+                if (!op->type->member_of)
+                    return placeholder(n, "cast to a pointer to member from "
+                                          "a value that is none");
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = target_type;
+                cv->int_value = (n.keyword_id == KeywordId::ReinterpretCast
+                                 || n.keyword_id == KeywordId::ConstCast) ? 5 : 0;
+                cv->children.push_back(std::move(op));
+                return cv;
+            }
             // #624 — dynamic_cast with a RUNTIME check. Only when the
             // operand's static class is polymorphic ([expr.dynamic.
             // cast]/6 — the non-polymorphic forms are static and keep

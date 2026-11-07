@@ -184,7 +184,31 @@ private:
     // type `want` (same kind: data or function), through an adjusting
     // `Convert` when the classes are a base and a derived one at a non-zero
     // offset. A glvalue of one (`Reference(int B::*)`) is read first.
+    // [conv.mem]/1 — an integer literal 0 (a null pointer constant: `int
+    // C::* p = 0;`, `NULL`, `return 0;`) converted to a pointer to member
+    // is its null value. The lowering hands it over as the integer
+    // constant it spells (the #611 carrier read 0 as null by accident);
+    // the executor's member pointer is a `MemberPtr`, so the constant
+    // becomes the null pointer constant node, of the member pointer type.
+    // A cast of the literal (`(int C::*)0`) included. True when replaced.
+    static bool null_member_pointer_constant(IrNodePtr& e, TypePtr want) {
+        IrNode* lit = e.get();
+        while (lit && lit->kind == IrKind::Convert && lit->children.size() == 1)
+            lit = lit->children[0].get();
+        if (!lit || lit->kind != IrKind::IntConst || lit->int_value != 0 || !lit->type
+            || lit->type->member_of || lit->type->kind != TypeKind::Int)
+            return false;
+        auto np = std::make_unique<IrNode>();
+        np->kind = IrKind::NullPtrConst;
+        np->start_loc = e->start_loc;
+        np->tu_index = e->tu_index;
+        np->ast_back = e->ast_back;
+        np->type = want;
+        e = std::move(np);
+        return true;
+    }
     void adjust_member_pointer(IrNodePtr& e, TypePtr want) {
+        if (null_member_pointer_constant(e, want)) return;
         TypePtr have = e->type;
         if (have && have->kind == TypeKind::Reference && have->pointee
             && have->pointee->member_of && have->pointee->kind == want->kind) {
@@ -216,6 +240,21 @@ private:
     // the address changes.
     void adjust_to(IrNodePtr& e, TypePtr want) {
         if (!e || !want || !e->type) return;
+        // #2300 T7c-2a — a reference to a pointer to member of one class
+        // bound to a member-pointer lvalue of another (`int C::* const& r =
+        // pb;`, an `int C::* const&` parameter): not reference-compatible,
+        // so it binds a temporary holding the converted value
+        // ([dcl.init.ref]/5.4.2), as a reference to a class pointer does.
+        if (want->kind == TypeKind::Reference && want->pointee
+            && want->pointee->member_of && e->type->kind == TypeKind::Reference
+            && e->type->pointee && e->type->pointee->member_of
+            && e->type->pointee->kind == want->pointee->kind) {
+            std::int64_t d = 0;
+            if (member_delta(e->type->pointee->member_of, want->pointee->member_of, d)
+                && d != 0)
+                bind_converted_temporary(e, want);
+            return;
+        }
         if (want->member_of) {
             adjust_member_pointer(e, want);
             return;
@@ -430,6 +469,23 @@ private:
                         unrelabel(n, retyped(x.type, obj));
                     // `&pc` typed as a reference to a pointer of another
                     // class (a `C*` lvalue bound to `B* const&`).
+                    // #2300 T7c-2a — `&pb` typed as a reference to a
+                    // pointer to member of another class (an `int B::*`
+                    // lvalue bound to `int C::* const&`).
+                    else if (obj && obj->member_of && x.type
+                             && x.type->kind == TypeKind::Reference
+                             && x.type->pointee && x.type->pointee->member_of
+                             && x.type->pointee != obj) {
+                        std::int64_t d = 0;
+                        if (obj->kind == x.type->pointee->kind
+                            && member_delta(obj->member_of,
+                                            x.type->pointee->member_of, d)
+                            && d != 0) {
+                            TypePtr labelled = x.type;
+                            x.type = retyped(labelled, obj);
+                            adjust_to(n, labelled);
+                        }
+                    }
                     else if (obj && obj->kind == TypeKind::Pointer && x.type
                              && x.type->kind == TypeKind::Reference
                              && x.type->pointee != obj)
@@ -445,6 +501,9 @@ private:
                 }
                 break;
             case IrKind::Convert:
+                if (x.type && x.type->member_of
+                    && null_member_pointer_constant(n, x.type))
+                    break;   // `(int C::*)0`
                 if (x.int_value == 0 && x.children.size() == 1 && x.children[0]) {
                     std::int64_t d = 0;
                     TypePtr from = x.children[0]->type;
@@ -493,6 +552,37 @@ private:
                         adjust_to(obj, m_.types.reference_to(
                                            m_.types.struct_of(x.class_ref),
                                            RefKind::LValue));
+                    }
+                }
+                break;
+            case IrKind::FuncAddr:
+                // #2300 T7c-2a — `&B::f` restamped as a pointer to member of
+                // another class (`static_cast<int (C::*)()>(&B::f)`, whose
+                // overload set the cast's type resolved): its value is a
+                // member pointer of the class whose `this` the function
+                // takes, converted.
+                if (x.type && x.type->member_of && x.type->kind == TypeKind::Pointer
+                    && x.callee && !x.callee->params.empty() && x.callee->params[0]
+                    && x.callee->params[0]->name == "this" && x.type->pointee
+                    && x.type->pointee->kind == TypeKind::Function) {
+                    TypePtr tp = x.callee->params[0]->type;
+                    const Class* own = tp && tp->kind == TypeKind::Pointer && tp->pointee
+                                               && tp->pointee->kind == TypeKind::Struct
+                                           ? tp->pointee->class_def : nullptr;
+                    std::int64_t d = 0;
+                    if (own && own != x.type->member_of
+                        && member_delta(own, x.type->member_of, d) && d != 0) {
+                        TypePtr ft = x.type->pointee;
+                        std::vector<TypePtr> ps = ft->param_types;
+                        if (!ps.empty())
+                            ps[0] = m_.types.pointer_to(
+                                m_.types.struct_of(const_cast<Class*>(own)));
+                        TypePtr labelled = x.type;
+                        x.type = m_.types.member_function_pointer_to(
+                            m_.types.function_of(ft->return_type, std::move(ps),
+                                                 ft->fn_quals),
+                            own);
+                        adjust_to(n, labelled);
                     }
                 }
                 break;
@@ -598,6 +688,14 @@ private:
                             {
                                 TypePtr lt = peel_ref(x.children[0]->type);
                                 TypePtr rt = peel_ref(x.children[1]->type);
+                                // `pm == 0`: the literal is the null member
+                                // pointer ([expr.eq]/3, [conv.mem]/1).
+                                if (lt && lt->member_of && rt && !rt->member_of
+                                    && null_member_pointer_constant(x.children[1], lt))
+                                    break;
+                                if (rt && rt->member_of && lt && !lt->member_of
+                                    && null_member_pointer_constant(x.children[0], rt))
+                                    break;
                                 std::int64_t md = 0;
                                 if (lt && rt && lt->member_of && rt->member_of
                                     && lt->kind == rt->kind
