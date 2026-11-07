@@ -1,0 +1,15 @@
+template<class T> struct Traits { using value_type=T; };
+struct A { using first_type=int; };
+struct B { using first_type=long; };
+template<> struct Traits<B> { using value_type=A; };
+template<class T> struct Q { using type=typename Traits<T>::value_type::first_type; };
+namespace Shadow {
+struct Traits { using value_type=long; };
+template<class T> struct Local { using value_type=T; };
+using Result=Local<A>::value_type::first_type;
+}
+int main() {
+    if(!__is_same(Q<A>::type,int) || !__is_same(Q<B>::type,int)) return 1;
+    if(!__is_same(Shadow::Result,int)) return 3;
+    return 42;
+}

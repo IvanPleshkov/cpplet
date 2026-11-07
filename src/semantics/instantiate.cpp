@@ -1707,6 +1707,30 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     // it was before C-5a.
     canonical::MemberExpansionGuard cycle_guard(qname);
     if (cycle_guard.cycle()) return nullptr;
+    // A flat chain such as Traits<T>::value_type::first_type must
+    // reduce the type-producing prefix before looking up the final
+    // member. Its unpinned middle NameRef is not a namespace path.
+    if (qname.children.size() > 2) {
+        bool has_template_prefix = false;
+        for (std::size_t i = 0; i + 1 < qname.children.size(); ++i)
+            if (qname.children[i] && qname.children[i]->kind == NodeKind::TemplateId)
+                has_template_prefix = true;
+        if (has_template_prefix) {
+            NodePtr prefix = deep_copy(qname);
+            prefix->children.pop_back();
+            prefix->resolved_decl = nullptr;
+            if (NodePtr reduced = try_reduce_qname_member(*prefix, st)) {
+                NodePtr joined = std::make_unique<Node>();
+                joined->kind = NodeKind::QualifiedName;
+                joined->start_loc = qname.start_loc;
+                joined->end_loc = qname.end_loc;
+                joined->tu_index = qname.tu_index;
+                joined->children.push_back(std::move(reduced));
+                joined->children.push_back(deep_copy(*qname.children.back()));
+                if (NodePtr result = try_reduce_qname_member(*joined, st)) return result;
+            }
+        }
+    }
     const Node* head_p = qname.children[qname.children.size() - 2].get();
     const Node& leaf = *qname.children.back();
     // A NameRef head naming a plain (non-template) alias whose chain
