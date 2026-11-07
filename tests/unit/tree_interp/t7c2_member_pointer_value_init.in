@@ -21,6 +21,15 @@ template<class T> T make2() { return T{}; }
 template<class T> struct Box { T v{}; T w = T(); };
 struct H { PM p; PF f; H() : p(), f() {} };
 struct H2 { PM p; PF f; H2() : p{}, f{} {} };
+// `&C::a` (offset 0) as a CONDITION decided at lowering: the conditional
+// below is provably a dynamic initialisation (it calls a non-constexpr
+// function), so `early` reads `late` before it runs: zero. Read as false,
+// `&C::a` picked the constant arm, and `late` became constant-initialised.
+int next_value() { return 5; }
+int read_late();
+int early = read_late();
+int late = (&C::a) ? next_value() : 1;
+int read_late() { return late; }
 int main() {
     PM w = PM();       if (w) return 50;
     PM x = PM{};       if (x) return 51;
@@ -60,5 +69,16 @@ int main() {
     PM first = &C::a;
     if (!first || first == PM()) return 73;
     if (!(&C::a)) return 74;
+    // assignment of `{}` and a decltype functional cast
+    PM q = &C::b;
+    q = {};
+    if (q) return 75;
+    PF qf = &C::f;
+    qf = {};
+    if (qf) return 76;
+    PM d1 = decltype(q)();
+    PM d2 = decltype(q){};
+    if (d1 || d2) return 77;
+    if (early != 0 || late != 5) return 78;
     return 42;
 }

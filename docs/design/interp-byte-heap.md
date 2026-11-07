@@ -1142,6 +1142,27 @@ conditional's composite type — is equivalent, observable only through
 `typeid`, #2406). Filed: #2405 (a pointer-to-member NTTP defaulted to
 `nullptr`), #2406 (`typeid` of a member-pointer expression).
 
+**T7c-2a review round 1 (2026-11-07).** F1 (blocking): four zero
+emitters (`zero_init_const`, the functional `T()` of an alias and of a
+written type, the assignment zero) typed an `IntConst 0` as the member
+pointer type, and the executor read every member-typed constant as a data
+member's offset — `PM()` was `&C::first` (silent), a member function
+pointer's zero the Virtual form (a false trap). `&C::m` is
+`MemberOffsetConst` now, the emitters give `NullPtrConst`, and a
+member-typed `IntConst` is a loud internal error; `ir_constant_truth`
+read `&C::first` as false. F2: `c ? 0 : pm` takes the member pointer's
+type. F3: a member pointer cast down to a base's type, applied to the
+base subobject of a CELL object, is resolved in the complete object
+([expr.mptr.oper]/4). F4: a conversion to a member pointer reads a
+glvalue operand first (`std::exchange(pm, nullptr)`). O1: `&C::bitfield`
+is a diagnostic. O2: the Itanium codec refuses a value its word cannot
+hold instead of truncating it (a data offset of exactly −1 still encodes
+as null: the ABI's own collision). Filed: #2408 (static zero-init lost for
+a byte class with a user constructor), #2409 (`new T(forward<U>(u))` with
+a pointer glvalue), #2410 (`int B::** h` declares nothing), #2411
+(`__builtin_bit_cast` to a member pointer type); #780 gained the STRICT
+form.
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
@@ -1360,6 +1381,7 @@ agree on every positive test; the last column is base b522a462):
 | `target_t7c2_member_pointer_bytes` | the bytes of a data member pointer (its offset; −1 null; offset 0 is not null) and of a member function pointer (`{ptr, adj}`, `adj` across a non-zero base); zero-initialisation writes −1 into a static, a member, an array element, a union's first member, `T{}`, `new T()`, `int C::* p{}`, a defaulted-ctor class; bytes written through a union or memcpy designate the member they name; a class holding member pointers copied as bytes | 1 (memcpy trapped) |
 | `target_t7c2_member_pointer_conversions` | #2329's two shapes; `&C::m` of an inherited member is an `int B::*`; every conversion edge (initialisation, argument, return, assignment, conditional, aggregate and array elements, comparison, `static_cast` back, a cast of `&B::m` itself, a reference bound to a converted temporary); member function pointers across a non-zero base; a virtual function through a converted pointer; member pointers held by a cell class, applied to bytes and to cells; a union member named by its type on a cell object | 51 |
 | `t7c2_member_pointer_templates` | NTTP member pointers, a deduced `T C::*`, `std::function` from `&M::add` / `&M::get`, `&N::x` of an inherited member | 1 (Placeholder) |
+| `t7c2_member_pointer_value_init` (review r1) | every value-initialisation of data and member function pointers — `PM()`, `PM{}`, templates, NSDMI, `new`, mem-initializers, `vector<PM>(3)`, `resize`, `pair`, `tuple`, `array{}`, `exchange(x, PM{})`; `&C::first` is true | 42 (the T7c-2a head before r1: 65 / traps) |
 | `t7c2_member_pointer_null_constants` | `0`, `NULL`, `nullptr`, a cast of `0`, `constexpr` / static member pointers, `static_assert` (a guard: the base passed it; an intermediate state of this landing trapped) | 42 |
 | `t7c2_ub_member_pointer_forged_offset_diagnosed` | a data member pointer forged to an offset outside the object's allocation | trap at memcpy (no bytes) |
 | `t7c2_ub_member_pointer_misaligned_offset_diagnosed` | forged to a misaligned offset inside the object | trap at memcpy |
