@@ -4,14 +4,14 @@
     (Methods ~T))
   (Class W<int>
     (Methods run ~W<int>))
-  (Class Ctx
+  (Class W<int>::Ctx
     (Field k (Int int))
     (Methods ~Ctx))
   (Class __lambda_2_0
-    (Field c (Struct Ctx))
+    (Field c (Struct W<int>::Ctx))
     (Methods operator() __lambda_2_0 operator= operator= ~__lambda_2_0))
   (Class __lambda_3_1
-    (Field c (Reference (Struct Ctx)))
+    (Field c (Reference (Struct W<int>::Ctx)))
     (Methods operator() __lambda_3_1 operator= operator= ~__lambda_3_1))
   (Class __lambda_0_2
     (Field u (Struct T))
@@ -59,7 +59,7 @@
     (Returns (Int int))
     (Param this (Pointer (Struct W<int>)))
     (Param seed (Int int))
-    (Local c (Struct Ctx))
+    (Local c (Struct W<int>::Ctx))
     (Local f (Struct __lambda_2_0))
     (Local g (Struct __lambda_3_1))
     (Body
@@ -68,7 +68,7 @@
           (VarDecl c)
           (ExprStmt
             (Assign
-              (FieldAccess Ctx.k
+              (FieldAccess W<int>::Ctx.k
                 (VarRef c))
               (LValueToRValue
                 (VarRef seed)))))
@@ -108,7 +108,7 @@
       (Block
         (Return
           (LValueToRValue
-            (FieldAccess Ctx.k
+            (FieldAccess W<int>::Ctx.k
               (FieldAccess __lambda_2_0.c
                 (UnaryOp Deref
                   (VarRef this)))))))))
@@ -119,7 +119,7 @@
       (Block
         (Return
           (LValueToRValue
-            (FieldAccess Ctx.k
+            (FieldAccess W<int>::Ctx.k
               (FieldAccess __lambda_3_1.c
                 (UnaryOp Deref
                   (VarRef this)))))))))
@@ -237,9 +237,9 @@
     (Param this (Pointer (Struct W<int>)))
     (Body
       (Block)))
-  (Function Ctx::~Ctx
+  (Function W<int>::Ctx::~Ctx
     (Returns (Void))
-    (Param this (Pointer (Struct Ctx)))
+    (Param this (Pointer (Struct W<int>::Ctx)))
     (Body
       (Block)))
   (Function __lambda_2_0::~__lambda_2_0

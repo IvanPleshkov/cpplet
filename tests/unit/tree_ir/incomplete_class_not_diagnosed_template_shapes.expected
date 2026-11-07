@@ -6,11 +6,11 @@
     (Methods ch::time_point<ch::clk, int> ~ch::time_point<ch::clk, int>))
   (Class W<int>
     (Methods ~W<int>))
-  (Class In
+  (Class W<int>::In
     (Methods ~In))
   (Function main
     (Returns (Int int))
-    (Local i (Struct In))
+    (Local i (Struct W<int>::In))
     (Local t (Struct ch::time_point<ch::clk, int>))
     (Body
       (Block
@@ -64,9 +64,9 @@
     (Param this (Pointer (Struct W<int>)))
     (Body
       (Block)))
-  (Function In::~In
+  (Function W<int>::In::~In
     (Returns (Void))
-    (Param this (Pointer (Struct In)))
+    (Param this (Pointer (Struct W<int>::In)))
     (Body
       (Block)))
   (Entry main))

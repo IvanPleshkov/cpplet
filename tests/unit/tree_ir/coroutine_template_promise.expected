@@ -45,7 +45,7 @@
     (Methods await_ready await_suspend await_resume ~suspend_always))
   (Class __CoroFrame_foo
     (Field state (Int int))
-    (Field promise (Struct promise_type))
+    (Field promise (Struct task<int>::promise_type))
     (Methods ~__CoroFrame_foo))
   (Class std::integral_constant<bool, true>
     (Methods operator value_type operator() ~std::integral_constant<bool, true>))
@@ -116,7 +116,7 @@
     (Methods operator bool done operator() resume destroy promise address ~std::coroutine_handle<std::noop_coroutine_promise>))
   (Class task<int>
     (Methods ~task<int>))
-  (Class promise_type
+  (Class task<int>::promise_type
     (Methods get_return_object initial_suspend final_suspend return_void unhandled_exception ~promise_type))
   (Function operator|= constexpr
     (Returns (Reference (Int unsigned char)))
@@ -1464,35 +1464,35 @@
       (Block
         (Throw
           (IntConst 0)))))
-  (Function promise_type::get_return_object
+  (Function task<int>::promise_type::get_return_object
     (Returns (Struct task<int>))
-    (Param this (Pointer (Struct promise_type)))
+    (Param this (Pointer (Struct task<int>::promise_type)))
     (Body
       (Block
         (Return
           (Construct task<int>)))))
-  (Function promise_type::initial_suspend
+  (Function task<int>::promise_type::initial_suspend
     (Returns (Struct std::suspend_never))
-    (Param this (Pointer (Struct promise_type)))
+    (Param this (Pointer (Struct task<int>::promise_type)))
     (Body
       (Block
         (Return
           (Construct std::suspend_never)))))
-  (Function promise_type::final_suspend
+  (Function task<int>::promise_type::final_suspend
     (Returns (Struct std::suspend_never))
-    (Param this (Pointer (Struct promise_type)))
+    (Param this (Pointer (Struct task<int>::promise_type)))
     (Body
       (Block
         (Return
           (Construct std::suspend_never)))))
-  (Function promise_type::return_void
+  (Function task<int>::promise_type::return_void
     (Returns (Void))
-    (Param this (Pointer (Struct promise_type)))
+    (Param this (Pointer (Struct task<int>::promise_type)))
     (Body
       (Block)))
-  (Function promise_type::unhandled_exception
+  (Function task<int>::promise_type::unhandled_exception
     (Returns (Void))
-    (Param this (Pointer (Struct promise_type)))
+    (Param this (Pointer (Struct task<int>::promise_type)))
     (Body
       (Block)))
   (Function std::max_align_t::~max_align_t
@@ -1771,9 +1771,9 @@
     (Param this (Pointer (Struct task<int>)))
     (Body
       (Block)))
-  (Function promise_type::~promise_type
+  (Function task<int>::promise_type::~promise_type
     (Returns (Void))
-    (Param this (Pointer (Struct promise_type)))
+    (Param this (Pointer (Struct task<int>::promise_type)))
     (Body
       (Block)))
   (GlobalVar Len (Int unsigned long))

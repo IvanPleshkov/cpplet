@@ -755,6 +755,255 @@ bool declares_virtual_base(const Declaration* d) {
     return false;
 }
 
+// #2376: trivial copyability concerns eligible copy/move operations and
+// destruction, not default construction. Keep a separate state per special
+// member so a deleted operation does not poison a usable trivial sibling.
+enum class CopyOperation { CopyCtor, MoveCtor, CopyAssign, MoveAssign, Dtor };
+struct CopyOperationState {
+    bool declared = false;
+    bool eligible = true;
+    bool trivial = true;
+    bool defaulted = true;
+    KeywordId access = KeywordId::Public;
+    unsigned parameter_cv = 1; // implicit copy takes const C&, move takes C&&
+    unsigned object_cv = 0;
+    bool by_value = false;
+};
+struct CopyabilityState {
+    std::vector<std::vector<CopyOperationState>> operations = std::vector<std::vector<CopyOperationState>>(5);
+    bool known = true;
+};
+
+CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int depth) {
+    CopyabilityState result;
+    const Node* body = class_body_of(cls);
+    if (!body || depth > 32) { result.known = false; return result; }
+    auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
+    const Scope* scope = cls->introduced_scope;
+    if (scope && scope->kind == ScopeKind::TemplateParams) {
+        for (const Scope* child : scope->children)
+            if (child && child->kind == ScopeKind::Class) { scope = child; break; }
+    }
+    const auto core = [&](const Node* type) {
+        type = peel_type_alias_chain(type, st, scope, st.instance_registry());
+        while (type && (type->kind == NodeKind::QualifiedType || type->kind == NodeKind::ReferenceType)
+               && !type->children.empty()) {
+            type = peel_type_alias_chain(type->children[0].get(), st, scope, st.instance_registry());
+        }
+        return type;
+    };
+    KeywordId access = default_member_access(*body);
+    for (const auto& child : body->children) {
+        if (!child) continue;
+        if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
+        const Node* fn = peel_member(child.get());
+        if (!fn || fn->kind == NodeKind::TemplateDecl) continue;
+        int op = -1;
+        unsigned parameter_cv = 0;
+        bool by_value = false;
+        if (is_dtor_node(*fn)) op = static_cast<int>(CopyOperation::Dtor);
+        else {
+            const bool ctor = is_ctor_node(*fn);
+            bool assign = false;
+            if (fn->kind == NodeKind::FuncDecl || fn->kind == NodeKind::FuncDef) {
+                for (const auto& c : fn->children)
+                    if (c && c->kind == NodeKind::OperatorName && c->punct_id == PunctuatorId::Assign)
+                        assign = true;
+            }
+            if (!ctor && !assign) continue;
+            const Node* params = nullptr;
+            for (const auto& c : fn->children)
+                if (c && c->kind == NodeKind::ParamList) params = c.get();
+            if (!params || params->children.empty() || !params->children[0]
+                || params->children[0]->children.empty()) continue;
+            bool rest_defaulted = true;
+            for (std::size_t i = 1; i < params->children.size(); ++i)
+                if (!params->children[i] || params->children[i]->children.size() < 3) rest_defaulted = false;
+            if ((ctor && !rest_defaulted) || (assign && params->children.size() != 1)) continue;
+            const Node* parameter = peel_type_alias_chain(params->children[0]->children[0].get(),
+                st, scope, st.instance_registry());
+            parameter = ast_helpers::peel_cv(parameter);
+            const bool ref = parameter && parameter->kind == NodeKind::ReferenceType;
+            by_value = !ref;
+            const Node* referent = ref && !parameter->children.empty() ? parameter->children[0].get() : parameter;
+            referent = peel_type_alias_chain(referent, st, scope, st.instance_registry());
+            while (referent && referent->kind == NodeKind::QualifiedType && !referent->children.empty()) {
+                parameter_cv |= referent->keyword_id == KeywordId::Const ? 1u :
+                    referent->keyword_id == KeywordId::Volatile ? 2u : 0u;
+                referent = referent->children[0].get();
+            }
+            if (ctor && !ref) continue;
+            const Node* self_type = core(parameter);
+            if (!self_type) { result.known = false; continue; }
+            const Declaration* self = class_decl_for_type(*self_type, st, scope, st.instance_registry());
+            bool is_self = self == cls;
+            // Injected names can still be pinned at a template primary.
+            if (!is_self && self_type->kind == NodeKind::NameRef) {
+                std::string_view head = cls->name;
+                const std::size_t lt = head.find('<');
+                if (lt != std::string_view::npos) head = head.substr(0, lt);
+                is_self = self_type->text == cls->name || self_type->text == head;
+            }
+            if (!is_self) continue;
+            const bool move = ref && parameter->punct_id == PunctuatorId::LogicalAnd;
+            op = static_cast<int>(ctor ? (move ? CopyOperation::MoveCtor : CopyOperation::CopyCtor)
+                                     : (move ? CopyOperation::MoveAssign : CopyOperation::CopyAssign));
+        }
+        CopyOperationState state;
+        state.declared = true;
+        state.eligible = !fn->is_deleted;
+        state.trivial = state.defaulted = fn->is_defaulted;
+        state.access = access;
+        state.parameter_cv = parameter_cv;
+        state.object_cv = (fn->keyword_id == KeywordId::Const ? 1u : 0u)
+            | (fn->is_volatile_method ? 2u : 0u);
+        state.by_value = by_value;
+        result.operations[static_cast<std::size_t>(op)].push_back(state);
+    }
+    const bool user_move = !result.operations[index(CopyOperation::MoveCtor)].empty()
+        || !result.operations[index(CopyOperation::MoveAssign)].empty();
+    const bool suppress_move = user_move
+        || !result.operations[index(CopyOperation::CopyCtor)].empty()
+        || !result.operations[index(CopyOperation::CopyAssign)].empty()
+        || !result.operations[index(CopyOperation::Dtor)].empty();
+    for (std::size_t i = 0; i < result.operations.size(); ++i) {
+        if (!result.operations[i].empty()) continue;
+        CopyOperationState implicit;
+        const bool move = i == index(CopyOperation::MoveCtor) || i == index(CopyOperation::MoveAssign);
+        const bool copy = i == index(CopyOperation::CopyCtor) || i == index(CopyOperation::CopyAssign);
+        if ((move && suppress_move) || (copy && user_move)) implicit.eligible = false;
+        implicit.parameter_cv = copy ? 1u : 0u;
+        result.operations[i].push_back(implicit);
+    }
+    const bool union_type = cls->ast_node->keyword_id == KeywordId::Union;
+    auto incorporate = [&](const CopyabilityState& sub, bool base, unsigned member_cv) {
+        result.known &= sub.known;
+        const auto accessible = [&](const CopyOperationState& op) {
+            return op.access != KeywordId::Private && (base || op.access != KeywordId::Protected);
+        };
+        const auto& dtor = sub.operations[index(CopyOperation::Dtor)].front();
+        for (std::size_t i = 0; i < result.operations.size(); ++i) {
+            for (auto& current : result.operations[i]) {
+                if (!current.eligible || !current.defaulted) continue;
+                const bool move = i == index(CopyOperation::MoveCtor) || i == index(CopyOperation::MoveAssign);
+                const bool copy = i == index(CopyOperation::CopyCtor) || i == index(CopyOperation::CopyAssign);
+                const bool assign = i == index(CopyOperation::CopyAssign) || i == index(CopyOperation::MoveAssign);
+                const unsigned source_cv = i == index(CopyOperation::Dtor) ? 0u : current.parameter_cv | member_cv;
+                const CopyOperationState* selected = nullptr;
+                bool ambiguous = false;
+                auto consider = [&](const CopyOperationState& candidate, bool rvalue) {
+                    if (!candidate.by_value && (source_cv & ~candidate.parameter_cv)) return;
+                    if (assign && (member_cv & ~candidate.object_cv)) return;
+                    if (rvalue && !candidate.by_value && (candidate.parameter_cv != 1u)) return;
+                    if (!selected) { selected = &candidate; ambiguous = false; return; }
+                    const unsigned a = candidate.parameter_cv, b = selected->parameter_cv;
+                    if (a != b && (a & b) == a) { selected = &candidate; ambiguous = false; }
+                    else if (a == b || (a & b) != b) ambiguous = true;
+                };
+                for (const auto& candidate : sub.operations[i]) {
+                    // Defaulted-deleted moves are ignored, explicitly deleted
+                    // moves remain candidates and block the copy fallback.
+                    if (move && !candidate.eligible && (!candidate.declared || candidate.defaulted)) continue;
+                    consider(candidate, false);
+                }
+                if (move && !selected)
+                    for (const auto& candidate : sub.operations[i - 1]) consider(candidate, true);
+                if (!selected || ambiguous || !selected->eligible || !accessible(*selected)
+                    || (union_type && !selected->trivial)) current.eligible = false;
+                if (selected) current.trivial &= selected->trivial;
+                if (i == index(CopyOperation::CopyCtor) || i == index(CopyOperation::MoveCtor))
+                    if (!dtor.eligible || !accessible(dtor)) current.eligible = false;
+            }
+        }
+    };
+    struct Subobject { CopyabilityState state; bool base; unsigned cv; };
+    std::vector<Subobject> subobjects;
+    for (const Declaration* base : cls->bases)
+        subobjects.push_back({copyability_state(base, st, depth + 1), true, 0});
+    std::vector<DataMember> members;
+    collect_data_members(*body, members);
+    for (const DataMember& member : members) {
+        if (!member.decl || member.decl->children.empty()) { result.known = false; continue; }
+        const Node* type = peel_type_alias_chain(member.decl->children[0].get(), st, scope, st.instance_registry());
+        bool constant = false, volatile_member = false;
+        while (type && (type->kind == NodeKind::QualifiedType || type->kind == NodeKind::ArrayType)
+               && !type->children.empty()) {
+            constant |= type->kind == NodeKind::QualifiedType && type->keyword_id == KeywordId::Const;
+            volatile_member |= type->kind == NodeKind::QualifiedType && type->keyword_id == KeywordId::Volatile;
+            type = peel_type_alias_chain(type->children[0].get(), st, scope, st.instance_registry());
+        }
+        if (!type) { result.known = false; continue; }
+        if (type->kind == NodeKind::ReferenceType || (constant && !class_decl_for_type(*type, st, scope, st.instance_registry()))) {
+            for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign}) {
+                for (auto& state : result.operations[index(op)])
+                    if (state.defaulted) state.eligible = false;
+            }
+            if (type->kind == NodeKind::ReferenceType && type->punct_id == PunctuatorId::LogicalAnd) {
+                for (auto& copy : result.operations[index(CopyOperation::CopyCtor)])
+                    if (copy.defaulted) copy.eligible = false;
+            }
+        }
+        if (type->kind == NodeKind::ReferenceType || type->kind == NodeKind::PointerType
+            || type->kind == NodeKind::MemberPointerType || type->kind == NodeKind::BuiltinType) continue;
+        if (const Declaration* sub = class_decl_for_type(*type, st, scope, st.instance_registry()))
+            subobjects.push_back({copyability_state(sub, st, depth + 1), false,
+                (constant ? 1u : 0u) | (volatile_member ? 2u : 0u)});
+        else if (classify(*type, st, const_cast<Scope*>(scope)).kind != ClassFlavour::Enum)
+            result.known = false;
+    }
+    // Determine the implicit copy signature from ALL subobjects before
+    // selecting any operation; field order cannot change eligibility.
+    for (CopyOperation op : {CopyOperation::CopyCtor, CopyOperation::CopyAssign}) {
+        auto& own = result.operations[index(op)].front();
+        if (own.declared) continue;
+        for (const auto& sub : subobjects) {
+            bool accepts_const = false;
+            for (const auto& candidate : sub.state.operations[index(op)])
+                accepts_const |= candidate.by_value || (candidate.parameter_cv & 1u);
+            if (!accepts_const) own.parameter_cv = 0;
+        }
+    }
+    for (const auto& sub : subobjects) incorporate(sub.state, sub.base, sub.cv);
+    if (has_virtual_member(*body) || declares_virtual_base(cls)) {
+        for (auto& overloads : result.operations)
+            for (auto& op : overloads) op.trivial = false;
+    }
+    return result;
+}
+
+std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, const Scope* scope) {
+    const Node* t = &type;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (t && (t->kind == NodeKind::QualifiedType || t->kind == NodeKind::ArrayType)
+            && !t->children.empty()) t = t->children[0].get();
+        else break;
+    }
+    if (!t) return std::nullopt;
+    if (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::FunctionType) return false;
+    if (t->kind == NodeKind::PointerType || t->kind == NodeKind::MemberPointerType) return true;
+    if (t->kind == NodeKind::BuiltinType) {
+        if (t->keyword_id == KeywordId::Auto) return std::nullopt;
+        return t->keyword_id != KeywordId::Void;
+    }
+    if (classify(*t, st, const_cast<Scope*>(scope)).kind == ClassFlavour::Enum) return true;
+    const Declaration* cls = class_decl_for_type(*t, st, scope, st.instance_registry());
+    if (!cls || cls->is_dependent || cls->is_template) return std::nullopt;
+    const auto state = copyability_state(cls, st, 0);
+    if (!state.known) return std::nullopt;
+    const auto& dtor = state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front();
+    if (!dtor.eligible || !dtor.trivial) return false;
+    bool eligible = false;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(CopyOperation::Dtor); ++i) {
+        for (const auto& op : state.operations[i]) {
+            if (!op.eligible) continue;
+            eligible = true;
+            if (!op.trivial) return false;
+        }
+    }
+    return eligible;
+}
+
 // Collect the whole transitive base list (with repeats) so
 // [class.prop]/3.5 — "at most one base class subobject of any given
 // type" — can reject a non-virtual diamond.
@@ -3251,8 +3500,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return make_bool_lit(class_is_standard_layout(cf.decl, st, 0), call);
     }
+    if (name == "__is_trivially_copyable") {
+        const Node* t = strip_cv(args.children[0].get());
+        if (!t) return nullptr;
+        if (const Node* element = subscript_array_element(t)) t = element;
+        const auto answer = type_trivially_copyable(*t, st, scope);
+        return answer ? make_bool_lit(*answer, call) : nullptr;
+    }
     if (name == "__is_trivial"
-        || name == "__is_trivially_copyable"
         || name == "__is_trivially_destructible") {
         // v1 conservative: trivially-X holds for classes without
         // user-declared ctors / dtors. Built-in types are trivially

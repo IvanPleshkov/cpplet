@@ -4,7 +4,7 @@
     (Vtable B::v))
   (Class P<int>
     (Methods ~P<int>))
-  (Class F
+  (Class P<int>::F
     (Methods g ~F))
   (Class Q<int>
     (Methods ~Q<int>))
@@ -29,7 +29,7 @@
     (Local __most_derived (Bool)))
   (Function main
     (Returns (Int int))
-    (Local pf (Struct F))
+    (Local pf (Struct P<int>::F))
     (Local qg (Struct Q<int>::G<char>))
     (Body
       (Block
@@ -52,9 +52,9 @@
             (Call ~F
               (UnaryOp AddrOf
                 (VarRef pf))))))))
-  (Function F::g
+  (Function P<int>::F::g
     (Returns (Int int))
-    (Param this (Pointer (Struct F)))
+    (Param this (Pointer (Struct P<int>::F)))
     (Body
       (Block
         (Return
@@ -72,9 +72,9 @@
     (Param this (Pointer (Struct P<int>)))
     (Body
       (Block)))
-  (Function F::~F
+  (Function P<int>::F::~F
     (Returns (Void))
-    (Param this (Pointer (Struct F)))
+    (Param this (Pointer (Struct P<int>::F)))
     (Body
       (Block)))
   (Function Q<int>::~Q<int>

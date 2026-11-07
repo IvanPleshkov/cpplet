@@ -1,0 +1,1 @@
+template<class T>struct Box{static int n;};template<class T>int Box<T>::n=0;template<class T>struct O{struct N{};static int&f(){return Box<N>::n;}};int main(){O<char>::f()=7;O<int>::f()=9;return O<char>::f()==7&&O<int>::f()==9?42:50;}

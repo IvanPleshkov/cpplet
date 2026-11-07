@@ -79,16 +79,12 @@ void spell_member_template_owner_prefix(const ::Declaration* primary,
 
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                               bool with_namespace) {
-    // Collect enclosing classes innermost-first, then emit reversed.
-    // DELIBERATELY narrow: the prefix applies only when the whole
-    // owner chain is concrete NON-TEMPLATE classes (the
-    // `Task::promise_type` shape #657 is about). A template PRIMARY
-    // or a materialised INSTANCE as the owner is excluded — spelling
-    // those produced dependent-looking keys
-    // (`span<T, N>::element_type`) that the instantiation fixpoint
-    // re-requested each round, self-nesting without bound
-    // (`span<span<…>::element_type, …>`, the span-suite timeout).
-    // Instance-nested types keep their historical bare spelling.
+    // Collect enclosing classes innermost-first. A real nested class or
+    // enum belongs to its concrete enclosing specialization (#1470).
+    // Aliases retain their contract-specific spelling: qualifying an
+    // alias such as span<T,N>::element_type can recursively grow keys.
+    const bool nested_type_identity = d.ast_node
+        && (d.ast_node->kind == NodeKind::ClassDecl || d.ast_node->kind == NodeKind::EnumDecl);
     std::vector<std::string_view> owners;
     const std::uint32_t tu_local = tu_local_ordinal(d);
     const Scope* s = d.owning_scope;
@@ -97,7 +93,13 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
         if (!oc || oc->name.empty()) return false;
         if (oc->template_decl_node) return false;   // template primary
         if (oc->name.find('<') != std::string_view::npos) {
-            return false;                            // instance name
+            if (!nested_type_identity || !oc->is_specialization || oc->is_dependent) return false;
+            owners.push_back(oc->name);
+            // A namespace-level instance name already contains its
+            // namespace path; nested instances retain a relative key.
+            s = oc->owning_scope;
+            if (s && s->kind != ScopeKind::Class) s = nullptr;
+            continue;
         }
         owners.push_back(oc->name);
         s = oc->owning_scope;

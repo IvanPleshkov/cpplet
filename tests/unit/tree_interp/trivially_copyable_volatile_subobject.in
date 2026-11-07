@@ -1,0 +1,1 @@
+struct M{};struct S{volatile M m;S(const S&)=default;S&operator=(const S&)=delete;};int main(){return !__is_trivially_copyable(S)?42:50;}

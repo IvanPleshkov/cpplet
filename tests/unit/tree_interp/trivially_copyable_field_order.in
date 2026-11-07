@@ -1,0 +1,1 @@
+struct M{M(M&)=default;M(const M&) {}};struct N{N(N&)=default;};struct A{M m;N n;~A()=default;};struct B{N n;M m;~B()=default;};int main(){return __is_trivially_copyable(A)==__is_trivially_copyable(B)?42:50;}

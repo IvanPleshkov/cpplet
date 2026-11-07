@@ -1,15 +1,15 @@
 (Module
   (Class used<int>
     (Methods ~used<int>))
-  (Class value_type
-    (Field view_iface<value_type> (Struct view_iface<value_type>))
+  (Class used<int>::value_type
+    (Field view_iface<used<int>::value_type> (Struct view_iface<used<int>::value_type>))
     (Field v_ (Int int))
-    (Methods derived first ~view_iface<value_type> value_type value ~value_type))
-  (Class view_iface<value_type>
-    (Methods derived first ~view_iface<value_type>))
+    (Methods derived first ~view_iface<used<int>::value_type> value_type value ~value_type))
+  (Class view_iface<used<int>::value_type>
+    (Methods derived first ~view_iface<used<int>::value_type>))
   (Function main
     (Returns (Int int))
-    (Local a (Struct value_type))
+    (Local a (Struct used<int>::value_type))
     (Body
       (Block
         (Block
@@ -28,9 +28,9 @@
             (Call ~value_type
               (UnaryOp AddrOf
                 (VarRef a))))))))
-  (Function value_type::value_type
+  (Function used<int>::value_type::value_type
     (Returns (Void))
-    (Param this (Pointer (Struct value_type)))
+    (Param this (Pointer (Struct used<int>::value_type)))
     (Param v (Int int))
     (Local __most_derived (Bool))
     (Body
@@ -39,7 +39,7 @@
           (Block
             (ExprStmt
               (Assign
-                (FieldAccess value_type.v_
+                (FieldAccess used<int>::value_type.v_
                   (UnaryOp Deref
                     (VarRef this)))
                 (LValueToRValue
@@ -47,25 +47,25 @@
           (Catch
             (Block
               (ExprStmt
-                (Call ~view_iface<value_type>
+                (Call ~view_iface<used<int>::value_type>
                   (UnaryOp AddrOf
-                    (FieldAccess value_type.view_iface<value_type>
+                    (FieldAccess used<int>::value_type.view_iface<used<int>::value_type>
                       (UnaryOp Deref
                         (VarRef this))))))
               (Throw)))))))
-  (Function value_type::value
+  (Function used<int>::value_type::value
     (Returns (Int int))
-    (Param this (Pointer (Struct value_type)))
+    (Param this (Pointer (Struct used<int>::value_type)))
     (Body
       (Block
         (Return
           (LValueToRValue
-            (FieldAccess value_type.v_
+            (FieldAccess used<int>::value_type.v_
               (UnaryOp Deref
                 (VarRef this))))))))
-  (Function view_iface<value_type>::derived
-    (Returns (Reference (Struct value_type)))
-    (Param this (Pointer (Struct view_iface<value_type>)))
+  (Function view_iface<used<int>::value_type>::derived
+    (Returns (Reference (Struct used<int>::value_type)))
+    (Param this (Pointer (Struct view_iface<used<int>::value_type>)))
     (Body
       (Block
         (Return
@@ -73,9 +73,9 @@
             (UnaryOp Deref
               (LValueToRValue
                 (VarRef this))))))))
-  (Function view_iface<value_type>::first
+  (Function view_iface<used<int>::value_type>::first
     (Returns (Int int))
-    (Param this (Pointer (Struct view_iface<value_type>)))
+    (Param this (Pointer (Struct view_iface<used<int>::value_type>)))
     (Body
       (Block
         (Return
@@ -89,20 +89,20 @@
     (Param this (Pointer (Struct used<int>)))
     (Body
       (Block)))
-  (Function value_type::~value_type
+  (Function used<int>::value_type::~value_type
     (Returns (Void))
-    (Param this (Pointer (Struct value_type)))
+    (Param this (Pointer (Struct used<int>::value_type)))
     (Body
       (Block
         (ExprStmt
-          (Call ~view_iface<value_type>
+          (Call ~view_iface<used<int>::value_type>
             (UnaryOp AddrOf
-              (FieldAccess value_type.view_iface<value_type>
+              (FieldAccess used<int>::value_type.view_iface<used<int>::value_type>
                 (UnaryOp Deref
                   (VarRef this)))))))))
-  (Function view_iface<value_type>::~view_iface<value_type>
+  (Function view_iface<used<int>::value_type>::~view_iface<used<int>::value_type>
     (Returns (Void))
-    (Param this (Pointer (Struct view_iface<value_type>)))
+    (Param this (Pointer (Struct view_iface<used<int>::value_type>)))
     (Body
       (Block)))
   (Entry main))

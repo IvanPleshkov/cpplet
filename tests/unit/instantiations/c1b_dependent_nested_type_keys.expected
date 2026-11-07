@@ -138,9 +138,9 @@
           (IntegerLit 2)))
       (NameRef two))))
 
-== Instance: Wrap<node> ==
+== Instance: Wrap<Box<int>::node> ==
 (ClassDecl struct
-  (NameRef Wrap<node>)
+  (NameRef Wrap<Box<int>::node>)
   (ClassBody struct
     (VarDecl
       (NameRef node -> node@12:5)
