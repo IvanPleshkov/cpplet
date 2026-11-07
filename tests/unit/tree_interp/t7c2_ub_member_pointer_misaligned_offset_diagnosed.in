@@ -1,0 +1,15 @@
+// #2300 T7c-2a — a pointer to data member forged to offset 1 of a class
+// whose `int` members sit at 0 and 4: applying it reads an `int` at a
+// misaligned address, inside the object (undefined, [expr.mptr.oper]/4 and
+// [basic.align]/1; UBSan -fsanitize=alignment reports it). The access is
+// `&s + 1` in bytes since T7c-2a, so the target alignment check traps.
+#include <cstddef>
+#include <cstring>
+struct S { int a = 1; int b = 2; };
+int main() {
+    S s;
+    int S::* p = &S::a;
+    std::ptrdiff_t off = 1;
+    std::memcpy(&p, &off, sizeof p);
+    return s.*p == 1 ? 42 : 50;
+}

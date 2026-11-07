@@ -173,6 +173,40 @@ private:
         if (base_offset(to, from, off)) { d = -off; return true; }
         return false;
     }
+    // #2300 T7c-2a — the signed adjustment that turns a pointer to member
+    // of `from` into one of `to`: [conv.mem]/2 (`T B::*` -> `T D::*`) adds
+    // B's offset in D, its static_cast inverse ([expr.static.cast]/12)
+    // subtracts it — the class pointer's direction reversed.
+    bool member_delta(const Class* from, const Class* to, std::int64_t& d) {
+        return delta(to, from, d);
+    }
+    // A pointer-to-member value `e` made a value of the pointer-to-member
+    // type `want` (same kind: data or function), through an adjusting
+    // `Convert` when the classes are a base and a derived one at a non-zero
+    // offset. A glvalue of one (`Reference(int B::*)`) is read first.
+    void adjust_member_pointer(IrNodePtr& e, TypePtr want) {
+        TypePtr have = e->type;
+        if (have && have->kind == TypeKind::Reference && have->pointee
+            && have->pointee->member_of && have->pointee->kind == want->kind) {
+            std::int64_t d = 0;
+            if (!member_delta(have->pointee->member_of, want->member_of, d) || d == 0)
+                return;
+            e = detail::referent_value(std::move(e));
+            have = e->type;
+        }
+        if (!have || !have->member_of || have->kind != want->kind) return;
+        std::int64_t d = 0;
+        if (!member_delta(have->member_of, want->member_of, d) || d == 0) return;
+        auto cv = std::make_unique<IrNode>();
+        cv->kind = IrKind::Convert;
+        cv->start_loc = e->start_loc;
+        cv->tu_index = e->tu_index;
+        cv->ast_back = e->ast_back;
+        cv->type = want;
+        stamp(*cv, d);
+        cv->children.push_back(std::move(e));
+        e = std::move(cv);
+    }
     static void stamp(IrNode& cv, std::int64_t d) {
         cv.int_value = d > 0 ? 2 : 3;
         cv.field_index = static_cast<std::uint32_t>(d > 0 ? d : -d);
@@ -182,6 +216,10 @@ private:
     // the address changes.
     void adjust_to(IrNodePtr& e, TypePtr want) {
         if (!e || !want || !e->type) return;
+        if (want->member_of) {
+            adjust_member_pointer(e, want);
+            return;
+        }
         // A GLVALUE of a class pointer type (`Reference(Pointer C)`: a
         // forwarded `U&&` with `U = C*`, `std::forward`, a reference to a
         // pointer) feeding a POINTER destination is read first
@@ -273,6 +311,17 @@ private:
         TypePtr labelled = n->type;
         if (!computed || !labelled || computed == labelled) return;
         std::int64_t d = 0;
+        // #2300 T7c-2a — a pointer to member relabelled as one of another
+        // class (`static_cast<int (B::*)()>(pf)` lowered onto the read).
+        if (computed->member_of || labelled->member_of) {
+            if (computed->member_of && labelled->member_of
+                && computed->kind == labelled->kind
+                && member_delta(computed->member_of, labelled->member_of, d) && d != 0) {
+                n->type = computed;
+                adjust_to(n, labelled);
+            }
+            return;
+        }
         if (!delta(pointee_class(computed), pointee_class(labelled), d) || d == 0)
             return;
         n->type = computed;
@@ -389,9 +438,10 @@ private:
                 break;
             case IrKind::LValueToRValue:
                 if (x.children.size() == 1 && x.children[0] && x.type
-                    && x.type->kind == TypeKind::Pointer) {
+                    && (x.type->kind == TypeKind::Pointer || x.type->member_of)) {
                     TypePtr src = peel_ref(x.children[0]->type);
-                    if (src && src->kind == TypeKind::Pointer) unrelabel(n, src);
+                    if (src && (src->kind == TypeKind::Pointer || src->member_of))
+                        unrelabel(n, src);
                 }
                 break;
             case IrKind::Convert:
@@ -407,6 +457,12 @@ private:
                         && delta(pointee_class(from), pointee_class(x.type), d) && d != 0) {
                         stamp(x, d);
                     }
+                    // #2300 T7c-2a — `static_cast<T B::*>(pd)` (and an
+                    // implicit conversion the lowering spelled as a cast).
+                    if (from && x.type && from->member_of && x.type->member_of
+                        && from->kind == x.type->kind
+                        && member_delta(from->member_of, x.type->member_of, d) && d != 0)
+                        stamp(x, d);
                 }
                 break;
             case IrKind::FieldAccess:
@@ -439,6 +495,19 @@ private:
                                            RefKind::LValue));
                     }
                 }
+                break;
+            case IrKind::MemberPtrAccess:
+                // #2300 T7c-2a — `o.*pm`: the member pointer is one of the
+                // class the access names (`class_ref`; `&D::x` of an
+                // inherited `x` is an `int B::*`).
+                if (x.class_ref && x.children.size() > 1 && x.children[1]
+                    && x.children[1]->type && x.children[1]->type->member_of
+                    && x.children[1]->type->kind == TypeKind::Int
+                    && x.children[1]->type->member_type)
+                    adjust_to(x.children[1],
+                              m_.types.data_member_pointer_t(
+                                  m_.target.info.ptrdiff_type, x.class_ref,
+                                  x.children[1]->type->member_type));
                 break;
             case IrKind::VarDecl:
                 if (x.var_ref && !x.children.empty())
@@ -523,6 +592,25 @@ private:
                             // reference (`rb == rc` over `B*&` / `C*&`, a
                             // `const T&` template parameter, a lambda's
                             // by-reference capture — review r3).
+                            // #2300 T7c-2a — two pointers to member of a
+                            // base and of a derived class compare in the
+                            // derived one's type ([expr.eq]/3).
+                            {
+                                TypePtr lt = peel_ref(x.children[0]->type);
+                                TypePtr rt = peel_ref(x.children[1]->type);
+                                std::int64_t md = 0;
+                                if (lt && rt && lt->member_of && rt->member_of
+                                    && lt->kind == rt->kind
+                                    && lt->member_of != rt->member_of) {
+                                    if (member_delta(lt->member_of, rt->member_of, md)
+                                        && md > 0)
+                                        adjust_to(x.children[0], rt);
+                                    else if (member_delta(rt->member_of, lt->member_of, md)
+                                             && md > 0)
+                                        adjust_to(x.children[1], lt);
+                                    break;
+                                }
+                            }
                             const Class* a = ptr_value_class(x.children[0]->type);
                             const Class* b = ptr_value_class(x.children[1]->type);
                             std::int64_t off = 0;

@@ -163,12 +163,13 @@ struct Type {
     std::uint8_t fn_quals = 0;
 
     // #2291 (#2300 T4) — a POINTER TO MEMBER is a type of its own
-    // ([basic.compound]/1.8), never its carrier. The executor computes
-    // with the carrier (the representation is T7's): a pointer to member
-    // FUNCTION is a `Pointer` to the member's `Function` type (`this`
-    // first, as an ordinary function pointer's), a pointer to DATA member
-    // an `Int` (the +1-biased field index, in the target's `ptrdiff_t`
-    // kind). The decoration — `member_of`, the class, and for a data
+    // ([basic.compound]/1.8), never its carrier. Its carrier KIND is a
+    // `Pointer` to the member's `Function` type for a pointer to member
+    // FUNCTION (`this` first, as an ordinary function pointer's) and an
+    // `Int` of the target's `ptrdiff_t` kind for a pointer to DATA member;
+    // its VALUE is a `MemberPtr` (#2300 T7c-2a: the decoded ABI value —
+    // a byte offset, a function and a `this` adjustment) and its bytes
+    // the C++ ABI's encoding (`CXXABI::encode_member_pointer`). The decoration — `member_of`, the class, and for a data
     // member `member_type`, the member's type — is part of the IDENTITY
     // (`int C::*` is not `long`, `void (C::*)()` is not `void (*)(C*)`,
     // `int C::*` is not `char C::*`), and the type's size and alignment
@@ -368,6 +369,31 @@ inline bool operator==(const GuestAddr& a, const GuestAddr& b) {
     return a.addr == b.addr && a.prov == b.prov;
 }
 
+// #2300 T7c-2a — a POINTER TO MEMBER in a register: the decoded value
+// (`target::MemberPointer`, cxx_abi.h; docs/design/interp-byte-heap.md §3
+// T7c-2a), never its bytes, which only the ABI's codec writes and reads.
+// Which kind it is comes from the static type (`Type::member_of` with a
+// `member_type`: data; a `Pointer` to a `Function`: member function).
+//   - `word == 0`: the null member pointer of either kind;
+//   - data: `word == kData`, `delta` the member's byte offset in the class
+//     the type names ([conv.mem]/2 moves it by a base's offset);
+//   - member function: `word` the function's address in the code space
+//     (even, never 0 — what `GuestMemory::code_address` answers, so the
+//     value of bytes naming no function survives until a call traps on
+//     it), `delta` the `this` adjustment in bytes. An ODD word is the
+//     Virtual form (1 + the slot's vtable offset), designed for T7d and
+//     produced by nothing before it.
+// 16 bytes: `sizeof(Value)` does not grow.
+struct MemberPtr {
+    static constexpr std::uint64_t kData = 1;
+    std::int64_t delta = 0;
+    std::uint64_t word = 0;
+    bool is_null() const { return word == 0; }
+};
+inline bool operator==(const MemberPtr& a, const MemberPtr& b) {
+    return a.delta == b.delta && a.word == b.word;
+}
+
 using ValuePayload = std::variant<
     std::monostate,
     Wide,
@@ -379,7 +405,8 @@ using ValuePayload = std::variant<
     float,
     SoftFloat,
     GuestAddr,
-    ImageBox
+    ImageBox,
+    MemberPtr
 >;
 
 // Issue #2048 — the pointer-only metadata a `Value` carries (#452
@@ -813,19 +840,18 @@ enum class IrKind {
                      // pointer points into). Element type lives in
                      // `type`.
     MemberPtrAccess, // `obj .* mp` / `ptr ->* mp` for a POINTER-TO-DATA
-                     // -MEMBER (#611). children: [object, index];
-                     // payload: `class_ref` (the member pointer's
-                     // class, i.e. the class whose flattened field
-                     // vector `index` indexes); lvalue. `index` is an
-                     // ordinary integer expression evaluated at run
-                     // time — that is the whole point, and the only
-                     // difference from `FieldAccess`, whose index is
-                     // fixed at lowering time. Everything downstream
-                     // (base-subobject remap when the object's dynamic
-                     // class is derived from `class_ref`, reference-
-                     // field auto-deref, `#645` byte anchoring) is the
-                     // shared `FieldAccess` behaviour. `type` is the
-                     // member's type.
+                     // -MEMBER (#611). children: [object, member
+                     // pointer]; payload: `class_ref` (the member
+                     // pointer's class, whose type base_adjust gives
+                     // the member pointer child); lvalue. Since #2300
+                     // T7c-2a the member pointer's value is the
+                     // member's BYTE OFFSET in `class_ref` (a
+                     // `MemberPtr`): an object in bytes is entered at
+                     // `object + offset` (the object converted to
+                     // `class_ref` first), a cell object at the member
+                     // the layout puts at that offset (the shared
+                     // `FieldAccess` walk). `type` is the member's
+                     // type.
     Call,            // children: [args...], payload: callee.
                      // Indirect-call form: `callee == nullptr` and
                      // `children[0]` is an expression producing a

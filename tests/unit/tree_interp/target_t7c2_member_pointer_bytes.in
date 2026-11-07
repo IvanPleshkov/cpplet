@@ -1,0 +1,112 @@
+// #2300 T7c-2a — a pointer to member IS its C++ ABI encoding in memory
+// (docs/design/interp-byte-heap.md §3 T7c-2a; `CXXABI::encode_member_
+// pointer`). Itanium: a pointer to data member is the member's offset, -1
+// for null; a pointer to member function `{ptr, adj}` — the function's
+// address (0: null) and the `this` adjustment. Before T7c-2a the executor
+// carried a +1-biased field index / a bare function pointer as a host cell,
+// so a member pointer had no bytes at all (memcpy of one trapped) and a
+// class holding one was a cell. Checked here: the bytes of data and member
+// function pointers, null included; zero-initialisation writes the ABI's
+// null (-1, not zero bytes) into a static, a member, an array element, a
+// union's first member, `T{}`, `new T()`, `int C::* p{}`; a member pointer
+// written through its bytes (a union, memcpy) designates the member those
+// bytes name; a class holding member pointers is copied as bytes. The
+// offsets are the target's (`offsetof`). Returns 42; a failing check its
+// number (50 upward). g++ / clang -m64 / -m32 agree.
+#include <cstddef>
+#include <cstring>
+
+struct S { int a = 1; long b = 2; char c = 3; int d = 5; int f() { return a; } };
+struct P { long p = 4; };
+struct Q : P, S { int q = 6; };
+union U { int S::* p; std::ptrdiff_t raw; };
+struct H { char k; int S::* p; long S::* q[2]; };
+struct N { H h; int z; };
+struct Z { int S::* p; int (S::*f)(); Z() = default; };
+H gh;
+int S::* gpa[3];
+static N sn;
+
+std::ptrdiff_t word(const void* p, int i) {
+    std::ptrdiff_t w[2];
+    std::memcpy(w, p, sizeof w);
+    return w[i];
+}
+
+int main() {
+    S s;
+    // data: the offset; null -1
+    long S::* pb = &S::b;
+    int S::* pn = nullptr;
+    std::ptrdiff_t raw;
+    static_assert(sizeof pb == sizeof raw, "");
+    std::memcpy(&raw, &pb, sizeof raw);
+    if (raw != (std::ptrdiff_t)offsetof(S, b)) return 50;
+    std::memcpy(&raw, &pn, sizeof raw);
+    if (raw != -1) return 51;
+    int S::* pa = &S::a;
+    std::memcpy(&raw, &pa, sizeof raw);
+    if (raw != 0 || !pa) return 52;              // offset 0 is not null
+    // member function: {code address, adjustment}
+    int (S::*pf)() = &S::f;
+    static_assert(sizeof pf == 2 * sizeof(std::ptrdiff_t), "");
+    if (word(&pf, 0) == 0 || (word(&pf, 0) & 1) || word(&pf, 1) != 0) return 53;
+    int (Q::*qf)() = pf;
+    Q q;
+    if (word(&qf, 1) != (char*)static_cast<S*>(&q) - (char*)&q) return 54;
+    if (word(&qf, 0) != word(&pf, 0)) return 55;
+    if ((q.*qf)() != 1) return 56;
+    int (S::*fn)() = nullptr;
+    if (word(&fn, 0) != 0 || fn) return 57;
+    // bytes written as an integer designate the member they name
+    U u;
+    u.p = &S::a;
+    if (u.raw != 0) return 58;
+    u.p = &S::d;
+    if (u.raw != (std::ptrdiff_t)offsetof(S, d)) return 76;
+    u.raw = offsetof(S, a);
+    if (s.*u.p != 1) return 59;
+    long S::* pc = nullptr;
+    raw = offsetof(S, b);
+    std::memcpy(&pc, &raw, sizeof pc);
+    if (s.*pc != 2) return 60;
+    // zero-initialisation: the ABI's null
+    if (gh.p || gh.q[0] || gh.q[1]) return 61;
+    std::memcpy(&raw, &gh.p, sizeof raw);
+    if (raw != -1) return 62;
+    for (int S::* p : gpa) if (p) return 63;
+    if (sn.h.p || sn.h.q[1]) return 64;
+    H h{};
+    if (h.p || h.q[0]) return 65;
+    H* hp = new H();
+    if (hp->p || hp->q[1]) return 66;
+    std::memcpy(&raw, &hp->q[1], sizeof raw);
+    if (raw != -1) return 67;
+    delete hp;
+    N n{};
+    if (n.h.p) return 68;
+    int S::* v{};
+    if (v) return 69;
+    Z z{};
+    if (z.p || z.f) return 70;
+    int S::* arr[2] = {};
+    std::memcpy(&raw, &arr[1], sizeof raw);
+    if (raw != -1 || arr[0]) return 71;
+    // `U()` value-initialises: the first member, null. (`U{}` is the same
+    // by [dcl.init.aggr]/5.5 — clang -1; g++ 13 zeroes the bytes, so it
+    // is not checked here.)
+    U zu = U();
+    if (zu.p || zu.raw != -1) return 72;
+    // a class holding member pointers is bytes: a copy, memcpy
+    H h2 = {'x', &S::a, {&S::b, nullptr}};
+    H h3 = h2;
+    if (s.*h3.p != 1 || s.*h3.q[0] != 2 || h3.q[1]) return 73;
+    H h4;
+    std::memcpy(&h4, &h2, sizeof h4);
+    if (s.*h4.q[0] != 2 || h4.q[1]) return 74;
+    unsigned char bytes[sizeof(H)];
+    std::memcpy(bytes, &h2, sizeof h2);
+    std::memcpy(&raw, bytes + offsetof(H, p), sizeof raw);
+    if (raw != (std::ptrdiff_t)offsetof(S, a)) return 75;
+    return 42;
+}

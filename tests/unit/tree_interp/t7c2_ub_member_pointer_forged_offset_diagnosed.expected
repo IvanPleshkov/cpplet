@@ -1,0 +1,2 @@
+cpplet: cps-interp: pointer-to-member access: index 4096 is out of bounds for a block of 24 elements (near 15:12)
+  #0 main called from <entry>

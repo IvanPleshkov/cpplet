@@ -13,8 +13,10 @@ namespace ir {
 
 namespace {
 
+// A pointer to function, never a pointer to member FUNCTION (whose carrier
+// type is a pointer to a function too, but whose bytes are the ABI's).
 bool is_fn_pointer(TypePtr t) {
-    return t && t->kind == TypeKind::Pointer && t->pointee
+    return t && t->kind == TypeKind::Pointer && !t->member_of && t->pointee
            && t->pointee->kind == TypeKind::Function;
 }
 
@@ -70,10 +72,97 @@ bool GuestMemory::scalar_repr(TypePtr t) {
             return true;
         case TypeKind::Int:
         case TypeKind::Pointer:
-            return t->member_of == nullptr;
+            // #2300 T7c-2a — a pointer to member too: its bytes are the C++
+            // ABI's encoding (`encode_member_ptr`).
+            return true;
         default:
             return false;
     }
+}
+
+namespace {
+::target::MemberKind member_kind_of(TypePtr t) {
+    return t->kind == TypeKind::Pointer ? ::target::MemberKind::Function
+                                        : ::target::MemberKind::Data;
+}
+}  // namespace
+
+// #2300 T7c-2a — a pointer to member's object representation is the
+// target's C++ ABI's (`CXXABI::encode_member_pointer`); the register holds
+// the decoded value (`MemberPtr`, ir.h). The two forms meet only here.
+void GuestMemory::encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
+                                    const Value& v, const FailFn& fail) {
+    const ::target::MemberKind kind = member_kind_of(t);
+    MemberPtr m;
+    if (const MemberPtr* pm = std::get_if<MemberPtr>(&v.payload)) {
+        m = *pm;
+    } else if (Function* const* f = std::get_if<Function*>(&v.payload);
+               f && kind == ::target::MemberKind::Function) {
+        if (*f) m = MemberPtr{0, code_address(*f)};
+    } else if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload);
+               g && kind == ::target::MemberKind::Function) {
+        m = MemberPtr{0, g->addr};
+    } else if (std::holds_alternative<std::monostate>(v.payload)
+               || (std::holds_alternative<Value*>(v.payload)
+                   && !std::get<Value*>(v.payload))) {
+        // the null pointer constant
+    } else {
+        fail("internal: a store of pointer-to-member type holds no member "
+             "pointer (#2300 T7c-2a)");
+    }
+    ::target::MemberPointer mp;
+    using F = ::target::MemberPointer::Form;
+    if (m.is_null()) {
+        mp.form = F::Null;
+    } else if (kind == ::target::MemberKind::Data) {
+        mp.form = F::Data;
+        mp.offset = m.delta;
+    } else if (m.word & 1) {
+        mp.form = F::Virtual;
+        mp.vtable_offset = static_cast<std::int64_t>(m.word - 1);
+        mp.adjustment = m.delta;
+    } else {
+        mp.form = F::Function;
+        mp.code = m.word;
+        mp.adjustment = m.delta;
+    }
+    const std::uint64_t size = desc(t).size;
+    std::uint8_t buf[64] = {};
+    if (size > sizeof buf
+        || !tg_.cxx_abi().encode_member_pointer(kind, mp, buf))
+        fail("a pointer to member the target's C++ ABI cannot encode (the "
+             "virtual member function form waits for vtables, T7d)");
+    for (std::uint64_t i = 0; i < size; ++i) b.bytes[off + i] = buf[i];
+    b.set_init(off, size, true);
+}
+
+Value GuestMemory::decode_member_ptr(const mem::Block& b, std::uint64_t off,
+                                     TypePtr t, const FailFn& fail) {
+    const ::target::MemberKind kind = member_kind_of(t);
+    const std::uint64_t size = desc(t).size;
+    std::uint8_t buf[64] = {};
+    if (size > sizeof buf) fail("a pointer to member wider than 64 bytes");
+    for (std::uint64_t i = 0; i < size; ++i) buf[i] = b.bytes[off + i];
+    ::target::MemberPointer mp;
+    if (!tg_.cxx_abi().decode_member_pointer(kind, buf, mp))
+        fail("invalid pointer-to-member bytes at offset " + std::to_string(off)
+             + " of " + mem::sized(b.size) + " " + mem::block_kind_name(b.kind)
+             + " allocation");
+    using F = ::target::MemberPointer::Form;
+    MemberPtr m;
+    switch (mp.form) {
+        case F::Null: break;
+        case F::Data: m = MemberPtr{mp.offset, MemberPtr::kData}; break;
+        case F::Function: m = MemberPtr{mp.adjustment, mp.code}; break;
+        case F::Virtual:
+            m = MemberPtr{mp.adjustment,
+                          static_cast<std::uint64_t>(mp.vtable_offset) + 1};
+            break;
+    }
+    Value v;
+    v.type = t;
+    v.payload = m;
+    return v;
 }
 
 bool GuestMemory::byte_repr(const ::target::Target& tg, TypePtr t) {
@@ -416,6 +505,7 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
              + "` at offset " + std::to_string(off) + " of "
              + mem::sized(b.size) + " " + mem::block_kind_name(b.kind)
              + " allocation was never written");
+    if (t->member_of) return decode_member_ptr(b, off, t, fail);
     std::uint64_t lo = 0, hi = 0;
     Value v;
     v.type = t;
@@ -535,6 +625,10 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
     if (!scalar_repr(t)) fail("byte store of a non-scalar type");
     const std::uint64_t size = desc(t).size;
     drop_prov(b, off, size);
+    if (t->member_of) {
+        encode_member_ptr(b, off, t, v, fail);
+        return;
+    }
     switch (t->kind) {
         case TypeKind::Bool:
             write_uint(b, off, size, to_bool(v) ? 1 : 0, 0);
@@ -636,6 +730,69 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
 void GuestMemory::zero(TypePtr t, GuestAddr at, const FailFn& fail) {
     const std::uint64_t size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
     fill(at, 0, size, fail);
+    null_member_ptrs(at, t, false, fail);
+}
+
+bool GuestMemory::has_nonzero_null(TypePtr t) {
+    if (!t) return false;
+    if (t->member_of)
+        return !tg_.cxx_abi().member_pointer_null_is_zero(member_kind_of(t));
+    if (t->kind == TypeKind::Array) return has_nonzero_null(t->array.elem);
+    if (t->kind != TypeKind::Struct || !t->class_def) return false;
+    auto it = nonzero_null_.find(t);
+    if (it != nonzero_null_.end()) return it->second;
+    nonzero_null_[t] = false;   // a (malformed) self-containing class
+    const Class* c = t->class_def;
+    bool any = false;
+    for (std::size_t i = 0; !any && i < c->fields.size(); ++i) {
+        if (c->is_union_shadow_slot(i) || c->fields[i].bit_width >= 0) continue;
+        any = has_nonzero_null(c->fields[i].type);
+    }
+    nonzero_null_[t] = any;
+    return any;
+}
+
+void GuestMemory::null_member_ptrs(mem::Block& b, std::uint64_t off, TypePtr t,
+                                   bool only_uninit, const FailFn& fail) {
+    if (!has_nonzero_null(t)) return;
+    if (t->member_of) {
+        const std::uint64_t size = desc(t).size;
+        if (only_uninit && b.range_init(off, size)) return;
+        drop_prov(b, off, size);
+        Value null;
+        null.type = t;
+        null.payload = MemberPtr{};
+        encode_member_ptr(b, off, t, null, fail);
+        return;
+    }
+    if (t->kind == TypeKind::Array) {
+        const std::uint64_t es =
+            static_cast<std::uint64_t>(type_byte_size(tg_, t->array.elem));
+        for (std::uint64_t i = 0; i < t->array.size; ++i)
+            null_member_ptrs(b, off + i * es, t->array.elem, only_uninit, fail);
+        return;
+    }
+    const Class* c = t->class_def;
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        // [dcl.init.general]/6.3: a union's FIRST member is the one zero-
+        // initialised; the others are shadow slots of the same storage.
+        if (c->is_union_shadow_slot(i) || c->fields[i].bit_width >= 0) continue;
+        const std::int64_t fo = field_byte_offset(tg_, c, i);
+        if (fo < 0) continue;
+        null_member_ptrs(b, off + static_cast<std::uint64_t>(fo), c->fields[i].type,
+                         only_uninit, fail);
+    }
+}
+
+void GuestMemory::null_member_ptrs(GuestAddr at, TypePtr t, bool only_uninit,
+                                   const FailFn& fail) {
+    if (!has_nonzero_null(t)) return;
+    const std::uint64_t n = static_cast<std::uint64_t>(type_byte_size(tg_, t));
+    const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
+    mem::Block& b = *r.block;
+    OverlayAccess oa(*this, b, r.off, n, true, fail);
+    null_member_ptrs(b, r.off, t, only_uninit, fail);
+    oa.commit(fail);
 }
 
 void GuestMemory::fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
@@ -794,7 +951,7 @@ bool GuestMemory::class_trivially_copyable(const Class* c) {
 // #2300 T7c-1 — the class predicate (docs/design/interp-byte-heap.md §3
 // T7c): a complete class with a valid layout, no vptr and no virtual base,
 // trivially copyable, whose every base and member is byte-representable
-// and neither a reference nor a pointer to member. Closed under
+// and not a reference (a pointer to member is, since T7c-2a). Closed under
 // subobjects. The coroutine frame stays a cell (its intrinsics read it by
 // field name: T7d). A class whose layout is not known yet (asked while
 // lowering still runs, by a constant evaluation) is answered "no" without
@@ -819,10 +976,9 @@ bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     for (std::size_t i = 0; ok && i < c->fields.size(); ++i) {
         TypePtr ft = c->fields[i].type;
         if (!ft || field_byte_offset(tg, c, i) < 0) { ok = false; break; }
-        if (ft->kind == TypeKind::Reference || ft->member_of) { ok = false; break; }
-        TypePtr el = ft;
-        while (el && el->kind == TypeKind::Array) el = el->array.elem;
-        if (el && el->member_of) { ok = false; break; }
+        // A reference member is a binding mechanism of its own (a cell
+        // until T7c-2c); a pointer to member is bytes since T7c-2a.
+        if (ft->kind == TypeKind::Reference) { ok = false; break; }
         if (!byte_repr(tg, ft)) ok = false;
     }
     c->byte_repr_verdict = ok ? 1 : 0;
@@ -1419,6 +1575,7 @@ Value indeterminate_cell(const ::target::TargetInfo& ti, TypePtr t,
     Value v;
     v.type = t;
     if (t && t->kind == TypeKind::Bool) v.payload = false;
+    else if (t && t->member_of) v.payload = MemberPtr{};
     else if (t && t->kind == TypeKind::Float) v = make_float_value(ti, t, 0.0, fail);
     else if (is_fn_pointer(t)) v.payload = static_cast<Function*>(nullptr);
     else if (t && t->kind == TypeKind::Pointer) v.payload = static_cast<Value*>(nullptr);

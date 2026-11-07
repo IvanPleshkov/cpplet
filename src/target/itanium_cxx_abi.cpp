@@ -852,4 +852,101 @@ ScalarRep ItaniumCXXABI::member_pointer_rep(MemberKind kind) const {
                      static_cast<std::uint16_t>(2 * p.size), p.align};
 }
 
+namespace {
+// One `ptrdiff_t`-sized word of a member pointer, in the target's byte
+// order (two's complement, truncated to the word).
+void put_word(const TargetInfo& ti, std::uint8_t* out, std::uint16_t size,
+              std::uint64_t v) {
+    const bool big = ti.endian == Endian::Big;
+    for (std::uint16_t i = 0; i < size; ++i)
+        out[big ? size - 1 - i : i] =
+            static_cast<std::uint8_t>(i < 8 ? (v >> (8 * i)) & 0xff : 0);
+}
+// The word, sign-extended to 64 bits (no target has a wider `ptrdiff_t`).
+std::int64_t get_word(const TargetInfo& ti, const std::uint8_t* in,
+                      std::uint16_t size) {
+    const bool big = ti.endian == Endian::Big;
+    std::uint64_t v = 0;
+    for (std::uint16_t i = 0; i < size && i < 8; ++i)
+        v |= static_cast<std::uint64_t>(in[big ? size - 1 - i : i]) << (8 * i);
+    if (size > 0 && size < 8 && ((v >> (8 * size - 1)) & 1))
+        v |= ~std::uint64_t{0} << (8 * size);
+    return static_cast<std::int64_t>(v);
+}
+}  // namespace
+
+// Itanium 2.3. A pointer to data member is the member's offset, −1 for
+// null. A pointer to member function is `{ptr, adj}`: `ptr` the
+// function's address (0: null — the null pointer's `adj` is written 0 and
+// ignored on decode), or for a VIRTUAL function 1 + the byte offset of
+// its slot in the vtable — the x86 variant this class implements, whose
+// code addresses are even. 32-bit ARM's variant (`ptr` the plain slot
+// offset, the virtual flag in `adj`'s low bit, `adj` doubled) is to be a
+// PARAMETER of this class, declared with the first description that uses
+// it. `adj` is the `this` adjustment in bytes.
+bool ItaniumCXXABI::encode_member_pointer(MemberKind kind, const MemberPointer& v,
+                                          std::uint8_t* out) const {
+    const std::uint16_t w = info_.int_rep(info_.ptrdiff_type).size;
+    using F = MemberPointer::Form;
+    if (kind == MemberKind::Data) {
+        if (v.form == F::Null) {
+            put_word(info_, out, w, ~std::uint64_t{0});
+            return true;
+        }
+        if (v.form != F::Data) return false;
+        put_word(info_, out, w, static_cast<std::uint64_t>(v.offset));
+        return true;
+    }
+    switch (v.form) {
+        case F::Null:
+            put_word(info_, out, w, 0);
+            put_word(info_, out + w, w, 0);
+            return true;
+        case F::Function:
+            // A code address is never 0 (the null page) and is even (every
+            // function's allocation is 16-aligned), so it can be mistaken
+            // neither for null nor for the virtual form.
+            if (v.code == 0 || (v.code & 1) != 0) return false;
+            put_word(info_, out, w, v.code);
+            put_word(info_, out + w, w, static_cast<std::uint64_t>(v.adjustment));
+            return true;
+        case F::Virtual:
+            // Designed (1 + the slot's vtable offset), refused until T7d:
+            // without vtables no slot offset is real.
+            return false;
+        case F::Data:
+            return false;
+    }
+    return false;
+}
+
+bool ItaniumCXXABI::decode_member_pointer(MemberKind kind, const std::uint8_t* in,
+                                          MemberPointer& out) const {
+    const std::uint16_t w = info_.int_rep(info_.ptrdiff_type).size;
+    out = MemberPointer{};
+    if (kind == MemberKind::Data) {
+        const std::int64_t off = get_word(info_, in, w);
+        if (off == -1) return true;   // the null data member pointer
+        out.form = MemberPointer::Form::Data;
+        out.offset = off;
+        return true;
+    }
+    std::uint64_t ptr = static_cast<std::uint64_t>(get_word(info_, in, w));
+    if (w < 8) ptr &= (std::uint64_t{1} << (8 * w)) - 1;   // an address
+    if (ptr == 0) return true;   // null, whatever `adj` holds
+    out.adjustment = get_word(info_, in + w, w);
+    if (ptr & 1) {
+        out.form = MemberPointer::Form::Virtual;
+        out.vtable_offset = static_cast<std::int64_t>(ptr - 1);
+        return true;
+    }
+    out.form = MemberPointer::Form::Function;
+    out.code = ptr;
+    return true;
+}
+
+bool ItaniumCXXABI::member_pointer_null_is_zero(MemberKind kind) const {
+    return kind == MemberKind::Function;
+}
+
 }  // namespace target

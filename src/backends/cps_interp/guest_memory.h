@@ -156,6 +156,19 @@ public:
     // Value-initialisation's zero of an object of type `t` (scalars and
     // arrays of them) at `at`.
     void zero(TypePtr t, GuestAddr at, const FailFn& fail);
+    // #2300 T7c-2a — zero-initialisation gives a pointer to member its NULL
+    // value ([dcl.init.general]/6.1), which is not zero bytes in every ABI
+    // (Itanium's null data member pointer is −1): after the bytes of an
+    // object of type `t` were zeroed, write the ABI's null into each of its
+    // pointer-to-member subobjects whose null is not zero (a union's first
+    // member only, /6.3). `only_uninit`: only into those not wholly
+    // initialised yet — call it BEFORE `zero_uninit` of the object.
+    // `has_nonzero_null`: does `t` hold one (cached per class)?
+    bool has_nonzero_null(TypePtr t);
+    void null_member_ptrs(mem::Block& b, std::uint64_t off, TypePtr t,
+                          bool only_uninit, const FailFn& fail);
+    void null_member_ptrs(GuestAddr at, TypePtr t, bool only_uninit,
+                          const FailFn& fail);
     // memcpy / memmove semantics: `n` bytes, init bits and provenance
     // copied with them; overlap handled as memmove.
     void copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
@@ -245,6 +258,12 @@ public:
     // The VALUE bytes of a scalar of type `t`: its size, except a floating
     // format's padding (x87's 10 bytes of a 16- or 12-byte object).
     std::uint64_t value_bytes(TypePtr t) const;
+    // #2300 T7c-2a — a pointer to member (`Type::member_of`) through the
+    // target's C++ ABI: the register's `MemberPtr` <-> its bytes.
+    void encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
+                           const Value& v, const FailFn& fail);
+    Value decode_member_ptr(const mem::Block& b, std::uint64_t off, TypePtr t,
+                            const FailFn& fail);
     // A host-side scratch block (not in the address space) of `size`
     // bytes, every byte uninitialised: the byte image of a cell object.
     mem::Block scratch(std::uint64_t size) const;
@@ -320,6 +339,7 @@ private:
     ScalarDesc desc_cache_[kDescCache];
     const ScalarDesc& desc(TypePtr t);
     bool host_little_ = true;
+    std::unordered_map<const Type*, bool> nonzero_null_;
     std::unordered_map<const Function*, std::uint64_t> code_of_;
     std::unordered_map<std::uint64_t, const Function*> fn_at_;
     void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len);

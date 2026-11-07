@@ -1,0 +1,10 @@
+// #2300 T7c-2a — a call through a null pointer to member function is
+// undefined ([expr.mptr.oper]/6). g++ / clang call address 0 (139). The
+// null value is the ABI's (`ptr` 0) and the call traps naming it, where it
+// used to report an indirect call through a null function pointer.
+struct S { int a = 1; int f() { return a; } };
+int main() {
+    S s;
+    int (S::*p)() = nullptr;
+    return (s.*p)() == 1 ? 42 : 50;
+}

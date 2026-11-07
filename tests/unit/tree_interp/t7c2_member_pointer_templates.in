@@ -1,0 +1,32 @@
+// #2300 T7c-2a — member pointers through templates: a non-type template
+// argument (`template<int M::* P>`, `template<int (M::*F)() const>`), a
+// deduced `T C::*` parameter, std::function's invoker (`__fn_invoker<R,
+// M C::*>`), and `&N::x` of a member N inherits (an `int M::*`,
+// [expr.unary.op]/3, converted to `int N::*`: it lowered to a
+// Placeholder before T7c-2a). Every value is the ABI-neutral offset /
+// function now; none of these may notice. Returns 42; a failing check its
+// number (50 upward). g++ / clang agree.
+#include <functional>
+struct M { int x = 20; int y = 22; int get() const { return x + y; } int add(int k) { return x + k; } };
+struct N : M { int z = 1; };
+template<int M::* P> int rd(const M& m) { return m.*P; }
+template<int (M::* F)() const> int cl(const M& m) { return (m.*F)(); }
+template<class T, class C> T read(const C& c, T C::* p) { return c.*p; }
+template<class F> int call_on(N& n, F f) { return (n.*f)(); }
+int main() {
+    M m;
+    if (rd<&M::x>(m) + rd<&M::y>(m) != 42) return 50;
+    if (read(m, &M::y) != 22) return 51;
+    if (cl<&M::get>(m) != 42) return 52;
+    std::function<int(M&, int)> f = &M::add;
+    if (f(m, 22) != 42) return 53;
+    std::function<int(const M&)> g = &M::get;
+    N n;
+    if (g(n) != 42) return 54;
+    int N::* pz = &N::z;
+    if (n.*pz != 1) return 55;
+    int N::* px = &N::x;
+    if (n.*px != 20) return 56;
+    if (call_on(n, &M::get) != 42) return 57;
+    return 42;
+}

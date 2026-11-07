@@ -94,8 +94,10 @@ inline void common_int_shape(const ::target::TargetInfo& ti, TypePtr lt,
 }
 
 // Does `t` participate in the usual arithmetic conversions at all?
+// (A pointer to data member's carrier is an `Int` too — #2291 —, but it is
+// no arithmetic type: `member_of` says so.)
 inline bool is_arith_type(const Type* t) {
-    return t && (t->kind == TypeKind::Bool
+    return t && !t->member_of && (t->kind == TypeKind::Bool
                  || t->kind == TypeKind::Int
                  || t->kind == TypeKind::Float);
 }

@@ -1,0 +1,14 @@
+// #2300 T7c-2a — a pointer to member function whose bytes name no
+// function (`{64, 0}`): calling through it is undefined. g++ / clang jump to
+// address 64 (SIGSEGV, 139). Its `ptr` word is a code address since
+// T7c-2a, and the call traps "no function has the address 0x40".
+#include <cstddef>
+#include <cstring>
+struct S { int a = 1; int f() { return a; } };
+int main() {
+    S s;
+    int (S::*p)() = &S::f;
+    std::ptrdiff_t w[2] = {64, 0};
+    std::memcpy(&p, w, sizeof p);
+    return (s.*p)() == 1 ? 42 : 50;
+}

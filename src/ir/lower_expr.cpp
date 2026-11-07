@@ -2103,8 +2103,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         common, std::move(then_e), n);
                     else_e = promote_integral_if_needed(
                         common, std::move(else_e), n);
+                } else if (tt && et && tt != et && tt->member_of && et->member_of
+                           && tt->kind == et->kind) {
+                    // #2300 T7c-2a — [expr.cond]/7.3 + [expr.type]/4: two
+                    // pointers to member of a base and of a derived class
+                    // have the DERIVED one's as their composite type; the
+                    // arm of the base's converts (base_adjust.cpp, the
+                    // conditional's arms, [conv.mem]/2).
+                    out->type =
+                        callable_select::class_is_base_of(tt->member_of,
+                                                          et->member_of)
+                            ? et : tt;
                 } else if (then_e && then_e->kind == IrKind::NullPtrConst
-                           && et && et->kind == TypeKind::Pointer) {
+                           && et && (et->kind == TypeKind::Pointer || et->member_of)) {
                     // #1940 — [expr.cond]/7.3 + [expr.type]/4.1: the
                     // composite pointer type of a null pointer
                     // constant and a `T*` is `T*`. The `nullptr` arm

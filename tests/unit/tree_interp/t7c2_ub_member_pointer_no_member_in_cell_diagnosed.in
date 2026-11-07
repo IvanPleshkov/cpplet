@@ -1,0 +1,16 @@
+// #2300 T7c-2a — a forged pointer to data member applied to an object the
+// executor still holds as host cells (a polymorphic class, until T7d): the
+// cell form has no byte at offset 3, so the offset is mapped back to the
+// member the layout puts there — and no `int` member is at 3. Undefined
+// ([expr.mptr.oper]/4); g++ reads a misaligned `int` (50). Trapped "no
+// member of type `int` at offset 3" instead of reading some other member.
+#include <cstddef>
+#include <cstring>
+struct S { int a = 1; int b = 2; virtual ~S() {} };
+int main() {
+    S s;
+    int S::* p = &S::a;
+    std::ptrdiff_t off = 3;
+    std::memcpy(&p, &off, sizeof p);
+    return s.*p == 1 ? 42 : 50;
+}

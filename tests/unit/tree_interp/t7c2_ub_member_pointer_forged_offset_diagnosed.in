@@ -1,0 +1,16 @@
+// #2300 T7c-2a — a pointer to data member whose bytes were overwritten with
+// an offset no member of the class has, far outside the object: applying it
+// is undefined ([expr.mptr.oper]/4: it designates no member of the object).
+// g++ / clang -O0 read whatever lies 4096 bytes past `s` (a wild read). The
+// member pointer's value is its ABI offset since T7c-2a, so the access is
+// `&s + 4096` — arithmetic leaving the allocation, trapped (exit 1).
+#include <cstddef>
+#include <cstring>
+struct S { int a = 1; int b = 2; };
+int main() {
+    S s;
+    int S::* p = &S::a;
+    std::ptrdiff_t off = 4096;
+    std::memcpy(&p, &off, sizeof p);
+    return s.*p == 1 ? 42 : 50;
+}

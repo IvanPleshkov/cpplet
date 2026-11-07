@@ -149,6 +149,8 @@ bool to_bool(const Value& v) {
     if (auto* fp = std::get_if<Function*>(&v.payload))   return *fp != nullptr;
     // #2300 T7a — a byte address is never null (null is the Value* one).
     if (std::holds_alternative<GuestAddr>(v.payload))    return true;
+    // #2300 T7c-2a — [conv.bool]: a null member pointer is false.
+    if (auto* m = std::get_if<MemberPtr>(&v.payload))    return !m->is_null();
     return false;
 }
 
@@ -315,7 +317,8 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
     const GuestAddr* src_addr = std::get_if<GuestAddr>(&v.payload);
     if (to->kind == TypeKind::Bool) {           // [conv.bool]
         if (!src_float && !src_int && !src_ptr && !src_addr
-            && !std::holds_alternative<Function*>(v.payload))
+            && !std::holds_alternative<Function*>(v.payload)
+            && !std::holds_alternative<MemberPtr>(v.payload))
             return false;
         out.payload = to_bool(v);
         return true;
@@ -917,6 +920,33 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
                    const Value& r, TypePtr lt_in, TypePtr rt_in,
                    TypePtr result_type, EvalMode mode, const FailFn& fail) {
     const ::target::TargetInfo& ti = tg.info;
+    // #2300 T7c-2a — member-pointer equality ([expr.eq]/4): two null ones
+    // are equal; otherwise equal iff they designate the same member (a
+    // data member's offset; a member function and its `this` adjustment —
+    // the executor's operands are of the composite type already, the
+    // lowering converted them). The other operand of a mixed pair is the
+    // null pointer constant.
+    {
+        auto* lm = std::get_if<MemberPtr>(&l.payload);
+        auto* rm = std::get_if<MemberPtr>(&r.payload);
+        if ((lm || rm) && (op == BinOp::Eq || op == BinOp::Ne)) {
+            auto null_constant = [](const Value& v) {
+                if (std::holds_alternative<std::monostate>(v.payload)) return true;
+                auto* p = std::get_if<Value*>(&v.payload);
+                return p && !*p;
+            };
+            if ((!lm && !null_constant(l)) || (!rm && !null_constant(r)))
+                fail("internal: a member pointer compared with a value that is "
+                     "neither a member pointer nor the null pointer constant "
+                     "(#2300 T7c-2a)");
+            const MemberPtr L = lm ? *lm : MemberPtr{};
+            const MemberPtr R = rm ? *rm : MemberPtr{};
+            const bool eq = (L.is_null() && R.is_null()) || L == R;
+            Value out; out.type = result_type;
+            out.payload = (op == BinOp::Eq) ? eq : !eq;
+            return out;
+        }
+    }
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
     {
         auto* lfp = std::get_if<Function*>(&l.payload);

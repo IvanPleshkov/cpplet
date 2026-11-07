@@ -1,0 +1,119 @@
+// #2300 T7c-2a — member pointers convert between a base and a derived
+// class by the base subobject's offset ([conv.mem]/2: `T B::*` -> `T D::*`
+// adds B's offset in D to a data member's offset and to a member
+// function's `this` adjustment; [expr.static.cast]/12 is the inverse;
+// null stays null). Before T7c-2a a data member pointer was a field index
+// relative to its class's field vector and the conversion kept it, so it
+// named another member (#2329: `int D::* pdd = pd` read the wrong member;
+// `int C::* mp = &B::b` with B at a non-zero offset read 0), and a call
+// through a converted member function pointer trapped on an unadjusted
+// `this` (#2065's internal error). `&D::x` of an inherited `x` is an
+// `int B::*` ([expr.unary.op]/3) and lowered to a Placeholder. Checked: both
+// #2329 shapes; every edge the conversion takes (initialisation, an
+// argument, a return, assignment, a conditional's composite type, an
+// aggregate element, an array element, a comparison's composite type,
+// `static_cast` back); a member function pointer converted across a
+// non-zero base and back; a virtual member function still dispatched on the
+// dynamic type through a converted pointer; member pointers held by a class
+// that is not trivially copyable (still host cells until T7c-2c) applied to
+// objects in bytes and in cells. Returns 42; a failing check its number (50
+// upward). g++ / clang -m64 / -m32 agree.
+struct A { int a = 1; };
+struct B { int b = 2; int b2 = 5; int fb() { return b; } };
+struct C : A, B { int c = 3; };
+struct B0 { int x = 1; long y = 2; };
+struct D0 : B0 { int z = 3; };
+
+int C::* up(int B::* p) { return p; }
+int B::* down(int C::* p) { return static_cast<int B::*>(p); }
+int rd(const C& c, int C::* p) { return c.*p; }
+struct Hold { int C::* p; };
+
+struct V { int v0 = 7; virtual int v() { return 10; } virtual ~V() {} };
+struct W : A, V { int w = 4; int v() override { return 30; } };
+
+struct K {   // not trivially copyable: a host cell until T7c-2c
+    int C::* p = &B::b2;
+    int (C::*f)() = &B::fb;
+    K() {}
+    K(const K& o) : p(o.p), f(o.f) {}
+    ~K() {}
+};
+struct KC : C { KC() {} ~KC() {} };   // an object held as cells
+struct PU { virtual ~PU() {} union { int i; float f; }; };   // cells (T7d)
+
+int main() {
+    // #2329
+    int B0::* pd = &B0::x;
+    D0 d0;
+    if (d0.*pd != 1) return 50;
+    int D0::* pdd = pd;
+    if (d0.*pdd != 1) return 51;
+    C c;
+    c.b = 20;
+    int C::* mp = &B::b;
+    if (c.*mp != 20) return 52;
+    c.b = 2;
+    // an inherited member named through the derived class: `int B::*`
+    int C::* inh = &C::b2;
+    if (c.*inh != 5) return 53;
+    int B::* inh_b = &C::b2;
+    B& rb = c;
+    if (rb.*inh_b != 5) return 54;
+    // the edges
+    int B::* pb = &B::b2;
+    int C::* pc = pb;
+    if (c.*pc != 5) return 55;
+    if (pc != pb || !(pb == pc)) return 56;   // composite C::*
+    if (rd(c, pb) != 5) return 57;
+    if (c.*up(pb) != 5) return 58;
+    if (rb.*down(pc) != 5) return 59;
+    bool t = c.c == 3;
+    int C::* pt = t ? pb : &C::c;
+    if (c.*pt != 5) return 60;
+    Hold h{pb};
+    if (c.*h.p != 5) return 61;
+    int C::* arr[2] = {&B::b, &A::a};
+    if (c.*arr[0] != 2 || c.*arr[1] != 1) return 62;
+    pc = &B::b;
+    if (c.*pc != 2) return 63;
+    int B::* pn = nullptr;
+    int C::* pcn = pn;
+    if (pcn || static_cast<int B::*>(pcn)) return 64;
+    // member function pointers across a non-zero base
+    int (C::*pf)() = &B::fb;
+    if ((c.*pf)() != 2) return 65;
+    int (B::*pg)() = static_cast<int (B::*)()>(pf);
+    if ((rb.*pg)() != 2) return 66;
+    C* cp = &c;
+    if ((cp->*pf)() != 2) return 67;
+    int (C::*pf2)() = &B::fb;
+    if (pf != pf2) return 68;
+    // a virtual member function through a converted pointer
+    W w;
+    int (V::*pv)() = &V::v;
+    int (W::*pw)() = pv;
+    if ((w.*pw)() != 30) return 69;
+    V& rv = w;
+    if ((rv.*pv)() != 30) return 70;
+    // member pointers inside a cell class, on bytes and on cells
+    K k;
+    if (c.*k.p != 5 || (c.*k.f)() != 2) return 71;
+    K k2 = k;
+    KC kc;
+    kc.b2 = 9;
+    if (kc.*k2.p != 9 || (kc.*k2.f)() != 2) return 72;
+    k2.p = &C::c;
+    if (kc.*k2.p != 3 || k2.p == k.p) return 73;
+    // the member pointer operand named through the derived class directly
+    if (c.*(&C::b2) != 5) return 74;
+    // a union's members share an offset: the TYPE names the member (an
+    // object held as cells maps the offset back to its member)
+    PU pu;
+    pu.f = 1.5f;
+    float PU::* pfl = &PU::f;
+    if (pu.*pfl != 1.5f) return 75;
+    pu.*pfl = 2.5f;
+    if (pu.f != 2.5f) return 76;
+    return 42;
+}

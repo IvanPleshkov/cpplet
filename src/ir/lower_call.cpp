@@ -2570,12 +2570,12 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     }
 
     // #611 — `(obj.*pf)(args)` / `(ptr->*pf)(args)`: a call through a
-    // pointer to member FUNCTION. Such a pointer's runtime value IS
-    // the `Function*` a `FuncAddr` yields, so this is the ordinary
-    // indirect-call shape (`callee == nullptr`, children[0] = the
-    // function-pointer expression) with the receiver's address handed
-    // over as an explicit first argument — `int_value = 1` tells the
-    // interpreter not to seed a `this` of its own.
+    // pointer to member FUNCTION: the indirect-call shape (`callee ==
+    // nullptr`, children[0] = the member pointer expression) with the
+    // receiver's address handed over as an explicit first argument —
+    // `int_value = 1` tells the interpreter not to seed a `this` of its
+    // own, and to add the member pointer's `this` adjustment to it (#2300
+    // T7c-2a: the value is a `MemberPtr`, `{function, adjustment}`).
     {
         const Node* pm_callee = &callee;
         while (pm_callee->kind == NodeKind::ParenExpr

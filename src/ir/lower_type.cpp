@@ -850,18 +850,17 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             //    uses, with the implicit `this` parameter spelled out
             //    first so `lower_call_args`' indirect param-type walk
             //    lines up with the `Function*` a `FuncAddr` yields;
-            //  * pointer to DATA member → a +1-biased index into the
-            //    owning class's flattened field vector (`0` is the
-            //    null member pointer), which is what
-            //    `IrKind::MemberPtrAccess` consumes, carried in the
-            //    target's `ptrdiff_t` kind.
+            //  * pointer to DATA member → the target's `ptrdiff_t`
+            //    kind; its value is the member's byte offset (#2300
+            //    T7c-2a: a `MemberPtr`, `IrKind::MemberPtrAccess`
+            //    consumes it).
             // Both carriers are DECORATED with the class (and a data
             // member pointer with the member's type): a pointer to member
             // is a type of its own, and its size and alignment are the
             // C++ ABI's `member_pointer_rep` — Itanium's `{ptr, adj}` is
-            // two words (#2291), not one function pointer. The carriers
-            // and the encoding are the executor's until T7 (design §4,
-            // §6).
+            // two words (#2291), not one function pointer. The bytes are
+            // the ABI's encoding (`CXXABI::encode_member_pointer`, #2300
+            // T7c-2a).
             if (t.children.size() < 2) return nullptr;
             const Node& pointee = *t.children[0];
             Class* cls = class_for_qualifier(*t.children[1]);

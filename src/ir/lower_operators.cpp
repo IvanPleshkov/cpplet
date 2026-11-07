@@ -2670,35 +2670,6 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         return placeholder(n, "comparison of two class operands with no "
                               "viable operator");
     }
-    // #611 — `mp == nullptr` / `mp != nullptr` on a pointer to DATA
-    // member. That carrier is an integer index biased so 0 is the null
-    // one, and the interpreter's mixed pointer/non-pointer compare
-    // reads any non-pointer payload as a null pointer — so a live index
-    // would compare EQUAL to `nullptr`. Turn the literal into the
-    // integer null instead, and the ordinary integer compare is right.
-    if (op == BinOp::Eq || op == BinOp::Ne) {
-        auto null_to_zero_index = [&](IrNodePtr& lit, const IrNodePtr& other,
-                                      const Node& other_ast) {
-            if (!lit || lit->kind != IrKind::NullPtrConst) return;
-            if (!other || !other->type || other->type->kind != TypeKind::Int)
-                return;
-            const Node* mpt = nullptr;
-            NodePtr mpt_owner = member_pointer_type_of(other_ast, mpt);
-            if (!mpt || mpt->children[0]->kind == NodeKind::FunctionType)
-                return;
-            auto zero = make_node(IrKind::IntConst, n);
-            zero->int_value = 0;
-            // The null data member pointer, of the other operand's
-            // pointer-to-member type (#2291; its carrier is lower_type.cpp's
-            // MemberPointerType arm, `ptrdiff_t`).
-            zero->type = other->type->member_of
-                             ? other->type
-                             : module_->types.int_t(module_->target.info.ptrdiff_type);
-            lit = std::move(zero);
-        };
-        null_to_zero_index(lhs_lo, rhs_lo, *n.children[1]);
-        null_to_zero_index(rhs_lo, lhs_lo, *n.children[0]);
-    }
     out->children.push_back(to_rvalue(std::move(lhs_lo)));
     out->children.push_back(to_rvalue(std::move(rhs_lo)));
     // C5 of #1051, and the whole of #1008. `target` was null, so what
@@ -2841,13 +2812,20 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
 IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (n.children.empty()) return placeholder(n, "unary-op missing operand");
     // `&C::m` where `m` is a non-static DATA member — a pointer-to-data
-    // -member literal, not an address ([expr.unary.op]/4). Its value is
-    // the member's index in `C`'s field vector (#611). This has to run
+    // -member literal, not an address ([expr.unary.op]/4). This has to run
     // BEFORE the operand is lowered: `C::m` on its own is not an
     // expression, and lowering it yields a Placeholder. The member-
     // FUNCTION spelling needs nothing here — `C::f` already lowers to a
     // `FuncAddr`, which the `AddrOf`-of-`FuncAddr` fold below returns
     // unchanged.
+    //
+    // #2300 T7c-2a — its value is the member's BYTE OFFSET in the class
+    // that DECLARES it (the target's layout, `field_byte_offset`), and its
+    // type a pointer to member of that class: [expr.unary.op]/3 makes
+    // `&D::x` of an `x` inherited from `B` an `int B::*` (it lowered to a
+    // Placeholder). The conversion to `int D::*` where one is wanted is
+    // base_adjust's ([conv.mem]/2). The executor's carrier is the
+    // ABI-neutral `MemberPtr` the IntConst evaluates to.
     if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp
         && n.children[0]
         && n.children[0]->kind == NodeKind::QualifiedName
@@ -2858,30 +2836,33 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         std::vector<std::size_t> path;
         bool ambiguous = false;
         if (cls && find_field(cls, member.text, path, ambiguous)
-            && !ambiguous) {
-            // A member inherited from a base sits one level down in the
-            // layout, so its position is a PATH, not an index — the
-            // one-integer encoding can't carry it. Fall through and let
-            // the Placeholder say so rather than pointing at the wrong
-            // field.
-            if (path.size() == 1) {
+            && !ambiguous && !path.empty()) {
+            // Walk down to the declaring class: every step but the last is
+            // a base subobject slot.
+            Class* decl = cls;
+            for (std::size_t k = 0; decl && k + 1 < path.size(); ++k) {
+                TypePtr bt = path[k] < decl->fields.size()
+                                 ? decl->fields[path[k]].type : nullptr;
+                decl = bt && bt->kind == TypeKind::Struct ? bt->class_def : nullptr;
+            }
+            const std::size_t idx = path.back();
+            if (decl && idx < decl->fields.size()) {
+                TypePtr mt = decl->fields[idx].type;
+                const std::int64_t off =
+                    field_byte_offset(module_->target, decl, idx);
+                if (!mt || off < 0)
+                    return placeholder(n, "pointer to data member of a class "
+                                          "with no layout");
+                if (decl->fields[idx].bit_width >= 0)
+                    return placeholder(n, "pointer to a bit-field member "
+                                          "([expr.unary.op]/4: ill-formed)");
                 auto out = make_node(IrKind::IntConst, n);
-                // Biased by one so that ZERO means "null member
-                // pointer" — a null `int C::*` has to test false and
-                // `&C::<first member>` has to test true, and both are
-                // spelled `if (pm)` ([conv.bool]). `nullptr` is a
-                // Value*-payload null, which `to_int` also flattens
-                // to 0, so the two spellings agree.
-                out->int_value = static_cast<std::int64_t>(path[0]) + 1;
-                // Its type is the pointer to member `T C::*` (#2291): the
-                // member-pointer carrier (lower_type.cpp's
-                // MemberPointerType arm — the target's `ptrdiff_t`)
-                // decorated with the class and the member's type.
-                TypePtr mt = cls->fields[path[0]].type;
-                out->type =
-                    mt ? module_->types.data_member_pointer_t(
-                             module_->target.info.ptrdiff_type, cls, mt)
-                       : module_->types.int_t(module_->target.info.ptrdiff_type);
+                out->int_value = off;
+                // Its type is the pointer to member `T B::*` (#2291): the
+                // carrier kind decorated with the class and the member's
+                // type (lower_type.cpp's MemberPointerType arm).
+                out->type = module_->types.data_member_pointer_t(
+                    module_->target.info.ptrdiff_type, decl, mt);
                 return out;
             }
         }

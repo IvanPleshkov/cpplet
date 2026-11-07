@@ -1747,6 +1747,7 @@ private:
             static_cast<std::uint64_t>(type_byte_align(module_->target, t));
         GuestAddr g = gmem().allocate(s, a, kind, t);
         gmem().fill(g, 0, s, boom_fail());
+        gmem().null_member_ptrs(g, t, false, boom_fail());   // #2300 T7c-2a
         return g;
     }
     // A function-local `static` in bytes: its own static block, zeroed on
@@ -1838,6 +1839,12 @@ private:
         shared_->global_block =
             gmem().allocate(off, al, mem::BlockKind::Static, nullptr);
         gmem().fill(shared_->global_block, 0, off, boom_fail());
+        // #2300 T7c-2a — zero-initialisation's null member pointers.
+        for (const auto& [g, goff] : shared_->global_off) {
+            GuestAddr ga = shared_->global_block;
+            ga.addr += goff;
+            gmem().null_member_ptrs(ga, g->type, false, boom_fail());
+        }
     }
     // The place of a namespace-scope variable in bytes, initialised on
     // first use exactly as `global_slot` does a cell.
@@ -2124,7 +2131,10 @@ private:
 
     Value scalar_default(TypePtr t) {
         Value v; v.type = t;
-        if (t && t->kind == TypeKind::Bool)       v.payload = false;
+        // #2300 T7c-2a — a pointer to member's zero is its null value
+        // ([dcl.init.general]/6.1).
+        if (t && t->member_of)                    v.payload = MemberPtr{};
+        else if (t && t->kind == TypeKind::Bool)  v.payload = false;
         // #2300 T5 — a floating zero in the type's own format (an
         // unimplemented format is refused, never a host double).
         else if (t && t->kind == TypeKind::Float)
@@ -2382,7 +2392,7 @@ private:
                 && c->field_init_ast[i] && f.bit_width < 0) {
                 const std::int64_t fs = type_byte_size(module_->target, f.type);
                 if (fs > 0)
-                    gmem().fill(fg, 0, static_cast<std::uint64_t>(fs), boom_fail());
+                    gmem().zero(f.type, fg, boom_fail());
                 init_bytes_nsdmi(fg, f.type, mode);
                 continue;
             }
@@ -2414,7 +2424,7 @@ private:
                             bool value_init) {
         const std::uint64_t n =
             static_cast<std::uint64_t>(type_byte_size(module_->target, t));
-        if (value_init) gmem().fill(g, 0, n, boom_fail());
+        if (value_init) gmem().zero(t, g, boom_fail());
         else gmem().uninit(g, n, boom_fail());
         init_bytes_nsdmi(g, t, mode);
     }
@@ -2447,11 +2457,60 @@ private:
     // read in ITS shape (#2293, #2325). `bitcast` (`__builtin_bit_cast`,
     // a union member read) reinterprets the object representation
     // instead of converting the value.
+    // #2300 T7c-2a — the member pointer a value of pointer-to-member type
+    // `t` holds (docs/design/interp-byte-heap.md §3 T7c-2a): a `MemberPtr`
+    // as it is; the null pointer constant (`nullptr`, a value-less
+    // register) as the null member pointer ([conv.mem]/1); a member
+    // function's `Function*` / code address (a function pointer value the
+    // lowering typed as the member's) as that function with no
+    // adjustment. Anything else — an integer above all, the #611 field
+    // index carrier — is a producer this landing missed: loud.
+    MemberPtr member_ptr_value(const Value& v, TypePtr t) {
+        if (const MemberPtr* m = std::get_if<MemberPtr>(&v.payload)) return *m;
+        if (std::holds_alternative<std::monostate>(v.payload)) return MemberPtr{};
+        if (Value* const* p = std::get_if<Value*>(&v.payload); p && !*p)
+            return MemberPtr{};
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        const bool fn = t && t->kind == TypeKind::Pointer;
+        if (fn) {
+            if (Function* const* f = std::get_if<Function*>(&v.payload))
+                return *f ? MemberPtr{0, gmem().code_address(*f)} : MemberPtr{};
+            if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload))
+                return MemberPtr{0, g->addr};
+        }
+        boom("internal: a value of pointer-to-member type `" + render_type_or_unknown(t)
+             + "` holds no member pointer (#2300 T7c-2a)");
+        return MemberPtr{};
+    }
+
     Value convert(const Value& v, TypePtr t, bool bitcast = false,
                   TypePtr from = nullptr) {
         Value out; out.type = t;
         if (!t) { out = v; out.type = t; return out; }
         const FailFn& fail = boom_fail();
+        // #2300 T7c-2a — `__builtin_bit_cast` to or from a pointer to
+        // member: its object representation is the ABI's (the codec).
+        if (bitcast && ((t->member_of && from && !from->member_of)
+                        || (from && from->member_of && !t->member_of))) {
+            TypePtr ft = from;
+            while (ft && ft->kind == TypeKind::Reference) ft = ft->pointee;
+            const std::int64_t sz = type_byte_size(module_->target, t);
+            if (!ft || sz <= 0 || sz != type_byte_size(module_->target, ft)
+                || !GuestMemory::scalar_repr(ft) || !GuestMemory::scalar_repr(t))
+                boom("__builtin_bit_cast between types of different sizes");
+            mem::Block sb = gmem().scratch(static_cast<std::uint64_t>(sz));
+            gmem().encode(sb, 0, ft, v, fail);
+            Value r = gmem().decode(sb, 0, t, fail);
+            gmem().drop_scratch(sb);
+            return r;
+        }
+        // #2300 T7c-2a — to a pointer to member: the same value ([conv.mem],
+        // `reinterpret_cast` between two of them, [expr.reinterpret.cast]/10:
+        // the base adjustments are their own `Convert`s).
+        if (t->member_of) {
+            out.payload = member_ptr_value(v, t);
+            return out;
+        }
         if (bitcast && from && from->kind == TypeKind::Float) {
             // #2300 T5 — the object representation is the VALUE of the
             // source's type: a `double` carrying excess precision (an
@@ -4707,6 +4766,7 @@ private:
                 static_cast<std::uint64_t>(type_byte_size(module_->target, n.type));
             mem::Block sb = gmem().scratch(sz);
             gmem().encode_cells(sb, 0, n.type, v, fail);
+            gmem().null_member_ptrs(sb, 0, n.type, true, fail);   // #2300 T7c-2a
             gmem().zero_uninit_block(sb, 0, sz);
             Value out;
             out.type = n.type;
@@ -5584,7 +5644,15 @@ private:
                                      array ? mem::BlockKind::HeapArray
                                            : mem::BlockKind::Heap,
                                      t);
-        if (value_init) gmem().fill(g, 0, es * count, boom_fail());
+        if (value_init) {
+            gmem().fill(g, 0, es * count, boom_fail());
+            if (gmem().has_nonzero_null(t))   // #2300 T7c-2a
+                for (std::uint64_t i = 0; i < count; ++i) {
+                    GuestAddr e = g;
+                    e.addr += i * es;
+                    gmem().null_member_ptrs(e, t, false, boom_fail());
+                }
+        }
         if (heap_stats_enabled()) {
             ++shared_->stat_blocks_allocated;
             shared_->stat_byte_blocks += 1;
@@ -6044,10 +6112,20 @@ private:
                         // that names no such base leaves it); a null
                         // pointer stays null; a host-cell pointer is
                         // relabelled (cells keep the lazy remap).
-                        if (auto* g = std::get_if<GuestAddr>(&reg_.payload)) {
-                            const std::int64_t d = c.idx == 2
-                                ? static_cast<std::int64_t>(c.base_idx)
-                                : -static_cast<std::int64_t>(c.base_idx);
+                        const std::int64_t d = c.idx == 2
+                            ? static_cast<std::int64_t>(c.base_idx)
+                            : -static_cast<std::int64_t>(c.base_idx);
+                        if (c.type && c.type->member_of) {
+                            // #2300 T7c-2a — [conv.mem]/2 and its static_cast
+                            // inverse: a member pointer moves by the base
+                            // subobject's offset (a data member's offset, a
+                            // member function's `this` adjustment); null
+                            // stays null.
+                            MemberPtr m = member_ptr_value(reg_, c.type);
+                            if (!m.is_null()) m.delta += d;
+                            reg_.clear_meta();
+                            reg_.payload = m;
+                        } else if (auto* g = std::get_if<GuestAddr>(&reg_.payload)) {
                             GuestAddr a = *g;
                             gmem().check_arith(a, d, 1, "derived-to-base conversion", fail);
                             a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(d));
@@ -6249,8 +6327,8 @@ private:
                     break;
                 case Ctrl::KMemPtrIdx: {
                     // #611 — the member-pointer operand has been
-                    // evaluated (an index); now evaluate the object as
-                    // a place and index it.
+                    // evaluated (its offset, #2300 T7c-2a); now evaluate
+                    // the object as a place and enter the member.
                     Ctrl kb = mk(Ctrl::KMemPtrBase);
                     kb.node = c.node; kb.held = reg_;
                     push(std::move(kb));
@@ -6258,33 +6336,40 @@ private:
                     break;
                 }
                 case Ctrl::KMemPtrBase: {
-                    // The member-pointer value is the field index
-                    // biased by one, so 0 is the null member pointer
-                    // (`to_int` also flattens a `nullptr` payload to
-                    // 0) — dereferencing it is undefined
-                    // ([expr.mptr.oper]/4), so trap loudly.
-                    const std::int64_t idx = to_int(c.held);
-                    if (idx <= 0)
+                    // #2300 T7c-2a — the member a pointer to data member
+                    // designates is at its byte offset in the object of
+                    // the pointer's class (`class_ref`). A null one is
+                    // undefined to apply ([expr.mptr.oper]/4: no member).
+                    const IrNode& mn = *c.node;
+                    const MemberPtr m = member_ptr_value(
+                        c.held, mn.children.size() > 1 && mn.children[1]
+                                    ? mn.children[1]->type : nullptr);
+                    if (m.is_null())
                         boom("access through a null pointer to member");
-                    // #2300 T7c — a pointer to a member of a BASE applied
-                    // to an object of a derived class in bytes
-                    // ([expr.mptr.oper]/4): the member is in the base
-                    // subobject, at its offset (the field-index carrier
-                    // names the base's layout; its ABI encoding is T7c-2).
-                    if (reg_place_.bytes && c.node->class_ref && reg_place_.btype()
-                        && reg_place_.btype()->kind == TypeKind::Struct
-                        && reg_place_.btype()->class_def != c.node->class_ref) {
-                        std::int64_t off = 0;
-                        if (base_subobject_offset(module_->target,
-                                                  reg_place_.btype()->class_def,
-                                                  c.node->class_ref, off)) {
-                            GuestAddr g = reg_place_.gaddr();
-                            g.addr += static_cast<std::uint64_t>(off);
-                            reg_place_ = byte_place(g, struct_type_of(c.node->class_ref));
+                    TypePtr mt = mn.type;
+                    while (mt && mt->kind == TypeKind::Reference) mt = mt->pointee;
+                    CPPLET_REJECT_ONE_PAST(reg_place_, "member access");
+                    if (reg_place_.bytes) {
+                        // The object is converted to the pointer's class
+                        // first (a member pointer of a base applied to a
+                        // derived object: the base subobject).
+                        GuestAddr g = reg_place_.gaddr();
+                        TypePtr ot = reg_place_.btype();
+                        while (ot && ot->kind == TypeKind::Reference) ot = ot->pointee;
+                        if (mn.class_ref && ot && ot->kind == TypeKind::Struct
+                            && ot->class_def != mn.class_ref) {
+                            std::int64_t off = 0;
+                            if (base_subobject_offset(module_->target, ot->class_def,
+                                                      mn.class_ref, off))
+                                g.addr += static_cast<std::uint64_t>(off);
                         }
+                        gmem().check_arith(g, m.delta, 1, "pointer-to-member access",
+                                           fail);
+                        g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(m.delta));
+                        reg_place_ = byte_place(g, mt);
+                        break;
                     }
-                    enter_field_place(*c.node,
-                                      static_cast<std::size_t>(idx - 1));
+                    enter_member_at_offset(mn, m.delta, mt);
                     break;
                 }
                 case Ctrl::KSubIndex: {
@@ -7361,6 +7446,35 @@ private:
                     break;
                 case Ctrl::KCallTarget: {
                     const Function* callee = nullptr;
+                    // #2300 T7c-2a — a call through a pointer to member
+                    // function: `{function, this adjustment}`.
+                    const bool via_pm = c.node && c.node->int_value == 1
+                                        && c.node->children.size() > 0
+                                        && c.node->children[0]
+                                        && c.node->children[0]->type
+                                        && c.node->children[0]->type->member_of;
+                    MemberPtr pm;
+                    if (via_pm) {
+                        pm = member_ptr_value(reg_, c.node->children[0]->type);
+                        if (pm.is_null())
+                            boom("call through a null pointer to member function");
+                        if (pm.word & 1)
+                            // The Itanium virtual form (1 + a vtable slot's
+                            // offset): no executor makes one before T7d, so
+                            // these bytes were not made by `&C::f`.
+                            boom("call through an invalid pointer to member "
+                                 "function: its bytes name a virtual function's "
+                                 "vtable slot (" + hex_u64(pm.word - 1)
+                                 + "), and no vtable exists (T7d)");
+                        callee = gmem().function_at(pm.word);
+                        if (!callee)
+                            boom("call through an invalid pointer to member "
+                                 "function: no function has the address "
+                                 + hex_u64(pm.word));
+                        std::vector<Value> seed;
+                        start_call(*c.node, callee, std::move(seed), &pm);
+                        break;
+                    }
                     if (auto* g = std::get_if<GuestAddr>(&reg_.payload)) {
                         // #2300 T7a — a function pointer is an address in
                         // the code region; one that names no function (an
@@ -7371,6 +7485,12 @@ private:
                                  "no function has the address "
                                  + hex_u64(g->addr));
                     } else {
+                        if (std::holds_alternative<MemberPtr>(reg_.payload))
+                            // `f(args...)` with `f` a pointer to member is
+                            // ill-formed; std::invoke's [func.invoke] arms
+                            // for one are #780's (std/functional).
+                            boom("a pointer to member called as a function "
+                                 "(std::invoke of a member pointer: #780)");
                         auto* fp = std::get_if<Function*>(&reg_.payload);
                         if (!fp || !*fp) boom("indirect call through null fn-ptr");
                         callee = *fp;
@@ -7586,9 +7706,13 @@ private:
                 case Ctrl::KZeroFill:
                     // The bytes no initialiser has written become zero;
                     // a cell object is zero already.
-                    if (reg_place_.bytes && !reg_place_.bit_width && reg_place_.btype())
+                    if (reg_place_.bytes && !reg_place_.bit_width && reg_place_.btype()) {
+                        // #2300 T7c-2a — a member pointer's zero is its null.
+                        gmem().null_member_ptrs(reg_place_.gaddr(), reg_place_.btype(),
+                                                true, fail);
                         gmem().zero_uninit(reg_place_.gaddr(),
                                            gmem().data_size(reg_place_.btype()), fail);
+                    }
                     break;
                 case Ctrl::KEndLifetime:
                     // #2300 T7c — the destructor returned: the object's
@@ -8112,6 +8236,69 @@ private:
         if (!reg_place_.bytes) reg_place_.view = view;
     }
 
+    // #2300 T7c-2a — the member of class `c` a pointer to data member of
+    // byte offset `off` and member type `mt` designates, as a path of
+    // field indices: an own member at exactly that offset and of that type
+    // (a union's members share an offset: the type tells them apart), else
+    // one inside the non-virtual base subobject whose bytes hold the
+    // offset ([conv.mem]/2 moves a base member's offset into the derived
+    // class). False when no member is there — bytes no `&C::m` made.
+    bool member_path_at(const Class* c, std::int64_t off, TypePtr mt,
+                        std::vector<std::size_t>& path) {
+        if (!c) return false;
+        const std::size_t nvb = c->virtual_subobjects.size();
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            const bool own = i >= c->field_origin.size() || c->field_origin[i] == c;
+            if (!own || c->fields[i].bit_width >= 0 || c->fields[i].type != mt)
+                continue;
+            if (field_byte_offset(module_->target, c, i) == off) {
+                path.push_back(i);
+                return true;
+            }
+        }
+        for (std::size_t i = nvb; i < c->fields.size(); ++i) {
+            const bool own = i >= c->field_origin.size() || c->field_origin[i] == c;
+            TypePtr ft = c->fields[i].type;
+            if (own || !ft || ft->kind != TypeKind::Struct
+                || ft->class_def != c->field_origin[i])
+                continue;
+            const std::int64_t fo = field_byte_offset(module_->target, c, i);
+            const std::int64_t sz = type_byte_size(module_->target, ft);
+            if (fo < 0 || off < fo || off >= fo + std::max<std::int64_t>(sz, 1))
+                continue;
+            path.push_back(i);
+            if (member_path_at(ft->class_def, off - fo, mt, path)) return true;
+            path.pop_back();
+        }
+        return false;
+    }
+    // The member a pointer to data member designates in the CELL object at
+    // `reg_place_` (a class still held as cells, until T7c-2c / T7d): the
+    // byte offset mapped back to its field path by the layout, then
+    // entered field by field exactly as a FieldAccess would (the receiver's
+    // base remap, a union's representative slot).
+    void enter_member_at_offset(const IrNode& mn, std::int64_t off, TypePtr mt) {
+        std::vector<std::size_t> path;
+        if (!mn.class_ref || !member_path_at(mn.class_ref, off, mt, path))
+            boom("access through an invalid pointer to member: no member of type `"
+                 + render_type_or_unknown(mt) + "` at offset " + std::to_string(off)
+                 + " of " + (mn.class_ref ? std::string(mn.class_ref->name)
+                                          : std::string("<class>"))
+                 + loc_suffix(mn));
+        const Class* cur = mn.class_ref;
+        for (std::size_t step : path) {
+            IrNode fa;
+            fa.kind = IrKind::FieldAccess;
+            fa.class_ref = const_cast<Class*>(cur);
+            fa.type = cur->fields[step].type;
+            fa.start_loc = mn.start_loc;
+            fa.tu_index = mn.tu_index;
+            enter_field_place(fa, step);
+            TypePtr ft = cur->fields[step].type;
+            cur = ft && ft->kind == TypeKind::Struct ? ft->class_def : nullptr;
+        }
+    }
+
     // #2300 T7c — a member or base subobject of a class object in bytes:
     // `object + field_byte_offset` (docs/design/interp-byte-heap.md §1.7).
     // A union member sits at its own offset (the overlap is real, #2347);
@@ -8306,20 +8493,46 @@ private:
 
     // Begin a call with the resolved callee and any seed args (e.g. a null
     // `this` for captureless-lambda fn-ptrs). 0 real args → enter directly.
+    // `pm`: the pointer to member function a `(o.*pf)(...)` calls
+    // through (#2300 T7c-2a) — its `this` adjustment is applied to the
+    // first argument, the object, once it is evaluated.
     void start_call(const IrNode& n, const Function* callee,
-                    std::vector<Value> seed) {
+                    std::vector<Value> seed, const MemberPtr* pm = nullptr) {
         if (arg_count(n) == 0) {
             if (!lends_.empty()) arm_call_lend(n);   // #2097
             enter_function(*callee, seed, !n.ctor_subobject_call);
             return;
         }
         Ctrl k = mk(Ctrl::KCallArg); k.node = &n; k.callee = callee;
+        if (pm) k.held.payload = *pm;
         k.idx = 0; k.args = std::move(seed);
         push(std::move(k));
         push(ev(arg_node(n, 0)));
     }
 
     void kont_call_arg(Ctrl c) {
+        if (c.idx == 0) {
+            if (const MemberPtr* pm = std::get_if<MemberPtr>(&c.held.payload)) {
+                // #2300 T7c-2a — `this` of a call through a pointer to
+                // member function is the object's address plus the
+                // pointer's adjustment (Itanium `adj`: the base subobject
+                // the function's class is, [conv.mem]/2). A host-cell
+                // object keeps its pointer: the cell's lazy base remap
+                // finds the subobject (cells, until T7c-2c / T7d).
+                if (auto* g = std::get_if<GuestAddr>(&reg_.payload)) {
+                    GuestAddr a = *g;
+                    gmem().check_arith(a, pm->delta, 1,
+                                       "member function pointer adjustment",
+                                       boom_fail());
+                    a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(pm->delta));
+                    reg_.payload = a;
+                    // It is a pointer to the function's class now.
+                    if (c.callee && !c.callee->params.empty() && c.callee->params[0]
+                        && c.callee->params[0]->name == "this")
+                        reg_.type = c.callee->params[0]->type;
+                }
+            }
+        }
         c.args.push_back(reg_);
         if (c.idx + 1 < arg_count(*c.node)) {
             std::size_t next = c.idx + 1;
@@ -8658,11 +8871,7 @@ private:
                     // padding uninitialised (#2300 T7c review r1).
                     mark_indeterminate(bp);   // a new object (a loop's next pass)
                     if (!n.children.empty()) {
-                        gmem().fill(bp.gaddr(),
-                                    0,
-                                    static_cast<std::uint64_t>(type_byte_size(
-                                        module_->target, bp.btype())),
-                                    boom_fail());
+                        gmem().zero(bp.btype(), bp.gaddr(), boom_fail());
                     } else if (n.bool_value) {
                         gmem().zero_members(bp.gaddr(), bp.btype(), boom_fail());
                     }
@@ -8835,6 +9044,13 @@ private:
             case IrKind::Throw:      begin_throw(n); return;
             // #2300 T5 — a literal's bits as a value of its kind.
             case IrKind::IntConst:
+                if (n.type && n.type->member_of) {
+                    // #2300 T7c-2a — `&C::m`: the data member's byte offset.
+                    reg_.type = n.type;
+                    reg_.clear_meta();
+                    reg_.payload = MemberPtr{n.int_value, MemberPtr::kData};
+                    return;
+                }
                 if (n.type && (n.type->kind == TypeKind::Int
                                || n.type->kind == TypeKind::Bool)) {
                     reg_ = make_int_value(tinfo(), n.type,
@@ -9153,6 +9369,14 @@ private:
             case IrKind::StringConst: reg_ = eval_string_const(n); return;
             case IrKind::FuncAddr:
                 if (!n.callee) boom("FuncAddr with null callee");
+                if (n.type && n.type->member_of) {
+                    // #2300 T7c-2a — `&C::f`: the member function's code
+                    // address, no `this` adjustment.
+                    reg_.type = n.type;
+                    reg_.clear_meta();
+                    reg_.payload = MemberPtr{0, gmem().code_address(n.callee)};
+                    return;
+                }
                 reg_.type = n.type; reg_.payload = n.callee; return;
             case IrKind::VirtualCall: {
                 if (!n.callee) boom("virtual-call with null static callee");
@@ -9250,8 +9474,8 @@ private:
                 push(std::move(k)); push(evp(n.children[0].get())); return;
             }
             case IrKind::MemberPtrAccess: {
-                // #611 — index first (children[1] is the member-pointer
-                // value), object second, mirroring `Subscript`.
+                // #611 — the member pointer first (children[1]), the
+                // object second, mirroring `Subscript`.
                 Ctrl k = mk(Ctrl::KMemPtrIdx); k.node = &n;
                 push(std::move(k)); push(ev(n.children[1].get())); return;
             }

@@ -17,11 +17,11 @@
 // implementation, never a subclass per triple.
 //
 // Only the questions that have a caller exist here (§4, last paragraph):
-// the record layout and the member-pointer representation. The vtable
-// layout, the member-pointer encoding, the array cookie, class passing
-// and the type_info model are designed in §4 and declared with their
-// first consumer (T7 and later) — no unimplemented virtual lands ahead
-// of it.
+// the record layout, the member-pointer representation and (#2300
+// T7c-2a, the executor's member pointers) the member-pointer encoding.
+// The vtable layout, the array cookie, class passing and the type_info
+// model are designed in §4 and declared with their first consumer (T7
+// and later) — no unimplemented virtual lands ahead of it.
 //
 // Like the rest of src/target/, nothing here includes anything else from
 // src/ and nothing here uses what cpplet cannot itself compile.
@@ -33,6 +33,33 @@ struct RecordLayout;
 // A pointer to member names a data member or a member function; the two
 // have nothing in common in any ABI ([basic.compound]/1.8).
 enum class MemberKind : std::uint8_t { Data, Function };
+
+// #2300 T7c-2a — the VALUE of a pointer to member, decoded: what it names,
+// in terms no ABI owns (docs/design/interp-byte-heap.md §3 T7c-2a; the
+// design's `MemberPtrValue`, target-abi.md §4). An ABI turns it into the
+// bytes of `member_pointer_rep(kind).size` and back
+// (`CXXABI::encode_member_pointer` / `decode_member_pointer`); nobody
+// else knows those bytes.
+//
+// - `Null`: the null member pointer of either kind ([conv.mem]/1).
+// - `Data`: a pointer to data member; `offset` is the member's byte
+//   offset in the class the pointer's type names ([conv.mem]/2 moves it
+//   by a base subobject's offset).
+// - `Function`: a pointer to a non-virtual member function; `code` is
+//   the function's address in the code space (never 0), `adjustment` the
+//   bytes added to the object's address to form `this`.
+// - `Virtual`: a pointer to a VIRTUAL member function: `vtable_offset`
+//   is the byte offset of its slot from the vtable's address point, and
+//   `adjustment` as above. Designed for T7d (the vtables); no executor
+//   produces it before then, and an ABI may refuse to encode it.
+struct MemberPointer {
+    enum class Form : std::uint8_t { Null, Data, Function, Virtual };
+    Form form = Form::Null;
+    std::int64_t offset = 0;
+    std::uint64_t code = 0;
+    std::int64_t vtable_offset = 0;
+    std::int64_t adjustment = 0;
+};
 
 // The neutral description of a member's type, as far as layout needs it.
 // Built by BOTH callers — the AST (constant evaluation: constraint.cpp's
@@ -221,6 +248,24 @@ public:
     // pointers depend on the class's inheritance model, adds it with its
     // description (design §4).
     virtual ScalarRep member_pointer_rep(MemberKind kind) const = 0;
+
+    // #2300 T7c-2a — the object representation of a pointer to member:
+    // `encode_member_pointer` writes exactly `member_pointer_rep(kind).
+    // size` bytes at `out` in the target's byte order; false when this ABI
+    // cannot encode the value yet (the Itanium Virtual form before T7d) or
+    // the form does not fit the kind (nothing is written then).
+    // `decode_member_pointer` reads them back; false when the bytes are no
+    // value of that kind. A data member pointer never decodes as a
+    // function and vice versa: the kind is the caller's static type.
+    virtual bool encode_member_pointer(MemberKind kind, const MemberPointer& v,
+                                       std::uint8_t* out) const = 0;
+    virtual bool decode_member_pointer(MemberKind kind, const std::uint8_t* in,
+                                       MemberPointer& out) const = 0;
+    // Whether the null member pointer of `kind` is all-zero bytes, i.e.
+    // whether zero-initialisation ([dcl.init.general]/6.1: a member pointer
+    // is initialised to its null value) may write zeros. Itanium: false for
+    // a data member pointer (null is −1), true for a function's.
+    virtual bool member_pointer_null_is_zero(MemberKind kind) const = 0;
 };
 
 // The Itanium C++ ABI (itanium-cxx-abi.github.io/cxx-abi/abi.html), the
@@ -236,6 +281,11 @@ public:
 
     RecordLayout layout(const RecordShape& shape) const override;
     ScalarRep member_pointer_rep(MemberKind kind) const override;
+    bool encode_member_pointer(MemberKind kind, const MemberPointer& v,
+                               std::uint8_t* out) const override;
+    bool decode_member_pointer(MemberKind kind, const std::uint8_t* in,
+                               MemberPointer& out) const override;
+    bool member_pointer_null_is_zero(MemberKind kind) const override;
 
 private:
     const TargetInfo& info_;
