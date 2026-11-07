@@ -1,0 +1,46 @@
+#include <unordered_set>
+#include <utility>
+struct Key {
+    int v;
+    explicit Key(int x) : v(x) {}
+    Key(const Key& o) : v(o.v) {}
+    Key(Key&& o) : v(o.v) { o.v = -1; }
+    Key& operator=(const Key&) = delete;
+    bool operator==(const Key& o) const { return v == o.v; }
+};
+struct Hash { unsigned long operator()(const Key& k) const { return k.v; } };
+struct NA {
+    int v;
+    explicit NA(int x) : v(x) {}
+    NA(const NA&) = default;
+    NA& operator=(const NA&) = delete;
+    bool operator==(const NA& o) const { return v == o.v; }
+};
+struct NAHash { unsigned long operator()(const NA& k) const { return k.v; } };
+int main() {
+    std::unordered_set<Key, Hash> s;
+    Key source(17);
+    auto first = s.insert(source);
+    if (!first.second || first.first->v != 17 || source.v != 17) return 1;
+    Key moved(19);
+    auto second = s.insert(std::move(moved));
+    if (!second.second || second.first->v != 19 || moved.v != -1) return 2;
+    Key duplicate(17);
+    if (s.insert(std::move(duplicate)).second || duplicate.v != 17) return 3;
+    for (int i = 0; i < 40; ++i) {
+        auto r = s.insert(Key(i));
+        if (r.first->v != i) return 4;
+    }
+    if (s.size() != 40 || source.v != 17) return 5;
+    std::unordered_multiset<Key, Hash> m;
+    m.insert(source);
+    m.insert(Key(17));
+    if (m.count(source) != 2) return 6;
+    std::unordered_set<NA, NAHash> original;
+    NA na(42); original.insert(na);
+    if(original.begin()->v!=42) return 7;
+    std::unordered_multiset<NA, NAHash> multiple;
+    multiple.insert(na); multiple.insert(NA(42));
+    if(multiple.count(na)!=2) return 8;
+    return 42;
+}

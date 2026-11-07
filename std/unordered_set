@@ -17,6 +17,8 @@ template<class Key>
 struct __uset_node {
     Key value;
     __uset_node<Key>* next;
+    __uset_node(const Key& v, __uset_node<Key>* n) : value(v), next(n) {}
+    __uset_node(Key&& v, __uset_node<Key>* n) : value(static_cast<Key&&>(v)), next(n) {}
 };
 template<class Key>
 struct __uset_bucket {
@@ -234,7 +236,7 @@ public:
     size_type size() const noexcept { return _size; }
     size_type max_size() const noexcept { return size_type(-1) / sizeof(Node); }
 
-    pair<iterator, bool> insert(Key v) {
+    template<class U> pair<iterator, bool> _insert(U&& v) {
         _ensure();
         size_t bi = _hash(v) % _bcap;
         Node* n = _buckets[bi].head;
@@ -247,24 +249,22 @@ public:
             }
             n = n->next;
         }
-        Node* nn = new Node;
-        nn->value = v;
-        nn->next = _buckets[bi].head;
+        Node* nn = new Node(static_cast<U&&>(v), _buckets[bi].head);
         _buckets[bi].head = nn;
         ++_size;
         // Rehash if load factor exceeded (integer compare:
         // size > max_load_pct/100 * bcap  ≡  size*100 > pct*bcap).
         if (_size * 100 > _max_load_pct * _bcap) {
             _rehash_to(_bcap * 2);
-            bi = _hash(v) % _bcap;
-            nn = _buckets[bi].head;
-            while (nn && !_eq(nn->value, v)) nn = nn->next;
+            bi = _hash(nn->value) % _bcap;
         }
         pair<iterator, bool> r;
         r.first = _make_it(bi, nn);
         r.second = true;
         return r;
     }
+    pair<iterator, bool> insert(const Key& v) { return _insert(v); }
+    pair<iterator, bool> insert(Key&& v) { return _insert(static_cast<Key&&>(v)); }
     // Hinted form. An unordered container has no position to honour,
     // so the hint is discarded and only the iterator is returned
     // ([unord.req]).
@@ -532,24 +532,21 @@ public:
     size_type size() const noexcept { return _size; }
 
     // multiset insert ALWAYS adds a new node (dup keys allowed).
-    iterator insert(Key v) {
+    template<class U> iterator _insert(U&& v) {
         _ensure();
         size_t bi = _hash(v) % _bcap;
-        Node* nn = new Node;
-        nn->value = v;
-        nn->next = _buckets[bi].head;
+        Node* nn = new Node(static_cast<U&&>(v), _buckets[bi].head);
         _buckets[bi].head = nn;
         ++_size;
         if (_size * 100 > _max_load_pct * _bcap) {
             _rehash_to(_bcap * 2);
-            bi = _hash(v) % _bcap;
-            // After rehash, `nn` may live in a different bucket — walk
-            // the new bucket to find the first matching node.
-            nn = _buckets[bi].head;
-            while (nn && !_eq(nn->value, v)) nn = nn->next;
+            bi = _hash(nn->value) % _bcap;
         }
         return _make_it(bi, nn);
     }
+
+    iterator insert(const Key& v) { return _insert(v); }
+    iterator insert(Key&& v) { return _insert(static_cast<Key&&>(v)); }
 
     // count returns the actual multiplicity.
     size_type count(Key k) const {
