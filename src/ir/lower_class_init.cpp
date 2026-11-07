@@ -3430,8 +3430,9 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             return false;   // see the enum's comment: undecidable is not
         }                   // the same as satisfied, and a tiebreak
                             // may not guess.
-        return evaluate_constraint(*ce, mapping, packs, st_,
-                                   enclosing_scope).satisfied;
+        const auto result = evaluate_constraint(*ce, mapping, packs, st_, enclosing_scope);
+        return result.satisfied
+            && (constraints != CtorTemplateConstraints::RequireSatisfied || !result.undecided);
     };
 
     // Deduce + instantiate the ctor wrapped by template-decl `member`,
@@ -3906,7 +3907,7 @@ Function* Lowerer::prefer_forwarding_ctor_template(
     if (rvalue_positions.empty()) return crowned;
     Function* tf = try_instantiate_ctor_template(
         cls, args_holder, loc_src,
-        CtorTemplateConstraints::RequireUnconstrained);
+        CtorTemplateConstraints::RequireSatisfied);
     if (!tf) return crowned;
     // The template is a candidate only if it survives the same two
     // filters the concrete pick ran: [over.match.copy]/1's `explicit`
@@ -3917,6 +3918,18 @@ Function* Lowerer::prefer_forwarding_ctor_template(
     }
     for (std::size_t i : rvalue_positions) {
         if (!binds_rvalue_ref(tf, i)) return crowned;
+    }
+    // Better reference binding at one position cannot compensate for a
+    // worse conversion elsewhere. This rescue only displaces the concrete
+    // pick when every other conversion is provably no worse.
+    for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        if (std::find(rvalue_positions.begin(), rvalue_positions.end(), i)
+            != rvalue_positions.end()) continue;
+        const int old_score = callable_select::ctor_param_score(
+            module_->target.info, *crowned, i, arg_types[i], false, false);
+        const int new_score = callable_select::ctor_param_score(
+            module_->target.info, *tf, i, arg_types[i], false, false);
+        if (old_score < 0 || new_score < old_score) return crowned;
     }
     return tf;
 }
@@ -5210,6 +5223,10 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     // #1731 — a braced argument (its probe is the Placeholder) is told
     // to the pick and built against the chosen parameter below.
     Function* ctor = pick_constructor(member_cls, arg_types, arg_asts);
+    if (ctor) {
+        ctor = prefer_forwarding_ctor_template(member_cls, ctor, arg_types,
+            &arg_asts, init_list, init_list, /*allow_explicit=*/true);
+    }
     // #544 / #564 — a ctor whose class-typed parameter the argument
     // only reaches through that class's own converting ctor (e.g.
     // `pair<int, string>{1, "one"}` — `const string&` param, `const

@@ -1601,8 +1601,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // #1873 — the ONE selector every other construction route
             // runs (`select_init_ctor`: concrete non-UDC pick → the
             // ctor-template leg, own and inherited → the #544
-            // `allow_udc` retry; the #1128 tiebreak stays off here, as
-            // before — see the declaration).
+            // `allow_udc` retry). The shared forwarding tiebreak also
+            // applies to direct member initialization.
             // This route had its own copy of the first and third steps
             // only, so a member initialised from a captureless closure
             // (`: x(lam)`) never reached the retry that scores the
@@ -1615,7 +1615,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (args_ok) {
                 mem_pick = select_init_ctor(field_cls, arg_types, arg_irs,
                                             args_n, *c, ConvInit::Direct,
-                                            /*forwarding_tiebreak=*/false);
+                                            /*forwarding_tiebreak=*/true);
             }
             Function* fctor = mem_pick.ctor;
             // Templated-ctor fallback — when no concrete ctor matches,

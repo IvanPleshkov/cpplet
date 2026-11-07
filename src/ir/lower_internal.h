@@ -2499,7 +2499,9 @@ private:
     // every shape it cannot introspect — `sizeof(U) == 1` among them),
     // so displacing a working pick on the strength of a "no provable
     // failure" answer would crown a candidate the standard excludes.
-    enum class CtorTemplateConstraints { Decide, RequireUnconstrained };
+    // `RequireSatisfied` allows a clause only when the shared evaluator
+    // proves it true; an undecided clause cannot replace a concrete pick.
+    enum class CtorTemplateConstraints { Decide, RequireUnconstrained, RequireSatisfied };
     // `first_arg_cat` — #2067: the value category of a SINGLE argument
     // when the caller knows better than its spelling (the return route's
     // implicit move, [class.copy.elision]/3: `return d;` names `d` but

@@ -1,0 +1,25 @@
+struct M { int v; };
+struct Yes {
+    int chosen;
+    Yes(const M&) : chosen(1) {}
+    template<class U> requires(true) Yes(U&&) : chosen(2) {}
+};
+struct No {
+    int chosen;
+    No(const M&) : chosen(3) {}
+    template<class U> requires(false) No(U&&) : chosen(4) {}
+};
+struct Multi {
+    int chosen;
+    Multi(const M&, int) : chosen(5) {}
+    template<class U> requires(sizeof(U)>0) Multi(U&&, int) : chosen(6) {}
+};
+struct MemberParen { Yes value; MemberParen() : value(M{4}) {} };
+struct MemberBrace { Yes value; MemberBrace() : value{M{5}} {} };
+int main() {
+    Yes a(M{1}); No b(M{2}); Multi c(M{3}, 7);
+    if(a.chosen!=2 || b.chosen!=3 || c.chosen!=6) return 1;
+    MemberParen p; MemberBrace q;
+    if(p.value.chosen!=2 || q.value.chosen!=2) return 2;
+    return 42;
+}
