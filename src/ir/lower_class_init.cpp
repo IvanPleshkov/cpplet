@@ -3240,6 +3240,61 @@ std::vector<const Node*> Lowerer::ctor_templates_callable_with(
     return out;
 }
 
+// A failed constructor search is a diagnostic only for this known subset.
+// Both declaration initialization and by-value arguments use the same proof;
+// incomplete standard headers without a reachable converting ctor defer.
+bool Lowerer::failed_cross_instance_conversion_is_provable(
+        Class* src_cls, Class* dst_cls) {
+    auto declares_cross_instance_ctor = [](const Class* c) {
+        for (const Node* m :
+             ctor_templates_callable_with(c, 1)) {
+            const Node* ctor = template_wrapped_decl(*m);
+            if (!ctor || ctor->children.size() < 2
+                || !ctor->children[0] || !ctor->children[1]
+                || ctor->children[1]->kind != NodeKind::ParamList) {
+                continue;
+            }
+            const std::string_view self = ctor->children[0]->text;
+            for (const auto& pd : ctor->children[1]->children) {
+                if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                const Node* t = pd->children.empty()
+                    ? nullptr : pd->children[0].get();
+                while (t && (t->kind == NodeKind::ReferenceType
+                             || t->kind == NodeKind::QualifiedType)
+                       && !t->children.empty()) {
+                    t = t->children[0].get();
+                }
+                if (t && t->kind == NodeKind::TemplateId
+                    && !t->children.empty() && t->children[0]) {
+                    const Node& h = *t->children[0];
+                    const std::string_view head =
+                        h.kind == NodeKind::QualifiedName
+                            && !h.children.empty()
+                            && h.children.back()
+                            ? h.children.back()->text
+                            : h.text;
+                    if (!self.empty() && head == self) return true;
+                }
+                break;          // the one argument's parameter
+            }
+        }
+        return false;
+    };
+    auto template_head = [](std::string_view nm) {
+        const std::size_t lt = nm.find('<');
+        return lt == std::string_view::npos
+            ? std::string_view{} : nm.substr(0, lt);
+    };
+    std::vector<std::size_t> base_path;
+    bool ambiguous = false;
+    return src_cls && dst_cls && src_cls != dst_cls
+        && src_cls->name != dst_cls->name
+        && !template_head(src_cls->name).empty()
+        && template_head(src_cls->name) == template_head(dst_cls->name)
+        && declares_cross_instance_ctor(dst_cls)
+        && !path_to_subobject(src_cls, dst_cls, base_path, ambiguous);
+}
+
 Function* Lowerer::try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints, InitCategory first_arg_cat) {

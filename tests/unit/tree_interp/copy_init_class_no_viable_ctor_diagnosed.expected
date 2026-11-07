@@ -1,2 +1,2 @@
-<unknown>:22:5: error: no viable constructor for copy-initialization of P<B> from (Struct P<D>)
-<unknown>:24:5: error: no viable constructor for copy-initialization of P<D> from (Struct P<B>)
+<unknown>:22:5: error: no viable converting constructor for 'P<B>'
+<unknown>:24:5: error: no viable converting constructor for 'P<D>'

@@ -164,3 +164,5 @@ class parameter goes through the class's converting constructor
 that still arrives raw traps in the executor ("not an object"), and
 `pass_arg` will refuse it at lowering once #2395's two wrong picks in
 cpplet's own src/ are fixed.
+
+Builtin unary arithmetic (#2238): `lower_unary_op` checks +, - and ~ after overloaded operators; semantic enum identity survives the integer IR carrier. Class conversions use the shared target selector and scalar picker, then selected-declaration access/deletion checks. Scalar conversion ranking compares complete method cv sets, and its query carries source volatile qualification. A failed constructor-template search cannot pass the raw representation of another specialization into a by-value parameter (#2397). `failed_cross_instance_conversion_is_provable` shares the existing declaration-initialization proof, including callable arity and an own-template parameter, so incomplete std headers stay deferred. Reference temporaries remain owned by reference binding.

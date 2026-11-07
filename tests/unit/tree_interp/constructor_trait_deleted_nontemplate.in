@@ -1,0 +1,2 @@
+// #2397: trait selection preserves access, deletion and partial ordering.
+struct S{S(int)=delete; template<class U>S(U){};};int main(){return !__is_constructible(S,int)?42:50;}

@@ -670,4 +670,10 @@ void drain_pending_instances(SymbolTable& st,
 // Shared explicit(condition) evaluation for viability and materialization.
 bool template_specialization_is_explicit(const Node& td, bool written_explicit,
     const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-    const target::TargetInfo& ti);
+    SymbolTable& st, const Scope* scope, bool* undecided = nullptr);
+
+// Add the enclosing specialization's type/value packs before evaluating a
+// member template's constraints or explicit condition. Inner bindings win.
+void augment_class_template_bindings(const Declaration* outer_class_inst,
+    SubstitutionMap& mapping, SubstitutionPackMap& packs,
+    std::vector<NodePtr>& storage, SymbolTable& st, const InstanceRegistry* registry);

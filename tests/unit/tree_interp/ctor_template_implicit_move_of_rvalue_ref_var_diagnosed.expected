@@ -1,1 +1,1 @@
-<unknown>:21:22: error: no viable constructor for copy-initialization of W<B> from (Struct W<D>)
+<unknown>:21:22: error: no viable converting constructor for 'W<B>'

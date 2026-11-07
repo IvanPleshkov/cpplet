@@ -1,0 +1,5 @@
+// #2397: an explicit element conversion makes the tuple constructor explicit.
+#include <tuple>
+struct E { explicit E(int) {} };
+void consume(std::tuple<E>) {}
+int main(){ consume(std::tuple<int>(1)); return 42; }

@@ -1,1 +1,1 @@
-<unknown>:13:5: error: no viable constructor for copy-initialization of D<long int, R<1000>> from (Struct D<long int, R<1>>)
+<unknown>:13:5: error: no viable converting constructor for 'D<long int, R<1000>>'

@@ -1006,7 +1006,13 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             if (all_dep) {
                 // A wrong-scope slot takes NO verdict from this lookup:
                 // not the flag, and (as before) not a pin.
-                if (!wrong_scope_for_this_name) node.is_dependent = true;
+                if (!wrong_scope_for_this_name) {
+                    node.is_dependent = true;
+                    if (res.candidates.size() == 1 && !defining) {
+                        const Node* declaration = res.candidates[0]->ast_node;
+                        node.is_parameter_pack_ref = declaration && declaration->is_pack;
+                    }
+                }
             } else if (res.candidates.size() == 1 && !defining) {
                 // Phase-1 binding: a single, non-dependent candidate
                 // is stable — record it. Overload sets are left

@@ -2116,7 +2116,8 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              const Scope* scope,
                              const ProbeRefShape* source,
                              bool ranking = false,
-                             const Declaration** selected = nullptr) {
+                             const Declaration** selected = nullptr,
+                             bool* undecided = nullptr) {
     if (selected) *selected = nullptr;
     const Declaration* winner = nullptr;
     const Declaration* target_cls = &target_cls_ref;
@@ -2190,15 +2191,18 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                 std::vector<NodePtr> storage;
                 if (!deduce_template_args(*d->template_decl_node, arguments,
                         st, scope, mapping, packs, storage, true)) continue;
+                augment_class_template_bindings(target_cls, mapping, packs, storage, st, st.instance_registry());
                 if (template_specialization_is_explicit(*d->template_decl_node,
-                        d->is_explicit, mapping, packs, st.target_info())) continue;
+                        d->is_explicit, mapping, packs, st, scope, undecided)) continue;
                 if (used_template_default_prunes(*d->template_decl_node, mapping,
                         packs, st, scope)
                     || function_template_signature_prunes(*d->template_decl_node,
                         mapping, packs, st, scope)) continue;
-                if (d->constraint_expr
-                    && !evaluate_constraint(*d->constraint_expr, mapping, packs,
-                                            st, scope).satisfied) continue;
+                if (d->constraint_expr) {
+                    const auto cr = evaluate_constraint(*d->constraint_expr, mapping, packs, st, scope);
+                    if (cr.undecided && undecided) *undecided = true;
+                    if (!cr.satisfied) continue;
+                }
                 // Expand the whole parameter-type list using the shared
                 // pack substituter. The supplied argument may bind the
                 // first pack element or a fixed parameter after an empty
@@ -2243,7 +2247,10 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                                           st, scope,
                                           ctor_param_scope,
                                           /*allow_udc=*/false, src_cat);
-            if (inner == kRankIncompat) continue;
+            // A converting constructor permits only a standard conversion
+            // for its argument; the ranker's unknown/fallback band is not
+            // proof that a second class conversion can initialize it.
+            if (inner == kRankIncompat || inner >= kRankUserConversion) continue;
             if (!source) return true;
             // The binding of the source EXPRESSION to the parameter.
             const ProbeRefShape ps = probe_ref_shape(ctor_param_type);
@@ -5077,7 +5084,12 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
 
 std::vector<const Declaration*> class_constructor_candidates(const Declaration& cls) {
     std::vector<Declaration*> raw;
-    for (const auto& bucket : cls.introduced_scope->by_name) {
+    const Scope* body = cls.introduced_scope;
+    if (body && body->kind == ScopeKind::TemplateParams)
+        for (const Scope* child : body->children)
+            if (child && child->kind == ScopeKind::Class) { body = child; break; }
+    if (!body) return {};
+    for (const auto& bucket : body->by_name) {
         for (Declaration* d : bucket.second) {
             if (d && d->ast_node && semantics::is_ctor_node(*d->ast_node))
                 raw.push_back(d);
@@ -6326,7 +6338,8 @@ int rank_template_candidate(const Declaration& cand,
                              std::vector<int>* out_ranks = nullptr,
                              const InstanceRegistry* registry = nullptr,
                              bool* undecided = nullptr,
-                             bool* braced_non_deduced_failure = nullptr) {
+                             bool* braced_non_deduced_failure = nullptr,
+                             bool* constraint_undecided = nullptr) {
     if (!cand.template_decl_node) return kRankIncompat;
     const Node& template_decl = *cand.template_decl_node;
     if (template_decl.kind != NodeKind::TemplateDecl) return kRankIncompat;
@@ -6513,6 +6526,13 @@ int rank_template_candidate(const Declaration& cand,
                    pack.begin() + static_cast<std::ptrdiff_t>(k + drop));
     }
 
+    for (const Scope* owner = cand.owning_scope; owner; owner = owner->parent) {
+        if (owner->kind != ScopeKind::Class) continue;
+        augment_class_template_bindings(owner->owning_decl, out_mapping, out_pack_mapping,
+            out_storage, st, registry ? registry : st.instance_registry());
+        break;
+    }
+
     // C++20 concepts: if the candidate has a constraint expression,
     // evaluate it against the deduced mapping. The evaluator
     // substitutes per-atom, so a failing sub-expression inside a
@@ -6529,6 +6549,7 @@ int rank_template_candidate(const Declaration& cand,
                          cand.constraint_expr->start_loc.line,
                          cand.constraint_expr->start_loc.column, (int)cr.satisfied);
         }
+        if (cr.undecided && constraint_undecided) *constraint_undecided = true;
         if (!cr.satisfied) return kRankIncompat;
     }
     // #2150 — a USED default template argument that is provably
@@ -18019,6 +18040,9 @@ std::string_view probe_leaf_name(const Node& t) {
 const Declaration* probe_resolve_class_decl(const Node& name_node,
                                              SymbolTable& st,
                                              const Scope* scope) {
+    if (const Declaration* instance = class_decl_for_type(
+            name_node, st, scope ? scope : &st.root(), st.instance_registry()))
+        return instance;
     const Node* target = &name_node;
     if (target->kind == NodeKind::TemplateId
         && !target->children.empty()) {
@@ -18119,7 +18143,8 @@ bool probe_construct(const Node& target_type,
                       const Scope* scope,
                       bool require_trivial,
                       bool require_nothrow,
-                      bool copy_init, bool* usable_copy = nullptr) {
+                      bool copy_init, bool* usable_copy = nullptr,
+                      bool* undecided = nullptr) {
     const Node* t = unwrap_type_for_probe(&target_type);
     if (!t) return false;
 
@@ -18165,8 +18190,11 @@ bool probe_construct(const Node& target_type,
         // through to the aliased type from here. Accept empty args.
         return arg_types.empty();
     }
-    Scope* cls_scope = probe_class_body_scope(*cls_decl);
-    const auto* ctors = cls_scope->find_direct(cls_decl->name);
+    // Instance declarations have qualified names (tuple<long>), while
+    // their constructors retain the injected class name (tuple). Read
+    // the constructor set by declaration kind, as ordinary overloads do.
+    auto ctor_set = class_constructor_candidates(*cls_decl);
+    const auto* ctors = &ctor_set;
 
     // Implicit copy / move ctor: a single argument of the same class
     // type always constructs, unless a user-declared copy/move ctor
@@ -18192,8 +18220,11 @@ bool probe_construct(const Node& target_type,
         // A copy-initialisation from a DERIVED class (the by-value
         // slice, [dcl.init]/17.6.2) runs the same pick: the caller has
         // already proved the base accessible and unambiguous.
-        if (src_cls == cls_decl
-            || (src_cls && semantics::derived_to_base_convertible(src_cls, cls_decl))) {
+        const bool same_class = src_cls == cls_decl
+            && (!cls_decl->is_template || (src_named && types_equal(*src_named, *t)));
+        if (same_class
+            || (src_cls && src_cls != cls_decl
+                && semantics::derived_to_base_convertible(src_cls, cls_decl))) {
             // Same-class ctor set, ranked with deletion in view. An
             // outright-winning `= delete`d copy/move ctor makes the
             // type non-constructible from its own type.
@@ -18201,8 +18232,7 @@ bool probe_construct(const Node& target_type,
             const ProbeRefShape arg_shape =
                 probe_ref_shape(*arg_types[0]);
             Scope* body = probe_class_body_scope(*cls_decl);
-            const auto* same_cls_ctors =
-                body ? body->find_direct(cls_decl->name) : ctors;
+            const auto* same_cls_ctors = ctors;
             bool user_copy_ctor = false, user_move = false;
             const Declaration* best_copy = nullptr;
             bool copy_tied = false;
@@ -18212,7 +18242,7 @@ bool probe_construct(const Node& target_type,
             // set by a move assignment below; this one may not.
             bool declared_copy_or_move_ctor = false;
             if (same_cls_ctors) {
-                for (Declaration* ctor : *same_cls_ctors) {
+                for (const Declaration* ctor : *same_cls_ctors) {
                     if (!ctor || !ctor->ast_node) continue;
                     if (ctor->is_compiler_builtin) continue;
                     if (ctor->ast_node->kind != NodeKind::CtorDecl
@@ -18359,7 +18389,7 @@ bool probe_construct(const Node& target_type,
             bool found_user_copy = false;
             bool copy_ok = true;
             if (ctors) {
-                for (Declaration* ctor : *ctors) {
+                for (const Declaration* ctor : *ctors) {
                     if (!ctor || !ctor->ast_node) continue;
                     if (ctor->ast_node->kind != NodeKind::CtorDecl
                         && ctor->ast_node->kind != NodeKind::CtorDef) {
@@ -18441,16 +18471,69 @@ bool probe_construct(const Node& target_type,
         return true;
     }
 
+    if (std::any_of(ctors->begin(), ctors->end(), [](const Declaration* d) {
+            return d && d->is_template && d->template_decl_node;
+        })) {
+        std::vector<NodePtr> expressions;
+        std::vector<const Node*> arguments;
+        for (const Node* type : arg_types) {
+            if (!type) continue;
+            auto expression = std::make_unique<Node>();
+            expression->kind = NodeKind::CastExpr;
+            NodePtr value_type = deep_copy(*type);
+            if (value_type->kind != NodeKind::ReferenceType) {
+                auto ref = std::make_unique<Node>();
+                ref->kind = NodeKind::ReferenceType;
+                ref->punct_id = PunctuatorId::LogicalAnd;
+                ref->children.push_back(std::move(value_type));
+                value_type = std::move(ref);
+            }
+            expression->children.push_back(std::move(value_type));
+            auto zero = std::make_unique<Node>();
+            zero->kind = NodeKind::IntegerLit;
+            expression->children.push_back(std::move(zero));
+            arguments.push_back(expression.get());
+            expressions.push_back(std::move(expression));
+        }
+        if (arguments.size() != arg_types.size()) return false;
+        std::vector<const Declaration*> candidates;
+        for (const Declaration* ctor : *ctors) {
+            if (!ctor || ctor->is_compiler_builtin) continue;
+            if (!ctor->is_template && copy_init && ctor->is_explicit) continue;
+            if (ctor->is_template && ctor->template_decl_node) {
+                SubstitutionMap mapping;
+                SubstitutionPackMap packs;
+                std::vector<NodePtr> storage;
+                const int rank = rank_template_candidate(*ctor, arguments, st, scope,
+                    nullptr, mapping, packs, storage, nullptr, st.instance_registry(),
+                    undecided, nullptr, undecided);
+                if (rank == kRankIncompat) continue;
+                if (copy_init && template_specialization_is_explicit(*ctor->template_decl_node,
+                        ctor->is_explicit, mapping, packs, st, scope, undecided)) continue;
+            }
+            candidates.push_back(ctor);
+        }
+        PickProbe probe;
+        const auto pick = pick_best(candidates, arguments, st, scope, nullptr,
+            st.instance_registry(), &probe);
+        if (probe.undecided && undecided) *undecided = true;
+        const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
+        if (!winner || winner->is_deleted
+            || winner->access == Declaration::Access::Private
+            || winner->access == Declaration::Access::Protected) return false;
+        if (require_trivial && !ctor_looks_trivial(*winner)) return false;
+        if (require_nothrow && winner->ast_node && !winner->ast_node->is_noexcept) return false;
+        return true;
+    }
+
     ProbeCandidates cands;
-    for (Declaration* ctor : *ctors) {
-        if (!ctor) continue;
-        if (ctor->is_compiler_builtin) continue;
-        if (ctor->ast_node
-            && ctor->ast_node->kind != NodeKind::CtorDecl
-            && ctor->ast_node->kind != NodeKind::CtorDef) continue;
+    for (const Declaration* ctor : *ctors) {
+        if (!ctor || ctor->is_compiler_builtin) continue;
         if (require_trivial && !ctor_looks_trivial(*ctor)) continue;
-        if (require_nothrow && ctor->ast_node
-            && !ctor->ast_node->is_noexcept) continue;
+        if (require_nothrow && ctor->ast_node && !ctor->ast_node->is_noexcept) continue;
+        if (ctor->constraint_expr
+            && !evaluate_constraint(*ctor->constraint_expr, {}, {}, st, scope).satisfied)
+            continue;
         const std::size_t pc = ctor_param_count(*ctor);
         // Match arity exactly. Default-arg handling would need a
         // walk over the trailing ParamDecls' init slots; deferred.
@@ -19570,7 +19653,8 @@ bool user_conversion_exists(const Node& from_type,
                             bool ranking,
                             int* second_standard_rank,
                             NodePtr* selected_result,
-                            std::string* specialization_identity) {
+                            std::string* specialization_identity,
+                            bool* undecided) {
     if (selected_result) selected_result->reset();
     if (specialization_identity) specialization_identity->clear();
     if (second_standard_rank) *second_standard_rank = kRankIncompat;
@@ -19799,7 +19883,7 @@ bool user_conversion_exists(const Node& from_type,
         src.is_ref = src_lvalue;
         src.is_const = src_const;
         if (converting_ctor_accepts(*to_cls, from_type,
-                                    st, to_scope, &src, ranking, selected_conversion)) {
+                                    st, to_scope, &src, ranking, selected_conversion, undecided)) {
             if (second_standard_rank && selected_conversion && *selected_conversion)
                 *second_standard_rank = kRankExact;
             return true;
@@ -19837,9 +19921,30 @@ bool can_construct_type(const Node& target_type,
                         const Scope* scope,
                         bool require_trivial,
                         bool require_nothrow,
-                        bool copy_init) {
-    return probe_construct(target_type, arg_types, st, scope,
-                            require_trivial, require_nothrow, copy_init);
+                        bool copy_init, bool* undecided) {
+    if (undecided) *undecided = false;
+    NodePtr target = deep_copy(target_type);
+    reduce_inferred_alias_ids(target, st);
+    std::vector<NodePtr> owned;
+    std::vector<const Node*> arguments;
+    for (const Node* argument : arg_types) {
+        NodePtr type = argument ? deep_copy(*argument) : nullptr;
+        if (type) reduce_inferred_alias_ids(type, st);
+        arguments.push_back(type.get());
+        owned.push_back(std::move(type));
+    }
+    if (undecided) {
+        auto unmaterialized = [&](const Node* type) {
+            type = unwrap_type_for_probe(type);
+            return type && type->kind == NodeKind::TemplateId
+                && !class_decl_for_type(*type, st, scope ? scope : &st.root(), st.instance_registry());
+        };
+        if (unmaterialized(target.get())) { *undecided = true; return false; }
+        for (const Node* type : arguments)
+            if (unmaterialized(type)) { *undecided = true; return false; }
+    }
+    return probe_construct(*target, arguments, st, scope,
+                            require_trivial, require_nothrow, copy_init, nullptr, undecided);
 }
 
 bool can_assign_type(const Node& target_type,

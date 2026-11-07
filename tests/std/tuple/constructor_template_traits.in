@@ -1,0 +1,36 @@
+// #2397: constraints, conditional explicit, class aliases and zipped packs.
+#include <tuple>
+#include <type_traits>
+struct Explicit { explicit Explicit(int) {} };
+struct Implicit { Implicit(int) {} };
+struct ND { int n; explicit ND(int x):n(x){} };
+template<class T> struct W {
+    int n=0;
+    W()=default;
+    template<class U> requires (std::is_constructible_v<T, std::conditional_t<false,U&&,const U&>>)
+    W(const W<U>&,int):n(7){}
+};
+template<class... T> struct Z {
+    template<class... U> bool accepts(const Z<U...>&) {
+        return (std::is_convertible_v<const U&,T> && ...);
+    }
+};
+static_assert(!std::is_constructible_v<std::tuple<int*>, const std::tuple<float>&>);
+static_assert(std::is_constructible_v<std::tuple<Explicit>, const std::tuple<int>&>);
+static_assert(!std::is_convertible_v<const std::tuple<int>&, std::tuple<Explicit>>);
+static_assert(std::is_convertible_v<const std::tuple<int>&, std::tuple<Implicit>>);
+static_assert(std::is_convertible_v<const std::tuple<int>&, std::tuple<long>>);
+static_assert(std::is_convertible_v<std::tuple<int>&&, std::tuple<long>>);
+static_assert(!std::is_constructible_v<std::tuple<long>, const std::tuple<std::tuple<int>>&>);
+static_assert(!std::is_convertible_v<const std::tuple<std::tuple<int>>&,std::tuple<long>>);
+static_assert(std::__tuple_detail::each_convertible<false,std::tuple<long,double>,std::tuple<int,float>>::value);
+static_assert(!std::__tuple_detail::each_convertible<false,std::tuple<long,int*>,std::tuple<int,float>>::value);
+int main(){
+    Z<double,long> a; Z<float,int> b; Z<int*,long> c;
+    if(!a.accepts(b) || c.accepts(b)) return 50;
+    Z<> empty; if(!empty.accepts(empty)) return 51;
+    W<ND> x; W<ND> y(x,0); if(y.n!=7) return 52;
+    std::tuple<Explicit> e(std::tuple<int>(1));
+    std::tuple<Implicit> i=std::tuple<int>(1);
+    return 42;
+}

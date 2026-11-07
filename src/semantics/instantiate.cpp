@@ -8174,88 +8174,8 @@ Instance* materialize_one(const Node& template_decl,
     // "ambiguous or unresolved name" at the IR phase.
     // Owns the outer arguments the bindings below point into (#2127).
     std::vector<NodePtr> outer_binding_storage;
-    if (outer_class_inst && outer_class_inst->specialization_of) {
-        const Declaration* outer_primary = outer_class_inst->specialization_of;
-        const Node* outer_tdecl = outer_primary->template_decl_node;
-        const Node* outer_args = outer_class_inst->specialization_args;
-        // Auto-generated instances (`vector<P>` from `vector<P> v;`)
-        // don't have `specialization_args` set — only user-declared
-        // explicit / partial specs do. Fall back to the Instance's
-        // stashed `synth_args_tree` from the original materialisation.
-        if (!outer_args) {
-            for (const auto& other : registry.entries()) {
-                if (!other || other->pruned) continue;
-                if (other->decl == outer_class_inst
-                    && other->synth_args_tree) {
-                    outer_args = other->synth_args_tree.get();
-                    break;
-                }
-            }
-        }
-        if (outer_tdecl
-            && outer_tdecl->kind == NodeKind::TemplateDecl
-            && !outer_tdecl->children.empty()
-            && outer_tdecl->children[0]
-            && outer_tdecl->children[0]->kind == NodeKind::TemplateParamList
-            && outer_args
-            && outer_args->kind == NodeKind::TemplateArgList) {
-            // #2127 — the outer instance's arguments are bound by
-            // `build_mapping`, the builder that filed the outer instance
-            // itself (and, through its substituted class body, the
-            // member templates the member-call route picks — CB-106):
-            // head / PACK / tail by [temp.arg]/1's layout. The
-            // positional loop this replaced paired a PACK parameter
-            // (`template<class... Types> struct V`) with the FIRST
-            // argument alone, in the value map, so a member template
-            // picked from the PRIMARY — every operator template
-            // `try_member_operator` ranks there, `x = 7L` — substituted
-            // `is_alt<T, Types...>` as `is_alt<long, PackExpansion(int)>`
-            // and the qualified name never resolved (an empty pack left
-            // `Types...` unexpanded altogether). The arguments are
-            // deep-copied into a TemplateId this function owns, so the
-            // builder's default fill (a short explicit-specialisation
-            // list) never touches the instance's own list. A name the
-            // member template binds itself is never overridden, and
-            // an UNNAMED outer parameter binds nothing here (its
-            // per-position synthetic key belongs to the list it was
-            // built for — the inner template keys its own the same
-            // way).
-            auto outer_tid = std::make_unique<Node>();
-            outer_tid->kind = NodeKind::TemplateId;
-            auto outer_head = std::make_unique<Node>();
-            outer_head->kind = NodeKind::NameRef;
-            outer_head->text = outer_primary->name;
-            outer_tid->children.push_back(std::move(outer_head));
-            outer_tid->children.push_back(deep_copy(*outer_args));
-            SubstitutionMap outer_map;
-            SubstitutionPackMap outer_packs;
-            (void)build_mapping(*outer_tdecl, *outer_tid, outer_map,
-                                outer_packs, st);
-            for (const auto& tp : outer_tdecl->children[0]->children) {
-                if (!tp) continue;
-                const Node* name_node =
-                    ast_helpers::template_param_name_node(*tp);
-                if (!name_node) continue;
-                const std::string_view nm = name_node->text;
-                if (effective_mapping.count(nm)
-                    || effective_pack_mapping.count(nm)) {
-                    continue;
-                }
-                if (tp->is_pack) {
-                    auto pit = outer_packs.find(nm);
-                    if (pit != outer_packs.end()) {
-                        effective_pack_mapping[nm] = pit->second;
-                    }
-                    continue;
-                }
-                auto it = outer_map.find(nm);
-                if (it != outer_map.end() && it->second) {
-                    effective_mapping[nm] = it->second;
-                }
-            }
-            outer_binding_storage.push_back(std::move(outer_tid));
-        }
-    }
+    augment_class_template_bindings(outer_class_inst, effective_mapping,
+        effective_pack_mapping, outer_binding_storage, st, &registry);
     // Function parameter pack expansion: when the wrapped decl is a
     // FuncDef / FuncDecl (or a member ctor/dtor of a class instance)
     // whose ParamList contains a pack ParamDecl, expand that
@@ -8925,7 +8845,7 @@ Instance* materialize_one(const Node& template_decl,
     if (inst->decl && inst->decl->specialization_of) {
         inst->decl->is_explicit = template_specialization_is_explicit(template_decl,
             inst->decl->specialization_of->is_explicit, effective_mapping,
-            combined_pack, st.target_info());
+            combined_pack, st, inst->decl->owning_scope);
     }
 
     // [dcl.constexpr]/1, [temp.spec.general] — likewise a specialisation
@@ -9861,7 +9781,8 @@ void print_instances(const InstanceRegistry& registry, std::ostream& out) {
 // and after materialization; the primary's conservative bit is not final.
 bool template_specialization_is_explicit(const Node& td, bool written_explicit,
         const SubstitutionMap& mapping, const SubstitutionPackMap& packs,
-        const target::TargetInfo& ti) {
+        SymbolTable& st, const Scope* scope, bool* undecided) {
+    const auto& ti = st.target_info();
     if (!written_explicit) return false;
     for (const auto& child : td.children) {
         for (const Node* mods = child.get(); mods && mods->kind == NodeKind::DeclModifierList;
@@ -9872,10 +9793,106 @@ bool template_specialization_is_explicit(const Node& td, bool written_explicit,
                 if (!kw || kw->kind != NodeKind::TokenKw || kw->keyword_id != KeywordId::Explicit || !cond)
                     continue;
                 auto result = substitute(*cond, mapping, packs, ti);
-                if (result.ok && result.tree && semantics::explicit_condition_is_false(*result.tree, ti))
-                    return false;
+                if (!result.ok || !result.tree) continue;
+                if (semantics::explicit_condition_is_false(*result.tree, ti)) return false;
+                const Node* expression = result.tree.get();
+                while ((expression->kind == NodeKind::ParenExpr
+                        || expression->kind == NodeKind::ParenGroup)
+                       && expression->children.size() == 1 && expression->children[0])
+                    expression = expression->children[0].get();
+                const auto value = evaluate_constraint(*expression, {}, {}, st, scope);
+                if (value.undecided && undecided) *undecided = true;
+                if (!value.undecided && !value.satisfied) return false;
             }
         }
     }
     return true;
+}
+
+void augment_class_template_bindings(const Declaration* outer_class_inst,
+        SubstitutionMap& effective_mapping, SubstitutionPackMap& effective_pack_mapping,
+        std::vector<NodePtr>& outer_binding_storage, SymbolTable& st,
+        const InstanceRegistry* registry) {
+    if (outer_class_inst && outer_class_inst->specialization_of) {
+        const Declaration* outer_primary = outer_class_inst->specialization_of;
+        const Node* outer_tdecl = outer_primary->template_decl_node;
+        const Node* outer_args = outer_class_inst->specialization_args;
+        // Auto-generated instances (`vector<P>` from `vector<P> v;`)
+        // don't have `specialization_args` set — only user-declared
+        // explicit / partial specs do. Fall back to the Instance's
+        // stashed `synth_args_tree` from the original materialisation.
+        if (!outer_args && registry) {
+            for (const auto& other : registry->entries()) {
+                if (!other || other->pruned) continue;
+                if (other->decl == outer_class_inst
+                    && other->synth_args_tree) {
+                    outer_args = other->synth_args_tree.get();
+                    break;
+                }
+            }
+        }
+        if (outer_tdecl
+            && outer_tdecl->kind == NodeKind::TemplateDecl
+            && !outer_tdecl->children.empty()
+            && outer_tdecl->children[0]
+            && outer_tdecl->children[0]->kind == NodeKind::TemplateParamList
+            && outer_args
+            && outer_args->kind == NodeKind::TemplateArgList) {
+            // #2127 — the outer instance's arguments are bound by
+            // `build_mapping`, the builder that filed the outer instance
+            // itself (and, through its substituted class body, the
+            // member templates the member-call route picks — CB-106):
+            // head / PACK / tail by [temp.arg]/1's layout. The
+            // positional loop this replaced paired a PACK parameter
+            // (`template<class... Types> struct V`) with the FIRST
+            // argument alone, in the value map, so a member template
+            // picked from the PRIMARY — every operator template
+            // `try_member_operator` ranks there, `x = 7L` — substituted
+            // `is_alt<T, Types...>` as `is_alt<long, PackExpansion(int)>`
+            // and the qualified name never resolved (an empty pack left
+            // `Types...` unexpanded altogether). The arguments are
+            // deep-copied into a TemplateId this function owns, so the
+            // builder's default fill (a short explicit-specialisation
+            // list) never touches the instance's own list. A name the
+            // member template binds itself is never overridden, and
+            // an UNNAMED outer parameter binds nothing here (its
+            // per-position synthetic key belongs to the list it was
+            // built for — the inner template keys its own the same
+            // way).
+            auto outer_tid = std::make_unique<Node>();
+            outer_tid->kind = NodeKind::TemplateId;
+            auto outer_head = std::make_unique<Node>();
+            outer_head->kind = NodeKind::NameRef;
+            outer_head->text = outer_primary->name;
+            outer_tid->children.push_back(std::move(outer_head));
+            outer_tid->children.push_back(deep_copy(*outer_args));
+            SubstitutionMap outer_map;
+            SubstitutionPackMap outer_packs;
+            (void)build_mapping(*outer_tdecl, *outer_tid, outer_map,
+                                outer_packs, st);
+            for (const auto& tp : outer_tdecl->children[0]->children) {
+                if (!tp) continue;
+                const Node* name_node =
+                    ast_helpers::template_param_name_node(*tp);
+                if (!name_node) continue;
+                const std::string_view nm = name_node->text;
+                if (effective_mapping.count(nm)
+                    || effective_pack_mapping.count(nm)) {
+                    continue;
+                }
+                if (tp->is_pack) {
+                    auto pit = outer_packs.find(nm);
+                    if (pit != outer_packs.end()) {
+                        effective_pack_mapping[nm] = pit->second;
+                    }
+                    continue;
+                }
+                auto it = outer_map.find(nm);
+                if (it != outer_map.end() && it->second) {
+                    effective_mapping[nm] = it->second;
+                }
+            }
+            outer_binding_storage.push_back(std::move(outer_tid));
+        }
+    }
 }

@@ -5585,7 +5585,27 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // whether the program is provably ill-formed (diagnose) or the
     // conversion was never going to fire anyway (stay silent).
     Function* cand = ctor ? ctor : blocked_explicit;
-    if (!cand) return false;
+    if (!cand) {
+        // A completed constructor-template search is a refusal, not
+        // permission to pass an unrelated object's raw representation.
+        // The AST/IR agreement guard is the same one that admits the
+        // cached miss; speculative probes retain their Unknown answer.
+        // Reference binding may still create a temporary through a source
+        // conversion function; its ownership funnel runs after this query.
+        TypePtr source = probe_t;
+        if (source && source->kind == TypeKind::Reference) source = source->pointee;
+        if (!probe && !ref_type && !type_unusable(*arg)
+            && source && source->kind == TypeKind::Struct
+            && failed_cross_instance_conversion_is_provable(source->class_def, class_t->class_def)
+            && ctor_tmpl_source_denotes(deduce_src, probe_t)) {
+            const std::string reason = "no viable converting constructor for '"
+                + std::string(class_t->class_def->name) + "'";
+            report_lowering_error(diag_loc(src), reason);
+            arg = placeholder(src, reason);
+            return true;
+        }
+        return false;
+    }
     const bool cand_deleted = cand->ast_back && cand->ast_back->is_deleted;
     // A deleted ctor has no runtime body either, so it has to be let
     // past this gate to reach the diagnosis below.

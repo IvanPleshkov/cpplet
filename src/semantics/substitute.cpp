@@ -75,6 +75,23 @@ void collect_pack_names_in_pattern(
     }
 }
 
+// A nested member template may mention both the enclosing class pack
+// and its own, still unbound pack. Partial binding cannot expand their
+// lockstep pattern; materialization later supplies the combined mapping.
+bool has_unbound_pack(const Node& n, const SubstitutionMap& mapping,
+                      const SubstitutionPackMap& packs, bool skip_nested) {
+    if (skip_nested && (n.kind == NodeKind::PackExpansion
+                        || n.kind == NodeKind::FoldExpr)) return false;
+    if (n.kind == NodeKind::NameRef && !mapping.count(n.text)
+        && !packs.count(n.text)
+        && (n.is_parameter_pack_ref || (n.resolved_decl
+            && n.resolved_decl->ast_node && n.resolved_decl->ast_node->is_pack)))
+        return true;
+    for (const auto& c : n.children)
+        if (c && has_unbound_pack(*c, mapping, packs, skip_nested)) return true;
+    return false;
+}
+
 // Walker returns a NodePtr and flips `ok` when it detects an ill-
 // formed shape produced by substitution. Two detectors active:
 //   - `QualifiedName` whose first child is not name-like.
@@ -854,6 +871,8 @@ NodePtr walk(const Node& subtree,
     //   2 = binary right `(pack op ... op init)` children = [pack, init]
     //   3 = binary left  `(init op ... op pack)` children = [init, pack]
     if (out->kind == NodeKind::FoldExpr && !out->children.empty()) {
+        for (const auto& c : subtree.children)
+            if (c && has_unbound_pack(*c, mapping, pack_mapping, true)) return out;
         const int form = static_cast<int>(out->int_value);
         bool is_left = (form == 1 || form == 3);
         const Node* pack_side = nullptr;

@@ -6,9 +6,7 @@
 // constructors to their cases. `tuple<B*>` from `tuple<C*>` converts the
 // pointer to the base subobject. g++ / clang++: 42.
 //
-// Not pinned yet (#2397): the constraints are not enforced by
-// `is_constructible` or an implicit conversion, and the constructors are
-// not conditionally explicit.
+// #2397: constructor_template_traits.in pins constraints and conditional explicit.
 #include <tuple>
 #include <utility>
 int dflt = 0, conv = 0, moved = 0;

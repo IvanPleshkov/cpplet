@@ -906,6 +906,9 @@ struct NodePayload {
     // A VarDecl emitted by splitting a comma-separated declaration.
     // Its terminating comma is not an init-statement semicolon (#2403).
     bool declaration_continues = false;
+    // NameRef semantic fact: the dependent declaration denotes a pack.
+    // Preserved without pinning the primary's declaration across substitution.
+    bool is_parameter_pack_ref = false;
 
     NodeKind kind = NodeKind::Root;
     SourceLocation start_loc{};

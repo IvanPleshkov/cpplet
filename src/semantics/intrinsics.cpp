@@ -3595,10 +3595,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         for (std::size_t k = 1; k < args.children.size(); ++k) {
             if (args.children[k]) ctor_args.push_back(args.children[k].get());
         }
-        return make_bool_lit(
-            can_construct_type(*args.children[0], ctor_args, st,
-                                nullptr, trivial, nothrow),
-            call);
+        bool undecided = false;
+        const bool value = can_construct_type(*args.children[0], ctor_args, st,
+            enclosing_scope, trivial, nothrow, false, &undecided);
+        return undecided ? nullptr : make_bool_lit(value, call);
     }
     if (name == "__is_assignable"
         || name == "__is_trivially_assignable"
@@ -3737,9 +3737,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // class-Declaration path. Type-alias / typename-member peel
         // first so post-substitute `typename T::allocator_type`
         // shapes reduce to the underlying type.
-        const Node* from = peel_type_alias_global(args.children[0].get());
+        NodePtr normalized_from = deep_copy(*args.children[0]);
+        NodePtr normalized_to = deep_copy(*args.children[1]);
+        reduce_inferred_alias_ids(normalized_from, st);
+        reduce_inferred_alias_ids(normalized_to, st);
+        const Node* from = peel_type_alias_global(normalized_from.get());
         from = peel_type_alias_global(unwrap_type(from));
-        const Node* to = peel_type_alias_global(args.children[1].get());
+        const Node* to = peel_type_alias_global(normalized_to.get());
         to = peel_type_alias_global(unwrap_type(to));
         // cv-qualifier mask of a (possibly alias-spelled) type node —
         // `const volatile int` nests two QualifiedType layers.
@@ -3779,9 +3783,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // The class legs below choose constructors / conversion
         // functions FOR that expression.
         const Node* const from_written =
-            peel_type_alias_global(args.children[0].get());
+            peel_type_alias_global(normalized_from.get());
         const Node* const to_written =
-            peel_type_alias_global(args.children[1].get());
+            peel_type_alias_global(normalized_to.get());
         bool src_lvalue = false, src_const = false;
         if (from_written) {
             const Node* fw = unwrap_type(from_written);
@@ -3990,8 +3994,23 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             && from->kind != NodeKind::FunctionType) {
             return make_bool_lit(true, call);
         }
-        const Declaration* fd = resolve_type_name(*from, st, nullptr);
-        const Declaration* td = resolve_type_name(*to, st, nullptr);
+        auto conversion_class = [&](const Node& type) {
+            const Declaration* d = class_decl_for_type(type, st, scope, st.instance_registry());
+            return d ? d : resolve_type_name(type, st, scope);
+        };
+        const Declaration* fd = conversion_class(*from);
+        const Declaration* td = conversion_class(*to);
+        // A concrete class-template argument may not have been materialized
+        // in this pipeline pass yet. Its absent constructor set is unknown.
+        if ((from->kind == NodeKind::TemplateId && !fd)
+            || (to->kind == NodeKind::TemplateId && !td)) return nullptr;
+        auto user_conversion = [&]() -> NodePtr {
+            bool undecided = false;
+            const bool value = user_conversion_exists(*from, fd, *to, td, st, scope,
+                src_lvalue, src_const, false, false, nullptr, false, nullptr, nullptr, nullptr,
+                &undecided);
+            return undecided ? nullptr : make_bool_lit(value, call);
+        };
         if (!fd || !td) {
             // CB-150 — built-in arithmetic conversions are mutually
             // convertible per [conv.arith] / [conv.fpint] /
@@ -4071,10 +4090,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 }
             }
             // The user-defined leg: a class on either side.
-            return make_bool_lit(
-                user_conversion_exists(*from, fd, *to, td, st, scope,
-                                       src_lvalue, src_const,
-                                       /*to_lvalue_ref=*/false), call);
+            return user_conversion();
         }
         if (fd == td) {
             if (by_value_class_init && fd->kind == DeclKind::Type
@@ -4118,10 +4134,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (ref_peeled && !ref_temp_ok) {
             return make_bool_lit(class_lvalue_ref_bind(from, to_written), call);
         }
-        return make_bool_lit(
-            user_conversion_exists(*from, fd, *to, td, st, scope,
-                                   src_lvalue, src_const,
-                                   /*to_lvalue_ref=*/false), call);
+        return user_conversion();
     }
 
     return nullptr;

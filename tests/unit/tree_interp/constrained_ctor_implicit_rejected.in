@@ -1,0 +1,5 @@
+// #2397: an unsatisfied constructor cannot pass the source object through.
+template<class T> struct W { W() = default;
+  template<class U> requires (false) W(const W<U>&) {} };
+int pick(W<int*>) { return 1; }
+int main() { W<float> f; return pick(f); }

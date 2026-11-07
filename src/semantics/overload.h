@@ -383,7 +383,8 @@ bool user_conversion_exists(const Node& from_type,
                             bool ranking = false,
                             int* second_standard_rank = nullptr,
                             NodePtr* selected_result = nullptr,
-                            std::string* specialization_identity = nullptr);
+                            std::string* specialization_identity = nullptr,
+                            bool* undecided = nullptr);
 
 // A selected user-deleted assignment makes a requirement/substitution
 // ill-formed. Unknown implicit special-member competition stays unjudged.
@@ -400,7 +401,8 @@ bool can_construct_type(const Node& target_type,
                         const Scope* scope,
                         bool require_trivial = false,
                         bool require_nothrow = false,
-                        bool copy_init = false);
+                        bool copy_init = false,
+                        bool* undecided = nullptr);
 
 // SFINAE-style assignability probe: `bool` answer to
 // "is `declval<T>() = declval<U>()` well-formed?". Used by the

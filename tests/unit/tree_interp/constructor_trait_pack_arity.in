@@ -1,0 +1,6 @@
+// #2397/#2369: use the normal constructor ranker for variadic arity.
+struct S { template<class... U> requires (sizeof...(U)==2) S(U... u) {} };
+static_assert(__is_constructible(S,int,long));
+static_assert(!__is_constructible(S,int));
+static_assert(!__is_constructible(S));
+int main(){ S value(1,2L); return 42; }

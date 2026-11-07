@@ -2551,6 +2551,7 @@ private:
     // two-parameter ctor (shared_ptr's aliasing ctor) is never one.
     static std::vector<const Node*> ctor_templates_callable_with(
         const Class* cls, std::size_t call_arity);
+    bool failed_cross_instance_conversion_is_provable(Class* source, Class* target);
     // [namespace.udecl]/3 — the direct base a `using A::A;` member
     // declaration inherits constructors from (lower_collect.cpp).
     Class* inherited_ctor_base(Class* c, const Node& using_decl);
