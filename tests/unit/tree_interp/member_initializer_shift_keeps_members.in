@@ -1,0 +1,20 @@
+// Regression #2068.
+// w96 "other bug": an NSDMI `T x = T{1} << 16;` (a functional-cast braced
+// temporary as the left operand of <<) breaks the member: an out-of-line
+// member function reports it undeclared; a free function's `s.a` accesses
+// near it lower to Placeholder "member is not a data field". clang 42.
+#include <cstdint>
+struct S {
+    std::uint64_t a = 0;
+    std::uint64_t n = std::uint64_t{1} << 16;
+    std::uint64_t b = 0;
+    void g();
+};
+void S::g() { n *= 2; }
+void f(S& s) { ++s.a; s.n *= 2; ++s.b; }
+int main() {
+    S s;
+    f(s);
+    s.g();
+    return (s.a == 1 && s.n == 262144 && s.b == 1) ? 42 : 50;
+}

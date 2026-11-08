@@ -1,0 +1,7 @@
+// Regression #2099.
+int main() {
+  int* p = new int[4];
+  int* q = p;
+  delete[] (q);
+  return 42;
+}

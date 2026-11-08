@@ -1,0 +1,12 @@
+// Regression #2125.
+// w108 other bug: a functional cast spelled with a KEYWORD type, `char(-1)`,
+// inside a constexpr static member function body becomes a Placeholder
+// "unsupported statement kind: TokenKw" (static_cast<char>(-1) works).
+// clang 42; cpplet d3d311aa traps.
+struct S { static constexpr bool f() { return char(-1) < char(0) || true; } };
+int main() {
+    int a = 1;
+    if (!(a < int(2))) return 51;
+    if (!(int(a) < int(2))) return 52;
+    return S::f() ? 42 : 50;
+}
