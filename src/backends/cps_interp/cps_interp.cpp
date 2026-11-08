@@ -1799,7 +1799,6 @@ private:
     // `[[indeterminate]]` one). Every entry of the declaration begins a
     // new object (a loop body's), so the bytes are cleared again.
     void mark_indeterminate(const Place& pl) {
-        if (static_storage(pl.gaddr())) return;   // #2408
         const std::uint64_t s = static_cast<std::uint64_t>(
             type_byte_size(module_->target, pl.btype()));
         gmem().uninit(pl.gaddr(), s, boom_fail());
@@ -1819,12 +1818,14 @@ private:
                                type_byte_size(module_->target, pl.btype())),
                            boom_fail());
     }
-    // #2408 — an object of static or thread storage duration is ZERO-
+    // #2408 — a VARIABLE of static or thread storage duration is ZERO-
     // initialised before any other initialisation ([basic.start.static]/2:
     // its block is zeroed when allocated, the ABI's null member pointers
-    // included); a default-initialisation of it (`S gs;`, `static S ls;`,
-    // with a constructor that leaves members alone) must keep those zeros,
-    // never make the bytes indeterminate again.
+    // included). A function-local static's declaration keeps those zeros
+    // already (its VarDecl arm never makes them indeterminate); a
+    // namespace-scope one needs `keep_static_zero`. (A temporary of
+    // static storage, a reference's, is not zero-initialised: /2 names
+    // variables.)
     bool static_storage(GuestAddr g) {
         const mem::Block* b = gmem().block_for(g);
         return b && (b->kind == mem::BlockKind::Static
@@ -2454,7 +2455,7 @@ private:
         const std::uint64_t n =
             static_cast<std::uint64_t>(type_byte_size(module_->target, t));
         if (value_init) gmem().zero(t, g, boom_fail());
-        else if (!static_storage(g)) gmem().uninit(g, n, boom_fail());   // #2408
+        else gmem().uninit(g, n, boom_fail());
         init_bytes_nsdmi(g, t, mode);
     }
 
