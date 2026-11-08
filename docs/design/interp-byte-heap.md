@@ -1215,6 +1215,206 @@ record which subobject it is; T7d makes it address arithmetic),
 #2412 (a literal `0` element), #1357 (`id<nullptr>()`, `idv<PM{}>()`),
 #2405 (`isnull<>()`).
 
+**T7c-2b + 2c + 2d — the plan (2026-11-08): one landing, three internal
+stages.** Per the user's decisions above, the indeterminate register
+value, the widening of the predicate and the array cookie land together,
+with one full gate at the end; internally they are built and checked in
+the order of the table, each stage a commit of its own on the branch.
+
+*The measured starting point.* Widening `class_repr` alone (dropping its
+trivially-copyable clause, nothing else) fails 202 of 4037 unit tests at
+3388898c. They fall into seven families, and every family is a mechanism
+of the cell model that answered for something the byte model must do
+explicitly:
+
+1. cleanup liveness: a scope-exit destructor runs only if its variable is
+   bound in `Env::vars` (`cleanup_live`), and a byte local never is
+   (`raii_*`, `temp_*`, `goto_cross_scope_cleanup`, …: no destructor ran);
+2. `passed_by_address` parameters: the parameter variable becomes a frame
+   object, but its slot must hold the caller's `&temp` (`byval_param_*`,
+   `by_value_*`, `assign_byvalue_operator_*`: traps);
+3. relocation: the w61 relocating read, the #1941 return relocation and
+   the #2097 / #2264 placement lends keep the CELLS of a prvalue's object
+   when it becomes the consumer's object; an image copy instead moves it
+   to a new address (`aggregate_element_keeps_self_pointer`,
+   `return_aggregate_slot_is_return_object`, `placement_new_*_in_place`,
+   the `*_ownership` live counts);
+4. `delete` / `delete[]` of a byte class runs no destructor (the byte arm
+   of `KDelete` was written for trivially destructible classes:
+   `heap_dtor`, `delete_array_destruction_order`);
+5. the tests that pin the bridges on a non-trivially-copyable class
+   (`t7a_ub_overlay_nontrivial_*`, `t7b_cell_proxy_release`,
+   `t7c_ub_char_view_cell_class_diagnosed`, `heap_*_reuse`): they must
+   move to a polymorphic class, the only kind the bridges still serve;
+6. the executor's readers of std/ classes by field (`std::thread` /
+   `jthread` / `mutex` / `exception_ptr` / the host handles, the
+   `_data` / `_size` reader of `evaluate_to_string`) expect cells;
+7. the rest, one by one (conditionals of class prvalues, `il_*`, the
+   std containers through `program/`).
+
+A probe red on the base under the CELL model too: `S a = make(1);` with
+`S(int) : self(this)` gives `a.self != &a` (q01: the relocation keeps the
+members' cells, not the object's own; g++ / clang -m64 / -m32: 42).
+
+*Stage 2b — [basic.indet]/2, the indeterminate register value.*
+- Produced ONLY by an lvalue-to-rvalue conversion whose glvalue has an
+  unsigned ordinary character type or `std::byte` ([basic.indet]/2: the
+  narrow exceptions) and whose bytes are not all initialised. Which types
+  qualify is a SOURCE fact (`std::byte` is an enumeration whose IR type
+  is its underlying `unsigned char`, and another enumeration with that
+  underlying type is NOT an exception): lowering stamps the
+  `LValueToRValue` node, the executor reads the stamp; plain `char`
+  qualifies when the TARGET's `char` is unsigned
+  (`TargetInfo::int_rep(Char)`), never by a host assumption. Every other
+  load of uninitialised bytes keeps trapping as today.
+- The register carries `Value::is_indeterminate()` (the bit the
+  `[[indeterminate]]` cell slots already use) with a zero payload that
+  nothing may read. It may flow where /2.1–/2.4 allow: stored into an
+  object of such a type (a local, an array element, a member, a
+  parameter, a return value — the bytes become UNinitialised again:
+  that is the propagation), an arm of `?:`, the right operand of `,`,
+  the operand of a conversion to such a type (the result is
+  indeterminate), a discarded value. Every other use traps, centrally:
+  the executor's conversion to any other type (the integral promotion
+  every arithmetic or comparison starts with), the binary / unary /
+  increment operators, the truth value ([conv.bool]), a subscript or
+  pointer offset, a `switch`, an intrinsic's argument, and the codec's
+  encode into an object of any other type — "use of an indeterminate
+  value ([basic.indet]/2)", naming the operation.
+- The T7a known limitation (§1.9: a `char` loop copying a struct traps)
+  goes; memcpy stays exact (bytes and init bits, never registers).
+
+*Stage 2c — every non-polymorphic class without a virtual base in bytes.*
+- **Predicate.** `class_repr`: complete, valid layout, no vptr, no
+  virtual base, every base and member byte-representable, not the
+  coroutine frame — trivially copyable or not. A REFERENCE member is
+  bytes too: a data pointer of `pointer_rep(Data)` (the layout engine
+  already gives it that shape), holding its referent's address and
+  provenance; binding it (a mem-initializer, an aggregate element)
+  stores the address, naming it designates the referent. A class
+  holding a polymorphic member or base stays a cell (closure under
+  subobjects, as before).
+- **Liveness of byte objects.** A per-activation set of the byte
+  variables whose declaration was reached (temps unbound by
+  `KUnbindTemps` as today) answers `cleanup_live` for a byte variable;
+  the presence test serves the cell variables that remain.
+- **By-address parameters.** A parameter of a `passed_by_address` class
+  is not a frame object: its register holds the caller's `&temp`, which
+  is now a FRAME address of the caller (D2'); `VarRef` designates the
+  object through it, as for a reference. The ownership funnel and the
+  lowering are unchanged, so the census must not move.
+- **Destruction.** `delete p` of a byte class runs the destructor at the
+  byte address (the dynamic class is the static one: no vptr), then the
+  class's `operator delete` or the release; `delete[] p` destroys the
+  elements in reverse order (stage 2d supplies the count).
+- **Result objects ([class.copy.elision]/1, [dcl.init.general]/16.6.1:
+  a prvalue initialises its result object directly).** The cell model's
+  relocation answered this by moving cells; the byte model answers it
+  by ADDRESS: the #2097 placement lend is generalised to every
+  constructing store into byte storage — a `VarDecl`'s initializer, a
+  constructing `Assign` (aggregate element, mem-initializer, array
+  element, placement), `new T(init)`, and the callee's return object
+  (the caller lends its result address to the slot every `return` of
+  the callee builds in: `elided_return`, Itanium's `sret`). The
+  `Construct` that builds the lent slot builds it AT the destination,
+  and the relocating read of that slot then reads the object where it
+  already is: the store becomes the identity. Where no lend reaches (an
+  initializer shape the analysis does not recognise — two different
+  return slots, an aggregate prvalue assembled from values), the
+  relocation of a byte object is a byte copy that rebases the pointers
+  the object holds into its OWN storage (provenance of the source's
+  block and an address inside the source object — the rule
+  `relocate_into_place` applies to cells) and ends the source object
+  (its bytes become uninitialised, so a stale pointer reading it
+  traps). For a class with trivial copy / move constructors and
+  destructor that copy is exactly the temporary [class.temporary]/3
+  permits; for any other class it is the cell model's adoption made
+  byte-exact.
+- **The field readers** (family 6) read bytes through the class layout
+  (`field_byte_offset`) instead of a `ValueList`: `evaluate_to_string`,
+  the thread / mutex / exception-pointer / host-handle members. The
+  coroutine frame and `std::type_info` (polymorphic) stay cells until
+  T7d.
+- **The bridges, narrowed.** Overlays and cell proxies stay exactly as
+  they are for the classes still held as cells — the polymorphic ones,
+  the classes containing one, the coroutine frame — and nothing else:
+  `overlay_install` and `cell_proxy` refuse a byte class with an
+  internal error, so a byte class can never silently come back through
+  them. The tests of family 5 move to a polymorphic class (what they pin
+  is the bridge, not the class).
+- **The loud boundary.** Unchanged in kind, narrowed in scope: a cell
+  class placed into byte storage is an overlay (never reinterpreted
+  bytes); a byte address reaching a cell-only consumer traps
+  (`cell_target`'s "host-cell view of a … object in byte storage"); a
+  byte class that is a subobject of a cell object is a cell (§1.11
+  T7c-1's mixed rule) and crosses at the store through
+  `encode_cells` / `decode_cells`; a character view of a cell traps
+  (`refuse_char_view_of_cell`). A cell class can never contain a byte
+  class by address, so no pointer arithmetic crosses the two forms.
+
+*Stage 2d — the array cookie.* `CXXABI::array_cookie(elem)` — declared
+now, with its first consumer — answers `{size, count_offset}` for an
+element type the CALLER describes by the facts the ABI reads (its size,
+its alignment, whether it needs a destructor call, whether the usual
+deallocation function is the sized-array form): Itanium gives no cookie
+unless a destructor or a sized `operator delete[]` needs the count, and
+otherwise `max(sizeof(size_t), alignof(T))` bytes with the count in the
+LAST `sizeof(size_t)` of them (the ARM variant's two words are a
+parameter, designed, not declared). Every number is the target's
+(`int_rep(size_t's kind)`, the element's `type_byte_align`), so i386
+gets 4-byte cookies (16 for an over-aligned element). `new T[n]`
+allocates `cookie + n * sizeof(T)` in one `HeapArray` block, writes the
+count in the target's `size_t` encoding (initialised bytes) and yields
+the address after the cookie; `delete[] p` requires `p - cookie` to be
+the block's base, reads the count from the bytes and checks it against
+the block's size (an overwritten cookie traps "corrupted array cookie"
+instead of destroying a wrong number of elements), destroys the elements
+in reverse order and releases the block. `heap_array_count` keeps
+serving the cell arrays until T7d.
+
+*Red → green probes* (run/local/2300-t7c2bd/probes; g++ / clang -m64 /
+-m32): q01 / p01 (a self-pointer through a prvalue return, an NRVO
+local, an aggregate element, `new T(make())`, a copy), p02 (the cookie's
+count before a `new D[3]`, `delete[]` destroying three), p03 (copies of
+indeterminate `unsigned char` / `std::byte` values), p04 (a comparison of
+one traps; g++ / clang read garbage).
+
+*Tests.* `target_t7c2b_indeterminate_char_copies` (every /2 flow, per
+target `char` signedness), `t7c2b_ub_indeterminate_{arith,compare,
+promote,bool,subscript,store_int}_diagnosed`;
+`target_t7c2c_nontrivial_class_bytes` (a `char*` view, `offsetof`, a
+reference member's bytes, a class with a destructor in a frame / heap /
+global / array), `t7c2c_result_object_in_place` (self-pointers through
+every lend shape, and the relocation fallback's rebase),
+`t7c2c_reference_members`, `t7c2c_delete_runs_destructor`,
+`t7c2c_ub_dangling_relocated_source_diagnosed`,
+`t7c2c_ub_reference_member_dangling_diagnosed`;
+`target_t7c2d_array_cookie` (the count before the elements, its size per
+target, none for a trivially destructible element, over-alignment),
+`t7c2d_ub_array_cookie_corrupted_diagnosed`,
+`t7c2d_ub_delete_array_interior_diagnosed`. Every family-5 test
+re-pinned on a polymorphic class.
+
+*Risks.* (i) The whole program: std containers, `std::variant` /
+`optional` (self-pointers), `std::function`, and the self-interp rungs
+run cpplet's own AST and IR classes in bytes — the rungs, not the unit
+suite, are where a missed lend shows; their wall time and memory change
+for the first time since T7a (the outer compile's class objects move
+from 40-byte cells per scalar to bytes). (ii) The relocation fallback is
+a known, documented approximation for a pointer from OUTSIDE the object
+into a relocated non-trivially-copyable object (a registry that holds
+`this`): its reads trap, a write through it lands in the ended source.
+Its frequency is counted (`CPPLET_HEAP_STATS`) on the corpora and the
+rungs. (iii) Constant evaluation runs the same executor: a `constexpr`
+class object built by a sub-Machine is now bytes too. (iv) The census
+and the ladder must not move: no lowering change but the 2b stamp.
+
+*Gates* (head vs a base built at 3388898c): the full list of the
+landing brief — unit plain and STRICT through both runners, std STRICT,
+the target oracle, the sweep, the ratchet, the ownership census, the
+ladder with `ladder-judge.py`, every rung, callgrind and the execute /
+driver rungs' wall time and RSS side by side.
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
