@@ -59,10 +59,11 @@ int main() {
     if (!ho.m.ok() || ho.m.v != 7 || last != &ho.m) return 57;
     const S& r = make(8);
     if (!r.ok() || r.v != 8 || last != &r) return 58;
-    alignas(S) unsigned char buf[sizeof(S)];
+    unsigned char* buf = new unsigned char[sizeof(S)];   // (#2386: not a local)
     S* p = ::new (static_cast<void*>(buf)) S(make(9));
     if (!p->ok() || p->v != 9 || static_cast<void*>(p) != buf || last != p) return 59;
     p->~S();
+    delete[] buf;
     if (!stat().ok() || stat().v != 11 || last != &stat()) return 60;
     // `two` returns one of two locals: g++ / clang copy it (the copy
     // constructor runs), cpplet relocates it with its pointers into

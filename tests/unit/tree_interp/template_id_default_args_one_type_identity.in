@@ -120,10 +120,12 @@ int main() {
     // #2300 T7c-2c — in storage of its own, so destroying it is the end
     // of its lifetime (a local would be destroyed a second time at the end
     // of its scope: undefined, [class.dtor]/19, which bytes now trap on).
-    alignas(Counted) unsigned char cbuf[sizeof(Counted)];
+    // (heap storage: `alignas` on a local is not honoured yet, #2386)
+    unsigned char* cbuf = new unsigned char[sizeof(Counted)];
     Counted* c = ::new (static_cast<void*>(cbuf)) Counted{&live};
     std::allocator<Counted> al;
     std::allocator_traits<std::allocator<Counted>>::destroy(al, c);
+    delete[] cbuf;
     if (live != 0) return 80;
     // a static member through a std alias whose defaulted argument is a std
     // template: the alias-target chase spells the key's HEAD as the key does
