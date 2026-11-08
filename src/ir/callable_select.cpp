@@ -1335,9 +1335,10 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     // to constructing nothing (a bare `New`, or P0960's positional
     // member stores) — silently. The user-defined tier, in the
     // `allow_udc` retry only (below every standard match, like #544's
-    // converting-constructor arm above); the conversion itself runs in
-    // the argument funnel (`maybe_convert_arg_via_ctor` →
-    // `apply_user_conversion`'s class arm).
+    // converting-constructor arm above); the conversion itself runs where
+    // every by-value argument's user conversion does
+    // (`Lowerer::convert_argument_via_user_function`, lower_byval.cpp →
+    // `apply_user_conversion`'s class arm) — no second emitter.
     // A BY-VALUE parameter only: a reference parameter reached through a
     // conversion function has its own routes ([dcl.init.ref]/5 — the
     // class-conversion binding legs and their refusals), untouched here.

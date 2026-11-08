@@ -1520,7 +1520,20 @@ refinements found on the way:
   storage, the empty object the cell model handed out, cited at the site
   until T7e makes `allocate` raw storage; (3) two tests destroyed a local
   twice ([class.dtor]/19: undefined), which the byte model traps on — the
-  tests rebuild the object first.
+  tests rebuild the object first, and std/inplace_vector's `swap` read
+  slots past the shorter size; (4) #2421, found by the driver rung: a
+  constructor argument reaching a by-value class parameter only through
+  its own class's conversion function (`make_unique<StringLiteral
+  Concatenator>(…, path, …)` with a `string_view` parameter) matched no
+  constructor, and the new-expression allocated an object it never
+  constructed — cpplet's own concatenator, whose never-constructed
+  `std::deque` member traps when destroyed in bytes. The scorer's
+  user-defined tier takes the conversion function now
+  (`callable_select::class_converts_to_class`), and once that constructor
+  is picked the existing argument funnel's user-conversion route runs the
+  function — a second arm in the funnel was written, survived its mutant
+  and was deleted (`ctor_arg_class_conversion_function`, 50 on the base); a
+  `const P&` / `P&&` parameter reached that way is still open (#2421).
 - *2c, the mixed period.* A by-value parameter of a `passed_by_address`
   class is a register holding `&temp` (a frame address of the caller);
   the std::mutex intrinsics take the word in bytes through the codec
@@ -1536,7 +1549,51 @@ refinements found on the way:
   replaced global `operator new[]` is not called either — #2419, so the
   cookie is observable only through its bytes).
 
-GATES-PLACEHOLDER
+Gates at 1b50dfd7 (base 3388898c, built side by side): unit 4058 passed /
+0 failed / 10 skipped through `cpplet-test` plain and STRICT and through
+`run-unit.sh` plain and STRICT (base `cpplet-test` plain 4037 / 0 / 10);
+std STRICT 1049 / 0 / 5 on both; `run-harness-selftest.sh` ok;
+`target-oracle.sh` ok (416 oracle compilations of 84 corpus files, 858
+cpplet runs); the sweep 211 / 211 clean (`named_character_table_data.cpp`
+over the 45 s wall, 58 s and clean alone by `self-interp-tu.sh`); the
+untyped ratchet 0 non-exempt; the ownership census's `bad` counts
+identical (parameter kinds 0, MaterializeInit 7 on both; `checked` grows
+with the landing's own code); the ladder rc 0, `placeholders=6
+concrete=1` on both, `ladder-judge.py` rc 0 with no gain and no new site;
+every rung at 42 — p1–p7, parser 347 s, tparser 353 s, scopes 710 s,
+resolve 709 s, instantiate 688 s, lower 1003 s / 3.31 GB, execute 1196 s /
+3.78 GB, driver 1645 s / 4.19 GB. Side by side with the base (the code
+before the #2421 fix, which touches only constructor picks): execute 1154 s
+/ 3782 MB vs 1155 s / 3761 MB; driver 1645 s / 4191 MB (final head) vs
+1631 s / 4170 MB. The rungs' memory is the outer compile's host objects;
+the guest objects this landing moves are a small share of it. Callgrind
+(`--execute`, compile included, run/local/2300-t7c2bd/bench): a member-
+heavy loop over a class with a user copy constructor and destructor
+(passed by address, returned through the result-object lend, 40 000
+iterations) 10.83 G Ir vs 10.20 G (+6.2 %: the image a load makes of a
+class object and the lend bookkeeping); a container-heavy guest (a vector
+and a map of a class holding a string and a vector) 21.47 G vs 21.43 G
+(+0.2 %). Mutation testing (`run/local/2300-t7c2bd/muts.py`, every mutant
+built in a separate worktree, each against the tests named for it): 29
+non-equivalent mutants over the indeterminate rule, `class_repr`'s
+widening, the lends, the relocation rebase, reference members, the cookie
+(Itanium size, alignment, count offset, `delete[]`'s count and validation)
+and #2421's scorer arm — all KILLED. M26 (`delete[]` ignores the cookie's
+count) survived a first run only because its test list lacked
+`target_t7c2d_array_cookie`; with it, killed. A mutant of a second #2421
+arm in the argument funnel survived, so that arm was deleted as redundant.
+Two documented equivalents: E1, `overlay_install`'s byte-class refusal (no
+caller reaches it with a byte class: it is an internal-invariant guard),
+and E2, `convert_scalar`'s copyable branch (an indeterminate register is
+only an `unsigned char`, or a `char` on a target whose char is unsigned —
+neither x86 description — and a same-type cast lowers to no Convert, as
+`t7c2b_ub_indeterminate_cast_copy_diagnosed` shows; reachable once such a
+target exists). Filed: #2418 (a reference to const class bound
+to a scalar through a converting constructor template), #2419 (a replaced
+global `operator new` / `new[]` is never called), #2420 (a return of one
+of two locals elides where C++ copy-constructs), #2421 (fixed here for a
+by-value parameter, open for a `const P&` / `P&&` one); #1144 commented
+(the zero-initialised over-construction).
 
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
@@ -1776,11 +1833,13 @@ target corpus `tools/target-oracle.sh` checks); the last column is base
 | test | pins | base |
 |---|---|---|
 | `target_t7c2b_indeterminate_char_copies` | every flow of [basic.indet]/2: a partly written `unsigned char` buffer and a `std::byte` one copied by a loop, conditional arms, the right of a comma, a cast, a parameter and return, a discarded value, a class copied byte by byte through `unsigned char` (its padding indeterminate), memcpy for comparison, a constant right after an indeterminate copy | trap (the read) |
-| `t7c2b_ub_indeterminate_{arith,compare,bool,subscript,switch,widen}_diagnosed` | each use of an indeterminate `unsigned char` traps, naming it | trap at the read |
+| `t7c2b_ub_indeterminate_{arith,compare,bool,subscript,switch,widen,cast_copy}_diagnosed` | each use of an indeterminate `unsigned char` traps, naming it — also after a cast to `unsigned char`, which only copies it | trap at the read |
 | `t7c2b_ub_indeterminate_signed_char_diagnosed` | `signed char` / `char` (signed on x86) are no exception: the copy traps | trap |
 | `target_t7c2c_nontrivial_class_bytes` | a class with a user destructor / copy operations viewed through `unsigned char*` at `offsetof`, written through it, at namespace scope, as an array element; reference members as data pointers to their referents; a copy names the same referents | trap (a cell has no bytes) |
 | `target_t7c2c_result_object_in_place` | `this` recorded by a constructor IS the object's address through a returned prvalue, NRVO, a forwarded return, a conditional, an aggregate element (lvalue and call), a mem-initializer, a reference to a temporary, a placement new, a static local; the relocation fallback (`two`) keeps the self-pointers; `new S(make())`; an aggregate prvalue's relocated element | 50 (`self != this`, q01) |
 | `target_t7c2c_member_default_init_runs` | [class.base.init]/9: a member whose class has only copy / move constructors materialised still runs its default member initialisers (a `Box head_{}`); std::variant assignment over such a slot | 50 |
+| `t7c2c_variant_slot_member_constructed` | std::variant's resident storage: assigning an alternative of a class with user copy operations runs its slot's constructor first (cpplet-only) | 52 |
+| `ctor_arg_class_conversion_function` | #2421: a declared object, `new`, a forwarding `make` (make_unique's shape), a mem-initializer and a placement new pass a `Str` to a by-value `View` parameter through `operator View()` | 50 (no constructor ran) |
 | `target_t7c2d_array_cookie` | the count in front of `new D[3]`, `delete[]` destroying three in reverse order, an over-aligned element (16-byte cookie, aligned elements), a destructor through a member, a runtime count of 0 | trap (no cookie) |
 | `t7c2c_ub_dangling_relocated_source_diagnosed` | a pointer published by the constructor of a relocated local, read after the return | a host-cell shape error |
 | `t7c2c_ub_reference_member_{dangling,unbound}_diagnosed` | a reference member bound to a dead local; one never bound | trap / 50 |
