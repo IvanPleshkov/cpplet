@@ -5601,10 +5601,17 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         // conversion function; its ownership funnel runs after this query.
         TypePtr source = probe_t;
         if (source && source->kind == TypeKind::Reference) source = source->pointee;
-        if (!probe && !ref_type && !type_unusable(*arg)
+        if (!probe && (!ref_type || callee) && !type_unusable(*arg)
             && source && source->kind == TypeKind::Struct
             && failed_cross_instance_conversion_is_provable(source->class_def, class_t->class_def)
             && ctor_tmpl_source_denotes(deduce_src, probe_t)) {
+            if (ref_type && callee) {
+                Function* converted_by = nullptr;
+                arg = convert_argument_via_user_function(std::move(arg), ref_type,
+                    deduce_src, callee, param_index, &converted_by);
+                if (converted_by || !arg || arg->kind == IrKind::Placeholder)
+                    return true;
+            }
             const std::string reason = "no viable converting constructor for '"
                 + std::string(class_t->class_def->name) + "'";
             report_lowering_error(diag_loc(src), reason);

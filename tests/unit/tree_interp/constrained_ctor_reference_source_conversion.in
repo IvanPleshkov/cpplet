@@ -1,0 +1,8 @@
+template<class T>struct W{
+ int x=0;
+ W()=default;
+ template<class U>requires(false)W(const W<U>&){}
+ operator W<int>() const {W<int> r;r.x=x+1;return r;}
+};
+int f(const W<int>& w){return w.x;}
+int main(){W<float> w;w.x=41;return f(w);}

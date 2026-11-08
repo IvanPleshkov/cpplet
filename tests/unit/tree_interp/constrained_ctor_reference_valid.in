@@ -1,0 +1,1 @@
+template<class T>struct W{int x=42;W()=default;template<class U>requires(true)W(const W<U>&w):x(w.x){}};int f(const W<int*>&w){return w.x;}int main(){W<float>w;return f(w);}

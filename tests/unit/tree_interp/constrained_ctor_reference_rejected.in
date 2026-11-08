@@ -1,0 +1,13 @@
+// Regression #2407.
+template<class T> struct W {
+    W() = default;
+    template<class U> requires(false)
+    W(const W<U>&) {}
+};
+
+int f(const W<int*>&) { return 42; }
+
+int main() {
+    W<float> w;
+    return f(w);
+}
