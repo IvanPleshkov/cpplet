@@ -1,6 +1,6 @@
 # Interpreter memory: guest objects as bytes in target layout (#2048, #2300 T7)
 
-**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2.
+**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2. T7c-2a (member pointers) 2026-11-07, §4.3. T7c-2b + 2c + 2d (the indeterminate register value; every non-polymorphic class in bytes; the array cookie) as one step 2026-11-08: §1.7, §1.9, §1.11, §3, §4.4.
 This revision (2026-11-04) re-specifies the 2026-10-01 proposal against
 target-abi.md, which supersedes it wherever they conflict.** Progress:
 T7a landed (5e885fcc); T7b — every scalar object in bytes, the host
@@ -385,6 +385,25 @@ still the address of the function the pointer names and dispatches on the
 dynamic type at the call; its Itanium form (1 + the vtable offset) is
 designed in `target::MemberPointer::Virtual` and refused until T7d.
 
+**As landed in T7c-2c / 2d (2026-11-08): every non-polymorphic class.**
+`class_repr` no longer asks for trivial copyability: an object of every
+complete class with no vptr and no virtual base whose members are bytes is
+bytes — a class with a user-provided destructor or copy / move operations,
+std::string, std::vector, std::map's nodes, cpplet's own AST and IR
+classes under self-interpretation. A REFERENCE member is a data pointer to
+its referent in the object representation (`GuestMemory::codec_scalar`;
+the store that binds it writes the pointer, every other use names the
+referent, a read of one never bound traps). A prvalue initialises its
+result object in place: a constructing store into bytes lends its address
+to the initializer's producers (§3 "T7c-2b + 2c + 2d as landed"), and
+where none is reached the relocation of an object of a class non-trivial
+for the purposes of calls rebases its pointers into itself and ends the
+source. `delete` / `delete[]` run the destructors; `new T[n]` of an element
+type with a non-trivial destructor stores the count in the C++ ABI's
+array cookie (`CXXABI::array_cookie`) in front of the elements, and
+`delete[]` reads it. Polymorphic classes, the classes holding one, the
+coroutine frame and the exception object stay cells until T7d (§1.11).
+
 - **Layout** is `target::CXXABI::layout(RecordShape)` (T4), the one engine
   `sizeof` and `offsetof` already ask: a field place is `object + field_
   offset`, a bit-field a bit range of its allocation unit (SysV rule).
@@ -460,6 +479,11 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | the padding of an aggregate-initialised object read (`P{1, 2}`); a member of `D d;` read with `D() = default` | the load (only zero-initialisation writes padding; `D d;` is default-initialisation) | T7c-1 review r1 |
 | a pointer to data member applied with a forged offset: outside the object's allocation, misaligned, or — on an object held as cells — no member of its type at that offset | `KMemPtrBase`: the step's `check_arith`, the load's alignment check; `enter_member_at_offset` | T7c-2a |
 | a call through a null pointer to member function, through bytes naming no function, or through the Virtual form before vtables exist | `KCallTarget` | T7c-2a |
+| a USE of an indeterminate value ([basic.indet]/2): arithmetic, comparison, a conversion to any type but an unsigned ordinary character type / `std::byte`, a truth value, a subscript, a `switch`, an intrinsic's argument, a store into another type, a return of another type; a copy of an indeterminate `signed char` / `char` (signed on both x86 targets) | interp_ops' readings and operators, `narrow_arith`, `KRet`, the codec's `encode`; the load for the signed types | T7c-2b |
+| a pointer into an object that was relocated (no result-object lend reached its producer), read after the relocation | `resolve` (the source frame is released) or the load (the ended source's bytes are uninitialised) | T7c-2c |
+| a reference member read through an object whose bytes never bound it; one bound to a dead object | `enter_field_bytes`; `resolve` | T7c-2c |
+| `delete[]` of a pointer that is not the first element after an array cookie, `delete` of a `new[]` with a cookie, a cookie whose count does not match its allocation | `KDelete` | T7c-2d |
+| a read in front of a `new T[n]` whose element type has no cookie | `check_arith` (outside the allocation) | T7c-2d |
 
 Not trapped yet: the end of a block-scope automatic object's lifetime —
 its bytes stay readable until the frame is released (#2389); the
@@ -470,20 +494,23 @@ pointers into different allocations with `<` (unspecified, not undefined),
 or for reading a pointer's bytes as an integer. Under constant evaluation
 the same traps make an expression non-constant ([expr.const]/5).
 
-Known limitation of the model, by design until T7c: [basic.indet]/2
-allows copying an indeterminate value through `unsigned char` /
-`std::byte`; T7a traps such a copy (the read of an uninitialised byte).
-`memcpy` is exact (the intrinsic copies the init bits). T7c adds an
-indeterminate register value that a store propagates and every other use
-traps on.
+[basic.indet]/2 allows copying an indeterminate value through `unsigned
+char` / `std::byte`; T7a trapped such a copy (the read of an uninitialised
+byte). Since T7c-2b the read yields an indeterminate register that a copy
+propagates (the destination's bytes become uninitialised again) and every
+other use traps on (`target_t7c2b_indeterminate_char_copies`, the
+`t7c2b_ub_indeterminate_*_diagnosed` tests). The IR erases enumeration
+identity, so an enumeration whose underlying type is `unsigned char` is
+copied like `std::byte` (its uses still trap). `memcpy` is exact (the
+intrinsic copies the init bits).
 
 Second known limitation, narrowed by T7c-1: the uninitialised-read trap
 covers scalar objects and objects of BYTE classes (§1.7). A default-
 initialised member of a byte class object (heap `new S`, local `S s;`,
 `new (buf) S`) now traps (`t7c_ub_class_member_default_init_{read,local,
-placement}_diagnosed`, review round 4's e01–e04). A member of a class still
-held as cells (not trivially copyable, polymorphic) still starts as a zero
-cell until T7c-2 / T7d.
+placement}_diagnosed`, review round 4's e01–e04). Since T7c-2c that holds
+for every non-polymorphic class; a member of a class still held as cells
+(polymorphic, until T7d) still starts as a zero cell.
 
 ### 1.10 `CPPLET_HEAP_POISON`
 
@@ -494,7 +521,27 @@ cells (classes). T7e deletes the cell heap, and with it the knob; its
 tests (tests/unit/tree_interp/*ownership*, std/string/*ownership*, … — ten
 files set it) keep their assertions, which then hold without it.
 
-### 1.11 The mixed period (T7a, narrowed by T7b and T7c-1)
+### 1.11 The mixed period (T7a, narrowed by T7b, T7c-1 and T7c-2c)
+
+**T7c-2c (the user's decision 2 of 2026-11-08).** Every class that is not
+polymorphic, holds no polymorphic subobject and has no virtual base is
+bytes, so the two bridges below — overlays and cell proxies — are
+NARROWED to the classes still held as cells: polymorphic ones, the classes
+holding one, the coroutine frame and the exception object. They are not
+deleted (T7d / T7e do that with the cells). `overlay_install` refuses a
+byte class with an internal error, so a byte class can never come back
+through it. The boundary stays loud: a polymorphic class placed into byte
+storage is an overlay (its bytes not observable:
+`t7a_ub_overlay_nontrivial_{read,write}_diagnosed`, re-pinned on a
+polymorphic class), a character view of one traps
+(`t7c_ub_char_view_cell_class_diagnosed`), a byte address reaching a
+cell-only consumer traps (`cell_target`), and a byte class that is a
+subobject of a cell is a cell (the T7c-1 rule below) — a RELOCATED image
+stored there takes its self-pointers onto the new cells (`rebase_cells`:
+a coroutine local `S s = mk(5);`). The tests that pinned the bridges on a
+merely non-trivially-copyable class (`t7b_cell_proxy_release`,
+`heap_delete_recycles_block`, `heap_free_size_class_reuse`) pin them on a
+polymorphic class now.
 
 **T7c-1.** Every class object of a byte class (§1.7) is bytes, so the
 bridges below now serve only the classes still held as cells: the
@@ -1415,6 +1462,82 @@ the target oracle, the sweep, the ratchet, the ownership census, the
 ladder with `ladder-judge.py`, every rung, callgrind and the execute /
 driver rungs' wall time and RSS side by side.
 
+**T7c-2b + 2c + 2d as landed (2026-11-08).** As planned, with these
+refinements found on the way:
+
+- *2b.* No lowering stamp: the IR erases enumeration identity (an
+  enumeration IS its underlying kind), so the exception is decided on the
+  IR type — `unsigned char`, and `char` where the target's is unsigned
+  (`indeterminate_copyable`). `std::byte` is covered; so, permissively, is
+  any other enumeration whose underlying type is `unsigned char` (a COPY of
+  its indeterminate value is accepted; every use still traps). The
+  register is produced by `load_from` (the one lvalue-to-rvalue read of a
+  byte place, so a glvalue initializer and a reference read share it),
+  never under constant evaluation and never through a block holding a
+  placed cell object (its overlay's rules apply). The traps: interp_ops'
+  `to_bool` / `to_int` / `to_wide`, `convert_scalar`, `apply_bin_op`,
+  `apply_unary_op`; the executor's binding point `narrow_arith`, the
+  return (`KRet`, so the diagnostic names the `return`), an intrinsic's
+  argument; the codec's `encode` into any other type. A constant now
+  replaces the whole register (`BoolConst` and four other constants kept
+  the previous value's metadata — the indeterminate bit, a provenance).
+- *2c, result objects.* The lend is decided per store (`collect_lends`):
+  producers are a by-value `Call` / `VirtualCall` of exactly the
+  destination's type, a relocating read of a funnel slot, a `Construct`
+  into the Return's own stamped slot, through `LValueToRValue`,
+  `ExprBlock` tails and both arms of a conditional; a `Construct` into a
+  registered temp is NOT a producer (the full-expression destroys that
+  temp after copying it — lending it destroyed the array element `new
+  W[2]{W(1), W(2)}` built there). A constructing `Assign` whose
+  initializer has a producer evaluates its (side-effect-free,
+  `pure_place`) destination first (`KAssignLend`); an assignment keeps
+  C++17's right-to-left order. A callee lent a destination places its
+  `return_slot` (every `return` naming the same slot, of exactly the return
+  type) there at entry and forwards the lend through `return f(...)`.
+  The return object is re-read after the unwind's cleanups
+  (`reread_return_object`, the byte form of #1941). Unconsumed lends are
+  dropped at their store (`Ctrl::lend_mark`).
+- *2c, relocations.* Where no lend reaches — the measured shapes: a
+  function returning one of two locals, an aggregate prvalue assembled
+  from values, a destination still held as cells — a relocation of an
+  object of a `passed_by_address` class rebases its self-pointers and ends
+  the source (`store_class`, `relocate_members`, and into a cell
+  `cells_of` → `rebase_cells`, which aims them at the new cells: the
+  coroutine frame's `S s = mk(5)`). `CPPLET_HEAP_STATS` prints the count
+  (`relocations=`). A pointer from OUTSIDE into a relocated object is the
+  approximation the plan names: it now points at an ended object (a read
+  traps; a write is not caught). The one measured shape is a function
+  returning one of two locals, where C++ runs the copy / move constructor
+  and cpplet's lowering elides: #2420.
+- *2c, the cell model's zeros made explicit.* Three places where a zero
+  cell had answered for a step nothing performed, each loud in bytes:
+  (1) a class-typed member whose class has no materialised default
+  constructor never got its default member initialisers under a
+  constructor (`member_nsdmi_mode`: such a member is built eagerly — red
+  on the base: `target_t7c2c_member_default_init_runs` 50, the std::variant
+  slot q06); (2) #1144, std/memory's over-constructing `allocate`: `new
+  T[n]` of a class with no default constructor gets zero-initialised
+  storage, the empty object the cell model handed out, cited at the site
+  until T7e makes `allocate` raw storage; (3) two tests destroyed a local
+  twice ([class.dtor]/19: undefined), which the byte model traps on — the
+  tests rebuild the object first.
+- *2c, the mixed period.* A by-value parameter of a `passed_by_address`
+  class is a register holding `&temp` (a frame address of the caller);
+  the std::mutex intrinsics take the word in bytes through the codec
+  (`&__state_` is an explicit operand already: the T7b refusal goes);
+  `evaluate_to_string` reads `_data` / `_size` through the layout
+  (`object_field`). The coroutine frame, the exception object and
+  `std::type_info` are still cells (T7d).
+- *2d.* `CXXABI::array_cookie(ArrayCookieFacts)` as designed;
+  `GuestMemory::class_trivially_destructible` states the
+  "needs a destructor call" fact ([class.dtor]/8). No sized `operator
+  delete[]` is ever the usual deallocation function here (an array
+  new-expression never calls a class's `operator new[]` in cpplet, and a
+  replaced global `operator new[]` is not called either — #2419, so the
+  cookie is observable only through its bytes).
+
+GATES-PLACEHOLDER
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
@@ -1642,3 +1765,34 @@ agree on every positive test; the last column is base b522a462):
 | `t7c2_ub_member_function_pointer_virtual_form_diagnosed` | an odd `ptr` (the Itanium virtual form) before vtables exist | trap at memcpy |
 | `t7c2_ub_null_member_function_pointer_call_diagnosed` | a call through a null member function pointer, named as such | "indirect call through null fn-ptr" |
 
+
+### 4.4 T7c-2b + 2c + 2d as landed: the tests
+
+Same contract (42 or a `_diagnosed` trap; g++ and clang at -m64 and -m32
+agree on every positive test, and the `target_t7c2[bcd]_*` ones are in the
+target corpus `tools/target-oracle.sh` checks); the last column is base
+3388898c:
+
+| test | pins | base |
+|---|---|---|
+| `target_t7c2b_indeterminate_char_copies` | every flow of [basic.indet]/2: a partly written `unsigned char` buffer and a `std::byte` one copied by a loop, conditional arms, the right of a comma, a cast, a parameter and return, a discarded value, a class copied byte by byte through `unsigned char` (its padding indeterminate), memcpy for comparison, a constant right after an indeterminate copy | trap (the read) |
+| `t7c2b_ub_indeterminate_{arith,compare,bool,subscript,switch,widen}_diagnosed` | each use of an indeterminate `unsigned char` traps, naming it | trap at the read |
+| `t7c2b_ub_indeterminate_signed_char_diagnosed` | `signed char` / `char` (signed on x86) are no exception: the copy traps | trap |
+| `target_t7c2c_nontrivial_class_bytes` | a class with a user destructor / copy operations viewed through `unsigned char*` at `offsetof`, written through it, at namespace scope, as an array element; reference members as data pointers to their referents; a copy names the same referents | trap (a cell has no bytes) |
+| `target_t7c2c_result_object_in_place` | `this` recorded by a constructor IS the object's address through a returned prvalue, NRVO, a forwarded return, a conditional, an aggregate element (lvalue and call), a mem-initializer, a reference to a temporary, a placement new, a static local; the relocation fallback (`two`) keeps the self-pointers; `new S(make())`; an aggregate prvalue's relocated element | 50 (`self != this`, q01) |
+| `target_t7c2c_member_default_init_runs` | [class.base.init]/9: a member whose class has only copy / move constructors materialised still runs its default member initialisers (a `Box head_{}`); std::variant assignment over such a slot | 50 |
+| `target_t7c2d_array_cookie` | the count in front of `new D[3]`, `delete[]` destroying three in reverse order, an over-aligned element (16-byte cookie, aligned elements), a destructor through a member, a runtime count of 0 | trap (no cookie) |
+| `t7c2c_ub_dangling_relocated_source_diagnosed` | a pointer published by the constructor of a relocated local, read after the return | a host-cell shape error |
+| `t7c2c_ub_reference_member_{dangling,unbound}_diagnosed` | a reference member bound to a dead local; one never bound | trap / 50 |
+| `t7c2d_ub_array_cookie_corrupted_diagnosed`, `t7c2d_ub_delete_array_interior_diagnosed`, `t7c2d_ub_delete_scalar_of_array_diagnosed`, `t7c2d_ub_no_cookie_read_before_array_diagnosed` | a forged count, `delete[]` of the second element, `delete` of a `new[]`, a read before an array with no cookie | out of bounds / 42 / 42 / out of bounds |
+
+Re-pinned (what they pin is the bridge, now only for polymorphic classes):
+`t7b_cell_proxy_release`, `heap_delete_recycles_block`,
+`heap_free_size_class_reuse`, `t7a_ub_overlay_nontrivial_{read,write}_diagnosed`,
+`t7a_ub_overlay_scalar_placement_read_diagnosed`,
+`t7c_ub_char_view_cell_class_diagnosed`. Five T7a / T7c `_diagnosed`
+goldens trap at the USE of the indeterminate byte now (the return) instead
+of at its read. Fixed (undefined behaviour the zero cells hid):
+`dtor_call_via_alias`, `template_id_default_args_one_type_identity`,
+`std/memory/destroy_nontrivial` (a local destroyed twice), std/inplace_vector
+`swap` (read slots past the shorter size).

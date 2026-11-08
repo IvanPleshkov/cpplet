@@ -5,10 +5,10 @@
 // ran them when the member's class had no default constructor of its own
 // materialised (only copy / move ones): the cell model handed out zero
 // cells (check 50 on the base: `made` stayed 0), bytes read them as
-// uninitialised. std::variant's storage is that shape: a variant holding a
-// class with user copy operations assigned a new alternative read its
-// never-constructed slot. g++ and clang at -m64 and -m32 return 42.
-#include <variant>
+// uninitialised. std::variant's storage is that shape
+// (t7c2c_variant_slot_member_constructed: a variant holding a class with
+// user copy operations, assigned a new alternative, read its never-
+// constructed slot). g++ and clang at -m64 and -m32 return 42.
 
 static int made = 0;
 struct Box {
@@ -36,12 +36,8 @@ int main() {
     V a;
     if (made != 1) return 50;
     if (a.s.head_.k != 7 || a.s.head_.p != nullptr) return 51;
-    std::variant<int, Box> v;
-    v = Box{};
-    if (v.index() != 1) return 52;
-    std::get<Box>(v).p = new int(3);
-    std::variant<int, Box> w;
-    w = v;
-    if (w.index() != 1 || !std::get<Box>(w).p || *std::get<Box>(w).p != 3) return 53;
+    V b;                                    // a second one, after a copy
+    b.s.head_ = a.s.head_;
+    if (made != 2 || b.s.head_.k != 7) return 52;
     return 42;
 }

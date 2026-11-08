@@ -4,7 +4,7 @@
 // caller's object). The pointer the constructor published names the
 // callee's local, dead after the return: reading through it is undefined
 // (ASan: stack-use-after-return). cpplet: a use-after-free trap (exit 1),
-// never the relocated object's value.
+// never the relocated object's value. (#2420: C++ copy-constructs here.)
 struct S {
     int v;
     explicit S(int x);
