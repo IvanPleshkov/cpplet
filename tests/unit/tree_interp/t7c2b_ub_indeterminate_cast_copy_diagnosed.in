@@ -1,0 +1,12 @@
+// #2300 T7c-2b — [basic.indet]/2.3: a cast of an indeterminate `unsigned
+// char` to an unsigned ordinary character type is a COPY — its result is
+// indeterminate too, so the use that follows it (the comparison) is
+// undefined (MSan: use-of-uninitialized-value). cpplet: the cast keeps the
+// register indeterminate and the use traps (exit 1); a cast that made the
+// value determinate would return 50.
+int main() {
+    unsigned char a[2];
+    unsigned char c = static_cast<unsigned char>(a[0]);
+    unsigned char d = (unsigned char)c;
+    return d == 0 ? 50 : 51;
+}
