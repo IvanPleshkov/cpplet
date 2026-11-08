@@ -1,0 +1,57 @@
+// #2421 — a constructor argument of class type reaching a parameter of
+// ANOTHER class through the argument class's conversion function
+// ([over.ics.user], [over.match.copy]/1.2): `C(int&, View)` called with a
+// `Str` that has `operator View()`. No constructor matched before, and
+// every route constructed NOTHING, silently: a declared object took
+// P0960's positional member stores, `new C(x, s)` and the forwarding
+// `make<C>(x, s)` (std::make_unique's shape — cpplet's own
+// `make_unique<StringLiteralConcatenator>(…, path, …)`) allocated an
+// object whose constructor never ran (50 on the base). g++ / clang: 42.
+// A BY-VALUE class parameter: a `const View&` one reached the same way
+// keeps its [dcl.init.ref]/5 routes, which do not take it yet (#2421).
+#include <new>
+#include <utility>
+
+struct View {
+    const char* p;
+    unsigned n;
+};
+struct Str {
+    const char* p;
+    unsigned n;
+    operator View() const { return View{p, n}; }
+};
+static int made = 0;
+struct C {
+    int& r;
+    unsigned len;
+    C(int& x, View v) : r(x), len(v.n) { ++made; }
+};
+
+template<class T, class... A> T* make(A&&... a) {
+    return new T(std::forward<A>(a)...);
+}
+struct Holder {
+    C c;
+    Holder(int& x, const Str& s) : c(x, s) {}
+};
+
+int main() {
+    int x = 1;
+    Str s{"abc", 3};
+    C a(x, s);                                  // a declared object
+    if (made != 1 || a.len != 3 || &a.r != &x) return 50;
+    C* h = new C(x, s);                         // a new-expression
+    if (made != 2 || h->len != 3) return 51;
+    delete h;
+    C* f = make<C>(x, s);                       // forwarded (make_unique)
+    if (made != 3 || f->len != 3 || &f->r != &x) return 52;
+    delete f;
+    Holder ho(x, s);                            // a mem-initializer
+    if (made != 4 || ho.c.len != 3) return 53;
+    unsigned char* buf = new unsigned char[sizeof(C)];
+    C* pl = ::new (static_cast<void*>(buf)) C(x, s);   // placement
+    if (made != 5 || pl->len != 3) return 54;
+    delete[] buf;
+    return 42;
+}

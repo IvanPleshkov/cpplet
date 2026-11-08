@@ -4044,6 +4044,27 @@ private:
                                     const Function* callee = nullptr,
                                     std::size_t param_index = 0) {
         if (!param_t || !arg || !arg->type) return false;
+        // #2421 — a class argument reaching a parameter of ANOTHER class
+        // through the argument class's conversion function (the
+        // constructor scorer's user-defined tier, `class_converts_to_
+        // class`): that function runs here, the one emitter
+        // (`apply_user_conversion`'s class arm). A BY-VALUE parameter
+        // only, as the scorer: a reference parameter keeps its
+        // [dcl.init.ref]/5 routes.
+        if (param_t->kind == TypeKind::Struct) {
+            TypePtr at = arg->type;
+            if (at->kind == TypeKind::Reference && at->pointee) at = at->pointee;
+            TypePtr pt = param_t;
+            if (at->kind == TypeKind::Struct && pt->kind == TypeKind::Struct
+                && at->class_def && pt->class_def && at->class_def != pt->class_def
+                && callable_select::class_converts_to_class(at->class_def,
+                                                            pt->class_def)) {
+                IrNodePtr conv = apply_user_conversion(std::move(arg), pt, src,
+                                                       init_ctx, arg_ast);
+                arg = std::move(conv);
+                return arg != nullptr;
+            }
+        }
         if (arg->type->kind == TypeKind::Struct && !allow_class_arg) {
             return false;
         }
