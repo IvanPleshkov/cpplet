@@ -79,7 +79,8 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
     bool spec_noexcept = false;
-    after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
+    NodePtr exception_condition;
+    after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept, &exception_condition);
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     bool fn_is_final = false;
     while (true) {
@@ -141,6 +142,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
     rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 2)]));
     rep->children.push_back(std::move(p.children[after_pg]));
+    if (exception_condition) rep->children.push_back(std::move(exception_condition));
     if (req_kw_idx != SIZE_MAX) {
         rep->children.push_back(
             take_requires_clause(p, req_kw_idx, req_last_idx));

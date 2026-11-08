@@ -1,0 +1,1 @@
+struct C{C(const C&){} C(C&&)noexcept{}};struct D{D(const D&)noexcept{}D(D&&){}};int main(){return __is_nothrow_constructible(C,C&&)&&!__is_nothrow_constructible(C,const C&)&&!__is_nothrow_constructible(D,D&&)&&__is_nothrow_constructible(D,const D&)?42:50;}

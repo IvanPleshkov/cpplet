@@ -18173,6 +18173,7 @@ struct ProbeCandidates {
 // Try `T(args...)` constructibility. Built-in / pointer / reference
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
+
 bool probe_construct(const Node& target_type,
                       const std::vector<const Node*>& arg_types,
                       SymbolTable& st,
@@ -18422,35 +18423,16 @@ bool probe_construct(const Node& target_type,
                 *usable_copy = known;
             }
             if (!require_trivial && !require_nothrow) return true;
-            bool found_user_copy = false;
-            bool copy_ok = true;
-            if (ctors) {
-                for (const Declaration* ctor : *ctors) {
-                    if (!ctor || !ctor->ast_node) continue;
-                    if (ctor->ast_node->kind != NodeKind::CtorDecl
-                        && ctor->ast_node->kind != NodeKind::CtorDef) {
-                        continue;
-                    }
-                    if (!callable_with_one_arg(*ctor)) continue;
-                    const Node* pt = ctor_param_type_at(*ctor, 0);
-                    const Node* dst = pt ? unwrap_type_for_probe(pt)
-                                         : nullptr;
-                    if (!dst
-                        || probe_resolve_class_decl(*dst, st, scope)
-                               != cls_decl) {
-                        continue;
-                    }
-                    found_user_copy = true;
-                    if (require_trivial && !ctor_looks_trivial(*ctor)) {
-                        copy_ok = false;
-                    }
-                    if (require_nothrow
-                        && !ctor->ast_node->is_noexcept) {
-                        copy_ok = false;
-                    }
-                }
+            // [meta.unary.prop]: exception and triviality properties belong
+            // to the selected construction, not every copy/move overload.
+            // In particular a throwing copy does not make a noexcept move
+            // potentially throwing (#2413).
+            if (copy_tied) return false;
+            if (best_copy) {
+                if (require_trivial && !ctor_looks_trivial(*best_copy)) return false;
+                if (require_nothrow && !function_is_nothrow(*best_copy->ast_node, st, best_copy->owning_scope, undecided)) return false;
             }
-            return found_user_copy ? copy_ok : true;
+            return true;
         }
     }
 
@@ -18558,7 +18540,7 @@ bool probe_construct(const Node& target_type,
             || winner->access == Declaration::Access::Private
             || winner->access == Declaration::Access::Protected) return false;
         if (require_trivial && !ctor_looks_trivial(*winner)) return false;
-        if (require_nothrow && winner->ast_node && !winner->ast_node->is_noexcept) return false;
+        if (require_nothrow && !function_is_nothrow(*winner->ast_node, st, winner->owning_scope, undecided)) return false;
         return true;
     }
 
@@ -18566,7 +18548,7 @@ bool probe_construct(const Node& target_type,
     for (const Declaration* ctor : *ctors) {
         if (!ctor || ctor->is_compiler_builtin) continue;
         if (require_trivial && !ctor_looks_trivial(*ctor)) continue;
-        if (require_nothrow && ctor->ast_node && !ctor->ast_node->is_noexcept) continue;
+        if (require_nothrow && !function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope, undecided)) continue;
         if (ctor->constraint_expr
             && !evaluate_constraint(*ctor->constraint_expr, {}, {}, st, scope).satisfied)
             continue;
@@ -19949,6 +19931,19 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     if (selected->is_template
         && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target) return false;
     return true;
+}
+
+bool function_is_nothrow(const Node& function, SymbolTable& st,
+    const Scope* enclosing_scope, bool* undecided) {
+    for (const auto& child : function.children) {
+        if (!child || child->kind != NodeKind::NoexceptSpec || child->children.empty()) continue;
+        const Scope* scope = st.scope_for(&function);
+        if (!scope) scope = enclosing_scope;
+        const auto result = evaluate_constraint(*child->children[0], {}, {}, st, scope);
+        if (result.undecided && undecided) *undecided = true;
+        return result.satisfied && !result.undecided;
+    }
+    return function.is_noexcept;
 }
 
 bool can_construct_type(const Node& target_type,

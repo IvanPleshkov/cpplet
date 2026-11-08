@@ -183,6 +183,7 @@ std::string_view node_kind_name(NodeKind kind) {
         case NodeKind::UsingDecl: return "UsingDecl";
         case NodeKind::ConceptDecl:    return "ConceptDecl";
         case NodeKind::RequiresExpr:   return "RequiresExpr";
+        case NodeKind::NoexceptSpec: return "NoexceptSpec";
         case NodeKind::RequiresClause: return "RequiresClause";
         case NodeKind::TryStmt:        return "TryStmt";
         case NodeKind::CatchClause:    return "CatchClause";

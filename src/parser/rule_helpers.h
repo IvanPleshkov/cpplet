@@ -1144,12 +1144,24 @@ inline std::size_t match_defaulted_tail(const Node& parent,
 
 inline std::size_t absorb_exception_spec(const Node& parent,
                                           std::size_t idx,
-                                          bool* out_is_noexcept = nullptr) {
+                                          bool* out_is_noexcept = nullptr,
+                                          NodePtr* out_condition = nullptr) {
     const auto advance = [&](std::size_t cur) {
         return index_alive_offset(parent, cur, 1);
     };
     const auto mark_noexcept = [&] {
         if (out_is_noexcept) *out_is_noexcept = true;
+    };
+    const auto keep_condition = [&](const Node& group) {
+        if (!out_condition || group.children.size() != 1 || !group.children[0]) return;
+        if (group.children[0]->kind == NodeKind::BoolLit
+            || group.children[0]->kind == NodeKind::IntegerLit) return;
+        auto spec = std::make_unique<Node>();
+        spec->kind = NodeKind::NoexceptSpec;
+        spec->start_loc = group.start_loc;
+        spec->end_loc = group.end_loc;
+        spec->children.push_back(deep_copy(*group.children[0]));
+        *out_condition = std::move(spec);
     };
     const auto paren_holds_literal_true = [](const Node& paren) {
         for (const auto& c : paren.children) {
@@ -1172,6 +1184,7 @@ inline std::size_t absorb_exception_spec(const Node& parent,
     const Node* tok = parent.children[idx].get();
     if (!tok) return idx;
     if (tok->kind == NodeKind::NoexceptExpr) {
+        keep_condition(*tok);
         // The operator-folding pass rewrites `noexcept(expr)` to
         // `BoolLit true` everywhere; if we get here pre-fold the
         // safe call is "might throw".
@@ -1191,6 +1204,7 @@ inline std::size_t absorb_exception_spec(const Node& parent,
         if (maybe_paren
             && (maybe_paren->kind == NodeKind::ParenGroup
                  || maybe_paren->kind == NodeKind::ParenExpr)) {
+            keep_condition(*maybe_paren);
             if (paren_holds_literal_true(*maybe_paren)) mark_noexcept();
             return advance(next);
         }

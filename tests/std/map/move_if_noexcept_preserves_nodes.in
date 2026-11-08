@@ -1,0 +1,18 @@
+// #2413: moving a map must not copy its elements.
+#include <map>
+#include <utility>
+struct C {
+    static inline int copies = 0;
+    int x;
+    C(int v) : x(v) {}
+    C(const C& c) : x(c.x) { ++copies; }
+    C(C&& c) noexcept : x(c.x) {}
+    C& operator=(const C&) = default;
+};
+int main() {
+    std::map<int, C> source;
+    source.emplace(1, C(42));
+    C::copies = 0;
+    std::map<int, C> target(std::move_if_noexcept(source));
+    return C::copies == 0 && target.begin()->second.x == 42 ? 42 : 50;
+}

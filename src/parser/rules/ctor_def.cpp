@@ -132,7 +132,8 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     std::size_t body_idx = index_alive_offset(p, i, folded ? 1 : 2);
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     bool spec_noexcept = false;
-    body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
+    NodePtr exception_condition;
+    body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept, &exception_condition);
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     // #2010 — a trailing requires-clause (`template<class U> S(U u)
     // requires C<U> : v(u) {}`), the same `expr ((&&||) expr)*` chain
@@ -207,6 +208,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         rep->children.push_back(
             take_param_list_from(*p.children[index_alive_offset(p, i, 1)]));
     }
+    if (exception_condition) rep->children.push_back(std::move(exception_condition));
     if (mil_idx != static_cast<std::size_t>(-1)) {
         rep->children.push_back(std::move(p.children[mil_idx]));
     }

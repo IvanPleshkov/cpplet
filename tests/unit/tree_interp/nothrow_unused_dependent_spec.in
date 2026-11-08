@@ -1,0 +1,1 @@
+template<class T>struct X{int n; X()=default; X(X&&)noexcept(sizeof(typename T::missing)>0){} };int main(){X<int>x; x.n=42;return x.n;}

@@ -395,6 +395,11 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 // ([dcl.init]/17.6.2, [over.match.ctor]/1): only CONVERTING
 // (non-explicit) constructors are candidates. `is_convertible` sets it;
 // `is_constructible` (direct-init) never does.
+// Query a preserved exception specification in the function's own scope.
+// The same answer feeds nothrow traits and runtime exception enforcement.
+bool function_is_nothrow(const Node& function, SymbolTable& st,
+    const Scope* enclosing_scope, bool* undecided = nullptr);
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,

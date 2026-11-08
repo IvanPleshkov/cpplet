@@ -2249,7 +2249,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     fn->is_inline    = mods.is_inline;
     fn->is_virtual   = mods.is_virtual;
     fn->is_explicit  = mods.is_explicit;
-    fn->is_noexcept  = fn_ast.is_noexcept;
+    fn->is_noexcept  = function_is_nothrow(fn_ast, st_, current_scope_);
     // Trailing `const` on a member function lands on the FuncDef's
     // `keyword_id`. We only treat methods (owning != null) as
     // const-qualifiable; the flag picks the right overload at
@@ -2374,7 +2374,7 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
         if (inst_d->is_consteval) fn->is_consteval = true;
     }
     fn->is_inline    = mods.is_inline;
-    fn->is_noexcept  = ctor_ast.is_noexcept;
+    fn->is_noexcept  = function_is_nothrow(ctor_ast, st_, current_scope_);
     fn->is_explicit  = mods.is_explicit;
     fn->constraint_satisfied = requirement.satisfied;
     fn->constraint_dependent = requirement.dependent;

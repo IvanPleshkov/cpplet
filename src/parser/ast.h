@@ -239,6 +239,7 @@ enum class NodeKind {
                    // Sits inside (or beneath) a TemplateDecl in C++20.
     RequiresExpr,  // `requires (params) { reqs }`. Stored as an opaque Expr-shape.
                    // Children: optional ParenGroup-derived ParamList, then a Block-derived body.
+    NoexceptSpec, // Conditional exception specification; one boolean expression.
     RequiresClause, // `requires <constraint-Expr>` — trailing clause on a
                    // template head or function declarator. Single Expr child.
                    // Carries C++20 concept constraints into the AST.

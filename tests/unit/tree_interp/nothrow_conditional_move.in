@@ -1,0 +1,1 @@
+template<bool B>struct C{C(const C&){} C(C&&)noexcept(B){}};int main(){return __is_nothrow_constructible(C<true>,C<true>&&)&&!__is_nothrow_constructible(C<false>,C<false>&&)?42:50;}

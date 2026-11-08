@@ -1,0 +1,25 @@
+// #2413: move_if_noexcept must transfer the nodes, not copy keys.
+#include <set>
+#include <utility>
+struct Key {
+    static inline int copies = 0;
+    int value;
+    Key(int n) : value(n) {}
+    Key(const Key& o) : value(o.value) { ++copies; }
+    Key(Key&& o) noexcept : value(o.value) {}
+    bool operator<(const Key& o) const { return value < o.value; }
+};
+int main() {
+    std::set<Key> source;
+    source.emplace(42);
+    const Key* address = &*source.begin();
+    Key::copies = 0;
+    std::set<Key> dest(std::move_if_noexcept(source));
+    if (Key::copies || &*dest.begin() != address || dest.begin()->value != 42) return 50;
+    std::multiset<Key> multi;
+    multi.emplace(42);
+    address = &*multi.begin();
+    Key::copies = 0;
+    std::multiset<Key> moved(std::move_if_noexcept(multi));
+    return !Key::copies && &*moved.begin() == address && moved.begin()->value == 42 ? 42 : 51;
+}

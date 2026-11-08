@@ -737,6 +737,7 @@ NodePtr walk(const Node& subtree,
         bool body_ok = true;
         const bool deferred_slot =
             is_function_body_slot(subtree.kind, c.kind)
+            || c.kind == NodeKind::NoexceptSpec // [temp.inst]: instantiate on use
             || (subtree.kind == NodeKind::VarDecl
                 && subtree.is_out_of_line_static_def && i == 2);
         bool& child_ok = deferred_slot ? body_ok : ok;

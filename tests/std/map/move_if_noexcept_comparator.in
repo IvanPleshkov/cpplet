@@ -1,0 +1,19 @@
+// #2413: a throwing comparator keeps the copy fallback.
+#include <map>
+#include <set>
+#include <type_traits>
+struct Compare {
+    Compare() = default;
+    Compare(const Compare&) noexcept {}
+    Compare(Compare&&) noexcept(false) {}
+    bool operator()(int a, int b) const { return a < b; }
+};
+int main() {
+    if (!std::is_nothrow_move_constructible_v<std::map<int, int>>) return 50;
+    if (!std::is_nothrow_move_constructible_v<std::multimap<int, int>>) return 51;
+    if (!std::is_nothrow_move_constructible_v<std::set<int>>) return 52;
+    if (!std::is_nothrow_move_constructible_v<std::multiset<int>>) return 53;
+    if (std::is_nothrow_move_constructible_v<std::map<int, int, Compare>>) return 54;
+    if (std::is_nothrow_move_constructible_v<std::set<int, Compare>>) return 55;
+    return 42;
+}
