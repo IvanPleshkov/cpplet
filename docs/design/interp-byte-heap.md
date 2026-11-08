@@ -1007,6 +1007,19 @@ polymorphic cell stored into bytes needs its proxy). 2c narrows both to
 the polymorphic classes (and the classes containing one); they are
 deleted with the cells in T7d / T7e.
 
+**Decisions (the user's, 2026-11-08, after T7c-2a was approved).**
+1. **T7c-2b, 2c and 2d land as ONE step**, not three: the indeterminate
+   register value, the predicate widening to every non-polymorphic class
+   without a virtual base (with `&temp` as a frame address, adoption and
+   lends as byte copies, the field-name intrinsics reading bytes) and the
+   array cookie. The step is still planned, implemented and reviewed
+   internally in the stages of the table above, in that order, but it
+   lands once, with one full gate.
+2. **In that step the overlay bridge and the class-pointer proxies are
+   NARROWED to the polymorphic classes** (and the classes containing one),
+   not deleted; they are deleted with the cells in T7d / T7e. This settles
+   the question raised above.
+
 **T7c-2a — member pointers through the ABI.** The executor's carriers
 (#611: a data member pointer is a +1-biased index into the class's field
 vector, a member function pointer the plain function pointer) are
