@@ -1,2 +1,1 @@
-cpplet: cps-interp: read of uninitialised memory: the `unsigned char` at offset 0 of an 8-byte new[] allocation was never written (near 13:12)
-  #0 main called from <entry>
+cpplet: cps-interp: use of an indeterminate value ([basic.indet]/2): its conversion to `int` (only an unsigned ordinary character or std::byte may copy one) (near 13:5)

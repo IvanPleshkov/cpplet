@@ -1,0 +1,11 @@
+// #2300 T7c-2b — [basic.indet]/2's exceptions are the UNSIGNED ordinary
+// character types and std::byte: copying an indeterminate `signed char`
+// (or `char`, which is signed on both x86 targets) is already undefined.
+// cpplet: the load traps (exit 1).
+int main() {
+    signed char a[2];
+    signed char c = a[0];
+    char b[2];
+    char d = b[0];
+    return c + d == 0 ? 50 : 51;
+}

@@ -2754,6 +2754,16 @@ private:
             && !std::holds_alternative<double>(v.payload)
             && !std::holds_alternative<SoftFloat>(v.payload))
             return v;
+        // #2300 T7c-2b — the binding point of an indeterminate register
+        // (an initialisation, a return, an argument): only a type that may
+        // hold one keeps it ([basic.indet]/2).
+        if (v.is_indeterminate()) {
+            if (indeterminate_copyable(tinfo(), t)) {
+                v.type = t;
+                return v;
+            }
+            indeterminate_use("its conversion to `" + render_type_or_unknown(t) + "`");
+        }
         // The hot case, integer -> integer, in place: under the
         // representation invariant (ir/wide.h) the value is its own
         // kind's, so [conv.integral] is the wrap to `t`'s shape. A
@@ -4102,6 +4112,13 @@ private:
                          fn.owning_class
                              ? fn.owning_class->name.data() : "");
         }
+        // #2300 T7c-2b — an intrinsic (no body) reads its arguments' values:
+        // an indeterminate one is a use ([basic.indet]/2). A function with a
+        // body binds each argument at its parameter (`narrow_arith`).
+        if (!fn.body)
+            for (const Value& a : args)
+                if (a.is_indeterminate())
+                    indeterminate_use("an argument of `" + std::string(fn.name) + "`");
         if (Value out; try_intrinsic(fn, args, out)) { reg_ = out; return; }
         if (!fn.body) {
             if (symbols_) {
@@ -5362,6 +5379,15 @@ private:
         }
         if (p.bytes) {
             CPPLET_REJECT_ONE_PAST(p, "read");
+            // #2300 T7c-2b — [basic.indet]/2: a glvalue of an unsigned
+            // ordinary character type (or std::byte) whose byte was never
+            // written reads as an indeterminate REGISTER, which only a copy
+            // may use (interp_ops.h); any other load of uninitialised bytes
+            // traps in the codec. Not under constant evaluation
+            // ([expr.const]/5: such a read is not a constant expression).
+            if (!const_eval_ && indeterminate_copyable(tinfo(), p.btype())
+                && !gmem().initialised(p.gaddr(), 1, boom_fail()))
+                return indeterminate_value(p.btype());
             if (!src || src->kind != IrKind::VarRef || !src->var_ref)
                 return load_object(p.btype(), p.gaddr());
             // #2300 T7b — a variable read before any store: the init bits
@@ -6110,6 +6136,9 @@ private:
             ~DumpGuard() { g_frame_dump = std::move(prev); }
         } dump_guard{std::move(g_frame_dump)};
         g_frame_dump = [this] { return format_backtrace(); };
+        // #2300 T7c-2b — a use of an indeterminate register (interp_ops)
+        // is diagnosed as every trap is: location and frame stack.
+        set_indeterminate_use_handler(&boom_fail());
         // Each iteration honours `suspended_` — a sync-intrinsic (yield /
         // join) sets it and the loop exits; the scheduler can then schedule
         // another thread or resume this one later.
@@ -6270,8 +6299,9 @@ private:
                     if (reg_place_.bytes) {   // #2300 T7a
                         if (reg_place_.bit_width   // #2300 T7c — a bit-field
                             || !gmem().load_scalar_fast(reg_place_.btype(),
-                                                        reg_place_.gaddr(), reg_))
+                                                        reg_place_.gaddr(), reg_)) {
                             reg_ = load_from(reg_place_, c.node);
+                        }
                         if (c.type && c.type->kind == TypeKind::Pointer
                             && (is_gptr(reg_)
                                 || std::holds_alternative<Value*>(reg_.payload))) {
@@ -9121,18 +9151,23 @@ private:
                     reg_ = make_int_value(tinfo(), n.type,
                                           Wide::from_i64(n.int_value));
                 } else {
+                    reg_.clear_meta();
                     reg_.type = n.type;
                     reg_.payload = Wide::from_i64(n.int_value);
                 }
                 return;
-            case IrKind::BoolConst:  reg_.type = n.type; reg_.payload = n.bool_value; return;
+            // A constant replaces the WHOLE register: a payload-only store
+            // would keep the previous value's metadata (its provenance, or
+            // the indeterminate bit of #2300 T7c-2b).
+            case IrKind::BoolConst:
+                reg_.clear_meta(); reg_.type = n.type; reg_.payload = n.bool_value; return;
             // C++23 P1938 — the answer depends on WHICH evaluation
             // this Machine is: a compile-time one (static_assert /
             // NTTP fold / manifestly-constant-evaluated initializer,
             // all of which come in through `evaluate_expr`) or the
             // `--execute` run.
             case IrKind::IsConstantEvaluated:
-                reg_.type = n.type; reg_.payload = const_eval_; return;
+                reg_.clear_meta(); reg_.type = n.type; reg_.payload = const_eval_; return;
             // #2300 T5 — in the literal's format: a `float` literal is
             // binary32 (the lexer parsed it as one), a `long double`
             // one is refused until its format has an implementation.
@@ -9146,12 +9181,13 @@ private:
                         tinfo(), n.type, n.float_value,
                         boom_fail());
                 } else {
+                    reg_.clear_meta();
                     reg_.type = n.type;
                     reg_.payload = n.float_value;
                 }
                 return;
             case IrKind::NullPtrConst:
-                reg_.type = n.type; reg_.payload = static_cast<Value*>(nullptr); return;
+                reg_.clear_meta(); reg_.type = n.type; reg_.payload = static_cast<Value*>(nullptr); return;
             case IrKind::VarRef: {
                 // #2300 T7b — a scalar local of this activation (the hot
                 // case): straight from its frame block.
@@ -9442,7 +9478,7 @@ private:
                     reg_.payload = MemberPtr{0, gmem().code_address(n.callee)};
                     return;
                 }
-                reg_.type = n.type; reg_.payload = n.callee; return;
+                reg_.clear_meta(); reg_.type = n.type; reg_.payload = n.callee; return;
             case IrKind::VirtualCall: {
                 if (!n.callee) boom("virtual-call with null static callee");
                 if (n.children.empty()) boom("virtual-call missing this");

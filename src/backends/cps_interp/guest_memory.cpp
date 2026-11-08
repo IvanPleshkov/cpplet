@@ -442,7 +442,7 @@ bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
 }
 
 bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
-    if (!t || (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
+    if (!t || v.is_indeterminate() || (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
                && t->kind != TypeKind::Pointer)
         || t->member_of || is_fn_pointer(t))
         return false;
@@ -625,6 +625,15 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
     if (!scalar_repr(t)) fail("byte store of a non-scalar type");
     const std::uint64_t size = desc(t).size;
     drop_prov(b, off, size);
+    // #2300 T7c-2b — an indeterminate register ([basic.indet]/2) may only
+    // land in an object of an unsigned ordinary character type (or
+    // std::byte): its bytes become uninitialised again.
+    if (v.is_indeterminate()) {
+        if (!indeterminate_copyable(ti, t))
+            indeterminate_use("its store into a `" + type_text(t) + "`");
+        b.set_init(off, size, false);
+        return;
+    }
     if (t->member_of) {
         encode_member_ptr(b, off, t, v, fail);
         return;

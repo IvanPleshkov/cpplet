@@ -1,0 +1,2 @@
+cpplet: cps-interp: read of uninitialised memory: the `signed char` at offset 0 of a 6-byte frame allocation was never written (near 7:21)
+  #0 main called from <entry>

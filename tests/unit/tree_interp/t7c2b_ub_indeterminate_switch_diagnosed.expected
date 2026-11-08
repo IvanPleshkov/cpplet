@@ -1,0 +1,2 @@
+cpplet: cps-interp: use of an indeterminate value ([basic.indet]/2): an operand of `==` (only an unsigned ordinary character or std::byte may copy one) (near 9:14)
+  #0 main called from <entry>

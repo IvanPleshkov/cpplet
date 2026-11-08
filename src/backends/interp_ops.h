@@ -32,6 +32,29 @@ using FailFn = std::function<void(const std::string&)>;
 // destination — never from the host and never from a value's incidental
 // runtime `Value::type` while a static type is at hand (#2325).
 
+// ---- #2300 T7c-2b — the indeterminate register value ([basic.indet]/2) ----
+// Reading an indeterminate value is undefined except for the narrow
+// character exceptions: a glvalue of an UNSIGNED ORDINARY CHARACTER type
+// (`unsigned char`, and `char` where the target's `char` is unsigned) or of
+// `std::byte` — which is its underlying `unsigned char` in the IR — may be
+// read and copied: the register is then indeterminate
+// (`Value::is_indeterminate()`, a zero payload nobody may read), and it may
+// only initialise or be assigned to an object of such a type (whose bytes
+// become uninitialised again), be an arm of `?:`, the right operand of `,`,
+// be converted to such a type, or be discarded. Every other use of it —
+// the readings below, every arithmetic / comparison / conversion, a store
+// into an object of another type — traps.
+bool indeterminate_copyable(const ::target::TargetInfo& ti, TypePtr t);
+// The register of an indeterminate value of type `t`.
+Value indeterminate_value(TypePtr t);
+// Trap a use of an indeterminate register: `what` names the use. The
+// executor installs its diagnostic (`set_indeterminate_use_handler`: its
+// message gets the source location and the frame stack); before that a
+// bare `std::runtime_error` is thrown.
+[[noreturn]] void indeterminate_use(const std::string& what);
+void set_indeterminate_use_handler(const FailFn* h);
+
+// Each of these READS the register, so an indeterminate one traps.
 bool to_bool(const Value& v);
 // A HOST-side integer reading (an index, a count, a handle): the low 64
 // bits of an integer, `bool` as 0 / 1, a floating value truncated when it
