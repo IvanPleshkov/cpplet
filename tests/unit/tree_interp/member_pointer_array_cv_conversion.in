@@ -1,0 +1,1 @@
+struct B{int b=42;};struct D:B{};int main(){const int D::* a[]={&B::b};D d;return d.*a[0];}

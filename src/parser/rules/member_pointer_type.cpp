@@ -47,7 +47,8 @@ public:
         const Node* next = peek(p, i, 4);
         // Prefolding removes the closing ')' from sizeof(type-id),
         // alignof(type-id), and unnamed parameter groups (#2322).
-        if (!next && p.kind != NodeKind::ParenGroup) return {};
+        if (!next && p.kind != NodeKind::ParenGroup
+            && p.kind != NodeKind::TemplateArgList) return {};
         if (next && next->kind != NodeKind::NameRef
             && next->kind != NodeKind::ParenGroup
             && !is_kw(next, KeywordId::Const)
@@ -59,6 +60,7 @@ public:
                 case PunctuatorId::RightParen:
                 case PunctuatorId::Greater:
                 case PunctuatorId::Assign:
+                case PunctuatorId::Star:
                 case PunctuatorId::Amp:
                 case PunctuatorId::LogicalAnd:
                 case PunctuatorId::LeftBracket:
@@ -78,7 +80,7 @@ public:
         auto rep = fresh(NodeKind::MemberPointerType, *t, *star);
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
-        return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
+        return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep), {}, {}};
     }
 };
 

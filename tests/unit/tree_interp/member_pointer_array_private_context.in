@@ -1,0 +1,1 @@
+struct B{int b=42;};struct D:private B{int f(){int D::* a[]={&B::b};return this->*a[0];}};int main(){D d;return d.f();}

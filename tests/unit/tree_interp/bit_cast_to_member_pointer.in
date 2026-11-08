@@ -1,0 +1,17 @@
+// Regression #2411.
+#include <bit>
+#include <cstddef>
+struct C { int a, b; };
+int main() {
+    long m = __builtin_bit_cast(long, &C::b);   // works since T7c-2a
+    if (m != 4) return 50;
+    int C::* r = __builtin_bit_cast(int C::*, 4L);
+    if (r != &C::b) return 51;
+    using Word = std::ptrdiff_t;
+    int C::* first = __builtin_bit_cast(int C::*, Word(0));
+    int C::* null_member = __builtin_bit_cast(int C::*, Word(-1));
+    if (first != &C::a || null_member) return 52;
+    int C::* roundtrip = std::bit_cast<int C::*>(m);
+    if (roundtrip != &C::b) return 53;
+    return 42;
+}

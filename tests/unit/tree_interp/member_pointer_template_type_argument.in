@@ -1,0 +1,1 @@
+struct B{int b=2;}; struct D:B{int d=3;}; template<class T> int f(){return sizeof(T)>0?42:50;} int main(){return f<int D::*>();}

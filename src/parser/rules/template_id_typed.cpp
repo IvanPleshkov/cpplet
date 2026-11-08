@@ -396,6 +396,7 @@ public:
             args.push_back(k);
             if (x->kind == NodeKind::BuiltinType
                 || x->kind == NodeKind::PointerType
+                || x->kind == NodeKind::MemberPointerType
                 || x->kind == NodeKind::ReferenceType
                 || x->kind == NodeKind::QualifiedType
                 || x->kind == NodeKind::TemplateId

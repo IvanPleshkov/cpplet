@@ -1,0 +1,8 @@
+// Regression #2410.
+struct B { int b = 2; };
+int main() {
+    int B::* pb = &B::b;
+    int B::** h = &pb;
+    B o;
+    return o.**h == 2 ? 42 : 50;
+}

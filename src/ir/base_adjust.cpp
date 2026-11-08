@@ -193,7 +193,8 @@ private:
     // A cast of the literal (`(int C::*)0`) included. True when replaced.
     static bool null_member_pointer_constant(IrNodePtr& e, TypePtr want) {
         IrNode* lit = e.get();
-        while (lit && lit->kind == IrKind::Convert && lit->children.size() == 1)
+        while (lit && lit->kind == IrKind::Convert && lit->int_value != 1
+               && lit->children.size() == 1)
             lit = lit->children[0].get();
         if (!lit || lit->kind != IrKind::IntConst || lit->int_value != 0 || !lit->type
             || lit->type->member_of || lit->type->kind != TypeKind::Int)

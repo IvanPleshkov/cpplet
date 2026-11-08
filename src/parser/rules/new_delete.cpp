@@ -234,13 +234,25 @@ public:
                         std::move(rep)};
             }
         }
+        // A parenthesized type-id is the allocated type, not placement
+        // arguments, when no following type supplied the placement form.
+        const bool parenthesized_type = ty
+            && (ty->kind == NodeKind::ParenGroup || ty->kind == NodeKind::ParenExpr)
+            && ty->children.size() == 1 && ty->children[0]
+            && is_type_kind(ty->children[0]->kind);
+        if (parenthesized_type) ty = ty->children[0].get();
         if (!ty || !is_type_kind(ty->kind)) return {};
+        auto take_new_type = [&]() -> NodePtr {
+            auto& slot = p.children[index_alive_offset(p, i, base_offset)];
+            return parenthesized_type ? std::move(slot->children[0]) : std::move(slot);
+        };
 
         // `next_off` is the offset (relative to `i`) of the slot just
         // past the type. Placement-new shifts everything by one
         // because we consumed the leading `(place)` ParenExpr.
         const std::size_t next_off = base_offset + 1;
         const Node* third = peek(p, i, next_off);
+        if (parenthesized_type && third && third->kind == NodeKind::BracketGroup) return {};
         // `new Type[N]` — array new, optionally followed by a braced
         // initializer (`new int[3]{7,8,9}` — #687). The `{...}` sits
         // in the slot right after the BracketGroup and, exactly like
@@ -262,7 +274,7 @@ public:
                             || (init_n->kind == NodeKind::ParenGroup
                                 && init_n->children.empty()));
             auto arr = fresh(NodeKind::ArrayType, *ty, *third);
-            arr->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            arr->children.push_back(take_new_type());
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]->children[0]));
             auto rep = fresh(NodeKind::NewExpr, *k,
                              has_init ? *init_n : *third);
@@ -279,7 +291,7 @@ public:
         // `new Type(args)` — direct-init via call form.
         if (third && third->kind == NodeKind::ParenExpr) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            rep->children.push_back(take_new_type());
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]));
             attach_placement(rep);
             return {index_alive_offset(p, i, next_off) + 1 - i,
@@ -290,7 +302,7 @@ public:
         // ParenExpr. Accept ParenGroup as the init-args slot.
         if (third && third->kind == NodeKind::ParenGroup) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            rep->children.push_back(take_new_type());
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]));
             attach_placement(rep);
             return {index_alive_offset(p, i, next_off) + 1 - i,
@@ -303,7 +315,7 @@ public:
         if (third && (third->kind == NodeKind::InitList
                        || third->kind == NodeKind::Block)) {
             auto rep = fresh(NodeKind::NewExpr, *k, *third);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            rep->children.push_back(take_new_type());
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]));
             attach_placement(rep);
             return {index_alive_offset(p, i, next_off) + 1 - i,
@@ -318,7 +330,7 @@ public:
             || is_punct(third, PunctuatorId::Comma)
             || is_punct(third, PunctuatorId::RightParen)) {
             auto rep = fresh(NodeKind::NewExpr, *k, *ty);
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
+            rep->children.push_back(take_new_type());
             attach_placement(rep);
             return {index_alive_offset(p, i, base_offset) + 1 - i,
                     std::move(rep)};

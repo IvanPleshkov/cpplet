@@ -1,10 +1,8 @@
 // #2300 T7c-2a — array elements initialised from pointers to member of a
 // base convert to the array's member pointer type ([dcl.init.aggr]/4.2,
 // [conv.mem]/2): the base offset moves the offset. Split out of
-// target_t7c2_member_pointer_conversions (its checks 62 and 80) because
-// the array-initialisation validator of 7187bf28 rejects the conversion
-// (#2412). Returns 42; a failing check its number (50 upward). g++ / clang
-// -m64 / -m32 agree.
+// target_t7c2_member_pointer_conversions; #2412 now validates the same
+// conversion. Returns 42; a failing check its number (50 upward).
 struct A { int a = 1; };
 struct B { int b = 2; int b2 = 5; };
 struct C : A, B { int c = 3; };

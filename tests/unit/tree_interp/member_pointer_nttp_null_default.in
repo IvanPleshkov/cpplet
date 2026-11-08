@@ -1,0 +1,4 @@
+// Regression #2405.
+struct S { int a = 1; };
+template<int S::* P = nullptr> int g() { return 7; }
+int main() { return g() == 7 ? 42 : 50; }

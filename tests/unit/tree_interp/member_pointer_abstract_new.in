@@ -1,0 +1,1 @@
+struct B{int b=42;};template<class T>T make(T t){return t;}int main(){int B::*p=&B::b;int B::**q=new(int B::*){p};B b;int B::*r=make<int B::*>(p);int result=b.**q==42&&b.*r==42?42:50;delete q;return result;}

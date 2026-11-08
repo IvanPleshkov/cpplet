@@ -1,0 +1,1 @@
+struct B{int b;};int main(){int z=0;int B::* a[]={z};return 42;}

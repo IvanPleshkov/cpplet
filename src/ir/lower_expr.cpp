@@ -382,6 +382,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 cast_op && cast_op->kind == NodeKind::UnaryOp
                 && cast_op->punct_id == PunctuatorId::Amp;
             if (target_type && target_type->member_of
+                && n.int_value != 1 // bit_cast copies the representation below
                 && !(member_address_operand && target_type->kind == TypeKind::Pointer)) {
                 IrNodePtr op = to_rvalue(lower_expr(*n.children[1]));
                 if (!op || !op->type)
@@ -2297,6 +2298,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 } else if (op.kind == NodeKind::BuiltinType
                            || op.kind == NodeKind::TemplateId
                            || op.kind == NodeKind::PointerType
+                           || op.kind == NodeKind::MemberPointerType
                            || op.kind == NodeKind::ReferenceType
                            || op.kind == NodeKind::ArrayType
                            || op.kind == NodeKind::QualifiedType) {

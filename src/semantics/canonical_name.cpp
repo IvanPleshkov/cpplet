@@ -3063,6 +3063,9 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             out += apply_cv_to_spelling(inner, add);
             return true;
         }
+        case NodeKind::NullPtrLit:
+            out += "nullptr";
+            return true;
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
             return true;

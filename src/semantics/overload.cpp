@@ -4824,6 +4824,33 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                 st, scope, param_scope, allow_udc,
                                 refbind::Category::Unknown);   // pointees
     }
+    // [conv.mem]: member pointers convert in the opposite direction to
+    // object pointers. Preserve the member type; only cv addition and
+    // function-pointer noexcept removal may accompany the owner conversion.
+    if (a.kind == NodeKind::MemberPointerType && p.kind == NodeKind::MemberPointerType
+        && a.children.size() == 2 && p.children.size() == 2) {
+        const Node& am = *a.children[0];
+        const Node& pm = *p.children[0];
+        if ((top_cv_quals(am) & ~top_cv_quals(pm)) != 0) return kRankIncompat;
+        const Node* au = ast_helpers::peel_cv(&am);
+        const Node* pu = ast_helpers::peel_cv(&pm);
+        if (!au || !pu) return kRankIncompat;
+        const bool same_member = same_canonical_type(*au, *pu, st.target_info());
+        const bool fn_conversion = au->kind == NodeKind::FunctionType
+            && pu->kind == NodeKind::FunctionType
+            && same_function_signature(*au, *pu, st.target_info())
+            && au->is_noexcept && !pu->is_noexcept;
+        if (!same_member && !fn_conversion) return kRankIncompat;
+        const Declaration* base = class_decl_for_type(*a.children[1], st, scope, st.instance_registry());
+        const Declaration* derived = class_decl_for_type(*p.children[1], st,
+            param_scope ? param_scope : scope, st.instance_registry());
+        if (base && derived && base == derived) return kRankCvAdjust;
+        if (base && derived && is_derived_from(derived, base)
+            && !semantics::base_provably_virtual(derived, base)
+            && !base_access_provably_invalid(derived, base, scope))
+            return kRankConversion;
+        return kRankIncompat;
+    }
     // Function-to-pointer decay: bare function arg `f` (typed as
     // `FunctionType`) matches a `PointerType<FunctionType>` param
     // per [conv.func]. Standard ranks this as Exact Match.
@@ -8311,6 +8338,15 @@ ListConversion list_conversion(const Node& list, const Node& target,
         ListConversion result;
         result.rank = conversion_rank(*a, *p, st, scope, ps, true,
             arg_category(arg, source.get(), st, scope));
+        // Only a zero integer literal (possibly parenthesized) is a null
+        // pointer constant in C++11 and later; an int variable is not.
+        const Node* literal = &arg;
+        while (literal->kind == NodeKind::ParenExpr && literal->children.size() == 1)
+            literal = literal->children[0].get();
+        if (parameter_core && (parameter_core->kind == NodeKind::PointerType
+                || parameter_core->kind == NodeKind::MemberPointerType)
+            && literal && literal->kind == NodeKind::IntegerLit && literal->int_value == 0)
+            result.rank = kRankConversion;
         if (class_decl_for_type(*p, st, ps, registry)
             && (result.rank == kRankIncompat
                 || !class_decl_for_type(*a, st, scope, registry)))

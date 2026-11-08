@@ -1086,6 +1086,7 @@ std::vector<BaseEdge> base_edges(const Declaration* d) {
 // non-virtual one ambiguous.
 struct BasePath {
     std::vector<const Declaration*> subobject;
+    bool through_virtual = false;
     bool accessible = true;
 };
 
@@ -1106,6 +1107,7 @@ void collect_base_paths(const Declaration* cur, const Declaration* target,
         p.subobject.assign(chain.begin() + static_cast<std::ptrdiff_t>(start),
                             chain.end());
         p.accessible = accessible;
+        p.through_virtual = last_virtual >= 0;
         out.push_back(std::move(p));
         return;
     }
@@ -1503,6 +1505,15 @@ bool base_provably_inaccessible(const Declaration* derived,
         if (path.accessible) return false;
     }
     return true;
+}
+
+bool base_provably_virtual(const Declaration* derived, const Declaration* base) {
+    std::vector<const Declaration*> chain;
+    std::vector<BasePath> paths;
+    collect_base_paths(derived, base, chain, -1, true, paths, 0);
+    for (const BasePath& path : paths)
+        if (path.through_virtual) return true;
+    return false;
 }
 
 bool derived_to_base_convertible(const Declaration* derived,
@@ -2433,6 +2444,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             || k == NodeKind::QualifiedName
             || k == NodeKind::TemplateId
             || k == NodeKind::PointerType
+            || k == NodeKind::MemberPointerType
             || k == NodeKind::ReferenceType
             || k == NodeKind::QualifiedType
             || k == NodeKind::ArrayType;
