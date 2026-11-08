@@ -1,0 +1,67 @@
+// #2300 T7c-2b — [basic.indet]/2: an indeterminate value of an unsigned
+// ordinary character type or std::byte may be COPIED (initialise or be
+// assigned to such an object, be an arm of `?:`, the right operand of `,`,
+// be cast to such a type, be discarded); the copy is indeterminate again
+// and a later store makes it determinate. g++ and clang at -m64 / -m32
+// return 42; cpplet's register value is indeterminate and only its uses
+// trap (the t7c2b_ub_indeterminate_*_diagnosed tests).
+#include <cstddef>
+#include <cstring>
+
+unsigned char pass(unsigned char c) { return c; }
+std::byte pass_byte(std::byte b) { return b; }
+
+struct P { char c; int i; };   // padding after `c`
+
+int main() {
+    // 1. A loop copying a buffer that is only partly written.
+    unsigned char src[8];
+    src[0] = 1;
+    src[5] = 6;
+    unsigned char dst[8];
+    for (int i = 0; i < 8; ++i) dst[i] = src[i];
+    if (dst[0] != 1 || dst[5] != 6) return 50;
+
+    // 2. std::byte, the same.
+    std::byte bs[4];
+    bs[2] = std::byte{9};
+    std::byte bd[4];
+    for (int i = 0; i < 4; ++i) bd[i] = bs[i];
+    if (std::to_integer<int>(bd[2]) != 9) return 51;
+
+    // 3. Every flow of /2: conditional arms, comma, cast, parameter,
+    //    discarded value; the copies are overwritten before any use.
+    unsigned char a[4];
+    unsigned char e = dst[0] == 1 ? a[1] : a[2];
+    unsigned char f = (e, a[3]);
+    unsigned char g = static_cast<unsigned char>(a[0]);
+    unsigned char h = pass(a[2]);
+    std::byte k = pass_byte(bs[0]);
+    (void)a[1];
+    e = 3; f = 4; g = 5; h = 6; k = std::byte{7};
+    if (e + f + g + h + std::to_integer<int>(k) != 25) return 52;
+
+    // 4. A class object copied byte by byte through `unsigned char`: its
+    //    padding is indeterminate, and so is the copy's.
+    P p;
+    p.c = 'x';
+    p.i = 1234;
+    P q;
+    const unsigned char* ps = reinterpret_cast<const unsigned char*>(&p);
+    unsigned char* qs = reinterpret_cast<unsigned char*>(&q);
+    for (std::size_t i = 0; i < sizeof(P); ++i) qs[i] = ps[i];
+    if (q.c != 'x' || q.i != 1234) return 53;
+
+    // 5. memcpy of the same object, for comparison: exact.
+    P r;
+    std::memcpy(&r, &p, sizeof(P));
+    if (r.c != 'x' || r.i != 1234) return 54;
+
+    // 6. An indeterminate byte copied into a determinate array element
+    //    replaces its value; writing it again restores it.
+    unsigned char t[2] = {10, 20};
+    t[1] = a[0];
+    t[1] = 21;
+    if (t[0] + t[1] != 31) return 55;
+    return 42;
+}

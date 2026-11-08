@@ -1,0 +1,9 @@
+// #2300 T7c-2b — [basic.indet]/2: an indeterminate `unsigned char` may
+// only be copied; a comparison operand is a USE of it, undefined behaviour (MSan:
+// use-of-uninitialized-value). cpplet: an interpreter trap naming the use
+// (exit 1). The copy before it is fine.
+int main() {
+    unsigned char a[2];
+    unsigned char c = a[0];
+    return c == 0 ? 50 : 51;
+}

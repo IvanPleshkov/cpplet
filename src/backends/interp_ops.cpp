@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <variant>
 
 #include "ir/arith_conv.h"
@@ -139,10 +140,50 @@ bool float_trunc(const Value& v, bool sgn, Wide& out) {
 
 }  // namespace
 
+// #2300 T7c-2b — [basic.indet]/2's narrow exceptions (interp_ops.h).
+bool indeterminate_copyable(const ::target::TargetInfo& ti, TypePtr t) {
+    if (!t || t->kind != TypeKind::Int || t->int_.field_bits != 0) return false;
+    if (t->int_.kind == ::target::IntKind::UChar) return true;
+    return t->int_.kind == ::target::IntKind::Char
+           && !ti.is_signed(::target::IntKind::Char);
+}
+
+Value indeterminate_value(TypePtr t) {
+    Value v;
+    v.type = t;
+    v.payload = Wide{};
+    v.set_indeterminate(true);
+    return v;
+}
+
+namespace {
+const FailFn* g_indeterminate_use = nullptr;
+const char* bin_op_text(BinOp op) {
+    static const char* const t[] = {"+", "-", "*", "/", "%", "<", "<=", ">",
+                                    ">=", "==", "!=", "&&", "||", "&", "|",
+                                    "^", "<<", ">>"};
+    const auto i = static_cast<std::size_t>(op);
+    return i < sizeof t / sizeof t[0] ? t[i] : "?";
+}
+}
+
+void set_indeterminate_use_handler(const FailFn* h) { g_indeterminate_use = h; }
+
+void indeterminate_use(const std::string& what) {
+    const std::string m = "use of an indeterminate value ([basic.indet]/2): " + what
+        + " (only an unsigned ordinary character or std::byte may copy one)";
+    if (g_indeterminate_use) (*g_indeterminate_use)(m);
+    throw std::runtime_error("cps-interp: " + m);
+}
+
 // [conv.bool] — the one rule, shared with the static_assert evaluator.
-bool to_bool(const Value& v) { return value_truth(v); }
+bool to_bool(const Value& v) {
+    if (v.is_indeterminate()) indeterminate_use("its truth value");
+    return value_truth(v);
+}
 
 Wide to_wide(const Value& v) {
+    if (v.is_indeterminate()) indeterminate_use("its integer value");
     if (auto* i = std::get_if<Wide>(&v.payload)) return *i;
     if (auto* g = std::get_if<GuestAddr>(&v.payload)) return Wide::from_u64(g->addr);
     if (auto* b = std::get_if<bool>(&v.payload)) return Wide::from_u64(*b ? 1 : 0);
@@ -154,6 +195,7 @@ Wide to_wide(const Value& v) {
 }
 
 std::int64_t to_int(const Value& v) {
+    if (v.is_indeterminate()) indeterminate_use("its integer value");
     if (auto* i = std::get_if<Wide>(&v.payload)) return i->low_i64();
     if (auto* g = std::get_if<GuestAddr>(&v.payload))
         return static_cast<std::int64_t>(g->addr);
@@ -296,6 +338,16 @@ Value make_float_from_soft(const ::target::TargetInfo& ti, TypePtr t,
 bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
                     TypePtr from, TypePtr to, Value& out,
                     const FailFn& fail, EvalMode mode) {
+    if (v.is_indeterminate()) {   // #2300 T7c-2b — [basic.indet]/2.3
+        if (indeterminate_copyable(ti, to)) {
+            out = indeterminate_value(to);
+            return true;
+        }
+        indeterminate_use(std::string("its conversion to ")
+                          + (to && to->kind == TypeKind::Int
+                                 ? std::string("`") + ::target::spelling(to->int_.kind) + "`"
+                                 : std::string("another type")));
+    }
     if (!is_arith(to)) return false;
     const bool src_float = holds_float(v);
     const bool src_int = holds_int_or_bool(v);
@@ -907,6 +959,8 @@ bool soft_bin_op(BinOp op, ::target::FloatFormat f, const SoftFloat& a,
 Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
                    const Value& r, TypePtr lt_in, TypePtr rt_in,
                    TypePtr result_type, EvalMode mode, const FailFn& fail) {
+    if (l.is_indeterminate() || r.is_indeterminate())   // #2300 T7c-2b
+        indeterminate_use(std::string("an operand of `") + bin_op_text(op) + "`");
     const ::target::TargetInfo& ti = tg.info;
     // #2300 T7c-2a — member-pointer equality ([expr.eq]/4): two null ones
     // are equal; otherwise equal iff they designate the same member (a
@@ -1179,6 +1233,8 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
 Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
                      const Value& operand, TypePtr result_type,
                      EvalMode mode, const FailFn& fail) {
+    if (operand.is_indeterminate())   // #2300 T7c-2b
+        indeterminate_use("the operand of a unary operator");
     Value v; v.type = result_type;
     switch (op) {
         case UnOp::Neg: {
