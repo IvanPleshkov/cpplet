@@ -596,6 +596,29 @@ static bool conversion_fn_name(std::string_view n) {
            && n.rfind("operator delete", 0) != 0;
 }
 
+// #2421 — does an object of class `src` (or of a base) convert to class
+// `dst` through a non-explicit, non-template conversion function returning
+// `dst` or a reference to it ([over.match.copy]/1.2)?
+bool class_converts_to_class(const Class* src, const Class* dst) {
+    if (!src || !dst) return false;
+    for (const Function* m : src->methods) {
+        if (!m || m->is_explicit || !m->return_type || !conversion_fn_name(m->name))
+            continue;
+        TypePtr rt = m->return_type;
+        if (rt->kind == TypeKind::Reference && rt->pointee) rt = rt->pointee;
+        if (rt->kind == TypeKind::Struct && rt->class_def == dst) return true;
+    }
+    for (std::size_t i = 0; i < src->fields.size() && i < src->field_origin.size(); ++i) {
+        const Class* b = src->field_origin[i];
+        if (b && b != src && src->fields[i].type
+            && src->fields[i].type->kind == TypeKind::Struct
+            && src->fields[i].type->class_def == b
+            && class_converts_to_class(b, dst))
+            return true;
+    }
+    return false;
+}
+
 static bool scalar_type_kind(const TypePtr& t) {
     return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
                  || t->kind == TypeKind::Float
@@ -1303,6 +1326,26 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         && pt->class_def && at->class_def
         && class_has_base(at->class_def, pt->class_def)) {
         return 83;
+    }
+    // #2421 — a class argument at a parameter of ANOTHER class reached
+    // through the ARGUMENT class's conversion function ([over.ics.user],
+    // [over.match.copy]/1.2: `C(int&, std::string_view)` called with a
+    // `std::string`, through `operator basic_string_view()`). Rejected
+    // below before, so no constructor matched and every route fell back
+    // to constructing nothing (a bare `New`, or P0960's positional
+    // member stores) — silently. The user-defined tier, in the
+    // `allow_udc` retry only (below every standard match, like #544's
+    // converting-constructor arm above); the conversion itself runs in
+    // the argument funnel (`maybe_convert_arg_via_ctor` →
+    // `apply_user_conversion`'s class arm).
+    // A BY-VALUE parameter only: a reference parameter reached through a
+    // conversion function has its own routes ([dcl.init.ref]/5 — the
+    // class-conversion binding legs and their refusals), untouched here.
+    if (allow_udc && pt->kind == TypeKind::Struct && at->kind == TypeKind::Struct
+        && pv.type && pv.type->kind == TypeKind::Struct
+        && pt->class_def && at->class_def && pt->class_def != at->class_def
+        && class_converts_to_class(at->class_def, pt->class_def)) {
+        return 0;
     }
     // Both Struct but DIFFERENT classes — no concrete ctor takes
     // `array<int,4>&` and binds via `const span&` etc. Reject so

@@ -495,6 +495,11 @@ struct ScalarConversionQuery {
 int second_standard_conversion_rank(const ::target::TargetInfo& ti,
                                     const TypePtr& from, const TypePtr& to);
 ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q);
+// #2421 — does an object of class `src` (or of a base) convert to class `dst`
+// through a non-explicit conversion function returning `dst` or a
+// reference to it ([over.match.copy]/1.2)? The constructor scorer's
+// user-defined tier and the argument funnel ask it alike.
+bool class_converts_to_class(const Class* src, const Class* dst);
 ScalarConversionPick pick_scalar_conversion(const ::target::TargetInfo& ti,
                                             const Class* cls,
                                             const TypePtr& dst,
