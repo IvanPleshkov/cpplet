@@ -5641,7 +5641,10 @@ private:
             // [class.temporary]/3): no lend reached its producer, so it is
             // moved here — its pointers into itself follow it, and the
             // source object ends (a stale pointer to it reads
-            // uninitialised bytes, never a stale copy).
+            // uninitialised bytes, never a stale copy). C++ would run the
+            // copy / move constructor where the lowering elided a return of
+            // one of two locals (#2420); a pointer from outside into the
+            // object keeps naming the ended source.
             if (img->reloc_addr && img->reloc_addr != g.addr && v.type == t
                 && t->class_def && t->class_def->passed_by_address == 1) {
                 const std::uint64_t n = static_cast<std::uint64_t>(
