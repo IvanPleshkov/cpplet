@@ -1,6 +1,7 @@
 #include "ir/ir.h"
 
 #include "parser/ast.h"   // `Module::synth_ast_nodes` destroys `::Node`s
+#include "ir/softfloat.h"
 #include "target/target.h"
 
 #include <cstdlib>
@@ -464,5 +465,21 @@ PtrMeta ptr_meta_at(std::uint32_t id) {
 }
 
 std::size_t ptr_meta_table_size() { return ptr_meta_table().records.size(); }
+
+bool value_truth(const Value& v) {
+    if (auto* b = std::get_if<bool>(&v.payload))         return *b;
+    if (auto* i = std::get_if<Wide>(&v.payload))         return !i->is_zero();
+    if (auto* d = std::get_if<double>(&v.payload))       return *d != 0.0;
+    if (auto* f = std::get_if<float>(&v.payload))        return *f != 0.0f;
+    if (auto* x = std::get_if<SoftFloat>(&v.payload))    return !soft_is_zero(*x);
+    if (auto* p = std::get_if<Value*>(&v.payload))       return *p != nullptr;
+    if (auto* fp = std::get_if<Function*>(&v.payload))   return *fp != nullptr;
+    // #2300 T7a — a byte address (data or code) is never null: null is the
+    // `Value*` one.
+    if (std::holds_alternative<GuestAddr>(v.payload))    return true;
+    // #2300 T7c-2a — a null member pointer is false.
+    if (auto* m = std::get_if<MemberPtr>(&v.payload))    return !m->is_null();
+    return false;
+}
 
 }  // namespace ir

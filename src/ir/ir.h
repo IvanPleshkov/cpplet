@@ -431,6 +431,15 @@ PtrMeta ptr_meta_at(std::uint32_t id);
 // Number of records interned so far (id 0 included) — the growth measure.
 std::size_t ptr_meta_table_size();
 
+struct Value;
+// #2300 T7c-2a review r2 — THE truth value of a register value
+// ([conv.bool]): an arithmetic zero, a null pointer (data, function or
+// member) and `false` are false; everything else is true. One rule for the
+// executor (`interp_ops` `to_bool`) and the static_assert evaluator
+// (constexpr_eval.cpp), which kept a copy that knew only the arithmetic
+// payloads — so `static_assert(&C::a)` / `static_assert(&g)` failed.
+bool value_truth(const Value& v);
+
 struct Value {
     TypePtr type = nullptr;
 

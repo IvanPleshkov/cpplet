@@ -1,0 +1,36 @@
+// #2414 (found by the #2300 T7c-2a review r2) — `r = {}` through a
+// REFERENCE: the value-initialised right operand is of the referred type.
+// CB-206's empty-brace arm matched only the bare kinds of the left
+// operand's type, so a reference left the Assign's right child null and
+// the executor crashed the host (exit 139) — for `int&`, `int*&`, a member
+// pointer reference and a member function pointer reference alike (and a
+// class reference). Returns 42; a failing check its number (50 upward).
+struct C { int a = 1, b = 2; int f() { return 3; } };
+using PM = int C::*;
+using PF = int (C::*)();
+struct S { int x = 7; S() {} };
+void seti(int& i) { i = {}; }
+void setp(int*& p) { p = {}; }
+void setd(double& d) { d = {}; }
+void setb(bool& b) { b = {}; }
+void setm(PM& p) { p = {}; }
+void setf(PF& p) { p = {}; }
+void sets(S& s) { s = {}; }
+int main() {
+    int v = 3, i = 5;
+    int* p = &v;
+    double d = 2.5;
+    bool b = true;
+    PM m = &C::b;
+    PF f = &C::f;
+    S s;
+    s.x = 9;
+    seti(i);  if (i) return 50;
+    setp(p);  if (p) return 51;
+    setd(d);  if (d != 0.0) return 52;
+    setb(b);  if (b) return 53;
+    setm(m);  if (m) return 54;
+    setf(f);  if (f) return 55;
+    sets(s);  if (s.x != 7) return 56;
+    return 42;
+}

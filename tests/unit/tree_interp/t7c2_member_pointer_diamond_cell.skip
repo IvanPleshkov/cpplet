@@ -1,0 +1,1 @@
+#2415 — a cell pointer to a repeated base subobject does not record which one it is, so a member pointer cast down to that base cannot be resolved in the complete object. Delete this file when #2415 closes (at the latest with T7d, when D is bytes).

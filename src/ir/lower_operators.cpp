@@ -1895,6 +1895,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             && n.children[1]->children.empty()) {
             TypePtr target = out->children[0] ? out->children[0]->type
                                               : nullptr;
+            // #2414 — the left operand is a REFERENCE (`void f(int& i) { i
+            // = {}; }`): the value-initialised operand is of the type it
+            // refers to. Matching only the bare kinds left the child null,
+            // and the executor dereferenced it (exit 139).
+            while (target && target->kind == TypeKind::Reference)
+                target = target->pointee;
             if (target && target->kind == TypeKind::Float) {
                 auto z = make_node(IrKind::FloatConst, n);
                 z->float_value = 0.0;
@@ -1929,6 +1935,10 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 rhs_rv = to_rvalue(build_class_init_prvalue(
                     *n.children[1], *n.children[1], target));
             }
+            // Any other left operand: loud, never a null child.
+            if (!rhs_rv)
+                return placeholder(n, "assignment of `{}` to an operand of a "
+                                      "type with no value-initialisation here");
         }
         // #823 — converting assignment to a class that has NO
         // user-declared `operator=`. With one, `target` above is the

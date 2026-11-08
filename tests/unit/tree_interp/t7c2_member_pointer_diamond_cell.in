@@ -1,0 +1,21 @@
+// #2300 T7c-2a review r2 (R2-2) — a member pointer cast down to a REPEATED
+// base (`A` in a non-virtual diamond) and applied to the `R::A` subobject
+// of an object held as cells: valid ([expr.mptr.oper]/4, the dynamic type
+// has the member). The cell pointer to that subobject does not record
+// which `A` it is, so the offset cannot be resolved in the complete object
+// and the access traps loudly (never a wrong member). Skipped on #2415.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct A { int a = 100; };
+struct L : A { int l = 10; };
+struct R : A { int r = 20; };
+struct D : L, R { int d = 30; virtual ~D() {} };
+int main() {
+    D d;
+    int R::* pr = static_cast<int R::*>(&D::d);
+    int A::* pa = static_cast<int A::*>(pr);
+    R& rr = d;
+    A& ra = rr;
+    if (rr.*pr != 30) return 50;
+    if (ra.*pa != 30) return 51;
+    return 42;
+}

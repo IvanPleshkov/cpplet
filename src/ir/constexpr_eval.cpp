@@ -12,18 +12,6 @@ namespace ir {
 
 namespace {
 
-// Coerce any numeric / bool Value into a bool the same way the
-// interpreter does — duplicated here to keep this module free of
-// backend-internal symbols.
-bool value_to_bool(const Value& v) {
-    if (auto* b = std::get_if<bool>(&v.payload))         return *b;
-    if (auto* i = std::get_if<Wide>(&v.payload))         return !i->is_zero();
-    if (auto* f = std::get_if<double>(&v.payload))       return *f != 0.0;
-    if (auto* f = std::get_if<float>(&v.payload))        return *f != 0.0f;
-    if (auto* x = std::get_if<SoftFloat>(&v.payload))    return !soft_is_zero(*x);
-    return false;
-}
-
 DiagnosticLocation loc_of(const StaticAssert& sa) {
     DiagnosticLocation loc;
     loc.line   = static_cast<std::uint32_t>(sa.loc.line);
@@ -43,7 +31,7 @@ void evaluate_static_asserts(Module& module, Backend& backend,
         }
         try {
             Value v = backend.evaluate_expr(*sa.cond);
-            if (value_to_bool(v)) continue;
+            if (value_truth(v)) continue;   // the executor's rule (ir.h)
             std::string msg = "static_assert failed";
             if (!sa.message.empty()) {
                 msg += ": ";

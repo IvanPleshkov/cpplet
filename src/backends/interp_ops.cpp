@@ -139,20 +139,8 @@ bool float_trunc(const Value& v, bool sgn, Wide& out) {
 
 }  // namespace
 
-bool to_bool(const Value& v) {
-    if (auto* b = std::get_if<bool>(&v.payload))         return *b;
-    if (auto* i = std::get_if<Wide>(&v.payload))         return !i->is_zero();
-    if (auto* d = std::get_if<double>(&v.payload))       return *d != 0.0;
-    if (auto* f = std::get_if<float>(&v.payload))        return *f != 0.0f;
-    if (auto* x = std::get_if<SoftFloat>(&v.payload))    return !soft_is_zero(*x);
-    if (auto* p = std::get_if<Value*>(&v.payload))       return *p != nullptr;
-    if (auto* fp = std::get_if<Function*>(&v.payload))   return *fp != nullptr;
-    // #2300 T7a — a byte address is never null (null is the Value* one).
-    if (std::holds_alternative<GuestAddr>(v.payload))    return true;
-    // #2300 T7c-2a — [conv.bool]: a null member pointer is false.
-    if (auto* m = std::get_if<MemberPtr>(&v.payload))    return !m->is_null();
-    return false;
-}
+// [conv.bool] — the one rule, shared with the static_assert evaluator.
+bool to_bool(const Value& v) { return value_truth(v); }
 
 Wide to_wide(const Value& v) {
     if (auto* i = std::get_if<Wide>(&v.payload)) return *i;

@@ -1,0 +1,35 @@
+// #2408 (and the #2300 T7c-2a review r2) — an object of static or thread
+// storage duration is zero-initialised before any other initialisation
+// ([basic.start.static]/2), so a member its constructor leaves alone reads
+// as zero — for a pointer to member, its NULL value (Itanium -1, not zero
+// bytes). Since T7c-1 such an object of a byte class was default-
+// initialised over its zeroed block (its bytes made indeterminate again),
+// and a namespace-scope one was built as a temporary whose unwritten bytes
+// the store copied in: a false "read of uninitialised memory". T7c-2a made
+// a class holding a member pointer a byte class too. Checked: a global, a
+// function-local static, a namespace-scope thread_local, with an int, a
+// long and member pointer members. Returns 42; a failing check its number
+// (50 upward). g++ / clang -m64 / -m32 agree.
+struct C { int a = 1, b = 2; int f() { return 3; } };
+using PM = int C::*;
+using PF = int (C::*)();
+struct S { int x; long y; PM p; PF f; S() : x(1) {} };
+S gs;
+struct T { int x; long y; T() : x(1) {} };   // a byte class since T7c-1
+T gt;
+thread_local S tls;
+S& local() { static S ls; return ls; }
+int main() {
+    if (gs.x != 1 || gs.y != 0) return 50;
+    if (gs.p || gs.f) return 51;
+    S& ls = local();
+    if (ls.x != 1 || ls.y != 0 || ls.p || ls.f) return 52;
+    if (tls.x != 1 || tls.y != 0 || tls.p || tls.f) return 53;
+    if (gt.x != 1 || gt.y != 0) return 55;
+    static T lt;
+    if (lt.y != 0) return 56;
+    C c;
+    gs.p = &C::b;
+    if (c.*gs.p != 2) return 54;
+    return 42;
+}

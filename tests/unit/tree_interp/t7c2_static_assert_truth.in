@@ -1,0 +1,24 @@
+// #2300 T7c-2a review r2 (R2-1) — a static_assert's condition is true by
+// the SAME rule the executor's `bool` conversion uses ([conv.bool]: null
+// pointers, null member pointers and zeros are false). constexpr_eval.cpp
+// kept its own copy of the rule that knew only arithmetic payloads, so a
+// member pointer (a `MemberPtr` since T7c-2a), a function's address and a
+// member function's address all failed `static_assert` (the member pointers
+// passed before T7c-2a only because their carrier was a nonzero integer).
+// One rule now: `ir::value_truth`. Returns 42; g++ / clang agree.
+struct C { int a = 1, b = 2; int f() { return 3; } };
+using PM = int C::*;
+using PF = int (C::*)();
+int g() { return 2; }
+constexpr PM ca = &C::a;
+static_assert(&C::a);
+static_assert(&C::b);
+static_assert(ca);
+static_assert(ca != nullptr);
+static_assert(!PM());
+static_assert(!PM{});
+static_assert(!static_cast<PM>(nullptr));
+static_assert(&g);
+static_assert(&C::f);
+static_assert(!PF());
+int main() { return 42; }
