@@ -1166,6 +1166,19 @@ rejects an element converted from a base's member pointer (#2412): the
 two array checks of `target_t7c2_member_pointer_conversions` (62, 80) are
 `t7c2_member_pointer_array_init`, skipped on #2412.
 
+Gates after review round 1, rebased (code at ec3bb479, base a5682aa3):
+unit 4031 / 0 / 9 through `cpplet-test` plain and STRICT and through
+`run-unit.sh` STRICT; std STRICT 1035 / 0 / 5; `target-oracle.sh` ok (380
+oracle compilations, 803 cpplet runs of 79 corpus files); the sweep 211 /
+211 clean (`named_character_table_data.cpp` takes 70 s alone on head and
+base alike, over the sweep's 45 s, clean by `self-interp-tu.sh`); the
+ratchet 0; the ladder rc 0 `placeholders=6 concrete=1` on both, judge rc
+0, no gain, no new site; the census `bad` counts identical (parameter
+kinds 0, MaterializeInit 7); every rung at 42 (execute 928 s / 3.73 GB vs
+923 s / 3.72 GB, driver 1296 s / 4.14 GB vs 1285 s / 4.13 GB, side by
+side); callgrind 1.76 G vs 1.98 G Ir (member pointers; the bench avoids
+arrays, #2412) and 152.3 G vs 173.6 G (general); mutants 32 of 32.
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
