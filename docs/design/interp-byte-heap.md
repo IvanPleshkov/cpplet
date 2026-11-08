@@ -1179,6 +1179,29 @@ kinds 0, MaterializeInit 7); every rung at 42 (execute 928 s / 3.73 GB vs
 side); callgrind 1.76 G vs 1.98 G Ir (member pointers; the bench avoids
 arrays, #2412) and 152.3 G vs 173.6 G (general); mutants 32 of 32.
 
+**T7c-2a review round 2 (2026-11-08).** R2-1 (blocking): the static_assert
+evaluator kept its own copy of the [conv.bool] rule with only arithmetic
+payloads, so `static_assert(&C::a)` failed once a member pointer was a
+`MemberPtr` (and `static_assert(&g)` / `(&C::f)` had always failed): one
+rule now, `ir::value_truth`, which the executor's `to_bool` calls too.
+#2414 (pre-existing, host crash): `r = {}` through a reference left the
+Assign's right child null; the empty-brace arm peels the reference and
+is loud otherwise. #2408 (pre-existing since T7c-1, widened by this
+landing to classes holding a member pointer): a namespace-scope object of
+static or thread storage keeps its zero-initialisation under a
+default-initialising constructor: it is built in a temporary and stored,
+and the bytes the constructor left unwritten become its zero again
+(`keep_static_zero`; a function-local static's declaration never lost
+them). Not fixed, a known limit:
+#2415, a member pointer cast down to a REPEATED base applied to that base
+subobject of a CELL object (a loud trap: the cell pointer does not
+record which subobject it is; T7d makes it address arithmetic),
+`t7c2_member_pointer_diamond_cell` skipped on it. Tests:
+`t7c2_static_assert_truth`, `t7c2_empty_brace_assign_through_reference`,
+`t7c2_static_zero_before_constructor` (each red on a5682aa3). Comments:
+#2412 (a literal `0` element), #1357 (`id<nullptr>()`, `idv<PM{}>()`),
+#2405 (`isnull<>()`).
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
