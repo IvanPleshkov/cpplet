@@ -5,8 +5,13 @@
 // parser / resolver / IR. With pseudo-destructors lowered,
 // the dtor's side-effect (decrementing `live`) is observable.
 
+// #2300 T7c-2c — the objects live in storage of their own: a local
+// destroyed here would be destroyed AGAIN at the end of its scope
+// (undefined, [class.dtor]/19), which the byte model traps on.
+
 #include <iostream>
 #include <memory>
+#include <new>
 
 struct Counted {
     int* counter;
@@ -15,13 +20,18 @@ struct Counted {
 
 int main() {
     int live = 2;
-    Counted c1{&live};
-    Counted c2{&live};
+    // (heap storage: `alignas` on a local is not honoured yet, #2386)
+    unsigned char* b1 = new unsigned char[sizeof(Counted)];
+    unsigned char* b2 = new unsigned char[sizeof(Counted)];
+    Counted* c1 = ::new (static_cast<void*>(b1)) Counted{&live};
+    Counted* c2 = ::new (static_cast<void*>(b2)) Counted{&live};
     std::allocator<Counted> a;
-    std::allocator_traits<std::allocator<Counted>>::destroy(a, &c1);
+    std::allocator_traits<std::allocator<Counted>>::destroy(a, c1);
     std::cout << "after first destroy: live=" << live << "\n";
-    std::allocator_traits<std::allocator<Counted>>::destroy(a, &c2);
+    std::allocator_traits<std::allocator<Counted>>::destroy(a, c2);
     std::cout << "after second destroy: live=" << live << "\n";
+    delete[] b1;
+    delete[] b2;
 
     // Trivial-T path is a documented no-op in the standard
     // and stays a no-op here (no class dtor to invoke).

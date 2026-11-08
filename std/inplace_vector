@@ -326,13 +326,19 @@ public:
         return storage_ + begin_idx;
     }
     constexpr void swap(inplace_vector& other) noexcept(N == 0 || (is_nothrow_swappable_v<T> && is_nothrow_move_constructible_v<T>)) {
-        size_type max_size_used = size_;
-        if (other.size_ > max_size_used) max_size_used = other.size_;
-        for (size_type i = 0; i < max_size_used; ++i) {
+        // The common prefix is swapped; the longer one's tail is copied
+        // into the shorter one's slots. (Swapping every slot up to the
+        // longer size read the shorter one's slots past its size — for a
+        // scalar T never written: indeterminate values, undefined
+        // behaviour that the byte model traps, #2300 T7c-2c.)
+        inplace_vector& lo = size_ <= other.size_ ? *this : other;
+        inplace_vector& hi = size_ <= other.size_ ? other : *this;
+        for (size_type i = 0; i < lo.size_; ++i) {
             T tmp = storage_[i];
             storage_[i] = other.storage_[i];
             other.storage_[i] = tmp;
         }
+        for (size_type i = lo.size_; i < hi.size_; ++i) lo.storage_[i] = hi.storage_[i];
         size_type tmp_size = size_;
         size_ = other.size_;
         other.size_ = tmp_size;
