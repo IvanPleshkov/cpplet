@@ -1,0 +1,84 @@
+// #2300 T7c-2c — a prvalue initialises its RESULT OBJECT directly
+// ([class.copy.elision]/1, [dcl.init.general]/16.6.1), so an object that
+// records `this` in its constructor (a class non-trivial for the purposes
+// of calls: the Itanium ABI builds it in the caller's storage) finds itself
+// there: a returned prvalue, a returned local (NRVO), a forwarded return,
+// a conditional, an aggregate element, a mem-initializer, a reference
+// bound to a temporary, a placement new, a static local. Where cpplet
+// cannot build the object in place (a function returning one of two
+// locals) the copy constructor runs on g++ / clang, and cpplet moves the
+// object with its pointers into itself. g++ and clang at -m64 and -m32
+// return 42; cpplet's cell model kept the members' cells but not the
+// object's own, so `self != this` everywhere (q01).
+#include <new>
+
+struct S;
+S* last = nullptr;                 // the object a constructor last built
+struct S {
+    int v;
+    S* self;
+    int* inner;
+    explicit S(int x) : v(x), self(this), inner(&v) { last = this; }
+    S(const S& o) : v(o.v), self(this), inner(&v) { last = this; }
+    ~S() {}
+    bool ok() const { return self == this && inner == &v; }
+};
+
+S make(int x) { return S(x); }
+S named(int x) { S s(x); s.v += 1; return s; }
+S forward(int x) { return make(x); }
+S pick(bool c) { return c ? S(1) : make(2); }
+S two(int x) { S a(x); S b(x + 1); if (x > 0) return a; return b; }
+
+struct Agg { int k; S s; };
+struct Holder {
+    S m;
+    Holder() : m(make(7)) {}
+};
+
+S& stat() { static S s = make(11); return s; }
+
+int main() {
+    // Each object is built where it ends up: the constructor's `this` (in
+    // `last`) is its address.
+    S a = make(1);
+    if (!a.ok() || a.v != 1 || last != &a) return 50;
+    S b = named(2);
+    if (!b.ok() || b.v != 3 || last != &b) return 51;
+    S c = forward(3);
+    if (!c.ok() || c.v != 3 || last != &c) return 52;
+    S d = pick(true);
+    if (!d.ok() || d.v != 1 || last != &d) return 53;
+    S e = pick(false);
+    if (!e.ok() || e.v != 2 || last != &e) return 54;
+    Agg g{1, S(4)};
+    if (!g.s.ok() || g.s.v != 4 || last != &g.s) return 55;
+    Agg h{2, make(5)};
+    if (!h.s.ok() || h.s.v != 5 || last != &h.s) return 56;
+    Holder ho;
+    if (!ho.m.ok() || ho.m.v != 7 || last != &ho.m) return 57;
+    const S& r = make(8);
+    if (!r.ok() || r.v != 8 || last != &r) return 58;
+    alignas(S) unsigned char buf[sizeof(S)];
+    S* p = ::new (static_cast<void*>(buf)) S(make(9));
+    if (!p->ok() || p->v != 9 || static_cast<void*>(p) != buf || last != p) return 59;
+    p->~S();
+    if (!stat().ok() || stat().v != 11 || last != &stat()) return 60;
+    // `two` returns one of two locals: g++ / clang copy it (the copy
+    // constructor runs), cpplet relocates it with its pointers into
+    // itself. `last` differs there (the documented approximation of the
+    // relocation), the object's own invariants do not.
+    S t = two(1);
+    if (!t.ok() || t.v != 1) return 61;
+    S u = two(0);
+    if (!u.ok() || u.v != 1) return 62;
+    S* q = new S(make(12));
+    if (!q->ok() || q->v != 12) return 63;
+    delete q;
+    // An aggregate prvalue assembled from an elided element, then copied
+    // into the heap object it initialises.
+    Agg* pa = new Agg{3, S(13)};
+    if (!pa->s.ok() || pa->s.v != 13) return 64;
+    delete pa;
+    return 42;
+}

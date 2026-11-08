@@ -6,6 +6,10 @@
 // no-op instead of trapping on a Placeholder. This is the
 // allocator_traits::construct `p->~T()` leg that broke every
 // `std::vector<std::string>` brace-init. Exit code N = failing case.
+// #2300 T7c-2c — each destroyed object is rebuilt before its scope ends:
+// destroying it a second time there is undefined ([class.dtor]/19), which
+// the byte model traps on (a read of the dead object's member).
+#include <new>
 int g = 0;
 template<typename C> struct Basic { int v; ~Basic() { g += v; } };
 using Str = Basic<char>;
@@ -17,9 +21,11 @@ int main() {
     Str s{7};
     destroy_at(&s);              // alias-bound T: dtor must RUN
     if (g != 7) return 1;
+    ::new (static_cast<void*>(&s)) Str{0};
     Str t{5};
     t.~Str();                    // direct alias-named dtor (unpinned name)
     if (g != 12) return 2;
+    ::new (static_cast<void*>(&t)) Str{0};
     Plain q{1};
     destroy_at<PlainAlias>(&q);  // trivial dtor via alias: no-op, no trap
     int x = 0;

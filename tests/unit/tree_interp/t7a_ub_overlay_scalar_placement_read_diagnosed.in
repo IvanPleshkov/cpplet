@@ -8,7 +8,7 @@
 // its old member).
 // cpplet: an interpreter trap naming the access (exit 1).
 #include <new>
-struct N { int a; int b; N(int x) : a(x), b(x + 1) {} ~N() { a = 0; } };
+struct N { int a; int b; N(int x) : a(x), b(x + 1) {} virtual ~N() { a = 0; } };   // polymorphic: a cell until T7d (#2300 T7c-2c)
 int main() {
     unsigned char* buf = new unsigned char[sizeof(N)];
     N* n = new (buf) N(4);

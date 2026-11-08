@@ -1,0 +1,13 @@
+// #2300 T7c-2d — an element type with a TRIVIAL destructor gets no array
+// cookie (Itanium §2.7), so the `size_t` in front of `new T[3]` is outside
+// the allocation: reading it is undefined (ASan: heap-buffer-overflow).
+// cpplet: an out-of-bounds trap (exit 1) — the cookie of a type with a
+// destructor (target_t7c2d_array_cookie) is not invented for this one.
+#include <cstddef>
+struct T { int v = 0; };
+int main() {
+    T* t = new T[3];
+    std::size_t n = reinterpret_cast<std::size_t*>(t)[-1];
+    delete[] t;
+    return n == 3 ? 50 : 51;
+}

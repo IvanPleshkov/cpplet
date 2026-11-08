@@ -1,0 +1,2 @@
+cpplet: cps-interp: delete[]: the array cookie in front of the elements is corrupted (it counts 5 elements of 4 bytes in a 12-byte array) (near 11:5)
+  #0 main called from <entry>

@@ -644,6 +644,15 @@ struct ObjectImage {
     // The bytes a bit-field store initialised only partly: offset -> the
     // initialised bits (`mem::Block::partial`).
     std::vector<std::pair<std::uint64_t, std::uint8_t>> partial;
+    // #2300 T7c-2c — a RELOCATION: the image is the object at `reloc_addr`
+    // (provenance `reloc_prov`) itself, about to become the object its
+    // store initialises (the w61 relocating read of a funnel slot, the
+    // #1941 return object) — not a copy of it. A constructing store of
+    // an object of a class that must stay in place (non-trivial for the
+    // purposes of calls) rebases the pointers it holds into its own
+    // storage onto the destination and ends the source object.
+    std::uint64_t reloc_addr = 0;
+    std::uint64_t reloc_prov = 0;
 };
 inline ImageBox::ImageBox(const ImageBox& o)
     : p_(new ObjectImage(o.get())) {}

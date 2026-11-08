@@ -1,0 +1,83 @@
+// #2300 T7c-2c — every non-polymorphic class is bytes in target layout,
+// trivially copyable or not: a class with a user-provided destructor, copy
+// constructor or assignment, and one with REFERENCE members (a reference
+// member is a data pointer to its referent in the object representation —
+// Itanium). Each is viewed through `unsigned char*` (its members at their
+// `offsetof` / layout offsets), copied by memcpy and read back, in a frame,
+// on the heap, at namespace scope, as an array element. g++ and clang at
+// -m64 and -m32 return 42; cpplet before T7c-2c held these classes as host
+// cells, which have no bytes (memcpy refused, the view trapped).
+#include <cstddef>
+#include <cstring>
+
+struct D {                                  // a user-provided destructor
+    int a;
+    short b;
+    long long c;
+    D(int x) : a(x), b(static_cast<short>(x + 1)), c(x + 2) {}
+    D(const D& o) : a(o.a), b(o.b), c(o.c) {}
+    D& operator=(const D& o) { a = o.a; b = o.b; c = o.c; return *this; }
+    ~D() { a = -1; }
+};
+
+struct R {                                  // reference members
+    int& x;
+    const long& y;
+    R(int& p, const long& q) : x(p), y(q) {}
+};
+
+D g_d(10);
+
+static int read_int(const unsigned char* p) {
+    int v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+
+int main() {
+    // 1. A frame object: its members at their offsets.
+    D d(1);
+    const unsigned char* bd = reinterpret_cast<const unsigned char*>(&d);
+    if (read_int(bd + offsetof(D, a)) != 1) return 50;
+    short sb;
+    std::memcpy(&sb, bd + offsetof(D, b), sizeof sb);
+    if (sb != 2) return 51;
+    long long lc;
+    std::memcpy(&lc, bd + offsetof(D, c), sizeof lc);
+    if (lc != 3) return 52;
+    if (reinterpret_cast<const unsigned char*>(&d.c) - bd
+        != static_cast<std::ptrdiff_t>(offsetof(D, c)))
+        return 53;
+
+    // 2. A heap object written through its bytes.
+    D* h = new D(4);
+    unsigned char* bh = reinterpret_cast<unsigned char*>(h);
+    int nine = 9;
+    std::memcpy(bh + offsetof(D, a), &nine, sizeof nine);
+    if (h->a != 9) return 54;
+    delete h;
+
+    // 3. A namespace-scope object and an array element.
+    if (read_int(reinterpret_cast<const unsigned char*>(&g_d) + offsetof(D, a)) != 10)
+        return 55;
+    D arr[2] = {D(20), D(30)};
+    const unsigned char* ba = reinterpret_cast<const unsigned char*>(arr);
+    if (read_int(ba + sizeof(D) + offsetof(D, a)) != 30) return 56;
+
+    // 4. Reference members: two data pointers, holding the referents.
+    int x = 5;
+    long y = 6;
+    R r(x, y);
+    if (sizeof(R) != 2 * sizeof(void*)) return 57;
+    int* px = nullptr;
+    std::memcpy(&px, &r, sizeof px);
+    if (px != &x) return 58;
+    const long* py = nullptr;
+    std::memcpy(&py, reinterpret_cast<const unsigned char*>(&r) + sizeof(void*), sizeof py);
+    if (py != &y) return 59;
+    r.x = 7;                                // through the reference
+    if (x != 7 || r.y != 6) return 60;
+    R s = r;                                // the copy names the same objects
+    if (&s.x != &x || &s.y != &y) return 61;
+    return 42;
+}

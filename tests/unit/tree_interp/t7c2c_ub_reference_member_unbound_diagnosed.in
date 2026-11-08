@@ -1,0 +1,10 @@
+// #2300 T7c-2c — a reference member read through an object whose bytes
+// were never initialised (storage reinterpreted as an R): undefined
+// ([basic.life]). cpplet: the member's pointer bytes are uninitialised —
+// a trap naming the member (exit 1).
+struct R { int& r; explicit R(int& x) : r(x) {} };
+int main() {
+    alignas(R) unsigned char buf[sizeof(R)];
+    R* p = reinterpret_cast<R*>(buf);
+    return p->r == 7 ? 50 : 51;
+}

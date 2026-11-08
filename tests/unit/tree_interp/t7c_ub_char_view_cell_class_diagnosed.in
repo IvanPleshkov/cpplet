@@ -1,11 +1,10 @@
 // #2300 T7c — #2064's class half for a class the executor still holds as
-// host cells (not trivially copyable: T7c-2). Valid C++ (g++ / clang: 3 on
-// little-endian targets), but a cell has no bytes to show: the cell model
-// stepped CELLS and walked off the host buffer (rc 139, a host crash). Since
-// T7c-1 the view traps loudly (exit 1) until T7c-2 gives the class bytes;
-// the same view over a trivially copyable class reads its bytes
-// (target_t7c_class_bytes).
-struct N { int a; int b; ~N() {} };
+// host cells (polymorphic, since T7c-2c: T7d gives it bytes). Valid C++,
+// but a cell has no bytes to show: the cell model stepped CELLS and walked
+// off the host buffer (rc 139, a host crash). Since T7c-1 the view traps
+// loudly (exit 1); the same view over any other class reads its bytes
+// (target_t7c_class_bytes, target_t7c2c_nontrivial_class_bytes).
+struct N { int a; int b; N(int x, int y) : a(x), b(y) {} virtual ~N() {} };   // polymorphic: a cell until T7d (#2300 T7c-2c)
 int main() {
     N s{1, 2};
     const unsigned char* v = reinterpret_cast<const unsigned char*>(&s);

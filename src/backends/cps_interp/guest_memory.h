@@ -57,6 +57,8 @@ public:
     static bool byte_repr(const ::target::Target& tg, TypePtr t);
     // Is `t` a scalar the codec encodes directly?
     static bool scalar_repr(TypePtr t);
+    // ...or a reference member (#2300 T7c-2c): the codec's scalars.
+    static bool codec_scalar(TypePtr t);
     // #2300 T7c-1 — does an object of class `c` live in bytes? A complete,
     // trivially copyable class with no vptr or virtual base whose bases
     // and members are all byte-representable (no reference, no pointer to
@@ -64,6 +66,8 @@ public:
     // class (`Class::byte_repr_verdict`).
     static bool class_repr(const ::target::Target& tg, const Class* c);
     static bool class_trivially_copyable(const Class* c);
+    // #2300 T7c-2d — [class.dtor]/8 (the array cookie's question).
+    static bool class_trivially_destructible(const Class* c);
 
     // ---- #2300 T7c — class objects in bytes ----------------------------
     // A whole object of byte-representable type `t` (a class, or an array)
@@ -100,6 +104,16 @@ public:
     // The data size of an object of type `t`: a class's `dsize`, any other
     // type's `sizeof`.
     std::uint64_t data_size(TypePtr t) const;
+    // #2300 T7c-2c — an object of `size` bytes RELOCATED from `from`
+    // (provenance `from_prov`) to `dst` (its first `len` bytes written
+    // there): every pointer it holds into its own former storage
+    // ([from, from + size], one past the end included) is rebased onto
+    // `dst` with the destination's provenance — the pointers a class keeps
+    // into itself (`self = this`, std::variant's `__active_`). A cell
+    // proxy (a pointer to a host cell) is no such pointer.
+    void rebase_relocated(GuestAddr dst, std::uint64_t len, std::uint64_t from,
+                          std::uint64_t from_prov, std::uint64_t size,
+                          const FailFn& fail);
     // An image of `sizeof(t)` uninitialised bytes.
     ObjectImage blank_image(TypePtr t) const;
     // The scratch block an image's contents become (its cell pointers get

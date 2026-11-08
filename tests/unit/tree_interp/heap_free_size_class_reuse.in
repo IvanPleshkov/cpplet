@@ -4,9 +4,9 @@
 // whose first-fit allocator quarantines a freed range — t7a_heap_first_fit_quarantine), so
 // the element type is a one-field class.
 typedef unsigned long U;
-// #2300 T7c — a class still held as cells: its user-provided destructor
-// makes it not trivially copyable (a trivially copyable class is bytes).
-struct C { int v; ~C() {} };
+// #2300 T7c-2c — a class still held as cells: a polymorphic one (every
+// other class is bytes since T7c-2c; polymorphic classes follow in T7d).
+struct C { int v; C() : v(0) {} C(int x) : v(x) {} virtual ~C() {} };
 int main() {
     C* p4 = new C[4]; C* p8 = new C[8];
     U a4 = (U)p4, a8 = (U)p8;

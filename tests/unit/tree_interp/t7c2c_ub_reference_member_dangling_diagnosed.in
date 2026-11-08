@@ -1,0 +1,13 @@
+// #2300 T7c-2c — a reference member is a pointer in the object's bytes:
+// bound to a local of a function that returned, it dangles, and reading
+// through it is undefined (ASan: stack-use-after-return). cpplet: a
+// use-after-free trap (exit 1).
+struct R { int& r; explicit R(int& x) : r(x) {} };
+R make() {
+    int local = 7;
+    return R(local);
+}
+int main() {
+    R r = make();
+    return r.r == 7 ? 50 : 51;
+}

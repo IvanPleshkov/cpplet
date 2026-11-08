@@ -64,6 +64,14 @@ GuestMemory::GuestMemory(const ::target::Target& tg)
 
 GuestMemory::~GuestMemory() = default;
 
+// #2300 T7c-2c — a REFERENCE member is bytes too (a data pointer to its
+// referent, Itanium's layout): the codec encodes it as a pointer. A
+// reference variable is still no object (`scalar_repr` / `byte_repr` say
+// no): only a class's reference member is ever stored.
+bool GuestMemory::codec_scalar(TypePtr t) {
+    return scalar_repr(t) || (t && t->kind == TypeKind::Reference);
+}
+
 bool GuestMemory::scalar_repr(TypePtr t) {
     if (!t) return false;
     switch (t->kind) {
@@ -265,10 +273,11 @@ public:
             if (!gm.flatten(ov.cell.get(), ov.cell->type, 0, sp.leaves, true)) {
                 undo();
                 fail("the bytes of a class object placed in byte storage are "
-                     "not observable yet (#2300 T7c: classes become bytes; "
-                     "before that only a trivially copyable class without a "
-                     "bit-field, union, virtual function, virtual base or "
-                     "reference member has a byte form)");
+                     "not observable yet (a polymorphic class, or one holding "
+                     "one, stays a host cell until #2300 T7d gives it its "
+                     "vptr; before that only a trivially copyable class "
+                     "without a bit-field, union, virtual function, virtual "
+                     "base or reference member has a byte form)");
             }
             for (const GuestMemory::CellLeaf& l : sp.leaves) {
                 const std::uint64_t lo = o + static_cast<std::uint64_t>(l.off);
@@ -483,7 +492,7 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
 }
 
 Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
-    if (!scalar_repr(t)) fail("byte load of a non-scalar type");
+    if (!codec_scalar(t)) fail("byte load of a non-scalar type");
     const ScalarDesc& d = desc(t);
     const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Read, fail);
     if (!r.block->overlays) return decode(*r.block, r.off, t, fail);
@@ -494,7 +503,7 @@ Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
 Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
                           const FailFn& fail) {
     const ::target::TargetInfo& ti = tg_.info;
-    if (!scalar_repr(t)) fail("byte load of a non-scalar type");
+    if (!codec_scalar(t)) fail("byte load of a non-scalar type");
     // The VALUE bytes of the type: all of them, except a floating
     // format's padding (x87's 80 bits in a 12- or 16-byte object).
     const ScalarDesc& d = desc(t);
@@ -561,6 +570,7 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
                     refuse_float_format(ti, t, fail);
             }
         }
+        case TypeKind::Reference:   // #2300 T7c-2c — a reference member
         case TypeKind::Pointer: {
             read_uint(b, off, size, lo, hi);
             const std::uint64_t rec = b.prov_at(off);
@@ -607,7 +617,7 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
 
 void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
                         const FailFn& fail) {
-    if (!scalar_repr(t)) fail("byte store of a non-scalar type");
+    if (!codec_scalar(t)) fail("byte store of a non-scalar type");
     const ScalarDesc& d = desc(t);
     const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Write, fail);
     if (!r.block->overlays) {
@@ -622,7 +632,7 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
 void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
                          const Value& v, const FailFn& fail) {
     const ::target::TargetInfo& ti = tg_.info;
-    if (!scalar_repr(t)) fail("byte store of a non-scalar type");
+    if (!codec_scalar(t)) fail("byte store of a non-scalar type");
     const std::uint64_t size = desc(t).size;
     drop_prov(b, off, size);
     // #2300 T7c-2b — an indeterminate register ([basic.indet]/2) may only
@@ -701,6 +711,7 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
             if (size > vb) b.set_init(off + vb, size - vb, false);
             return;
         }
+        case TypeKind::Reference:   // #2300 T7c-2c — a reference member
         case TypeKind::Pointer: {
             std::uint64_t addr = 0, rec = 0;
             if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload)) {
@@ -924,6 +935,50 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
 // `implicitly_declared` stamp), or defaulted on its first declaration. A
 // DELETED member is not eligible ([special]/6): `M(const M&) = delete`
 // beside a defaulted move leaves M trivially copyable.
+void GuestMemory::rebase_relocated(GuestAddr dst, std::uint64_t len,
+                                   std::uint64_t from, std::uint64_t from_prov,
+                                   std::uint64_t size, const FailFn& fail) {
+    if (len == 0 || from_prov == 0) return;
+    const mem::Resolved r = range(dst, len, mem::Access::Write, fail);
+    mem::Block& b = *r.block;
+    if (b.prov.empty()) return;
+    const ::target::ScalarRep pr = tg_.info.pointer_rep(::target::AddressSpace::Data);
+    const std::uint64_t st = b.prov_stride ? b.prov_stride : 1;
+    std::uint64_t o = (r.off + st - 1) / st * st;
+    for (; o + pr.size <= r.off + len; o += st) {
+        if (b.prov_at(o) != from_prov) continue;
+        std::uint64_t lo = 0, hi = 0;
+        read_uint(b, o, pr.size, lo, hi);
+        if (lo < from || lo > from + size) continue;
+        write_uint(b, o, pr.size, dst.addr + (lo - from), 0);
+        b.set_prov(o, dst.prov);
+    }
+}
+
+// #2300 T7c-2d — [class.dtor]/8: the destructor of `c` is trivial when it
+// is not user-provided and not virtual and every base and member (an array
+// of class type: its element) has a trivial destructor. What the C++ ABI's
+// array cookie asks of an element type (`CXXABI::array_cookie`).
+bool GuestMemory::class_trivially_destructible(const Class* c) {
+    if (!c) return true;
+    for (const Function* m : c->methods) {
+        if (!m || !m->is_destructor || m->owning_class != c) continue;
+        if (m->is_virtual) return false;
+        if (m->implicitly_declared || (m->ast_back && m->ast_back == c->ast_back)
+            || detail::callable_select::is_explicitly_defaulted(m))
+            continue;
+        return false;   // user-provided
+    }
+    for (const Field& f : c->fields) {
+        TypePtr t = f.type;
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        if (t && t->kind == TypeKind::Struct && t->class_def != c
+            && !class_trivially_destructible(t->class_def))
+            return false;
+    }
+    return true;
+}
+
 bool GuestMemory::class_trivially_copyable(const Class* c) {
     if (!c) return false;
     // `declared`: a copy / move operation is declared; `ctor_declared`: a
@@ -981,13 +1036,12 @@ bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     // Guard a (malformed) self-containing class: asked again while being
     // decided, it answers "cell".
     c->byte_repr_verdict = 0;
-    if (ok) ok = class_trivially_copyable(c);
     for (std::size_t i = 0; ok && i < c->fields.size(); ++i) {
         TypePtr ft = c->fields[i].type;
         if (!ft || field_byte_offset(tg, c, i) < 0) { ok = false; break; }
-        // A reference member is a binding mechanism of its own (a cell
-        // until T7c-2c); a pointer to member is bytes since T7c-2a.
-        if (ft->kind == TypeKind::Reference) { ok = false; break; }
+        // A reference member is bytes since T7c-2c (a pointer to its
+        // referent, `codec_scalar`); a pointer to member since T7c-2a.
+        if (ft->kind == TypeKind::Reference) continue;
         if (!byte_repr(tg, ft)) ok = false;
     }
     c->byte_repr_verdict = ok ? 1 : 0;
@@ -1314,6 +1368,12 @@ Value* GuestMemory::overlay_find(GuestAddr at, const FailFn& fail) {
 
 Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
                                     const FailFn& fail) {
+    // #2300 T7c-2c — the bridge is NARROWED to the classes still held as
+    // cells (polymorphic, or holding one): an object of a byte class
+    // placed into byte storage IS its bytes, never an overlay.
+    if (byte_repr(tg_, t))
+        fail("internal: an overlay cell for a " + type_text(t)
+             + " object, whose class is bytes (#2300 T7c-2c)");
     const std::uint64_t size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
     const std::uint64_t align = static_cast<std::uint64_t>(type_byte_align(tg_, t));
     const mem::Resolved r =
@@ -1587,7 +1647,8 @@ Value indeterminate_cell(const ::target::TargetInfo& ti, TypePtr t,
     else if (t && t->member_of) v.payload = MemberPtr{};
     else if (t && t->kind == TypeKind::Float) v = make_float_value(ti, t, 0.0, fail);
     else if (is_fn_pointer(t)) v.payload = static_cast<Function*>(nullptr);
-    else if (t && t->kind == TypeKind::Pointer) v.payload = static_cast<Value*>(nullptr);
+    else if (t && (t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference))
+        v.payload = static_cast<Value*>(nullptr);
     else v.payload = Wide{};
     v.type = t;
     v.set_indeterminate(true);
