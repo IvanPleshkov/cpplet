@@ -266,6 +266,30 @@ public:
     // is initialised to its null value) may write zeros. Itanium: false for
     // a data member pointer (null is −1), true for a function's.
     virtual bool member_pointer_null_is_zero(MemberKind kind) const = 0;
+
+    // #2300 T7c-2d — the ARRAY COOKIE a `new T[n]` reserves in front of
+    // the elements ([expr.new]/16 lets an implementation ask for more than
+    // `n * sizeof(T)`; `delete[]` reads the count back). The caller states
+    // the facts of the element type the ABI reads (`ArrayCookieFacts`); the
+    // answer is the cookie's size (0: no cookie) and where in it the
+    // element count is stored, as a `size_t` of the target. Itanium: a
+    // cookie only when the element type needs a destructor call or the
+    // usual deallocation function is the sized `operator delete[]`; then
+    // `max(sizeof(size_t), alignof(T))` bytes, the count in the LAST
+    // `sizeof(size_t)` of them (immediately before the first element).
+    // The 32-bit ARM / AArch64 variant (two words: element size and count)
+    // is a parameter of `ItaniumCXXABI` to be declared with its first
+    // description, never a subclass.
+    struct ArrayCookieFacts {
+        std::uint64_t elem_align = 1;
+        bool needs_dtor = false;
+        bool sized_dealloc = false;
+    };
+    struct ArrayCookie {
+        std::uint64_t size = 0;
+        std::uint64_t count_offset = 0;
+    };
+    virtual ArrayCookie array_cookie(const ArrayCookieFacts& facts) const = 0;
 };
 
 // The Itanium C++ ABI (itanium-cxx-abi.github.io/cxx-abi/abi.html), the
@@ -286,6 +310,7 @@ public:
     bool decode_member_pointer(MemberKind kind, const std::uint8_t* in,
                                MemberPointer& out) const override;
     bool member_pointer_null_is_zero(MemberKind kind) const override;
+    ArrayCookie array_cookie(const ArrayCookieFacts& facts) const override;
 
 private:
     const TargetInfo& info_;

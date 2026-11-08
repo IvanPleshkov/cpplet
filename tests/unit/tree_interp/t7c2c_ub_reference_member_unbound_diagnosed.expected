@@ -1,0 +1,2 @@
+cpplet: cps-interp: use of the reference member: field #0 (r) of class R [1 fields] before it is bound (at 9:12)
+  #0 main called from <entry>

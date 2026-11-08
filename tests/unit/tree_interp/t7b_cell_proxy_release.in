@@ -12,10 +12,9 @@
 
 extern "C" unsigned long __cpplet_debug_cell_proxies();
 
-// #2300 T7c — a class still held as cells (a user-provided destructor: not
-// trivially copyable); a pointer to a trivially copyable class is a byte
-// address and owns no proxy.
-struct S { int v; ~S() {} };
+// #2300 T7c-2c — a class still held as cells (polymorphic, until T7d); a
+// pointer to any other class is a byte address and owns no proxy.
+struct S { int v; S(int x) : v(x) {} virtual ~S() {} };
 
 static int churn(S* s) {
     S* local = s;                    // a frame slot: one entry
@@ -29,7 +28,7 @@ static int churn(S* s) {
 }
 
 int main() {
-    S s{21};
+    S s(21);
     const unsigned long before = __cpplet_debug_cell_proxies();
     int sum = 0;
     for (int i = 0; i < 10000; ++i) sum += churn(&s);

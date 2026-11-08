@@ -3,7 +3,7 @@
 // same T7a bridge limit as the write.
 // cpplet: an interpreter trap naming the access (exit 1).
 #include <new>
-struct N { int v; N(int x) : v(x) {} ~N() { v = 0; } };
+struct N { int v; N(int x) : v(x) {} virtual ~N() { v = 0; } };   // polymorphic: a cell until T7d (#2300 T7c-2c)
 int main() {
     unsigned char* buf = new unsigned char[sizeof(N)];
     N* n = new (buf) N(4);

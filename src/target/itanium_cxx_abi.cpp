@@ -966,4 +966,14 @@ bool ItaniumCXXABI::member_pointer_null_is_zero(MemberKind kind) const {
     return kind == MemberKind::Function;
 }
 
+// #2300 T7c-2d — Itanium C++ ABI §2.7 "Array Operator new Cookies".
+CXXABI::ArrayCookie ItaniumCXXABI::array_cookie(const ArrayCookieFacts& facts) const {
+    ArrayCookie c;
+    if (!facts.needs_dtor && !facts.sized_dealloc) return c;
+    const std::uint64_t sz = info_.int_rep(info_.size_type).size;
+    c.size = facts.elem_align > sz ? facts.elem_align : sz;
+    c.count_offset = c.size - sz;
+    return c;
+}
+
 }  // namespace target

@@ -1,0 +1,9 @@
+// #2300 T7c-2d — `delete[]` of a pointer to the SECOND element of a
+// `new D[3]`: not what the new-expression returned ([expr.delete]/2,
+// undefined; ASan: bad-free). cpplet: a trap naming it (exit 1).
+struct D { int v = 0; ~D() { v = 1; } };
+int main() {
+    D* d = new D[3];
+    delete[] (d + 1);
+    return 42;
+}

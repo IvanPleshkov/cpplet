@@ -38,6 +38,10 @@ int main() {
     unsigned char h = pass(a[2]);
     std::byte k = pass_byte(bs[0]);
     (void)a[1];
+    unsigned char ic = a[0];
+    bool tt = true;             // (a constant right after an indeterminate copy)
+    if (!tt) return 56;
+    (void)ic;
     e = 3; f = 4; g = 5; h = 6; k = std::byte{7};
     if (e + f + g + h + std::to_integer<int>(k) != 25) return 52;
 

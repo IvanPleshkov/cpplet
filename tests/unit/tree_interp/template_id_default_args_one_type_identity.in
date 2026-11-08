@@ -117,9 +117,13 @@ int main() {
     // written `std::`-qualified: the scope walk spells that argument the way
     // the registry does
     int live = 1;
-    Counted c{&live};
+    // #2300 T7c-2c — in storage of its own, so destroying it is the end
+    // of its lifetime (a local would be destroyed a second time at the end
+    // of its scope: undefined, [class.dtor]/19, which bytes now trap on).
+    alignas(Counted) unsigned char cbuf[sizeof(Counted)];
+    Counted* c = ::new (static_cast<void*>(cbuf)) Counted{&live};
     std::allocator<Counted> al;
-    std::allocator_traits<std::allocator<Counted>>::destroy(al, &c);
+    std::allocator_traits<std::allocator<Counted>>::destroy(al, c);
     if (live != 0) return 80;
     // a static member through a std alias whose defaulted argument is a std
     // template: the alias-target chase spells the key's HEAD as the key does

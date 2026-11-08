@@ -1,0 +1,10 @@
+// #2300 T7c-2d — `delete` (not `delete[]`) of a `new D[3]` whose element
+// type has a cookie: [expr.delete]/2 mismatch, undefined (ASan:
+// alloc-dealloc-mismatch). cpplet: a trap naming the mismatch (exit 1),
+// not an "interior pointer" — the cookie in front is the ABI's.
+struct D { int v = 0; ~D() { v = 1; } };
+int main() {
+    D* d = new D[3];
+    delete d;
+    return 42;
+}

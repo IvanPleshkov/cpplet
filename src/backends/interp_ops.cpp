@@ -472,8 +472,8 @@ void refuse_char_view_of_cell(const Value& carrier, const Value* p,
         return;
     if (!p->type || p->type->kind != TypeKind::Struct) return;
     fail("a character view of a class object the executor still holds as "
-         "host cells (not trivially copyable: #2300 T7c-2; polymorphic: "
-         "T7d) is not observable yet");
+         "host cells (a polymorphic class, or one holding one: #2300 T7d) "
+         "is not observable yet");
 }
 
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,

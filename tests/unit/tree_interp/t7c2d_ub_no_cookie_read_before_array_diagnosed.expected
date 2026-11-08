@@ -1,0 +1,2 @@
+cpplet: cps-interp: Subscript: -1 element of 8 bytes from byte offset 0 leaves its a 12-byte new[] allocation ([expr.add]/4; one past the end is the limit) (near 10:52)
+  #0 main called from <entry>

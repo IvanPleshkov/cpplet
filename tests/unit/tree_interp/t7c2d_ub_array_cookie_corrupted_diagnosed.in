@@ -1,0 +1,13 @@
+// #2300 T7c-2d — the array cookie in front of a `new D[3]` overwritten
+// before `delete[]`: destroying and freeing by a forged count is undefined
+// (ASan: heap-buffer-overflow / bad-free). cpplet: `delete[]` checks the
+// count against the allocation and traps (exit 1) instead of running the
+// wrong number of destructors.
+#include <cstddef>
+struct D { int v = 0; ~D() { v = 1; } };
+int main() {
+    D* d = new D[3];
+    reinterpret_cast<std::size_t*>(d)[-1] = 5;
+    delete[] d;
+    return 42;
+}
