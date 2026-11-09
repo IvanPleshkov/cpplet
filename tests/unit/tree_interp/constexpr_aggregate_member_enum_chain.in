@@ -1,0 +1,4 @@
+struct C{int c;}; struct B{C b;}; struct A{B a;};
+constexpr A ca{{{5}}};
+enum E { E1 = ca.a.b.c * 2 };
+int main(){ return E1 == 10 ? 42 : 50; }

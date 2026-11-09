@@ -1,0 +1,1 @@
+int f(){return 1;}struct S{int good;int bad;};constexpr S s{42,f()};enum E{n=s.good};int main(){return n;}

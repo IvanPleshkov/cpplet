@@ -1,0 +1,4 @@
+struct C { signed char x; bool b; }; struct B { C c; }; using Alias = B;
+constexpr Alias a{{-2, true}};
+enum E { value = a.c.x * 2 + a.c.b };
+int main() { return value == -3 ? 42 : 50; }

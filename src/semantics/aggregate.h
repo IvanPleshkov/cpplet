@@ -61,7 +61,9 @@ KeywordId default_member_access(const Node& class_body);
 
 // Ordered direct non-static fields, shared by reflection and list initialization.
 std::vector<const Declaration*> own_data_members(
-    const Declaration* cls, const SymbolTable& st);
+    const Declaration* cls);
+inline std::vector<const Declaration*> own_data_members(
+    const Declaration* cls, const SymbolTable&) { return own_data_members(cls); }
 
 // ---- the predicate ------------------------------------------------
 

@@ -1,0 +1,1 @@
+struct S{unsigned char bad;int good;};constexpr S s{300,42};enum E{n=s.good};int main(){return n;}

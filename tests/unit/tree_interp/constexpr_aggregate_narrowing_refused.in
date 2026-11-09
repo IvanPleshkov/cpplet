@@ -1,0 +1,1 @@
+struct S{unsigned char x;};constexpr S s{300};enum E{n=s.x};int main(){return n==44?42:50;}

@@ -4,6 +4,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/aggregate.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
@@ -837,6 +838,140 @@ const Node* enum_decl_of_type(const Node* t) {
 // Well-formed code never nests constant initializers this deep.
 constexpr int kMaxNameFoldDepth = 32;
 
+// A proven subobject of a constexpr aggregate with explicit positional
+// braces. Unsupported constructors, unions, bases, omitted clauses and brace
+// elision remain for the typed evaluator; never guess an initializer's index.
+struct ConstantSubobject {
+    const Node* type = nullptr;
+    const Node* init = nullptr;
+};
+bool volatile_object_type(const Node* type);
+
+// The constexpr keyword alone is not a validity certificate. Before
+// projecting a member, prove every initializer clause constant and every
+// integral list conversion representable (including unselected siblings).
+bool constant_aggregate_initializer(const Node& declared_type, const Node& initializer,
+                                    int depth, const EvalCtx& ctx) {
+    if (depth > kMaxNameFoldDepth || volatile_object_type(&declared_type)) return false;
+    const Node* type = &declared_type;
+    for (int hop = 0; type && hop < kMaxNameFoldDepth; ++hop) {
+        type = ast_helpers::peel_cv(type);
+        const Node* next = value_category::alias_hop_through_pin(type);
+        if (!next) break;
+        type = next;
+    }
+    if (!type) return false;
+    if (const auto kind = int_kind_of(*type)) {
+        const Node* init = &initializer;
+        while (init->kind == NodeKind::InitList && init->children.size() == 1
+               && init->children[0]) init = init->children[0].get();
+        EvalCtx fresh(*ctx.ti);
+        fresh.leg = ctx.leg;
+        const FoldedValue v = eval(*init, depth + 1, fresh);
+        if (v.kind == FoldedValue::Bool)
+            return int_kind_holds_value(*kind, v.bool_val ? 1 : 0, false, *ctx.ti);
+        return v.kind == FoldedValue::Int
+            && int_kind_holds_value(*kind, v.int_val,
+                !int_is_signed(v.ity, *ctx.ti), *ctx.ti);
+    }
+    const Declaration* cls = type->resolved_decl;
+    if (!cls && type->kind == NodeKind::QualifiedName
+        && !type->children.empty() && type->children.back())
+        cls = type->children.back()->resolved_decl;
+    const Node* body = class_body_of(cls);
+    if (!body || body->keyword_id == KeywordId::Union || !cls->bases.empty()
+        || !is_aggregate_class(cls) || initializer.kind != NodeKind::InitList) return false;
+    const auto fields = own_data_members(cls);
+    if (fields.size() != initializer.children.size()) return false;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const Node* field = fields[i]->ast_node;
+        const Node* init = initializer.children[i].get();
+        if (!field || field->kind == NodeKind::BitFieldDecl || field->children.empty()
+            || !field->children[0] || !init || init->kind == NodeKind::DesignatedInit
+            || !constant_aggregate_initializer(*field->children[0], *init, depth + 1, ctx))
+            return false;
+    }
+    return true;
+}
+
+ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx& ctx) {
+    if (depth > kMaxNameFoldDepth) return {};
+    if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1
+        && expr.children[0]) return constant_subobject(*expr.children[0], depth + 1, ctx);
+    if (expr.kind == NodeKind::NameRef || expr.kind == NodeKind::QualifiedName) {
+        const Declaration* d = expr.resolved_decl;
+        if (!d && !expr.children.empty() && expr.children.back())
+            d = expr.children.back()->resolved_decl;
+        if (!d || !d->is_constexpr || !d->ast_node
+            || d->ast_node->children.empty()) return {};
+        const Node* init = constant_var_initializer(expr);
+        return init && d->ast_node->children[0]
+            && constant_aggregate_initializer(*d->ast_node->children[0], *init, depth + 1, ctx)
+            ? ConstantSubobject{d->ast_node->children[0].get(), init}
+                    : ConstantSubobject{};
+    }
+    if (expr.kind != NodeKind::MemberAccess || expr.punct_id == PunctuatorId::Arrow
+        || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
+    const auto object = constant_subobject(*expr.children[0], depth + 1, ctx);
+    if (!object.type || !object.init || object.init->kind != NodeKind::InitList
+        || volatile_object_type(object.type)) return {};
+    const Node* type = object.type;
+    for (int hop = 0; type && hop < kMaxNameFoldDepth; ++hop) {
+        type = ast_helpers::peel_cv(type);
+        const Node* next = value_category::alias_hop_through_pin(type);
+        if (!next) break;
+        type = next;
+    }
+    const Declaration* cls = type ? type->resolved_decl : nullptr;
+    if (!cls && type && type->kind == NodeKind::QualifiedName
+        && !type->children.empty() && type->children.back())
+        cls = type->children.back()->resolved_decl;
+    const Node* body = class_body_of(cls);
+    if (!body || body->keyword_id == KeywordId::Union || !cls->bases.empty()
+        || !is_aggregate_class(cls)) return {};
+    const auto fields = own_data_members(cls);
+    if (fields.size() != object.init->children.size()) return {};
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const Declaration* f = fields[i];
+        const Node* decl = f->ast_node;
+        const Node* clause = object.init->children[i].get();
+        if (!decl || decl->kind == NodeKind::BitFieldDecl || decl->children.empty()
+            || !decl->children[0] || !clause || clause->kind == NodeKind::DesignatedInit)
+            return {};
+        const Node* ft = decl->children[0].get();
+        // Any preceding compound element needs its own braces: otherwise
+        // this clause can belong to a subobject through brace elision.
+        if (!nttp_param_builtin(*ft) && clause->kind != NodeKind::InitList) return {};
+        if (f->name == expr.children[1]->text) {
+            if (f->is_mutable_member || volatile_object_type(ft)) return {};
+            return {ft, clause};
+        }
+    }
+    return {};
+}
+
+FoldedValue read_integral_constant(const Node& type, const Node& init,
+                                  int depth, const EvalCtx& ctx) {
+    if (depth > kMaxNameFoldDepth) return {};
+    const Node* value = &init;
+    while (value->kind == NodeKind::InitList && value->children.size() == 1
+           && value->children[0]) value = value->children[0].get();
+    EvalCtx fresh(*ctx.ti);
+    fresh.leg = ctx.leg;
+    const FoldedValue v = eval(*value, depth + 1, fresh);
+    if (type.keyword_id == KeywordId::Bool) {
+        if (v.kind == FoldedValue::Bool) return v;
+        if (v.kind == FoldedValue::Int) return {FoldedValue::Bool, 0, v.int_val != 0};
+        return {};
+    }
+    if (v.kind == FoldedValue::Int)
+        return int_of(*ctx.ti, narrow_to_builtin(*ctx.ti, v.int_val, type),
+                      promoted_ity(*ctx.ti, type));
+    if (v.kind == FoldedValue::Bool)
+        return int_of(*ctx.ti, v.bool_val ? 1 : 0, promoted_ity(*ctx.ti, type));
+    return {};
+}
+
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
     const target::TargetInfo& ti = *ctx.ti;
     switch (expr.kind) {
@@ -912,25 +1047,13 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (!type) return {};
             const Node* init = constant_var_initializer(expr);
             if (!init) return {};
-            EvalCtx fresh(ti);
-            fresh.leg = ctx.leg;
-            const FoldedValue v = eval(*init, depth + 1, fresh);
-            if (type->keyword_id == KeywordId::Bool) {
-                if (v.kind == FoldedValue::Bool) return v;
-                if (v.kind == FoldedValue::Int) {
-                    return {FoldedValue::Bool, 0, v.int_val != 0};
-                }
-                return {};
-            }
-            // #1839 — the object's declared type, promoted.
-            if (v.kind == FoldedValue::Int) {
-                return int_of(ti, narrow_to_builtin(ti, v.int_val, *type),
-                              promoted_ity(ti, *type));
-            }
-            if (v.kind == FoldedValue::Bool) {
-                return int_of(ti, v.bool_val ? 1 : 0, promoted_ity(ti, *type));
-            }
-            return {};
+            return read_integral_constant(*type, *init, depth, ctx);
+        }
+        case NodeKind::MemberAccess: {
+            const auto member = constant_subobject(expr, depth, ctx);
+            const Node* type = member.type ? nttp_param_builtin(*member.type) : nullptr;
+            if (!type || !int_kind_of(*type) || !member.init) return {};
+            return read_integral_constant(*type, *member.init, depth, ctx);
         }
         case NodeKind::SizeofType:
         case NodeKind::SizeofExpr: {

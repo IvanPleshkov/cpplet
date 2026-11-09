@@ -9,7 +9,7 @@
 namespace semantics {
 
 std::vector<const Declaration*> own_data_members(
-    const Declaration* cls, const SymbolTable& /*st*/) {
+    const Declaration* cls) {
     std::vector<const Declaration*> out;
     if (!cls || cls->kind != DeclKind::Type) return out;
     if (!cls->ast_node) return out;
