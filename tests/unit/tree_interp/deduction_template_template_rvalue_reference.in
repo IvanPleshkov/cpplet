@@ -1,0 +1,10 @@
+#include <utility>
+template<template<class> class C, class T> int tt(C<T>&&) { return 7; }
+template<template<class> class C, class T> int tt(const C<T>&) { return 8; }
+template<class T> struct Box { T v; };
+int main() {
+  Box<int> b{};
+  if (tt(std::move(b)) != 7) return 50;
+  if (tt(b) != 8) return 51;
+  return 42;
+}

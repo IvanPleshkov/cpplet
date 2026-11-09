@@ -1,0 +1,9 @@
+template<class U> struct Outer {
+  template<class U2> static int in(U&&) { return 5; }        // U is the CLASS's parameter: a plain rvalue ref
+  template<class U2> static int in(const U&) { return 6; }
+};
+int main() {
+  long L = 2;
+  if (Outer<long>::in<int>(L) != 6) return 50;   // an lvalue cannot bind long&&
+  return 42;
+}

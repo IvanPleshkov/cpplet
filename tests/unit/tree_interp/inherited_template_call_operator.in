@@ -1,0 +1,5 @@
+// LOUD (prefix and w112 alike; clang 42): an `operator()` TEMPLATE inherited from a base class (even a
+// non-template one) is not found by the call-expression route: "call target unresolved: a (1 args)".
+struct Base { template<class U> int operator()(U) { return 7; } };
+struct D1 : Base {};
+int main() { D1 a; if (a(1) != 7) return 50; return 42; }

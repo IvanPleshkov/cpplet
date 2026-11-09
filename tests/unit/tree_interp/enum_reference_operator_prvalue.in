@@ -1,0 +1,11 @@
+// using ER = E& : operator==(ER, ER) cannot bind the enumerator rvalue; built-in stays
+enum class E { a, b };
+using ER = E&;
+bool operator==(ER x, ER y) { return int(x) != int(y); }   // inverted
+int main() {
+  E x = E::a, y = E::a;
+  int r = 0;
+  if (x == E::a) r |= 1;    // built-in only (user not viable)
+  if (x != E::a) r |= 2;    // built-in
+  return r == 1 ? 42 : 50;
+}

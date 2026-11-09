@@ -1,0 +1,8 @@
+#include <variant>
+#include <cstdint>
+struct V { std::variant<std::int64_t, int> a; };
+int main() {
+  std::variant<__INT64_TYPE__, int> x{static_cast<__INT64_TYPE__>(5)};
+  V v{x};                      // the same type spelled two ways must be ONE instance
+  return std::get<0>(v.a) == 5 ? 42 : 50;
+}

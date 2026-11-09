@@ -1,0 +1,16 @@
+// A: non-template derived over a namespaced spec chain
+struct A {}; struct Bq {};
+namespace ns {
+template<class... Ts> struct sel;
+template<> struct sel<> { int F() { return 100; } };
+template<class H, class... T> struct sel<H, T...> : sel<T...> { using sel<T...>::F; int F(H) { return (int)sizeof...(T); } };
+}
+struct D3 : ns::sel<A, Bq> { using ns::sel<A, Bq>::F; int F(int) { return 9; } };
+int main() {
+  D3 d3;
+  if (d3.F(A{}) != 1) return 50;
+  if (d3.F(Bq{}) != 0) return 51;
+  if (d3.F() != 100) return 52;
+  if (d3.F(1) != 9) return 53;
+  return 42;
+}

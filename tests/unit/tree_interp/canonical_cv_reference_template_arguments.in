@@ -1,0 +1,11 @@
+struct X { int k = 0; };
+template<class A> struct Tr { static constexpr int v = 0; };
+template<class Y> struct Tr<Y* const&> { static constexpr int v = 1; };
+template<class Y> struct Tr<const Y*&> { static constexpr int v = 2; };
+template<class A> int which(A&&) { return Tr<A>::v; }
+int main() {
+  X x; X* p = &x; X* const& r = p; const X* cp = &x;
+  int a = which(r);
+  int b = which(cp);
+  return a == 1 && b == 2 ? 42 : 50;
+}
