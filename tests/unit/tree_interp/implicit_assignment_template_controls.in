@@ -1,0 +1,8 @@
+template<class T> concept Assign = requires(T& a, T& b) { a=b; };
+struct S {int x; template<class U> int operator=(U&&) { return 77; }};
+struct Deleted {const int x=1;template<class U>Deleted& operator=(U)=delete;};
+struct Forward {const int x=1;template<class U>Forward& operator=(U&&){return *this;}};
+struct Explicit {Explicit& operator=(const Explicit&)=delete;template<class U>Explicit& operator=(U){return *this;}};
+int main(){ S a{1},b{2};const S c{42};if((a=b)!=77)return 50;a=c;if(a.x!=42)return 51;
+S d{1};d=S{42};if(d.x!=42)return 52;if(Assign<Deleted>||!Assign<Forward>||Assign<Explicit>)return 53;
+return 42; }

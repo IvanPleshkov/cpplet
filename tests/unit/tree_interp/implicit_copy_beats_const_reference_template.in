@@ -1,0 +1,14 @@
+// implicit copy-assignment (non-template, exact) must beat a member template on a tie
+template<class T> struct V1 {
+    int how = 0;
+    V1& operator=(const T&) { how = 1; return *this; }
+    template<class U> V1& operator=(const U&) { how = 2; return *this; }
+};
+int main() {
+    const V1<int> ca{};
+    V1<int> a2;
+    a2 = ca;                 // [over.match.best]/2.4: the implicit V1& operator=(const V1&) wins
+    if (a2.how == 2) return 50;
+    if (a2.how != 0) return 51;
+    return 42;
+}

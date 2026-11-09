@@ -1,0 +1,1 @@
+struct M{M&operator=(const M&){return *this;}M&operator=(const M&)const=delete;};struct S{M m;template<class U>S&operator=(U){return *this;}};template<class T>concept A=requires(T&a,const T&b){a=b;};int main(){return A<S>?42:50;}

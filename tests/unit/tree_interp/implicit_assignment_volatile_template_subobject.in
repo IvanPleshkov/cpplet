@@ -1,0 +1,4 @@
+struct M{template<class U>void operator=(U&&) volatile {}};
+struct S{volatile M m;template<class U>void operator=(U){}};
+template<class T>concept C=requires(T&a,const T&b){a=b;};
+int main(){return C<S>?42:50;}

@@ -1379,6 +1379,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         return placeholder(n, message);
     }
     if (n.children.size() < 2) return placeholder(n, "binary-op missing parts");
+    if (NodePtr rewritten = rewrite_reversed_builtin_spaceship(n, st_, current_scope_, st_.instance_registry()))
+        return lower_binary_op(own_synth_node(std::move(rewritten)));
     // Overload-resolved class operator (e.g. defaulted `<=>` derives
     // `<` / `==` / …): route through a regular `Call` to the picked
     // function. Member operators take `this` from the LHS; free

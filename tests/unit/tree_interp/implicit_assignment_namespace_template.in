@@ -1,0 +1,1 @@
+namespace N{template<class T>struct S{int x;template<class U>S& operator=(U)=delete;};}int main(){N::S<int>a{1},b{42};a=b;return a.x;}

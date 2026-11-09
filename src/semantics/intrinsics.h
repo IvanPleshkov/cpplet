@@ -148,4 +148,15 @@ bool base_provably_inaccessible(const Declaration* derived,
 // (target/itanium_cxx_abi.cpp `itanium_pod_for_layout`).
 target::ClassDeclFacts class_decl_facts(const Declaration* d, SymbolTable& st);
 
+// Implicit assignment signatures from the same subobject/special-member
+// analysis as trivial copyability. Unknown classes provide no candidates.
+struct ImplicitAssignmentSignatures {
+    bool known = false;
+    bool copy_present = false;
+    bool copy_const = true;
+    bool copy_deleted = false;
+    bool move_present = false; // deleted implicit moves are excluded
+};
+ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* cls, SymbolTable& st);
+
 }  // namespace semantics

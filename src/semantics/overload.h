@@ -516,3 +516,14 @@ const char* implicit_conversion_access_error(const Node& argument, const Node& t
 // Shared receiver cv proof, including member chains and reference/mutable
 // exceptions. False includes an unknown receiver.
 bool expression_object_provably_const(const Node& expr, SymbolTable& st, const Scope* scope);
+
+// Compare implicit copy/move assignments with an already-selected assignment
+// template through the ordinary candidate ranker. None means no proven
+// implicit winner (including unsupported class analysis).
+struct ImplicitAssignmentPick {
+    enum Kind { None, Copy, Move } kind = None;
+    bool is_deleted = false;
+    bool known = false;
+};
+ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
+    const Declaration* selected, SymbolTable& st, const Scope* scope);

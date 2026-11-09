@@ -1,0 +1,2 @@
+#include <string>
+template<class T,class R> struct GIt {T* p; R operator*() const{return static_cast<R>(*p);} };int f(const std::string&){return 50;}int f(std::string&&){return 42;}int main(){std::string s="ok";GIt<std::string,std::string&&> a{&s};GIt<std::string,std::string> b{&s};return f(*a)==42&&f(*b)==42?42:50;}

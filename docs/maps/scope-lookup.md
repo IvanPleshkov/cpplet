@@ -1,5 +1,8 @@
 # Scopes & name lookup — module map (2026-07-06)
 
+- `validate_dependent_base_names` runs after dependency marking and checks data-name uses in unused template definitions and nested classes. Its definition-context lookup can replay primary-member inspection solely to establish a diagnostic; those primary data members never become ordinary lookup candidates.
+
+
 - Class-template redeclarations compare recursive parameter heads before merging defaults (#2363): kinds, pack positions and normalized non-type parameter types must agree, modulo parameter renaming, aliases, top-level parameter cv and array/function adjustment. Incompatible heads are recorded for validate_redefinitions, including merged translation units.
 - A concrete injected base instance does not fix the specialization denoted by an explicit TemplateId receiver (#2387): member-call resolution resolves the written arguments through the registry. Class/enum arguments nested in a concrete class-template instance include that instance's owner prefix in canonical keys (#1470); the IR collector uses the same prefix. Alias declarations retain their existing spelling contract.
 

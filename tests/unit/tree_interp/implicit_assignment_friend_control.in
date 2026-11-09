@@ -1,0 +1,5 @@
+struct O;
+struct M{int x=42;private:M&operator=(const M&)=default;friend struct O;};
+struct O{M m;template<class U>O&operator=(U){return *this;}};
+template<class T>concept C=requires(T&a,const T&b){a=b;};
+int main(){return C<O>?42:50;}

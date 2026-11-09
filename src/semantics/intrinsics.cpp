@@ -770,6 +770,11 @@ struct CopyOperationState {
     bool by_value = false;
 };
 struct CopyabilityState {
+    // Eligibility model below does not rank constrained/ref-qualified or
+    // non-public special members with their full access context. Those
+    // shapes cannot provide a definitive assignment-selection proof.
+    bool assignment_proof_known = true;
+    bool has_member_templates = false;
     std::vector<std::vector<CopyOperationState>> operations = std::vector<std::vector<CopyOperationState>>(5);
     bool known = true;
 };
@@ -797,7 +802,11 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         if (!child) continue;
         if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
         const Node* fn = peel_member(child.get());
-        if (!fn || fn->kind == NodeKind::TemplateDecl) continue;
+        if (!fn) continue;
+        if (fn->kind == NodeKind::TemplateDecl) {
+            result.has_member_templates = true;
+            continue;
+        }
         int op = -1;
         unsigned parameter_cv = 0;
         bool by_value = false;
@@ -849,6 +858,13 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             op = static_cast<int>(ctor ? (move ? CopyOperation::MoveCtor : CopyOperation::CopyCtor)
                                      : (move ? CopyOperation::MoveAssign : CopyOperation::CopyAssign));
         }
+        if (access != KeywordId::Public || fn->keyword_id == KeywordId::Const
+            || fn->is_volatile_method || fn->punct_id == PunctuatorId::Amp
+            || fn->punct_id == PunctuatorId::LogicalAnd)
+            result.assignment_proof_known = false;
+        for (const auto& part : fn->children)
+            if (part && part->kind == NodeKind::RequiresClause)
+                result.assignment_proof_known = false;
         CopyOperationState state;
         state.declared = true;
         state.eligible = !fn->is_deleted;
@@ -878,6 +894,9 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     const bool union_type = cls->ast_node->keyword_id == KeywordId::Union;
     auto incorporate = [&](const CopyabilityState& sub, bool base, unsigned member_cv) {
         result.known &= sub.known;
+        result.assignment_proof_known &= sub.assignment_proof_known && !sub.has_member_templates;
+        // Subobject templates may supply an assignment absent from this
+        // special-member-only model (e.g. a volatile object's operator=).
         const auto accessible = [&](const CopyOperationState& op) {
             return op.access != KeywordId::Private && (base || op.access != KeywordId::Protected);
         };
@@ -4782,6 +4801,25 @@ target::ClassDeclFacts class_decl_facts(const Declaration* d, SymbolTable& st) {
     collect_decl_facts(*body, default_member_access(*body), layout_class_head(d),
                        f, 0, closure);
     return f;
+}
+
+ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* cls, SymbolTable& st) {
+    ImplicitAssignmentSignatures result;
+    if (!cls || cls->is_template || cls->is_dependent) return result;
+    const auto state = copyability_state(cls, st, 0);
+    if (!state.known || !state.assignment_proof_known) return result;
+    const auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
+    const auto& copy = state.operations[index(CopyOperation::CopyAssign)].front();
+    result.known = true;
+    result.copy_present = !copy.declared;
+    result.copy_const = (copy.parameter_cv & 1u) != 0;
+    result.copy_deleted = !copy.eligible;
+    bool suppress_move = false;
+    for (const auto& overloads : state.operations)
+        for (const auto& op : overloads) suppress_move |= op.declared;
+    const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
+    result.move_present = !suppress_move && move.eligible;
+    return result;
 }
 
 }  // namespace semantics

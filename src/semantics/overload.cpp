@@ -5364,6 +5364,21 @@ refbind::Category arg_category(const Node& arg, const Node* inferred,
            && e->children[0]) {
         e = e->children[0].get();
     }
+    // A selected operator is a call. Its instantiated return type owns
+    // the category, even if the primary declaration still spells R.
+    // Read that answer before the builtin * / [] lvalue shape fallback.
+    if (inferred && e->resolved_decl && e->resolved_decl->kind == DeclKind::Function
+        && !tree_has_dependent_name_ref(*inferred)) {
+        switch (value_category::return_type_category(inferred)) {
+        case value_category::OpCallCategory::LValue: return refbind::Category::LValue;
+        case value_category::OpCallCategory::XValue: return refbind::Category::XValue;
+        case value_category::OpCallCategory::PRValue: return refbind::Category::PRValue;
+        case value_category::OpCallCategory::Builtin:
+            if (value_category::type_provably_non_reference(inferred))
+                return refbind::Category::PRValue;
+            break;
+        }
+    }
     if (depth < 16
         && (e->kind == NodeKind::MemberAccess
             || e->kind == NodeKind::SubscriptExpr)) {
@@ -15479,7 +15494,15 @@ void resolve_operator(SymbolTable& st,
         // An actual reversed <=> is 0 <=> (rhs <=> lhs). A class
         // result is handled by its selected zero comparison, whose
         // return type is retained by lowering.
-        if (spaceship && (!reversed_pick || !zero_compare)) return false;
+        if (spaceship && !reversed_pick) return false;
+        if (spaceship && !zero_compare) {
+            NodePtr probe = deep_copy(op_node);
+            probe->resolved_decl = picked;
+            probe->is_reversed_operands = true;
+            probe->is_rewritten_spaceship = true;
+            probe->rewritten_zero_cmp = nullptr;
+            if (!rewrite_reversed_builtin_spaceship(*probe, st, scope, &registry)) return false;
+        }
         op_node.resolved_decl = picked;
         op_node.is_reversed_operands = reversed_pick;
         if (relational || spaceship) {
@@ -19939,6 +19962,86 @@ bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st,
     return adl_lookup_functions(name, associated.namespaces, associated.classes).empty();
 }
 
+ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
+    const Declaration* selected, SymbolTable& st, const Scope* scope) {
+    if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
+        || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]
+        || !selected) return {};
+    const Declaration* competing = selected;
+    if (competing->specialization_of && competing->specialization_of->is_template)
+        competing = competing->specialization_of;
+    if (!competing->is_template) return {};
+    const InstanceRegistry* registry = st.instance_registry();
+    NodePtr lhs = infer_operand_type(*expr.children[0], st, scope, registry);
+    NodePtr rhs = infer_operand_type(*expr.children[1], st, scope, registry);
+    const Declaration* cls = lhs ? class_decl_for_type(*lhs, st, scope, registry) : nullptr;
+    if (!cls || !rhs || class_decl_for_type(*rhs, st, scope, registry) != cls) return {};
+    const auto signatures = semantics::implicit_assignment_signatures(cls, st);
+    if (!signatures.known) return {};
+    if (!signatures.copy_present && !signatures.move_present)
+        return {ImplicitAssignmentPick::None, false, true};
+    ObjectArg object;
+    if (!expression_object_arg(*expr.children[0], scope, object, &st)) return {};
+    // Keep the receiver's structured spelling. A registry declaration's
+    // name may already include its namespace/template arguments; placing
+    // that text in a fresh NameRef would qualify the owner twice.
+    const Node* self = ast_helpers::peel_cv(lhs.get());
+    if (self && self->kind == NodeKind::ReferenceType && !self->children.empty())
+        self = ast_helpers::peel_cv(self->children[0].get());
+    if (!self) return {};
+    auto self_type = [&]() { return deep_copy(*self); };
+    auto reference = [&](bool move, bool constant) {
+        NodePtr type = self_type();
+        if (constant) {
+            auto cv = std::make_unique<Node>();
+            cv->kind = NodeKind::QualifiedType;
+            cv->keyword_id = KeywordId::Const;
+            cv->children.push_back(std::move(type));
+            type = std::move(cv);
+        }
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->punct_id = move ? PunctuatorId::LogicalAnd : PunctuatorId::Amp;
+        ref->children.push_back(std::move(type));
+        return ref;
+    };
+    auto signature = [&](bool move) {
+        auto fn = std::make_unique<Node>();
+        fn->kind = NodeKind::FuncDecl;
+        fn->children.push_back(reference(false, false));
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::OperatorName;
+        name->punct_id = PunctuatorId::Assign;
+        fn->children.push_back(std::move(name));
+        auto params = std::make_unique<Node>();
+        params->kind = NodeKind::ParamList;
+        auto param = std::make_unique<Node>();
+        param->kind = NodeKind::ParamDecl;
+        param->children.push_back(reference(move, !move && signatures.copy_const));
+        params->children.push_back(std::move(param));
+        fn->children.push_back(std::move(params));
+        return fn;
+    };
+    NodePtr copy_ast = signature(false), move_ast = signature(true);
+    Declaration copy, move;
+    copy.kind = move.kind = DeclKind::Function;
+    copy.name = move.name = "operator=";
+    copy.owning_scope = move.owning_scope = const_cast<Scope*>(class_scope_of(*cls));
+    copy.ast_node = copy_ast.get();
+    move.ast_node = move_ast.get();
+    copy.is_deleted = signatures.copy_deleted;
+    std::vector<const Declaration*> candidates{competing};
+    if (signatures.copy_present) candidates.push_back(&copy);
+    if (signatures.move_present) candidates.push_back(&move);
+    PickProbe probe;
+    const PickResult pick = pick_best(candidates, {expr.children[1].get()}, st, scope,
+                                     nullptr, registry, &probe, &object);
+    if (probe.undecided || probe.ambiguous) return {};
+    if (pick.concrete == &copy) return {ImplicitAssignmentPick::Copy, copy.is_deleted, true};
+    if (pick.concrete == &move) return {ImplicitAssignmentPick::Move, false, true};
+    return {ImplicitAssignmentPick::None, false, true};
+}
+
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope) {
     if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
         || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return false;
@@ -19954,12 +20057,12 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
     const Declaration* selected = nullptr;
     (void)try_member_operator(st, {expr.children[0].get(), expr.children[1].get()},
         scope, "operator=", nullptr, nullptr, nullptr, &selected, st.instance_registry());
-    if (!selected || !selected->is_deleted) return false;
-    // The implicit copy/move candidates are synthesized by lowering;
-    // a same-class template winner alone cannot displace them here.
-    if (selected->is_template
-        && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target) return false;
-    return true;
+    const auto implicit = pick_implicit_assignment(expr, selected, st, scope);
+    if (implicit.kind != ImplicitAssignmentPick::None) return implicit.is_deleted;
+    if (!implicit.known && selected && selected->is_template
+        && class_decl_for_type(*rhs, st, scope, st.instance_registry()) == target)
+        return false; // Implicit candidates are outside this proof's supported model.
+    return selected && selected->is_deleted;
 }
 
 bool function_is_nothrow(const Node& function, SymbolTable& st,

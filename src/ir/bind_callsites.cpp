@@ -1338,11 +1338,26 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
         return (irt && irt->kind == TypeKind::Struct) ? irt->class_def
                                                       : nullptr;
     };
-    // A by-value assignment template ties the implicitly declared copy
-    // or move assignment on the same-class argument. The non-template
-    // special member wins that tie, even if the template is deleted.
+    // Type inference, requires expressions and execution share the same
+    // implicit-vs-template comparison. Lowering only maps its winner to
+    // the already-synthesized special-member body.
+    const auto implicit = pick_implicit_assignment(n, n.resolved_decl, st_, current_scope_);
+    if (implicit.kind != ImplicitAssignmentPick::None) {
+        const bool move = implicit.kind == ImplicitAssignmentPick::Move;
+        for (Function* fn : base_cls->methods) {
+            if (!fn || !fn->implicitly_declared || fn->name != "operator="
+                || fn->owning_class != base_cls || fn->params.size() != 2
+                || !fn->params[1] || !fn->params[1]->type) continue;
+            const TypePtr type = fn->params[1]->type;
+            if (type->kind == TypeKind::Reference && type->ref_is_rvalue == move)
+                return fn;
+        }
+    }
+    // Keep the established by-value fallback for unsupported special-member
+    // models (constraints, ref qualifiers, access privileges). It consumes
+    // the actual IR special members and makes no new semantic verdict.
     const Declaration* primary = n.resolved_decl ? n.resolved_decl->specialization_of : nullptr;
-    if (primary && primary->is_template && target->params.size() == 2
+    if (!implicit.known && primary && primary->is_template && target->params.size() == 2
         && target->params[1] && target->params[1]->type
         && target->params[1]->type->kind == TypeKind::Struct
         && target->params[1]->type->class_def == base_cls) {

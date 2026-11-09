@@ -2511,6 +2511,44 @@ static C6f4bObjectCallMemo& c6f4b_object_call_memo(const SymbolTable& st) {
 // the program performs — and the node is pinned so every consumer
 // (`lower_type`, the canonical speller, overload ranking) resolves it
 // from ANY scope, as the synthesized `initializer_list` head is.
+NodePtr rewrite_reversed_builtin_spaceship(const Node& expr, SymbolTable& st,
+                                           const Scope* scope,
+                                           const InstanceRegistry* registry) {
+    if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Spaceship
+        || !expr.is_rewritten_spaceship || !expr.is_reversed_operands
+        || expr.rewritten_zero_cmp || !expr.resolved_decl) return nullptr;
+    NodePtr call = deep_copy(expr);
+    call->is_rewritten_spaceship = false;
+    call->rewritten_zero_cmp = nullptr;
+    NodePtr type = infer_operand_type(*call, st, scope, registry);
+    const Node* core = type.get();
+    for (int hop = 0; core && hop < 16; ++hop) {
+        if (core->kind == NodeKind::QualifiedType || core->kind == NodeKind::ReferenceType)
+            core = core->children.empty() ? nullptr : core->children[0].get();
+        else if (const Node* alias = value_category::alias_hop_through_pin(core)) core = alias;
+        else break;
+    }
+    if (!core) return nullptr;
+    const auto integer = semantics::int_kind_of(*core);
+    // Mixed bool/integer spaceship is ill-formed; 0 is an int.
+    if ((!integer || *integer == target::IntKind::Bool)
+        && !semantics::float_kind_of(*core, st.target_info())) return nullptr;
+    auto zero = std::make_unique<Node>();
+    zero->kind = NodeKind::IntegerLit;
+    zero->int_value = 0;
+    zero->start_loc = expr.start_loc;
+    zero->end_loc = expr.end_loc;
+    auto rewritten = std::make_unique<Node>();
+    rewritten->kind = NodeKind::BinaryOp;
+    rewritten->punct_id = PunctuatorId::Spaceship;
+    rewritten->start_loc = expr.start_loc;
+    rewritten->end_loc = expr.end_loc;
+    rewritten->tu_index = expr.tu_index;
+    rewritten->children.push_back(std::move(zero));
+    rewritten->children.push_back(std::move(call));
+    return rewritten;
+}
+
 NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
                                      const Node& loc_src) {
     const std::string_view cat =
@@ -4168,6 +4206,20 @@ NodePtr infer_type(const Node& expr,
             // trailing return child) gives the IIFE deduced-`auto`
             // body returns and generic-lambda argument deduction for
             // free.
+            if (pick_implicit_assignment(expr, expr.resolved_decl, st, scope).kind
+                != ImplicitAssignmentPick::None) {
+                NodePtr lhs = infer_type(*expr.children[0], st, scope, registry);
+                if (lhs && lhs->kind == NodeKind::ReferenceType) return lhs;
+                if (lhs) {
+                    auto ref = std::make_unique<Node>();
+                    ref->kind = NodeKind::ReferenceType;
+                    ref->punct_id = PunctuatorId::Amp;
+                    ref->children.push_back(std::move(lhs));
+                    return ref;
+                }
+            }
+            if (NodePtr rewritten = rewrite_reversed_builtin_spaceship(expr, st, scope, registry))
+                return infer_type(*rewritten, st, scope, registry);
             const Declaration* callee_decl = expr.resolved_decl;
             if (!callee_decl && expr.kind == NodeKind::CallExpr
                 && !expr.children.empty() && expr.children[0]) {

@@ -1,0 +1,9 @@
+#include <compare>
+#include <type_traits>
+int calls=0; struct I{}; using Num = const long&; long result=-3;
+Num operator<=>(I,int){++calls;return result;}
+struct F{};double operator<=>(F,int){++calls;return -0.5;}
+int main(){auto a=0<=>I{};if(!(a>0)||calls!=1)return 50;
+if(!std::is_same_v<decltype(a),std::strong_ordering>)return 51;
+auto b=0<=>F{};if(!(b>0)||calls!=2)return 52;
+if(!std::is_same_v<decltype(b),std::partial_ordering>)return 53;return 42;}

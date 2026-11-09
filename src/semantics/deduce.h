@@ -533,3 +533,10 @@ bool deduce_pattern_public(
 
 // Conversion-function template ordering uses the return type ([temp.deduct.partial]/3.2).
 bool conversion_template_more_specialized(const Node& a, const Node& b, const target::TargetInfo& ti);
+
+// Expand a reversed user spaceship with a builtin arithmetic result into
+// 0 <=> (rhs <=> lhs). Null for every other shape. The caller owns the AST;
+// lowering must keep it in its synthetic-node arena.
+NodePtr rewrite_reversed_builtin_spaceship(const Node& expr, SymbolTable& st,
+                                           const Scope* scope,
+                                           const InstanceRegistry* registry = nullptr);

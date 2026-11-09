@@ -1,0 +1,1 @@
+struct S{template<class U>S& operator=(U&&)=delete;};template<class T>concept C=requires(T t,T s){t=s;};int main(){return !C<S>?42:50;}
