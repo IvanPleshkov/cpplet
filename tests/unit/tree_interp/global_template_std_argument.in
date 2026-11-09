@@ -1,0 +1,4 @@
+#include <functional>
+template<class T> struct less { int pad[4]; };
+template<class A> struct H { static int f() { return (int)sizeof(A); } };
+int main() { return H<less<int>>::f() == 16 ? 42 : 50; }

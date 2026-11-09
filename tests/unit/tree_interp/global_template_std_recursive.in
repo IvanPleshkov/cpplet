@@ -1,0 +1,17 @@
+// w108 other bug: in a RECURSIVE function-template walker, an `if constexpr`
+// on a constexpr static member call traps: "call target unresolved:
+// two<...>::get" (in std/variant it read the wrong value at depth 2). clang 42; cpplet d3d311aa 1.
+#include <utility>
+struct A {}; struct B {};
+template<class X> struct two { static constexpr int get() { using R = decltype(pick(std::declval<X>())); return R::value; } };
+template<int N> struct ic { static constexpr int value = N; };
+ic<1> pick(B); ic<0> pick(...);
+template<class... Ts> struct st;
+template<> struct st<> {};
+template<class H, class... T> struct st<H, T...> { H head_{}; st<T...> tail_{}; };
+inline int walk(const st<>&) { return 0; }
+template<class H, class... T> int walk(const st<H, T...>& s) {
+    if constexpr (two<H>::get() == 1) return 1;
+    return walk(s.tail_) * 10;
+}
+int main() { st<A, B> s; return walk(s) == 10 ? 42 : 50; }

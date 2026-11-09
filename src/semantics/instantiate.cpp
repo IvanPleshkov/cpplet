@@ -2597,7 +2597,10 @@ const Node* pinned_namespace_template(const Node& tid, std::string_view nm,
     if (!d->is_template || !d->template_decl_node) return nullptr;
     if (d->template_decl_node == chosen) return nullptr;
     const Scope* own = d->owning_scope;
-    if (!own || own->kind != ScopeKind::Namespace) return nullptr;
+    // The global namespace is a distinct owner too: a pinned ::R must
+    // not instantiate the first collected N::R with the same leaf name.
+    if (!own || (own->kind != ScopeKind::Namespace
+                 && own->kind != ScopeKind::Global)) return nullptr;
     const Node* w = template_wrapped_decl(*d->template_decl_node);
     if (!w || w->kind != NodeKind::ClassDecl) return nullptr;
     if (template_decl_name(*w) != nm) return nullptr;

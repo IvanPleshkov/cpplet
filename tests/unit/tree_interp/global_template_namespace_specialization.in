@@ -1,0 +1,1 @@
+namespace N{template<class T>struct R{static int f(){return 50;}};}template<class T>struct R{static int f(){return 51;}};template<>struct R<int>{static int f(){return 42;}};template<class T>using A=R<T>;int main(){return A<int>::f();}

@@ -1,0 +1,3 @@
+namespace N { template<class T> struct R { static int get() { return 1; } }; }
+template<class T> struct R { static int get() { return 7; } };
+int main() { return R<int>::get() == 7 && N::R<int>::get() == 1 ? 42 : 50; }

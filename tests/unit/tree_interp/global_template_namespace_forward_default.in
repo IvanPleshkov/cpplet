@@ -1,0 +1,1 @@
+template<class T=int>struct R;namespace N{template<class T>struct R{static int f(){return 50;}};}template<class T>struct R{static int f(){return sizeof(T)==sizeof(int)?42:51;}};int main(){return R<>::f();}

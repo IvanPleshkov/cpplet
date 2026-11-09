@@ -1,0 +1,8 @@
+namespace N { template<class T> struct L { int pad[2]; }; }
+template<class T> struct L { int pad[4]; };
+template<class A> struct H { static int f() { return (int)sizeof(A); } };
+int main() {
+    if (H<N::L<int>>::f() != 8) return 50;
+    if (H<L<int>>::f() != 16) return 51;
+    return 42;
+}
