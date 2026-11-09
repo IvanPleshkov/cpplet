@@ -1,0 +1,74 @@
+// #2420 (#2300 T7c-2c review r1 F2) — a function that returns one of two
+// locals cannot build both in its caller's result object, so neither is
+// elided: the returned one is MOVED into the result object
+// ([class.copy.elision]/3 — the move constructor C++ runs whenever it does
+// not elide, g++ and clang alike). cpplet used to treat each `return x;`
+// as an elision and RELOCATE the local: the nodes of a sentinel list (the
+// std::map / std::list header shape) kept pointing at the ended local —
+// a use after free — and the move constructor never ran.
+int moves = 0, copies = 0;
+struct Node { Node* next; Node* prev; int v; };
+struct List {
+    Node head;
+    void reset() { head.next = &head; head.prev = &head; head.v = 0; }
+    explicit List(int k) { reset(); for (int i = 1; i <= k; ++i) push(i); }
+    List(const List& o) : List(0) {
+        for (Node* n = o.head.next; n != &o.head; n = n->next) push(n->v);
+        ++copies;
+    }
+    List(List&& o) noexcept : List(0) {
+        if (o.head.next != &o.head) {
+            head.next = o.head.next;
+            head.prev = o.head.prev;
+            head.next->prev = &head;
+            head.prev->next = &head;
+            o.reset();
+        }
+        ++moves;
+    }
+    ~List() {
+        Node* n = head.next;
+        while (n != &head) { Node* x = n->next; delete n; n = x; }
+    }
+    void push(int v) {
+        Node* n = new Node{&head, head.prev, v};
+        head.prev->next = n;
+        head.prev = n;
+    }
+    int sum() const {
+        int s = 0;
+        for (Node* n = head.next; n != &head; n = n->next) s += n->v;
+        return s;
+    }
+    bool linked() const { return head.next->prev == &head && head.prev->next == &head; }
+};
+
+List pick(bool c) {
+    List a(2), b(3);
+    if (c) return a;
+    return b;
+}
+// A local on one path and a prvalue on the other: the local is moved, the
+// prvalue initialises the result object directly.
+List local_or_prvalue(bool c) {
+    List a(4);
+    if (c) return List(1);
+    return a;
+}
+
+int main() {
+    List x = pick(true);
+    if (!x.linked() || x.sum() != 3) return 50;
+    List y = pick(false);
+    if (!y.linked() || y.sum() != 6) return 51;
+    if (moves != 2 || copies != 0) return 52;
+    y.push(10);
+    if (y.sum() != 16) return 53;
+
+    moves = 0;
+    List p = local_or_prvalue(true);
+    if (!p.linked() || p.sum() != 1 || moves != 0) return 54;
+    List q = local_or_prvalue(false);
+    if (!q.linked() || q.sum() != 10 || moves != 1) return 55;
+    return 42;
+}

@@ -1,0 +1,1 @@
+#2421 — a class argument reaching a `const P&` constructor parameter only through its class's conversion function matches no constructor (cpplet 50, g++/clang 42). Delete this file with the fix.

@@ -1,0 +1,15 @@
+// #2300 T7c-2b review r1 — [bit.cast]/2: an indeterminate bit of a bit
+// cast's result is undefined unless the smallest object holding it is of
+// unsigned ordinary character type or std::byte. `u.b` is an `int` made
+// of the uninitialised `s.b`: undefined, whether or not `u.b` is read.
+// cpplet: an interpreter trap naming the subobject (exit 1); it returned
+// 42 before.
+struct S { int a; int b; };
+struct U { int a; int b; };
+int main() {
+    S s;
+    s.a = 7;
+    U u = __builtin_bit_cast(U, s);
+    if (u.a != 7) return 50;
+    return 42;
+}

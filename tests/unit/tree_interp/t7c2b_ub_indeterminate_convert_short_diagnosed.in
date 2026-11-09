@@ -1,0 +1,12 @@
+// #2300 T7c-2b review r1 F1 — [basic.indet]/2: an indeterminate value
+// may only be COPIED, as an unsigned ordinary character type (or
+// std::byte); its conversion to `short` is a USE of it — undefined behaviour (MSan:
+// use-of-uninitialized-value). Before the fix the explicit conversion's
+// integer hot-path arm read the zero payload and the program returned 50.
+// cpplet: an interpreter trap naming the conversion (exit 1).
+int main() {
+    unsigned char a;
+    short b = static_cast<short>(a);
+    if (b == 0) return 50;
+    return 42;
+}

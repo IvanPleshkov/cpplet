@@ -1,0 +1,2 @@
+cpplet: cps-interp: use of an indeterminate value ([basic.indet]/2): a bit cast to `U` giving its `int` subobject indeterminate bits ([bit.cast]/2) (only an unsigned ordinary character or std::byte may copy one) (near 12:33)
+  #0 main called from <entry>

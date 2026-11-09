@@ -753,7 +753,13 @@ struct Env {
 // destroys the object is the one place the slot goes back to the free
 // list, whichever holder was last (#1156).
 struct ExcObject {
-    Value value;                // the exception object itself
+    Value value;                // the exception object itself (a cell)
+    // #2300 T7c-2c review r1 F2 — or, for a class in bytes, the object
+    // itself: an `Exception` block the throw operand's producer built its
+    // result object in ([except.throw]/3 copy-initialises it, and a
+    // prvalue initialises it directly: [dcl.init]/17.6.1). `value` is then
+    // empty. Released with the record.
+    GuestAddr at;
     TypePtr type = nullptr;     // its dynamic type
     long refs = 0;              // holders: activations + unwind + exception_ptrs
     long handle = 0;            // 1-based `captured_exceptions_` slot, 0 = none
@@ -854,6 +860,10 @@ struct Shared {
     // codec (guest_memory.h). Created on first use from the module's
     // target (`Machine::mem`).
     std::unique_ptr<GuestMemory> memory;
+    // #2300 T7c-2c review r1 F2 — a coroutine frame in bytes, by address:
+    // its frame class (a `coroutine_handle` holds it as a `void*`). Filed
+    // by the ramp's `__cpplet_set_current_frame(__frame)`.
+    std::unordered_map<std::uint64_t, Class*> coro_frames;
     // #2300 T7b — the namespace-scope variables of byte-representable
     // type live in ONE static block (`global_block`), laid out in
     // declaration order at `global_off` and zero-initialised as a whole
@@ -977,9 +987,6 @@ struct Shared {
     std::uint64_t stat_blocks_allocated = 0;
     std::uint64_t stat_blocks_reused = 0;
     std::uint64_t stat_byte_blocks = 0;   // #2300 T7a — heap blocks in bytes
-    // #2300 T7c-2c — byte objects of an in-place class relocated because no
-    // lend reached their producer (`store_class`).
-    std::uint64_t stat_relocations = 0;
     std::uint64_t stat_next_pow2 = 65536;   // 2^16
     // Returns true when the allocation crossed the next trajectory
     // threshold — the CALLER (a Machine, which knows its own control
@@ -1127,15 +1134,14 @@ void print_heap_census(const Shared& sh) {
         std::fprintf(stderr,
             "[heap-stat] bytes: live_blocks=%llu live_bytes=%llu "
             "peak_bytes=%llu allocations=%llu heap_byte_blocks=%llu "
-            "cell_proxies=%llu overlays=%llu relocations=%llu\n",
+            "cell_proxies=%llu overlays=%llu\n",
             (unsigned long long)gm.space().live_blocks(),
             (unsigned long long)gm.space().live_bytes(),
             (unsigned long long)gm.space().peak_bytes(),
             (unsigned long long)gm.space().total_allocations(),
             (unsigned long long)sh.stat_byte_blocks,
             (unsigned long long)gm.proxies(),
-            (unsigned long long)gm.overlay_count(),
-            (unsigned long long)sh.stat_relocations);
+            (unsigned long long)gm.overlay_count());
     }
     // Top-10 by pointee type (the type of the block's last allocation):
     // first the LIVE blocks (cells = registered extent), then the FREED
@@ -1588,10 +1594,16 @@ public:
         return true;
     }
     // `self_at` (#2300 T7c): the object under construction is in bytes.
+    // `result_at` (#2300 T7c-2c review r1 F2): the bytes of an object of
+    // type `result_t` this evaluation initialises (a namespace-scope or
+    // thread_local variable, a member's default initializer): the
+    // initializer's producers build their result object there.
     Value eval_standalone(const IrNode& expr,
                           const Variable* self_var = nullptr,
                           Value* self_obj = nullptr,
-                          const GuestAddr* self_at = nullptr) {
+                          const GuestAddr* self_at = nullptr,
+                          const GuestAddr* result_at = nullptr,
+                          TypePtr result_t = nullptr) {
         // #2300 T7b — its temporaries (a namespace-scope initialiser's
         // `Module::init_temps`, or another function's) are frame blocks
         // of this evaluation's activation (`aux_frame`), released at its
@@ -1599,6 +1611,13 @@ public:
         layout_init_temps();
         const std::size_t depth = envs_.size();
         envs_.push_back({});
+        if (result_at && result_t && (result_t->kind == TypeKind::Struct || result_t->kind == TypeKind::Array)
+            && byte_repr(result_t))
+            // A constructor call that IS the initializer (`T g = src;`,
+            // `T g(7);`: its slot is the object, #2408) builds there too.
+            collect_lends(&expr, *result_at, result_t,
+                          expr.kind == IrKind::Construct && expr.callee
+                              ? expr.var_ref : nullptr);
         if (self_var && (self_obj || self_at)) {
             Value tv; tv.type = self_var->type;
             if (self_at) tv.payload = *self_at;
@@ -1700,7 +1719,88 @@ private:
     Value* wait_mutex_ = nullptr;            // mutex cell to acquire (or null)
     GuestAddr wait_mutex_word_;              // #2300 T7c-2c — or word in bytes
     TypePtr wait_mutex_t_ = nullptr;
-    std::vector<Value*> coro_current_frame_;
+    // The frame pointer `__cpplet_current_frame()` answers: a cell
+    // (`Value*`) or, a frame in bytes, its `GuestAddr` (#2300 T7c-2c).
+    std::vector<Value> coro_current_frame_;
+    // #2300 T7c-2c review r1 F2 — a coroutine frame, whichever form it has:
+    // a host cell (a frame class that is not byte-representable: a local
+    // of a polymorphic class) or bytes (`Shared::coro_frames`).
+    struct CoroFrame {
+        Value* cell = nullptr;
+        GuestAddr at;
+        Class* cls = nullptr;
+    };
+    bool coro_frame_of(const Value& a, CoroFrame& f) {
+        if (Value* const* p = std::get_if<Value*>(&a.payload)) {
+            if (!*p || !(*p)->type || (*p)->type->kind != TypeKind::Struct
+                || !(*p)->type->class_def || !holds_list((*p)->payload))
+                return false;
+            f.cell = *p;
+            f.cls = (*p)->type->class_def;
+            return true;
+        }
+        if (const GuestAddr* g = std::get_if<GuestAddr>(&a.payload)) {
+            auto it = shared_->coro_frames.find(g->addr);
+            if (it == shared_->coro_frames.end() || !it->second) return false;
+            f.at = *g;
+            f.cls = it->second;
+            return true;
+        }
+        return false;
+    }
+    static bool same_coro_frame(const Value& a, const Value& b) {
+        if (Value* const* p = std::get_if<Value*>(&a.payload))
+            return std::holds_alternative<Value*>(b.payload)
+                   && std::get<Value*>(b.payload) == *p;
+        if (const GuestAddr* g = std::get_if<GuestAddr>(&a.payload))
+            return std::holds_alternative<GuestAddr>(b.payload)
+                   && std::get<GuestAddr>(b.payload).addr == g->addr;
+        return false;
+    }
+    std::size_t coro_field(const CoroFrame& f, std::string_view name) const {
+        for (std::size_t i = 0; i < f.cls->fields.size(); ++i)
+            if (f.cls->fields[i].name == name) return i;
+        return static_cast<std::size_t>(-1);
+    }
+    // The frame's field `i`: its cell, or its bytes.
+    Value* coro_field_cell(const CoroFrame& f, std::size_t i) {
+        auto& l = get_list(f.cell->payload);
+        return i < l.size() ? &l[i] : nullptr;
+    }
+    GuestAddr coro_field_at(const CoroFrame& f, std::size_t i) {
+        GuestAddr g = f.at;
+        g.addr += static_cast<std::uint64_t>(field_byte_offset(module_->target, f.cls, i));
+        return g;
+    }
+    // Field 0 is the resume state; -1 = done (lower_coroutines.cpp).
+    std::int64_t coro_state(const CoroFrame& f) {
+        if (f.cell) {
+            Value* s = coro_field_cell(f, 0);
+            return s && std::holds_alternative<Wide>(s->payload)
+                       ? std::get<Wide>(s->payload).low_i64() : 0;
+        }
+        return to_int(gmem().load(f.cls->fields[0].type, coro_field_at(f, 0), boom_fail()));
+    }
+    void set_coro_done(const CoroFrame& f) {
+        if (f.cell) {
+            if (Value* s = coro_field_cell(f, 0))
+                s->payload = Wide::from_i64(static_cast<std::int64_t>(-1));
+            return;
+        }
+        TypePtr st = f.cls->fields[0].type;
+        gmem().store(st, coro_field_at(f, 0),
+                     make_int_value(tinfo(), st, Wide::from_i64(-1)), boom_fail());
+    }
+    // A pointer to the frame's field `i` (`this` of its promise).
+    Value coro_field_ptr(const CoroFrame& f, std::size_t i) {
+        Value v;
+        if (f.cell) {
+            Value* slot = coro_field_cell(f, i);   // #2395: a typed `Value*`
+            v.payload = slot;
+            return v;
+        }
+        return gptr_val(nullptr, coro_field_at(f, i));
+    }
     // #1149/#1155 — the exception objects this Machine has alive; the
     // record and its refcount contract live at file scope (`ExcObject`).
     // Stable addresses (a `catch (S& r)` binds a `Value*` into the
@@ -2011,7 +2111,10 @@ private:
         if (g->init && h.thread_local_global_inited_.insert(g).second) {
             Machine sub(*this, Nested{});
             if (g->is_constinit) sub.set_constant_evaluation(true);
-            Value v = narrow_arith(sub.eval_standalone(*g->init), g->type);
+            const GuestAddr at = out.gaddr();
+            Value v = narrow_arith(sub.eval_standalone(*g->init, nullptr, nullptr,
+                                                       nullptr, &at, g->type),
+                                   g->type);
             store_var_bytes(out, std::move(v));
             keep_static_zero(out);   // #2408
         }
@@ -2155,11 +2258,22 @@ private:
                 g->is_constexpr || g->is_constinit
                 || const_evaluable_init(*g->init, true);
             if (constant) sub.set_constant_evaluation(true);
+            // #2300 T7c-2c review r1 F2 — a global in bytes is the result
+            // object of its initializer's producers.
+            Place gpl;
+            GuestAddr gat;
+            const GuestAddr* res_at = nullptr;
+            if (!cell && global_place(g, gpl) && !gpl.bit_width) {
+                gat = gpl.gaddr();
+                res_at = &gat;
+            }
             // #2325 — a namespace-scope initialiser is a binding point
             // like any other: the global holds a value of ITS type.
             Value v;
             try {
-                v = narrow_arith(sub.eval_standalone(*g->init), g->type);
+                v = narrow_arith(sub.eval_standalone(*g->init, nullptr, nullptr,
+                                                     nullptr, res_at, g->type),
+                                 g->type);
             } catch (const std::runtime_error& e) {
                 // #2319 — `const_evaluable_init` only APPROXIMATES "is a
                 // constant expression": an initialiser it accepted whose
@@ -2175,7 +2289,9 @@ private:
                     throw;
                 Machine dyn(*this, Nested{});
                 dyn.set_constant_evaluation(false);
-                v = narrow_arith(dyn.eval_standalone(*g->init), g->type);
+                v = narrow_arith(dyn.eval_standalone(*g->init, nullptr, nullptr,
+                                                     nullptr, res_at, g->type),
+                                 g->type);
             }
             if (!cell) {
                 // #2300 T7b — a global in the module's static block.
@@ -2534,8 +2650,12 @@ private:
                 continue;   // #787 — the ctor's `NsdmiInit` applies it
             if (own && has_init) {
                 Machine sub(*this, Nested{});
+                // #2300 T7c-2c review r1 F2 — the member is the result
+                // object of its initializer's producers.
                 Value fv = sub.eval_standalone(*c->field_init_ir[i],
-                                               c->field_init_this, nullptr, &g);
+                                               c->field_init_this, nullptr, &g,
+                                               f.bit_width < 0 ? &fg : nullptr,
+                                               f.type);
                 Place fp = byte_place(fg, f.type);
                 if (f.bit_width > 0) {
                     fp.bit_shift = static_cast<std::uint8_t>(
@@ -2647,6 +2767,17 @@ private:
                   TypePtr from = nullptr) {
         Value out; out.type = t;
         if (!t) { out = v; out.type = t; return out; }
+        // #2300 T7c-2b — [basic.indet]/2: the conversion of an
+        // indeterminate register is a USE, whatever arm below would carry
+        // its (meaningless) zero payload — the integer hot path, the
+        // integer-to-pointer and bit-cast arms included — except the copy
+        // into an unsigned ordinary character type (/2.3), which keeps it
+        // indeterminate. A discarded value (`(void)x`) reads nothing.
+        if (v.is_indeterminate()) {
+            if (t->kind == TypeKind::Void) return out;
+            if (indeterminate_copyable(tinfo(), t)) return indeterminate_value(t);
+            indeterminate_use("its conversion to `" + render_type_or_unknown(t) + "`");
+        }
         const FailFn& fail = boom_fail();
         // #2300 T7c-2a — `__builtin_bit_cast` to or from a pointer to
         // member: its object representation is the ABI's (the codec).
@@ -3226,29 +3357,32 @@ private:
             return true;
         }
         if (nm == "__cpplet_set_current_frame") {
-            Value* fp = (!args.empty()
-                         && std::holds_alternative<Value*>(args[0].payload))
-                            ? std::get<Value*>(args[0].payload) : nullptr;
-            coro_current_frame_.push_back(fp); out = Value{}; return true;
+            Value fv;
+            if (!args.empty()) {
+                if (std::holds_alternative<Value*>(args[0].payload)) {
+                    fv.payload = std::get<Value*>(args[0].payload);
+                } else if (const GuestAddr* g = std::get_if<GuestAddr>(&args[0].payload)) {
+                    // #2300 T7c-2c — a frame in bytes: filed by address
+                    // with its class (the ramp's `__frame` is typed).
+                    TypePtr ft = pointee_of(args[0].type);
+                    if (ft && ft->kind == TypeKind::Struct && ft->class_def)
+                        shared_->coro_frames[g->addr] = ft->class_def;
+                    fv.payload = *g;
+                }
+            }
+            coro_current_frame_.push_back(std::move(fv)); out = Value{}; return true;
         }
         if (nm == "__cpplet_current_frame") {
             out = Value{};
-            out.payload = coro_current_frame_.empty()
-                              ? nullptr : coro_current_frame_.back();
+            if (coro_current_frame_.empty()) out.payload = static_cast<Value*>(nullptr);
+            else out.payload = coro_current_frame_.back().payload;
             return true;
         }
         if (nm == "__cpplet_coro_done") {
             bool done = false;
-            if (!args.empty()
-                && std::holds_alternative<Value*>(args[0].payload)) {
-                Value* fp = std::get<Value*>(args[0].payload);
-                if (fp && holds_list(fp->payload)) {
-                    const auto& f = get_list(fp->payload);
-                    if (!f.empty()
-                        && std::holds_alternative<Wide>(f[0].payload))
-                        done = std::get<Wide>(f[0].payload).low_i64() == -1;
-                }
-            }
+            CoroFrame f;
+            if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty())
+                done = coro_state(f) == -1;
             out = Value{}; out.payload = done; return true;
         }
         if (nm == "__cpplet_coro_promise") {
@@ -3259,59 +3393,30 @@ private:
             // result by reference, which is what makes
             // `h.promise().x = 1` write through to the live frame.
             out = Value{};
-            if (args.empty()
-                || !std::holds_alternative<Value*>(args[0].payload))
-                return true;
-            Value* fp = std::get<Value*>(args[0].payload);
-            if (!fp || !fp->type || fp->type->kind != TypeKind::Struct
-                || !fp->type->class_def
-                || !holds_list(fp->payload))
-                return true;
-            Class* fc = fp->type->class_def;
-            auto& f = get_list(fp->payload);
-            for (std::size_t i = 0;
-                 i < fc->fields.size() && i < f.size(); ++i) {
-                if (fc->fields[i].name == "promise") {
-                    // Through a typed `Value*` (#2395: `&f[i]` assigned
-                    // straight into the payload variant reached its copy
-                    // assignment as a raw pointer under self-interpretation).
-                    Value* slot = &f[i];
-                    out.payload = slot;
-                    break;
-                }
-            }
+            CoroFrame f;
+            if (args.empty() || !coro_frame_of(args[0], f)) return true;
+            const std::size_t pf = coro_field(f, "promise");
+            if (pf != static_cast<std::size_t>(-1)) out = coro_field_ptr(f, pf);
             return true;
         }
         if (nm == "__cpplet_coro_destroy") {
-            if (!args.empty()
-                && std::holds_alternative<Value*>(args[0].payload)) {
-                Value* fp = std::get<Value*>(args[0].payload);
-                if (fp && holds_list(fp->payload)) {
-                    auto& f = get_list(fp->payload);
-                    if (!f.empty()) f[0].payload = Wide::from_i64(static_cast<std::int64_t>(-1));
-                }
-            }
+            CoroFrame f;
+            if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty())
+                set_coro_done(f);
             out = Value{}; return true;
         }
         if (nm == "__cpplet_coro_resume") {
             out = Value{};
-            if (args.empty()
-                || !std::holds_alternative<Value*>(args[0].payload)) return true;
-            Value* fp = std::get<Value*>(args[0].payload);
-            if (!fp || !fp->type || fp->type->kind != TypeKind::Struct
-                || !fp->type->class_def) return true;
-            if (holds_list(fp->payload)) {
-                const auto& f = get_list(fp->payload);
-                if (!f.empty()
-                    && std::holds_alternative<Wide>(f[0].payload)
-                    && std::get<Wide>(f[0].payload).low_i64() == -1) return true;
-            }
+            CoroFrame fr;
+            if (args.empty() || !coro_frame_of(args[0], fr) || fr.cls->fields.empty())
+                return true;
+            if (coro_state(fr) == -1) return true;
             // #1037 — a coroutine in a MEMBER function synthesises its
             // frame class INSIDE the owner (`Counter::__CoroFrame_
             // Counter_run` since A6 qualified `Class::name`), while
             // the resume function keeps the flat synth key. Match on
             // the leaf.
-            std::string_view cls = fp->type->class_def->leaf;
+            std::string_view cls = fr.cls->leaf;
             const std::string_view pfx = "__CoroFrame_";
             if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
                 return true;
@@ -3322,22 +3427,31 @@ private:
                 for (auto& f : module_->functions)
                     if (f && f->name == rn) { rf = f.get(); break; }
             if (!rf || !rf->body) return true;
-            Value arg; arg.payload = fp;
+            Value arg;
+            if (fr.cell) {
+                arg.payload = fr.cell;
+            } else {
+                TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
+                arg = gptr_val(pt, fr.at);
+            }
             std::vector<Value> rargs;
             // A member coroutine's resume fn is a non-static method of
             // the same class, so it takes `this` ahead of `__frame`.
             // The ramp stashed the receiver in the frame's `__this`
             // field precisely so we can hand it back here.
             if (rf->owning_class && !rf->is_static) {
-                Class* fc = fp->type->class_def;
-                std::size_t tf = static_cast<std::size_t>(-1);
-                for (std::size_t i = 0; i < fc->fields.size(); ++i)
-                    if (fc->fields[i].name == "__this") { tf = i; break; }
-                if (tf == static_cast<std::size_t>(-1)
-                    || !holds_list(fp->payload))
-                    return true;
-                rargs.push_back(get_list(fp->payload)[tf]);
+                const std::size_t tf = coro_field(fr, "__this");
+                if (tf == static_cast<std::size_t>(-1)) return true;
+                if (fr.cell) {
+                    rargs.push_back(*coro_field_cell(fr, tf));
+                } else {
+                    rargs.push_back(gmem().load(fr.cls->fields[tf].type,
+                                                coro_field_at(fr, tf), boom_fail()));
+                }
             }
+            Value fp;   // this frame, as `__cpplet_current_frame` answers it
+            if (fr.cell) fp.payload = fr.cell;
+            else fp.payload = fr.at;
             rargs.push_back(std::move(arg));
             Machine sub(*this, Nested{});
             sub.coro_current_frame_ = coro_current_frame_;
@@ -3357,34 +3471,29 @@ private:
             // frame shadowing the enclosing one for the rest of that
             // body.
             if (!coro_current_frame_.empty()
-                && coro_current_frame_.back() == fp)
+                && same_coro_frame(coro_current_frame_.back(), fp))
                 coro_current_frame_.pop_back();
             Value sout;
             bool uncaught = sub.run_entry_uncaught(*rf, std::move(rargs), sout);
             if (uncaught) {
                 // Standard's implicit `catch (...) { promise.
                 // unhandled_exception(); }` around the coroutine body.
-                Class* fc = fp->type->class_def;
-                std::size_t pf = static_cast<std::size_t>(-1);
-                for (std::size_t i = 0; i < fc->fields.size(); ++i)
-                    if (fc->fields[i].name == "promise") { pf = i; break; }
-                if (pf != static_cast<std::size_t>(-1)
-                    && holds_list(fp->payload)) {
-                    const auto& pft = fc->fields[pf].type;
+                const std::size_t pf = coro_field(fr, "promise");
+                if (pf != static_cast<std::size_t>(-1)) {
+                    const auto& pft = fr.cls->fields[pf].type;
                     Function* ueh = nullptr;
                     if (pft && pft->kind == TypeKind::Struct && pft->class_def)
                         for (Function* m : pft->class_def->methods)
                             if (m && m->name == "unhandled_exception"
                                 && m->owning_class == pft->class_def) { ueh = m; break; }
-                    auto& fields = get_list(fp->payload);
                     if (ueh && ueh->body) {
-                        Value* slot = &fields[pf];   // #2395, as in `promise` above
-                        Value ta; ta.payload = slot;
+                        Value ta = coro_field_ptr(fr, pf);
+                        if (!fr.cell && !ueh->params.empty())
+                            ta.type = ueh->params.front()->type;
                         Machine s2(*this, Nested{});
                         s2.run_entry(*ueh, {std::move(ta)});
                     }
-                    if (!fields.empty())
-                        fields[0].payload = Wide::from_i64(static_cast<std::int64_t>(-1));
+                    set_coro_done(fr);
                 }
             }
             out = sout;
@@ -4724,8 +4833,13 @@ private:
         while (e) {
             if (e->kind == IrKind::LValueToRValue && e->children.size() == 1) {
                 const IrNode* c = e->children[0].get();
+                // #2420 — `owned` also names the fresh slot a return
+                // copy/move-constructs its operand into (`ExprBlock{
+                // Construct slot(..); read(slot) }`): built at `dst`.
                 if (c && c->kind == IrKind::VarRef && c->var_ref
-                    && c->var_ref->relocated_by_read) {
+                    && (c->var_ref->relocated_by_read
+                        || (owned && c->var_ref == owned && !envs_.empty()
+                            && !envs_.back().vars.count(owned)))) {   // not built yet
                     lend_slot(c->var_ref, dst, dt);
                     return;
                 }
@@ -4740,6 +4854,14 @@ private:
                 e = e->children.back().get();
                 continue;
             }
+            // The converting-constructor route's `ExprBlock{ VarDecl slot;
+            // slot.T(args); slot }` yields its slot as a glvalue: when that
+            // slot is the return object, it is built at `dst`.
+            if (e->kind == IrKind::VarRef && owned && e->var_ref == owned
+                && !envs_.empty() && !envs_.back().vars.count(owned)) {
+                lend_slot(owned, dst, dt);
+                return;
+            }
             if (e->kind == IrKind::Ternary && e->children.size() >= 3) {
                 collect_lends(e->children[1].get(), dst, dt, owned);
                 e = e->children[2].get();
@@ -4753,7 +4875,76 @@ private:
             if (e->kind == IrKind::Construct && e->callee && e->var_ref
                 && (e->var_ref->relocated_by_read || e->var_ref == owned))
                 lend_slot(e->var_ref, dst, dt);
+            // #2300 T7c-2c review r1 F2 — an AGGREGATE prvalue's elements
+            // are initialised directly ([dcl.init.aggr]/4.2): an element
+            // whose initializer is itself a prvalue of the element's class
+            // has its result object AT the element ([dcl.init]/17.6.1), so
+            // each element producer is lent its own address.
+            if (e->kind == IrKind::Construct && !e->callee && e->type == dt)
+                collect_aggregate_lends(*e, dst, dt);
             return;
+        }
+    }
+    // The element slots `assemble_construct` fills from an aggregate
+    // `Construct`'s children, in child order (the same mapping: the
+    // #667 positional list of bases then own members, or the own members
+    // alone; a union is one element) — `-1` for a child no slot takes.
+    static std::vector<int> aggregate_child_slots(const IrNode& n) {
+        std::vector<int> out;
+        const Class* cls = n.class_ref;
+        const std::size_t kids = construct_arg_count(n);
+        if (!cls) {
+            for (std::size_t k = 0; k < kids; ++k) out.push_back(static_cast<int>(k));
+            return out;
+        }
+        std::vector<std::size_t> order;
+        const auto own = [&](std::size_t i) {
+            return i < cls->field_origin.size() && cls->field_origin[i] == cls;
+        };
+        if (n.construct_covers_bases)
+            for (std::size_t i = 0; i < cls->fields.size(); ++i)
+                if (i < cls->field_origin.size() && cls->field_origin[i] != cls)
+                    order.push_back(i);
+        for (std::size_t i = 0; i < cls->fields.size(); ++i)
+            if (own(i) && !cls->is_union_shadow_slot(i)) order.push_back(i);
+        for (std::size_t k = 0; k < kids; ++k)
+            out.push_back(k < order.size() ? static_cast<int>(order[k]) : -1);
+        return out;
+    }
+    // The destination `collect_aggregate_lends` lent the aggregate
+    // `Construct` `n` evaluating now, if any.
+    const GuestAddr* aggregate_lend_of(const IrNode& n) const {
+        for (auto it = result_lends_.rbegin(); it != result_lends_.rend(); ++it)
+            if (it->call == &n && it->depth == envs_.size()) return &it->dst;
+        return nullptr;
+    }
+    void collect_aggregate_lends(const IrNode& agg, GuestAddr dst, TypePtr dt) {
+        if (!byte_repr(dt)) return;
+        // Recorded for the members the list leaves to their default
+        // member initializers (`assemble_construct`, `aggregate_lend_of`).
+        if (agg.class_ref) result_lends_.push_back(ResultLend{&agg, envs_.size(), dst});
+        const std::vector<int> slots = aggregate_child_slots(agg);
+        for (std::size_t k = 0; k < slots.size(); ++k) {
+            if (slots[k] < 0) continue;
+            const IrNode* ch = construct_arg(agg, k);
+            TypePtr ft = nullptr;
+            std::int64_t off = 0;
+            if (dt->kind == TypeKind::Array) {
+                ft = dt->array.elem;
+                off = type_byte_size(module_->target, ft) * slots[k];
+            } else {
+                const Class* c = agg.class_ref;
+                const std::size_t i = static_cast<std::size_t>(slots[k]);
+                if (!c || i >= c->fields.size() || c->fields[i].bit_width >= 0) continue;
+                ft = c->fields[i].type;
+                off = field_byte_offset(module_->target, c, i);
+            }
+            if (!ft || (ft->kind != TypeKind::Struct && ft->kind != TypeKind::Array)
+                || off < 0)
+                continue;
+            GuestAddr fd = dst;
+            fd.addr += static_cast<std::uint64_t>(off);
+            collect_lends(ch, fd, ft);
         }
     }
     // Does `e` have a producer `collect_lends` would lend to?
@@ -4780,6 +4971,19 @@ private:
                        || has_producer(e->children[2].get(), dt);
             if (e->kind == IrKind::Call || e->kind == IrKind::VirtualCall)
                 return e->type == dt;
+            if (e->kind == IrKind::Construct && !e->callee && e->type == dt) {
+                const std::vector<int> slots = aggregate_child_slots(*e);
+                for (std::size_t k = 0; k < slots.size(); ++k) {
+                    if (slots[k] < 0) continue;
+                    TypePtr ft = nullptr;
+                    if (dt->kind == TypeKind::Array) ft = dt->array.elem;
+                    else if (e->class_ref
+                             && static_cast<std::size_t>(slots[k]) < e->class_ref->fields.size())
+                        ft = e->class_ref->fields[static_cast<std::size_t>(slots[k])].type;
+                    if (ft && has_producer(construct_arg(*e, k), ft)) return true;
+                }
+                return false;
+            }
             return e->kind == IrKind::Construct && e->callee && e->var_ref
                    && e->var_ref->relocated_by_read && e->var_ref->type == dt;
         }
@@ -4809,7 +5013,7 @@ private:
     // The slot `v` of this activation is the result object at `dst`.
     void lend_slot(const Variable* v, GuestAddr dst, TypePtr dt) {
         if (!v || v->type != dt || v->is_static || v->is_thread_local
-            || v->frame_offset < 0 || envs_.empty() || envs_.back().fn != v->frame_owner)
+            || v->frame_offset < 0 || envs_.empty())   // any record this activation reaches (`frame_place`)
             return;
         auto& pl = envs_.back().placed;
         for (auto& p : pl)
@@ -4917,8 +5121,9 @@ private:
     // object is the stamped slot, read NOW (after the unwind's cleanups,
     // which a later local's destructor may have written it in). When the
     // slot was built at the caller's lent destination (`Env::placed`), the
-    // image is the object where it already lives; otherwise it is a
-    // RELOCATION from the frame about to die (`ObjectImage::reloc_*`).
+    // image is the object where it already lives. Either way the image
+    // names the object it was read from (`ObjectImage::built_at`): its
+    // consumer must be that object (`check_in_place`, review r1 F2).
     bool reread_return_object(const Variable& var, Value& rv) {
         if (!var.type || var.type->kind != TypeKind::Struct) return false;
         if (!get_image_if(&rv.payload) || rv.type != var.type) return false;
@@ -4926,10 +5131,7 @@ private:
         if (!var_bytes(&var, bp) || bp.bit_width) return false;
         Value v = load_object(var.type, bp.gaddr());
         ObjectImage* img = get_image_if(&v.payload);
-        if (img && bp.gaddr().addr != envs_.back().result_dst.addr) {
-            img->reloc_addr = bp.gaddr().addr;
-            img->reloc_prov = bp.gaddr().prov;
-        }
+        if (img) img->built_at = bp.gaddr().addr;
         rv = std::move(v);
         return true;
     }
@@ -5133,10 +5335,25 @@ private:
                 } else if (by_slot.empty() && own_pos < childVals.size()) {
                     fields.push_back(std::move(childVals[own_pos]));
                 } else if (own_init) {
+                    // #2300 T7c-2c review r1 F2 — an aggregate built at a
+                    // lent destination (`collect_aggregate_lends`): the
+                    // member's default initializer builds its result
+                    // object at the member.
+                    GuestAddr fat;
+                    const GuestAddr* res_at = nullptr;
+                    if (const GuestAddr* agg = aggregate_lend_of(n)) {
+                        const std::int64_t fo = field_byte_offset(module_->target, cls, i);
+                        if (fo >= 0 && cls->fields[i].bit_width < 0) {
+                            fat = *agg;
+                            fat.addr += static_cast<std::uint64_t>(fo);
+                            res_at = &fat;
+                        }
+                    }
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
                         *own_init, cls->field_init_this,
-                        cls->field_init_this ? &v : nullptr);
+                        cls->field_init_this ? &v : nullptr, nullptr,
+                        res_at, cls->fields[i].type);
                     fields.push_back(cells_of(std::move(fv)));
                 } else {
                     fields.push_back(default_value(cls->fields[i].type));
@@ -5635,28 +5852,13 @@ private:
                  + render_type_or_unknown(t));
         if (const ObjectImage* img = get_image_if(&v.payload)) {
             gmem().write_image(t, g, *img, len, fail);
-            // #2300 T7c-2c — a RELOCATION of an object of a class that must
-            // stay in place (non-trivial for the purposes of calls,
-            // `passed_by_address`; a trivially copyable one may be copied,
-            // [class.temporary]/3): no lend reached its producer, so it is
-            // moved here — its pointers into itself follow it, and the
-            // source object ends (a stale pointer to it reads
-            // uninitialised bytes, never a stale copy). C++ would run the
-            // copy / move constructor where the lowering elided a return of
-            // one of two locals (#2420); a pointer from outside into the
-            // object keeps naming the ended source.
-            if (img->reloc_addr && img->reloc_addr != g.addr && v.type == t
-                && t->class_def && t->class_def->passed_by_address == 1) {
-                const std::uint64_t n = static_cast<std::uint64_t>(
-                    type_byte_size(module_->target, t));
-                gmem().rebase_relocated(g, len, img->reloc_addr, img->reloc_prov,
-                                        n, fail);
-                GuestAddr src;
-                src.addr = img->reloc_addr;
-                src.prov = img->reloc_prov;
-                if (gmem().block_for(src)) gmem().uninit(src, n, fail);
-                ++shared_->stat_relocations;
-            }
+            // #2300 T7c-2c review r1 F2 — an image READ FROM the object a
+            // producer built (`ObjectImage::built_at`) may only become
+            // that same object: every producer of a result object is lent
+            // its destination, so arriving anywhere else is a lend this
+            // executor missed, and moving the object would leave every
+            // pointer into it (a sentinel's nodes) naming the ended source.
+            check_in_place(t, g, v);
             return;
         }
         if (!holds_list(v.payload))
@@ -5670,28 +5872,27 @@ private:
         gmem().encode_cells(sb, 0, t, v, fail);
         gmem().write_block(t, g, sb, len, fail);
         gmem().drop_scratch(sb);
-        relocate_members(t, g, v);   // #2300 T7c-2c
+        check_in_place(t, g, v);   // #2300 T7c-2c review r1 F2
     }
-    // #2300 T7c-2c — an aggregate's value assembled from its elements: an
-    // element that is a RELOCATED object (a funnel slot's relocating read,
-    // a call's return object no lend reached) became the member at its
-    // offset; `store_class`'s relocation rule applies to it there.
-    void relocate_members(TypePtr t, GuestAddr g, const Value& v) {
+    // #2300 T7c-2c review r1 F2 — the one rule for a class object built
+    // by a producer (a call's return object, an elided temporary): it is
+    // built at its final destination, never moved there. An image read
+    // from such an object (`ObjectImage::built_at`, an element of an
+    // aggregate's assembled value included) that reaches a DIFFERENT object
+    // of a class that must stay in place (`passed_by_address`; a trivially
+    // copyable one may be copied, [class.temporary]/3) is a lend the
+    // executor missed: loud, never a relocation (which no pointer from
+    // outside the object would follow).
+    void check_in_place(TypePtr t, GuestAddr g, const Value& v) {
         if (!t) return;
         if (const ObjectImage* img = get_image_if(&v.payload)) {
-            if (img->reloc_addr && img->reloc_addr != g.addr && v.type == t
+            if (img->built_at && img->built_at != g.addr && v.type == t
                 && t->kind == TypeKind::Struct && t->class_def
-                && t->class_def->passed_by_address == 1) {
-                const std::uint64_t n = static_cast<std::uint64_t>(
-                    type_byte_size(module_->target, t));
-                gmem().rebase_relocated(g, gmem().data_size(t), img->reloc_addr,
-                                        img->reloc_prov, n, boom_fail());
-                GuestAddr src;
-                src.addr = img->reloc_addr;
-                src.prov = img->reloc_prov;
-                if (gmem().block_for(src)) gmem().uninit(src, n, boom_fail());
-                ++shared_->stat_relocations;
-            }
+                && t->class_def->passed_by_address == 1)
+                boom("internal: a `" + render_type_or_unknown(t)
+                     + "` object built by its producer in a slot of its own reached "
+                       "another object, which no copy or move constructor initialises "
+                       "(a result object no lend reached, #2300 T7c-2c)");
             return;
         }
         const ValueList* l = get_list_if(&v.payload);
@@ -5702,7 +5903,7 @@ private:
             for (std::size_t i = 0; i < l->size() && i < t->array.size; ++i) {
                 GuestAddr e = g;
                 e.addr += es * i;
-                relocate_members(t->array.elem, e, (*l)[i]);
+                check_in_place(t->array.elem, e, (*l)[i]);
             }
             return;
         }
@@ -5714,7 +5915,7 @@ private:
             if (fo < 0) continue;
             GuestAddr e = g;
             e.addr += static_cast<std::uint64_t>(fo);
-            relocate_members(c->fields[i].type, e, (*l)[i]);
+            check_in_place(c->fields[i].type, e, (*l)[i]);
         }
     }
     // #2300 T7c — `__builtin_bit_cast<To>(v)` where either side is a class
@@ -5740,8 +5941,21 @@ private:
             gmem().encode_cells(sb, 0, from, src, fail);
         else
             gmem().encode(sb, 0, from, narrow_arith(src, from), fail);
+        // #2300 T7c-2b — [bit.cast]/2: an indeterminate bit of the result
+        // is undefined unless the smallest object holding it is of
+        // unsigned ordinary character type or std::byte; that one stays
+        // indeterminate.
+        if (TypePtr bad = gmem().bit_cast_intolerant_leaf(sb, 0, to)) {
+            gmem().drop_scratch(sb);
+            indeterminate_use("a bit cast to `" + render_type_or_unknown(to)
+                              + "` giving its `" + render_type_or_unknown(bad)
+                              + "` subobject indeterminate bits ([bit.cast]/2)");
+        }
         Value out;
-        if (to->kind == TypeKind::Struct) {
+        if (to->kind != TypeKind::Struct && to->kind != TypeKind::Array
+            && !sb.range_init(0, gmem().value_bytes(to))) {
+            out = indeterminate_value(to);   // tolerated: see above
+        } else if (to->kind == TypeKind::Struct) {
             out.type = to;
             out.payload = ImageBox(new ObjectImage());
             gmem().block_to_image(sb, 0, static_cast<std::uint64_t>(n),
@@ -5757,109 +5971,25 @@ private:
     // leaf, for a destination still held as cells (a member of a cell
     // class, the exception object, a coroutine frame). Any other value is
     // returned as it is.
-    // `relocate` (#2300 T7c-2c): the store constructs the destination
-    // (not an assignment), so a RELOCATED image (`ObjectImage::reloc_*`)
-    // of a class that must stay in place takes its pointers into its own
-    // former storage along — onto the matching cells of the new cell form
-    // (`rebase_cells`), as `store_class` rebases them in bytes.
-    Value cells_of(Value v, bool relocate = true) {
+    // `in_place` (#2300 T7c-2c review r1 F2): the value initialises the
+    // cell (not an assignment). An image read from the object its producer
+    // built (`ObjectImage::built_at`) of a class that must stay in place
+    // cannot become a cell: no pointer into the object would follow it.
+    // Every such destination is bytes (the exception object, a coroutine
+    // frame of byte locals) or lent, so reaching one is loud.
+    Value cells_of(Value v, bool in_place = true) {
         ObjectImage* img = get_image_if(&v.payload);
         if (!img) return v;
+        if (in_place && img->built_at && v.type && v.type->kind == TypeKind::Struct
+            && v.type->class_def && v.type->class_def->passed_by_address == 1)
+            boom("internal: a `" + render_type_or_unknown(v.type)
+                 + "` object built by its producer in bytes reached a host cell, "
+                   "which no copy or move constructor initialises (#2300 T7c-2c)");
         mem::Block sb = gmem().image_to_block(*img);
         Value out = gmem().decode_cells(sb, 0, v.type, boom_fail());
         gmem().drop_scratch(sb);
         out.type = v.type;
-        if (relocate && img->reloc_addr && v.type && v.type->kind == TypeKind::Struct
-            && v.type->class_def && v.type->class_def->passed_by_address == 1) {
-            const std::uint64_t n = static_cast<std::uint64_t>(
-                type_byte_size(module_->target, v.type));
-            rebase_cells(out, v.type, out, 0, img->reloc_addr, img->reloc_prov, n);
-            GuestAddr src;
-            src.addr = img->reloc_addr;
-            src.prov = img->reloc_prov;
-            if (gmem().block_for(src)) gmem().uninit(src, n, boom_fail());
-            ++shared_->stat_relocations;
-        }
         return out;
-    }
-    // Every pointer leaf of the cell value `cur` (of type `t`, at byte
-    // `base` of the object `root`) that points into [from, from + size]
-    // with the source's provenance now names the cell of `root` at that
-    // offset (a scalar or a subobject cell there; none — one past the end,
-    // a padding byte — leaves the pointer dangling into the ended source,
-    // where a use traps).
-    void rebase_cells(Value& root, TypePtr t, Value& cur, std::uint64_t base,
-                      std::uint64_t from, std::uint64_t prov, std::uint64_t size) {
-        if (!t) return;
-        if (ValueList* l = get_list_if(&cur.payload)) {
-            if (t->kind == TypeKind::Array) {
-                const std::uint64_t es = static_cast<std::uint64_t>(
-                    type_byte_size(module_->target, t->array.elem));
-                for (std::size_t i = 0; i < l->size(); ++i)
-                    rebase_cells(root, t->array.elem, (*l)[i], base + es * i, from,
-                                 prov, size);
-                return;
-            }
-            if (t->kind != TypeKind::Struct || !t->class_def) return;
-            const Class* c = t->class_def;
-            for (std::size_t i = 0; i < l->size() && i < c->fields.size(); ++i) {
-                const std::int64_t fo = field_byte_offset(module_->target, c, i);
-                if (fo < 0 || c->fields[i].bit_width >= 0) continue;
-                rebase_cells(root, c->fields[i].type, (*l)[i],
-                             base + static_cast<std::uint64_t>(fo), from, prov, size);
-            }
-            return;
-        }
-        const GuestAddr* g = std::get_if<GuestAddr>(&cur.payload);
-        if (!g || g->prov != prov || g->addr < from || g->addr > from + size) return;
-        TypePtr pt = pointee_of(cur.type ? cur.type : t);
-        std::uint64_t at = g->addr - from;
-        Value* parent_first = nullptr;
-        std::size_t parent_count = 0;
-        Value* cell = cell_at_offset(root, root.type, at, pt, parent_first, parent_count);
-        if (!cell) return;
-        const TypePtr keep = cur.type;
-        cur.payload = cell;
-        cur.type = keep;
-        cur.set_ptr_meta(parent_first, parent_count, nullptr, 0);
-    }
-    // The cell of `v` (of type `t`) at byte `off` holding an object of type
-    // `want` (null: any scalar leaf); `first` / `count`: the array the cell
-    // is an element of, if any (its provenance).
-    Value* cell_at_offset(Value& v, TypePtr t, std::uint64_t off, TypePtr want,
-                          Value*& first, std::size_t& count) {
-        if (!t) return nullptr;
-        if (off == 0 && want && t == want) return &v;
-        ValueList* l = get_list_if(&v.payload);
-        if (!l) return (off == 0 && !want) ? &v : nullptr;
-        if (t->kind == TypeKind::Array) {
-            const std::uint64_t es = static_cast<std::uint64_t>(
-                type_byte_size(module_->target, t->array.elem));
-            if (es == 0) return nullptr;
-            const std::uint64_t i = off / es;
-            if (i >= l->size()) return nullptr;
-            Value* r = cell_at_offset((*l)[i], t->array.elem, off - i * es, want,
-                                      first, count);
-            if (r == &(*l)[i]) {
-                first = l->data();
-                count = l->size();
-            }
-            return r;
-        }
-        if (t->kind != TypeKind::Struct || !t->class_def) return nullptr;
-        const Class* c = t->class_def;
-        for (std::size_t i = 0; i < l->size() && i < c->fields.size(); ++i) {
-            const std::int64_t fo = field_byte_offset(module_->target, c, i);
-            if (fo < 0 || c->fields[i].bit_width >= 0) continue;
-            const std::uint64_t fs = static_cast<std::uint64_t>(
-                type_byte_size(module_->target, c->fields[i].type));
-            const std::uint64_t ufo = static_cast<std::uint64_t>(fo);
-            if (off < ufo || off >= ufo + fs) continue;
-            if (Value* r = cell_at_offset((*l)[i], c->fields[i].type, off - ufo, want,
-                                          first, count))
-                return r;
-        }
-        return nullptr;
     }
     // #2300 T7c — a class value bound to a variable of a byte class keeps
     // its OWN class until the store, which slices a derived value to the
@@ -6216,6 +6346,21 @@ private:
     // gives one, `array_cookie_of`): that many bytes precede the elements,
     // the count stored at its `count_offset` as the target's `size_t`; the
     // address yielded is the first element's.
+    // #2300 T7c-2c review r1 F2 — `new T(init)` / `new T{…}` of a byte
+    // class whose initializer has a producer of a `T` (a call, an elided
+    // temp, an aggregate of them): the allocation is sequenced before the
+    // initializer ([expr.new]/19), so the object is allocated first and
+    // the producer builds its result object in it ([dcl.init]/17.6.1)
+    // instead of in a slot of its own relocated into it afterwards.
+    void prealloc_new_result(const IrNode& n, Ctrl& k) {
+        TypePtr t = n.type ? n.type->pointee : nullptr;
+        if (!t || t->kind != TypeKind::Struct || !byte_repr(t) || n.children.empty()
+            || !has_producer(n.children[0].get(), t))
+            return;
+        k.held = alloc_bytes(n.type, t, 1, /*array=*/false, false);
+        k.lend_mark = lend_mark();
+        collect_lends(n.children[0].get(), std::get<GuestAddr>(k.held.payload), t);
+    }
     Value alloc_bytes(TypePtr ptr_t, TypePtr t, std::uint64_t count,
                       bool array, bool value_init,
                       ::target::CXXABI::ArrayCookie cookie = {}) {
@@ -6354,6 +6499,32 @@ private:
     // (a byte class is not polymorphic: its static type is its dynamic
     // type, and it has no virtual base), an array's elements in reverse
     // order. A class without a destructor body has nothing to run.
+    // #2300 T7c-2c review r1 F2 — copy-construct the object of class `t` at
+    // `dst` from the one at `src` with its copy constructor (`T(const T&)`
+    // or `T(T&)`), run to completion now. False when the class has no copy
+    // constructor with a body (copied as its bits by the caller).
+    bool copy_construct_bytes(TypePtr t, GuestAddr dst, GuestAddr src) {
+        if (!t || t->kind != TypeKind::Struct || !t->class_def) return false;
+        Class* sc = t->class_def;
+        for (const Function* m : sc->methods) {
+            if (!m || m->owning_class != sc || !m->is_constructor || !m->body
+                || m->params.size() != 2 || !m->params[1])
+                continue;
+            TypePtr pt = m->params[1]->type;
+            if (!pt || pt->kind != TypeKind::Reference || pt->ref_is_rvalue
+                || !pt->pointee || pt->pointee->kind != TypeKind::Struct
+                || pt->pointee->class_def != sc)
+                continue;
+            default_init_bytes(dst, t, NsdmiMode::CtorOwned, false);
+            std::vector<Value> args;
+            args.push_back(gptr_val(m->params[0]->type, dst));
+            args.push_back(gptr_val(pt, src));
+            Machine sub(*this, Nested{});
+            sub.run_entry(*m, std::move(args));
+            return true;
+        }
+        return false;
+    }
     void destroy_bytes(GuestAddr g, TypePtr t) {
         if (!t) return;
         if (t->kind == TypeKind::Array) {
@@ -6433,7 +6604,13 @@ private:
         if (--o->refs > 0) return;
         // The last holder let go: [except.throw]/4's destruction, run
         // exactly once, here and nowhere else.
-        run_complete_destruction(&o->value, o->type);
+        if (o->at.addr != 0) {   // #2300 T7c-2c review r1 F2 — in bytes
+            destroy_bytes(o->at, o->type);
+            gmem().release(o->at);
+            o->at = GuestAddr{};
+        } else {
+            run_complete_destruction(&o->value, o->type);
+        }
         // #2300 T7c review r3 — the handler temporaries' lifetime ended
         // with the object's: indeterminate (a read traps), kept alive.
         for (auto& t : o->converted) {
@@ -6891,14 +7068,13 @@ private:
                                                         reg_place_.gaddr(), reg_)) {
                             reg_ = load_from(reg_place_, c.node);
                             // #2300 T7c-2c — the w61 relocating read: the
-                            // image IS the slot's object, about to become
-                            // its consumer's.
+                            // image IS the slot's object, which its
+                            // consumer's object must be (a lent slot).
                             if (c.node && c.node->kind == IrKind::VarRef
                                 && c.node->var_ref
                                 && c.node->var_ref->relocated_by_read)
                                 if (ObjectImage* img = get_image_if(&reg_.payload)) {
-                                    img->reloc_addr = reg_place_.gaddr().addr;
-                                    img->reloc_prov = reg_place_.gaddr().prov;
+                                    img->built_at = reg_place_.gaddr().addr;
                                 }
                         }
                         if (c.type && c.type->kind == TypeKind::Pointer
@@ -7435,8 +7611,11 @@ private:
                     } else if (byte_repr(nn.type->pointee)) {   // new T(init), #2300 T7a
                         Value iv = std::move(reg_);
                         check_relabel(iv, nn.type->pointee);   // #2065
-                        Value p = alloc_bytes(nn.type, nn.type->pointee, 1,
-                                              /*array=*/false, false);
+                        drop_result_lends(c.lend_mark);
+                        Value p = is_gptr(c.held)
+                                      ? c.held
+                                      : alloc_bytes(nn.type, nn.type->pointee, 1,
+                                                    /*array=*/false, false);
                         store_object(nn.type->pointee, std::get<GuestAddr>(p.payload), iv);
                         reg_ = p;
                     } else {            // new T(init)
@@ -7598,8 +7777,11 @@ private:
                     const IrNode& nn = *c.node;
                     if (byte_repr(nn.type->pointee)) {   // #2300 T7c
                         Value iv = std::move(reg_);
-                        Value p = alloc_bytes(nn.type, nn.type->pointee, 1,
-                                              /*array=*/false, false);
+                        drop_result_lends(c.lend_mark);
+                        Value p = is_gptr(c.held)
+                                      ? c.held
+                                      : alloc_bytes(nn.type, nn.type->pointee, 1,
+                                                    /*array=*/false, false);
                         store_object(nn.type->pointee,
                                      std::get<GuestAddr>(p.payload), iv);
                         reg_ = p;
@@ -7684,6 +7866,25 @@ private:
                                 boom("double delete: the allocation was already released");
                             boom("delete of a pointer no new-expression returned");
                         }
+                        // #2300 T7c-2d review r1 — [expr.delete]/3: the
+                        // static type of the operand must be the dynamic
+                        // type of the object (an array's element type, in
+                        // `delete[]`), or — `delete` only — a base class
+                        // with a virtual destructor, which a class in bytes
+                        // never has (it is not polymorphic).
+                        if (pe && pe->kind == TypeKind::Struct && pe->class_def
+                            && b->alloc_type && b->alloc_type->kind == TypeKind::Struct
+                            && b->alloc_type->class_def
+                            && b->alloc_type->class_def != pe->class_def
+                            && (b->kind == mem::BlockKind::Heap
+                                || b->kind == mem::BlockKind::HeapArray))
+                            boom(std::string(c.flag ? "delete[]" : "delete") + " of "
+                                 + (b->kind == mem::BlockKind::HeapArray
+                                        ? "an array of `" : "an object of type `")
+                                 + render_type_or_unknown(b->alloc_type) + "` through a `"
+                                 + render_type_or_unknown(pe) + "*` ([expr.delete]/3: "
+                                 + (c.flag ? "the static and dynamic element types differ)"
+                                           : "a base class without a virtual destructor)"));
                         // #2300 T7c-2d — `delete[]` of an element type with
                         // an array cookie: the new-expression's address is
                         // the first element's, the cookie in front of it.
@@ -7707,6 +7908,8 @@ private:
                                         ? " (thread storage)"
                                     : b->kind == mem::BlockKind::Frame
                                         ? " (automatic storage)"
+                                    : b->kind == mem::BlockKind::Exception
+                                        ? " (an exception object)"
                                         : " (an interior pointer)"));
                         const bool arr = b->kind == mem::BlockKind::HeapArray;
                         if (arr != c.flag)
@@ -7989,10 +8192,11 @@ private:
                         }
                         v = narrow_arith(std::move(v), dt);
                         // #2300 T7c-2c — an ASSIGNMENT copies its source
-                        // (operator=): never a relocation.
+                        // (operator=): the object it was read from may be
+                        // anywhere.
                         if (c.flag)
                             if (ObjectImage* img = get_image_if(&v.payload))
-                                img->reloc_addr = 0;
+                                img->built_at = 0;
                         // A placement new's store (`c.idx == 1`) reuses
                         // the storage: whatever class object lived there
                         // ends ([basic.life]/1.5), live or not.
@@ -8428,6 +8632,31 @@ private:
                     unwinding_ = true;
                     break;
                 case Ctrl::KThrow:
+                    if (is_gptr(c.held)) {   // #2300 T7c-2c review r1 F2
+                        drop_result_lends(c.lend_mark);
+                        TypePtr et = c.type;
+                        while (et && et->kind == TypeKind::Reference) et = et->pointee;
+                        const GuestAddr g = std::get<GuestAddr>(c.held.payload);
+                        Value v = std::move(reg_);
+                        if (v.type && v.type->kind == TypeKind::Reference) {
+                            Place rp;
+                            if (place_of_ptr(v, pointee_of(v.type), rp))
+                                v = load_from(rp, nullptr);
+                        }
+                        if (!v.type || v.type->kind != TypeKind::Struct
+                            || v.type->class_def != et->class_def)
+                            boom("internal: the producer of a thrown " + render_type_or_unknown(et)
+                                 + " yielded a " + render_type_or_unknown(v.type)
+                                 + " (#2300 T7c-2c)");
+                        store_object(et, g, v);   // the bytes it was built in
+                        ExcObject* o = new_exception_object(Value{}, et);
+                        o->at = g;
+                        uw_ = Unwind{Unwind::Throw, Value{}, {}, c.type};
+                        uw_.exc = o;   // the unwind is its holder (refs = 1)
+                        unwinding_ = true;
+                        ++uncaught_count_;
+                        break;
+                    }
                     // #2300 T7c — the exception object is a host cell
                     // until T7d: a class value read from bytes is decoded.
                     if (needs_cells(reg_)) reg_ = cells_of(std::move(reg_));
@@ -8533,6 +8762,7 @@ private:
                 case Ctrl::KPopException:
                     // #1149 — the handler completed; the exception
                     // object dies with it ([except.throw]/4).
+                    if (c.place.bytes) destroy_bytes(c.place.gaddr(), c.place.btype());
                     pop_handler_exception();
                     break;
                 case Ctrl::KCtorProgress:
@@ -8569,6 +8799,20 @@ private:
     void unwind_one() {
         Ctrl c = std::move(ctrl_.back());
         ctrl_.pop_back();
+        // #2300 T7c-2c review r1 F3 — a constructing store that lent its
+        // destination (`collect_lends`) and is unwound past — a throw out
+        // of its initializer, a `return` / `break` / `goto` out of a
+        // statement expression in it — never reaches its handler's
+        // `drop_result_lends`: its lends die with it here, or a later
+        // evaluation of the same call at the same depth that lends
+        // nothing would build its return object in the dead destination.
+        // (A coroutine resume runs in a machine of its own; its lends go
+        // with that machine.)
+        if (c.lend_mark != 0xffffffffu) drop_result_lends(c.lend_mark);
+        // A thrown object's storage whose operand exited by an exception
+        // of its own: no exception object was made of it.
+        if (c.tag == Ctrl::KThrow && is_gptr(c.held))
+            gmem().release(std::get<GuestAddr>(c.held.payload));
         switch (c.tag) {
             case Ctrl::KVarBind: {
                 // [stmt.dcl]/4 (#651) — the initializer of a
@@ -8683,11 +8927,54 @@ private:
                     // unwind's own reference becomes this
                     // activation's ([except.throw]/4, #1155).
                     ExcObject* exc_rec = uw_.exc;
+                    Place handler_object;   // a by-value handler's, in bytes
                     if (!exc_rec) exc_rec = new_exception_object(
                             uw_.value, uw_.thrown_type);
                     uw_.exc = nullptr;
                     Value* exc_obj = &exc_rec->value;
-                    if (cc->var_ref) {
+                    if (cc->var_ref && exc_rec->at.addr != 0) {
+                        // #2300 T7c-2c review r1 F2 — the object is in
+                        // bytes: a reference handler binds it (its base
+                        // subobject for a base class handler), a by-value
+                        // one is initialised from it.
+                        TypePtr ht = cc->var_ref->type;
+                        TypePtr hc = by_ref ? pointee_of(ht) : ht;
+                        GuestAddr a = exc_rec->at;
+                        std::int64_t off = 0;
+                        if (hc && hc->kind == TypeKind::Struct && hc->class_def
+                            && exc_rec->type && exc_rec->type->class_def
+                            && hc->class_def != exc_rec->type->class_def
+                            && base_subobject_offset(module_->target,
+                                                     exc_rec->type->class_def,
+                                                     hc->class_def, off))
+                            a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(off));
+                        Value hv;
+                        Place bp;
+                        const bool hb = var_bytes(cc->var_ref, bp) && !bp.bit_width;
+                        if (by_ref) {
+                            hv.type = ht;
+                            hv.payload = a;
+                        } else if (hb && hc && hc->kind == TypeKind::Struct
+                                   && copy_construct_bytes(hc, bp.gaddr(), a)) {
+                            // [except.handle]/15: the handler's object is
+                            // copy-initialised from the exception object —
+                            // its copy constructor ran, in place.
+                            note_byte_live(cc->var_ref);
+                            hv = Value{};
+                        } else {
+                            hv = load_object(hc ? hc : exc_rec->type, a);
+                        }
+                        if (hv.type || hv.payload.index() != 0) {
+                            if (hb) store_var_bytes(bp, std::move(hv));
+                            else envs_.back().vars[cc->var_ref] = std::move(hv);
+                        }
+                        // The handler's own object dies when the handler
+                        // exits, before the exception object ([except.
+                        // handle]/15 — the lowering registers no cleanup
+                        // for it): `KPopException` destroys it.
+                        if (!by_ref && hb && hc && hc->kind == TypeKind::Struct)
+                            handler_object = bp;
+                    } else if (cc->var_ref) {
                         if (by_ref) {
                             Value* bound = exc_obj;
                             // `catch (B* const& e)` of a thrown `C*`: the
@@ -8761,7 +9048,11 @@ private:
                     // Handler activated — the exception is no longer
                     // uncaught ([except.uncaught]/1).
                     if (uncaught_count_ > 0) --uncaught_count_;
-                    push(mk(Ctrl::KPopException));
+                    {
+                        Ctrl pop = mk(Ctrl::KPopException);
+                        if (handler_object.bytes) pop.place = handler_object;
+                        push(std::move(pop));
+                    }
                     if (!cc->children.empty() && cc->children[0])
                         push(xs(cc->children[0].get()));
                     return;
@@ -8829,6 +9120,7 @@ private:
                 // #1149 — the object is destroyed here too: leaving a
                 // handler by `return` or by a throw is still the last
                 // handler for it exiting.
+                if (c.place.bytes) destroy_bytes(c.place.gaddr(), c.place.btype());
                 pop_handler_exception();
                 break;
             default:
@@ -9455,6 +9747,23 @@ private:
             ++uncaught_count_;
         } else {
             Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
+            // #2300 T7c-2c review r1 F2 — a thrown object of a class in
+            // bytes is allocated first and its initializer's producer
+            // builds it there: no relocation of an object that must stay
+            // in place (a `std::map`'s header, which its nodes point back
+            // to) into a host cell.
+            TypePtr et = k.type;
+            while (et && et->kind == TypeKind::Reference) et = et->pointee;
+            if (et && et->kind == TypeKind::Struct && et->class_def && byte_repr(et)
+                && has_producer(n.children[0].get(), et)) {
+                const GuestAddr g = gmem().allocate(
+                    static_cast<std::uint64_t>(type_byte_size(module_->target, et)),
+                    static_cast<std::uint64_t>(type_byte_align(module_->target, et)),
+                    mem::BlockKind::Exception, nullptr);
+                k.held = gptr_val(nullptr, g);
+                k.lend_mark = lend_mark();
+                collect_lends(n.children[0].get(), g, et);
+            }
             push(std::move(k));
             push(ev(n.children[0].get()));
         }
@@ -9851,10 +10160,16 @@ private:
                     // #2300 T7c — the object is in bytes: the member's
                     // own place (a union member's storage is the union's).
                     const GuestAddr g = std::get<GuestAddr>(thisv->payload);
+                    const Place fpl = field_place_bytes(g, c, fi, &n);
+                    const GuestAddr fat = fpl.gaddr();
                     Machine sub(*this, Nested{});
+                    // #2300 T7c-2c review r1 F2 — the member is the result
+                    // object of its initializer's producers.
                     Value fv = sub.eval_standalone(*c->field_init_ir[fi],
-                                                   c->field_init_this, nullptr, &g);
-                    store_place(field_place_bytes(g, c, fi, &n), std::move(fv));
+                                                   c->field_init_this, nullptr, &g,
+                                                   fpl.bit_width ? nullptr : &fat,
+                                                   c->fields[fi].type);
+                    store_place(fpl, std::move(fv));
                     break;
                 }
                 auto* objp = thisv ? std::get_if<Value*>(&thisv->payload)
@@ -10235,12 +10550,14 @@ private:
                 }
                 if (mode == 5) {   // class-implicit-copy (CB-190)
                     Ctrl k = mk(Ctrl::KNewCopy); k.node = &n;
+                    prealloc_new_result(n, k);   // #2300 T7c-2c review r1 F2
                     push(std::move(k));
                     push(ev(n.children[0].get()));
                     return;
                 }
                 if (mode == 2) {   // scalar-with-init `new T(v)`
                     Ctrl k = mk(Ctrl::KNewAlloc); k.node = &n; k.idx = 2;
+                    prealloc_new_result(n, k);   // #2300 T7c-2c review r1 F2
                     push(std::move(k)); push(ev(n.children[0].get()));
                     return;
                 }

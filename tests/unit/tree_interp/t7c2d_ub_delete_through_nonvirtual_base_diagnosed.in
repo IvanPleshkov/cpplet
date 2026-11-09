@@ -1,0 +1,13 @@
+// #2300 T7c-2d review r1 — [expr.delete]/3: `delete p` of an object whose
+// dynamic type differs from the static type of `p` requires a base class
+// with a VIRTUAL destructor; `B`'s is not (UBSan / ASan: new-delete type
+// mismatch — D's destructor never runs). cpplet ran `~B` on the `D`
+// silently; it now traps naming the mismatch.
+int dtors = 0;
+struct B { int b; ~B() { ++dtors; } };
+struct D : B { int d; ~D() { dtors += 10; } };
+int main() {
+    B* p = new D;
+    delete p;
+    return dtors == 1 ? 50 : 51;
+}

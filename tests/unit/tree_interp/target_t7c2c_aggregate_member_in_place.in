@@ -1,0 +1,76 @@
+// #2300 T7c-2c review r1 F2 — an aggregate's element initialised from a
+// prvalue of its own class has that element as its result object
+// ([dcl.init.aggr]/4.2, [dcl.init]/17.6.1, C++17 guaranteed elision): no
+// copy, no move — `List` has neither (both deleted). `List` keeps its sentinel `head`
+// IN the object, and the heap nodes point back at it (the std::map /
+// std::set header shape), so the element must be built where it lives.
+// cpplet used to assemble the aggregate from values and RELOCATE the
+// element from the producer's own slot, leaving every node pointing at the
+// ended source: a use after free on the first walk.
+struct Node { Node* next; Node* prev; int v; };
+struct List {
+    Node head;
+    explicit List(int k) {
+        head.next = &head; head.prev = &head; head.v = 0;
+        for (int i = 1; i <= k; ++i) push(i);
+    }
+    List(const List&) = delete;
+    List(List&&) = delete;
+    ~List() {
+        Node* n = head.next;
+        while (n != &head) { Node* x = n->next; delete n; n = x; }
+    }
+    void push(int v) {
+        Node* n = new Node{&head, head.prev, v};
+        head.prev->next = n;
+        head.prev = n;
+    }
+    int sum() const {
+        int s = 0;
+        for (Node* n = head.next; n != &head; n = n->next) s += n->v;
+        return s;
+    }
+    bool linked() const { return head.next->prev == &head && head.prev->next == &head; }
+};
+List mk(int k) { return List(k); }            // a prvalue all the way down
+
+struct Holder { List l; int x; };
+struct Outer { Holder h; int y; };
+struct WithDefault { int x; List l = mk(5); };
+
+Holder mkh() { return Holder{mk(4), 7}; }      // a returned aggregate prvalue
+Holder mkb() { return {mk(3), 1}; }            // the braced return
+Holder g_from_call = mkh();                    // namespace scope, from a call
+Holder g_braced{mk(2), 2};                     // namespace scope, braced
+
+int main() {
+    Holder h = mkh();
+    if (!h.l.linked() || h.l.sum() != 10 || h.x != 7) return 50;
+    h.l.push(5);
+    if (h.l.sum() != 15) return 51;
+
+    Holder b = mkb();
+    if (!b.l.linked() || b.l.sum() != 6) return 52;
+
+    Holder d{mk(2), 3};                        // a declaration with braces
+    if (!d.l.linked() || d.l.sum() != 3) return 53;
+
+    Outer o{{mk(3), 8}, 9};                    // nested aggregates
+    if (!o.h.l.linked() || o.h.l.sum() != 6 || o.y != 9) return 54;
+
+    Holder arr[2] = {{mk(1), 1}, {mk(2), 2}};  // an array of aggregates
+    if (!arr[0].l.linked() || !arr[1].l.linked()) return 55;
+    if (arr[0].l.sum() + arr[1].l.sum() != 4) return 56;
+
+    Holder* p = new Holder{mk(4), 4};          // a new-expression with braces
+    if (!p->l.linked() || p->l.sum() != 10) return 57;
+    p->l.push(1);
+    delete p;
+
+    WithDefault w{1};                          // the default member initializer
+    if (!w.l.linked() || w.l.sum() != 15) return 58;
+
+    if (!g_from_call.l.linked() || g_from_call.l.sum() != 10) return 59;
+    if (!g_braced.l.linked() || g_braced.l.sum() != 3) return 60;
+    return 42;
+}

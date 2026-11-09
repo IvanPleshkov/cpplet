@@ -1,0 +1,66 @@
+// #1771 (#2300 T7c-2c review r1) — [class.dtor]/13: a destructor destroys
+// the NON-VARIANT members only. A union's (or an anonymous union's)
+// member is the program's to destroy: which one is alive the class cannot
+// know. cpplet ran `~S` on the member of every union whose destructor it
+// reached — on an inactive member (50), and a second time on one the
+// program had already destroyed itself (a double destruction: 51, or a
+// trap once the object's bytes are retired by its first destructor).
+#include <new>
+int dtors = 0;
+struct S {
+    int* p; int v;
+    explicit S(int x) : p(&v), v(x) {}
+    S(const S& o) : p(&v), v(o.v) {}
+    ~S() { ++dtors; if (p != &v) dtors += 100; }
+};
+union U { S s; int i; U() : i(0) {} ~U() {} };
+struct A {
+    int tag;
+    union { S s; long l; };
+    A() : tag(0), l(0) {}
+    ~A() { if (tag) s.~S(); }
+};
+
+struct Thrower { Thrower() { throw 1; } };
+struct C {
+    S first;
+    union { S s; int i; };
+    Thrower t;
+    C() : first(1), i(0), t() {}
+    ~C() {}
+};
+
+int main() {
+    { U u; u.i = 3; }
+    if (dtors != 0) return 50;           // the inactive member: never destroyed
+
+    {
+        U u;
+        new (&u.s) S(5);
+        if (u.s.v != 5 || u.s.p != &u.s.v) return 52;
+        u.s.~S();                        // destroyed by the program, once
+        u.i = 3;
+        new (&u.s) S(6);
+        U u2;
+        new (&u2.s) S(u.s);
+        if (u2.s.p != &u2.s.v) return 53;
+        u.s.~S();
+        u2.s.~S();
+    }
+    if (dtors != 3) return 51;
+
+    dtors = 0;
+    {
+        A a;
+        new (&a.s) S(7);
+        a.tag = 1;
+    }
+    if (dtors != 1) return 54;           // by A's destructor, not twice
+
+    // [except.ctor]/3: a constructor that exits by an exception destroys
+    // the non-variant members it built — never a variant one.
+    dtors = 0;
+    try { C c; } catch (int) {}
+    if (dtors != 1) return 55;           // `first` only
+    return 42;
+}

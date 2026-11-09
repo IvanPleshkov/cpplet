@@ -1,0 +1,2 @@
+cpplet: cps-interp: delete of a pointer no new-expression returned (an exception object) (near 13:20)
+  #0 main called from <entry>

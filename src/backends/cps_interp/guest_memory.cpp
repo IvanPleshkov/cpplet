@@ -925,36 +925,6 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
 }
 
 
-// #2300 T7c — [class.prop]/1, over the class's OWN special members (a
-// base's or member's are checked by the caller's walk): no user-provided
-// copy / move constructor, copy / move assignment or destructor, and at
-// least one of the copy / move constructors and assignments it declares
-// not deleted (a class whose every copy and move is deleted — a mutex, an
-// atomic — is not trivially copyable). Not user-provided: minted by the
-// synthesis (an implicit member carries the class's own AST node, or the
-// `implicitly_declared` stamp), or defaulted on its first declaration. A
-// DELETED member is not eligible ([special]/6): `M(const M&) = delete`
-// beside a defaulted move leaves M trivially copyable.
-void GuestMemory::rebase_relocated(GuestAddr dst, std::uint64_t len,
-                                   std::uint64_t from, std::uint64_t from_prov,
-                                   std::uint64_t size, const FailFn& fail) {
-    if (len == 0 || from_prov == 0) return;
-    const mem::Resolved r = range(dst, len, mem::Access::Write, fail);
-    mem::Block& b = *r.block;
-    if (b.prov.empty()) return;
-    const ::target::ScalarRep pr = tg_.info.pointer_rep(::target::AddressSpace::Data);
-    const std::uint64_t st = b.prov_stride ? b.prov_stride : 1;
-    std::uint64_t o = (r.off + st - 1) / st * st;
-    for (; o + pr.size <= r.off + len; o += st) {
-        if (b.prov_at(o) != from_prov) continue;
-        std::uint64_t lo = 0, hi = 0;
-        read_uint(b, o, pr.size, lo, hi);
-        if (lo < from || lo > from + size) continue;
-        write_uint(b, o, pr.size, dst.addr + (lo - from), 0);
-        b.set_prov(o, dst.prov);
-    }
-}
-
 // #2300 T7c-2d — [class.dtor]/8: the destructor of `c` is trivial when it
 // is not user-provided and not virtual and every base and member (an array
 // of class type: its element) has a trivial destructor. What the C++ ABI's
@@ -979,6 +949,16 @@ bool GuestMemory::class_trivially_destructible(const Class* c) {
     return true;
 }
 
+// #2300 T7c — [class.prop]/1, over the class's OWN special members (a
+// base's or member's are checked by the caller's walk): no user-provided
+// copy / move constructor, copy / move assignment or destructor, and at
+// least one of the copy / move constructors and assignments it declares
+// not deleted (a class whose every copy and move is deleted — a mutex, an
+// atomic — is not trivially copyable). Not user-provided: minted by the
+// synthesis (an implicit member carries the class's own AST node, or the
+// `implicitly_declared` stamp), or defaulted on its first declaration. A
+// DELETED member is not eligible ([special]/6): `M(const M&) = delete`
+// beside a defaulted move leaves M trivially copyable.
 bool GuestMemory::class_trivially_copyable(const Class* c) {
     if (!c) return false;
     // `declared`: a copy / move operation is declared; `ctor_declared`: a
@@ -1014,21 +994,20 @@ bool GuestMemory::class_trivially_copyable(const Class* c) {
 
 // #2300 T7c-1 — the class predicate (docs/design/interp-byte-heap.md §3
 // T7c): a complete class with a valid layout, no vptr and no virtual base,
-// trivially copyable, whose every base and member is byte-representable
-// and not a reference (a pointer to member is, since T7c-2a). Closed under
-// subobjects. The coroutine frame stays a cell (its intrinsics read it by
-// field name: T7d). A class whose layout is not known yet (asked while
-// lowering still runs, by a constant evaluation) is answered "no" without
-// caching the verdict.
+// whose every base and member is byte-representable (a reference member
+// and a pointer to member are). Closed under subobjects. A coroutine frame
+// is no exception since T7c-2c review r1: its intrinsics read either form
+// (`Machine::CoroFrame`), so a local of a class in bytes is built in the
+// frame itself rather than relocated into a cell. A class whose layout is
+// not known yet (asked while lowering still runs, by a constant
+// evaluation) is answered "no" without caching the verdict.
 bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     if (!c) return false;
     if (c->byte_repr_verdict >= 0) return c->byte_repr_verdict == 1;
     if (!c->flattened || c->incomplete) return false;
     const std::int64_t ds = class_data_size(tg, c);
     if (ds < 0) return false;
-    bool ok = c->vtable.empty() && c->virtual_subobjects.empty()
-              && c->leaf.substr(0, 12) != "__CoroFrame_"
-              && c->name.find("__CoroFrame_") == std::string_view::npos;
+    bool ok = c->vtable.empty() && c->virtual_subobjects.empty();
     for (std::size_t k = 0; ok && k < c->base_is_virtual.size(); ++k)
         if (c->base_is_virtual[k]) ok = false;
     for (const Function* m : c->methods)
@@ -1908,6 +1887,60 @@ Value GuestMemory::decode_cells(const mem::Block& b, std::uint64_t off,
     Value v = decode(b, off, t, fail);
     v.type = t;
     return v;
+}
+
+TypePtr GuestMemory::bit_cast_intolerant_leaf(const mem::Block& b, std::uint64_t off,
+                                              TypePtr t) const {
+    if (!t) return nullptr;
+    if (t->kind == TypeKind::Array) {
+        const std::uint64_t es = static_cast<std::uint64_t>(type_byte_size(tg_, t->array.elem));
+        for (std::uint32_t i = 0; i < t->array.size; ++i)
+            if (TypePtr l = bit_cast_intolerant_leaf(b, off + i * es, t->array.elem))
+                return l;
+        return nullptr;
+    }
+    if (t->kind == TypeKind::Struct) {
+        const Class* c = t->class_def;
+        if (!c) return nullptr;
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            const Field& f = c->fields[i];
+            const std::uint64_t fo = static_cast<std::uint64_t>(field_byte_offset(tg_, c, i));
+            if (f.bit_width >= 0) {
+                const unsigned w = static_cast<unsigned>(f.bit_width);
+                if (w != 0
+                    && !bits_init(b, off + fo,
+                                  static_cast<unsigned>(field_bit_shift(tg_, c, i)), w)
+                    && !indeterminate_copyable(tg_.info, f.type))
+                    return f.type;
+                continue;
+            }
+            const int rep = i < c->field_union_rep.size() ? c->field_union_rep[i] : -1;
+            if (rep >= 0 && rep != static_cast<int>(i)) continue;   // its union's
+            if (rep == static_cast<int>(i)) {
+                // A union: the smallest object holding an indeterminate bit
+                // is the member that holds it, so one tolerant member makes
+                // the union tolerant ([bit.cast]/2 names no active member).
+                TypePtr first = nullptr;
+                bool ok = false;
+                for (std::size_t j = i; j < c->fields.size() && !ok; ++j) {
+                    if (j >= c->field_union_rep.size() || c->field_union_rep[j] != rep
+                        || c->fields[j].bit_width >= 0)
+                        continue;
+                    const std::uint64_t jo = static_cast<std::uint64_t>(field_byte_offset(tg_, c, j));
+                    TypePtr l = bit_cast_intolerant_leaf(b, off + jo, c->fields[j].type);
+                    if (!l) ok = true;
+                    else if (!first) first = l;
+                }
+                if (!ok && first) return first;
+                continue;
+            }
+            if (TypePtr l = bit_cast_intolerant_leaf(b, off + fo, f.type)) return l;
+        }
+        return nullptr;
+    }
+    if (!b.range_init(off, value_bytes(t)) && !indeterminate_copyable(tg_.info, t))
+        return t;
+    return nullptr;
 }
 
 }  // namespace ir

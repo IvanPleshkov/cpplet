@@ -24,7 +24,7 @@ struct Gen {
     void* frame;
     int* current_ptr;
     struct promise_type {
-        int current;
+        int current = 0;   // #2300 T7c-2c: the frame is bytes, an unset member is indeterminate
         Gen get_return_object() {
             Gen g;
             g.frame = __cpplet_current_frame();

@@ -1,0 +1,52 @@
+// #2300 T7c-2c review r1 F3 — a constructing store lends its destination to
+// the call its initializer makes (the result object is built there). When
+// the initializer exits by an exception — here the call's ARGUMENT throws
+// before the call is entered — the store never completes, and its lend must
+// die with it. cpplet dropped the lend only at the store's own handler, so
+// the next evaluation of the same call at the same depth that lent nothing
+// picked the stale destination up: the callee built its result object in a
+// dead slot of an earlier scope (51 below), or in storage the program had
+// reused since (a use after free, 52; a silent overwrite, 53).
+struct S {
+    S* self; long v;
+    S(long x) : self(this), v(x) {}
+    S(const S& o) : self(this), v(o.v) {}
+    ~S() {}
+};
+void* built = nullptr;
+long arg(bool t) { if (t) throw 1; return 5; }
+S f(long x) { S s(x); built = &s; s.v += 1; return s; }
+S g(bool t) { return f(arg(t)); }
+struct Holder { long pad; S s; Holder(bool t) : pad(0), s(g(t)) {} };
+long use(bool t) {
+    S probe(0);
+    probe = g(t);                 // nothing is lent here
+    return probe.v;
+}
+
+int main() {
+    void* dead = nullptr;
+    for (int i = 0; i < 2; ++i) {
+        try {
+            S t = g(i == 1);      // lent; the second time the argument throws
+            dead = &t;
+            if (built != &t) return 50;   // the lend happened (NRVO: cpplet, g++, clang)
+        } catch (int) {}
+    }
+    S other(0);
+    built = nullptr;
+    other = g(false);
+    if (built == dead) return 51;           // built in the dead slot
+    if (other.v != 6) return 54;
+
+    try { Holder* h = new Holder(true); delete h; } catch (int) {}
+    if (use(false) != 6) return 52;         // built in the freed Holder
+
+    long live[4] = {1, 2, 3, 4};
+    S* p = new S(0);
+    *p = g(false);
+    long sum = live[0] + live[1] + live[2] + live[3];
+    delete p;
+    if (sum != 10) return 53;
+    return 42;
+}

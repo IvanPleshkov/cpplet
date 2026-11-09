@@ -1362,6 +1362,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // yes/no below, not a slot; before the shortcut lost that class
     // this arm was simply unreachable for it.
     if (tr.nrvo && !by_value_class && policy == SlotPolicy::ElidedInto
+        && (kind != ConsumerKind::ReturnValue || nrvo_permitted_)   // #2420
         && !peeled_ref_t
         && !derived_unsliced
         && raw->kind == IrKind::VarRef && raw->var_ref

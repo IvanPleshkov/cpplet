@@ -1,0 +1,70 @@
+// #2300 T7c-2c review r1 F2 — the exception object is initialised in place
+// ([except.throw]/3: copy-initialised from the operand — a prvalue operand
+// IS it, [dcl.init]/17.6.1) and lives until the last handler for it exits.
+// A class whose nodes point back at a sentinel in the object (the std::map
+// / std::list header shape) must therefore be built where the exception
+// object lives; cpplet used to build it in a temporary and relocate it into
+// a host cell, the nodes keeping the ended temporary's address. A by-value
+// handler's object is copy-initialised from the exception object (its copy
+// constructor runs) and destroyed when the handler exits.
+int ctors = 0, dtors = 0;
+struct Node { Node* next; Node* prev; int v; };
+struct List {
+    Node head;
+    void reset() { head.next = &head; head.prev = &head; head.v = 0; }
+    explicit List(int k) { reset(); for (int i = 1; i <= k; ++i) push(i); ++ctors; }
+    List(const List& o) {
+        reset();
+        for (Node* n = o.head.next; n != &o.head; n = n->next) push(n->v);
+        ++ctors;
+    }
+    ~List() {
+        Node* n = head.next;
+        while (n != &head) { Node* x = n->next; delete n; n = x; }
+        ++dtors;
+    }
+    void push(int v) {
+        Node* n = new Node{&head, head.prev, v};
+        head.prev->next = n;
+        head.prev = n;
+    }
+    int sum() const {
+        int s = 0;
+        for (Node* n = head.next; n != &head; n = n->next) s += n->v;
+        return s;
+    }
+    bool linked() const { return head.next->prev == &head && head.prev->next == &head; }
+};
+List mk(int k) { return List(k); }
+struct First { long f; };
+struct Base { int b; explicit Base(int k) : b(k) {} };
+// `Base` is NOT at offset 0: a handler of it binds the base subobject.
+struct Derived : First, Base { List l; Derived(int k) : First{0}, Base(k), l(k) {} };
+int arg(bool t) { if (t) throw 7; return 1; }
+
+int main() {
+    try { throw List(3); }                        // a prvalue operand
+    catch (const List& e) { if (!e.linked() || e.sum() != 6) return 50; }
+    try { throw mk(4); }                          // a call's result
+    catch (List& e) {
+        e.push(5);
+        if (!e.linked() || e.sum() != 15) return 51;
+    }
+    try { List l(2); throw l; }                   // a copy of a local
+    catch (List e) {                              // and a copy of that
+        e.push(1);
+        if (!e.linked() || e.sum() != 4) return 52;
+    }
+    try { throw Derived(3); }                     // caught as its base
+    catch (const Base& b) { if (b.b != 3) return 53; }
+    try {
+        try { throw List(2); }
+        catch (List& e) { e.push(7); throw; }      // the same object again
+    } catch (const List& e) {
+        if (!e.linked() || e.sum() != 10) return 54;
+    }
+    try { throw List(arg(true)); }               // the operand itself throws
+    catch (int i) { if (i != 7) return 55; }
+    if (ctors != dtors) return 56;
+    return 42;
+}
