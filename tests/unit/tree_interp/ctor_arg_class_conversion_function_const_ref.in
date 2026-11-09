@@ -1,0 +1,40 @@
+// #2421 (the open half) — a constructor argument of class type reaching a
+// `const View&` parameter of ANOTHER class through the argument class's
+// conversion function ([over.ics.ref] over [over.ics.user]: the reference
+// binds a temporary initialised by `operator View()`). The by-value half
+// is fixed (`ctor_arg_class_conversion_function`); with a reference
+// parameter no constructor matches yet and every route constructs
+// nothing, silently (cpplet 50; g++ / clang 42). Skipped until #2421
+// closes: delete the .skip with the fix.
+#include <utility>
+
+struct View {
+    const char* p;
+    unsigned n;
+};
+struct Str {
+    const char* p;
+    unsigned n;
+    operator View() const { return View{p, n}; }
+};
+static int made = 0;
+struct C {
+    unsigned len;
+    explicit C(const View& v) : len(v.n) { ++made; }
+};
+template<class T, class... A> T* make(A&&... a) {
+    return new T(std::forward<A>(a)...);
+}
+
+int main() {
+    Str s{"abc", 3};
+    C c(s);
+    if (made != 1 || c.len != 3) return 50;
+    C* p = new C(s);
+    if (made != 2 || p->len != 3) return 51;
+    delete p;
+    C* q = make<C>(s);
+    if (made != 3 || q->len != 3) return 52;
+    delete q;
+    return 42;
+}

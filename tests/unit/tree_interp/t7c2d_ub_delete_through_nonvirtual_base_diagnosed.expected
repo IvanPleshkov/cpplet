@@ -1,0 +1,2 @@
+cpplet: cps-interp: delete of an object of type `D` through a `B*` ([expr.delete]/3: a base class without a virtual destructor) (near 11:5)
+  #0 main called from <entry>

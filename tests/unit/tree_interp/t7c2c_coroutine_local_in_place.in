@@ -1,0 +1,61 @@
+// #2300 T7c-2c review r1 F2 — a coroutine's local lives in its frame, and
+// a local initialised from a call has the frame member as the call's
+// result object. The frame is bytes now (a frame class with no polymorphic
+// local), so the call builds there; while the frame was a host cell the
+// object was built in a temporary and relocated into it, and a sentinel
+// list's nodes kept pointing at the ended temporary (a use after free on
+// the walk after the first suspension).
+#include <coroutine>
+struct Node { Node* next; Node* prev; int v; };
+struct List {
+    Node head;
+    explicit List(int k) {
+        head.next = &head; head.prev = &head; head.v = 0;
+        for (int i = 1; i <= k; ++i) push(i);
+    }
+    List(const List&) = delete;
+    ~List() {
+        Node* n = head.next;
+        while (n != &head) { Node* x = n->next; delete n; n = x; }
+    }
+    void push(int v) {
+        Node* n = new Node{&head, head.prev, v};
+        head.prev->next = n;
+        head.prev = n;
+    }
+    int sum() const {
+        int s = 0;
+        for (Node* n = head.next; n != &head; n = n->next) s += n->v;
+        return s;
+    }
+};
+List mk(int k) { return List(k); }
+struct Gen {
+    struct promise_type {
+        int current = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+Gen g() {
+    List l = mk(3);
+    co_yield l.sum();
+    l.push(4);
+    co_yield l.sum();
+}
+int main() {
+    Gen x = g();
+    x.h.resume();
+    if (x.h.promise().current != 6) return 50;
+    x.h.resume();
+    if (x.h.promise().current != 10) return 51;
+    x.h.resume();
+    if (!x.h.done()) return 52;
+    return 42;
+}

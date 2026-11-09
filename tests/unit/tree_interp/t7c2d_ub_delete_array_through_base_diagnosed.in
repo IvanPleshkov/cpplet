@@ -1,0 +1,13 @@
+// #2300 T7c-2d review r1 — [expr.delete]/3: in `delete[]` the operand's
+// static type must be the element type of the array (a base class of it
+// is undefined behaviour — the elements are walked at the base's size).
+// cpplet trapped on the array cookie the base type does not have, with a
+// misleading "cookie corrupted" message; it now names the mismatch.
+int dtors = 0;
+struct B { int b; ~B() { ++dtors; } };
+struct D : B { int d; ~D() { ++dtors; } };
+int main() {
+    B* p = new D[3];
+    delete[] p;
+    return 50;
+}

@@ -55,8 +55,12 @@ int main() {
         S s = pick(true);
         if (s.v != 1) return 7;
     }
-    // y destroyed in callee + s destroyed here = 2; x elided.
-    if (dtors != 2) return 8;
+    // #2420 — two locals are returned on two paths, so neither can be
+    // built in the caller's object: the returned one is COPIED (S has no
+    // move constructor) into the result object, as g++ and clang do.
+    // x and y destroyed in the callee + s destroyed here = 3.
+    if (copies != 1) return 10;
+    if (dtors != 3) return 8;
 
     // Normal (non-return) scope exit still destroys.
     copies = 0; dtors = 0;

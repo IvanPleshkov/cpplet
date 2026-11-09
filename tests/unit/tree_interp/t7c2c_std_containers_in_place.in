@@ -1,0 +1,86 @@
+// #2300 T7c-2c review r1 F2 — std containers whose header lives IN the
+// object and is pointed back to by their nodes (map, set, list) or by
+// themselves (string's small buffer), through every route a class prvalue
+// or a returned local reaches its object by: an aggregate element (braced,
+// returned, inserted), std::pair / std::tuple / std::optional of one, one
+// of two returned locals (#2420: moved), a thrown object (caught by
+// reference and by value) and a coroutine-free plain return. Each was a
+// use after free (or a corrupted tree) while cpplet relocated the object.
+#include <list>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+
+std::map<int, int> mk(int k) { std::map<int, int> a; for (int i = 0; i < k; ++i) a[i] = i; return a; }
+std::map<int, int> pickm(bool c) { std::map<int, int> a{{1, 1}}, b{{2, 2}, {3, 3}}; if (c) return a; return b; }
+std::list<int> pickl(bool c) { std::list<int> a{1, 2}, b{3, 4, 5}; if (c) return a; return b; }
+std::string picks(bool c) { std::string a(40, 'a'), b("bb"); if (c) return a; return b; }
+struct H { std::map<int, int> m; int x; };
+struct A { std::set<int> s; int x; };
+H braced() { return {mk(3), 1}; }
+H agg() { return H{mk(3), 4}; }
+A mka() { std::set<int> s; s.insert(1); s.insert(2); return A{s, 1}; }
+std::pair<std::map<int, int>, int> pr() { return {mk(3), 1}; }
+std::tuple<std::map<int, int>, int> tp() { return {mk(3), 1}; }
+std::optional<std::map<int, int>> op() { return mk(3); }
+int sum(const std::map<int, int>& m) { int s = 0; for (auto& kv : m) s += kv.second; return s; }
+
+int main() {
+    H h = braced();
+    h.m[9] = 9;
+    if (sum(h.m) != 12) return 50;
+    H g = agg();
+    g.m[0] = 5; g.m[7] = 7;
+    if (g.m.size() != 4 || sum(g.m) != 15 || g.m.begin()->first != 0) return 51;
+    H d = H{mk(2), 2};
+    d.m[5] = 5;
+    if (sum(d.m) != 6) return 52;
+    A a = mka();
+    a.s.insert(0);
+    if (a.s.size() != 3 || *a.s.begin() != 0) return 53;
+    auto p = pr();
+    p.first[4] = 4;
+    if (sum(p.first) != 7) return 54;
+    auto t = tp();
+    std::get<0>(t)[4] = 4;
+    if (sum(std::get<0>(t)) != 7) return 55;
+    auto o = op();
+    (*o)[4] = 4;
+    if (sum(*o) != 7) return 56;
+
+    std::map<int, int> m = pickm(false);
+    m[4] = 4;
+    if (m.size() != 3 || sum(m) != 9) return 57;
+    std::list<int> l = pickl(false);
+    l.push_back(6);
+    int ls = 0;
+    for (int x : l) ls += x;
+    if (ls != 18) return 58;
+    std::string s1 = picks(true), s2 = picks(false);
+    if (s1.size() != 40 || s2 != "bb") return 59;
+
+    try {
+        std::map<int, int> tm{{1, 1}, {2, 2}, {3, 3}};
+        throw tm;
+    } catch (const std::map<int, int>& e) {
+        if (sum(e) != 6) return 60;
+    }
+    try {
+        throw std::list<int>{1, 2, 3};
+    } catch (std::list<int>& e) {
+        e.push_back(4);
+        int s = 0;
+        for (int x : e) s += x;
+        if (s != 10) return 61;
+    }
+    try {
+        throw mk(4);
+    } catch (std::map<int, int> e) {   // a copy of the exception object
+        e[10] = 10;
+        if (sum(e) != 16) return 62;
+    }
+    return 42;
+}

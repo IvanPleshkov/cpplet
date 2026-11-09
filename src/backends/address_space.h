@@ -56,7 +56,8 @@ using ProvId = std::uint64_t;
 // the address of one host object the guest holds (an open file, a
 // directory walk: opaque, in the code region, never data).
 enum class BlockKind : std::uint8_t {
-    Heap, HeapArray, Literal, Code, Frame, Static, ThreadLocal, HostHandle
+    Heap, HeapArray, Literal, Code, Frame, Static, ThreadLocal, HostHandle,
+    Exception   // #2300 T7c-2c review r1 F2 — a thrown object of a byte class
 };
 // Does a block of this kind hold data (bytes a load or store may reach)?
 inline bool holds_data(BlockKind k) {

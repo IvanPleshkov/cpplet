@@ -1,0 +1,20 @@
+// #2300 T7c-2c — a pointer to a local of the callee that returned it by
+// value: `two` returns one of two locals, so the local is COPIED into the
+// caller's object (#2420: the copy constructor runs, as on g++ / clang) and
+// then destroyed with its frame. The pointer the constructor published
+// names that dead local: reading through it is undefined (ASan:
+// stack-use-after-return). cpplet: a use-after-free trap (exit 1), never the
+// value 1 the dead local held.
+struct S {
+    int v;
+    explicit S(int x);
+    S(const S& o) : v(o.v) {}
+    ~S() {}
+};
+S* published = nullptr;
+S::S(int x) : v(x) { published = this; }
+S two(int x) { S a(x); S b(x + 1); if (x > 0) return a; return b; }
+int main() {
+    S t = two(1);
+    return published->v == 1 ? 50 : 51;
+}

@@ -4,10 +4,10 @@
 // of calls: the Itanium ABI builds it in the caller's storage) finds itself
 // there: a returned prvalue, a returned local (NRVO), a forwarded return,
 // a conditional, an aggregate element, a mem-initializer, a reference
-// bound to a temporary, a placement new, a static local. Where cpplet
-// cannot build the object in place (a function returning one of two
-// locals) the copy constructor runs on g++ / clang, and cpplet moves the
-// object with its pointers into itself. g++ and clang at -m64 and -m32
+// bound to a temporary, a placement new, a static local. A function
+// returning one of two locals builds neither in place: the copy
+// constructor runs into the result object (#2420, as on g++ / clang —
+// cpplet relocated the local before review round 1). g++ and clang at -m64 and -m32
 // return 42; cpplet's cell model kept the members' cells but not the
 // object's own, so `self != this` everywhere (q01).
 #include <new>
@@ -65,14 +65,12 @@ int main() {
     p->~S();
     delete[] buf;
     if (!stat().ok() || stat().v != 11 || last != &stat()) return 60;
-    // `two` returns one of two locals: g++ / clang copy it (the copy
-    // constructor runs), cpplet relocates it with its pointers into
-    // itself. `last` differs there (the documented approximation of the
-    // relocation), the object's own invariants do not.
+    // `two` returns one of two locals: the copy constructor runs into the
+    // caller's object (#2420), so `last` is that object.
     S t = two(1);
-    if (!t.ok() || t.v != 1) return 61;
+    if (!t.ok() || t.v != 1 || last != &t) return 61;
     S u = two(0);
-    if (!u.ok() || u.v != 1) return 62;
+    if (!u.ok() || u.v != 1 || last != &u) return 62;
     S* q = new S(make(12));
     if (!q->ok() || q->v != 12) return 63;
     delete q;

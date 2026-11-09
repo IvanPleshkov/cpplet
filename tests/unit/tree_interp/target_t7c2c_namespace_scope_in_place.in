@@ -1,0 +1,39 @@
+// #2416 (#2300 T7c-2c review r1 F2) — an object of static or thread
+// storage duration is initialised IN its storage: its constructor's `this`
+// is the object ([class.cdtor], [dcl.init]), an element of an array or an
+// aggregate is built in place, and a prvalue initializer (a call's result
+// included) has the variable as its result object. cpplet evaluated the
+// initializer into a temporary and stored that: every `this` the
+// constructor kept named the dead temporary (50..58).
+struct S { S* self; int v = 5; S() : self(this) {} };
+struct T {
+    T* self; int v;
+    explicit T(int x) : self(this), v(x) {}
+    T(const T& o) : self(this), v(o.v) {}
+    ~T() {}
+};
+struct A { T t; int k; };
+T mk() { return T(9); }
+
+S g;
+T h(3);
+T copied = h;
+T arr[2] = {h, h};
+A ag = {T(4), 1};
+T from_call = mk();
+thread_local T tl(6);
+
+int main() {
+    if (g.self != &g || g.self->v != 5) return 50;
+    if (h.self != &h) return 51;
+    if (copied.self != &copied || copied.v != 3) return 52;
+    if (arr[0].self != &arr[0] || arr[1].self != &arr[1]) return 53;
+    if (ag.t.self != &ag.t || ag.t.v != 4) return 54;
+    if (from_call.self != &from_call || from_call.v != 9) return 55;
+    if (tl.self != &tl) return 56;
+    static T sarr[2] = {h, h};               // a block-scope static array
+    if (sarr[1].self != &sarr[1]) return 57;
+    static A sag = {mk(), 2};
+    if (sag.t.self != &sag.t) return 58;
+    return 42;
+}

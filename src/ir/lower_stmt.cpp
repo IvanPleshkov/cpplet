@@ -1957,6 +1957,43 @@ InitCategory Lowerer::implicit_move_category(const IrNode& expr,
     return InitCategory::AsWritten;
 }
 
+// #2420 — does every return statement of `body` (not those of a lambda,
+// a local class or a nested function it contains) name the SAME
+// declaration, as a possibly parenthesized bare name? Only then may the
+// funnel elide a returned local into the caller's result object (NRVO);
+// a body that returns two locals, or a local on one path and anything
+// else on another, has no single object to build there, so each return
+// copy/move-constructs its operand ([class.copy.elision]/3) — the
+// constructor C++ runs whenever it does not elide.
+bool Lowerer::nrvo_scan(const Node& body) {
+    const Declaration* named = nullptr;
+    bool ok = true;
+    std::vector<const Node*> todo{&body};
+    while (ok && !todo.empty()) {
+        const Node* n = todo.back();
+        todo.pop_back();
+        if (n->kind == NodeKind::LambdaExpr || n->kind == NodeKind::ClassDecl
+            || n->kind == NodeKind::FuncDef || n->kind == NodeKind::CtorDef)
+            continue;
+        if (n->kind == NodeKind::ReturnStmt) {
+            const Node* op = n->children.empty() ? nullptr : n->children[0].get();
+            while (op && op->kind == NodeKind::ParenExpr && !op->children.empty())
+                op = op->children[0].get();
+            if (!op) continue;   // `return;`
+            if (op->kind != NodeKind::NameRef || !op->resolved_decl
+                || (named && named != op->resolved_decl)) {
+                ok = false;
+                break;
+            }
+            named = op->resolved_decl;
+            continue;
+        }
+        for (const auto& c : n->children)
+            if (c) todo.push_back(c.get());
+    }
+    return ok;
+}
+
 InitCategory Lowerer::return_operand_category(const IrNode& expr) const {
     return implicit_move_category(expr, /*throw_scope=*/false);
 }

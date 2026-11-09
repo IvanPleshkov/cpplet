@@ -6104,6 +6104,16 @@ private:
     // c4 — message spellings of `undefined_template_member_head`.
     std::unordered_map<const Node*, std::string> undefined_template_spellings_;
     Function* current_fn_ = nullptr;
+    // #2420 — [class.copy.elision]/1.1 elides a returned local only as
+    // an ALLOWANCE; this lowering elides (NRVO) only when every return
+    // statement of the body being lowered names the SAME local, so the
+    // local can be built in the caller's result object from the start.
+    // Any other body copy/move-constructs each returned local into a
+    // fresh return slot ([class.copy.elision]/3: implicitly moved), as
+    // C++ does when it does not elide. Set per body job
+    // (`nrvo_scan`); false outside one.
+    bool nrvo_permitted_ = false;
+    static bool nrvo_scan(const Node& body);
     Class*    current_class_ = nullptr;
     Variable* this_var_ = nullptr;
     Scope*    current_scope_ = nullptr;

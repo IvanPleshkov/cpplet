@@ -42,6 +42,7 @@ const char* block_kind_name(BlockKind k) {
         case BlockKind::Static: return "static";
         case BlockKind::ThreadLocal: return "thread_local";
         case BlockKind::HostHandle: return "host handle";
+        case BlockKind::Exception: return "exception object";
     }
     return "?";
 }

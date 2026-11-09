@@ -1,0 +1,2 @@
+cpplet: cps-interp: delete[] of an array of `D` through a `B*` ([expr.delete]/3: the static and dynamic element types differ) (near 11:5)
+  #0 main called from <entry>

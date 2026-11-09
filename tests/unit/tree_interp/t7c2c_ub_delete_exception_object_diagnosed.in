@@ -1,0 +1,15 @@
+// #2300 T7c-2c review r1 — the exception object lives in storage the
+// implementation allocates ([except.throw]/4), not a new-expression's:
+// deleting it is undefined ([expr.delete]/2). cpplet: a trap naming it
+// (exit 1) — its own allocation kind, never the heap's.
+struct S {
+    S* self; int v;
+    explicit S(int x) : self(this), v(x) {}
+    S(const S& o) : self(this), v(o.v) {}
+    ~S() {}
+};
+int main() {
+    try { throw S(1); }
+    catch (S& e) { delete &e; }
+    return 50;
+}

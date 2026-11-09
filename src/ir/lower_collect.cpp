@@ -6674,6 +6674,14 @@ void Lowerer::append_member_destruction_to_dtors() {
         for (std::size_t i = cls->fields.size(); i > 0; --i) {
             const std::size_t idx = i - 1;
             if (cls->field_origin[idx] != cls) continue;  // inherited
+            // [class.dtor]/13 destroys the NON-VARIANT members only: a
+            // member of a union (or of an anonymous union of this class)
+            // is the user's to destroy — which one is alive, the class
+            // cannot know. Destroying it here ran `~S` on the member of
+            // a union whose active member was an `int` (#2300 T7c-2c
+            // review r1: a double destruction once bytes made it loud).
+            if (idx < cls->field_union_rep.size() && cls->field_union_rep[idx] >= 0)
+                continue;
             TypePtr ft = cls->fields[idx].type;
             if (!ft) continue;
             // #1012 — an ARRAY member of class type is `N` subobjects,
@@ -6824,6 +6832,10 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
                                 ? cls->field_origin[i] : nullptr;
             if (!origin) continue;
             if (origin == cls) {
+                // [except.ctor]/3, like [class.dtor]/13: non-variant
+                // members only.
+                if (i < cls->field_union_rep.size() && cls->field_union_rep[i] >= 0)
+                    continue;
                 TypePtr ft = cls->fields[i].type;
                 if (!ft || ft->kind != TypeKind::Struct
                     || !ft->class_def) continue;

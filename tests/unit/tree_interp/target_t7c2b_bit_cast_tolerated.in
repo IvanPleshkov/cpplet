@@ -1,0 +1,40 @@
+// #2300 T7c-2b review r1 — [bit.cast]/2: a bit cast whose result holds
+// indeterminate bits is well-defined when the smallest object holding each
+// such bit is of unsigned ordinary character type (or std::byte, or — for a
+// union — when one of its members is): those objects are indeterminate and
+// may be copied, never used. Every check below is on a determinate value.
+struct S { int a; int b; };
+struct R { int a; unsigned char b[4]; };
+union UB { int i; unsigned char c[4]; };
+struct Q { int a; UB u; };
+
+int main() {
+    S s;
+    s.a = 7;                                    // s.b stays indeterminate
+    R r = __builtin_bit_cast(R, s);
+    if (r.a != 7) return 50;
+    unsigned char copy[4];
+    for (int i = 0; i < 4; ++i) copy[i] = r.b[i];   // copying: fine
+    copy[0] = 1;
+    if (copy[0] != 1) return 51;
+
+    Q q = __builtin_bit_cast(Q, s);              // the union is tolerant too
+    if (q.a != 7) return 52;
+
+    struct C1 { unsigned char c; };
+    C1 one;                                      // one.c indeterminate
+    unsigned char y = __builtin_bit_cast(unsigned char, one);   // a copy
+    unsigned char z = y;
+    z = 9;
+    if (z != 9) return 55;
+
+    S full;
+    full.a = 1;
+    full.b = 2;
+    R f = __builtin_bit_cast(R, full);           // every bit determinate
+    if (f.a != 1) return 53;
+    int back = 0;
+    for (int i = 3; i >= 0; --i) back = back * 256 + f.b[i];
+    if (back != 2) return 54;
+    return 42;
+}

@@ -104,16 +104,6 @@ public:
     // The data size of an object of type `t`: a class's `dsize`, any other
     // type's `sizeof`.
     std::uint64_t data_size(TypePtr t) const;
-    // #2300 T7c-2c — an object of `size` bytes RELOCATED from `from`
-    // (provenance `from_prov`) to `dst` (its first `len` bytes written
-    // there): every pointer it holds into its own former storage
-    // ([from, from + size], one past the end included) is rebased onto
-    // `dst` with the destination's provenance — the pointers a class keeps
-    // into itself (`self = this`, std::variant's `__active_`). A cell
-    // proxy (a pointer to a host cell) is no such pointer.
-    void rebase_relocated(GuestAddr dst, std::uint64_t len, std::uint64_t from,
-                          std::uint64_t from_prov, std::uint64_t size,
-                          const FailFn& fail);
     // An image of `sizeof(t)` uninitialised bytes.
     ObjectImage blank_image(TypePtr t) const;
     // The scratch block an image's contents become (its cell pointers get
@@ -138,6 +128,14 @@ public:
     // hold it).
     Value decode_cells(const mem::Block& b, std::uint64_t off, TypePtr t,
                        const FailFn& fail);
+    // #2300 T7c-2b — [bit.cast]/2: the result of a bit cast whose bytes
+    // are `b` at `off`, read as a `t`, may hold an indeterminate bit only
+    // in a subobject of unsigned ordinary character type (or std::byte);
+    // any other smallest object containing one is undefined. Returns
+    // the first such object's type (nullptr: none). A union is
+    // tolerated when one of its members is.
+    TypePtr bit_cast_intolerant_leaf(const mem::Block& b, std::uint64_t off,
+                                     TypePtr t) const;
     // A bit-field of `width` bits starting `shift` bits into the byte at
     // `at` (the SysV allocation: little-endian bit order), as a value of
     // the field's type `t` — a load requires the bytes holding its bits

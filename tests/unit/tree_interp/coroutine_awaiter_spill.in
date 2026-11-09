@@ -32,7 +32,7 @@ struct Task {
     void* frame;
     int* yield_count_ptr;
     struct promise_type {
-        int yield_count;
+        int yield_count = 0;   // #2300 T7c-2c: the frame is bytes, an unset member is indeterminate
         Task get_return_object() {
             Task t;
             t.frame = __cpplet_current_frame();
