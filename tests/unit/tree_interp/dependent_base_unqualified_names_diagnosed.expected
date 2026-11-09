@@ -1,3 +1,1 @@
-<unknown>:6:19: error: unqualified name 'fn' is not visible in the template definition (member of a dependent base)
 <unknown>:7:19: error: unqualified name 'x' is not visible in the template definition (member of a dependent base)
-<unknown>:8:19: error: unqualified name 'g' is not visible in the template definition (member of a dependent base)

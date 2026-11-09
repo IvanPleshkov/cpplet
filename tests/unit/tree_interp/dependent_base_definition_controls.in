@@ -1,0 +1,6 @@
+int x = 42;
+template<class T> struct B { int x = 50; };
+template<class T> struct D : B<T> { int f() { return x; } int g() { return this->x; } };
+template<class T> struct E : B<T> { using B<T>::x; int f() { return x; } };
+struct F { int x = 42; }; template<class T> struct G : F { int f() { return x; } };
+int main() { D<int> d; E<int> e; G<int> g; if (d.f() != 42) return 50; if (d.g() != 50) return 51; if (e.f() != 50) return 52; return g.f(); }

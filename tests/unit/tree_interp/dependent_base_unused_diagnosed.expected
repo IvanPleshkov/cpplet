@@ -1,0 +1,1 @@
+<unknown>:1:84: error: unqualified name 'x' is not visible in the template definition (member of a dependent base)

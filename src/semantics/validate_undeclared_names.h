@@ -47,3 +47,7 @@ class Diagnostics;
 // with an unrelated declaration elsewhere in the TU stays silent — but a
 // diagnostic implies a genuinely ill-formed program.
 void validate_undeclared_names(SymbolTable& st, Diagnostics& diag, Node& root);
+
+// Definition-time lexical lookup excludes dependent bases, including
+// unused template bodies and nested classes. Run after dependent-name marking.
+void validate_dependent_base_names(SymbolTable& st, Diagnostics& diag, Node& root);

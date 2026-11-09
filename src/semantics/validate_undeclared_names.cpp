@@ -37,6 +37,7 @@ struct Checker {
     // checked for the ambiguous-member rule ONLY. Every other report
     // is off in this mode.
     bool ambiguity_only = false;
+    bool definition_context_only = false;
 
     DiagnosticLocation loc_of(const Node& n) const {
         DiagnosticLocation loc;
@@ -146,6 +147,18 @@ struct Checker {
 
     void report(const Node& n, Scope* s) {
         if (n.text.empty()) return;
+        if (definition_context_only) {
+            if (n.is_global_qualified) return;
+            LookupRequest req;
+            req.path = {n.text};
+            req.from_scope = s;
+            req.tu = n.tu_index;
+            req.definition_context = true;
+            if (lookup(st, req).dependent_base_only)
+                diag.error(loc_of(n), "unqualified name '" + std::string(n.text)
+                    + "' is not visible in the template definition (member of a dependent base)");
+            return;
+        }
         if (ambiguity_only) {
             report_ambiguous_member(n, s);
             return;
@@ -163,6 +176,9 @@ struct Checker {
     // prefix, intrinsics.cpp), so reserved-identifier callees are the
     // one shape this pass must not claim is undeclared.
     void callee(const Node& n, Scope* s) {
+        // Dependent calls may find a namespace function through ADL
+        // at instantiation. The evaluated-call validator owns those.
+        if (definition_context_only) return;
         if (n.text.size() >= 2 && n.text[0] == '_' && n.text[1] == '_') return;
         report(n, s);
     }
@@ -462,6 +478,7 @@ struct Checker {
     // to token debris the switch below drops on the floor)?
     static bool is_decl_kind(NodeKind k) {
         switch (k) {
+            case NodeKind::TemplateDecl:
             case NodeKind::NamespaceDecl:
             case NodeKind::NamespaceBody:
             case NodeKind::DeclModifierList:
@@ -591,6 +608,11 @@ struct Checker {
     void decl(Node& n, Scope* s, bool in_class) {
         Scope* inner = scope_in(n, s);
         switch (n.kind) {
+            case NodeKind::TemplateDecl:
+                if (definition_context_only)
+                    for (auto& c : n.children)
+                        if (c && is_decl_kind(c->kind)) decl(*c, inner, in_class);
+                return;
             // Declaration containers.
             case NodeKind::NamespaceDecl:
             case NodeKind::NamespaceBody:
@@ -660,4 +682,11 @@ void validate_undeclared_names(SymbolTable& st, Diagnostics& diag,
     }
     Scope* s = ck.scope_in(root, &st.root());
     ck.decl_children(root, s, /*in_class=*/false);
+}
+
+void validate_dependent_base_names(SymbolTable& st, Diagnostics& diag, Node& root) {
+    // Requires resolved base edges and the template-dependency marks.
+    Checker definitions{st, diag, {}, true, true};
+    Scope* s = definitions.scope_in(root, &st.root());
+    definitions.decl_children(root, s, /*in_class=*/false);
 }

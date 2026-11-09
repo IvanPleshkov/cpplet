@@ -1314,6 +1314,11 @@ int Compiler::run_pipeline(Stage stop) {
         return 1;
     }
     STEP("mark_dependent_names", mark_dependent_names(st, *root));
+    STEP("validate_dependent_base_names", validate_dependent_base_names(st, diagnostics_, *root));
+    if (diagnostics_.has_errors()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
     // `fold_reflection_operator` runs before `fold_intrinsics` so that `^^X`
     // operand NameRefs (already resolved by `mark_dependent_names`) propagate
     // to the wrapping `ReflectionExpr.resolved_decl` BEFORE the metafunction

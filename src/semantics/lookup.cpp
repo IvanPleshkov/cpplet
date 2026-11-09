@@ -80,6 +80,8 @@ bool qualifier_declaration(const Declaration* d) {
 struct WalkScratch {
     const SymbolTable* definition_st = nullptr;
     bool excluded_dependent_base = false;
+    // Diagnostic-only replay; never contributes lookup candidates.
+    bool inspect_primary_members = false;
     bool qualifiers_only = false;
     std::vector<Declaration*> qualifiers;
     std::vector<Declaration*> using_members;
@@ -737,7 +739,7 @@ void collect_from_bases(const Declaration* cls,
                         bool& ambiguous, bool* undecided = nullptr,
                         bool qualifiers_only = false,
                         const SymbolTable* definition_st = nullptr,
-                        bool* excluded = nullptr);
+                        bool* excluded = nullptr, bool inspect_primary_members = false);
 // A class body that is a pattern of `primary`'s template: the
 // primary's own body, or the body of one of its explicit / partial
 // specialisations (scope_builder gives a specialisation's class scope
@@ -1390,11 +1392,12 @@ void merge(LookupSet& s, LookupSet&& si) {
 LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
                           const SubobjectId& self, int depth, bool qualifiers_only,
                           const SymbolTable* definition_st = nullptr,
-                          bool* excluded = nullptr);
+                          bool* excluded = nullptr, bool inspect_primary_members = false);
 
 // S(f, C) for a base subobject `self` of class `e.cls`.
 LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
-                         const SubobjectId& self, int depth, bool qualifiers_only) {
+                         const SubobjectId& self, int depth, bool qualifiers_only,
+                         bool inspect_primary_members) {
     LookupSet s;
     // Whether the base declares `name` itself (#1757): read before any
     // filter — a data member of a class-template PRIMARY is not
@@ -1427,7 +1430,7 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
             std::vector<Declaration*> denoted;
             const Declaration* owner =
                 e.scope->owning_decl ? e.scope->owning_decl : e.base;
-            if (e.primary_scope) {
+            if (e.primary_scope && !inspect_primary_members) {
                 std::vector<Declaration*> fns;
                 for (Declaration* d : *hit) {
                     if (d && d->kind == DeclKind::Function) fns.push_back(d);
@@ -1454,12 +1457,14 @@ LookupSet lookup_in_base(const BaseEdge& e, std::string_view name,
         if (!s.decls.empty()) s.subobjects.push_back(self);
         return s;
     }
-    return lookup_in_bases(e.cls, name, self, depth + 1, qualifiers_only);
+    return lookup_in_bases(e.cls, name, self, depth + 1, qualifiers_only,
+                           nullptr, nullptr, inspect_primary_members);
 }
 
 LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
                           const SubobjectId& self, int depth, bool qualifiers_only,
-                          const SymbolTable* definition_st, bool* excluded) {
+                          const SymbolTable* definition_st, bool* excluded,
+                          bool inspect_primary_members) {
     LookupSet s;
     if (!cls || depth > 64) return s;
     std::vector<BaseEdge> edges;
@@ -1491,7 +1496,7 @@ LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
             child.path = self.path;
             child.path.push_back(i);
         }
-        merge(s, lookup_in_base(e, name, child, depth, qualifiers_only));
+        merge(s, lookup_in_base(e, name, child, depth, qualifiers_only, inspect_primary_members));
     }
     return s;
 }
@@ -1503,13 +1508,14 @@ void collect_from_bases(const Declaration* cls,
                         std::vector<Declaration*>& out,
                         std::unordered_set<const Declaration*>& seen,
                         bool& ambiguous, bool* undecided, bool qualifiers_only,
-                        const SymbolTable* definition_st, bool* excluded) {
+                        const SymbolTable* definition_st, bool* excluded,
+                          bool inspect_primary_members) {
     (void)seen;
     if (!cls) return;
     member_lookup::SubobjectId root;
     root.cls = cls;
     member_lookup::LookupSet s =
-        member_lookup::lookup_in_bases(cls, name, root, 0, qualifiers_only, definition_st, excluded);
+        member_lookup::lookup_in_bases(cls, name, root, 0, qualifiers_only, definition_st, excluded, inspect_primary_members);
     // An invalid set is "give up" for every reader (as before); only a
     // DIAGNOSTIC needs it proven, which an undecided walk is not.
     if (s.invalid) ambiguous = true;
@@ -2099,7 +2105,8 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             bool base_ambiguous = false;
             collect_from_bases(s->owning_decl, name, scratch.uni,
                                 seen, base_ambiguous, nullptr, scratch.qualifiers_only,
-                                scratch.definition_st, &scratch.excluded_dependent_base);
+                                scratch.definition_st, &scratch.excluded_dependent_base,
+                                scratch.inspect_primary_members);
             if (base_ambiguous) ambiguous_out = true;
         }
         // Same invisibility rule for the union path — a base class's
@@ -2412,6 +2419,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     if (!first) {
         if (scratch.excluded_dependent_base) {
             WalkScratch full;
+            full.inspect_primary_members = true;
             bool ambiguous = false;
             const auto* member = walk_chain(req.from_scope, req.path[0], ambiguous, full, tu);
             if (member && !ambiguous) {
