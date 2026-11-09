@@ -47,6 +47,16 @@ struct Base2 { Base2* self; int v; explicit Base2(int x) : self(this), v(x) {}
                Base2(const Base2& o) : self(this), v(o.v) {} ~Base2() {} };
 struct Derived2 : Base2 { int w; explicit Derived2(int x) : Base2(x), w(x + 1) {} };
 void rethrow_as_base(Base2& r) { throw r; }
+// ... and of a trivially copyable class at a non-zero offset in it, whose
+// copy is its bits: the base subobject's, not the complete object's.
+struct Pad3 { long x; };
+struct Base3 { int v; };
+struct Derived3 : Pad3, Base3 { int w; };
+void throw_base3(Base3& r) { throw r; }
+// An aggregate whose member is a trivially copyable class read from an
+// lvalue (no producer: a copy of its bits).
+struct Pt { int a; int b; };
+struct Q3 { Pt p; int k; ~Q3() {} };
 
 int main() {
     try { throw List(3); }                        // a prvalue operand
@@ -69,6 +79,13 @@ int main() {
     } catch (const List& e) {
         if (!e.linked() || e.sum() != 10) return 54;
     }
+    Derived3 d3;
+    d3.x = 1; d3.v = 9; d3.w = 10;
+    try { throw_base3(d3); }
+    catch (const Base3& b) { if (b.v != 9) return 58; }
+    Pt pt{3, 4};
+    try { throw Q3{pt, 5}; }
+    catch (const Q3& q) { if (q.p.a != 3 || q.p.b != 4 || q.k != 5) return 59; }
     Derived2 d2(8);
     try { rethrow_as_base(d2); }                  // a Base2 copy of a Derived2
     catch (const Base2& b) { if (b.self != &b || b.v != 8) return 57; }
