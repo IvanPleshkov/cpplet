@@ -8,6 +8,7 @@
 #include "semantics/declaration.h"
 #include "semantics/fold_constants.h"
 #include "semantics/scope.h"
+#include "semantics/scope_builder.h"
 #include "text_format.h"
 
 #include <algorithm>
@@ -240,6 +241,13 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                 if (fname.find("::") != std::string::npos) {
                     self_qualified = true;
                 }
+            }
+            if (fname.empty() && nn.kind == NodeKind::OperatorName) {
+                // OperatorName carries no identifier text. Its registered
+                // declaration provides the same stable name as lookup,
+                // including a closure's operator() (#2254).
+                fname = fs->owning_decl ? std::string(fs->owning_decl->name)
+                    : std::string(simple_operator_name_text(nn));
             }
             if (!fname.empty()) {
                 std::vector<std::string_view> fowners;

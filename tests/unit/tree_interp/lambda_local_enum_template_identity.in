@@ -1,0 +1,3 @@
+template<class T> int cnt() { static int n = 0; return ++n; }
+template<class T> int lam() { auto l = [] { enum Z { z }; return cnt<Z>(); }; return l(); }
+int main() { if (lam<int>() != 1) return 50; if (lam<char>() != 1) return 51; if (lam<int>() != 2) return 52; return 42; }

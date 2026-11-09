@@ -5844,10 +5844,17 @@ bool lambda_depends_on_enclosing_template(
 // the template. The ONE primary closure would share one counter across
 // `S<int>` and `S<char>`. Read from the primary's own scopes
 // (scope_builder's `is_static_local`), not from the modifier spelling.
-bool lambda_declares_static_local(SymbolTable& st, const Node& primary_le) {
+bool lambda_has_instance_local_identity(SymbolTable& st, const Node& primary_le) {
     bool found = false;
     std::function<void(const Node&)> walk = [&](const Node& n) {
         if (found) return;
+        // Local classes and enumerations also have a distinct identity
+        // in each specialization, even in a captureless lambda whose
+        // body never mentions an enclosing template parameter (#2254).
+        if (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::EnumDecl) {
+            found = true;
+            return;
+        }
         if (Scope* s = st.scope_for(&n); s && s->ast_node == &n) {
             for (const auto& kv : s->by_name) {
                 for (const Declaration* d : kv.second) {
@@ -7104,7 +7111,7 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root,
                             st, *pattern, *primary, names);
                         if (lambda_depends_on_enclosing_template(
                                 *primary, pattern_nodes, names)
-                            || lambda_declares_static_local(st,
+                            || lambda_has_instance_local_identity(st,
                                                             *primary)) {
                             has_pack_shape = true;
                             sig_only = true;

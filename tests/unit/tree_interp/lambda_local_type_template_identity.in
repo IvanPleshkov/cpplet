@@ -1,0 +1,11 @@
+template<class T> int cnt() { static int n = 0; return ++n; }
+template<class T> int lam() {
+    auto l = [] { struct Z {}; return cnt<Z*>(); };
+    return l();
+}
+int main() {
+    int a = lam<int>();
+    int b = lam<char>();      // must be a fresh counter: b == 1
+    int c = lam<int>();
+    return (a == 1 && b == 1 && c == 2) ? 42 : 50;
+}
