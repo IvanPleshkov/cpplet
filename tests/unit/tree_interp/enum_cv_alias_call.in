@@ -1,0 +1,1 @@
+enum class E {a};using EE=const E;using EEE=EE;int f(EEE){return 42;}int f(...){return 50;}int main(){return f(E::a);}

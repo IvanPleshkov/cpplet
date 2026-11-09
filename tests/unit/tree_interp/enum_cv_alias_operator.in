@@ -1,0 +1,12 @@
+// alias chain with top-level const: using EE = const E; using EEE = EE;
+enum class E { a, b };
+using EE = const E;
+using EEE = EE;
+bool operator==(EEE x, EEE y) { return int(x) != int(y); }   // inverted
+int main() {
+  E x = E::a;
+  if (x == E::a) return 50;
+  if (!(x != E::a)) return 51;
+  if (!(E::b != x) == false) {}
+  return 42;
+}

@@ -1,0 +1,1 @@
+struct X {template<class U> int operator+(U) {return 42;} friend int operator+(const X&, int){return 50;}};int main(){X x;return x+1;}

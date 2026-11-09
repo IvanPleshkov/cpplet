@@ -3862,11 +3862,18 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // <A>::type` → `A::size_type` → `size_t` → `unsigned long`)
     // unroll without cycles. The peel is intentionally
     // conservative — it only progresses when `alias_target_type`
-    // returns a strictly different node kind / canonical
-    // spelling than the input.
+    // returns a different kind/spelling or the actual target of
+    // a pinned alias declaration.
     static thread_local int peel_depth = 0;
     auto progressed = [&st](const Node& before, const Node& after) {
         if (before.kind != after.kind) return true;
+        // An alias-to-alias hop can preserve canonical spelling while
+        // still exposing a cv/ref wrapper needed by conversion ranking.
+        // EEE -> EE -> const E must not stop just because both aliases
+        // already spell `const E`. The existing depth guard bounds cycles.
+        if (before.resolved_decl && before.resolved_decl->ast_node
+            && ast_helpers::alias_target_of(*before.resolved_decl->ast_node)
+                   == &after && &before != &after) return true;
         std::string s1, s2;
         spell_tid_canonical(before, s1, st.target_info());
         spell_tid_canonical(after, s2, st.target_info());
@@ -14589,7 +14596,21 @@ static const Declaration* better_free_operator_ranked(
         if (free_ranks[i] > member_ranks[i - 1]) return nullptr;
         if (free_ranks[i] < member_ranks[i - 1]) strictly_better = true;
     }
-    if (!strictly_better) return nullptr;
+    // Equal conversion sequences prefer an ordinary function to a
+    // specialization of a function template ([over.match.best.general]).
+    ObjectArg receiver;
+    const bool receiver_ties = expression_object_arg(*args[0], scope, receiver, &st)
+        && object_param_rank(member, receiver) == free_ranks[0];
+    // [over.ics.rank]/3.2.3 distinguishes rvalue-reference binding
+    // even when cv-adjustment gives the two sequences equal numbers.
+    const bool member_binds_rvalue_better = receiver.is_rvalue
+        && member_ref_qual(&member) == MemberRefQual::Rvalue && p0
+        && value_category::return_type_category(p0)
+               == value_category::OpCallCategory::LValue;
+    const bool free_wins_tie = receiver_ties && !member_binds_rvalue_better
+        && member.is_specialization && pick.concrete
+        && !pick.concrete->is_specialization;
+    if (!strictly_better && !free_wins_tie) return nullptr;
     if (pick.concrete) return pick.concrete;
     const Declaration* instance = materialise_pick(pick, st, registry, diagnostics);
     operand_type_memo_invalidate();
