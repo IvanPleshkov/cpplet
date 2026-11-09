@@ -2535,7 +2535,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 && nm_n.kind == NodeKind::NameRef) {
                 // A constrained placeholder NTTP constrains its deduced
                 // TYPE, not its value: C<decltype(V), written-args...>.
-                const Node& concept = *placeholder->children[0];
+                const Node& concept_node = *placeholder->children[0];
                 auto atom = synth_concept_id({}, nm_n.text, *p);
                 auto dtype = std::make_unique<Node>();
                 dtype->kind = NodeKind::DecltypeExpr;
@@ -2543,13 +2543,14 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 dtype->end_loc = nm_n.end_loc;
                 dtype->children.push_back(std::move(atom->children[1]->children[0]));
                 atom->children[1]->children[0] = std::move(dtype);
-                if (concept.kind == NodeKind::TemplateId
-                    && concept.children.size() == 2) {
-                    atom->children[0] = deep_copy(*concept.children[0]);
-                    for (const auto& arg : concept.children[1]->children)
+                if (concept_node.kind == NodeKind::TemplateId
+                    && concept_node.children.size() == 2) {
+                    atom->children[0] = deep_copy(*concept_node.children[0]);
+                    const Node& written_args = *concept_node.children[1];
+                    for (const auto& arg : written_args.children)
                         atom->children[1]->children.push_back(deep_copy(*arg));
                 } else {
-                    atom->children[0] = deep_copy(concept);
+                    atom->children[0] = deep_copy(concept_node);
                 }
                 // Synthesized constraints are outside the source tree
                 // walked by resolve_names, so retain the concept identity.
