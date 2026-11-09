@@ -8671,16 +8671,16 @@ private:
                             if (place_of_ptr(v, pointee_of(v.type), rp))
                                 v = load_from(rp, nullptr);
                         }
+                        // The operand of a byte class is read in its STATIC
+                        // type (a reference's pointee is loaded as that
+                        // type; a copy constructor the lowering emitted
+                        // yields it), so another class here is a lowering
+                        // the executor does not know: loud.
                         if (!v.type || v.type->kind != TypeKind::Struct
-                            || v.type->class_def != et->class_def) {
-                            // An operand of another (derived) class: the
-                            // static type's copy constructor below
-                            // ([except.throw]/3); a lent producer cannot
-                            // have been one.
-                            gmem().release(g);
-                            reg_ = std::move(v);
-                            goto throw_cell;
-                        }
+                            || v.type->class_def != et->class_def)
+                            boom("internal: a thrown " + render_type_or_unknown(et)
+                                 + " whose operand is a " + render_type_or_unknown(v.type)
+                                 + " (#2300 T7c-2c)");
                         store_object(et, g, v);   // the bytes it was built in
                         ExcObject* o = new_exception_object(Value{}, et);
                         o->at = g;
@@ -8690,7 +8690,6 @@ private:
                         ++uncaught_count_;
                         break;
                     }
-                throw_cell:
                     // #2300 T7c — the exception object is a host cell
                     // until T7d: a class value read from bytes is decoded.
                     if (needs_cells(reg_)) reg_ = cells_of(std::move(reg_));
