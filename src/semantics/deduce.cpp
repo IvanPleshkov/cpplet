@@ -35,6 +35,15 @@
 
 namespace {
 
+// A concrete type copied from an outer specialization can have the same
+// spelling as an inner template parameter. Its declaration identity wins
+// over the spelling-based set used for unbound parameter patterns.
+bool deducible_parameter_name(const Node& n,
+        const std::unordered_set<std::string_view>& names) {
+    return n.kind == NodeKind::NameRef && names.count(n.text)
+        && (!n.resolved_decl || n.resolved_decl->kind == DeclKind::TemplateParam);
+}
+
 // #2031 — the ArgList of the member call whose callee `infer_type`'s
 // MemberAccess arm is typing RIGHT NOW (set by the CallExpr arm for the
 // duration of that one nested call, cleared for everything it reaches
@@ -407,8 +416,7 @@ ReferenceParamKind classify_reference_param(
         }
         if (inner->kind == NodeKind::NameRef
             || inner->kind == NodeKind::QualifiedName) {
-            if (inner->kind == NodeKind::NameRef && !inner->text.empty()
-                && type_param_names.count(inner->text)) {
+            if (deducible_parameter_name(*inner, type_param_names)) {
                 if (cv) return ReferenceParamKind::RValue;
                 if (fwd_param) *fwd_param = inner;
                 return ReferenceParamKind::Forwarding;
@@ -7813,7 +7821,7 @@ bool qualified_pattern_is_dependent(
     const Node& n,
     const std::unordered_set<std::string_view>& type_param_names) {
     if (n.is_dependent) return true;
-    if (n.kind == NodeKind::NameRef && type_param_names.count(n.text)) {
+    if (deducible_parameter_name(n, type_param_names)) {
         return true;
     }
     for (const auto& c : n.children) {
@@ -7916,8 +7924,7 @@ bool deduce_pattern(const Node& pattern,
     }
     // Bare-T: pattern is a NameRef whose text names a template type-
     // parameter. Record (or consistency-check) against `arg`.
-    if (pattern.kind == NodeKind::NameRef
-        && type_param_names.count(pattern.text)) {
+    if (deducible_parameter_name(pattern, type_param_names)) {
         auto it = mapping.find(pattern.text);
         if (it == mapping.end()) {
             // [temp.deduct.call]/4: function-to-pointer decay applies
@@ -8112,8 +8119,7 @@ bool deduce_pattern(const Node& pattern,
         // Size slot (optional in source; required for size deduction).
         if (pattern.children.size() < 2) return true;
         const Node& size_pattern = *pattern.children[1];
-        if (size_pattern.kind == NodeKind::NameRef
-            && type_param_names.count(size_pattern.text)) {
+        if (deducible_parameter_name(size_pattern, type_param_names)) {
             if (arg.children.size() < 2) return false;
             const Node& size_arg = *arg.children[1];
             // In strict partial-spec mode the arg's size slot may be a
@@ -8252,8 +8258,7 @@ bool deduce_pattern(const Node& pattern,
             && arg.keyword_id == KeywordId::Const
             && !arg.children.empty()) {
             const Node* referent = pattern.children[0].get();
-            if (referent && referent->kind == NodeKind::NameRef
-                && type_param_names.count(referent->text)) {
+            if (referent && deducible_parameter_name(*referent, type_param_names)) {
                 return deduce_pattern(*referent, arg,
                                        type_param_names, mapping, owned_storage, ti,
                                        arg_is_lvalue, strict_partial_spec,
@@ -8589,9 +8594,7 @@ bool deduce_pattern(const Node& pattern,
         // `type_param_names` (the per-call path does; partial
         // ordering deliberately doesn't). #683.
         const bool head_is_template_param =
-            pattern.children[0]->kind == NodeKind::NameRef
-            && !p_name.empty()
-            && type_param_names.count(p_name) != 0;
+            deducible_parameter_name(*pattern.children[0], type_param_names);
         // The argument whose list the positional deduction below reads:
         // the arg itself, or — under a template-template parameter
         // head — its DEFAULT-COMPLETED copy.
@@ -8805,8 +8808,7 @@ bool deduce_pattern(const Node& pattern,
                 && primary_params->children[k]
                 && semantics::nttp_identity_of_param(*primary_params->children[k])
                        == semantics::NttpIdentity::Value
-                && !(pp->kind == NodeKind::NameRef
-                     && type_param_names.count(pp->text))) {
+                && !(deducible_parameter_name(*pp, type_param_names))) {
                 auto sub = pack_mapping ? substitute(*pp, mapping, *pack_mapping, ti)
                                         : substitute(*pp, mapping, ti);
                 if (sub.ok && sub.tree) {
@@ -9091,8 +9093,7 @@ bool deduce_from_derived_base(
         return false;
     }
     // A template-parameter head (`C<T>`, #683) has no class to walk to.
-    if (pattern.children[0]->kind == NodeKind::NameRef
-        && type_param_names.count(pattern.children[0]->text) != 0) {
+    if (deducible_parameter_name(*pattern.children[0], type_param_names)) {
         return false;
     }
     const Declaration* p_prim = class_template_primary(*pattern.children[0]);
@@ -9729,8 +9730,7 @@ bool deduce_template_args(const Node& template_decl,
         // the parameter's type tree whose text names a deducible
         // template parameter keeps the position in deduction.
         auto walk = [&](auto&& self, const Node& n) -> bool {
-            if (n.kind == NodeKind::NameRef
-                && type_param_names.count(n.text)) return true;
+            if (deducible_parameter_name(n, type_param_names)) return true;
             for (const auto& c : n.children) {
                 if (c && self(self, *c)) return true;
             }
@@ -9765,7 +9765,7 @@ bool deduce_template_args(const Node& template_decl,
     auto remember_names = [&](auto&& self, const Node& n,
                               std::unordered_set<std::string_view>& names) -> void {
         if (!has_braced_argument || !braced_non_deduced_failure) return;
-        if (n.kind == NodeKind::NameRef && type_param_names.count(n.text))
+        if (deducible_parameter_name(n, type_param_names))
             names.insert(n.text);
         for (const auto& child : n.children) if (child) self(self, *child, names);
     };
@@ -9833,8 +9833,7 @@ bool deduce_template_args(const Node& template_decl,
         if (!element) {
             // Only the known bare-T shape is a diagnostic proof. A
             // failed alias/array/pattern lookup may be a modelling gap.
-            if (core && core->kind == NodeKind::NameRef
-                && type_param_names.count(core->text))
+            if (core && deducible_parameter_name(*core, type_param_names))
                 non_deduced_list_names.insert(core->text);
             else
                 remember_names(remember_names, parameter, other_deduction_names);

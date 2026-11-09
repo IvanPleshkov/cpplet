@@ -1,0 +1,6 @@
+#include <vector>
+struct T { int v = 3; };
+int main() {
+  std::vector<T*> vp; T t; vp.push_back(&t);
+  return vp[0]->v + 39;
+}

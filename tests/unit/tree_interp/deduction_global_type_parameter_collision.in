@@ -1,0 +1,7 @@
+struct T{};
+namespace n{
+template<class T> struct A{};
+template<class A> struct Tr{template<class T,class U> static int f(A&,T*,U&&){return 42;}};
+template<class T,class Alloc=A<T>> struct V{Alloc a;T x;int push(T v){return Tr<Alloc>::f(a,&x,static_cast<T&&>(v));}};
+}
+int main(){T t;n::V<T*> v;return v.push(&t);}
