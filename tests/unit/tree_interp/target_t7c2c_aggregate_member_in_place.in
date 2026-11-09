@@ -40,6 +40,8 @@ struct WithDefault { int x; List l = mk(5); };
 
 Holder mkh() { return Holder{mk(4), 7}; }      // a returned aggregate prvalue
 Holder mkb() { return {mk(3), 1}; }            // the braced return
+WithDefault mkwd() { return WithDefault{3}; } // its default member, returned
+int takewd(WithDefault w) { return w.l.linked() ? w.l.sum() : -1; }
 Holder g_from_call = mkh();                    // namespace scope, from a call
 Holder g_braced{mk(2), 2};                     // namespace scope, braced
 
@@ -69,6 +71,13 @@ int main() {
 
     WithDefault w{1};                          // the default member initializer
     if (!w.l.linked() || w.l.sum() != 15) return 58;
+
+    WithDefault* pw = new WithDefault{2};        // ... in a new-expression
+    if (!pw->l.linked() || pw->l.sum() != 15) return 61;
+    delete pw;
+    WithDefault rw = mkwd();
+    if (!rw.l.linked() || rw.l.sum() != 15) return 62;
+    if (takewd(WithDefault{4}) != 15) return 63; // ... as a by-value argument
 
     if (!g_from_call.l.linked() || g_from_call.l.sum() != 10) return 59;
     if (!g_braced.l.linked() || g_braced.l.sum() != 3) return 60;

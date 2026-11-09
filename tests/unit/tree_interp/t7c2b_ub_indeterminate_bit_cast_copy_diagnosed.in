@@ -1,0 +1,11 @@
+// #2300 T7c-2b review r1 — a bit cast of an indeterminate `unsigned char`
+// to `unsigned char` is a COPY ([bit.cast]/2: the smallest object holding
+// the bits is an unsigned ordinary character): its result stays
+// indeterminate, so the comparison after it is the use that is undefined.
+// cpplet: the trap at `==` (exit 1); a bit cast that made the copy
+// determinate would return 50.
+int main() {
+    unsigned char a;
+    unsigned char b = __builtin_bit_cast(unsigned char, a);
+    return b == 0 ? 50 : 51;
+}
