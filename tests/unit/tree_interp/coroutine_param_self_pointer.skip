@@ -1,0 +1,1 @@
+#2095 — a coroutine's by-value class parameter is copied into the frame bitwise; its copy constructor never runs there (cpplet 51, g++/clang 42). Delete this file with the fix.

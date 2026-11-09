@@ -6832,10 +6832,6 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
                                 ? cls->field_origin[i] : nullptr;
             if (!origin) continue;
             if (origin == cls) {
-                // [except.ctor]/3, like [class.dtor]/13: non-variant
-                // members only.
-                if (i < cls->field_union_rep.size() && cls->field_union_rep[i] >= 0)
-                    continue;
                 TypePtr ft = cls->fields[i].type;
                 if (!ft || ft->kind != TypeKind::Struct
                     || !ft->class_def) continue;
@@ -6888,6 +6884,30 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
         // Where each subobject becomes constructed, as an index INTO
         // the statement list (the boundary sits just after it).
         const std::size_t nstmt = target->children.size();
+        // [except.ctor]/3 destroys every subobject whose initialization
+        // COMPLETED. A non-variant member without a mem-initializer is
+        // still default-initialized (its boundary is where the scan
+        // stands); a VARIANT member without one is not initialized at all
+        // — only the member the constructor names is (#2300 T7c-2c review
+        // r2, R2-2: `union { S s; int i; }` with `: i(0)` never builds `s`,
+        // with `: s(1)` it does and `~S` must run).
+        {
+            std::vector<Sub> kept;
+            for (const Sub& sb : subs) {
+                const bool variant = !sb.base && sb.slot < cls->field_union_rep.size()
+                                     && cls->field_union_rep[sb.slot] >= 0;
+                bool named = !variant;
+                for (std::size_t j = 0; !named && j < nstmt; ++j) {
+                    const IrNode* s = target->children[j].get();
+                    if (s && s->ctor_inits_slot >= 0
+                        && static_cast<std::size_t>(s->ctor_inits_slot) == sb.slot)
+                        named = true;
+                }
+                if (named) kept.push_back(sb);
+            }
+            subs.swap(kept);
+        }
+        if (subs.empty()) continue;
         std::vector<std::size_t> cut(subs.size(), 0);
         std::size_t scan = 0;
         for (std::size_t k = 0; k < subs.size(); ++k) {

@@ -1,0 +1,23 @@
+// #2300 T7c-2c review r2 (R2-3) — [expr.new]/26 for an aggregate
+// new-expression: its storage is allocated before the initializer
+// ([expr.new]/19), the first element is built in it, then the second
+// element's initializer throws. The storage is deallocated (and the first
+// element destroyed, [dcl.init.aggr]/9 — #2074's family keeps that part
+// open), so the pointer the first element's constructor published dangles:
+// reading through it is undefined (ASan: heap-use-after-free). cpplet: a
+// use-after-free trap (exit 1) — before the fix the storage leaked and the
+// read returned 50.
+struct R {
+    int v;
+    R() : v(7) { last = this; }
+    R(const R& o) : v(o.v) { last = this; }
+    ~R() {}
+    static R* last;
+};
+R* R::last = nullptr;
+int f(bool t) { if (t) throw 1; return 2; }
+struct A { R r; int k; };
+int main() {
+    try { A* a = new A{R(), f(true)}; (void)a; } catch (int) {}
+    return R::last->v == 7 ? 50 : 51;
+}

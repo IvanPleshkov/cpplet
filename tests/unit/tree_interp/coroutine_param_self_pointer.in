@@ -1,0 +1,42 @@
+// #2095 (#2300 T7c-2c review r2) — a coroutine's by-value parameter is a
+// copy-initialised frame member ([dcl.fct.def.coroutine]/13): the class's
+// copy constructor runs with `this` = the frame's copy, so `t.self == &t`
+// inside the body. cpplet copies the parameter into the frame bitwise
+// (#1005's plain assignment), so `self` names the caller's temporary — a
+// silent wrong answer (51; g++ / clang 42). Skipped until #2095 closes:
+// delete the .skip with the fix.
+#include <coroutine>
+struct T {
+    T* self; int v;
+    T(int x) : self(this), v(x) {}
+    T(const T& o) : self(this), v(o.v) {}
+    ~T() {}
+};
+struct Gen {
+    struct promise_type {
+        int cur = 0;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+Gen g1(T t) { co_yield t.v; }
+Gen g2(T t) { co_yield t.self == &t ? 1 : 2; }
+int main() {
+    {
+        Gen g = g1(T(7));
+        g.h.resume();
+        if (g.h.promise().cur != 7) return 50;
+    }
+    {
+        Gen g = g2(T(7));
+        g.h.resume();
+        if (g.h.promise().cur != 1) return 51;
+    }
+    return 42;
+}

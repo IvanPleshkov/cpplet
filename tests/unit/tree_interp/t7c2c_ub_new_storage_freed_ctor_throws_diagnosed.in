@@ -1,0 +1,16 @@
+// #2300 T7c-2c review r2 (R2-3) — [expr.new]/26: when the initialization
+// of a new-expression's object exits by an exception, the storage is
+// deallocated. A pointer the constructor published into it is dangling
+// after the throw, so reading through it is undefined (ASan:
+// heap-use-after-free). cpplet: a use-after-free trap (exit 1) — before the
+// fix the storage leaked and the read returned 50.
+struct U {
+    int v;
+    explicit U(int x) : v(x) { last = this; if (x) throw 1; }
+    static U* last;
+};
+U* U::last = nullptr;
+int main() {
+    try { U* p = new U(7); (void)p; } catch (int) {}
+    return U::last->v == 7 ? 50 : 51;
+}

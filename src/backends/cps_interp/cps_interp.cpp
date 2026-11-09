@@ -6464,8 +6464,12 @@ private:
     // (mode 4): args are children[baseIdx..], `this` = base. On the last
     // arg, enter the ctor and finish by yielding `result` (block base or
     // placement ptr).
+    // `owns_alloc` (#2300 T7c-2c review r2, R2-3): `byte_at` is the
+    // new-expression's own allocation (not a placement's storage), freed if
+    // an argument or the constructor exits by an exception ([expr.new]/26).
     void start_new_ctor(const IrNode& n, Value* base, Value* this_target,
-                        std::size_t baseIdx, const GuestAddr* byte_at = nullptr) {
+                        std::size_t baseIdx, const GuestAddr* byte_at = nullptr,
+                        bool owns_alloc = false) {
         // #1102 — a DECLARED-ONLY ctor (a `CtorDecl` with no body, not
         // `= default` in either spelling, not deleted) can only get here
         // through a lowering route that bypassed the #1095/#1106
@@ -6491,6 +6495,7 @@ private:
                 Ctrl fin = mk(Ctrl::KNewFinish); fin.place.slot = base;
                 if (byte_at) fin.place.set_bytes(*byte_at, nullptr);
                 fin.type = n.type;
+                fin.flag = owns_alloc && byte_at;
                 push(std::move(fin));
                 enter_function(*n.callee, args);
             } else {
@@ -6501,6 +6506,7 @@ private:
         Ctrl k = mk(Ctrl::KNewCtorArg); k.node = &n; k.idx = baseIdx;
         k.base_idx = baseIdx; k.place.slot = base;
         if (byte_at) k.place.set_bytes(*byte_at, nullptr);
+        k.flag = owns_alloc && byte_at;
         // stash this_target in held.payload as a Value* so KNewFinish/enter
         // can target it (placement reuses an existing slot). #2300 T7c — a
         // byte object (no cell) stashes its address.
@@ -7653,6 +7659,7 @@ private:
                         Ctrl k = mk(Ctrl::KNewCtorArg); k.node = c.node;
                         k.idx = c.idx + 1; k.base_idx = c.base_idx;
                         k.place = c.place; k.held = c.held;
+                        k.flag = c.flag;   // owns the allocation (R2-3)
                         k.args = std::move(c.args);
                         push(std::move(k));
                         push(ev(construct_arg(*c.node, c.idx + 1)));
@@ -7668,6 +7675,7 @@ private:
                         for (auto& v : c.args) args.push_back(v);
                         Ctrl fin = mk(Ctrl::KNewFinish);
                         fin.place = c.place; fin.type = c.node->type;
+                        fin.flag = c.flag;   // owns the allocation (R2-3)
                         push(std::move(fin));
                         enter_function(*c.node->callee, args);
                     }
@@ -8664,10 +8672,15 @@ private:
                                 v = load_from(rp, nullptr);
                         }
                         if (!v.type || v.type->kind != TypeKind::Struct
-                            || v.type->class_def != et->class_def)
-                            boom("internal: the producer of a thrown " + render_type_or_unknown(et)
-                                 + " yielded a " + render_type_or_unknown(v.type)
-                                 + " (#2300 T7c-2c)");
+                            || v.type->class_def != et->class_def) {
+                            // An operand of another (derived) class: the
+                            // static type's copy constructor below
+                            // ([except.throw]/3); a lent producer cannot
+                            // have been one.
+                            gmem().release(g);
+                            reg_ = std::move(v);
+                            goto throw_cell;
+                        }
                         store_object(et, g, v);   // the bytes it was built in
                         ExcObject* o = new_exception_object(Value{}, et);
                         o->at = g;
@@ -8677,6 +8690,7 @@ private:
                         ++uncaught_count_;
                         break;
                     }
+                throw_cell:
                     // #2300 T7c — the exception object is a host cell
                     // until T7d: a class value read from bytes is decoded.
                     if (needs_cells(reg_)) reg_ = cells_of(std::move(reg_));
@@ -8833,6 +8847,16 @@ private:
         // of its own: no exception object was made of it.
         if (c.tag == Ctrl::KThrow && is_gptr(c.held))
             gmem().release(std::get<GuestAddr>(c.held.payload));
+        // #2300 T7c-2c review r2 (R2-3) — [expr.new]/26: the storage a
+        // new-expression allocated before its initializer
+        // (`prealloc_new_result`) is deallocated when that initializer
+        // exits by an exception.
+        if (((c.tag == Ctrl::KNewAlloc && c.idx == 2) || c.tag == Ctrl::KNewCopy)
+            && is_gptr(c.held))
+            gmem().release(std::get<GuestAddr>(c.held.payload));
+        if ((c.tag == Ctrl::KNewCtorArg || c.tag == Ctrl::KNewFinish) && c.flag
+            && c.place.bytes)
+            gmem().release(c.place.gaddr());
         switch (c.tag) {
             case Ctrl::KVarBind: {
                 // [stmt.dcl]/4 (#651) — the initializer of a
@@ -9774,8 +9798,11 @@ private:
             // to) into a host cell.
             TypePtr et = k.type;
             while (et && et->kind == TypeKind::Reference) et = et->pointee;
-            if (et && et->kind == TypeKind::Struct && et->class_def && byte_repr(et)
-                && has_producer(n.children[0].get(), et)) {
+            // (Review r2, R2-1: for every byte class, not only one whose
+            // operand has a producer — an operand assembled from values is
+            // stored into the block too, never decoded into a cell around
+            // its members' images.)
+            if (et && et->kind == TypeKind::Struct && et->class_def && byte_repr(et)) {
                 const GuestAddr g = gmem().allocate(
                     static_cast<std::uint64_t>(type_byte_size(module_->target, et)),
                     static_cast<std::uint64_t>(type_byte_align(module_->target, et)),
@@ -10557,7 +10584,7 @@ private:
                                          n.callee && n.callee->body
                                              ? NsdmiMode::CtorOwned
                                              : NsdmiMode::Eager);
-                        start_new_ctor(n, nullptr, nullptr, 0, &g);
+                        start_new_ctor(n, nullptr, nullptr, 0, &g, /*owns_alloc=*/true);
                         return;
                     }
                     // #704 — a body-less callee means start_new_ctor
