@@ -1,0 +1,7 @@
+#include <concepts>
+namespace N { template<class T,class U> concept Same=__is_same(T,U); }
+template<std::integral auto V> int pick(int){return 42;}
+template<auto V> int pick(...){return 50;}
+template<N::Same<int> auto V=7> int exact(){return V;}
+template<std::integral auto... Vs> int pack(){return sizeof...(Vs);}
+int main(){if(pick<1>(0)!=42)return 50;if(pick<nullptr>(0)!=50)return 51;if(exact<>()!=7)return 52;if(pack<1,2,3>()!=3)return 53;return 42;}

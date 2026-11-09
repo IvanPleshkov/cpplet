@@ -4,6 +4,7 @@
 #include "parser/rule_helpers.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/deduce.h"
+#include "semantics/constraint.h"
 #include "semantics/default_args.h"
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
@@ -2523,6 +2524,47 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             if (p->children.size() < 2) continue;
             const Node& ty = *p->children[0];
             const Node& nm_n = *p->children[1];
+            const Node* placeholder = &ty;
+            while (placeholder && (placeholder->kind == NodeKind::QualifiedType
+                   || placeholder->kind == NodeKind::ReferenceType
+                   || placeholder->kind == NodeKind::PointerType)
+                   && !placeholder->children.empty())
+                placeholder = placeholder->children[0].get();
+            if (placeholder && placeholder->kind == NodeKind::ConstrainedAutoType
+                && !placeholder->children.empty() && placeholder->children[0]
+                && nm_n.kind == NodeKind::NameRef) {
+                // A constrained placeholder NTTP constrains its deduced
+                // TYPE, not its value: C<decltype(V), written-args...>.
+                const Node& concept = *placeholder->children[0];
+                auto atom = synth_concept_id({}, nm_n.text, *p);
+                auto dtype = std::make_unique<Node>();
+                dtype->kind = NodeKind::DecltypeExpr;
+                dtype->start_loc = nm_n.start_loc;
+                dtype->end_loc = nm_n.end_loc;
+                dtype->children.push_back(std::move(atom->children[1]->children[0]));
+                atom->children[1]->children[0] = std::move(dtype);
+                if (concept.kind == NodeKind::TemplateId
+                    && concept.children.size() == 2) {
+                    atom->children[0] = deep_copy(*concept.children[0]);
+                    for (const auto& arg : concept.children[1]->children)
+                        atom->children[1]->children.push_back(deep_copy(*arg));
+                } else {
+                    atom->children[0] = deep_copy(concept);
+                }
+                // Synthesized constraints are outside the source tree
+                // walked by resolve_names, so retain the concept identity.
+                atom->children[0]->resolved_decl =
+                    resolve_concept_id_decl(*atom, st, parent);
+                if (p->is_pack) {
+                    auto fold = std::make_unique<Node>();
+                    fold->kind = NodeKind::FoldExpr;
+                    fold->punct_id = PunctuatorId::LogicalAnd;
+                    fold->children.push_back(std::move(atom));
+                    atom = std::move(fold);
+                }
+                synth_atoms.push_back(std::move(atom));
+                continue;
+            }
             if (ty.kind != NodeKind::NameRef
                 || nm_n.kind != NodeKind::NameRef) continue;
             if (!find_concept_in_scope(ty.text, parent)) continue;

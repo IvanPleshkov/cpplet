@@ -1,0 +1,1 @@
+template<class T>concept No=false;template<No auto...N>int f(int){return 50;}template<auto...N>int f(...){return 42;}int main(){return f<1>(0);}

@@ -1,0 +1,8 @@
+#include <concepts>
+template<std::integral auto V, class U> int nv(U&&) { return V + (__is_lvalue_reference(U) ? 1 : 2); }
+int main() {
+  int i = 0;
+  if (nv<5>(i) != 6) return 50;
+  if (nv<5>(3) != 7) return 51;
+  return 42;
+}

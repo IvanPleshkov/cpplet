@@ -2315,6 +2315,17 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope) {
+    if (expr.kind == NodeKind::FoldExpr) {
+        // Expand through the same pack substitution as an ordinary fold,
+        // then evaluate its concept atoms and logical operators normally.
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
+        if (sub.ok && sub.tree && sub.tree->kind != NodeKind::FoldExpr) {
+            auto result = evaluate_constraint(*sub.tree, {}, {}, st, scope);
+            if (result.failed_at) result.failed_at = &expr;
+            return result;
+        }
+        return {true, nullptr, true};
+    }
     if (expr.kind == NodeKind::BoolLit) {
         const bool v = (expr.keyword_id == KeywordId::True);
         return {v, v ? nullptr : &expr};
