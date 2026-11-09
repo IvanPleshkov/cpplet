@@ -1,0 +1,58 @@
+// #2300 T7c-2c review r2 (R2-1) — the converted aggregate element of
+// `target_t7c2c_converted_element_in_place` through the positions that need
+// cpplet's std headers: `co_yield` and `co_return` of such an aggregate (the
+// promise's parameter is built from it), a std::string member converted from
+// a literal, and an exception object captured by std::exception_ptr and
+// rethrown. g++ and clang: 42.
+#include <coroutine>
+#include <exception>
+#include <string>
+struct M {
+    M* self; const char* p;
+    M(const char* s) : self(this), p(s) {}
+    M(const M& o) : self(this), p(o.p) {}
+    ~M() {}
+    bool ok(char c) const { return self == this && p[0] == c; }
+};
+struct D { int v; M m; };
+struct Plain { int v; std::string s; ~Plain() {} };
+
+struct Gen {
+    struct promise_type {
+        int cur = 0, fin = 0;   // the parameter's checks (its `self` is its own)
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(D d) { cur = d.m.ok('y') ? d.v : -1; return {}; }
+        void return_value(D d) { fin = d.m.ok('r') ? d.v : -1; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+D yd() { return D{1, "y"}; }
+D rd() { return D{2, "r"}; }
+Gen g() {
+    co_yield yd();          // (a braced operand of co_yield / co_return: #2436)
+    co_return rd();
+}
+
+int main() {
+    {
+        Gen x = g();
+        x.h.resume();
+        if (x.h.promise().cur != 1) return 50;
+        x.h.resume();
+        if (x.h.promise().fin != 2) return 51;
+    }
+    try { throw Plain{5, "q"}; }
+    catch (const Plain& p) { if (p.v != 5 || p.s != "q") return 52; }
+    try { throw Plain{6, "q"}; }
+    catch (Plain p) { if (p.v != 6 || p.s != "q") return 53; }
+    std::exception_ptr e;
+    try { throw D{7, "e"}; } catch (...) { e = std::current_exception(); }
+    try { std::rethrow_exception(e); }
+    catch (const D& d) { if (!d.m.ok('e') || d.v != 7) return 54; }
+    e = nullptr;
+    return 42;
+}

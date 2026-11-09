@@ -1579,6 +1579,22 @@ IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {
                 && node_ && node_->kind == IrKind::Construct
                 && node_->callee && node_->var_ref == slot_)
                 break;
+            // #2300 T7c-2c review r2 (R2-1) — the converting-constructor
+            // route's prvalue (`convert_arg_via_ctor`: `ExprBlock{ VarDecl
+            // slot; slot.T(args); slot }`) is the same object handed over:
+            // its tail becomes the ONE relocating read of the slot, so the
+            // consumer's store is that object (a lent destination builds
+            // it in place), never a bitwise image of a slot nobody owns.
+            if (slot_ && policy_ == SlotPolicy::ConsumerOwns
+                && !slot_->is_static && !slot_->is_thread_local
+                && node_ && node_->kind == IrKind::ExprBlock
+                && !node_->children.empty() && node_->children.back()
+                && node_->children.back()->kind == IrKind::VarRef
+                && node_->children.back()->var_ref == slot_) {
+                slot_->relocated_by_read = true;
+                node_->children.back() = lw.to_rvalue(std::move(node_->children.back()));
+                return std::move(node_);
+            }
             return lw.to_rvalue(std::move(node_));
         default:
             break;

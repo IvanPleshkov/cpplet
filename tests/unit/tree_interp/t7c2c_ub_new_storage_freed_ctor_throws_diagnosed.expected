@@ -1,0 +1,2 @@
+cpplet: cps-interp: read of a released allocation (use after free) (near 15:12)
+  #0 main called from <entry>

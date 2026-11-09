@@ -41,6 +41,12 @@ struct Base { int b; explicit Base(int k) : b(k) {} };
 // `Base` is NOT at offset 0: a handler of it binds the base subobject.
 struct Derived : First, Base { List l; Derived(int k) : First{0}, Base(k), l(k) {} };
 int arg(bool t) { if (t) throw 7; return 1; }
+// [except.throw]/3: the exception object has the operand's STATIC type,
+// copy-initialised from a derived object (review r2).
+struct Base2 { Base2* self; int v; explicit Base2(int x) : self(this), v(x) {}
+               Base2(const Base2& o) : self(this), v(o.v) {} ~Base2() {} };
+struct Derived2 : Base2 { int w; explicit Derived2(int x) : Base2(x), w(x + 1) {} };
+void rethrow_as_base(Base2& r) { throw r; }
 
 int main() {
     try { throw List(3); }                        // a prvalue operand
@@ -63,6 +69,9 @@ int main() {
     } catch (const List& e) {
         if (!e.linked() || e.sum() != 10) return 54;
     }
+    Derived2 d2(8);
+    try { rethrow_as_base(d2); }                  // a Base2 copy of a Derived2
+    catch (const Base2& b) { if (b.self != &b || b.v != 8) return 57; }
     try { throw List(arg(true)); }               // the operand itself throws
     catch (int i) { if (i != 7) return 55; }
     if (ctors != dtors) return 56;

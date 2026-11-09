@@ -4,7 +4,9 @@
 // know. cpplet ran `~S` on the member of every union whose destructor it
 // reached — on an inactive member (50), and a second time on one the
 // program had already destroyed itself (a double destruction: 51, or a
-// trap once the object's bytes are retired by its first destructor).
+// trap once the object's bytes are retired by its first destructor). A
+// constructor that throws, though, destroys a variant member it BUILT
+// ([except.ctor]/3).
 #include <new>
 int dtors = 0;
 struct S {
@@ -29,6 +31,13 @@ struct C {
     C() : first(1), i(0), t() {}
     ~C() {}
 };
+
+struct BuiltS {
+    union { S s; int i; };
+    BuiltS() : s(1) { throw 3; }
+    ~BuiltS() {}
+};
+union UThrows { S s; int i; UThrows() : s(2) { throw 4; } ~UThrows() {} };
 
 int main() {
     { U u; u.i = 3; }
@@ -57,10 +66,18 @@ int main() {
     }
     if (dtors != 1) return 54;           // by A's destructor, not twice
 
-    // [except.ctor]/3: a constructor that exits by an exception destroys
-    // the non-variant members it built — never a variant one.
+    // [except.ctor]/3 is not [class.dtor]/13: a constructor that exits by
+    // an exception destroys every subobject whose initialization COMPLETED
+    // — a variant member its mem-initializer built included (review r2,
+    // R2-2), never one it did not build.
     dtors = 0;
     try { C c; } catch (int) {}
-    if (dtors != 1) return 55;           // `first` only
+    if (dtors != 1) return 55;           // `first` only: `i` was the active one
+    dtors = 0;
+    try { BuiltS b; } catch (int) {}
+    if (dtors != 1) return 56;           // the anonymous union's `s`
+    dtors = 0;
+    try { UThrows u; } catch (int) {}
+    if (dtors != 1) return 57;           // a union's own `s`
     return 42;
 }

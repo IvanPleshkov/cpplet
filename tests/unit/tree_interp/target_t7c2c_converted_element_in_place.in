@@ -1,0 +1,47 @@
+// #2300 T7c-2c review r2 (R2-1) — an aggregate element initialised by an
+// IMPLICIT converting construction (`D{4, "y"}` with `M(const char*)`) is
+// copy-initialised from a prvalue `M("y")`, so the element is that
+// object's result object ([dcl.init.aggr]/4.2, [dcl.init]/17.6.1): `M`'s
+// constructor runs with `this` = the element. cpplet built it in a slot of
+// its own and copied it bitwise in every position, and a thrown aggregate
+// (`throw D{4, "y"}`) kept the element as an image inside a cell exception
+// object: "FieldAccess parent is not a struct value". The element is now
+// the slot's one relocating read, lent its address like any producer.
+struct M {
+    M* self; const char* p;
+    M(const char* s) : self(this), p(s) {}
+    M(const M& o) : self(this), p(o.p) {}
+    ~M() {}
+    bool ok(char c) const { return self == this && p[0] == c; }
+};
+struct D { int v; M m; };
+struct O { D d; int k; };
+D mk() { return D{1, "a"}; }
+D mkb() { return {2, "b"}; }
+D g{3, "c"};
+int take(D d) { return d.m.ok('t') ? d.v : -1; }
+
+int main() {
+    D d{4, "d"};
+    if (!d.m.ok('d') || d.v != 4) return 50;
+    D e = D{5, "e"};
+    if (!e.m.ok('e')) return 51;
+    D f = mk();
+    if (!f.m.ok('a')) return 52;
+    D h = mkb();
+    if (!h.m.ok('b')) return 53;
+    if (!g.m.ok('c')) return 54;
+    D* p = new D{6, "p"};
+    if (!p->m.ok('p')) return 55;
+    delete p;
+    D arr[2] = {{7, "x"}, {8, "y"}};
+    if (!arr[0].m.ok('x') || !arr[1].m.ok('y')) return 56;
+    O o{{9, "o"}, 1};
+    if (!o.d.m.ok('o')) return 57;
+    if (take(D{10, "t"}) != 10) return 58;
+    try { throw D{11, "z"}; }
+    catch (const D& x) { if (!x.m.ok('z') || x.v != 11) return 59; }
+    try { throw D{12, "w"}; }
+    catch (D x) { if (!x.m.ok('w') || x.v != 12) return 60; }
+    return 42;
+}
