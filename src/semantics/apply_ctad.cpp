@@ -21,6 +21,13 @@ namespace semantics {
 
 namespace {
 
+// CTAD precedes call materialization. Use the shared unevaluated call
+// ranker to obtain argument types, including calls such as std::move.
+NodePtr ctad_argument_type(const Node& arg, SymbolTable& st, const Scope* scope) {
+    UnevaluatedOperandScope typing(scope);
+    return infer_operand_type(arg, st, scope);
+}
+
 // Find the first child of `n` with the given kind.
 const Node* first_child_of_kind(const Node& n, NodeKind k) {
     for (const auto& c : n.children) {
@@ -587,7 +594,7 @@ NodePtr try_apply_guide(SymbolTable& st,
         // of parameter, so it goes through the SAME predicate instead
         // of a hand-rolled twin (#1191).
         NodePtr arg_type = undecayed_string_literal_arg(*arg, *gparam);
-        if (!arg_type) arg_type = infer_type(*arg, st, scope);
+        if (!arg_type) arg_type = ctad_argument_type(*arg, st, scope);
         if (!arg_type) return nullptr;
         owned.push_back(std::move(arg_type));
         if (!deduce_pattern_public(*gparam, *owned.back(),
@@ -604,7 +611,7 @@ NodePtr try_apply_guide(SymbolTable& st,
         for (const auto& c : args_holder.children) {
             if (!c) continue;
             if (cur >= k) {
-                NodePtr arg_type = infer_type(*c, st, scope);
+                NodePtr arg_type = ctad_argument_type(*c, st, scope);
                 if (!arg_type) return nullptr;
                 pack_elements.push_back(arg_type.get());
                 owned.push_back(std::move(arg_type));
@@ -717,7 +724,7 @@ NodePtr synth_init_list_type(SymbolTable& st, const Scope* scope,
                                const Node& args_holder) {
     for (const auto& c : args_holder.children) {
         if (!c) continue;
-        NodePtr elem_t = infer_type(*c, st, scope);
+        NodePtr elem_t = ctad_argument_type(*c, st, scope);
         if (!elem_t) return nullptr;
         auto head = std::make_unique<Node>();
         head->kind = NodeKind::NameRef;
@@ -993,7 +1000,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                     ++cur;
                 }
                 if (!arg) { ok = false; break; }
-                NodePtr arg_type = infer_type(*arg, st, scope);
+                NodePtr arg_type = ctad_argument_type(*arg, st, scope);
                 if (!arg_type) { ok = false; break; }
                 owned.push_back(std::move(arg_type));
                 if (!deduce_pattern_public(param_type, *owned.back(),
@@ -1037,7 +1044,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                         if (!c) continue;
                         if (cur >= k) {
                             NodePtr arg_type =
-                                infer_type(*c, st, scope);
+                                ctad_argument_type(*c, st, scope);
                             if (!arg_type) { ok = false; break; }
                             pack_elements.push_back(arg_type.get());
                             owned.push_back(std::move(arg_type));
@@ -1152,7 +1159,7 @@ NodePtr try_copy_deduction_candidate(SymbolTable& st, const Scope* scope,
         only_arg = c.get();
     }
     if (!only_arg) return nullptr;
-    NodePtr arg_type = infer_type(*only_arg, st, scope);
+    NodePtr arg_type = ctad_argument_type(*only_arg, st, scope);
     if (!arg_type) return nullptr;
     // `const Box<int>&` still names the same specialisation — the
     // candidate takes its parameter by value, so peel top-level cv /
@@ -1286,7 +1293,7 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
             ++cur;
         }
         if (!arg) return nullptr;
-        NodePtr arg_type = infer_type(*arg, st, scope);
+        NodePtr arg_type = ctad_argument_type(*arg, st, scope);
         if (!arg_type) return nullptr;
         owned.push_back(std::move(arg_type));
         if (!deduce_pattern_public(*ft, *owned.back(),
@@ -1480,7 +1487,7 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
         std::string_view tparam, nparam;
         if (!match_array_shape(*d, tparam, nparam)) return nullptr;
         if (!args_holder.children[0]) return nullptr;
-        NodePtr t_arg = infer_type(*args_holder.children[0], st, scope);
+        NodePtr t_arg = ctad_argument_type(*args_holder.children[0], st, scope);
         if (!t_arg) return nullptr;
         auto n_arg = std::make_unique<Node>();
         n_arg->kind = NodeKind::IntegerLit;

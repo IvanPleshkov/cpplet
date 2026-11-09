@@ -1,0 +1,2 @@
+#include <utility>
+template<class T>struct V{T x;};template<class...T>struct B{int n;B(T...):n(42){}};int main(){V<int>v{};B b(std::move(v));return b.n;}

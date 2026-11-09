@@ -1,0 +1,11 @@
+#include <utility>
+template<class T> struct Vec { T x; };
+template<class T> struct Box { int n; Box(Vec<T>&& v) : n((int)sizeof(T)) {} };
+int main() {
+  Vec<int> w{};
+  Box b(static_cast<Vec<int>&&>(w));
+  if (b.n != 4) return 50;
+  Box b2(std::move(w));
+  if (b2.n != 4) return 51;
+  return 42;
+}
