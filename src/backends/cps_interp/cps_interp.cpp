@@ -4982,6 +4982,22 @@ private:
                         ft = e->class_ref->fields[static_cast<std::size_t>(slots[k])].type;
                     if (ft && has_producer(construct_arg(*e, k), ft)) return true;
                 }
+                // A member the list leaves to its default member
+                // initializer (`assemble_construct`'s own_init) is a
+                // producer's result object too.
+                if (const Class* c = e->class_ref) {
+                    std::vector<bool> taken(c->fields.size(), false);
+                    for (int sl : slots)
+                        if (sl >= 0 && static_cast<std::size_t>(sl) < taken.size())
+                            taken[static_cast<std::size_t>(sl)] = true;
+                    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                        if (taken[i] || i >= c->field_init_ir.size() || !c->field_init_ir[i]
+                            || i >= c->field_origin.size() || c->field_origin[i] != c)
+                            continue;
+                        if (has_producer(c->field_init_ir[i].get(), c->fields[i].type))
+                            return true;
+                    }
+                }
                 return false;
             }
             return e->kind == IrKind::Construct && e->callee && e->var_ref
@@ -5354,7 +5370,11 @@ private:
                         *own_init, cls->field_init_this,
                         cls->field_init_this ? &v : nullptr, nullptr,
                         res_at, cls->fields[i].type);
-                    fields.push_back(cells_of(std::move(fv)));
+                    // A byte class's list is encoded whole by its store
+                    // (below), which checks a producer's object lands
+                    // where it was built; only a cell's members are cells.
+                    if (byte_repr(n.type)) fields.push_back(std::move(fv));
+                    else fields.push_back(cells_of(std::move(fv)));
                 } else {
                     fields.push_back(default_value(cls->fields[i].type));
                 }
