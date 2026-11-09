@@ -1,0 +1,19 @@
+// Promotions beat conversions; identity beats every conversion.
+// There is no signedness preference between two Conversion-rank sequences.
+int pick_short(int) { return 1; }
+int pick_short(unsigned int) { return 2; }
+int pick_long(long) { return 4; }
+int pick_long(unsigned long) { return 8; }
+int pick_uvar(int) { return 16; }
+int pick_uvar(unsigned int) { return 32; }
+int main() {
+    short s = 7;
+    unsigned short us = 7;
+    long n = 13;
+    unsigned int u = 5;
+    if (pick_short(s) != 1) return 50;
+    if (pick_short(us) != 1) return 51;
+    if (pick_long(n) != 4) return 52;
+    if (pick_uvar(u) != 32) return 53;
+    return 42;
+}

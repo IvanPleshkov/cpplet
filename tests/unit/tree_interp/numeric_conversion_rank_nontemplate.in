@@ -1,0 +1,3 @@
+int g(double) { return 42; }
+template<class T = void> int g(long) { return 50; }
+int main() { return g(1); }

@@ -1467,9 +1467,8 @@ static const Node* param_type_at_node(const Node& d, int i) {
 //
 //   rank 0  : exact structural match (`int` vs `int`).
 //   rank 1  : cv-qualification adjustment (`int` ↔ `const int`).
-//   rank 2  : integer / floating *promotion* — widening within the
-//             same numeric family (`char → int`, `int → long`,
-//             `float → double`). Lossless.
+//   rank 2  : integer / floating promotion (`char → int`,
+//             `float → double`). Other widenings are conversions.
 //   rank 3  : numeric *conversion* — any other inter-numeric pair
 //             (narrowing within a family, or any int↔float crossing).
 //   rank 4  : user-defined conversion via `operator T()` on the
@@ -1481,7 +1480,7 @@ static const Node* param_type_at_node(const Node& d, int i) {
 // lvalue transformations); we don't need that fidelity yet.
 // Ranks are scaled by 10 so each major step can carry a small
 // 0..9 sub-rank offset used for tie-breaks per [over.ics.rank] —
-// e.g. sign-preserving integer conversion beats sign-changing.
+// e.g. pointer-to-bool conversion loses to other pointer conversions.
 // The picker sums ranks across arg positions; the scaling keeps
 // cross-band comparisons stable (any sub-rank fits inside one
 // band's width).
@@ -1498,15 +1497,10 @@ constexpr int kRankUserConversion = 40;
 constexpr int kRankEllipsis       = 50;
 constexpr int kRankIncompat       = -1;
 
-// Sub-rank offsets within `kRankConversion`. Per [conv.rank] and
-// the standard's "promotion is better than conversion" + sign-
-// preservation tie-break, plus [over.ics.rank]/3.3 boolean-
-// conversion penalty.
-constexpr int kSubConvSignPreserving = 0;  // `int → long`
-constexpr int kSubConvSignChanging   = 1;  // `int → unsigned`
-constexpr int kSubConvCrossFamily    = 2;  // `int → float`
+// Sub-ranks for the pointer-conversion tie-breaks of [over.ics.rank].
+// Arithmetic conversions have no signedness or numeric-family preference.
 constexpr int kSubConvPointerToVoid  = 3;  // `T* → void*`
-constexpr int kSubConvBoolean        = 4;  // `T* / numeric → bool`
+constexpr int kSubConvBoolean        = 4;  // `T* / member pointer → bool`
 
 // [over.ics.rank]/3.2.6 — two conversion sequences that are
 // indistinguishable except for the cv-qualification of the type the
@@ -1518,7 +1512,7 @@ constexpr int kSubConvBoolean        = 4;  // `T* / numeric → bool`
 // and DECLARATION ORDER decided the call (#1442). One tick inside the
 // Conversion band — it never combines with the numeric sub-ranks above
 // (a class argument is not an arithmetic one), so its sharing a value
-// with `kSubConvSignChanging` cannot make two different conversions
+// with another conversion sub-rank cannot make two different conversions
 // compare equal. Charged once per EXTRA qualifier, so the widest value
 // it can reach is 2 (`const volatile`) — still inside the band.
 constexpr int kSubConvMoreCvQualifiedReferent = 1;
@@ -1543,19 +1537,9 @@ constexpr int kSubCvFnPtrDropNoexcept = 1;
 // True iff `t` is an integer builtin: every kind the ONE mapping
 // (`semantics::int_kind_of`, builtin_kinds.h) names — bool, the character
 // types (`wchar_t`, `char8_t`, `char16_t`, `char32_t` included: T2,
-// #2300), short, int, long, long long. Float / Double return false. Used
-// by the preserved-sign rank tie-break.
+// #2300), short, int, long, long long. Float / Double return false.
 bool is_integer_builtin(const Node& t) {
     return semantics::int_kind_of(t).has_value();
-}
-
-// True iff `t` is an unsigned integer builtin — the TARGET's signedness
-// of its kind, so plain `char` and `wchar_t` answer what the target says
-// (both signed on x86) instead of a table here.
-bool is_unsigned_int(const Node& t, const target::TargetInfo& ti) {
-    const std::optional<target::IntKind> k = semantics::int_kind_of(t);
-    if (!k) return false;
-    return !semantics::int_is_signed(*k, ti);
 }
 
 bool is_numeric_builtin(const Node& t) {
@@ -4921,16 +4905,13 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         && a.keyword_id == KeywordId::Nullptr
         && (p.kind == NodeKind::PointerType
              || p.kind == NodeKind::MemberPointerType)) {
-        return kRankConversion + kSubConvSignPreserving;
+        return kRankConversion;
     }
-    // `T* → bool` and any-numeric → bool per [conv.bool]. Ranked as
-    // the worst sub-band of Conversion — [over.ics.rank]/3.3
-    // explicitly says a sequence ending in boolean conversion is
-    // worse than one that doesn't.
+    // Only pointer / member-pointer to bool has the boolean-conversion
+    // penalty. Arithmetic-to-bool ties other arithmetic conversions.
     if (is_bool_builtin(p)
         && (a.kind == NodeKind::PointerType
-             || a.kind == NodeKind::MemberPointerType
-             || (is_numeric_builtin(a) && !is_bool_builtin(a)))) {
+             || a.kind == NodeKind::MemberPointerType)) {
         return kRankConversion + kSubConvBoolean;
     }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
@@ -5020,27 +5001,10 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (is_integral_promotion(a, p, st.target_info()) || is_floating_promotion(a, p)) {
             return kRankPromotion;
         }
-        // Sub-rank within `kRankConversion`:
-        //  * integer ↔ integer where signedness is preserved →
-        //    `kSubConvSignPreserving` (the "best" sub-band).
-        //  * integer ↔ integer where signedness changes →
-        //    `kSubConvSignChanging` — one tick worse, breaking
-        //    ties against the sign-preserving alternative
-        //    ([conv.rank] preserved-sign rule).
-        //  * crossing the int↔float family → `kSubConvCrossFamily`,
-        //    the worst sub-band — preferred only as a last resort
-        //    over a UDC.
-        const bool a_int = is_integer_builtin(a);
-        const bool p_int = is_integer_builtin(p);
-        if (a_int && p_int) {
-            const bool a_unsigned = is_unsigned_int(a, st.target_info());
-            const bool p_unsigned = is_unsigned_int(p, st.target_info());
-            const int sub = (a_unsigned == p_unsigned)
-                ? kSubConvSignPreserving
-                : kSubConvSignChanging;
-            return kRankConversion + sub;
-        }
-        return kRankConversion + kSubConvCrossFamily;
+        // [over.ics.rank]: int -> long, unsigned long, double and bool
+        // are all Conversion rank. Their destination widths, signs or
+        // numeric families do not order otherwise indistinguishable ICSs.
+        return kRankConversion;
     }
     // User-defined conversion. Suppressed when we're already inside
     // a UDC computation (no chains of user conversions allowed —

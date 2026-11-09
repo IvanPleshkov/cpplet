@@ -1,0 +1,21 @@
+struct O {
+    int a(long) const { return 50; }
+    int a(double) { return 42; }
+    int b(long) const { return 51; }
+    int b(unsigned long) { return 42; }
+    int c(long) const { return 52; }
+    int c(bool) { return 42; }
+    int p(int) { return 42; }
+    int p(long) { return 53; }
+    int f(double) { return 42; }
+    int f(long double) { return 54; }
+};
+int main() {
+    O o;
+    if (o.a(1) != 42) return 50;
+    if (o.b(1) != 42) return 51;
+    if (o.c(1) != 42) return 52;
+    if (o.p(char(1)) != 42) return 53;
+    if (o.f(float(1)) != 42) return 54;
+    return 42;
+}
