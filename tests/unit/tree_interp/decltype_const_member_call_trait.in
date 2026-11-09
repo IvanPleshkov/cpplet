@@ -1,0 +1,12 @@
+// cpplet (prefix and w104): static_assert cannot be evaluated —
+// Placeholder "call target unresolved: __is_same (2 args: <DecltypeExpr>, std::reverse_iterator<...>)".
+// clang: compiles, 42.
+#include <vector>
+#include <type_traits>
+struct N { std::vector<int> children; };
+int main() {
+    N n;
+    const N& cn = n;
+    static_assert(std::is_same_v<decltype(cn.children.rbegin()), std::vector<int>::const_reverse_iterator>);
+    return 42;
+}

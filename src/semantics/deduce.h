@@ -226,7 +226,8 @@ NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
 
 // w118 r2 (#2136) — is `answer` (what `infer_decltype_type` answered
 // for `decltype_expr`, null: no answer) not yet a value? Two arms.
-// NO ANSWER for a TYPE-DEPENDENT operand ([temp.dep.expr]/3 — a
+// NO ANSWER for an unpinned call, or for a TYPE-DEPENDENT operand
+// ([temp.dep.expr]/3 — a
 // dependent name, or a variable / parameter declared with a dependent
 // type, the `x` of a generic lambda's `auto x`): the operand is typed
 // in the substituted instance, not in the pattern; a reader that

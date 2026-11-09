@@ -2617,7 +2617,8 @@ bool has_unpinned_named_call(const Node& n) {
         && n.children[1]->kind == NodeKind::ArgList
         && (n.children[0]->kind == NodeKind::NameRef
             || n.children[0]->kind == NodeKind::QualifiedName
-            || n.children[0]->kind == NodeKind::TemplateId)) {
+            || n.children[0]->kind == NodeKind::TemplateId
+            || n.children[0]->kind == NodeKind::MemberAccess)) {
         return true;
     }
     for (const auto& c : n.children) {
@@ -2652,7 +2653,8 @@ bool operand_is_type_dependent(const Node& n) {
 // w118 r2 (#2136) — see deduce.h.
 bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
                                      const Node* answer) {
-    if (!answer) return operand_is_type_dependent(decltype_expr);
+    if (!answer) return operand_is_type_dependent(decltype_expr)
+        || has_unpinned_named_call(decltype_expr);
     return names_unlooked_member(*answer)
         && has_unpinned_named_call(decltype_expr);
 }
