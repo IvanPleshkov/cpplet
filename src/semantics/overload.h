@@ -388,6 +388,7 @@ bool user_conversion_exists(const Node& from_type,
 
 // A selected user-deleted assignment makes a requirement/substitution
 // ill-formed. Unknown implicit special-member competition stays unjudged.
+bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st, const Scope* scope);
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope);
 
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
@@ -511,3 +512,7 @@ const char* array_initialization_error(const Node& argument, const Node& target,
 
 const char* implicit_conversion_access_error(const Node& argument, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope);
+
+// Shared receiver cv proof, including member chains and reference/mutable
+// exceptions. False includes an unknown receiver.
+bool expression_object_provably_const(const Node& expr, SymbolTable& st, const Scope* scope);

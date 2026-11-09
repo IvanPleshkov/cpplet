@@ -8,6 +8,7 @@
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
@@ -137,6 +138,21 @@ struct WrittenType {
 
 constexpr int kMaxAliasHops = 8;
 
+bool builtin_scalar_type(const Node* type, bool& is_const) {
+        is_const = value_category::is_const_qualified_type(type);
+        for (int hops = 0; type && hops != 16; ++hops) {
+            if (type->kind == NodeKind::ReferenceType) {
+                type = child_at(*type, 0);
+                is_const = value_category::is_const_qualified_type(type);
+            } else if (type->kind == NodeKind::QualifiedType) {
+                type = child_at(*type, 0);
+            } else if (const Node* alias = value_category::alias_hop_through_pin(type)) {
+                type = alias;
+            } else break;
+        }
+        return type && (type->kind == NodeKind::PointerType || concrete_builtin(type));
+}
+
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
@@ -207,6 +223,7 @@ struct Checker {
         return nullptr;
     }
 
+
     void check_mutation(const Node& op, Scope* s, bool in_const_method,
                         const char* verb) const {
         if (deduced_mutations_only) {
@@ -215,6 +232,15 @@ struct Checker {
                     + " const variable '" + std::string(name->text) + "'");
             }
             return;
+        }
+        // A class or enum RHS can supply a free compound operator.
+        // The lowering mutation check knows when the built-in was selected;
+        // the pre-resolution pass must not reject that overload first.
+        if (is_assignment(op) && op.punct_id != PunctuatorId::Assign) {
+            const Node* rhs = child_at(op, 1);
+            NodePtr type = rhs ? infer_type(*rhs, st, s, st.instance_registry()) : nullptr;
+            bool ignored = false;
+            if (!builtin_scalar_type(type.get(), ignored)) return;
         }
         const Node* name = target_name(child_at(op, 0), in_const_method);
         if (!name || name->text.empty()) return;
@@ -471,37 +497,25 @@ void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
 }
 
 const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
-                                          const Scope* scope) {
+                                          const Scope* scope, bool builtin_selected) {
     if ((!is_assignment(op) && !is_inc_dec(op))
         || (op.resolved_decl && op.resolved_decl->kind == DeclKind::Function))
         return nullptr;
     const Node* name = ast_helpers::peel_parens(child_at(op, 0));
     if (!name || (name->kind != NodeKind::NameRef
                   && name->kind != NodeKind::MemberAccess)) return nullptr;
-    auto scalar = [](const Node* type, bool& is_const) {
-        is_const = value_category::is_const_qualified_type(type);
-        for (int hops = 0; type && hops != 16; ++hops) {
-            if (type->kind == NodeKind::ReferenceType) {
-                type = child_at(*type, 0);
-                is_const = value_category::is_const_qualified_type(type);
-            } else if (type->kind == NodeKind::QualifiedType) {
-                type = child_at(*type, 0);
-            } else if (const Node* alias = value_category::alias_hop_through_pin(type)) {
-                type = alias;
-            } else break;
-        }
-        return type && (type->kind == NodeKind::PointerType || concrete_builtin(type));
-    };
     NodePtr type = infer_type(*name, st, scope, st.instance_registry());
     bool is_const = false;
-    if (!scalar(type.get(), is_const) || !is_const) return nullptr;
-    if (is_assignment(op) && op.punct_id != PunctuatorId::Assign) {
+    if (!builtin_scalar_type(type.get(), is_const)) return nullptr;
+    is_const = is_const || expression_object_provably_const(*name, st, scope);
+    if (!is_const) return nullptr;
+    if (!builtin_selected && is_assignment(op) && op.punct_id != PunctuatorId::Assign) {
         const Node* rhs = child_at(op, 1);
         if (!rhs) return nullptr;
         NodePtr other = infer_type(*rhs, st, scope, st.instance_registry());
         bool ignored = false;
         // A class or enum RHS may supply a free overloaded operator.
-        if (!scalar(other.get(), ignored)) return nullptr;
+        if (!builtin_scalar_type(other.get(), ignored)) return nullptr;
     }
     return name->kind == NodeKind::MemberAccess ? child_at(*name, 1) : name;
 }

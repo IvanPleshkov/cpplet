@@ -11755,6 +11755,12 @@ RecvCv type_node_cv(const Node* t, int hops) {
         if (inherited != RecvCv::Unknown) cv |= static_cast<unsigned>(inherited);
         return cv ? static_cast<RecvCv>(cv) : inherited;
     }
+    // This reader also serves scalar subobjects. A concrete builtin or
+    // pointer without a cv wrapper is known non-const, so a const
+    // receiver can qualify its non-mutable field through the same chain.
+    if ((t->kind == NodeKind::BuiltinType && t->keyword_id != KeywordId::Auto)
+        || t->kind == NodeKind::PointerType || t->kind == NodeKind::MemberPointerType)
+        return RecvCv::NonConst;
     const Node* name = t;
     // #2260 — a qualified specialization can be represented with the
     // TemplateId inside the QualifiedName, or around its head. Follow
@@ -19893,6 +19899,44 @@ bool user_conversion_exists(const Node& from_type,
         }
     }
     return false;
+}
+
+bool expression_object_provably_const(const Node& expr, SymbolTable& st, const Scope* scope) {
+    const RecvCv cv = expr_object_cv(expr, scope, false, &st);
+    return cv == RecvCv::Const || cv == RecvCv::ConstVolatile;
+}
+
+bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st,
+                                              const Scope* scope) {
+    if (expr.kind != NodeKind::BinaryOp || expr.children.size() != 2
+        || !expr.children[0] || !expr.children[1]) return false;
+    switch (expr.punct_id) {
+    case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
+    case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
+    case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
+    case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
+    case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign: break;
+    default: return false;
+    }
+    const InstanceRegistry* registry = st.instance_registry();
+    NodePtr type = infer_operand_type(*expr.children[0], st, scope, registry);
+    const Declaration* cls = type ? class_decl_for_type(*type, st, scope, registry) : nullptr;
+    if (!cls || !class_has_no_conversion_function(*cls, 0, &st, registry)) return false;
+    const std::string_view name = op_name_for_punct(expr.punct_id);
+    const std::vector<const Node*> args{expr.children[0].get(), expr.children[1].get()};
+    PickProbe probe;
+    (void)try_member_operator(st, args, scope, name, nullptr, nullptr, &probe, nullptr, registry);
+    if (!probe.ambiguous || probe.undecided) return false;
+    // Keep the same conservative completeness proof as evaluated
+    // compound assignments: no free or conversion-based alternatives.
+    LookupRequest req;
+    req.path = {name};
+    req.from_scope = const_cast<Scope*>(scope);
+    const auto result = lookup(st, req);
+    for (const Declaration* d : function_decls_of(result))
+        if (d && (!d->owning_scope || d->owning_scope->kind != ScopeKind::Class)) return false;
+    auto associated = associated_entities(args, st, scope, registry);
+    return adl_lookup_functions(name, associated.namespaces, associated.classes).empty();
 }
 
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope) {

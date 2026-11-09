@@ -1,0 +1,1 @@
+enum E{one=1};struct S{int x=41;int f()const{auto l=[this]{x+=one;return x;};return l();}};int main(){S s;return s.f();}

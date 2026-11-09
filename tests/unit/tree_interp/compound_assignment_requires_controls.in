@@ -1,0 +1,6 @@
+struct A { int operator+=(int) { return 42; } }; struct B { int operator+=(int) { return 51; } };
+struct D : A, B { using A::operator+=; };
+struct X : A, B {}; int operator+=(X&, int) { return 42; }
+struct Y { operator int&(); };
+template<class T> concept K = requires(T& t) { t += 1; };
+int main() { if (!K<D> || !K<X> || !K<Y>) return 50; D d; X x; return d += (x += 1); }

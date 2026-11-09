@@ -1,0 +1,1 @@
+enum E{one=1};struct S{int x=1;int f()const{x+=one;return 42;}};int main(){S s;return s.f();}

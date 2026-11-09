@@ -1,0 +1,1 @@
+struct R{operator int()const{return 1;}};struct S{int x=1;int f()const{x+=R{};return 42;}};int main(){S s;return s.f();}

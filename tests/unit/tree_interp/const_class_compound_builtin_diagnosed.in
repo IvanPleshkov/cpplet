@@ -1,0 +1,1 @@
+struct X{operator int()const{return 1;}};int main(){const int x=1;x+=X{};return 42;}

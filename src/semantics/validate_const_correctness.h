@@ -51,5 +51,7 @@ void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
 struct Scope;
 // A proven builtin mutation of a const scalar/pointer named object.
 // Null means unknown or permitted; class/enum operands may overload it.
+// Only the lowerer, after selecting the builtin operation, may bypass that
+// unresolved-overload guard with builtin_selected.
 const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
-                                          const Scope* scope);
+                                          const Scope* scope, bool builtin_selected = false);

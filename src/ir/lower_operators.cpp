@@ -3623,7 +3623,7 @@ static const Node* peel_ast_type_alias(const Node* ty) {
 // funnel so an unused template member body is not instantiated by this check.
 void Lowerer::check_constexpr_mutation(const IrNode* target, const Node& src) {
     if (!target) return;
-    if (const Node* name = const_builtin_mutation_target(src, st_, current_scope_)) {
+    if (const Node* name = const_builtin_mutation_target(src, st_, current_scope_, true)) {
         report_lowering_error(diag_loc(*name), "cannot modify const variable '"
             + std::string(name->text) + "'");
         return;
