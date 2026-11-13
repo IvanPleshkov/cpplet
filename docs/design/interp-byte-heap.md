@@ -483,6 +483,7 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | a bit cast whose result holds an indeterminate bit in a subobject of a type other than an unsigned ordinary character type / `std::byte` ([bit.cast]/2; a union is tolerant when one member is) | `bit_cast_object` (`GuestMemory::bit_cast_intolerant_leaf`) | T7c-2b review r1 |
 | a pointer to a callee's local published by its constructor, read after the return (a returned local that is not elided is copied / moved, #2420) | `resolve` (the source frame is released) | T7c-2c |
 | `delete` / `delete[]` whose static type is not the dynamic type ([expr.delete]/3: a base of a byte class has no virtual destructor); `delete` of the exception object | `KDelete` | T7c-2d review r1 |
+| a pointer into the storage of a new-expression whose initializer threw (the storage is deallocated, [expr.new]/26) | `resolve` (the block is released) | T7c-2c review r2 |
 | a reference member read through an object whose bytes never bound it; one bound to a dead object | `enter_field_bytes`; `resolve` | T7c-2c |
 | `delete[]` of a pointer that is not the first element after an array cookie, `delete` of a `new[]` with a cookie, a cookie whose count does not match its allocation | `KDelete` | T7c-2d |
 | a read in front of a `new T[n]` whose element type has no cookie | `check_arith` (outside the allocation) | T7c-2d |
@@ -1722,6 +1723,45 @@ phantom destructors the workaround keeps, decision 2), #2074, #1514
 placement `operator new`), #1005 (now loud). Closable with this landing:
 #2420, #2416, #1963, #1771.
 
+**T7c-2b + 2c + 2d review round 2 (2026-11-09).** Every round-1 finding
+confirmed fixed; the reviewer judged the pulled-forward scope (the
+exception object and the coroutine frame in bytes) acceptable. Two
+blocking regressions and a should-fix, all fixed:
+
+- *R2-1 — `throw Plain{5, "q"}` trapped.* The element `"q"` → `std::string`
+  is the converting-constructor route's prvalue, `ExprBlock{ VarDecl slot;
+  slot.T(args); slot }`, read as a glvalue: no lend recognised it, so
+  EVERY position took a bitwise image of a slot nobody owns. The
+  non-throw positions only looked right — they encoded that image into
+  their bytes, silently wrong for a class that stores `this` (red on the
+  base too); the throw had no producer, took the cell exception object,
+  and `cells_of` decoded only the top-level image, leaving the member an
+  image inside a cell. The root fix is in the funnel
+  (`OwnedValue::as_value`): a `ConsumerOwns` element of that shape gets
+  the one relocating read of its slot, as the funnel's own slots do, so
+  it is lent its element's address everywhere. And the thrown object of
+  ANY byte class is now an `Exception` block (a derived operand still
+  takes the static type's copy constructor through the cell path).
+- *R2-2 — a throwing constructor skipped a variant member.* Round 1's
+  [except.ctor]/3 hunk is reverted: a constructor that exits by an
+  exception destroys every subobject whose initialization COMPLETED — a
+  variant member its mem-initializer built (`: s(1)`) included. A variant
+  member it never named is not initialized at all (another member is the
+  active one), so it is left alone; only [class.dtor]/13's skip on
+  destruction stays.
+- *R2-3 — [expr.new]/26.* The new-expression's own allocation is released
+  when its initializer exits by an exception: `prealloc_new_result`'s
+  block, and the byte class constructor route (`start_new_ctor`'s
+  `owns_alloc`, allocated before its arguments since T7c-2c) — 200 caught
+  `new T(f(true))` left 200 blocks live.
+- *Pinned.* `coroutine_param_self_pointer` (red, `.skip` under #2095: a
+  coroutine's by-value parameter is a bitwise copy). Filed: #2433 (a throw
+  out of a destructor during unwinding is caught), #2434 (a recursive
+  block-scope static initialization), #2435 (a co_await argument of a
+  class local's initializer), #2436 (a braced co_yield / co_return
+  operand); commented #2095 (parameters too) and #1168 (one element
+  suffices).
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
@@ -1988,6 +2028,10 @@ Review round 1 (last column: base 3388898c / the round-0 head 1b50dfd7 as review
 | `target_t7c2c_union_variant_member_not_destroyed` | #1771: neither a union's destructor nor a throwing constructor destroys a variant member | trap / trap |
 | `t7c2d_ub_delete_array_through_base_diagnosed`, `t7c2d_ub_delete_through_nonvirtual_base_diagnosed`, `t7c2c_ub_delete_exception_object_diagnosed` | [expr.delete]/3 named; `delete` of the exception object | 50 / cookie message; 51 / 50; 50 / 50 |
 | `ctor_arg_class_conversion_function_const_ref` (`.skip`: #2421) | the open `const P&` half of #2421, red | 50 / 50 |
+| `target_t7c2c_converted_element_in_place`, `t7c2c_converted_element_coroutine_eptr` | review r2, R2-1: an element by an implicit converting construction (`D{4, "y"}` with `M(const char*)`, a `std::string` from a literal) in place through a declaration, a returned / braced-returned aggregate, a global, `new`, an array, a nested aggregate, a by-value argument, a thrown aggregate caught by reference and by value, `co_yield` / `co_return` of a returned aggregate, an `exception_ptr` | 50 / 50 |
+| `t7c2c_ub_new_storage_freed_{ctor,element}_throws_diagnosed` | R2-3: a pointer the constructor published into a new-expression's storage dangles once its initializer threw | 50 / 50 |
+| `target_t7c2c_union_variant_member_not_destroyed` (extended), `target_t7c2c_exception_object_in_place` (extended) | R2-2: a throwing constructor destroys the variant member it built (anonymous union, union); a thrown operand of a derived class is copied as the static type | trap / trap |
+| `coroutine_param_self_pointer` (`.skip`: #2095) | a coroutine's by-value parameter's `this`, red | 51 / 51 |
 
 Re-pinned (what they pin is the bridge, now only for polymorphic classes):
 `t7b_cell_proxy_release`, `heap_delete_recycles_block`,
