@@ -1762,6 +1762,28 @@ blocking regressions and a should-fix, all fixed:
   operand); commented #2095 (parameters too) and #1168 (one element
   suffices).
 
+Gates of round 2, after a rebase onto origin/main 908994d2 (the base,
+built side by side): unit 4179 passed / 0 failed / 11 skipped through
+`cpplet-test` plain and STRICT and `run-unit.sh` plain and STRICT (base
+`cpplet-test` plain 4130 / 0 / 9); std STRICT 1052 / 0 / 5 on both;
+`run-harness-selftest.sh` ok; `target-oracle.sh` ok (448 compilations of
+91 corpus files, 935 runs); the sweep 211 / 211 (`named_character_table_
+data.cpp` over the 45 s wall, 57 s and clean alone); the untyped ratchet
+0; the ownership census's `bad` counts identical (MaterializeInit 7, every
+other kind 0); the ladder rc 0, `placeholders=6 concrete=1` on both,
+`ladder-judge.py` rc 0 with no gain and no new site; every rung at 42 —
+p1–p7, parser 335 s, tparser 350 s, scopes 627 s, resolve 649 s,
+instantiate 640 s / 2.69 GB, lower 964 s / 3.32 GB, execute 1091 s /
+3.80 GB, driver 1596 s / 4.21 GB; paired with the base: execute 1106 s /
+3771 MB, driver 1590 s / 4181 MB. Callgrind: the member-heavy loop 10.82 G
+Ir vs 10.20 G (+6.2 %, accepted), the container-heavy guest 21.51 G vs
+21.48 G (+0.1 %). Mutants (`muts.py`, a separate worktree of the rebased
+head): 56 non-equivalent, all KILLED — round 1's, with N14 retargeted at
+the widened throw condition and N23 replaced by N29 / N30, plus N26–N32 of
+this round (N28 survived its first run: the cell fallback it mutated was
+unreachable and became an internal error, documented equivalent E6); six
+documented equivalents E1–E6.
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
