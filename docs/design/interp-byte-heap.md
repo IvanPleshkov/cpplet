@@ -483,7 +483,7 @@ access to the code region traps. Vtables (T7d) live in the same region.
 | a bit cast whose result holds an indeterminate bit in a subobject of a type other than an unsigned ordinary character type / `std::byte` ([bit.cast]/2; a union is tolerant when one member is) | `bit_cast_object` (`GuestMemory::bit_cast_intolerant_leaf`) | T7c-2b review r1 |
 | a pointer to a callee's local published by its constructor, read after the return (a returned local that is not elided is copied / moved, #2420) | `resolve` (the source frame is released) | T7c-2c |
 | `delete` / `delete[]` whose static type is not the dynamic type ([expr.delete]/3: a base of a byte class has no virtual destructor); `delete` of the exception object | `KDelete` | T7c-2d review r1 |
-| a pointer into the storage of a new-expression whose initializer threw (the storage is deallocated, [expr.new]/26) | `resolve` (the block is released) | T7c-2c review r2 |
+| a pointer into the storage of a new-expression whose initializer threw (the storage is deallocated, [expr.new]/26) | `resolve` (the block is released) | T7c-2c review r2; array new since review r3 |
 | a reference member read through an object whose bytes never bound it; one bound to a dead object | `enter_field_bytes`; `resolve` | T7c-2c |
 | `delete[]` of a pointer that is not the first element after an array cookie, `delete` of a `new[]` with a cookie, a cookie whose count does not match its allocation | `KDelete` | T7c-2d |
 | a read in front of a `new T[n]` whose element type has no cookie | `check_arith` (outside the allocation) | T7c-2d |
@@ -1784,6 +1784,51 @@ this round (N28 survived its first run: the cell fallback it mutated was
 unreachable and became an internal error, documented equivalent E6); six
 documented equivalents E1–E6.
 
+**T7c-2b + 2c + 2d review round 3 (2026-11-13).** One blocking
+regression, one should-fix, both fixed:
+
+- *B1 — std elements without a usable default constructor.*
+  `std::list<M>`, `std::deque<In>`, `std::vector<In>`, `std::queue<In>`
+  (`struct M { std::string s; M(const char*); }`, `struct In { int v; M m;
+  }`) trapped in `~basic_string`. std/ builds element slots no
+  constructor ran on and destroys them later (#1144): `allocator::
+  allocate` is `new T[n]`, and the list sentinel is a `new
+  __list_node<T>` holding a T. The cell model's slots were zero cells.
+  The CORRECT fix — `allocate` as raw storage, a sentinel without a T —
+  is blocked by two compiler gaps: a call of the global allocation
+  function, `::operator new(n)` or `operator new(n)`, does not parse
+  (#767), and the raw-storage alternative, an aligned byte cell
+  `unsigned char b[sizeof(T)]` in a class template, folds `sizeof(T)` of
+  a polymorphic T without its vptr (#2437, filed: storage too small for
+  every polymorphic element). So round 2's interpreter bridge is widened,
+  as a TEMPORARY bridge to revert with #1144: `Machine::
+  class_lacks_default_ctor` answers "no USABLE default constructor" —
+  none declared because another one is, a deleted one, or an implicit /
+  defaulted one that a subobject deletes (a member or base without one, a
+  reference member without an initializer; an aggregate's never-
+  materialized one included) — and the storage of `new T[n]` and of a
+  default-constructor `new T` of such a class is zero-initialized. A
+  program cannot default-initialize such a class (ill-formed), so only
+  std/'s two departures reach it. (Round 3's first cut also bridged the
+  constructor-less `new T` arm; its mutant survived, and a probe showed
+  only an ill-formed `new X` of `struct X { M m; }` reaches it — std/'s
+  sentinels all name an explicitly defaulted constructor — so the arm
+  was dropped.)
+- *S1 — [expr.new]/26 for array new.* An element initialization that
+  exits by an exception destroys the elements already constructed, in
+  reverse order, and frees the storage, array cookie included: the
+  default-constructor loop (`KNewArrayCtor`: #2074's `new Thr[5]`, the
+  reviewer's d03) and a braced `new T[n]{…}` — the lowering marks its
+  sequence (`IrNode::new_array_init_block`) and the interpreter guards
+  it with a count of the stores done (`KNewInitGuard` /
+  `KNewInitProgress`), destroying the covered elements stored and the
+  default-constructed tail. An aggregate new's element (`new Agg{T(1),
+  f(true)}`) is #1174's family, commented, not fixed here.
+- *Filed / commented.* #2437 (the dependent `sizeof`), #2438 (`const
+  std::string& r = "abc";`); #1174 (the aggregate new shape), #1144 (the
+  widened bridge; `vector<M>` push_back of a converting argument runs a
+  phantom destructor, the reviewer's v11_08), #767 (the call forms).
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
@@ -2054,6 +2099,8 @@ Review round 1 (last column: base 3388898c / the round-0 head 1b50dfd7 as review
 | `t7c2c_ub_new_storage_freed_{ctor,element}_throws_diagnosed` | R2-3: a pointer the constructor published into a new-expression's storage dangles once its initializer threw | 50 / 50 |
 | `target_t7c2c_union_variant_member_not_destroyed` (extended), `target_t7c2c_exception_object_in_place` (extended) | R2-2: a throwing constructor destroys the variant member it built (anonymous union, union); a thrown operand of a derived class is copied as the static type | trap / trap |
 | `coroutine_param_self_pointer` (`.skip`: #2095) | a coroutine's by-value parameter's `this`, red | 51 / 51 |
+| `t7c2c_std_no_default_ctor_elements` | review r3, B1: 25 std container shapes (vector, deque, list, forward_list, map, set, multimap, unordered_map / set, optional, variant, stack, queue, priority_queue, nested) of an element without a usable default constructor (a user constructor only; an aggregate holding one) — the reviewer's v03 / v04 / v05 among them | 42 / trap (base 908994d2 / round 2's head) |
+| `target_t7c2d_array_new_throw_unwinds`, `t7c2d_ub_array_new_storage_freed_{,ctor_}diagnosed` | review r3, S1: a throwing default constructor in `new Thr[5]`, a throwing braced element, an over-aligned element (64-byte cookie), a braced list with a default-constructed tail — completed elements destroyed, storage freed | 50 / 50; 50 / 50 |
 
 Re-pinned (what they pin is the bridge, now only for polymorphic classes):
 `t7b_cell_proxy_release`, `heap_delete_recycles_block`,

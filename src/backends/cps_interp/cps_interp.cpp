@@ -10744,15 +10744,13 @@ private:
                     return;
                 }
                 if (byte_repr(n.type->pointee)) {   // #2300 T7a: `new T`
-                    // #1144 / #2437 — std/list's sentinel `new Node` of a
-                    // node holding a T with no usable default constructor
-                    // (see `class_lacks_default_ctor`): zero storage, the
-                    // cell model's empty object, until #1144.
-                    TypePtr pt = n.type->pointee;
-                    const bool no_default = pt->kind == TypeKind::Struct
-                        && class_lacks_default_ctor(pt->class_def);
+                    // No #1144 bridge here: std/'s sentinels (`new Node`,
+                    // `new __node`) name an explicitly defaulted default
+                    // constructor and take mode 3 above, and a `new T` of
+                    // a class with no usable default constructor that
+                    // reaches this arm is ill-formed ([expr.new]/24).
                     reg_ = alloc_bytes(n.type, n.type->pointee, 1,
-                                       /*array=*/false, n.bool_value || no_default);
+                                       /*array=*/false, n.bool_value);
                     // #2300 T7c — a class's default member initialisers.
                     init_bytes_nsdmi(std::get<GuestAddr>(reg_.payload),
                                      n.type->pointee, NsdmiMode::Eager);
