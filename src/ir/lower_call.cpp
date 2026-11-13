@@ -1059,6 +1059,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         };
         auto eb = make_node(IrKind::ExprBlock, n);
         eb->type = ptr_t;
+        eb->new_array_init_block = true;   // #2300 T7c-2c review r3 (S1)
+        eb->var_ref = tmp;
         auto mat_stmt = make_node(IrKind::ExprStmt, n);
         mat_stmt->children.push_back(std::move(mat));
         eb->children.push_back(std::move(mat_stmt));

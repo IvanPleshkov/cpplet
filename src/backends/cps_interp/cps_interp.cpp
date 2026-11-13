@@ -791,7 +791,8 @@ struct Ctrl {
         KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
         KConstructArg, KConstructFinish,
         KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy,
-        KNewArrayCtor, KNewArrayPlace, KDelete, KCallTarget,
+        KNewArrayCtor, KNewArrayPlace, KNewInitGuard, KNewInitProgress,
+        KDelete, KCallTarget,
         KVCallThis, KVCallArg, KCallPlace, KContract,
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
@@ -823,6 +824,9 @@ struct Ctrl {
     // the reference the suspended unwind holds rides here so the inner
     // throw cannot adopt (or destroy) the object still in flight.
     ExcObject* exc = nullptr;
+    // #2300 T7c-2c review r3 (S1) — KNewArrayCtor: the first element its
+    // loop constructs (the braced prefix before it is built later).
+    std::size_t first = 0;
 };
 
 // Abnormal-completion signal carried while `mode_ == Unwinding`.
@@ -2589,16 +2593,56 @@ private:
     // #1144 — a class with NO default constructor at all: it declares a
     // constructor and none of them takes no argument (copy / move ones
     // included), so no default-initialisation of it is well-formed.
-    static bool class_lacks_default_ctor(const Class* c) {
-        if (!c) return false;
-        bool any = false;
+    // #1144 / #2437 (#2300 T7c-2c review r3, B1) — does default-
+    // initialization of an object of class `c` call no usable constructor
+    // ([class.default.ctor]/2: none is declared because another one is, or
+    // the defaulted one is deleted — a member or base without a usable one,
+    // a reference or const member without a default member initializer)?
+    // A program cannot default-initialize such a class (ill-formed); only
+    // std/'s two departures do: `allocator::allocate` is `new T[n]` and the
+    // list sentinel is a `new __list_node<T>` holding a T (#1144). The cell
+    // model handed those slots zero cells, which std/ then destroys; the
+    // byte model zero-initializes their storage the same way, a temporary
+    // bridge reverted with #1144 (raw storage) — blocked by #2437 and #767.
+    static bool class_lacks_default_ctor(const Class* c, int depth = 0) {
+        if (!c || depth > 32) return false;
+        const Function* dflt = nullptr;
+        bool user_declared = false;
         for (const Function* m : c->methods) {
             if (!m || !m->is_constructor || m->owning_class != c) continue;
-            if (m->params.size() == 1) return false;
-            if (m->ast_back && m->ast_back->kind == NodeKind::CtorDef)
-                any = true;
+            if (m->params.size() == 1) dflt = m;
+            else if (m->ast_back && (m->ast_back->kind == NodeKind::CtorDef
+                                     || m->ast_back->kind == NodeKind::CtorDecl))
+                user_declared = true;
         }
-        return any;
+        if (dflt && detail::callable_select::is_deleted_function(dflt)) return true;
+        if (!dflt && user_declared) return true;
+        // A user-provided default constructor is usable as it is.
+        if (dflt && !dflt->implicitly_declared
+            && !detail::callable_select::is_explicitly_defaulted(dflt)
+            && dflt->ast_back && dflt->ast_back->kind == NodeKind::CtorDef
+            && dflt->body)
+            return false;
+        // An implicit (possibly not even materialized: an aggregate's) or
+        // defaulted one is deleted when a subobject has no usable default
+        // constructor ([class.default.ctor]/2).
+        for (const Class* b : c->bases)
+            if (b && class_lacks_default_ctor(b, depth + 1)) return true;
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
+            if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
+            const bool has_init = (i < c->field_init_ir.size() && c->field_init_ir[i])
+                                  || (i < c->field_init_ast.size() && c->field_init_ast[i]);
+            if (has_init) continue;
+            TypePtr ft = c->fields[i].type;
+            if (!ft) continue;
+            if (ft->kind == TypeKind::Reference) return true;
+            while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+            if (ft && ft->kind == TypeKind::Struct && ft->class_def
+                && class_lacks_default_ctor(ft->class_def, depth + 1))
+                return true;
+        }
+        return false;
     }
     NsdmiMode member_nsdmi_mode(TypePtr ft, NsdmiMode mode) const {
         if (mode != NsdmiMode::CtorOwned || !ft || ft->kind != TypeKind::Struct
@@ -6464,6 +6508,50 @@ private:
     // (mode 4): args are children[baseIdx..], `this` = base. On the last
     // arg, enter the ctor and finish by yielding `result` (block base or
     // placement ptr).
+    // #2300 T7c-2c review r3 (S1) — free a `new[]` block given its first
+    // element: the block's base, in front of an array cookie.
+    void release_array_block(GuestAddr first) {
+        if (const mem::Block* b = gmem().block_for(first)) {
+            GuestAddr base = first;
+            base.addr = b->base;
+            gmem().release(base);
+        }
+    }
+    // A braced `new T[n]{…}` (`IrNode::new_array_init_block`) left by an
+    // exception after `done` of its statements (the first: the allocation,
+    // then one per covered element): the covered elements stored so far and
+    // the tail the allocation default-constructed are destroyed in reverse
+    // order of construction, and the storage is freed ([expr.new]/26).
+    void unwind_new_init(const IrNode& blk, std::size_t done) {
+        Place bp;
+        if (!var_bytes(blk.var_ref, bp) || bp.bit_width) return;
+        const Value pv = gmem().load(blk.var_ref->type, bp.gaddr(), boom_fail());
+        if (!is_gptr(pv) || !blk.type || !blk.type->pointee) return;
+        TypePtr pe = blk.type->pointee;
+        const GuestAddr g = std::get<GuestAddr>(pv.payload);
+        if (byte_repr(pe) && (pe->kind == TypeKind::Struct || pe->kind == TypeKind::Array)) {
+            const mem::Block* b = gmem().block_for(g);
+            const std::uint64_t es = static_cast<std::uint64_t>(
+                type_byte_size(module_->target, pe));
+            const std::uint64_t n = b && es ? (b->base + b->size - g.addr) / es : 0;
+            const std::uint64_t covered = blk.children.size() >= 2
+                ? blk.children.size() - 2 : 0;   // the stores
+            const std::uint64_t built = done > 1 ? done - 1 : 0;
+            for (std::uint64_t i = built; i > 0; --i) {
+                GuestAddr e = g;
+                e.addr += (i - 1) * es;
+                destroy_bytes(e, pe);
+            }
+            // The uncovered tail was default-initialized by the allocation
+            // (completed before the first store began).
+            for (std::uint64_t i = n; i > covered; --i) {
+                GuestAddr e = g;
+                e.addr += (i - 1) * es;
+                destroy_bytes(e, pe);
+            }
+        }
+        release_array_block(g);
+    }
     // `owns_alloc` (#2300 T7c-2c review r2, R2-3): `byte_at` is the
     // new-expression's own allocation (not a placement's storage), freed if
     // an argument or the constructor exits by an exception ([expr.new]/26).
@@ -7511,7 +7599,6 @@ private:
                             // default argument is the default one the
                             // lowering names in `callee`.)
                             const bool no_default = pe->kind == TypeKind::Struct
-                                && !nn.callee
                                 && class_lacks_default_ctor(pe->class_def);
                             reg_ = alloc_bytes(nn.type, pe,
                                                static_cast<std::uint64_t>(cnt),
@@ -7539,6 +7626,8 @@ private:
                                     k.held = reg_;
                                     k.idx = static_cast<std::size_t>(skip);
                                     k.base_idx = static_cast<std::size_t>(cnt);
+                                    k.first = static_cast<std::size_t>(skip);
+                                    k.flag = true;   // owns the allocation (S1)
                                     push(std::move(k));
                                 }
                             }
@@ -7592,7 +7681,8 @@ private:
                                 k.held = c.held;
                                 k.idx = static_cast<std::size_t>(skip);
                                 k.base_idx = static_cast<std::size_t>(cnt);
-                                push(std::move(k));
+                                k.first = static_cast<std::size_t>(skip);
+                                push(std::move(k));   // placement: no allocation of its own
                                 break;
                             }
                             reg_ = gptr_val(nn.type, g);
@@ -7681,6 +7771,13 @@ private:
                     }
                     break;
                 }
+                case Ctrl::KNewInitGuard:
+                    break;   // the braced new[] completed: nothing to undo
+                case Ctrl::KNewInitProgress:
+                    if (c.base_idx < ctrl_.size()
+                        && ctrl_[c.base_idx].tag == Ctrl::KNewInitGuard)
+                        ctrl_[c.base_idx].idx = c.idx;
+                    break;
                 case Ctrl::KNewFinish:
                     // #2300 T7a — a placement into byte storage yields the
                     // storage's address, not the overlay cell's.
@@ -7702,6 +7799,7 @@ private:
                         Ctrl next = mk(Ctrl::KNewArrayCtor);
                         next.node = c.node; next.held = c.held;
                         next.idx = c.idx + 1; next.base_idx = c.base_idx;
+                        next.first = c.first; next.flag = c.flag;
                         push(std::move(next));
                         GuestAddr e = g;
                         e.addr += static_cast<std::uint64_t>(
@@ -8856,6 +8954,28 @@ private:
         if ((c.tag == Ctrl::KNewCtorArg || c.tag == Ctrl::KNewFinish) && c.flag
             && c.place.bytes)
             gmem().release(c.place.gaddr());
+        // #2300 T7c-2c review r3 (S1, #2074) — an array new-expression whose
+        // element initialization exits by an exception: the elements already
+        // constructed are destroyed in reverse order and the storage (array
+        // cookie included) is deallocated ([expr.new]/26, [except.ctor]/3).
+        if (c.tag == Ctrl::KNewArrayCtor && is_gptr(c.held) && c.node
+            && c.node->type && c.node->type->pointee
+            && byte_repr(c.node->type->pointee)) {
+            const GuestAddr g = std::get<GuestAddr>(c.held.payload);
+            TypePtr pe = c.node->type->pointee;
+            const std::uint64_t es = static_cast<std::uint64_t>(
+                type_byte_size(module_->target, pe));
+            // `c` is the continuation of element `c.idx - 1`, whose
+            // constructor threw: [first, c.idx - 1) completed.
+            for (std::size_t i = c.idx - 1; i > c.first; --i) {
+                GuestAddr e = g;
+                e.addr += (i - 1) * es;
+                destroy_bytes(e, pe);
+            }
+            if (c.flag) release_array_block(g);
+        }
+        if (c.tag == Ctrl::KNewInitGuard && c.idx > 0 && c.node && c.node->var_ref)
+            unwind_new_init(*c.node, c.idx);
         switch (c.tag) {
             case Ctrl::KVarBind: {
                 // [stmt.dcl]/4 (#651) — the initializer of a
@@ -10576,8 +10696,16 @@ private:
                     if (byte_repr(n.type->pointee)) {
                         // #2300 T7c — a byte class: default-initialised
                         // bytes, then its constructor on their address.
+                        // #1144 / #2437 — the default constructor of a
+                        // class that has no usable one (std/list's sentinel
+                        // node holding a T: see `class_lacks_default_ctor`):
+                        // zero storage, the cell model's empty object.
+                        TypePtr pt = n.type->pointee;
+                        const bool no_default = construct_arg_count(n) == 0
+                            && pt->kind == TypeKind::Struct
+                            && class_lacks_default_ctor(pt->class_def);
                         Value p = alloc_bytes(n.type, n.type->pointee, 1,
-                                              /*array=*/false, n.bool_value);
+                                              /*array=*/false, n.bool_value || no_default);
                         const GuestAddr g = std::get<GuestAddr>(p.payload);
                         init_bytes_nsdmi(g, n.type->pointee,
                                          n.callee && n.callee->body
@@ -10616,8 +10744,15 @@ private:
                     return;
                 }
                 if (byte_repr(n.type->pointee)) {   // #2300 T7a: `new T`
+                    // #1144 / #2437 — std/list's sentinel `new Node` of a
+                    // node holding a T with no usable default constructor
+                    // (see `class_lacks_default_ctor`): zero storage, the
+                    // cell model's empty object, until #1144.
+                    TypePtr pt = n.type->pointee;
+                    const bool no_default = pt->kind == TypeKind::Struct
+                        && class_lacks_default_ctor(pt->class_def);
                     reg_ = alloc_bytes(n.type, n.type->pointee, 1,
-                                       /*array=*/false, n.bool_value);
+                                       /*array=*/false, n.bool_value || no_default);
                     // #2300 T7c — a class's default member initialisers.
                     init_bytes_nsdmi(std::get<GuestAddr>(reg_.payload),
                                      n.type->pointee, NsdmiMode::Eager);
@@ -10655,6 +10790,25 @@ private:
             }
             case IrKind::ExprBlock: {
                 if (n.children.empty()) boom("ExprBlock empty");
+                if (n.new_array_init_block && n.var_ref) {
+                    // #2300 T7c-2c review r3 (S1) — a braced `new T[n]{…}`:
+                    // the allocation, then the covered elements' stores.
+                    // A guard under them counts the statements completed
+                    // so an exception out of one destroys the elements
+                    // built and frees the storage ([expr.new]/26).
+                    Ctrl g = mk(Ctrl::KNewInitGuard); g.node = &n; g.idx = 0;
+                    const std::size_t gi = ctrl_.size();
+                    push(std::move(g));
+                    push(ev(n.children.back().get()));
+                    for (std::size_t i = n.children.size() - 1; i > 0; ) {
+                        --i;
+                        Ctrl p = mk(Ctrl::KNewInitProgress);
+                        p.base_idx = gi; p.idx = i + 1;
+                        push(std::move(p));
+                        if (n.children[i]) push(xs(n.children[i].get()));
+                    }
+                    return;
+                }
                 push(ev(n.children.back().get()));
                 for (std::size_t i = n.children.size() - 1; i > 0; ) {
                     --i;

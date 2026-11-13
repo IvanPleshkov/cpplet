@@ -1,0 +1,58 @@
+// #2074 (#2300 T7c-2c review r3, S1) — an array new-expression whose element
+// initialization exits by an exception: every element already constructed
+// is destroyed, in reverse order ([except.ctor]/3), and the storage — the
+// array cookie in front of the elements included — is deallocated
+// ([expr.new]/26). Three shapes: a throwing default constructor
+// (`new Thr[5]`), a throwing element initializer of a braced list
+// (`new T[3]{T(1), f(true), T(2)}`) and an over-aligned element whose
+// constructor throws (`new W[2]{W(1), W(9)}`, a 64-byte cookie). cpplet
+// destroyed none of the completed elements (constructor and destructor
+// counts drifted apart: 51 / 70) and, since T7c-2c, kept the storage.
+int ctors = 0, dtors = 0;
+struct T {
+    T* self; int v;
+    T(int x) : self(this), v(x) { ++ctors; }
+    T(const T& o) : self(this), v(o.v) { ++ctors; }
+    ~T() { ++dtors; }
+};
+struct Thr {
+    int v;
+    static int n;
+    Thr() : v(0) { if (++n == 3) throw 7; ++ctors; }
+    ~Thr() { ++dtors; }
+};
+int Thr::n = 0;
+struct alignas(64) W { T t; int k; W(int x) : t(x), k(x) { if (x == 9) throw 9; } };
+T f(bool t) { if (t) throw 1; return T(3); }
+// An element type with a default constructor: a braced list shorter than
+// the array leaves a TAIL the allocation default-constructs first.
+struct D {
+    int v;
+    D() : v(0) { ++ctors; }
+    explicit D(int x) : v(x) { ++ctors; }
+    D(const D& o) : v(o.v) { ++ctors; }
+    ~D() { ++dtors; }
+};
+D g(bool t) { if (t) throw 2; return D(4); }
+
+int main() {
+    try { Thr* x = new Thr[5]; delete[] x; } catch (int) {}
+    if (ctors != 2 || dtors != 2) return 50;        // the two completed ones
+    ctors = dtors = 0;
+    for (int i = 0; i < 3; ++i) {
+        try { T* p = new T[3]{T(1), f(true), T(2)}; delete[] p; } catch (int) {}
+    }
+    if (ctors != dtors) return 51;
+    ctors = dtors = 0;
+    try { W* p = new W[2]{W(1), W(9)}; delete[] p; } catch (int) {}
+    if (ctors != dtors) return 52;
+    ctors = dtors = 0;
+    try { D* p = new D[4]{D(1), g(true)}; delete[] p; } catch (int) {}
+    if (ctors != dtors) return 55;                   // the tail of two, and D(1)
+    ctors = dtors = 0;
+    T* ok = new T[2]{T(4), T(5)};                    // no exception: unchanged
+    if (ok[1].v != 5 || ok[1].self != &ok[1]) return 53;
+    delete[] ok;
+    if (ctors != dtors) return 54;
+    return 42;
+}

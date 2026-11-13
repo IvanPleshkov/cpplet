@@ -1,0 +1,72 @@
+// #2300 T7c-2c review r3 (B1) — every std container with an element of a
+// class that has no usable default constructor: `M` (a user constructor
+// only) and `In` (an aggregate holding an `M`, whose default constructor is
+// implicitly deleted). std/'s `allocator::allocate` is `new T[n]` and the
+// list sentinel is a `new __list_node<T>` holding a T (#1144): they build
+// element slots no constructor ran on and destroy them later. The cell
+// model's slots were zero cells; since T7c-2c those slots are bytes, and
+// the destruction read the uninitialised `char*` of a std::string (a trap
+// in list / deque / vector / queue of these). The bridge zero-initializes
+// that storage (`class_lacks_default_ctor`, #1144 / #2437); this test pins
+// every container. g++ and clang: 42.
+#include <deque>
+#include <forward_list>
+#include <list>
+#include <map>
+#include <optional>
+#include <queue>
+#include <set>
+#include <stack>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <variant>
+#include <vector>
+struct M {
+    std::string s;
+    M(const char* p) : s(p) {}
+    bool operator<(const M& o) const { return s < o.s; }
+    bool operator==(const M& o) const { return s == o.s; }
+};
+struct In { int v; M m; bool operator<(const In& o) const { return v < o.v; } };
+struct HashM { unsigned long operator()(const M& x) const { return x.s.size(); } };
+int run(int w) {
+    switch (w) {
+    case 0: { std::vector<M> v; v.push_back("a"); v.emplace_back("b"); v.insert(v.begin(), M("c"));
+              if (v.size() != 3 || v[0].s != "c") return 50; break; }
+    case 1: { std::vector<In> v; v.push_back(In{1, "a"}); v.resize(1, In{2, "b"});
+              if (v[0].m.s != "a") return 51; break; }
+    case 2: { std::deque<M> d; d.push_back("a"); d.push_front("b"); if (d.front().s != "b") return 52; break; }
+    case 3: { std::deque<In> d; d.push_back(In{1, "a"}); d.push_front(In{2, "b"}); if (d.back().m.s != "a") return 53; break; }
+    case 4: { std::list<M> l; l.push_back("a"); l.push_front("b"); l.emplace_back("c"); if (l.size() != 3) return 54; break; }
+    case 5: { std::list<In> l; l.push_back(In{1, "a"}); if (l.front().m.s != "a") return 55; break; }
+    case 6: { std::forward_list<M> f; f.push_front("a"); f.emplace_front("b"); if (f.front().s != "b") return 56; break; }
+    case 7: { std::forward_list<In> f; f.push_front(In{1, "a"}); if (f.front().m.s != "a") return 57; break; }
+    case 8: { std::map<int, M> m; m.emplace(1, "a"); m.insert({2, M("b")}); if (m.at(2).s != "b") return 58; break; }
+    case 9: { std::map<int, In> m; m.emplace(1, In{1, "a"}); if (m.at(1).m.s != "a") return 59; break; }
+    case 10: { std::set<M> s; s.insert(M("b")); s.emplace("a"); if (s.begin()->s != "a") return 60; break; }
+    case 11: { std::set<In> s; s.insert(In{2, "b"}); s.insert(In{1, "a"}); if (s.begin()->m.s != "a") return 61; break; }
+    case 12: { std::multimap<int, M> m; m.emplace(1, "a"); m.emplace(1, "b"); if (m.size() != 2) return 62; break; }
+    case 13: { std::unordered_map<int, M> u; u.emplace(1, "a"); if (u.at(1).s != "a") return 63; break; }
+    case 14: { std::unordered_map<int, In> u; u.emplace(1, In{1, "a"}); if (u.at(1).m.s != "a") return 64; break; }
+    case 15: { std::unordered_set<M, HashM> u; u.insert(M("ab")); if (u.size() != 1) return 65; break; }
+    case 16: { std::optional<M> o; o.emplace("a"); std::optional<M> p = o; if (p->s != "a") return 66; break; }
+    case 17: { std::optional<In> o; o = In{1, "a"}; if (o->m.s != "a") return 67; break; }
+    case 18: { std::variant<int, M> v = 1; v = M("a"); if (std::get<1>(v).s != "a") return 68; break; }
+    case 19: { std::variant<In, int> v = In{1, "a"}; v = 3; v = In{2, "b"}; if (std::get<0>(v).m.s != "b") return 69; break; }
+    case 20: { std::stack<M> s; s.push("a"); s.emplace("b"); if (s.top().s != "b") return 70; break; }
+    case 21: { std::queue<In> q; q.push(In{1, "a"}); if (q.front().m.s != "a") return 71; break; }
+    case 22: { std::priority_queue<M> q; q.push("a"); q.push("c"); q.push("b"); if (q.top().s != "c") return 72; break; }
+    case 23: { std::vector<std::vector<M>> v; v.push_back({M("a"), M("b")}); if (v[0][1].s != "b") return 73; break; }
+    case 24: { std::map<M, In> m; m.emplace(M("k"), In{1, "a"}); if (m.begin()->second.m.s != "a") return 74; break; }
+    default: break;
+    }
+    return 42;
+}
+int main() {
+    for (int w = 0; w <= 24; ++w) {
+        int r = run(w);
+        if (r != 42) return r;
+    }
+    return 42;
+}

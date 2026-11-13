@@ -1272,6 +1272,12 @@ struct IrNodePayload {
     // ctor). It is a COUNT, not an index, and it is clamped against
     // the runtime element count by the consumer.
     std::uint32_t new_array_init_count = 0;
+    // #2300 T7c-2c review r3 (S1) — on an `ExprBlock`: the braced
+    // `new T[n]{…}` sequence (the allocation into `var_ref`, then one store
+    // per covered element), which the executor guards so an exception out
+    // of a store destroys the elements built and frees the storage
+    // ([expr.new]/26).
+    bool new_array_init_block = false;
     // [except.ctor]/2 (#696) — construction-progress tracking for
     // block-scope objects. A constructor-call STATEMENT carries
     // `(ctor_progress_var, ctor_progress_index)` with

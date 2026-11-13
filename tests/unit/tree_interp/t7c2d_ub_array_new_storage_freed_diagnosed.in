@@ -1,0 +1,19 @@
+// #2300 T7c-2c review r3 (S1) — [expr.new]/26 for an array new-expression:
+// when an element's initialization throws, the storage (with its array
+// cookie) is deallocated, so a pointer an earlier element's constructor
+// published into it dangles: reading through it is undefined (ASan:
+// heap-use-after-free). cpplet: a use-after-free trap (exit 1) — before the
+// fix the storage leaked and the read returned 50.
+struct T {
+    int v;
+    explicit T(int x) : v(x) { last = this; }
+    T(const T& o) : v(o.v) { last = this; }
+    ~T() {}
+    static T* last;
+};
+T* T::last = nullptr;
+T f(bool t) { if (t) throw 1; return T(3); }
+int main() {
+    try { T* p = new T[3]{T(1), f(true), T(2)}; delete[] p; } catch (int) {}
+    return T::last->v == 1 ? 50 : 51;
+}

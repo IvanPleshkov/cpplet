@@ -1,0 +1,19 @@
+// #2300 T7c-2c review r3 (S1) — [expr.new]/26 for `new U[3]` whose second
+// element's default constructor throws: the first element is destroyed and
+// the storage (its array cookie included) deallocated, so the pointer the
+// first constructor published dangles: reading through it is undefined
+// (ASan: heap-use-after-free). cpplet: a use-after-free trap (exit 1) —
+// before the fix the storage leaked and the read returned 50.
+struct U {
+    int v;
+    U() : v(7) { if (++n == 2) throw 1; last = this; }
+    ~U() {}
+    static U* last;
+    static int n;
+};
+U* U::last = nullptr;
+int U::n = 0;
+int main() {
+    try { U* p = new U[3]; delete[] p; } catch (int) {}
+    return U::last->v == 7 ? 50 : 51;
+}
