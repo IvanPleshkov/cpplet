@@ -1852,6 +1852,45 @@ N36–N44 of this round (N35 survived the first run on 0b8569ac and its arm
 was dropped, above; N44 pins the derived first element); six documented
 equivalents E1–E6.
 
+**T7c-2b + 2c + 2d review round 4 (2026-11-14).** Verdict landable, one
+should-fix, fixed:
+
+- *S-1 — the #1144 bridge mistook a default constructor with default
+  arguments for none.* `class_lacks_default_ctor` counted only a
+  zero-parameter constructor, so `struct DefArg { int a, b; DefArg(int x =
+  1); }` read as having no default constructor and `new DefArg[2]`
+  zero-filled its storage: the read of `b`, indeterminate, returned a
+  silent 0 where the base trapped. [class.default.ctor]/1: a default
+  constructor is one callable with no argument. The predicate now asks
+  `callable_select::ctor_accepts_arity(ctor, 0)` (defaults on either
+  declaration, a C ellipsis), and a constructor TEMPLATE whose parameters
+  are all defaulted or a trailing pack counts too, read from the class AST
+  (`ctor_template_callable_without_args`: it has no Function until
+  instantiated). The doubtful direction is the loud one: no bridge, an
+  indeterminate read traps.
+- *Filed / commented.* #2439 (`new T[n]{a, b}` builds the default tail
+  before the braced elements: construction and destruction order wrong),
+  #2440 (`std::list<int> l(first, last)`: no range constructor, and the
+  call is accepted as parenthesized aggregate init of a non-aggregate);
+  #2246 (a default constructor with default arguments never runs under
+  `new` / `new[]`, the array form added), #2426 (`new T[2][3]` with a
+  class element), #1144 (the reviewer's route-1 note: `allocate` as `new
+  unsigned char[n * sizeof(T)]` sidesteps #767 and #2437; left are an
+  over-aligned T, `construct` without the destroy, the list sentinel).
+
+Gates of round 4 (head 55a9b3c3, base 908994d2), scoped because S-1
+changes one interpreter predicate: `make` clean;
+`run-harness-selftest.sh` ok; unit 4187 passed / 0 failed / 11 skipped
+through `cpplet-test` plain and STRICT and `run-unit.sh` plain and STRICT;
+std STRICT 1052 / 0 / 5; the `execute` rung 42 (1141 s / 3.80 GB);
+mutants N45–N47 of the changed predicate all KILLED (N47 — every
+constructor template counted as callable without arguments — survived
+its first run and gained the `G` cases of
+`t7c2c_std_no_default_ctor_elements`). The sweep, the ladder and its
+judge, the untyped ratchet and the ownership census are NOT re-run: they
+compile src/ to Tree IR and never reach an interpreter predicate, so
+round 3's numbers stand for them.
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
@@ -2124,6 +2163,7 @@ Review round 1 (last column: base 3388898c / the round-0 head 1b50dfd7 as review
 | `coroutine_param_self_pointer` (`.skip`: #2095) | a coroutine's by-value parameter's `this`, red | 51 / 51 |
 | `t7c2c_std_no_default_ctor_elements` | review r3, B1: 25 std container shapes (vector, deque, list, forward_list, map, set, multimap, unordered_map / set, optional, variant, stack, queue, priority_queue, nested) of an element without a usable default constructor (a user constructor only; an aggregate holding one) — the reviewer's v03 / v04 / v05 among them | 42 / trap (base 908994d2 / round 2's head) |
 | `target_t7c2d_array_new_throw_unwinds`, `t7c2d_ub_array_new_storage_freed_{,ctor_}diagnosed` | review r3, S1: a throwing default constructor in `new Thr[5]`, a throwing braced element, an over-aligned element (64-byte cookie), a braced list with a default-constructed tail — completed elements destroyed, storage freed | 50 / 50; 50 / 50 |
+| `t7c2c_ub_bridge_{defarg_ctor,defarg_out_of_line,defarg_class_template,ctor_template}_diagnosed` | review r4, S-1: a class whose default constructor has default arguments (in class, out of line, in a class template) or is a constructor template — the member it never writes reads as indeterminate under `new[]` (trap), not a bridge-zeroed 0 | trap / 50 (base / round 3's head) |
 
 Re-pinned (what they pin is the bridge, now only for polymorphic classes):
 `t7b_cell_proxy_release`, `heap_delete_recycles_block`,
