@@ -1,0 +1,12 @@
+// #2300 T7c-2b/2c/2d review r4 (S-1) — a constructor whose every parameter
+// has a default argument IS the default constructor ([class.default.ctor]/1),
+// so `new DefArg[2]` default-initializes its elements through it and `b`,
+// which it never writes, is indeterminate: reading it is undefined
+// ([basic.indet]). cpplet: an uninitialized-read trap (exit 1). The #1144
+// bridge once read the class as having no default constructor and
+// zero-filled the storage, so the read silently returned 0 (exit 50).
+struct DefArg { int a; int b; DefArg(int x = 1) : a(x) {} };
+int main() {
+    DefArg* p = new DefArg[2];
+    return p[1].b == 0 ? 50 : 51;
+}

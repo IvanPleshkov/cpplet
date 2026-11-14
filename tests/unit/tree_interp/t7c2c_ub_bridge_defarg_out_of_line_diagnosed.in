@@ -1,0 +1,10 @@
+// #2300 T7c-2b/2c/2d review r4 (S-1) — the out-of-line variant: the default
+// arguments live on the in-class declaration and the definition is bare
+// ([dcl.fct.default]/4). Still the default constructor, still an
+// indeterminate `b`: an uninitialized-read trap, not a zero-filled 0 (50).
+struct OutOfLine { int a; int b; OutOfLine(int x = 1, int y = 2); };
+OutOfLine::OutOfLine(int x, int y) : a(x + y) {}
+int main() {
+    OutOfLine* p = new OutOfLine[2];
+    return p[1].b == 0 ? 50 : 51;
+}

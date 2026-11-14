@@ -1,0 +1,8 @@
+// #2300 T7c-2b/2c/2d review r4 (S-1) — the class-template variant: the
+// instance's `TD(T x = T())` is its default constructor. Reading the member
+// it never writes is undefined: an uninitialized-read trap, not 0 (50).
+template <class T> struct TD { T a; T b; TD(T x = T()) : a(x) {} };
+int main() {
+    TD<int>* p = new TD<int>[2];
+    return p[1].b == 0 ? 50 : 51;
+}

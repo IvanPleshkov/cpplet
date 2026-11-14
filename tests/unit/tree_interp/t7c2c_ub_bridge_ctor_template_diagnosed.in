@@ -1,0 +1,16 @@
+// #2300 T7c-2b/2c/2d review r4 (S-1) — the constructor-template variant:
+// `template <class T = int> Templ(T x = T())` is callable with no argument,
+// so it is the default constructor even before anything instantiates it.
+// Reading the member it never writes is undefined: an uninitialized-read
+// trap, not a zero-filled 0 (50). The second, non-template constructor is
+// what made the bridge look: a class declaring constructors, none of them
+// (as Functions) callable without an argument.
+struct Templ {
+    int a; int b;
+    template <class T = int> Templ(T x = T()) : a(x) {}
+    Templ(const char*, int y) : a(y) {}
+};
+int main() {
+    Templ* p = new Templ[2];
+    return p[1].b == 0 ? 50 : 51;
+}
