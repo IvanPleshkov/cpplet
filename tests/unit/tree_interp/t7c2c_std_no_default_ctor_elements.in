@@ -29,6 +29,9 @@ struct M {
     bool operator==(const M& o) const { return s == o.s; }
 };
 struct In { int v; M m; bool operator<(const In& o) const { return v < o.v; } };
+// Review r4 (S-1): a constructor TEMPLATE that needs an argument is not a
+// default constructor either.
+struct G { std::string s; template <class U> G(U u) : s(u) {} };
 struct HashM { unsigned long operator()(const M& x) const { return x.s.size(); } };
 int run(int w) {
     switch (w) {
@@ -59,12 +62,14 @@ int run(int w) {
     case 22: { std::priority_queue<M> q; q.push("a"); q.push("c"); q.push("b"); if (q.top().s != "c") return 72; break; }
     case 23: { std::vector<std::vector<M>> v; v.push_back({M("a"), M("b")}); if (v[0][1].s != "b") return 73; break; }
     case 24: { std::map<M, In> m; m.emplace(M("k"), In{1, "a"}); if (m.begin()->second.m.s != "a") return 74; break; }
+    case 25: { std::vector<G> v; v.emplace_back("a"); v.emplace_back("b"); if (v[1].s != "b") return 75; break; }
+    case 26: { std::list<G> l; l.emplace_back("a"); if (l.front().s != "a") return 76; break; }
     default: break;
     }
     return 42;
 }
 int main() {
-    for (int w = 0; w <= 24; ++w) {
+    for (int w = 0; w <= 26; ++w) {
         int r = run(w);
         if (r != 42) return r;
     }
