@@ -1829,6 +1829,29 @@ regression, one should-fix, both fixed:
   widened bridge; `vector<M>` push_back of a converting argument runs a
   phantom destructor, the reviewer's v11_08), #767 (the call forms).
 
+Gates of round 3 (code at 3c2a28e4, base origin/main 908994d2, unmoved;
+the base's numbers are round 2's; a clean rebuild after a container
+restart): unit 4183 passed / 0 failed / 11 skipped through `cpplet-test`
+plain and STRICT and `run-unit.sh` plain and STRICT; std STRICT 1052 / 0 /
+5; `run-harness-selftest.sh` ok; `target-oracle.sh` ok (452 compilations
+of 92 corpus files, 946 runs); the sweep 211 / 211
+(`named_character_table_data.cpp` over the 45 s wall, 69 s and clean
+alone); the untyped ratchet 0; the ownership census's `bad` counts
+identical to the base (MaterializeInit 7, every other kind 0); the ladder
+rc 0, `placeholders=6 concrete=1`, `ladder-judge.py` rc 0 with no gain and
+no new site; every rung at 42 — p1–p7, parser 372 s, tparser 386 s, scopes
+683 s, resolve 691 s, instantiate 696 s / 2.69 GB, lower 963 s / 3.32 GB,
+execute 1097 s / 3.80 GB, driver 1588 s / 4.21 GB (base 1106 s / 3771 MB,
+1590 s / 4181 MB). Callgrind: the member-heavy loop 10.82 G Ir vs 10.20 G
+(+6.1 %, round 2's figure), the container-heavy guest 21.51 G vs 21.48 G
+(+0.1 %). A first cut kept `KNewArrayCtor`'s first element in a new `Ctrl`
+field and cost the member-heavy loop 1 % more (10.94 G: every
+continuation's constructor and move); the unwind derives it from the node
+instead. Mutants: 67 non-equivalent, all KILLED — round 2's plus N33, N34,
+N36–N44 of this round (N35 survived the first run on 0b8569ac and its arm
+was dropped, above; N44 pins the derived first element); six documented
+equivalents E1–E6.
+
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
 - **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
