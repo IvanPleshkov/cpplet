@@ -824,9 +824,6 @@ struct Ctrl {
     // the reference the suspended unwind holds rides here so the inner
     // throw cannot adopt (or destroy) the object still in flight.
     ExcObject* exc = nullptr;
-    // #2300 T7c-2c review r3 (S1) — KNewArrayCtor: the first element its
-    // loop constructs (the braced prefix before it is built later).
-    std::size_t first = 0;
 };
 
 // Abnormal-completion signal carried while `mode_ == Unwinding`.
@@ -7626,7 +7623,6 @@ private:
                                     k.held = reg_;
                                     k.idx = static_cast<std::size_t>(skip);
                                     k.base_idx = static_cast<std::size_t>(cnt);
-                                    k.first = static_cast<std::size_t>(skip);
                                     k.flag = true;   // owns the allocation (S1)
                                     push(std::move(k));
                                 }
@@ -7681,7 +7677,6 @@ private:
                                 k.held = c.held;
                                 k.idx = static_cast<std::size_t>(skip);
                                 k.base_idx = static_cast<std::size_t>(cnt);
-                                k.first = static_cast<std::size_t>(skip);
                                 push(std::move(k));   // placement: no allocation of its own
                                 break;
                             }
@@ -7799,7 +7794,7 @@ private:
                         Ctrl next = mk(Ctrl::KNewArrayCtor);
                         next.node = c.node; next.held = c.held;
                         next.idx = c.idx + 1; next.base_idx = c.base_idx;
-                        next.first = c.first; next.flag = c.flag;
+                        next.flag = c.flag;
                         push(std::move(next));
                         GuestAddr e = g;
                         e.addr += static_cast<std::uint64_t>(
@@ -8966,8 +8961,13 @@ private:
             const std::uint64_t es = static_cast<std::uint64_t>(
                 type_byte_size(module_->target, pe));
             // `c` is the continuation of element `c.idx - 1`, whose
-            // constructor threw: [first, c.idx - 1) completed.
-            for (std::size_t i = c.idx - 1; i > c.first; --i) {
+            // constructor threw: [first, c.idx - 1) completed, `first` the
+            // loop's first element — the braced prefix before it is built
+            // later, and the push sites clamp it to the count (kept off
+            // `Ctrl`: a field there costs every continuation, ~1 % Ir).
+            const std::size_t first = std::min<std::size_t>(
+                static_cast<std::size_t>(c.node->new_array_init_count), c.base_idx);
+            for (std::size_t i = c.idx - 1; i > first; --i) {
                 GuestAddr e = g;
                 e.addr += (i - 1) * es;
                 destroy_bytes(e, pe);

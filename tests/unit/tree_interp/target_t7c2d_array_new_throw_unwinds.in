@@ -34,6 +34,17 @@ struct D {
     ~D() { ++dtors; }
 };
 D g(bool t) { if (t) throw 2; return D(4); }
+// A braced prefix and a default-constructed tail whose second element's
+// constructor throws: only the elements actually built are destroyed.
+struct E {
+    int v;
+    static int n;
+    E() : v(0) { if (++n == 2) throw 3; ++ctors; }
+    explicit E(int x) : v(x) { ++ctors; }
+    E(const E& o) : v(o.v) { ++ctors; }
+    ~E() { ++dtors; }
+};
+int E::n = 0;
 
 int main() {
     try { Thr* x = new Thr[5]; delete[] x; } catch (int) {}
@@ -49,6 +60,9 @@ int main() {
     ctors = dtors = 0;
     try { D* p = new D[4]{D(1), g(true)}; delete[] p; } catch (int) {}
     if (ctors != dtors) return 55;                   // the tail of two, and D(1)
+    ctors = dtors = 0;
+    try { E* p = new E[4]{E(1), E(2)}; delete[] p; } catch (int) {}
+    if (ctors != dtors) return 56;
     ctors = dtors = 0;
     T* ok = new T[2]{T(4), T(5)};                    // no exception: unchanged
     if (ok[1].v != 5 || ok[1].self != &ok[1]) return 53;
