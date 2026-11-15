@@ -931,7 +931,7 @@ bool ItaniumCXXABI::encode_member_pointer(MemberKind kind, const MemberPointer& 
             // #2300 T7d-1 — `ptr` is 1 + the slot's offset from the vtable's
             // address point (`vtable_layout`: a multiple of the entry size,
             // so the low bit is free to mark the form).
-            if (v.vtable_offset < 0) return false;
+            if (v.vtable_offset < 0 || !fits_signed(v.vtable_offset, w)) return false;
             const std::uint64_t ptr = 1 + static_cast<std::uint64_t>(v.vtable_offset);
             if ((ptr & 1) == 0 || !fits_unsigned(ptr, w)
                 || !fits_signed(v.adjustment, w))
@@ -962,6 +962,11 @@ bool ItaniumCXXABI::decode_member_pointer(MemberKind kind, const std::uint8_t* i
     if (ptr == 0) return true;   // null, whatever `adj` holds
     out.adjustment = get_word(info_, in + w, w);
     if (ptr & 1) {
+        // #2300 T7d-1 review r1 S1 — a vtable offset is a non-negative
+        // `ptrdiff_t` of the target: `ptr - 1` above its maximum names no
+        // slot of any vtable (forged bytes), never a wrapped small one.
+        const std::uint64_t max_off = (std::uint64_t{1} << (8 * w - 1)) - 1;
+        if (ptr - 1 > max_off) return false;
         out.form = MemberPointer::Form::Virtual;
         out.vtable_offset = static_cast<std::int64_t>(ptr - 1);
         return true;

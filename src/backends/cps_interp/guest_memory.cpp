@@ -156,7 +156,11 @@ Value GuestMemory::decode_member_ptr(const mem::Block& b, std::uint64_t off,
     if (!tg_.cxx_abi().decode_member_pointer(kind, buf, mp))
         fail("invalid pointer-to-member bytes at offset " + std::to_string(off)
              + " of " + mem::sized(b.size) + " " + mem::block_kind_name(b.kind)
-             + " allocation");
+             + " allocation"
+             + (kind == ::target::MemberKind::Function
+                    ? std::string(" (the Virtual form of a vtable offset above the "
+                                  "target's largest `ptrdiff_t`: no vtable has that slot)")
+                    : std::string()));
     using F = ::target::MemberPointer::Form;
     MemberPtr m;
     switch (mp.form) {

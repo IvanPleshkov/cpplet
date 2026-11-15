@@ -99,19 +99,11 @@ std::int64_t virtual_member_offset(const Function* f) {
     if (!f || !f->is_virtual || !f->owning_class) return -1;
     const Class* c = f->owning_class;
     const ::target::VTableLayout& vt = c->abi_vtables;
-    if (!vt.valid || vt.vtables.empty()) return -1;
-    const std::vector<::target::VTableEntry>& es = vt.vtables[0].functions;
-    // The slot `f` introduced; else the primary-chain slot it overrides
-    // (the first: an override with a return adjustment has a slot of its
-    // own and is found by the first loop).
-    for (std::size_t k = 0; k < es.size(); ++k)
-        if (es[k].kind == ::target::VTableEntry::Kind::Function
-            && abi_virtual_function(es[k].slot) == f)
-            return static_cast<std::int64_t>(k) * vt.entry_size;
-    for (std::size_t k = 0; k < es.size(); ++k)
-        if (es[k].kind == ::target::VTableEntry::Kind::Function
-            && abi_virtual_function(es[k].overrider) == f)
-            return static_cast<std::int64_t>(k) * vt.entry_size;
+    if (!vt.valid) return -1;
+    // Which slot `&C::f` names is the ABI's policy (`method_offsets`).
+    for (std::size_t i = 0; i < c->abi_virtual_fns.size(); ++i)
+        if (c->abi_virtual_fns[i] == f)
+            return i < vt.method_offsets.size() ? vt.method_offsets[i] : -1;
     return -1;
 }
 

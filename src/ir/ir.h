@@ -770,10 +770,10 @@ std::int64_t class_data_size(const ::target::Target& tg, const Class* cls);
 // names (its set's class's `abi_virtual_fns`); null for a null ref.
 Function* abi_virtual_function(const ::target::VirtualFunctionRef& r);
 // #2300 T7d-1 — the offset, in bytes from the address point of its
-// class's primary vtable, of the slot of virtual member function `f`
-// (the slot `f` introduced, else the primary-chain slot it overrides):
-// what the Itanium Virtual form of `&C::f` carries. -1 when `f` has none
-// (not virtual, or its class has no vtable layout).
+// class's primary vtable, of the slot virtual member function `f` NAMES
+// (the ABI's answer, `VTableLayout::method_offsets`): what the Itanium
+// Virtual form of `&C::f` carries. -1 when `f` has none (not virtual, or
+// its class has no vtable layout).
 std::int64_t virtual_member_offset(const Function* f);
 // Compute (and cache on the Class) every class's layout up front, so
 // the interpreter — which may run guest threads — only ever READS the
@@ -2368,8 +2368,8 @@ public:
     // C14 / P2741 — the message of a failed static_assert: evaluate its
     // message expression, `__cpplet_static_assert_message(M.data(),
     // M.size())` (#2300 T7d-1, desugar_static_assert.h), and return the
-    // characters the intrinsic copied while `M` was alive. `std::nullopt`
-    // when the expression could not be evaluated.
+    // characters the intrinsic copied while `M` was alive. Throws when the
+    // evaluation fails (the message is not a constant expression).
     virtual std::optional<std::string>
     evaluate_to_string(const IrNode& expr) = 0;
 };

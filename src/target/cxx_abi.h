@@ -302,6 +302,12 @@ struct VTableLayout {
     std::int64_t size = -1;
     std::int64_t entry_size = -1;
     std::vector<VTable> vtables;
+    // Parallel to the class's `VirtualSet::functions`: the byte offset, from
+    // the primary vtable's address point, of the slot a pointer to that
+    // member function names (Itanium: the slot of the function it overrides
+    // in the nearest class of the primary chain, when no return adjustment
+    // is needed, else its own new slot — clang's `getMethodVTableIndex`).
+    std::vector<std::int64_t> method_offsets;
 };
 
 class CXXABI {
@@ -372,10 +378,10 @@ public:
     // `layout` (this ABI's answer for `shape`) and whose virtual functions
     // are `virtuals` (`VirtualSet::bases` parallel to `shape.bases`, a base
     // set's own bases likewise). Itanium 2.5.2: a primary vtable holds its
-    // primary base's entries, then one for each function the class declares
-    // that overrides nothing in the primary base chain — or overrides it
-    // with a return that needs adjusting — two for a destructor (complete,
-    // deleting); then the secondary vtables, of the non-virtual bases in
+    // primary base's entries, then new ones for each function the class
+    // declares unless it overrides, with no return adjustment, a function
+    // of the nearest class of the primary base chain that declares one —
+    // two for a destructor (complete, deleting); then the secondary vtables, of the non-virtual bases in
     // preorder (a primary base shares its derived class's vtable), then of
     // the virtual bases. Not valid when a layout or a base set is missing.
     virtual VTableLayout vtable_layout(const RecordShape& shape,

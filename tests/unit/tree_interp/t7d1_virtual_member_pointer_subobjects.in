@@ -1,0 +1,66 @@
+// #2300 T7d-1 review r1 B1 / S2 — a call through a pointer to a virtual
+// member function reads the vtable of the object's subobject of the
+// pointer's class, wherever that subobject is: inside a VIRTUAL base (as
+// its primary base, as a secondary base, one level deeper), or one of two
+// subobjects of a repeated base (non-virtual twice; or once non-virtual
+// and once virtual), where the operand's own path names it. The first cut
+// of T7d-1 found the subobject only when the pointer's class was itself a
+// virtual base, and trapped on b1 / p4 (the base, by name search, gave the
+// right answer there); with a repeated base it took the virtual one
+// (check 61: 1). Returns 42; a failing check its number (50 upward).
+// g++ / clang -m64 / -m32 agree.
+struct U { virtual int u() { return 1; } long x = 0; };
+struct W { virtual int w() { return 5; } long y = 0; };
+struct V0 : U { int u() override { return 2; } };   // U is V0's primary base
+struct D0 : virtual V0 {};
+struct V : W, U { int u() override { return 2; } };  // U is a secondary base of V
+struct D : virtual V { int w() override { return 6; } };
+struct V2 : U { int u() override { return 3; } };
+struct D2 : virtual V2 { long z = 0; };
+struct E : D2 { int u() override { return 4; } };
+
+// a repeated non-virtual base
+struct A { virtual int f() { return 1; } virtual int g() { return 2; } long a = 0; };
+struct B1 : A { int f() override { return 3; } };
+struct B2 : A { int g() override { return 4; } };
+struct DD : B1, B2 {};
+
+// A once non-virtual (through B) and once virtual (through C)
+struct AA { virtual int f() { return 1; } long a = 0; };
+struct B : AA { int f() override { return 2; } };
+struct C : virtual AA { long c = 0; };
+struct DV : B, C {};
+
+int main() {
+    int (U::*pu)() = &U::u;
+    D0 d0; U& u0 = d0;
+    if ((u0.*pu)() != 2) return 50;
+    if ((d0.*pu)() != 2) return 51;
+    D d; U& ru = d; W& rw = d;
+    if ((ru.*pu)() != 2) return 52;
+    if ((rw.*(&W::w))() != 6) return 53;
+    if ((d.*pu)() != 2) return 54;
+    D2 d2; U& ru2 = d2;
+    if ((ru2.*pu)() != 3) return 55;
+    E e; U& ru3 = e;
+    if ((ru3.*pu)() != 4) return 56;
+    if ((e.*(&V2::u))() != 4) return 57;
+    // two A subobjects: the pointer's path picks one
+    DD dd;
+    A& a1 = static_cast<B1&>(dd);
+    A& a2 = static_cast<B2&>(dd);
+    int (A::*pf)() = &A::f;
+    int (A::*pg)() = &A::g;
+    if ((a1.*pf)() != 3 || (a1.*pg)() != 2) return 58;
+    if ((a2.*pf)() != 1 || (a2.*pg)() != 4) return 59;
+    A* pa2 = static_cast<B2*>(&dd);
+    if ((pa2->*pg)() != 4) return 60;
+    // the virtual AA and the non-virtual one
+    DV dv;
+    AA& via_b = static_cast<B&>(dv);
+    AA& via_c = static_cast<C&>(dv);
+    int (AA::*paf)() = &AA::f;
+    if ((via_b.*paf)() != 2) return 61;
+    if ((via_c.*paf)() != 1) return 62;
+    return 42;
+}

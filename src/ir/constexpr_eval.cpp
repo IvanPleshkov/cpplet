@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <exception>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -41,8 +42,22 @@ void evaluate_static_asserts(Module& module, Backend& backend,
                 // `__cpplet_static_assert_message(M.data(), M.size())`
                 // (#2300 T7d-1): the backend evaluates it and hands back
                 // the characters it copied. An empty message adds nothing.
-                if (auto text = backend.evaluate_to_string(*sa.message_expr);
-                    text && !text->empty()) {
+                // A message whose evaluation fails is not a constant
+                // expression ([dcl.pre]/12): said, never dropped silently.
+                std::string bad;
+                std::optional<std::string> text;
+                try {
+                    text = backend.evaluate_to_string(*sa.message_expr);
+                } catch (const std::exception& e) {
+                    bad = e.what();
+                }
+                if (!bad.empty()) {
+                    const std::string_view pfx = "cps-interp: ";
+                    if (bad.compare(0, pfx.size(), pfx) == 0) bad.erase(0, pfx.size());
+                    diag.error(loc_of(sa),
+                               "the message of a static_assert must be produced by "
+                               "a constant expression — " + bad);
+                } else if (text && !text->empty()) {
                     msg += ": ";
                     msg += *text;
                 }

@@ -283,6 +283,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                         NodePtr msg_clone = deep_copy(m);
                         substitute_constexpr_locals(*msg_clone);
                         sa.message_expr = to_rvalue(lower_expr(*msg_clone));
+                        if (!check_static_assert_message(sa.message_expr.get(), n))
+                            sa.message_expr.reset();   // ill-formed: no message shown
                     }
                 }
                 module_->static_asserts.push_back(std::move(sa));

@@ -1,0 +1,18 @@
+// #2300 T7d-1 review r1 S1 — Virtual-form bytes whose vtable offset
+// (`ptr - 1`) is above the target's largest `ptrdiff_t`: `ptr` is
+// PTRDIFF_MIN + 1 (x86_64 0x8000000000000001, i386 0x80000001). No vtable
+// has such a slot; g++ / clang read far outside the vtable (139). The first
+// cut of T7d-1 decoded the offset into the executor's `(offset << 1) | 1`,
+// which dropped its top bit, and silently called slot 0 (7). The ABI's
+// decode refuses the bytes: the load of the pointer traps.
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+struct A { virtual int f() { return 7; } };
+int main() {
+    int (A::*p)() = nullptr;
+    std::ptrdiff_t w[2] = {PTRDIFF_MIN + 1, 0};
+    std::memcpy(&p, w, sizeof w);
+    A a;
+    return (a.*p)() == 7 ? 50 : 51;
+}

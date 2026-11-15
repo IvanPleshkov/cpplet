@@ -1,0 +1,13 @@
+<unknown>:15:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
+<unknown>:16:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int char8_t))`
+<unknown>:17:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int signed char))`
+<unknown>:18:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it has no usable one
+<unknown>:19:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
+<unknown>:15:1: error: static_assert failed
+<unknown>:16:1: error: static_assert failed
+<unknown>:17:1: error: static_assert failed
+<unknown>:18:1: error: static_assert failed
+<unknown>:20:1: error: the message of a static_assert must be produced by a constant expression — out-of-bounds read of 1 byte at offset 3 of a 3-byte static allocation (near 20:34)
+<unknown>:20:1: error: static_assert failed
+<unknown>:21:1: error: the message of a static_assert must be produced by a constant expression — a static_assert message whose size() is negative (near 21:34)
+<unknown>:21:1: error: static_assert failed

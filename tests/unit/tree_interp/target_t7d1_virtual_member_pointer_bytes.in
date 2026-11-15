@@ -10,7 +10,9 @@
 // function a new slot of the derived class's primary vtable, a covariant
 // override whose return needs adjusting a new slot (one that does not,
 // none), a nearly empty virtual base shared as the primary base, a class
-// template's instance; `adj` of a member pointer converted from a
+// template's instance; a covariant chain whose second override takes the
+// slot of the NEAREST overridden function (review r1 B2: 0 instead of 1),
+// also through a virtual base; `adj` of a member pointer converted from a
 // secondary base's; a non-virtual member function stays a code address.
 // Every pointer is also CALLED (on the derived object): the call reaches
 // the final overrider. Returns 42; a failing check its number (50 upward).
@@ -41,6 +43,21 @@ struct CB : CA {
 
 struct V { virtual int v1() { return 14; } };
 struct W : virtual V { virtual int w1() { return 15; } int v1() override { return 16; } };
+
+// review r1 B2 — a covariant CHAIN: CB::get needs a return adjustment
+// (RB at a non-zero offset of RD: a new slot 1), CC::get overrides it with
+// the same return and takes CB::get's slot — the slot of the function it
+// overrides in the NEAREST class of the primary chain — not CA::get's 0
+struct KA { virtual RB* get() { return &grd; } };
+struct KB : KA { RD* get() override { return &grd; } };
+struct KC : KB { RD* get() override { return &grd; } };
+// the same through a VIRTUAL base of the returned class
+struct RV { virtual ~RV() {} long a = 0; };
+struct RW : virtual RV { long b = 0; };
+RW grw;
+struct VA { virtual RV* get() { return &grw; } virtual int x() { return 12; } };
+struct VB : VA { RW* get() override { return &grw; } virtual int y() { return 13; } };
+struct VC : VB { RW* get() override { return &grw; } virtual int z() { return 14; } };
 
 template <class T> struct TT { virtual int a() { return 17; } virtual int b() { return 18; } };
 
@@ -106,6 +123,20 @@ int main() {
     if (word(&pt, 0) != 1 + P) return 70;
     TT<int> ot;
     if ((ot.*pt)() != 18) return 71;
+    // a covariant chain: [KA::get, KB::get] — KC::get names slot 1
+    RD* (KC::*pkc)() = &KC::get;
+    RD* (KB::*pkb)() = &KB::get;
+    if (word(&pkb, 0) != 1 + P || word(&pkc, 0) != 1 + P) return 73;
+    KC okc;
+    if ((okc.*pkc)() != &grd) return 74;
+    // through a virtual base: [VA::get, VA::x, VB::get, VB::y, VC::z]
+    RW* (VC::*pvc)() = &VC::get;
+    int (VC::*pvz)() = &VC::z;
+    int (VB::*pvy)() = &VB::y;
+    if (word(&pvc, 0) != 1 + 2 * P || word(&pvz, 0) != 1 + 4 * P
+        || word(&pvy, 0) != 1 + 3 * P) return 75;
+    VC ovc;
+    if ((ovc.*pvc)() != &grw || (ovc.*pvz)() != 14 || (ovc.*pvy)() != 13) return 76;
     // null: both words zero
     int (A::*pz)() = nullptr;
     if (word(&pz, 0) != 0 || word(&pz, 1) != 0) return 72;

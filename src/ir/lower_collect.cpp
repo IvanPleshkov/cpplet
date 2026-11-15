@@ -1270,6 +1270,43 @@ void Lowerer::build_abi_vtables() {
     }
 }
 
+// #2300 T7d-1 review r1 S3 — P2741 ([dcl.pre]/12): the message's
+// `M.data()` must be implicitly convertible to `const char*` and
+// `M.size()` to `std::size_t`; otherwise the static_assert is ill-formed,
+// whatever its condition (clang: "the message in a static assertion must
+// have a 'data()' member function returning an object convertible to
+// 'const char *'"). The message is the desugared
+// `__cpplet_static_assert_message(M.data(), M.size())` call; its two
+// arguments' types are checked here. The IR carries no cv bit and no
+// enumeration identity, so a scoped enumeration `size()` is not caught.
+bool Lowerer::check_static_assert_message(const IrNode* msg, const Node& sa) {
+    if (!msg || msg->kind != IrKind::Call || !msg->callee
+        || msg->callee->name != "__cpplet_static_assert_message"
+        || msg->children.size() != 2)
+        return true;
+    TypePtr dt = msg->children[0] ? msg->children[0]->type : nullptr;
+    TypePtr st = msg->children[1] ? msg->children[1]->type : nullptr;
+    while (dt && dt->kind == TypeKind::Reference) dt = dt->pointee;
+    while (st && st->kind == TypeKind::Reference) st = st->pointee;
+    const bool data_ok = dt && dt->kind == TypeKind::Pointer && dt->pointee
+                         && dt->pointee->kind == TypeKind::Int
+                         && dt->pointee->int_.kind == ::target::IntKind::Char;
+    const bool size_ok = st && st->kind == TypeKind::Int;
+    if (!data_ok)
+        report_lowering_error(diag_loc(sa),
+            "the message of a static_assert must have a data() member function "
+            "returning an object convertible to `const char*` ([dcl.pre]/12); "
+            + (dt ? "it returns `" + spell_ir_type_for_reason(dt) + "`"
+                  : std::string("it has no usable one")));
+    if (!size_ok)
+        report_lowering_error(diag_loc(sa),
+            "the message of a static_assert must have a size() member function "
+            "returning an object convertible to `std::size_t` ([dcl.pre]/12); "
+            + (st ? "it returns `" + spell_ir_type_for_reason(st) + "`"
+                  : std::string("it has no usable one")));
+    return data_ok && size_ok;
+}
+
 bool Lowerer::is_data_member_decl(const Node& n) {
     return n.kind == NodeKind::VarDecl
         || n.kind == NodeKind::FieldDecl
@@ -7366,6 +7403,8 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
                 } else {
                     current_scope_ = scope;
                     sa.message_expr = to_rvalue(lower_expr(m));
+                    if (!check_static_assert_message(sa.message_expr.get(), n))
+                        sa.message_expr.reset();   // ill-formed: no message shown
                 }
             }
             current_scope_ = saved;

@@ -590,7 +590,8 @@ struct VTableEntry { Kind kind;   // Function, CompleteDtor, DeletingDtor
                      VirtualFunctionRef slot, overrider; };
 struct VTable { const RecordShape* record; std::int64_t offset; bool in_virtual_base;
                 std::int64_t address_point; std::vector<VTableEntry> functions; };
-struct VTableLayout { bool valid; std::int64_t size, entry_size; std::vector<VTable> vtables; };
+struct VTableLayout { bool valid; std::int64_t size, entry_size; std::vector<VTable> vtables;
+                      std::vector<std::int64_t> method_offsets; };   // the slot `&C::f` names
 virtual VTableLayout vtable_layout(const RecordShape&, const RecordLayout&,
                                    const VirtualSet&) const = 0;
 ```
@@ -601,9 +602,11 @@ record out; a function is named by its declaring class's `VirtualSet` and
 index, never by anything of the IR; each function lists EVERY base function
 it overrides (cpplet's override rule is the caller's), with whether its
 covariant return needs adjusting. Itanium (src/target/itanium_vtable.cpp):
-a primary vtable is the primary base's slots, then one per declared
-function that overrides no primary-chain slot without a return adjustment
-(two for a destructor); each entry's final overrider for its subobject
+a primary vtable is the primary base's slots, then new slots for each
+declared function unless it overrides, with no return adjustment, a
+function of the nearest class of the primary chain that declares one — it
+then NAMES that slot (`method_offsets`, clang's `getMethodVTableIndex`;
+two slots for a destructor); each entry's final overrider for its subobject
 (the thunk adjustments to it are declared with their consumer, T7d-2's
 dispatch); the group's primary, then secondary vtables of
 the non-virtual bases in preorder, then of the virtual bases. A component

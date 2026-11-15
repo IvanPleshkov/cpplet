@@ -2111,8 +2111,11 @@ still serves the register model.
 - *Red → green.* `target_t7d1_virtual_member_pointer_bytes` (p05 and its
   family: a slot after a virtual destructor — two entries — a function of
   a secondary base through `D::*` with its `adj`, a covariant override's
-  new slot, null; per target: `1 + 8k` / `1 + 4k`; cross-checked by the
-  target oracle), `t7d1_virtual_member_pointer_calls` (a call through
+  new slot, null; per target: `1 + 8k` / `1 + 4k`, the expectations
+  written in `sizeof(void*)` and run under g++ / clang at -m64 and -m32 —
+  the corpus oracle only COMPILES the file for both triples, and cpplet
+  runs it on x86_64 until T7e opens i386 `--execute`),
+  `t7d1_virtual_member_pointer_calls` (a call through
   one on a derived object, through a converted pointer, on a base
   subobject, during construction), `t7d1_ub_virtual_member_pointer_
   forged_offset_diagnosed`, `t7d1_static_assert_user_message` (p17, a
@@ -2425,21 +2428,37 @@ with no valid layout is refused loudly where its object would be created.
   is known (`kont_call_arg`'s first argument, `virtual_member_callee`): the
   vtable of the dynamic class's group at the static class's subobject
   offset plus `adj`, the entry at the pointer's offset — a forged offset
-  (outside the vtable, inside a slot, a destructor's slot) or a class with
-  no vtable traps. #611's name search on the dynamic class
+  (outside the vtable, inside a slot, a destructor's slot, above the
+  target's `ptrdiff_t`) or a class with no vtable traps. Which slot `&C::f`
+  NAMES is the ABI's answer (`VTableLayout::method_offsets`, review r1 B2),
+  never an IR search. #611's name search on the dynamic class
   (`dynamic_method_lookup`) is deleted from the member-pointer call: it
   picked the first match when a class has two subobjects of the same base
   (`t7d1_virtual_member_pointer_calls` check 63, red on the base). Until
   T7d-2 every polymorphic object is a cell, whose pointer is the whole
-  object, so the subobject offset is computed in the dynamic class's layout
-  (a virtual base through `RecordLayout::vbases`; a repeated base a cell
-  pointer cannot name traps on #2415).
+  object, so the subobject of the pointer's class is found in the dynamic
+  class's layout (`resolve_subobject`, review r1 B1 / S2): every subobject
+  of that class, through virtual bases too; a unique one is the answer;
+  of several (a repeated base) the pointer's #645 anchor — the byte
+  position the explicit base conversions moved it to, which a host-cell
+  `Convert` now updates — picks the one AT it, else the one reached
+  through the subobject at it (a virtual step moves no anchor); anything
+  else traps, never a guess.
 - *P2741.* A pre-scope desugar (`desugar_static_assert_messages`) rewrites
   a non-literal message `M` to `__cpplet_static_assert_message(M.data(),
   M.size())`, a compiler builtin whose two operands are explicit: the
   characters are copied inside the full-expression, while `M`'s
   temporaries live; `evaluate_to_string` returns them. An empty message
-  adds no separator.
+  adds no separator. `M` is evaluated twice (once per member call): both
+  are constant evaluations, so nothing can observe it but the time; one
+  evaluation would need a desugar to a generic lambda ahead of
+  `lower_lambdas`, a heavier mechanism for no observable difference
+  (review r1 N2). Since review r1 the lowering checks the two operands'
+  types ([dcl.pre]/12: `data()` convertible to `const char*`, `size()` to
+  `std::size_t` — on every static_assert, its condition true or not, S3;
+  the IR erases enumeration identity, so a scoped-enumeration `size()` is
+  not caught), and a message whose evaluation fails is reported as "must
+  be produced by a constant expression" instead of dropped (N1).
 - *The coroutine frame.* Its state, promise and `__this` are read by
   POSITION, a contract header (src/semantics/coroutine_frame_layout.h)
   shared with the frame builder, which `static_assert`s it — not a stamp on
@@ -2485,6 +2504,55 @@ final overrider's candidates) and V26 (a misaligned offset rounded to a
 slot) survived the first run and drove the tests above; one documented
 equivalent, E1 (the slot-reuse scan widened to the class's own new slots:
 no function of a class overrides another of the same class).
+
+**T7d-1 review round 1 (2026-11-16).** Not landable; every finding fixed:
+
+- *B1 (blocking, a regression).* A pointer to a virtual function of a class
+  NOT itself a virtual base but inside one (`D : virtual V`, `V : U`; U a
+  secondary base of V; one level deeper, `E : D2`) trapped "a host-cell
+  pointer cannot name (#2415)" where the base and the oracles gave the
+  final overrider: the subobject was located only through
+  `base_subobject_offset` or a `vbases` entry of the pointer's class
+  itself. `resolve_subobject` enumerates every subobject of the class
+  (above); the message cites no issue.
+- *B2 (blocking).* In a covariant chain whose first override needs a
+  return adjustment (a new slot) and whose second reuses it, `&CC::get`
+  named slot 0 (the IR's fallback took the first slot whose overrider was
+  the function). "Which slot does `&C::f` name" is the ABI's policy now
+  (`VTableLayout::method_offsets`: the slot of the function it overrides in
+  the NEAREST class of the primary chain that declares one, when no return
+  adjustment is needed — clang's `FindNearestOverriddenMethod` /
+  `getMethodVTableIndex`); the slot layout follows the same rule, and the
+  IR's search loops are deleted.
+- *S1.* Forged bytes `ptr = 0x8000000000000001` called slot 0: the decoded
+  offset 2^63 lost its top bit in the executor's `(offset << 1) | 1`. The
+  Itanium decode refuses a vtable offset above the target's largest
+  `ptrdiff_t` (`2^(8w-1) - 1`, w the target's `ptrdiff_t` bytes), and so
+  does the encode.
+- *S2.* With A both a non-virtual and a virtual base, a pointer to the
+  non-virtual A dispatched through the virtual one (52). The anchor rule
+  above resolves both; a direct virtual call on the virtual A (p/b3, also
+  wrong on the base) is the name-search dispatch T7d-2 replaces: filed.
+- *S3 / N1 / N2.* Above. *N3.* The i386 claim was "cross-checked by the
+  target oracle"; the oracle is `-fsyntax-only`, so the wording now says
+  what is checked (the -m32 runs of g++ / clang). An i386 golden of
+  `vtable_layout` is not feasible before T7e: a non-default target is
+  accepted only with `--dump-target` / `--dump-predefined-macros`, and no
+  dump shows a member pointer's bytes.
+
+Tests: `t7d1_virtual_member_pointer_subobjects` (b1, p4 and the repeated
+bases; the first cut trapped, the base returned 58), checks 73–76 of
+`target_t7d1_virtual_member_pointer_bytes` (the covariant chains; the first
+cut 73), `t7d1_ub_virtual_member_pointer_negative_offset_diagnosed` (the
+first cut 50), `t7d1_static_assert_message_ill_formed` (S3, N1). Filed:
+#2442 (`std::cout << (a.*pm)()` rejected, "operator bool is explicit"),
+#2443 (p/b3: the direct virtual call on a base that is both virtual and
+non-virtual — T7d-2's dispatch), #2444 (a non-constexpr function accepted
+in a constant expression — probe s8); #2065 commented (p/p9b: a covariant
+return through a non-zero base offset called through the base type traps —
+T7d-2's thunks). Not reproduced: `!pm` on a member function pointer (data
+and function, null and not, in a constant expression and through an NTTP:
+42 on base and head).
 
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains

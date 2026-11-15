@@ -1,0 +1,22 @@
+// #2300 T7d-1 review r1 S3 / N1 — P2741 ([dcl.pre]/12): a static_assert
+// message's `data()` must be implicitly convertible to `const char*` and
+// its `size()` to `std::size_t`, whatever the condition (an ill-formed
+// message is ill-formed even when the assertion holds), and the message
+// must be a constant expression. clang 18 diagnoses each (it crashes on
+// the negative size). The first cut of T7d-1 printed an `int` / `char8_t`
+// / `signed char` range as characters and dropped a message whose
+// evaluation trapped. Expected: the diagnostics, exit 1.
+struct Wide { constexpr const int* data() const { return d; } constexpr int size() const { return 2; } int d[2] = {65, 66}; };
+struct U8 { constexpr const char8_t* data() const { return u8"xy"; } constexpr int size() const { return 2; } };
+struct Sc { constexpr const signed char* data() const { return d; } constexpr int size() const { return 2; } signed char d[2] = {'o', 'k'}; };
+struct NoData { constexpr int size() const { return 2; } };
+struct Big { constexpr const char* data() const { return "ab"; } constexpr int size() const { return 100; } };
+struct Neg { constexpr const char* data() const { return "ab"; } constexpr int size() const { return -1; } };
+static_assert(sizeof(char) == 2, Wide{});
+static_assert(sizeof(char) == 2, U8{});
+static_assert(sizeof(char) == 2, Sc{});
+static_assert(sizeof(char) == 2, NoData{});
+static_assert(sizeof(char) == 1, Wide{});   // holds: still ill-formed
+static_assert(sizeof(char) == 2, Big{});
+static_assert(sizeof(char) == 2, Neg{});
+int main() { return 42; }

@@ -2814,6 +2814,94 @@ private:
                  + "` has no slot in its class's vtable layout (#2300 T7d-1)");
         return m;
     }
+    // #2300 T7d-1 review r1 — the subobjects of class `want` in an object
+    // of class `dyn` (the dynamic class of a host cell, whose pointer names
+    // the whole object), with their offsets in `dyn`'s layout; `path`
+    // collects, per subobject, the offsets of the subobjects on every path
+    // from the complete object down to it. A virtual base is ONE subobject
+    // at its offset in `dyn` (`RecordLayout::vbases`), however reached.
+    struct SubobjectAt {
+        const Class* cls = nullptr;
+        std::int64_t off = 0;
+        std::vector<std::int64_t> path;
+    };
+    void collect_subobjects(const Class* cls, std::int64_t off, const Class* dyn,
+                            const Class* want, std::vector<std::int64_t>& path,
+                            std::vector<SubobjectAt>& out, bool& ok) const {
+        path.push_back(off);
+        if (cls == want) {
+            SubobjectAt* hit = nullptr;
+            for (SubobjectAt& s : out)
+                if (s.off == off) hit = &s;
+            if (!hit) {
+                out.push_back(SubobjectAt{cls, off, {}});
+                hit = &out.back();
+            }
+            hit->path.insert(hit->path.end(), path.begin(), path.end());
+            path.pop_back();
+            return;
+        }
+        const ::target::RecordLayout& rl = cls->layout.record;
+        std::size_t k = 0;   // index into RecordShape::bases (no null bases)
+        for (std::size_t i = 0; ok && i < cls->bases.size(); ++i) {
+            const Class* b = cls->bases[i];
+            if (!b) continue;
+            const bool virt = i < cls->base_is_virtual.size() && cls->base_is_virtual[i];
+            std::int64_t boff = -1;
+            if (virt) {
+                for (const ::target::VirtualBaseOffset& v : dyn->layout.record.vbases)
+                    if (v.record == &b->layout.shape) boff = v.offset;
+            } else if (k < rl.base_offsets.size() && rl.base_offsets[k] >= 0) {
+                boff = off + rl.base_offsets[k];
+            }
+            ++k;
+            if (boff < 0) { ok = false; break; }
+            collect_subobjects(b, boff, dyn, want, path, out, ok);
+        }
+        path.pop_back();
+    }
+    // The offset in `dyn` of the `want` subobject a host-cell pointer
+    // designates (`ptr`, the whole object `cell`). A unique one is the
+    // answer; with several (a repeated base), the pointer's #645 anchor —
+    // the offset it reached through the explicit base conversions —
+    // decides: a subobject AT the anchor, else the one subobject reached
+    // through the subobject at the anchor (a virtual step, which moves no
+    // anchor). Anything else is never guessed: it traps.
+    std::int64_t resolve_subobject(const Class* dyn, const Class* want,
+                                   const Value& ptr, const Value* cell,
+                                   const std::string& what) {
+        if (dyn == want) return 0;
+        std::vector<SubobjectAt> cands;
+        std::vector<std::int64_t> path;
+        bool ok = true;
+        collect_subobjects(dyn, 0, dyn, want, path, cands, ok);
+        if (!ok)
+            boom("internal: " + what + ": the layout of `" + std::string(dyn->name)
+                 + "` does not place its bases (#2300 T7d-1)");
+        if (cands.empty())
+            boom(what + ": a `" + std::string(dyn->name) + "` object has no `"
+                 + std::string(want->name) + "` subobject");
+        if (cands.size() == 1) return cands[0].off;
+        if (ptr.obj_root() == cell) {
+            const std::int64_t a = ptr.obj_off();
+            const SubobjectAt* exact = nullptr;
+            int n_exact = 0, n_under = 0;
+            const SubobjectAt* under = nullptr;
+            for (const SubobjectAt& s : cands) {
+                if (s.off == a) { exact = &s; ++n_exact; }
+                for (std::int64_t q : s.path)
+                    if (q == a) { under = &s; ++n_under; break; }
+            }
+            if (n_exact == 1) return exact->off;
+            if (n_exact == 0 && n_under == 1) return under->off;
+        }
+        boom(what + " on a `" + std::string(dyn->name) + "` object, which has "
+             + std::to_string(cands.size()) + " `" + std::string(want->name)
+             + "` subobjects: this host-cell pointer does not say which one it "
+             "designates (its byte position names none of them; a polymorphic "
+             "object is a host cell until #2300 T7d-2)");
+        return 0;
+    }
     // #2300 T7d-1 — the function a call through the Virtual form of a
     // pointer to member function of class `pm_class` calls on the object
     // `recv` points to ([expr.mptr.oper]/4: the final overrider for the
@@ -2847,22 +2935,9 @@ private:
         if (!dyn || !pm_class)
             boom("call through a virtual member function pointer on an object "
                  "that is not of a class type");
-        std::int64_t at = 0;
-        if (pm_class != dyn
-            && !base_subobject_offset(module_->target, dyn, pm_class, at)) {
-            bool found = false;
-            for (const ::target::VirtualBaseOffset& v : dyn->layout.record.vbases)
-                if (v.record == &pm_class->layout.shape) {
-                    at = v.offset;
-                    found = true;
-                }
-            if (!found)
-                boom("call through a virtual member function pointer of `"
-                     + std::string(pm_class->name) + "` on a `"
-                     + std::string(dyn->name) + "`, whose `"
-                     + std::string(pm_class->name)
-                     + "` subobject a host-cell pointer cannot name (#2415)");
-        }
+        std::int64_t at = resolve_subobject(dyn, pm_class, recv, *pp,
+                                            "a call through a virtual member "
+                                            "function pointer");
         at += pm.delta;
         const ::target::VTableLayout& vt = dyn->abi_vtables;
         if (!vt.valid || vt.entry_size <= 0)
@@ -7189,6 +7264,14 @@ private:
                             gmem().check_arith(a, d, 1, "derived-to-base conversion", fail);
                             a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(d));
                             reg_.payload = a;
+                        } else if (Value* const* cp = std::get_if<Value*>(&reg_.payload);
+                                   cp && *cp && reg_.obj_root()) {
+                            // #2300 T7d-1 review r1 — a host-cell pointer
+                            // keeps naming the whole object; its #645 anchor
+                            // records WHICH subobject it reached, so the
+                            // subobject of a repeated base it designates
+                            // stays known (`resolve_subobject`).
+                            reg_.set_anchor(reg_.obj_root(), reg_.obj_off() + d);
                         }
                         reg_.type = c.type;
                         break;
@@ -11475,8 +11558,13 @@ CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
     if (!module_) return std::nullopt;
     Machine machine(module_, symbols_);
     machine.set_constant_evaluation(true);
-    try { (void)machine.eval_standalone(expr); }
-    catch (...) { return std::nullopt; }
+    try {
+        (void)machine.eval_standalone(expr);
+    } catch (const std::exception& e) {
+        // #2300 T7d-1 review r1 N1 — not swallowed: the caller reports
+        // that the message is not a constant expression.
+        throw std::runtime_error(e.what());
+    }
     if (!machine.have_static_assert_message_) return std::nullopt;
     return machine.static_assert_message_;
 }

@@ -15,10 +15,11 @@
 // layout's). Then:
 //
 //   * the function slots of a class's primary vtable (2.5.2): its primary
-//     base's slots, then, in declaration order, one for each virtual
-//     function it declares that overrides no slot of the primary chain
-//     without a return adjustment — two for a destructor (complete,
-//     deleting);
+//     base's slots, then, in declaration order, new slots for each virtual
+//     function it declares unless it overrides a function of the NEAREST
+//     class of the primary chain that declares one without a return
+//     adjustment (it then names that function's slot — `method_offsets`,
+//     what `&C::f` encodes) — two for a destructor (complete, deleting);
 //   * each slot's FINAL OVERRIDER for one subobject X ([class.virtual]/2):
 //     among the classes on a path from the complete object down to X, the
 //     overriders not dominated by an overrider in a more derived subobject
@@ -79,6 +80,10 @@ public:
         std::vector<bool> seen(nodes_.size(), false);
         virtual_bases(0, seen, out);
         if (!ok_) return VTableLayout{};
+        // The slot each function the class declares names, from the
+        // primary vtable's address point.
+        for (std::int64_t k : method_slot_[nodes_[0].set])
+            out.method_offsets.push_back(k * entry_);
         out.valid = true;
         out.size = cur_;
         out.entry_size = entry_;
@@ -92,6 +97,7 @@ private:
     // reach_[a][b]: b is a (non-strict) subobject of a.
     std::vector<std::vector<bool>> reach_;
     std::unordered_map<const VirtualSet*, std::vector<Slot>> slots_;
+    std::unordered_map<const VirtualSet*, std::vector<std::int64_t>> method_slot_;
     i64 cur_ = 0;
     i64 entry_ = 0;
 
@@ -192,29 +198,59 @@ private:
         return false;
     }
 
-    // The function slots of the primary vtable of the class of node `n`.
+    // The primary node of node `n`'s class (-1: none).
+    std::size_t primary_of(std::size_t n) {
+        const RecordLayout* layout = nodes_[n].layout;
+        if (!layout->primary) return static_cast<std::size_t>(-1);
+        const std::size_t p = node_of(layout->primary);
+        if (p == static_cast<std::size_t>(-1)) ok_ = false;
+        return p;
+    }
+
+    // The function slots of the primary vtable of the class of node `n`,
+    // and (`method_slot_`, parallel to its set's functions) the slot each
+    // function it declares NAMES — what `&C::f` encodes. Itanium 2.5.2, as
+    // clang's ItaniumVTableBuilder (`FindNearestOverriddenMethod`): a
+    // declared function takes the slot of the function it overrides in the
+    // NEAREST class of the primary chain that declares one, when that
+    // override needs no return adjustment; otherwise (no such function, or
+    // a covariant return that moves the pointer) new slots of its own —
+    // two for a destructor (complete, deleting).
     const std::vector<Slot>& slots(std::size_t n) {
         const VirtualSet* set = nodes_[n].set;
         auto it = slots_.find(set);
         if (it != slots_.end()) return it->second;
         std::vector<Slot> out;
-        const RecordLayout* layout = nodes_[n].layout;
-        if (layout->primary) {
-            const std::size_t p = node_of(layout->primary);
-            if (p == static_cast<std::size_t>(-1)) ok_ = false;
-            else out = slots(p);
-        }
-        const std::size_t inherited = out.size();
+        const std::size_t p = primary_of(n);
+        if (p != static_cast<std::size_t>(-1)) out = slots(p);
+        std::vector<std::int64_t> mine;
         for (std::size_t i = 0; i < set->functions.size(); ++i) {
             VirtualFunctionRef g;
             g.set = set;
             g.index = static_cast<std::uint32_t>(i);
-            bool reused = false;
-            for (std::size_t s = 0; s < inherited && !reused; ++s) {
-                bool adj = false;
-                if (overrides(g, out[s].fn, adj) && !adj) reused = true;
+            std::int64_t reused = -1;
+            bool found = false;
+            for (std::size_t q = p; !found && q != static_cast<std::size_t>(-1);
+                 q = primary_of(q)) {
+                const VirtualSet* qs = nodes_[q].set;
+                (void)slots(q);   // fills method_slot_[qs]
+                const std::vector<std::int64_t>& qm = method_slot_[qs];
+                for (std::size_t j = 0; j < qs->functions.size(); ++j) {
+                    VirtualFunctionRef h;
+                    h.set = qs;
+                    h.index = static_cast<std::uint32_t>(j);
+                    bool adj = false;
+                    if (!overrides(g, h, adj)) continue;
+                    found = true;
+                    if (!adj && j < qm.size()) reused = qm[j];
+                    break;
+                }
             }
-            if (reused) continue;
+            if (reused >= 0) {
+                mine.push_back(reused);
+                continue;
+            }
+            mine.push_back(static_cast<std::int64_t>(out.size()));
             if (set->functions[i].is_destructor) {
                 Slot c;
                 c.kind = VTableEntry::Kind::CompleteDtor;
@@ -228,6 +264,7 @@ private:
                 out.push_back(f);
             }
         }
+        method_slot_[set] = mine;
         return slots_[set] = out;
     }
 
