@@ -4606,6 +4606,11 @@ void inject_compiler_builtins(SymbolTable& st) {
     // whitespace-skipping + number parsing without exposing host
     // line buffering to user code.
     inject_fn("__cpplet_read_stdin_byte");
+    // #2300 T7d-1 — P2741: `static_assert(c, M)` with a non-literal
+    // message `M` is desugared to a message expression
+    // `__cpplet_static_assert_message(M.data(), M.size())`
+    // (desugar_static_assert.cpp); the interpreter copies the characters.
+    inject_fn("__cpplet_static_assert_message");
     // GCC / clang builtins that end the program when reached:
     // `__builtin_unreachable()` (std::unreachable, [utility.unreachable]
     // — reaching it is UB, cpplet traps) and `__builtin_trap()`. Both

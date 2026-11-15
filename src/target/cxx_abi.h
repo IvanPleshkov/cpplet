@@ -18,10 +18,11 @@
 //
 // Only the questions that have a caller exist here (§4, last paragraph):
 // the record layout, the member-pointer representation and (#2300
-// T7c-2a, the executor's member pointers) the member-pointer encoding.
-// The vtable layout, the array cookie, class passing and the type_info
-// model are designed in §4 and declared with their first consumer (T7
-// and later) — no unimplemented virtual lands ahead of it.
+// T7c-2a, the executor's member pointers) the member-pointer encoding,
+// the array cookie (T7c-2d) and the vtable layout (T7d-1, whose first
+// consumer is the Virtual form of a member function pointer). Class
+// passing and the type_info model are designed in §4 and declared with
+// their first consumer — no unimplemented virtual lands ahead of it.
 //
 // Like the rest of src/target/, nothing here includes anything else from
 // src/ and nothing here uses what cpplet cannot itself compile.
@@ -49,9 +50,9 @@ enum class MemberKind : std::uint8_t { Data, Function };
 //   the function's address in the code space (never 0), `adjustment` the
 //   bytes added to the object's address to form `this`.
 // - `Virtual`: a pointer to a VIRTUAL member function: `vtable_offset`
-//   is the byte offset of its slot from the vtable's address point, and
-//   `adjustment` as above. Designed for T7d (the vtables); no executor
-//   produces it before then, and an ABI may refuse to encode it.
+//   is the byte offset of its slot from the address point of the vtable
+//   of its class (`vtable_layout`, #2300 T7d-1), and `adjustment` as
+//   above.
 struct MemberPointer {
     enum class Form : std::uint8_t { Null, Data, Function, Virtual };
     Form form = Form::Null;
@@ -227,6 +228,82 @@ struct RecordLayout {
     std::int64_t max_empty = -1;
 };
 
+// #2300 T7d-1 — the virtual functions of a DYNAMIC class, as a vtable
+// layout reads them (docs/design/interp-byte-heap.md §3 T7d-1). Like
+// `RecordShape`, a neutral description the caller builds once per class
+// and keeps at a stable address: a function is named by the set of the
+// class that DECLARES it and its index there (`VirtualFunctionRef`), so
+// the ABI names nothing of the caller's.
+struct VirtualSet;
+struct VirtualFunctionRef {
+    const VirtualSet* set = nullptr;
+    std::uint32_t index = 0;
+};
+inline bool operator==(const VirtualFunctionRef& a, const VirtualFunctionRef& b) {
+    return a.set == b.set && a.index == b.index;
+}
+struct VirtualFunctionShape {
+    bool is_destructor = false;
+    // Every virtual function of a (direct or indirect) BASE class this one
+    // overrides ([class.virtual]/2 — the caller lists them all, the ABI
+    // closes nothing), each with whether the override's return type
+    // differs from that function's by a conversion that moves the pointer
+    // (a covariant return to a base at a non-zero or virtual offset).
+    struct Overridden {
+        VirtualFunctionRef function;
+        bool return_adjustment = false;
+    };
+    std::vector<Overridden> overrides;
+};
+struct VirtualSet {
+    // Parallel to `RecordShape::bases`: each direct base's own set (null
+    // for a base that is not dynamic).
+    std::vector<const VirtualSet*> bases;
+    // The virtual functions the class DECLARES, in declaration order (an
+    // implicitly declared destructor last).
+    std::vector<VirtualFunctionShape> functions;
+    // The caller's identity of the class; never read by the ABI.
+    const void* tag = nullptr;
+};
+
+// One function entry of a vtable. `slot` is the function that introduced
+// the entry (the class whose layout it follows declares it, or a base of
+// it); `overrider` the final overrider of `slot` for the vtable's
+// subobject in the laid-out class ([class.virtual]/2; `set` null: none is
+// unique — an ill-formed class nobody may call through this entry). The
+// thunk's adjustments (`this`, through a vcall offset, the covariant
+// return) are declared with their consumer, the dispatch of T7d-2.
+struct VTableEntry {
+    enum class Kind : std::uint8_t { Function, CompleteDtor, DeletingDtor };
+    Kind kind = Kind::Function;
+    VirtualFunctionRef slot;
+    VirtualFunctionRef overrider;
+};
+// One vtable of a group: the vtable of the subobject of class `record` at
+// `offset` in the complete object (offset-to-top is `-offset`), laid out
+// as `record`'s primary vtable. `address_point`: where a vptr points, in
+// bytes from the start of the group; function entry k sits at
+// `address_point + k * entry_size`.
+struct VTable {
+    const RecordShape* record = nullptr;
+    std::int64_t offset = 0;
+    bool in_virtual_base = false;
+    std::int64_t address_point = 0;
+    std::vector<VTableEntry> functions;
+};
+// The vtable GROUP of a class (Itanium 2.5): the primary vtable first,
+// then the secondary vtables. `entry_size` is the size of a function
+// entry; `size` the group's bytes. NOT YET: the vcall- and vbase-offset
+// components of a class with virtual bases and its construction vtables
+// (T7d-3, with their consumer) — they sit in front of an address point,
+// so the function entries' offsets from it are exact already.
+struct VTableLayout {
+    bool valid = false;
+    std::int64_t size = -1;
+    std::int64_t entry_size = -1;
+    std::vector<VTable> vtables;
+};
+
 class CXXABI {
 public:
     virtual ~CXXABI() = default;
@@ -290,6 +367,20 @@ public:
         std::uint64_t count_offset = 0;
     };
     virtual ArrayCookie array_cookie(const ArrayCookieFacts& facts) const = 0;
+
+    // #2300 T7d-1 — the vtable group of a dynamic class whose layout is
+    // `layout` (this ABI's answer for `shape`) and whose virtual functions
+    // are `virtuals` (`VirtualSet::bases` parallel to `shape.bases`, a base
+    // set's own bases likewise). Itanium 2.5.2: a primary vtable holds its
+    // primary base's entries, then one for each function the class declares
+    // that overrides nothing in the primary base chain — or overrides it
+    // with a return that needs adjusting — two for a destructor (complete,
+    // deleting); then the secondary vtables, of the non-virtual bases in
+    // preorder (a primary base shares its derived class's vtable), then of
+    // the virtual bases. Not valid when a layout or a base set is missing.
+    virtual VTableLayout vtable_layout(const RecordShape& shape,
+                                       const RecordLayout& layout,
+                                       const VirtualSet& virtuals) const = 0;
 };
 
 // The Itanium C++ ABI (itanium-cxx-abi.github.io/cxx-abi/abi.html), the
@@ -311,6 +402,8 @@ public:
                                MemberPointer& out) const override;
     bool member_pointer_null_is_zero(MemberKind kind) const override;
     ArrayCookie array_cookie(const ArrayCookieFacts& facts) const override;
+    VTableLayout vtable_layout(const RecordShape& shape, const RecordLayout& layout,
+                               const VirtualSet& virtuals) const override;
 
 private:
     const TargetInfo& info_;

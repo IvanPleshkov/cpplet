@@ -1,3 +1,4 @@
+#include "semantics/coroutine_frame_layout.h"
 #include "semantics/lower_coroutines.h"
 
 #include <climits>
@@ -2159,7 +2160,12 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
         return vd;
     };
 
+    // The first members' order is the interpreter's contract
+    // (coroutine_frame_layout.h): state, promise, then `__this`.
     // int state;
+    static_assert(coroutine_frame::kState == 0 && coroutine_frame::kPromise == 1
+                      && coroutine_frame::kThis == 2,
+                  "build_frame_class declares state, promise, __this in this order");
     auto int_t = std::make_unique<Node>();
     int_t->kind = NodeKind::BuiltinType;
     int_t->keyword_id = KeywordId::Int;

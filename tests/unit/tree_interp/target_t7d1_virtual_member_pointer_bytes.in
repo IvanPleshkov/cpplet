@@ -1,0 +1,113 @@
+// #2300 T7d-1 — a pointer to a VIRTUAL member function is the Itanium
+// Virtual form in memory (docs/design/interp-byte-heap.md §3 T7d-1;
+// `CXXABI::vtable_layout`, `encode_member_pointer`): `ptr` is 1 + the
+// byte offset of the function's slot from its class's primary vtable
+// address point, `adj` the `this` adjustment. A slot is one pointer of the
+// target, so the offsets are `1 + k * sizeof(void*)` — 8-byte slots on
+// x86_64, 4-byte on i386. Before T7d-1 `&C::f` of a virtual `f` was its code
+// address (50). Checked: the slot order of the ABI's primary vtable — a
+// virtual destructor takes TWO slots, an override of a SECONDARY base's
+// function a new slot of the derived class's primary vtable, a covariant
+// override whose return needs adjusting a new slot (one that does not,
+// none), a nearly empty virtual base shared as the primary base, a class
+// template's instance; `adj` of a member pointer converted from a
+// secondary base's; a non-virtual member function stays a code address.
+// Every pointer is also CALLED (on the derived object): the call reaches
+// the final overrider. Returns 42; a failing check its number (50 upward).
+// g++ / clang -m64 / -m32 agree.
+#include <cstddef>
+#include <cstring>
+
+struct A { virtual int a() { return 1; } virtual int b() { return 2; } int c() { return 3; } };
+struct Dt { virtual ~Dt() {} virtual int f() { return 4; } };
+struct Dt2 { virtual int f() { return 5; } virtual ~Dt2() {} virtual int g() { return 6; } };
+
+struct B1 { virtual int f1() { return 7; } long x = 0; };
+struct B2 { virtual int g1() { return 8; } virtual int g2() { return 9; } long y = 0; };
+struct D : B1, B2 { int g2() override { return 10; } virtual int h() { return 11; } };
+
+struct RB { long z = 0; };
+struct Pad { long p = 0; };
+struct RD : Pad, RB {};
+struct RD0 : RB {};
+RD grd;
+RD0 grd0;
+struct CA { virtual RB* get() { return nullptr; } virtual int k() { return 12; } virtual RB* get0() { return nullptr; } };
+struct CB : CA {
+    RD* get() override { return &grd; }     // RB at offset 8 in RD: a new slot
+    RD0* get0() override { return &grd0; }  // RB at offset 0: the inherited slot
+    virtual int m() { return 13; }
+};
+
+struct V { virtual int v1() { return 14; } };
+struct W : virtual V { virtual int w1() { return 15; } int v1() override { return 16; } };
+
+template <class T> struct TT { virtual int a() { return 17; } virtual int b() { return 18; } };
+
+std::ptrdiff_t word(const void* p, int i) {
+    std::ptrdiff_t w[2];
+    std::memcpy(w, p, sizeof w);
+    return w[i];
+}
+const std::ptrdiff_t P = sizeof(void*);   // one vtable slot
+
+int main() {
+    static_assert(sizeof(int (A::*)()) == 2 * sizeof(std::ptrdiff_t), "");
+    A oa;
+    int (A::*pa)() = &A::a;
+    int (A::*pb)() = &A::b;
+    int (A::*pc)() = &A::c;
+    if (word(&pa, 0) != 1 || word(&pa, 1) != 0) return 50;
+    if (word(&pb, 0) != 1 + P || word(&pb, 1) != 0) return 51;
+    if (word(&pc, 0) == 0 || (word(&pc, 0) & 1) != 0) return 52;   // a code address
+    if ((oa.*pa)() != 1 || (oa.*pb)() != 2 || (oa.*pc)() != 3) return 53;
+    // a virtual destructor: the complete and the deleting destructor
+    int (Dt::*pf)() = &Dt::f;
+    if (word(&pf, 0) != 1 + 2 * P) return 54;
+    int (Dt2::*pf2)() = &Dt2::f;
+    int (Dt2::*pg2)() = &Dt2::g;
+    if (word(&pf2, 0) != 1 || word(&pg2, 0) != 1 + 3 * P) return 55;
+    Dt od; Dt2 od2;
+    if ((od.*pf)() != 4 || (od2.*pg2)() != 6) return 56;
+    // an override of a secondary base's function: a new slot in D's
+    // primary vtable [B1::f1, D::g2, D::h]
+    int (D::*pdg2)() = &D::g2;
+    int (D::*pdh)() = &D::h;
+    if (word(&pdg2, 0) != 1 + P || word(&pdg2, 1) != 0) return 57;
+    if (word(&pdh, 0) != 1 + 2 * P) return 58;
+    // `&D::g1` is B2's (slot 0 of B2's vtable); as a `D::*` its `adj` is
+    // B2's offset in D: right after B1 (its vptr and `x`)
+    D od3;
+    int (D::*pdg1)() = &D::g1;
+    const std::ptrdiff_t b2_at = sizeof(B1);
+    if (b2_at != 2 * P) return 59;
+    if (word(&pdg1, 0) != 1 || word(&pdg1, 1) != b2_at) return 60;
+    int (B2::*pbg2)() = &B2::g2;
+    if (word(&pbg2, 0) != 1 + P) return 61;
+    if ((od3.*pdg2)() != 10 || (od3.*pdh)() != 11 || (od3.*pdg1)() != 8) return 62;
+    if ((od3.*pbg2)() != 10) return 63;   // B2's slot, D's final overrider
+    // covariant: CB's primary vtable [CA::get, CA::k, CA::get0, CB::get, CB::m]
+    RD* (CB::*pget)() = &CB::get;
+    RD0* (CB::*pget0)() = &CB::get0;
+    int (CB::*pm)() = &CB::m;
+    if (word(&pget, 0) != 1 + 3 * P) return 64;
+    if (word(&pget0, 0) != 1 + 2 * P) return 65;
+    if (word(&pm, 0) != 1 + 4 * P) return 66;
+    CB ocb;
+    if ((ocb.*pget)() != &grd || (ocb.*pget0)() != &grd0 || (ocb.*pm)() != 13) return 67;
+    // a nearly empty virtual base is W's primary base: [V::v1, W::w1]
+    int (W::*pw1)() = &W::w1;
+    int (W::*pv1)() = &W::v1;
+    if (word(&pw1, 0) != 1 + P || word(&pv1, 0) != 1) return 68;
+    W ow;
+    if ((ow.*pw1)() != 15 || (ow.*pv1)() != 16) return 69;
+    // a class template's instance
+    int (TT<int>::*pt)() = &TT<int>::b;
+    if (word(&pt, 0) != 1 + P) return 70;
+    TT<int> ot;
+    if ((ot.*pt)() != 18) return 71;
+    // null: both words zero
+    int (A::*pz)() = nullptr;
+    if (word(&pz, 0) != 0 || word(&pz, 1) != 0) return 72;
+    return 42;
+}

@@ -1,0 +1,118 @@
+// #2300 T7d-1 — a call through the Virtual form of a pointer to member
+// function calls the entry at its vtable offset of the vtable of the
+// object's subobject at `this + adj` ([expr.mptr.oper]/4: the final
+// overrider for the object's dynamic type; [class.cdtor]/4 while it is
+// constructed), read from the C++ ABI's vtable group
+// (docs/design/interp-byte-heap.md §3 T7d-1). Before T7d-1 the Virtual
+// form was refused and `&C::f` was the function's code address,
+// re-resolved by a name search (#611). Checked: a base's pointer on a
+// derived object; on a SECONDARY base subobject reached by reference (its
+// secondary vtable); a pointer converted from a secondary base's ([conv.mem]/2)
+// and back down by `static_cast` ([expr.static.cast]/12) applied to the
+// base subobject of the object it names; a pure virtual function's slot;
+// arguments and a class result; during construction and destruction; a
+// final overrider in an intermediate class; a non-virtual member function
+// through the same pointer type; R's slot in each of two R subobjects
+// (a repeated base), which #611's name search answered with the first
+// match. Returns 42; a failing check its number
+// (50 upward). g++ / clang -m64 / -m32 agree.
+struct B1 { virtual int f1(int k) { return 100 + k; } long x = 1; };
+struct B2 {
+    virtual int g1() { return 1; }
+    virtual int g2() { return 2; }
+    int plain() { return 3; }
+    long y = 2;
+};
+struct D : B1, B2 {
+    int g2() override { return 20 + int(y); }
+    int f1(int k) override { return 200 + k; }
+    virtual int h() { return 30; }
+};
+
+struct Abs { virtual int run() = 0; virtual ~Abs() {} };
+struct Impl : Abs { int run() override { return 40; } };
+
+struct Pt { int a; int b; };
+struct Mk { virtual Pt make(int a) { return Pt{a, -1}; } };
+struct Mk2 : Mk { Pt make(int a) override { return Pt{a, a * 2}; } };
+
+int seen[4];
+int nseen;
+struct C0 {
+    C0() { seen[nseen++] = (this->*who)(); }
+    virtual ~C0() { seen[nseen++] = (this->*who)(); }
+    virtual int id() { return 1; }
+    static int (C0::*who)();
+};
+int (C0::*C0::who)() = &C0::id;
+struct C1 : C0 {
+    C1() { seen[nseen++] = (this->*who)(); }
+    ~C1() { seen[nseen++] = (this->*who)(); }
+    int id() override { return 2; }
+};
+
+struct M0 { virtual int v() { return 1; } };
+struct M1 : M0 { int v() override { return 2; } };
+struct M2 : M1 {};
+
+// a repeated (non-virtual) base: two R subobjects, two final overriders
+struct R { virtual int f() { return 1; } };
+struct L1 : R { int f() override { return 2; } long l1 = 0; };
+struct L2 : R { int f() override { return 3; } long l2 = 0; };
+struct DD : L1, L2 {};
+
+int main() {
+    D d;
+    int (B2::*pg2)() = &B2::g2;
+    int (B2::*pg1)() = &B2::g1;
+    int (B2::*pp)() = &B2::plain;
+    if ((d.*pg2)() != 22) return 50;              // D::g2, not B2::g2
+    if ((d.*pg1)() != 1) return 51;               // not overridden
+    B2& rb = d;
+    if ((rb.*pg2)() != 22 || (rb.*pp)() != 3) return 52;
+    B2* pb = &d;
+    if ((pb->*pg2)() != 22) return 53;
+    // converted to D::* ([conv.mem]/2): adj = B2's offset
+    int (D::*pdg2)() = pg2;
+    if ((d.*pdg2)() != 22) return 54;
+    // D::h (D's primary vtable) cast down to B2::*, applied to the B2
+    // subobject of a D: `adj` moves `this` back to the D
+    int (B2::*ph)() = static_cast<int (B2::*)()>(&D::h);
+    if ((rb.*ph)() != 30) return 55;
+    // the primary base's function, with an argument
+    int (B1::*pf1)(int) = &B1::f1;
+    if ((d.*pf1)(5) != 205) return 56;
+    B1 b1;
+    if ((b1.*pf1)(5) != 105) return 57;
+    // a pure virtual function's slot
+    int (Abs::*pr)() = &Abs::run;
+    Impl im;
+    Abs& ra = im;
+    if ((ra.*pr)() != 40) return 58;
+    // a class result
+    Pt (Mk::*pmk)(int) = &Mk::make;
+    Mk2 m2;
+    Pt r = (m2.*pmk)(7);
+    if (r.a != 7 || r.b != 14) return 59;
+    // [class.cdtor]/4: C0's ctor and dtor see C0::id
+    { C1 c; }
+    if (nseen != 4) return 60;
+    if (seen[0] != 1 || seen[1] != 2 || seen[2] != 2 || seen[3] != 1) return 61;
+    // the final overrider sits in an intermediate class
+    int (M0::*pv)() = &M0::v;
+    M2 o2;
+    if ((o2.*pv)() != 2) return 62;
+    // R's slot in the vtable of DD's L2 subobject: L2::f, never L1::f
+    // (#611's name search took the first match: 2)
+    int (R::*prf)() = &R::f;
+    int (L2::*pl2)() = prf;
+    int (DD::*pdd)() = pl2;
+    DD dd;
+    if ((dd.*pdd)() != 3) return 63;
+    L2& rl2 = dd;
+    if ((rl2.*pl2)() != 3) return 64;
+    int (L1::*pl1)() = prf;
+    int (DD::*pdd1)() = pl1;
+    if ((dd.*pdd1)() != 2) return 65;
+    return 42;
+}

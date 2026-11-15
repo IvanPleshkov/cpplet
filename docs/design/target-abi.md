@@ -577,6 +577,41 @@ member pointer is −1). The Virtual form is decoded (an odd `ptr`) and
 refused by encode until T7d emits vtables. 32-bit ARM's variant (the
 virtual flag in `adj`) is to be a parameter of `ItaniumCXXABI`.
 
+**As landed (T7d-1, the vtable layout).** The sketch's `vtable_layout`
+landed with its first consumer, the Virtual form of a member function
+pointer (docs/design/interp-byte-heap.md §3 T7d-1):
+
+```cpp
+struct VirtualFunctionRef { const VirtualSet* set; std::uint32_t index; };
+struct VirtualFunctionShape { bool is_destructor; std::vector<Overridden> overrides; };
+struct VirtualSet { std::vector<const VirtualSet*> bases;   // parallel to RecordShape::bases
+                    std::vector<VirtualFunctionShape> functions; const void* tag; };
+struct VTableEntry { Kind kind;   // Function, CompleteDtor, DeletingDtor
+                     VirtualFunctionRef slot, overrider; };
+struct VTable { const RecordShape* record; std::int64_t offset; bool in_virtual_base;
+                std::int64_t address_point; std::vector<VTableEntry> functions; };
+struct VTableLayout { bool valid; std::int64_t size, entry_size; std::vector<VTable> vtables; };
+virtual VTableLayout vtable_layout(const RecordShape&, const RecordLayout&,
+                                   const VirtualSet&) const = 0;
+```
+
+Deviations from the sketch: the caller passes the record's layout (the
+engine's own answer) with the shape, so the vtable builder never lays a
+record out; a function is named by its declaring class's `VirtualSet` and
+index, never by anything of the IR; each function lists EVERY base function
+it overrides (cpplet's override rule is the caller's), with whether its
+covariant return needs adjusting. Itanium (src/target/itanium_vtable.cpp):
+a primary vtable is the primary base's slots, then one per declared
+function that overrides no primary-chain slot without a return adjustment
+(two for a destructor); each entry's final overrider for its subobject
+(the thunk adjustments to it are declared with their consumer, T7d-2's
+dispatch); the group's primary, then secondary vtables of
+the non-virtual bases in preorder, then of the virtual bases. A component
+is one pointer of the target (`pointer_rep(Code)`, checked equal to the data
+pointer and `ptrdiff_t`). Not yet declared, with their consumer T7d-3: the
+vcall- and vbase-offset components and the construction vtables. The
+Virtual form is encoded since T7d-1 (`ptr` = 1 + the slot's offset).
+
 The neutral description, as the real algorithm needed it (deviations from
 the sketch, each deliberate):
 

@@ -1,0 +1,15 @@
+// #2300 T7d-1 — a pointer to member function in the Itanium Virtual form
+// whose vtable offset names a DESTRUCTOR's slot (offset 0 of `Dt`'s
+// vtable holds the complete destructor, 2.5.2): bytes no `&C::f` can make
+// ([expr.unary.op]/4 — a destructor has no address). g++ / clang would call
+// the destructor with no further check. The executor traps naming the slot.
+#include <cstddef>
+#include <cstring>
+struct Dt { virtual ~Dt() {} virtual int f() { return 1; } };
+int main() {
+    Dt o;
+    int (Dt::*p)() = &Dt::f;
+    std::ptrdiff_t w[2] = {1, 0};   // offset 0: the complete destructor
+    std::memcpy(&p, w, sizeof p);
+    return (o.*p)() == 1 ? 50 : 51;
+}

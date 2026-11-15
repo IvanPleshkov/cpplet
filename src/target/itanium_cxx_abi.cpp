@@ -927,10 +927,19 @@ bool ItaniumCXXABI::encode_member_pointer(MemberKind kind, const MemberPointer& 
             put_word(info_, out, w, v.code);
             put_word(info_, out + w, w, static_cast<std::uint64_t>(v.adjustment));
             return true;
-        case F::Virtual:
-            // Designed (1 + the slot's vtable offset), refused until T7d:
-            // without vtables no slot offset is real.
-            return false;
+        case F::Virtual: {
+            // #2300 T7d-1 — `ptr` is 1 + the slot's offset from the vtable's
+            // address point (`vtable_layout`: a multiple of the entry size,
+            // so the low bit is free to mark the form).
+            if (v.vtable_offset < 0) return false;
+            const std::uint64_t ptr = 1 + static_cast<std::uint64_t>(v.vtable_offset);
+            if ((ptr & 1) == 0 || !fits_unsigned(ptr, w)
+                || !fits_signed(v.adjustment, w))
+                return false;
+            put_word(info_, out, w, ptr);
+            put_word(info_, out + w, w, static_cast<std::uint64_t>(v.adjustment));
+            return true;
+        }
         case F::Data:
             return false;
     }

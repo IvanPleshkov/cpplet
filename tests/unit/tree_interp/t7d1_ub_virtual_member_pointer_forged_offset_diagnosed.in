@@ -1,0 +1,17 @@
+// #2300 T7d-1 — a pointer to member function in the Itanium Virtual form
+// whose vtable offset names no slot of the object's vtable: bytes no
+// `&C::f` made (forged here through memcpy). g++ / clang load a word past
+// the vtable and call whatever it holds (undefined behaviour; a crash or
+// a wrong function). The executor reads the slot from the C++ ABI's vtable
+// of the object's subobject (docs/design/interp-byte-heap.md §3 T7d-1) and
+// traps naming the offset and the vtable's size.
+#include <cstddef>
+#include <cstring>
+struct A { virtual int a() { return 1; } virtual int b() { return 2; } };
+int main() {
+    A o;
+    int (A::*p)() = &A::a;
+    std::ptrdiff_t w[2] = {1 + 800, 0};   // offset 800: no such slot
+    std::memcpy(&p, w, sizeof p);
+    return (o.*p)() == 1 ? 50 : 51;
+}

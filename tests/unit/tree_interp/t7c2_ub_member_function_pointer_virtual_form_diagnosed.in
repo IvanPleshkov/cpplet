@@ -1,8 +1,9 @@
 // #2300 T7c-2a — a pointer to member function whose `ptr` word is odd:
 // Itanium's VIRTUAL form (1 + a vtable slot's offset), forged onto a class
 // with no vtable. g++ / clang read the object's (absent) vptr and crash
-// (139). The executor encodes no virtual form before T7d (vtables), so these
-// bytes cannot have come from `&C::f`: the call traps naming the slot.
+// (139). S has no vptr, so these bytes cannot have come from `&C::f`: the
+// call traps naming the slot (#2300 T7d-1: the Virtual form is real now, and
+// a polymorphic class's call reads its vtable).
 #include <cstddef>
 #include <cstring>
 struct S { int a = 1; int f() { return a; } };

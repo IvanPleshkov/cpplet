@@ -22,6 +22,7 @@
 
 #include "backends/interp_ops.h"
 #include "backends/cps_interp/guest_memory.h"
+#include "semantics/coroutine_frame_layout.h"
 #if !defined(__cpplet__)
 #include <sys/resource.h>
 #endif
@@ -1560,40 +1561,16 @@ public:
         }
     }
 
+    // #2300 T7d-1 — the characters `__cpplet_static_assert_message` read.
+    std::string static_assert_message_;
+    bool have_static_assert_message_ = false;
+
     // Evaluate a standalone rvalue expression to completion (used for
     // global initializers). No activation/return — the trampoline ends
     // when the single expression's konts drain.
     // `self_var` / `self_obj` seed the one binding a default member
     // initializer can need: the object being constructed, so an
     // initializer naming a sibling member reads it (#680).
-    // #2300 T7a — `n` chars at `p` (cells or bytes), for a decoder that
-    // runs while this Machine's memory still exists.
-    std::string guest_chars(const Value& p, std::int64_t n) {
-        Value l;
-        l.payload = Wide::from_i64(n);
-        return read_str(p, l);
-    }
-    // #2300 T7c-2c — member `i` of the class object a value holds, read
-    // through the layout: an image's bytes at the member's offset, or a
-    // cell value's field.
-    bool object_field(const Value& v, const Class* c, std::size_t i, Value& out) {
-        if (!c || i >= c->fields.size()) return false;
-        if (const ValueList* l = get_list_if(&v.payload)) {
-            if (i >= l->size()) return false;
-            out = (*l)[i];
-            return true;
-        }
-        const ObjectImage* img = get_image_if(&v.payload);
-        const std::int64_t fo = field_byte_offset(module_->target, c, i);
-        TypePtr ft = c->fields[i].type;
-        if (!img || fo < 0 || !ft || c->fields[i].bit_width >= 0
-            || !GuestMemory::scalar_repr(ft))
-            return false;
-        mem::Block sb = gmem().image_to_block(*img);
-        out = gmem().decode(sb, static_cast<std::uint64_t>(fo), ft, boom_fail());
-        gmem().drop_scratch(sb);
-        return true;
-    }
     // `self_at` (#2300 T7c): the object under construction is in bytes.
     // `result_at` (#2300 T7c-2c review r1 F2): the bytes of an object of
     // type `result_t` this evaluation initialises (a namespace-scope or
@@ -1758,10 +1735,11 @@ private:
                    && std::get<GuestAddr>(b.payload).addr == g->addr;
         return false;
     }
-    std::size_t coro_field(const CoroFrame& f, std::string_view name) const {
-        for (std::size_t i = 0; i < f.cls->fields.size(); ++i)
-            if (f.cls->fields[i].name == name) return i;
-        return static_cast<std::size_t>(-1);
+    // #2300 T7d-1 — a frame member by its POSITION (the lowering's
+    // contract, semantics/coroutine_frame_layout.h), never by its name;
+    // -1 when the frame has no such member.
+    std::size_t coro_field(const CoroFrame& f, std::size_t i) const {
+        return i < f.cls->fields.size() ? i : static_cast<std::size_t>(-1);
     }
     // The frame's field `i`: its cell, or its bytes.
     Value* coro_field_cell(const CoroFrame& f, std::size_t i) {
@@ -1773,23 +1751,25 @@ private:
         g.addr += static_cast<std::uint64_t>(field_byte_offset(module_->target, f.cls, i));
         return g;
     }
-    // Field 0 is the resume state; -1 = done (lower_coroutines.cpp).
+    // The resume state; -1 = done (lower_coroutines.cpp).
     std::int64_t coro_state(const CoroFrame& f) {
         if (f.cell) {
-            Value* s = coro_field_cell(f, 0);
+            Value* s = coro_field_cell(f, coroutine_frame::kState);
             return s && std::holds_alternative<Wide>(s->payload)
                        ? std::get<Wide>(s->payload).low_i64() : 0;
         }
-        return to_int(gmem().load(f.cls->fields[0].type, coro_field_at(f, 0), boom_fail()));
+        return to_int(gmem().load(f.cls->fields[coroutine_frame::kState].type,
+                                  coro_field_at(f, coroutine_frame::kState),
+                                  boom_fail()));
     }
     void set_coro_done(const CoroFrame& f) {
         if (f.cell) {
-            if (Value* s = coro_field_cell(f, 0))
+            if (Value* s = coro_field_cell(f, coroutine_frame::kState))
                 s->payload = Wide::from_i64(static_cast<std::int64_t>(-1));
             return;
         }
-        TypePtr st = f.cls->fields[0].type;
-        gmem().store(st, coro_field_at(f, 0),
+        TypePtr st = f.cls->fields[coroutine_frame::kState].type;
+        gmem().store(st, coro_field_at(f, coroutine_frame::kState),
                      make_int_value(tinfo(), st, Wide::from_i64(-1)), boom_fail());
     }
     // A pointer to the frame's field `i` (`this` of its promise).
@@ -2825,6 +2805,96 @@ private:
     // lowering typed as the member's) as that function with no
     // adjustment. Anything else — an integer above all, the #611 field
     // index carrier — is a producer this landing missed: loud.
+    // #2300 T7d-1 — `&C::f`: the Virtual form for a virtual `f` (its
+    // slot's offset in its class's primary vtable), else its code address.
+    MemberPtr member_fn_value(const Function* f) {
+        MemberPtr m;
+        if (!gmem().member_function_ptr(f, m))
+            boom("internal: virtual member function `" + std::string(f->name)
+                 + "` has no slot in its class's vtable layout (#2300 T7d-1)");
+        return m;
+    }
+    // #2300 T7d-1 — the function a call through the Virtual form of a
+    // pointer to member function of class `pm_class` calls on the object
+    // `recv` points to ([expr.mptr.oper]/4: the final overrider for the
+    // object's dynamic type, [class.cdtor]/4 during its construction): the
+    // entry at the pointer's vtable offset of the vtable of the object's
+    // subobject at `this + adj`, in the C++ ABI's group of its dynamic
+    // class (`Class::abi_vtables`). Until T7d-2 such an object is a host
+    // cell, whose pointer names the whole object: the subobject's offset is
+    // the static class's in the dynamic class's layout plus `adj`.
+    const Function* virtual_member_callee(const MemberPtr& pm, const Class* pm_class,
+                                          Value& recv) {
+        // A class with no vptr has no vtable for the bytes to index: they
+        // were not made by `&C::f` (forged, or copied from another class).
+        if (pm_class && pm_class->layout.record.valid
+            && pm_class->layout.record.vptr_offset < 0)
+            boom("call through an invalid pointer to member function: its bytes "
+                 "name a virtual function's vtable slot (offset "
+                 + std::to_string(pm.word >> 1) + "), and `"
+                 + std::string(pm_class->name)
+                 + "` has no vtable (it is not polymorphic)");
+        cellify_this(recv);   // #2300 T7a — an overlay receiver
+        Value* const* pp = std::get_if<Value*>(&recv.payload);
+        if (!pp || !*pp) {
+            if (is_gptr(recv))
+                boom("internal: a call through a virtual member function pointer "
+                     "on an object in bytes (a polymorphic class is a host cell "
+                     "until #2300 T7d-2)");
+            boom("call through a pointer to member function on a null object pointer");
+        }
+        Class* dyn = dynamic_class_of(*pp);
+        if (!dyn || !pm_class)
+            boom("call through a virtual member function pointer on an object "
+                 "that is not of a class type");
+        std::int64_t at = 0;
+        if (pm_class != dyn
+            && !base_subobject_offset(module_->target, dyn, pm_class, at)) {
+            bool found = false;
+            for (const ::target::VirtualBaseOffset& v : dyn->layout.record.vbases)
+                if (v.record == &pm_class->layout.shape) {
+                    at = v.offset;
+                    found = true;
+                }
+            if (!found)
+                boom("call through a virtual member function pointer of `"
+                     + std::string(pm_class->name) + "` on a `"
+                     + std::string(dyn->name) + "`, whose `"
+                     + std::string(pm_class->name)
+                     + "` subobject a host-cell pointer cannot name (#2415)");
+        }
+        at += pm.delta;
+        const ::target::VTableLayout& vt = dyn->abi_vtables;
+        if (!vt.valid || vt.entry_size <= 0)
+            boom("internal: class `" + std::string(dyn->name)
+                 + "` has no vtable layout (#2300 T7d-1)");
+        const ::target::VTable* table = nullptr;
+        for (const ::target::VTable& t : vt.vtables)
+            if (t.offset == at) table = &t;
+        const std::uint64_t off = pm.word >> 1;
+        const std::uint64_t es = static_cast<std::uint64_t>(vt.entry_size);
+        if (!table)
+            boom("call through an invalid pointer to member function: the `"
+                 + std::string(dyn->name) + "` object has no vtable at offset "
+                 + std::to_string(at) + " (its adjustment names no polymorphic "
+                 "subobject)");
+        if (off % es != 0 || off / es >= table->functions.size())
+            boom("call through an invalid pointer to member function: vtable "
+                 "offset " + std::to_string(off) + " names no slot of the "
+                 "vtable of the `" + std::string(dyn->name) + "` object at offset "
+                 + std::to_string(at) + " (" + std::to_string(table->functions.size())
+                 + " slots of " + std::to_string(es) + " bytes)");
+        const ::target::VTableEntry& e = table->functions[off / es];
+        if (e.kind != ::target::VTableEntry::Kind::Function)
+            boom("call through an invalid pointer to member function: vtable "
+                 "offset " + std::to_string(off) + " names a destructor's slot");
+        const Function* f = abi_virtual_function(e.overrider);
+        if (!f)
+            boom("call through a pointer to member function: `"
+                 + std::string(dyn->name) + "` has no unique final overrider "
+                 "for the virtual function it names");
+        return f;
+    }
     MemberPtr member_ptr_value(const Value& v, TypePtr t) {
         if (const MemberPtr* m = std::get_if<MemberPtr>(&v.payload)) return *m;
         if (std::holds_alternative<std::monostate>(v.payload)) return MemberPtr{};
@@ -2834,7 +2904,7 @@ private:
         const bool fn = t && t->kind == TypeKind::Pointer;
         if (fn) {
             if (Function* const* f = std::get_if<Function*>(&v.payload))
-                return *f ? MemberPtr{0, gmem().code_address(*f)} : MemberPtr{};
+                return member_fn_value(*f);
             if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload))
                 return MemberPtr{0, g->addr};
         }
@@ -3475,7 +3545,7 @@ private:
             out = Value{};
             CoroFrame f;
             if (args.empty() || !coro_frame_of(args[0], f)) return true;
-            const std::size_t pf = coro_field(f, "promise");
+            const std::size_t pf = coro_field(f, coroutine_frame::kPromise);
             if (pf != static_cast<std::size_t>(-1)) out = coro_field_ptr(f, pf);
             return true;
         }
@@ -3520,7 +3590,7 @@ private:
             // The ramp stashed the receiver in the frame's `__this`
             // field precisely so we can hand it back here.
             if (rf->owning_class && !rf->is_static) {
-                const std::size_t tf = coro_field(fr, "__this");
+                const std::size_t tf = coro_field(fr, coroutine_frame::kThis);
                 if (tf == static_cast<std::size_t>(-1)) return true;
                 if (fr.cell) {
                     rargs.push_back(*coro_field_cell(fr, tf));
@@ -3558,7 +3628,7 @@ private:
             if (uncaught) {
                 // Standard's implicit `catch (...) { promise.
                 // unhandled_exception(); }` around the coroutine body.
-                const std::size_t pf = coro_field(fr, "promise");
+                const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
                 if (pf != static_cast<std::size_t>(-1)) {
                     const auto& pft = fr.cls->fields[pf].type;
                     Function* ueh = nullptr;
@@ -3611,6 +3681,20 @@ private:
                            static_cast<std::uint64_t>(n), boom_fail());
             out.payload = true;
             return true;
+        }
+        if (nm == "__cpplet_static_assert_message") {
+            // #2300 T7d-1 — P2741 ([dcl.pre]/12): a static_assert's message
+            // is `M.data()` / `M.size()` of its message expression `M`
+            // (desugar_static_assert_messages). Both operands are explicit:
+            // the characters are copied while the full-expression keeps
+            // `M`'s temporaries alive; `evaluate_to_string` hands them on.
+            if (args.size() != 2)
+                boom("internal: __cpplet_static_assert_message takes (data, size)");
+            const std::int64_t n = to_int(args[1]);
+            if (n < 0) boom("a static_assert message whose size() is negative");
+            static_assert_message_ = n == 0 ? std::string() : read_str(args[0], args[1]);
+            have_static_assert_message_ = true;
+            out = Value{}; return true;
         }
         if (nm == "__cpplet_write_stdout" || nm == "__cpplet_write_stderr") {
             if (args.size() >= 2
@@ -8613,14 +8697,15 @@ private:
                         pm = member_ptr_value(reg_, c.node->children[0]->type);
                         if (pm.is_null())
                             boom("call through a null pointer to member function");
-                        if (pm.word & 1)
-                            // The Virtual form (a vtable slot's offset): no
-                            // executor makes one before T7d, so these bytes
-                            // were not made by `&C::f`.
-                            boom("call through an invalid pointer to member "
-                                 "function: its bytes name a virtual function's "
-                                 "vtable slot (" + hex_u64(pm.word >> 1)
-                                 + "), and no vtable exists (T7d)");
+                        if (pm.word & 1) {
+                            // #2300 T7d-1 — the Virtual form: the function is
+                            // the entry at its vtable offset in the vtable of
+                            // the object's subobject at `this + adj`, decided
+                            // once the object is known (`kont_call_arg`).
+                            std::vector<Value> seed;
+                            start_call(*c.node, nullptr, std::move(seed), &pm);
+                            break;
+                        }
                         callee = gmem().function_at(pm.word);
                         if (!callee)
                             boom("call through an invalid pointer to member "
@@ -9858,6 +9943,9 @@ private:
     void kont_call_arg(Ctrl c) {
         if (c.idx == 0) {
             if (const MemberPtr* pm = std::get_if<MemberPtr>(&c.held.payload)) {
+                if (pm->word & 1)   // #2300 T7d-1 — the Virtual form
+                    c.callee = virtual_member_callee(
+                        *pm, c.node->children[0]->type->member_of, reg_);
                 // #2300 T7c-2a — `this` of a call through a pointer to
                 // member function is the object's address plus the
                 // pointer's adjustment (Itanium `adj`: the base subobject
@@ -9888,29 +9976,14 @@ private:
             k.idx = next; k.args = std::move(acc);
             push(std::move(k));
             push(ev(arg_node(*call, next)));
-        } else if (c.node && c.node->int_value == 1
-                   && c.node->kind == IrKind::Call && !c.node->callee
-                   && c.callee && c.callee->is_virtual && !c.args.empty()) {
-            // #611 — a call through a pointer to member function
-            // dispatches on the receiver's DYNAMIC type
-            // ([expr.mptr.oper]/4). The receiver is args[0], which
-            // only exists once every argument has been evaluated —
-            // hence the re-resolve here rather than in `KCallTarget`,
-            // where the member pointer's static target is all we have.
-            const Function* actual = c.callee;
-            cellify_this(c.args[0]);   // #2300 T7a
-            auto* pp = std::get_if<Value*>(&c.args[0].payload);
-            if (pp && *pp && (*pp)->type
-                && (*pp)->type->kind == TypeKind::Struct) {
-                if (Function* dyn = dynamic_method_lookup(
-                        dynamic_class_of(*pp), c.callee)) {
-                    actual = dyn;
-                }
-            }
-            if (!actual->body) boom("pure virtual function called");
-            enter_function(*actual, c.args,
-                           !(c.node && c.node->ctor_subobject_call));
         } else {
+            // #2300 T7d-1 — a call through a pointer to member function no
+            // longer re-resolves here by name (#611): a virtual function's
+            // pointer is the Virtual form, resolved through the vtable once
+            // the object was known (`virtual_member_callee`), and the
+            // Function form names the function it calls.
+            if (!c.callee->body && c.callee->is_virtual)
+                boom("pure virtual function called");
             if (!lends_.empty() && c.node) arm_call_lend(*c.node);   // #2097
             if (!result_lends_.empty() && c.node) arm_result_lend(*c.node);   // #2300 T7c-2c
             enter_function(*c.callee, c.args,
@@ -10811,10 +10884,11 @@ private:
                 if (!n.callee) boom("FuncAddr with null callee");
                 if (n.type && n.type->member_of) {
                     // #2300 T7c-2a — `&C::f`: the member function's code
-                    // address, no `this` adjustment.
+                    // address, no `this` adjustment; #2300 T7d-1 — for a
+                    // virtual `f` the Virtual form (its vtable slot).
                     reg_.type = n.type;
                     reg_.clear_meta();
-                    reg_.payload = MemberPtr{0, gmem().code_address(n.callee)};
+                    reg_.payload = member_fn_value(n.callee);
                     return;
                 }
                 reg_.clear_meta(); reg_.type = n.type; reg_.payload = n.callee; return;
@@ -11392,57 +11466,19 @@ Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
     }
 }
 
-// C14 / P2741 — decode a standalone `std::basic_string` value into a byte
-// string before the machine's Shared pools go out of scope. Recognises the
-// canonical `_data` (Value* at a contiguous char block) + `_size` (int64)
-// layout. Anything else → nullopt (caller falls back to a generic message).
+// C14 / P2741 — the message of a failed static_assert: the message
+// expression is `__cpplet_static_assert_message(M.data(), M.size())`
+// (#2300 T7d-1, desugar_static_assert_messages), which copies the
+// characters while `M` is alive. No class is read by member name.
 std::optional<std::string>
 CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
     if (!module_) return std::nullopt;
     Machine machine(module_, symbols_);
     machine.set_constant_evaluation(true);
-    Value v;
-    try { v = machine.eval_standalone(expr); }
+    try { (void)machine.eval_standalone(expr); }
     catch (...) { return std::nullopt; }
-    if (!v.type || v.type->kind != TypeKind::Struct) return std::nullopt;
-    Class* c = v.type->class_def;
-    if (!c) return std::nullopt;
-    std::size_t di = c->fields.size(), si = c->fields.size();
-    for (std::size_t i = 0; i < c->fields.size(); ++i) {
-        if (c->fields[i].name == "_data") di = i;
-        else if (c->fields[i].name == "_size") si = i;
-    }
-    // #2300 T7c-2c — the string object is bytes (an image) or a cell:
-    // its two members read through the layout either way.
-    Value dv, sv;
-    try {
-        if (!machine.object_field(v, c, di, dv) || !machine.object_field(v, c, si, sv))
-            return std::nullopt;
-    } catch (...) {
-        return std::nullopt;
-    }
-    auto* szw = std::get_if<Wide>(&sv.payload);
-    if (!szw || !szw->fits_i64() || szw->low_i64() < 0)
-        return std::nullopt;
-    const std::int64_t sz = szw->low_i64();
-    // #2300 T7a — a byte buffer decodes through the machine's memory.
-    if (std::holds_alternative<GuestAddr>(dv.payload)) {
-        try {
-            return machine.guest_chars(dv, sz);
-        } catch (...) {
-            return std::nullopt;
-        }
-    }
-    auto* dp = std::get_if<Value*>(&dv.payload);
-    if (!dp || !*dp) return std::nullopt;
-    std::string out; out.reserve(static_cast<std::size_t>(sz));
-    Value* p = *dp;
-    for (std::int64_t i = 0; i < sz; ++i) {
-        auto* ch = std::get_if<Wide>(&p[i].payload);
-        if (!ch) return std::nullopt;
-        out.push_back(static_cast<char>(ch->lo & 0xff));
-    }
-    return out;
+    if (!machine.have_static_assert_message_) return std::nullopt;
+    return machine.static_assert_message_;
 }
 
 }  // namespace ir

@@ -106,7 +106,9 @@ void GuestMemory::encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
         m = *pm;
     } else if (Function* const* f = std::get_if<Function*>(&v.payload);
                f && kind == ::target::MemberKind::Function) {
-        if (*f) m = MemberPtr{0, code_address(*f)};
+        if (*f && !member_function_ptr(*f, m))
+            fail("internal: virtual member function `" + std::string((*f)->name)
+                 + "` has no slot in its class's vtable layout (#2300 T7d-1)");
     } else if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload);
                g && kind == ::target::MemberKind::Function) {
         m = MemberPtr{0, g->addr};
@@ -138,8 +140,7 @@ void GuestMemory::encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
     std::uint8_t buf[64] = {};
     if (size > sizeof buf
         || !tg_.cxx_abi().encode_member_pointer(kind, mp, buf))
-        fail("a pointer to member the target's C++ ABI cannot encode (the "
-             "virtual member function form waits for vtables, T7d)");
+        fail("a pointer to member the target's C++ ABI cannot encode");
     for (std::uint64_t i = 0; i < size; ++i) b.bytes[off + i] = buf[i];
     b.set_init(off, size, true);
 }
@@ -1227,6 +1228,19 @@ std::uint64_t GuestMemory::host_handle_address() {
 const Function* GuestMemory::function_at(std::uint64_t a) const {
     auto it = fn_at_.find(a);
     return it == fn_at_.end() ? nullptr : it->second;
+}
+
+bool GuestMemory::member_function_ptr(const Function* f, MemberPtr& out) {
+    out = MemberPtr{};
+    if (!f) return true;
+    if (f->is_virtual) {
+        const std::int64_t off = virtual_member_offset(f);
+        if (off < 0) return false;
+        out = MemberPtr{0, (static_cast<std::uint64_t>(off) << 1) | 1};
+        return true;
+    }
+    out = MemberPtr{0, code_address(f)};
+    return true;
 }
 
 std::uint64_t GuestMemory::cell_proxy(const Value& cell_ptr) {

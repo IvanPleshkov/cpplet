@@ -383,7 +383,7 @@ inline bool operator==(const GuestAddr& a, const GuestAddr& b) {
 //     it), `delta` the `this` adjustment in bytes. An ODD word is the
 //     Virtual form, `(vtable offset << 1) | 1` — the executor's own
 //     packing of `target::MemberPointer::Virtual`, not any ABI's bytes —
-//     designed for T7d and produced by nothing but a decode before it.
+//     `&C::f` of a virtual `f` since #2300 T7d-1 (`virtual_member_offset`).
 // 16 bytes: `sizeof(Value)` does not grow.
 struct MemberPtr {
     static constexpr std::uint64_t kData = 1;
@@ -766,6 +766,15 @@ bool base_subobject_offset(const ::target::Target& tg, const Class* from,
 // derived class may reuse. A store of a whole object writes only these.
 // -1 when the layout is unknown.
 std::int64_t class_data_size(const ::target::Target& tg, const Class* cls);
+// #2300 T7d-1 — the IR function a vtable entry's `VirtualFunctionRef`
+// names (its set's class's `abi_virtual_fns`); null for a null ref.
+Function* abi_virtual_function(const ::target::VirtualFunctionRef& r);
+// #2300 T7d-1 — the offset, in bytes from the address point of its
+// class's primary vtable, of the slot of virtual member function `f`
+// (the slot `f` introduced, else the primary-chain slot it overrides):
+// what the Itanium Virtual form of `&C::f` carries. -1 when `f` has none
+// (not virtual, or its class has no vtable layout).
+std::int64_t virtual_member_offset(const Function* f);
 // Compute (and cache on the Class) every class's layout up front, so
 // the interpreter — which may run guest threads — only ever READS the
 // cache. Called once at the end of lowering.
@@ -1769,6 +1778,19 @@ struct Class {
     // chains preserve slot positions base ↔ derived, so backends can
     // index by slot directly. Empty for classes without virtuals.
     std::vector<Function*> vtable;
+    // #2300 T7d-1 — the class's virtual functions as the C++ ABI reads
+    // them (`target::VirtualSet`: the ones it declares, in declaration
+    // order, each with every base function it overrides) and its vtable
+    // GROUP (`CXXABI::vtable_layout`), built once by
+    // `Lowerer::build_abi_vtables` at the end of lowering for every
+    // dynamic class with a layout. `abi_virtual_fns` is parallel to
+    // `abi_virtuals.functions`. `vtable` above stays cpplet's overrider
+    // table; every SLOT number the target sees — the Virtual form of a
+    // member function pointer — is this layout's.
+    ::target::VirtualSet abi_virtuals;
+    std::vector<Function*> abi_virtual_fns;
+    ::target::VTableLayout abi_vtables;
+    bool abi_virtuals_built = false;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
     // #785 — the class's own `alignas(N)` (0 = none), stamped by
@@ -2343,14 +2365,11 @@ public:
     // are meaningful here.
     virtual Value evaluate_expr(const IrNode& expr) = 0;
 
-    // C14 / P2741 — evaluate an expression that produces a
-    // `std::basic_string`-shaped Value, then decode its byte content
-    // while the backend's runtime heap is still live. Returns
-    // `std::nullopt` if the result isn't a recognisable string shape
-    // or the expression couldn't be evaluated. Necessary because the
-    // `_data` field of a returned `basic_string` Value points into the
-    // backend's internal heap, which the by-value `evaluate_expr`
-    // return path can't keep alive past its own scope.
+    // C14 / P2741 — the message of a failed static_assert: evaluate its
+    // message expression, `__cpplet_static_assert_message(M.data(),
+    // M.size())` (#2300 T7d-1, desugar_static_assert.h), and return the
+    // characters the intrinsic copied while `M` was alive. `std::nullopt`
+    // when the expression could not be evaluated.
     virtual std::optional<std::string>
     evaluate_to_string(const IrNode& expr) = 0;
 };

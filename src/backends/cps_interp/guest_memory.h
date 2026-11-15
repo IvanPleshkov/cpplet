@@ -222,6 +222,12 @@ public:
     // The function whose address is exactly `a`; null otherwise (a
     // forged or mangled function pointer).
     const Function* function_at(std::uint64_t a) const;
+    // #2300 T7d-1 — the value of `&C::f` (`f` non-null): the Virtual form
+    // `(vtable offset << 1) | 1` for a virtual `f` (the slot offset of its
+    // class's primary vtable, `virtual_member_offset`), else its code
+    // address; no `this` adjustment. False: a virtual `f` whose class has
+    // no vtable layout (an internal error the caller reports).
+    bool member_function_ptr(const Function* f, MemberPtr& out);
     // #2300 T7b — a fresh address for one host object the guest holds
     // (an open file, a directory walk): a block of its own in the code
     // region, never released, never data — so a handle value is an

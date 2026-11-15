@@ -1,2 +1,2 @@
-cpplet: cps-interp: call through an invalid pointer to member function: its bytes name a virtual function's vtable slot (0x10), and no vtable exists (T7d) (near 14:12)
+cpplet: cps-interp: call through an invalid pointer to member function: its bytes name a virtual function's vtable slot (offset 16), and `S` has no vtable (it is not polymorphic) (near 15:12)
   #0 main called from <entry>

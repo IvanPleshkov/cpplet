@@ -932,6 +932,9 @@ public:
         // #785 — fill every class's layout cache now, so the backend
         // (which may run guest threads) only reads it.
         precompute_class_layouts(module_->target, module_->classes);
+        // #2300 T7d-1 — the C++ ABI's vtable groups (the Virtual form of a
+        // member function pointer reads their slot offsets).
+        build_abi_vtables();
         // #2300 T7c (#2065) — derived <-> base conversions that move the
         // address become explicit `Convert`s (base_adjust.cpp).
         make_base_adjustments_explicit(*module_);
@@ -1056,6 +1059,10 @@ private:
     // bases would need multi-vtable + this-pointer adjustment and
     // sits with Phase 5e.
     void build_vtables();
+    // #2300 T7d-1 — every dynamic class's `abi_virtuals` and its vtable
+    // group through `CXXABI::vtable_layout` (Class::abi_vtables). Runs
+    // once, after the layouts are precomputed.
+    void build_abi_vtables();
 
     static bool is_data_member_decl(const Node& n);
 

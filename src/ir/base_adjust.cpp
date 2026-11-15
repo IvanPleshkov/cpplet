@@ -88,6 +88,33 @@ bool base_subobject_offset(const ::target::Target& tg, const Class* from,
     return true;
 }
 
+// #2300 T7d-1 — the vtable-slot answers (ir.h).
+Function* abi_virtual_function(const ::target::VirtualFunctionRef& r) {
+    if (!r.set || !r.set->tag) return nullptr;
+    const Class* c = static_cast<const Class*>(r.set->tag);
+    return r.index < c->abi_virtual_fns.size() ? c->abi_virtual_fns[r.index] : nullptr;
+}
+
+std::int64_t virtual_member_offset(const Function* f) {
+    if (!f || !f->is_virtual || !f->owning_class) return -1;
+    const Class* c = f->owning_class;
+    const ::target::VTableLayout& vt = c->abi_vtables;
+    if (!vt.valid || vt.vtables.empty()) return -1;
+    const std::vector<::target::VTableEntry>& es = vt.vtables[0].functions;
+    // The slot `f` introduced; else the primary-chain slot it overrides
+    // (the first: an override with a return adjustment has a slot of its
+    // own and is found by the first loop).
+    for (std::size_t k = 0; k < es.size(); ++k)
+        if (es[k].kind == ::target::VTableEntry::Kind::Function
+            && abi_virtual_function(es[k].slot) == f)
+            return static_cast<std::int64_t>(k) * vt.entry_size;
+    for (std::size_t k = 0; k < es.size(); ++k)
+        if (es[k].kind == ::target::VTableEntry::Kind::Function
+            && abi_virtual_function(es[k].overrider) == f)
+            return static_cast<std::int64_t>(k) * vt.entry_size;
+    return -1;
+}
+
 namespace {
 
 class BaseAdjuster {

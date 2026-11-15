@@ -1191,6 +1191,85 @@ void Lowerer::build_vtables() {
     }
 }
 
+namespace {
+// [class.virtual]/8 — does the covariant return of `derived` (overriding
+// `base`) need its pointer moved to the base's return type? Itanium gives
+// such an override a slot of its own (2.5.2) — only when the conversion
+// is not the identity: a base at a non-zero offset, or a virtual one.
+bool return_needs_adjustment(const ::target::Target& tg, const Function* base,
+                             const Function* derived) {
+    TypePtr rb = base->return_type;
+    TypePtr rd = derived->return_type;
+    if (!rb || !rd || rb == rd) return false;
+    if (rb->kind != rd->kind
+        || (rb->kind != TypeKind::Pointer && rb->kind != TypeKind::Reference))
+        return false;
+    TypePtr pb = rb->pointee;
+    TypePtr pd = rd->pointee;
+    if (!pb || !pd || pb->kind != TypeKind::Struct || pd->kind != TypeKind::Struct
+        || !pb->class_def || !pd->class_def || pb->class_def == pd->class_def)
+        return false;
+    std::int64_t off = 0;
+    if (base_subobject_offset(tg, pd->class_def, pb->class_def, off))
+        return off != 0;
+    return true;   // through a virtual base (or ambiguous): never the identity
+}
+
+void collect_ancestors(Class* cls, std::vector<Class*>& out) {
+    for (Class* b : cls->bases) {
+        if (!b || std::find(out.begin(), out.end(), b) != out.end()) continue;
+        out.push_back(b);
+        collect_ancestors(b, out);
+    }
+}
+}  // namespace
+
+// #2300 T7d-1 — the C++ ABI's view of every dynamic class
+// (docs/design/interp-byte-heap.md §3 T7d-1): the virtual functions it
+// declares, in declaration order, each listing every function of every
+// base it overrides (cpplet's own override rule, `matches_override`), and
+// the vtable group the target's ABI lays out from them. Bases first, so
+// a base's set exists when a derived class names it.
+void Lowerer::build_abi_vtables() {
+    const ::target::Target& tg = module_->target;
+    for (Class* cls : bases_first_order(module_->classes)) {
+        if (!cls || cls->abi_virtuals_built) continue;
+        cls->abi_virtuals_built = true;
+        const Class::Layout& l = cls->layout;
+        if (!l.record.valid || l.record.vptr_offset < 0) continue;
+        ::target::VirtualSet& vs = cls->abi_virtuals;
+        vs.tag = cls;
+        // Parallel to `RecordShape::bases`, which has no slot for an
+        // unresolvable (null) base.
+        for (Class* b : cls->bases) {
+            if (!b) continue;
+            const bool dyn = b->layout.record.valid && b->layout.record.vptr_offset >= 0;
+            vs.bases.push_back(dyn ? &b->abi_virtuals : nullptr);
+        }
+        std::vector<Class*> ancestors;
+        collect_ancestors(cls, ancestors);
+        for (Function* m : cls->methods) {
+            if (!m || m->owning_class != cls || !m->is_virtual) continue;
+            ::target::VirtualFunctionShape fs;
+            fs.is_destructor = m->is_destructor;
+            for (Class* a : ancestors) {
+                for (std::size_t i = 0; i < a->abi_virtual_fns.size(); ++i) {
+                    Function* f = a->abi_virtual_fns[i];
+                    if (!matches_override(f, m)) continue;
+                    ::target::VirtualFunctionShape::Overridden o;
+                    o.function.set = &a->abi_virtuals;
+                    o.function.index = static_cast<std::uint32_t>(i);
+                    o.return_adjustment = return_needs_adjustment(tg, f, m);
+                    fs.overrides.push_back(o);
+                }
+            }
+            vs.functions.push_back(fs);
+            cls->abi_virtual_fns.push_back(m);
+        }
+        cls->abi_vtables = tg.cxx_abi().vtable_layout(l.shape, l.record, vs);
+    }
+}
+
 bool Lowerer::is_data_member_decl(const Node& n) {
     return n.kind == NodeKind::VarDecl
         || n.kind == NodeKind::FieldDecl

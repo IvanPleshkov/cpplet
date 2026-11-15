@@ -26,6 +26,7 @@
 #include "semantics/deduce.h"
 #include "semantics/value_category.h"
 #include "semantics/desugar_range_for.h"
+#include "semantics/desugar_static_assert.h"
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/expand_structured_binding_packs.h"
 #include "semantics/expand_template_for.h"
@@ -1243,6 +1244,9 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));
     STEP("fold_noexcept_operator", semantics::fold_noexcept_operator(*root));
     STEP("desugar_range_for_loops", desugar_range_for_loops(st, *root));
+    // #2300 T7d-1 — P2741: a non-literal static_assert message becomes
+    // `__cpplet_static_assert_message(M.data(), M.size())`.
+    STEP("desugar_static_assert_messages", desugar_static_assert_messages(*root));
     // C5 / P1306 — expand `template for (T e : { … }) body` into a Block of
     // N inner Blocks before scope-builder runs so the per-iteration local
     // decls register normally and the substituted body sees its literal

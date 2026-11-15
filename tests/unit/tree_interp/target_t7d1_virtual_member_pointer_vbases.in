@@ -1,0 +1,45 @@
+// #2300 T7d-1 — the Virtual form of pointers to member functions in a
+// hierarchy with a VIRTUAL base (docs/design/interp-byte-heap.md §3
+// T7d-1): the slot offsets of the C++ ABI's primary vtables (L and R lay
+// out their own new functions — V, not nearly empty, is no primary base;
+// D's primary vtable is L's; E's destructor override takes no new slot),
+// and a call through each on an E reached by references to its bases, the
+// final overrider read from the vtable of the subobject at `this + adj`
+// (V's, through the virtual base). Returns 42; a failing check its number
+// (50 upward). g++ / clang -m64 / -m32 agree; before T7d-1 the bytes were
+// code addresses (50).
+#include <cstddef>
+#include <cstring>
+struct V { virtual int f() { return 1; } virtual ~V() {} long v = 0; };
+struct L : virtual V { virtual int g() { return 2; } int f() override { return 3; } };
+struct R : virtual V { virtual int h() { return 4; } };
+struct D : L, R { virtual int k() { return 5; } int h() override { return 6; } };
+struct E : D { int g() override { return 7; } virtual ~E() {} virtual int z() { return 8; } };
+std::ptrdiff_t word(const void* p, int i) { std::ptrdiff_t w[2]; std::memcpy(w, p, sizeof w); return w[i]; }
+const std::ptrdiff_t P = sizeof(void*);
+int main() {
+    int (D::*pk)() = &D::k;
+    int (D::*ph)() = &D::h;
+    int (L::*pg)() = &L::g;
+    int (R::*prh)() = &R::h;
+    int (E::*pz)() = &E::z;
+    int (L::*plf)() = &L::f;
+    int (V::*pvf)() = &V::f;
+    // the slots, one hex digit each: k 4, h 5, g 0, R::h 0, z 6, L::f 1, V::f 0
+    long r = 0;
+    r = r * 16 + (word(&pk, 0) - 1) / P;
+    r = r * 16 + (word(&ph, 0) - 1) / P;
+    r = r * 16 + (word(&pg, 0) - 1) / P;
+    r = r * 16 + (word(&prh, 0) - 1) / P;
+    r = r * 16 + (word(&pz, 0) - 1) / P;
+    r = r * 16 + (word(&plf, 0) - 1) / P;
+    r = r * 16 + (word(&pvf, 0) - 1) / P;
+    if (r != 0x4500610) return 50;
+    E e; D& d = e; R& rr = e; V& vv = e;
+    if ((d.*pk)() != 5) return 51;
+    if ((rr.*prh)() != 6) return 52;
+    if ((e.*pg)() != 7) return 53;
+    if ((vv.*pvf)() != 3) return 54;
+    if ((e.*pz)() != 8) return 55;
+    return 42;
+}

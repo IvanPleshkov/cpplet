@@ -1,0 +1,4 @@
+cpplet: cps-interp: pure virtual function called (near 8:16)
+  #0 Ab (owner=Ab) called from 14:1
+  #1 C (owner=C) called from 16:5
+  #2 main called from <entry>

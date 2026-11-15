@@ -1,0 +1,18 @@
+// #2300 T7d-1 — a call through a pointer to a PURE virtual function from
+// the constructor of the abstract class ([class.abstract]/6: undefined;
+// [class.cdtor]/4 makes the class being constructed the dynamic type, so
+// the entry of its vtable is the pure function). g++ / clang abort with
+// "pure virtual method called". The executor reads the entry from the
+// vtable of the class under construction and traps.
+struct Ab {
+    Ab() { r = (this->*p)(); }
+    virtual int f() = 0;
+    int r = 0;
+    static int (Ab::*p)();
+};
+int (Ab::*Ab::p)() = &Ab::f;
+struct C : Ab { int f() override { return 1; } };
+int main() {
+    C c;
+    return c.r == 1 ? 50 : 51;
+}

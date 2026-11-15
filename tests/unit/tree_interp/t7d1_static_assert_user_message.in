@@ -1,0 +1,33 @@
+// #2300 T7d-1 — P2741 ([dcl.pre]/12): the message of a static_assert may
+// be ANY expression `M` with `M.data()` / `M.size()`; the diagnostic shows
+// the range [data, data + size). Before T7d-1 the executor decoded only a
+// std::string, by reading its members by NAME (`_data` / `_size`), so a
+// user type's message was dropped ("static_assert failed" alone) — clang
+// prints it. Checked: a user class whose data() points into its own
+// storage (a temporary, alive for the whole message), a size() shorter
+// than the buffer, an empty message, std::string_view, and a passing
+// assertion with a message (no diagnostic). The program never runs
+// (exit 1, the static_assert rejection).
+#include <string_view>
+
+struct Msg {
+    char buf[16];
+    unsigned long n;
+    constexpr Msg(const char* s, unsigned long k) : buf{}, n(k) {
+        for (unsigned long i = 0; i < k; ++i) buf[i] = s[i];
+    }
+    constexpr const char* data() const { return buf; }
+    constexpr unsigned long size() const { return n; }
+};
+
+struct Empty {
+    constexpr const char* data() const { return "unused"; }
+    constexpr int size() const { return 0; }
+};
+
+static_assert(sizeof(char) == 2, Msg("user message here", 12));
+static_assert(sizeof(char) == 2, Empty{});
+static_assert(sizeof(char) == 2, std::string_view("a view, cut", 6));
+static_assert(sizeof(char) == 1, Msg("never shown", 5));
+
+int main() { return 42; }
