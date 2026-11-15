@@ -1,6 +1,6 @@
 # Interpreter memory: guest objects as bytes in target layout (#2048, #2300 T7)
 
-**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2. T7c-2a (member pointers) 2026-11-07, §4.3. T7c-2b + 2c + 2d (the indeterminate register value; every non-polymorphic class in bytes; the array cookie) as one step 2026-11-08: §1.7, §1.9, §1.11, §3, §4.4; its review round 1 (2026-11-09: no relocation — every result object is built in place, the exception object and the coroutine frame in bytes) §3, §4.4.
+**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2. T7c-2a (member pointers) 2026-11-07, §4.3. T7c-2b + 2c + 2d (the indeterminate register value; every non-polymorphic class in bytes; the array cookie) as one step 2026-11-08: §1.7, §1.9, §1.11, §3, §4.4; its review round 1 (2026-11-09: no relocation — every result object is built in place, the exception object and the coroutine frame in bytes) §3, §4.4. T7d planned 2026-11-15 (four sub-landings, §3 T7d); T7d-1 (the C++ ABI's vtable layout, the Virtual member-pointer form, the P2741 message and the coroutine frame read without member names) 2026-11-15, §3 "T7d-1 as landed".
 This revision (2026-11-04) re-specifies the 2026-10-01 proposal against
 target-abi.md, which supersedes it wherever they conflict.** Progress:
 T7a landed (5e885fcc); T7b — every scalar object in bytes, the host
@@ -2394,6 +2394,103 @@ promise ride in T7d-1, std::type_info in T7d-2; **Q8 (a)**, only
 `InitVPtrs` and memcpy / memmove write vptr bytes, any other whole-object
 image store of a dynamic class is an internal error; **Q9 (a)**, a class
 with no valid layout is refused loudly where its object would be created.
+
+**T7d-1 as landed (2026-11-15).** As planned, with these deviations:
+
+- *The ABI.* `CXXABI::vtable_layout(shape, layout, virtuals)` (src/target/
+  itanium_vtable.cpp; target-abi.md §4 "As landed (T7d-1)") takes the
+  record's layout with its shape, so the vtable builder never lays a record
+  out. It builds the class's subobject graph (one node per dynamic base
+  subobject, a virtual base shared), then the primary slots per class, the
+  final overrider of each entry for its subobject — among the classes on a
+  path from the complete object down to the subobject that DECLARES the
+  slot's function, the undominated one — and the group (primary, the
+  non-virtual secondaries in preorder, the virtual bases'). A `VTableEntry`
+  is `{kind, slot, overrider}`: the thunk adjustments (`this`, the vcall
+  offset, the covariant return) were computed in a first cut and DELETED
+  before landing — nothing consumes them before T7d-2's dispatch, and the
+  ABI layer declares nothing ahead of its consumer. The vcall- and
+  vbase-offset components are not laid out either (T7d-3): the address
+  points and the group size of a class with virtual bases are therefore not
+  yet the ABI's, while every function entry's offset FROM an address point
+  is. The IR's `VirtualSet` (`Lowerer::build_abi_vtables`, at the end of
+  lowering, bases first) lists every base function each declared virtual
+  function overrides (`matches_override`, at every depth) and whether its
+  covariant return moves the pointer (`return_needs_adjustment`, through
+  `base_subobject_offset`).
+- *The Virtual form needs no lowering stamp.* `&C::f` stays a `FuncAddr`;
+  the executor makes the value (`GuestMemory::member_function_ptr`, from
+  `virtual_member_offset` over the class's group), so the IR, the ladder
+  and the census do not move. A call resolves the callee once the object
+  is known (`kont_call_arg`'s first argument, `virtual_member_callee`): the
+  vtable of the dynamic class's group at the static class's subobject
+  offset plus `adj`, the entry at the pointer's offset — a forged offset
+  (outside the vtable, inside a slot, a destructor's slot) or a class with
+  no vtable traps. #611's name search on the dynamic class
+  (`dynamic_method_lookup`) is deleted from the member-pointer call: it
+  picked the first match when a class has two subobjects of the same base
+  (`t7d1_virtual_member_pointer_calls` check 63, red on the base). Until
+  T7d-2 every polymorphic object is a cell, whose pointer is the whole
+  object, so the subobject offset is computed in the dynamic class's layout
+  (a virtual base through `RecordLayout::vbases`; a repeated base a cell
+  pointer cannot name traps on #2415).
+- *P2741.* A pre-scope desugar (`desugar_static_assert_messages`) rewrites
+  a non-literal message `M` to `__cpplet_static_assert_message(M.data(),
+  M.size())`, a compiler builtin whose two operands are explicit: the
+  characters are copied inside the full-expression, while `M`'s
+  temporaries live; `evaluate_to_string` returns them. An empty message
+  adds no separator.
+- *The coroutine frame.* Its state, promise and `__this` are read by
+  POSITION, a contract header (src/semantics/coroutine_frame_layout.h)
+  shared with the frame builder, which `static_assert`s it — not a stamp on
+  the class: the frame class is cpplet's own, and its order is fixed by
+  construction.
+
+Tests (each red on the base, green on the head; the behavioural ones 42
+under g++ and clang at -m64 and -m32): `target_t7d1_virtual_member_
+pointer_bytes` (50), `target_t7d1_virtual_member_pointer_vbases` (50; its
+check 56, the final overrider on the second path to a shared virtual base,
+was added for the surviving mutant V8), `t7d1_virtual_member_pointer_calls`
+(63), `t7d1_static_assert_user_message` (the messages dropped),
+`t7d1_ub_virtual_member_pointer_{forged_offset,misaligned_offset,
+destructor_slot}_diagnosed` (the base's "no vtable exists (T7d)" trap; the
+misaligned one added for the surviving mutant V26),
+`t7d1_ub_virtual_member_pointer_pure_in_ctor_diagnosed` (green on both:
+pins the pure-virtual check that moved); `t7c2_ub_member_function_pointer_
+virtual_form_diagnosed` re-blessed (`S` has no vtable). Filed on the way:
+#2441 (std/any's `any_cast<T&>`).
+
+Gates (code at f003495f, base ea63361f built side by side): `make`
+clean; `run-harness-selftest.sh` ok; unit 4194 passed / 0 failed / 11
+skipped through `cpplet-test` plain and STRICT and `run-unit.sh` plain and
+STRICT (base `cpplet-test` plain 4187 / 0 / 11; 4195 with the two test
+edits of the mutation round, re-run plain, tree_interp STRICT 3285 / 0 /
+10); std STRICT 1052 / 0 / 5 (base 1052 / 0 / 5); `target-oracle.sh` ok
+(468 compilations of 94 corpus files, 968 runs); the sweep 212 / 213 clean
+at -j 2, `named_character_table_data.cpp` over the 45 s wall and clean
+alone (49 s); the untyped ratchet 0 non-exempt; the ownership census's
+`bad` counts identical (MaterializeInit 7, every other kind 0; `checked`
+grows with the landing's own code); the ladder rc 0, `placeholders=6
+concrete=1` on both, `ladder-judge.py` rc 0 — no function gains a
+Placeholder, no new site; every rung at 42 — p1–p7, parser 299 s, tparser
+307 s, scopes 607 s, resolve 602 s, instantiate 601 s, lower 824 s /
+3.34 GB; side by side with the base: execute 957 s / 3815 MB vs 949 s /
+3804 MB, driver 1353 s / 4255 MB vs 1394 s / 4199 MB. Callgrind
+(`--execute`, compile included, run/local/2300-t7d/bench): the T7c-2
+member-heavy loop 10.77 G Ir vs 10.82 G, the container-heavy guest 21.506 G
+vs 21.507 G, a virtual-call loop with calls through virtual member
+pointers 2.43 G vs 2.46 G. Mutants (run/local/2300-t7d/muts.py, a separate
+worktree): 34 non-equivalent, all KILLED — V8 (no domination among the
+final overrider's candidates) and V26 (a misaligned offset rounded to a
+slot) survived the first run and drove the tests above; one documented
+equivalent, E1 (the slot-reuse scan widened to the class's own new slots:
+no function of a class overrides another of the same class).
+
+What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
+(`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
+the thunk adjustments with the vptr dispatch that reads them;
+`virtual_member_callee`'s cell arm (the subobject offset in the dynamic
+class's layout) gives way to the vptr of the object at `this + adj`.
 
 ### T7e — delete the cell path; i386 execution; CI
 

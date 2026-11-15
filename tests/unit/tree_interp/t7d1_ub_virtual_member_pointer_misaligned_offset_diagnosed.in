@@ -1,0 +1,15 @@
+// #2300 T7d-1 — a pointer to member function in the Itanium Virtual form
+// whose vtable offset is not a multiple of the slot size (offset 2: inside
+// slot 0 on every target): bytes no `&C::f` made. g++ / clang load a
+// misaligned word from the vtable and call it (undefined behaviour). The
+// executor traps naming the offset; it never rounds it down to a slot.
+#include <cstddef>
+#include <cstring>
+struct A { virtual int a() { return 1; } virtual int b() { return 2; } };
+int main() {
+    A o;
+    int (A::*p)() = &A::a;
+    std::ptrdiff_t w[2] = {1 + 2, 0};   // offset 2: half way into slot 0
+    std::memcpy(&p, w, sizeof p);
+    return (o.*p)() == 1 ? 50 : 51;
+}
