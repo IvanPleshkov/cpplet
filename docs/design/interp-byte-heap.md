@@ -1893,17 +1893,491 @@ round 3's numbers stand for them.
 
 ### T7d — polymorphic classes; exceptions, coroutines and intrinsics in bytes
 
-- **Content.** vptrs and vtables (code region, `CXXABI` vtable layout),
+- **Content** (the 2026-11-04 plan). vptrs and vtables (code region, `CXXABI` vtable layout),
   dynamic type from the vptr for dispatch / `typeid` / `dynamic_cast` /
   catch; virtual bases through vbase offsets; construction vtables
   ([class.cdtor]); exception objects in bytes; coroutine frames; the
   intrinsics that read std/ classes by field NAME (`_data` / `_size`, the
   mutex `__state_`, the typeinfo `__n`, coroutine `promise`) replaced by
   intrinsics with explicit operands (target-abi.md §6, V8).
-- **LOC.** 1.5–2 K.
+- **LOC.** 1.5–2 K (the 2026-11-04 estimate; re-derived below: +4.2–5.9 K,
+  −1.5–2.5 K).
 - **Red → green.** a `char*` view of a polymorphic object shows the vptr
   at `vptr_offset`, `dynamic_cast` across a virtual base, virtual dispatch
   during construction, an exception object's address stability.
+
+**T7d plan (2026-11-15, at ea63361f): what is left, measured; four
+sub-landings.** PROPOSED — the open questions at the end are the user's.
+
+*What T7c-2 already took.* Review round 1 of T7c-2b/2c/2d pulled two
+items forward: the exception object of a BYTE class is an `Exception`
+block built in place (`ExcObject::at`), and a coroutine frame of byte
+locals is bytes (`Machine::CoroFrame`'s byte arm). The mutex word is an
+explicit operand (`&__state_`) since T7c-2c. So for exceptions and
+coroutines T7d has no mechanism of its own left: a polymorphic exception
+object or a frame holding a polymorphic local follows the predicate once
+the predicate admits it. What is really left is the dynamic type, and
+everything that reads it.
+
+*The survey* (file:line at ea63361f; cps_interp.cpp unless named):
+
+- **The predicate.** `GuestMemory::class_repr` (guest_memory.cpp:1004)
+  refuses `!vtable.empty()`, `virtual_subobjects`, a virtual base, an
+  `is_virtual` method (:1010–1014); `flatten` (:1030) refuses the same
+  for the byte images of cells. Everything else T7d does is fallout of
+  dropping those four lines.
+- **The dynamic type of a cell** — four mechanisms, all cell-only:
+  `Value::type` of the whole-object cell; `Env::this_obj` / `this_cls`
+  (:700–713, stamped in `enter_function` :4545–4560) and
+  `dynamic_class_of` (:4418), the stack scan that answers [class.cdtor]/4;
+  `whole_object_this` (:4369), which runs a base-subobject ctor / dtor on
+  the CALLER's whole-object cell (#2101); and the lazy subobject remap
+  (`find_subobject_path` :321, `subobject_slot` :346, `field_origin` /
+  `is_vbase_slot` :310–319, `enter_field_slot`'s runtime path :9705–9800,
+  `find_field_path` :628). A pointer to a base subobject of a cell is the
+  WHOLE object's pointer with the static class on the access, so
+  `(void*)pb == (void*)&d` for a base at a non-zero offset (probes p03,
+  p07: 51 / 50 where g++ / clang say 42) — the cell model's leak, which
+  only bytes fix.
+- **Dispatch.** `KVCallThis` (:8523–8565): `cellify_this`, then
+  `dynamic_class_of(recv)`, then `Class::vtable[slot]` with
+  `overrides_target` / `dynamic_method_lookup` (:600–630) as the fallback.
+  `Class::vtable` (ir.h:1771, built by `build_vtables`,
+  lower_collect.cpp:1142) is a FLAT merged list deduplicated by
+  `Function*` — not the ABI's vtable group: the IR's `vtable_slot`
+  (ir.h:2080) and `VirtualCall::field_index` index it, and with multiple
+  inheritance its slots are not the ABI's. A call through a member
+  function pointer re-resolves on the dynamic class (:9891–9910). No
+  `this` adjustment and no covariant return adjustment exist anywhere:
+  the whole-object cell made both unnecessary (p08 is 42 only because of
+  that).
+- **`dynamic_cast`** `KDynCast` (:7128–7192): `dynamic_class_of` +
+  `is_public_base_of`, "no address adjustment" by design; a failed
+  reference cast throws a `default_value` cell of `std::bad_cast` (no
+  constructor runs — in bytes it would have no vptr). Lowering:
+  lower_expr.cpp:459, :483.
+- **`typeid`** `KTypeId` (:7193–7212) and the static form (:10588):
+  `typeinfo_cell` (:4175–4235) builds a CELL `std::type_info` and fills
+  its fields BY NAME (`__n`, `__id`; std/typeinfo declares both, and a
+  vptr through its virtual destructor). `typeid(*p)` with `p` null traps
+  "null pointer deref" where [expr.typeid]/3 throws `std::bad_typeid`
+  (p09: 1, native 42). Lowering: lower_expr.cpp:4249, :4298.
+- **Handler matching** `catch_matches` (:657) reads the exception object's
+  type, which [except.throw]/3 makes the operand's STATIC type (p18: 42) —
+  no dynamic type is involved; the base handler of a byte exception
+  object binds at the base's offset already (T7c-2c r1). What T7d adds:
+  a handler of a pointer type converted through a VIRTUAL base (a run-time
+  offset), and the conversions' shared routine (below).
+- **Virtual bases.** `base_adjust` refuses a path through a virtual base
+  (base_adjust.cpp:24, `collect_base` :42, the `via_virtual` refusal :86):
+  the cell remap answers it. In bytes a member of a virtual base named on
+  `A&` (p11) is `A`'s complete-object offset only when the referent IS a
+  complete `A`. The ctor prologue's Phase 1 (`if (__most_derived)`,
+  lower_bodies.cpp:1018) and `__most_derived` (lower_collect.cpp:2430) say
+  "not most-derived" but not WHICH complete class — what a construction
+  vtable needs.
+- **Delete.** `KDelete`'s byte arm (:7965–8040) relies on "a byte class is
+  not polymorphic, so its static type IS its dynamic type"; a virtual
+  destructor through a base at a non-zero offset (p12) needs offset-to-top
+  to find the allocation's base.
+- **The Virtual member-pointer form.** Decoded and refused:
+  `ItaniumCXXABI::encode_member_pointer` (itanium_cxx_abi.cpp:930 returns
+  false), the executor's packing (guest_memory.cpp:130–170, ir.h:384),
+  `KCallTarget`'s trap (:8610–8625). `&C::vf` is the function's code
+  address today (p05: 50 — g++ / clang give `1 + vtable offset`).
+- **Field-name readers left** (target-abi.md §6, V8) — three, not five:
+  `typeinfo_cell`'s `__n` / `__id` (:4188, :4219–4222; std/typeinfo);
+  `evaluate_to_string`'s `_data` / `_size` (:11412–11413), which serves
+  P2741 static_assert messages for std::string only — a user type with
+  `data()` / `size()` loses its message (p17: "static_assert failed"
+  where clang prints it); and `coro_field(f, "promise")` (:1761, :3478,
+  :3561), which reads cpplet's OWN synthesised frame class
+  (lower_coroutines.cpp:2172: field 0 `state`, field 1 `promise` by
+  construction), not a std/ class. The mutex `__state_` is gone (T7c-2c).
+- **The bridges' users.** Overlays (`overlay_install` / `overlay_find`
+  guest_memory.cpp:1340–1400, their users :5761, :7709, :7909), cell
+  proxies (`cell_proxy` guest_memory.cpp:1232, :724, :923, :1424), the
+  mixed-period codecs `encode_cells` / `decode_cells` / `cells_of`
+  (:6080), `cell_target` (:5800), `cellify_this` (:5816),
+  `refuse_char_view_of_cell` (interp_ops.cpp:464), the cell arms of
+  `CoroFrame` / `ExcObject` (:755) and `heap_array_count`. Since T7c-2c
+  every one of them serves polymorphic classes and the classes holding
+  one, and nothing else.
+
+*Measured blast radius.* Widening `class_repr` alone (a probe build,
+never landed; run/local/2300-t7d/widen_*.log): admitting polymorphic
+classes WITHOUT a virtual base fails 84 unit tests, admitting every
+class 101 (of 4187 run, 11 skipped; T7c-2c's measure was 202). 77 / 91
+are loud — "virtual-call: null receiver", "a host-cell view of a B object
+in byte storage" —
+the cell machinery meeting a byte object; 7 / 10 return a wrong value
+silently, and every one of those pins a bridge or a dynamic-type fact
+(`heap_delete_recycles_block`, `heap_free_size_class_reuse`,
+`t7b_cell_proxy_release`, `t7a_ub_overlay_nontrivial_write_diagnosed`,
+`class_operator_delete_dynamic`, `member_pointer_values`,
+`target_t7c2_member_pointer_conversions`; with virtual bases
+`heap_vbase_delete`, `vbase_copied_by_implicit_copy_ctor`,
+`virtual_base_shared_subobject`). The unit suite under-states the
+fallout: std::function (`__fn_base`), std::any, shared_ptr's control
+block, every std exception, `error_category` and the iostreams (`virtual
+public basic_ios`) are polymorphic, and so is cpplet's own src/ in 114
+files (every parser rule overrides `Rule`, src/parser/rule.h; the
+pipeline's `Phase`, `CXXABI`, the runtime host) — the self-interp rungs, not the unit suite, are where T7d's
+mistakes will show, as T7c-2c's did.
+
+*Probes* (run/local/2300-t7d/probes, `run.sh <cpplet>`; every one 42
+under g++ and clang at -m64 and -m32; cpplet at ea63361f): p01 a `char*`
+view of a polymorphic object (trap: cell), p02 virtual dispatch during
+construction and destruction (42 — cells), p03 `dynamic_cast` across a
+virtual base (51: the cross-cast pointer equals the complete object's),
+p04 the exception object's address (50: the object the constructor built
+is not the one caught), p05 a virtual member function pointer's bytes
+(50), p06 a slicing copy's dispatch (42 — must stay), p07 a secondary
+base's address and a `this`-adjusting override (50), p08 a covariant
+return through a non-zero base (42 — cells; needs a return adjustment in
+bytes), p09 `typeid(*nullptr)` (trap instead of `std::bad_typeid`), p10 a
+polymorphic object placed into a buffer and read as bytes (overlay trap),
+p11 a member of a virtual base through `A&` of two complete classes (42 —
+cells), p12 `delete` through a secondary base with a virtual destructor
+(42 — cells), p13 a virtual call after the destructor (42: undefined
+behaviour served silently by the overlay's cell — must trap), p14
+[class.cdtor] in a virtual-base hierarchy (42 — cells), p15 the vptr
+bytes of two objects compared (trap), p16 std::function / any /
+shared_ptr / an exception / an ostringstream (42 — must stay), p17 a
+P2741 message of a user type, p18 [except.throw]/3's static type (42).
+
+*The split.* Two mechanisms are new — the vtable (its layout, the vptr
+stores, everything that reads a vptr) and the run-time virtual-base offset
+(a conversion whose amount is read from the object) — and one is pure
+deletion. The ABI half of the first is reviewable on today's corpus
+through its one observable consumer, the Virtual member-pointer form. So:
+
+| sub-step | content | widens `class_repr`? | src LOC | depends on |
+|---|---|---|---|---|
+| **T7d-1** | `CXXABI::vtable_layout` (Itanium: the function entries of the primary and secondary vtables, offset-to-top and RTTI positions, two entries per virtual destructor, a new slot for a covariant override needing adjustment); the IR's `VirtualSet` description; the Virtual member-pointer form end to end (encode lifted, `&C::vf` = `1 + vtable offset`, a call through it resolved on the object's dynamic class, cells included); the two non-RTTI field-name readers (P2741 through `data()` / `size()`, the coroutine promise by its lowering-stamped index) | no | +0.8–1.1 K | — |
+| T7d-2 | every polymorphic class WITHOUT a virtual base (and a class holding one) in bytes: vtables in the code region, `InitVPtrs`, dispatch / `typeid` / `dynamic_cast` / virtual `delete` from the vptr, `this` and covariant-return thunks, RTTI objects in bytes (std/typeinfo), `bad_cast` / `bad_typeid` thrown as constructed objects; the bridges narrowed to virtual-base classes | yes | +2.0–2.8 K | 1 |
+| T7d-3 | virtual bases in bytes: vbase / vcall offsets and construction vtables in `CXXABI`; `base_adjust`'s dynamic virtual-base step on every edge (a member of a virtual base, `this`, a conversion, a handler); the executor's one run-time upcast routine; the construction context of a base-subobject ctor / dtor | yes (the rest) | +1.4–2.0 K | 2 |
+| T7d-4 | the bridges deleted: overlays, cell proxies, `encode_cells` / `decode_cells` / `cells_of`, the cell dynamic type (`this_cls`, `whole_object_this`, `find_subobject_path`, the `field_origin` remap), typeinfo cells, the cell arms of `CoroFrame` / `ExcObject`, the byte images of cells (`flatten`); the bridge-pinning tests retired — precondition: a census of class objects created as cells reads 0 on unit, std and every rung | no | −1.5–2.5 K | 3 |
+
+T7e then deletes the cell REPRESENTATION (`Value*` in `ValuePayload`,
+`ValueList`, the cell heap, `PtrMeta`, `CPPLET_HEAP_POISON`), which
+T7d-4 leaves: after T7d-4 no class object is ever a cell, but aggregate
+`Construct`s still yield a `ValueList` register value and the cell heap
+still serves the register model.
+
+**T7d-1 — the vtable layout and the Virtual member-pointer form.**
+
+- *ABI* (src/target/cxx_abi.h, itanium_cxx_abi.cpp). `vtable_layout(
+  const RecordShape&, const VirtualSet&)` → `VTableLayout`: the vtable
+  GROUP of the class (Itanium 2.5: the primary vtable, then one secondary
+  vtable per non-primary dynamic base subobject in the ABI's order), each
+  with its address point and its components in units of the target's
+  pointer size (`TargetInfo`, never 8): offset-to-top, the RTTI pointer,
+  and the function entries, each `{function index, this adjustment,
+  return adjustment}`. `VirtualSet` is the neutral description the IR
+  builds once per class (as it builds `RecordShape`): the class's own
+  virtual functions in declaration order, which base function each
+  overrides, whether a covariant override's return needs adjusting, and
+  which is the destructor. The algorithm is the ABI's 2.5.2 (the primary
+  base's entries first; a new entry for every virtual function that
+  overrides nothing in the primary base, an override of a secondary
+  base's function and a covariant override needing adjustment included;
+  the complete and the deleting destructor as two entries). The vbase /
+  vcall offset components and construction vtables are DESIGNED here and
+  declared with their consumer, T7d-3 (target-abi.md §4's rule: no
+  virtual ahead of its first caller).
+- *The Virtual form.* `encode_member_pointer` accepts `Virtual`
+  (Itanium x86: `ptr = 1 + vtable offset`, `adj` the adjustment; the ARM
+  variant stays a designed parameter). Lowering stamps `&C::f` of a virtual
+  `f` with the slot's vtable offset in `f`'s declaring class (from the
+  ABI's layout); base_adjust's [conv.mem]/2 conversion moves `adj` as for
+  any member function pointer. `KCallTarget` resolves an odd word on the
+  receiver: before T7d-2 every polymorphic object is a cell, so "the entry
+  at that offset of the dynamic class's vtable for the subobject of the
+  pointer's class" is computed from the same `VTableLayout`, and a
+  forged offset (no entry there) traps.
+  `t7c2_ub_member_function_pointer_virtual_form_diagnosed` (the Virtual
+  form refused at memcpy) is rewritten as that forged-offset trap.
+- *The two field-name readers.* P2741: the static_assert message is
+  evaluated as `msg.size()` and `msg.data()` (the lowering builds the two
+  member calls, constant-evaluated; the host reads the range through
+  `guest_chars`), so any type with those members works and std::string
+  is no longer read by name. The coroutine frame: lowering stamps the
+  promise field's index on the frame class (`Class::coro_promise_field`),
+  and `__cpplet_coro_promise` reads it, not the name.
+- *IR.* `Class::vtable` stays the OVERRIDER table (cpplet's override
+  matching, `matches_override`); the ABI slot of a virtual function in a
+  class is asked of the ABI's layout, cached on the class.
+- *Red → green.* `target_t7d1_virtual_member_pointer_bytes` (p05 and its
+  family: a slot after a virtual destructor — two entries — a function of
+  a secondary base through `D::*` with its `adj`, a covariant override's
+  new slot, null; per target: `1 + 8k` / `1 + 4k`; cross-checked by the
+  target oracle), `t7d1_virtual_member_pointer_calls` (a call through
+  one on a derived object, through a converted pointer, on a base
+  subobject, during construction), `t7d1_ub_virtual_member_pointer_
+  forged_offset_diagnosed`, `t7d1_static_assert_user_message` (p17, a
+  dump golden with the message).
+- *Risks.* The ABI's slot order for the corner cases (covariance through
+  a virtual base, a destructor declared after other virtuals, a class
+  template's members instantiated lazily — `VirtualSet` must list what
+  the class DECLARES, not what was instantiated); the oracle catches the
+  first two. The P2741 change is a lowering change: ladder-judge.
+
+**T7d-2 — polymorphic classes without virtual bases in bytes.**
+
+- *Predicate.* `class_repr` admits a dynamic class with no virtual base
+  anywhere (and a class holding one by value). A class with a virtual base,
+  and every class holding one (the iostreams, a class with an
+  `std::ostringstream` member), stays a cell until T7d-3.
+- *Vtables.* One allocation per vtable GROUP in the code region, of the
+  group's ABI size, created on first need and recorded host-side: address
+  point → `{most-derived class, subobject class, offset-to-top, RTTI
+  object, entries}`; an entry is a code address — the function's own, or
+  a THUNK's: a code allocation of its own whose record says `{function,
+  this adjustment, return adjustment}`, so `function_at` keeps answering
+  "which function is this address" and a call through a thunk adjusts
+  `this` before the call and a covariant pointer / reference after it.
+  The group's bytes are not data: a read through a vptr traps like any
+  data access to the code region (Q1).
+- *The vptr stores* ([class.cdtor]/4). A lowering pass (after the
+  prologue and epilogue builders, so synthesised and user ctors / dtors
+  alike) inserts `InitVPtrs(this, C)` — a new IR kind — in every
+  constructor of a dynamic class after the base-class initialisation and
+  before the first member initialiser (the `ctor_inits_slot` boundary of
+  the last base), and at the entry of every destructor, before its body.
+  The executor writes, at every vptr offset of C's subobjects, the
+  address point of C's vtable group for that subobject. Nothing else
+  writes a vptr: a class store from an IMAGE (`store_class`,
+  `write_image`) of a dynamic class never writes the destination's vptr
+  bytes (Q8: a slicing copy `B b = d;` keeps B's vptr, p06); memcpy /
+  memmove copy them as bytes. `KEndLifetime` already makes a destroyed
+  object's bytes uninitialised, so a virtual call after the destructor
+  reads an uninitialised vptr and traps (p13).
+- *Reading the dynamic type.* One routine, `dynamic_of(address, static
+  class)`: read the pointer at the static class's `vptr_offset`, require it
+  to be an address point of a recorded group (else trap "an object whose
+  vptr names no vtable": raw storage, a forged or stale object), answer the
+  record. `dynamic_class_of` (the #1052 predicate) gets this byte arm next
+  to its cell arm, which serves the virtual-base classes until T7d-3 (Q3).
+  Consumers: `KVCallThis` (the entry at the callee's ABI slot, through the
+  static class's subobject vtable; `this` = the receiver adjusted by the
+  thunk), the member-pointer call, `KTypeId` (the record's RTTI object;
+  `typeid(*p)` of a null `p` THROWS `std::bad_typeid`, [expr.typeid]/3,
+  p09), `KDynCast` (offset-to-top → the most-derived object; then the ABI's
+  search: the unique public target subobject reachable from the source
+  subobject, else the unique public one in the complete object, both by
+  layout offsets — p07; a failed reference cast throws a CONSTRUCTED
+  `std::bad_cast`, its constructor run, so its vptr is set), `KDelete`
+  (the deleting destructor of the dynamic class at the most-derived
+  address = the allocation's base, [expr.delete]/3; the class-scope
+  `operator delete` looked up in the dynamic class, [class.free]/4).
+- *RTTI objects* (Q5). One sealed static block per type on first
+  `typeid`, laid out by `CXXABI::type_info_model()` (Itanium: the vptr,
+  then the name pointer; `sizeof` from the ABI, i386 included), its vptr
+  std::type_info's own vtable. std/typeinfo declares exactly that member
+  (`const char* __name`); the executor checks the class's SHAPE against
+  the model once (one data member, a `const char*`, at the model's
+  offset, of the model's size) and refuses a mismatch loudly, never
+  reading a member by name. `before` / `hash_code` derive from the name
+  (`__id` deleted); `operator==` stays address identity (one object per
+  type). `typeinfo_cell` goes.
+- *Exceptions.* A polymorphic exception object is an `Exception` block by
+  the predicate (T7c-2c r1's mechanism); `throw r` with `r` a `B&` to a `D`
+  copy-constructs a `B` (the static type, p18) whose vptr is B's. p04's
+  address stability falls out of the in-place build.
+- *The bridges, narrowed again.* Overlays and proxies serve only the
+  virtual-base classes (and the classes holding one); the bridge-pinning
+  tests (the T7c-2c family-5 list) move to a class with a virtual base.
+- *Red → green.* `target_t7d2_vptr_bytes` (p01 / p15: the vptr at
+  `vptr_offset` — non-null, equal for two objects of one class, different
+  for a derived class, the members after it at the ABI's offsets; a
+  secondary base's own vptr under MI), `t7d2_construction_dispatch`
+  (p02 made observable: the vptr bytes read inside B's ctor as a base of
+  D equal a complete B's and differ from D's, and the virtual calls),
+  `t7d2_exception_object_in_place` (p04, a `throw` of every polymorphic
+  shape: prvalue, lvalue of the derived type, through a base reference),
+  `t7d2_multiple_inheritance_thunks` (p07, p12: a secondary base's
+  address, a `this`-adjusting override, `delete` through it),
+  `t7d2_covariant_return_adjusted` (p08 at a non-zero base),
+  `t7d2_slicing_keeps_vptr` (p06 and the assignment form),
+  `t7d2_typeid_dynamic` (p09 incl. `std::bad_typeid`), `t7d2_dynamic_
+  cast_bytes` (down, cross under MI, `void*`, failure, `bad_cast` by
+  reference); `_diagnosed`: a virtual call after the destructor (p13), on
+  raw storage, through bytes that name no vtable, a read through the vptr
+  (`((void**)vptr)[0]`), `delete` through a base without a virtual
+  destructor at a different dynamic type.
+- *Risks.* (i) The whole program again: std::function, std::any,
+  shared_ptr, every exception, `error_category`, cpplet's own
+  `CXXABI` / backend classes under self-interpretation — the rungs. (ii)
+  Every image store of a dynamic class must keep the destination's vptr:
+  a missed path is a silent wrong dispatch, so `store_class` of a dynamic
+  class outside an in-place construction is an internal error, not a
+  copy. (iii) The mixed period: a byte-class `this` and a cell `this` run
+  the same member functions, and `InitVPtrs` on a cell subobject (a
+  polymorphic base of a virtual-base cell class) must be a no-op, not a
+  trap. (iv) Constant evaluation runs the same executor: a `constexpr`
+  polymorphic object (C++20 virtual calls, `dynamic_cast` and `typeid` in
+  constant expressions) builds its vtables in that machine's memory, and a
+  vptr must never cross from a sub-Machine into another's memory (the
+  vtable records are per `GuestMemory`). (v) Performance: a virtual call
+  now decodes a pointer and looks up a record (callgrind on a
+  dispatch-heavy loop, base vs head).
+
+**T7d-3 — virtual bases in bytes.**
+
+- *ABI.* `VTableLayout` gains the vbase-offset and vcall-offset
+  components (2.5.2) and the construction vtable groups of a class's
+  proper base subobjects that have virtual bases (2.6: the components a
+  base-in-derived vtable needs while that base's ctor / dtor runs).
+- *Lowering.* `base_adjust` stops refusing a path through a virtual base:
+  such a path is a `Convert` with a new mode (the static offset to the
+  subobject holding the virtual base, then the vbase offset READ from
+  that subobject's vtable, then the static remainder), on every edge it
+  already covers — and, new, a `FieldAccess` of a member that lives in a
+  virtual base (p11: `a.v` on an `A&` becomes the member of the converted
+  `V` glvalue) and a member call's `this`. A complete object of known
+  class still takes the static offset (the layout's `vbases`), as an
+  optimisation the executor's check confirms. Ladder and census move:
+  ladder-judge.
+- *The executor.* One run-time conversion, `upcast(address, from, to)`:
+  the static steps by layout, a virtual step by the vbase offset of the
+  object's current vtable — the routine the new `Convert`, a handler
+  `catch (V*)` of a thrown `D*`, `dynamic_cast` through a virtual base and
+  a covariant return through one share. The construction context (Q4): a
+  `ctor_subobject_call` passes the caller's complete class and object
+  address to the callee's activation, and that ctor's / dtor's
+  `InitVPtrs` stores the construction vtable of (this base, in that
+  complete class) — no stack scan, no `this_cls`.
+- *Predicate.* `class_repr` admits every class with a valid layout. The
+  iostreams, std::fstream, cpplet's diagnostic streams move to bytes.
+- *Red → green.* `t7d3_dynamic_cast_virtual_base` (p03: cross cast, down
+  cast, `void*`, a repeated non-virtual base beside a virtual one —
+  ambiguity is a null), `target_t7d3_construction_vtable` (p14 made
+  observable: inside `A()` as a base of `D` the vptr bytes differ from a
+  complete `A`'s and the vbase member read through it is D's, as g++ and
+  clang lay it out), `t7d3_virtual_base_member_access` (p11 through
+  pointers, references, `this`, a member function of the virtual base),
+  `t7d3_virtual_base_handler` (`catch (V*)` / `catch (V&)` of a `D`),
+  `t7d3_iostream_bytes` (an `ostringstream` as a member, a `char*` view of
+  `std::cout`'s object); #2415's `t7c2_member_pointer_diamond_cell` loses
+  its `.skip`.
+- *Risks.* The edge set of the virtual step is base_adjust's whole edge
+  set plus member access; a missed edge is the static offset of the wrong
+  complete class — silent — so the executor's `check_relabel` net gains
+  the virtual case (a byte pointer whose class has a virtual base,
+  converted without the dynamic step, traps). The iostream move is the
+  self-interp rungs' second large change.
+
+**T7d-4 — the bridges deleted.** After T7d-3 no class object should be
+created as a cell; a census (a probe build counting `default_value` /
+`build_struct_fields` of a class type, as T7b's census counted scalar
+cells) must read 0 over unit, std and every rung before this step
+starts — a class with no valid layout (an unknown-bound array member, a
+float format with no carrier) found there becomes a LOUD refusal at its
+creation, never a cell (Q9). Then: overlays (`overlay_*`,
+`OverlayAccess`, the placement park's cell arm), cell proxies
+(`cell_proxy`, `proxy_values_`, the provenance record kind), `cells_of` /
+`encode_cells` / `decode_cells` / `flatten`, `cell_target`,
+`cellify_this`, `refuse_char_view_of_cell`, the cell dynamic type
+(`Env::this_obj` / `this_cls`, `whole_object_this`, `find_subobject_path`,
+`subobject_slot`, `enter_field_slot`'s remap, `is_vbase_slot`), the cell
+arms of `CoroFrame` / `ExcObject` / `object_field`, `__cpplet_debug_cell_
+proxies`. The bridge-pinning tests (`t7a_*overlay*`, `t7b_cell_proxy_
+release`, `t7c_ub_char_view_cell_class_diagnosed`, `heap_*_reuse` …) are
+deleted or rewritten as byte tests of the same property; §1.11 shrinks to
+the register model T7e removes. *Red → green:* none new (deletion); the
+census is the evidence. *Risk:* a cell producer the census missed is now a
+host crash path — every removed entry point becomes an internal error
+first, and the gate runs with those errors armed.
+
+*Gates*, every sub-step: the full list at the head of §3, plus callgrind
+(a virtual-dispatch loop, the T7c-2 member-heavy and container-heavy
+guests) and the execute / driver rungs' wall time and RSS side by side
+with the base; mutation testing of the new predicates (the vptr store's
+placement, the thunk adjustments, the slot computation, the virtual
+step).
+
+*Recommendation: the four landings above.* T7c-2 showed what one landing
+of the whole program's fallout costs (four review rounds, three of them
+on shapes the rungs found); T7d's fallout is of the same kind, so it is
+cut where the mechanism changes. The intermediate cost is small because
+the bridges T7d-2 keeps already exist: the cell dynamic type stays for
+virtual-base classes one landing longer (no new code), about ten
+bridge-pinning tests are re-pinned on a virtual-base class in T7d-2 and
+deleted in T7d-4, and `InitVPtrs` needs a no-op arm for a cell `this`. The
+ABI step (T7d-1) is reviewable alone because member-pointer bytes make it
+observable against g++ and clang. **Alternative: three landings** — T7d-1
+as above, T7d-2 + T7d-3 as ONE landing with two internal stages (as
+T7c-2b/2c/2d), then T7d-4. It saves one full gate (≈ 3 h of rungs on this
+machine) and the double re-pin, and never has a period where virtual-base
+classes are cells while their polymorphic bases are bytes; it costs a
++3.4–4.8 K landing whose review covers both new mechanisms and the
+iostreams at once.
+
+*Open questions for the user* (each with the recommended option first):
+
+- **Q1 — where the vtable lives.** (a) A host record behind an address
+  point in a CODE allocation of the group's ABI size: the numbers are the
+  ABI's (slot offsets, offset-to-top, vbase offsets), the bytes are not
+  data, so `((void**)vptr)[-1]` traps — Miri's model (a vtable is not
+  readable memory) and §1.8's rule for the code region. (b) Real bytes in
+  a read-only DATA block (function entries as code addresses, the RTTI
+  pointer, offset-to-top): g++-style vtable peeking works, at the cost of a
+  second encoding of what the record already holds and of making
+  undefined reads succeed. (c) No group layout: the vptr is a per-class
+  token — rejected, it cannot give the Virtual member pointer its bytes.
+- **Q2 — what dispatch reads.** (a) The faithful path: vptr → record →
+  the entry at the callee's ABI slot → a function or a thunk; [class.cdtor]
+  and the Virtual member pointer then need nothing of their own. (b)
+  vptr → most-derived class + offset-to-top → today's overrider search
+  (`dynamic_method_lookup`) + a layout-computed `this` adjustment: less
+  code, but two notions of "slot" and a search per call.
+- **Q3 — the dynamic type while virtual-base classes are still cells**
+  (only with the recommended split). (a) `dynamic_class_of` answers it
+  with two arms, a byte object's vptr and a cell's `Value::type` /
+  `this_cls` — one predicate, the cell arm deleted in T7d-4. (b) Avoid the
+  question by the three-landing alternative.
+- **Q4 — the construction vtable of a base-subobject ctor / dtor.** (a)
+  The executor passes a construction context (complete class, complete
+  object address) from a `ctor_subobject_call` to the callee's activation;
+  the ABI computes the construction group (2.6); no lowering change. (b)
+  Itanium's VTT as a hidden parameter replacing `__most_derived`: the ABI's
+  own mechanism, but a lowering change at every ctor / dtor call of a
+  class with virtual bases, for a pointer only a separately compiling
+  backend needs. (c) Keep `this_cls`'s stack scan — rejected (§1.7 deletes
+  it).
+- **Q5 — the RTTI object.** (a) A `std::type_info` object in the ABI's
+  layout (`CXXABI::type_info_model`: vptr + name pointer), which
+  std/typeinfo declares as its one data member, shape-checked by the
+  executor; `before` / `hash_code` from the name — the executor plays the
+  compiler that emits RTTI, std/ the runtime library that declares it, as
+  libstdc++ does. (b) An opaque `std::type_info` (no data member the
+  executor knows) whose `name()` / `before()` / `hash_code()` call
+  explicit-operand intrinsics on `this`, the executor keeping an address →
+  type map. (c) Keep `__n` / `__id` by name — rejected (V8). Sub-question:
+  `name()` keeps cpplet's spelling (implementation-defined, [type.info]/9)
+  rather than the Itanium mangled name, which would need the mangler
+  target-abi.md §4 defers to "when `type_info::name()` needs it" —
+  recommended: keep.
+- **Q6 — the field-name readers as a sub-step of their own?** (a) No:
+  the two that do not depend on the dynamic type (P2741's message, the
+  coroutine promise) ride in T7d-1, std::type_info's in T7d-2 where RTTI
+  objects become bytes. (b) A small T7d-0 for all of V8 first, with an
+  intrinsic-based type_info (Q5 b) that T7d-2 then re-does — an extra full
+  gate for ~200 lines.
+- **Q7 — the split.** (a) Four landings, (b) three (above), (c) one
+  landing with four internal stages — rejected after T7c-2b/2c/2d.
+- **Q8 — a vptr in a copied image.** (a) Only `InitVPtrs` and
+  memcpy / memmove write vptr bytes; a class image stored into an object of
+  a dynamic class never writes the destination's vptr (slicing is correct
+  by construction) and a whole-object image store of a dynamic class
+  outside its in-place construction is an internal error. (b) Images copy
+  the vptr like any bytes and every slicing path re-stamps it — a missed
+  path dispatches to the derived class silently.
+- **Q9 — a class with no valid layout found by T7d-4's census.** (a) A
+  loud refusal where such an object would be created (no class object is
+  ever a cell after T7d), with an issue per shape. (b) Keep the bridges
+  for it until T7e.
 
 ### T7e — delete the cell path; i386 execution; CI
 
