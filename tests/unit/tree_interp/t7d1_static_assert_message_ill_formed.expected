@@ -3,6 +3,8 @@
 <unknown>:17:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int signed char))`
 <unknown>:18:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it has no usable one
 <unknown>:19:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
+<unknown>:24:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Float double)`
+<unknown>:25:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Pointer (Int char))`
 <unknown>:15:1: error: static_assert failed
 <unknown>:16:1: error: static_assert failed
 <unknown>:17:1: error: static_assert failed
@@ -11,3 +13,5 @@
 <unknown>:20:1: error: static_assert failed
 <unknown>:21:1: error: the message of a static_assert must be produced by a constant expression — a static_assert message whose size() is negative (near 21:34)
 <unknown>:21:1: error: static_assert failed
+<unknown>:24:1: error: static_assert failed
+<unknown>:25:1: error: static_assert failed

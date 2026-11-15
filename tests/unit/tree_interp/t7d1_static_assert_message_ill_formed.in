@@ -19,4 +19,8 @@ static_assert(sizeof(char) == 2, NoData{});
 static_assert(sizeof(char) == 1, Wide{});   // holds: still ill-formed
 static_assert(sizeof(char) == 2, Big{});
 static_assert(sizeof(char) == 2, Neg{});
+struct FSz { constexpr const char* data() const { return "x"; } constexpr double size() const { return 1; } };
+struct PSz { constexpr const char* data() const { return "x"; } constexpr const char* size() const { return "x"; } };
+static_assert(sizeof(char) == 2, FSz{});   // a converted constant expression: no double
+static_assert(sizeof(char) == 2, PSz{});
 int main() { return 42; }
