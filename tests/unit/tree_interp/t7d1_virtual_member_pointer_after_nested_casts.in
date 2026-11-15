@@ -1,0 +1,21 @@
+// #2300 T7d-1 review r2 R2-2 (the reviewer's r2f) — a call through a
+// pointer to a virtual member function on an A subobject reached through
+// two nested reference downcasts and an upcast along the OTHER path. The
+// nested casts lost their B2 -> DD step (no `Convert`), so the object's
+// position was the B2 subobject's and the call resolved there: A::f, not
+// B1's override (50 on T7d-1's round 1; main gave 42 by its name search).
+// Returns 42; 50 on failure. g++ / clang -m64 / -m32 agree.
+struct A { virtual int f() { return 1; } long a = 0; };
+struct B1 : A { int f() override { return 3; } };
+struct B2 : A { long pad = 0; };
+struct DD : B1, B2 {};
+int main() {
+    DD dd;
+    int (A::*pf)() = &A::f;
+    A& a2 = static_cast<B2&>(dd);
+    DD& back = static_cast<DD&>(static_cast<B2&>(a2));
+    A& a1 = static_cast<B1&>(back);
+    if ((a1.*pf)() != 3) return 50;
+    if ((a2.*pf)() != 1) return 51;
+    return 42;
+}

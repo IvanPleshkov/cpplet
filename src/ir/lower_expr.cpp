@@ -761,7 +761,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     if (path_to_subobject(from, to, path, ambig)
                         || (!ambig
                             && path_to_subobject(to, from, path, ambig))) {
-                        ref->type = target_type;
+                        // #2300 T7d-1 review r2 — a CONVERSION of the
+                        // operand, never a restamp of it: restamping the
+                        // inner cast's node erased its class, so in
+                        // `static_cast<DD&>(static_cast<B2&>(a))` the
+                        // explicit adjustment saw `A&` -> `DD&` (A a
+                        // repeated base of DD: ambiguous, no offset) and
+                        // the B2 -> DD step was lost. base_adjust stamps
+                        // this `Convert` with the base offset (#2065), as
+                        // it does a pointer cast's.
+                        auto cv = make_node(IrKind::Convert, n);
+                        cv->type = target_type;
+                        cv->children.push_back(std::move(ref));
+                        ref = std::move(cv);
                     }
                 }
                 return ref;

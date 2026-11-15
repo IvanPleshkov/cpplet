@@ -1270,41 +1270,65 @@ void Lowerer::build_abi_vtables() {
     }
 }
 
-// #2300 T7d-1 review r1 S3 — P2741 ([dcl.pre]/12): the message's
+// #2300 T7d-1 review r1 S3, r2 R2-1 — P2741 ([dcl.pre]/12): the message's
 // `M.data()` must be implicitly convertible to `const char*` and
-// `M.size()` to `std::size_t`; otherwise the static_assert is ill-formed,
-// whatever its condition (clang: "the message in a static assertion must
-// have a 'data()' member function returning an object convertible to
-// 'const char *'"). The message is the desugared
-// `__cpplet_static_assert_message(M.data(), M.size())` call; its two
-// arguments' types are checked here. The IR carries no cv bit and no
-// enumeration identity, so a scoped enumeration `size()` is not caught.
-bool Lowerer::check_static_assert_message(const IrNode* msg, const Node& sa) {
+// `M.size()` to `std::size_t`, whatever the condition. The message is the
+// desugared `__cpplet_static_assert_message(M.data(), M.size())` call.
+// ONE-SIDED, like every validate pass: only a PROVABLE mismatch is refused
+// — a `data()` of arithmetic type, of pointer to (or array of) anything but
+// `char`; a `size()` of floating or pointer type. A class operand is
+// converted here through its conversion functions (`apply_user_conversion`:
+// `operator const char*`, `operator size_t`), `bool` and an unscoped
+// enumeration are integers, a reference to a `char` array is its array.
+// What the IR cannot tell apart is let through: a pointer to `void` (it is
+// also how `nullptr_t` lowers), a scoped enumeration `size()` (enumeration
+// identity is erased), an operand with no type. Returns false (diagnosed)
+// for a refused one.
+bool Lowerer::check_static_assert_message(IrNode* msg, const Node& sa) {
     if (!msg || msg->kind != IrKind::Call || !msg->callee
         || msg->callee->name != "__cpplet_static_assert_message"
-        || msg->children.size() != 2)
+        || msg->children.size() != 2 || !msg->children[0] || !msg->children[1])
         return true;
-    TypePtr dt = msg->children[0] ? msg->children[0]->type : nullptr;
-    TypePtr st = msg->children[1] ? msg->children[1]->type : nullptr;
-    while (dt && dt->kind == TypeKind::Reference) dt = dt->pointee;
-    while (st && st->kind == TypeKind::Reference) st = st->pointee;
-    const bool data_ok = dt && dt->kind == TypeKind::Pointer && dt->pointee
-                         && dt->pointee->kind == TypeKind::Int
-                         && dt->pointee->int_.kind == ::target::IntKind::Char;
-    const bool size_ok = st && st->kind == TypeKind::Int;
-    if (!data_ok)
+    const auto peel = [](TypePtr t) {
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t;
+    };
+    const TypePtr char_t = module_->types.int_t(::target::IntKind::Char);
+    const TypePtr size_t_t = module_->types.int_t(module_->target.info.size_type);
+    if (TypePtr dt = peel(msg->children[0]->type); dt && dt->kind == TypeKind::Struct)
+        msg->children[0] = apply_user_conversion(std::move(msg->children[0]),
+                                                 module_->types.pointer_to(char_t), sa);
+    if (TypePtr st = peel(msg->children[1]->type); st && st->kind == TypeKind::Struct)
+        msg->children[1] = apply_user_conversion(std::move(msg->children[1]), size_t_t, sa);
+    const TypePtr dt = peel(msg->children[0]->type);
+    const TypePtr st = peel(msg->children[1]->type);
+    const auto char_elem = [&](TypePtr e) {
+        return e && e->kind == TypeKind::Int && e->int_.kind == ::target::IntKind::Char;
+    };
+    bool data_bad = false;
+    if (dt) {
+        if (dt->kind == TypeKind::Int || dt->kind == TypeKind::Bool
+            || dt->kind == TypeKind::Float)
+            data_bad = true;
+        else if (dt->kind == TypeKind::Pointer && !dt->member_of)
+            data_bad = dt->pointee && dt->pointee->kind != TypeKind::Void
+                       && !char_elem(dt->pointee);
+        else if (dt->kind == TypeKind::Array)
+            data_bad = !char_elem(dt->array.elem);
+    }
+    const bool size_bad = st && (st->kind == TypeKind::Float
+                                 || st->kind == TypeKind::Pointer);
+    if (data_bad)
         report_lowering_error(diag_loc(sa),
             "the message of a static_assert must have a data() member function "
             "returning an object convertible to `const char*` ([dcl.pre]/12); "
-            + (dt ? "it returns `" + spell_ir_type_for_reason(dt) + "`"
-                  : std::string("it has no usable one")));
-    if (!size_ok)
+            "it returns `" + spell_ir_type_for_reason(dt) + "`");
+    if (size_bad)
         report_lowering_error(diag_loc(sa),
             "the message of a static_assert must have a size() member function "
             "returning an object convertible to `std::size_t` ([dcl.pre]/12); "
-            + (st ? "it returns `" + spell_ir_type_for_reason(st) + "`"
-                  : std::string("it has no usable one")));
-    return data_ok && size_ok;
+            "it returns `" + spell_ir_type_for_reason(st) + "`");
+    return !data_bad && !size_bad;
 }
 
 bool Lowerer::is_data_member_decl(const Node& n) {

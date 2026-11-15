@@ -1064,9 +1064,11 @@ private:
     // once, after the layouts are precomputed.
     void build_abi_vtables();
     // #2300 T7d-1 review r1 S3 — P2741: a static_assert message's data() /
-    // size() types ([dcl.pre]/12), checked on the desugared message call.
+    // size() types ([dcl.pre]/12), checked one-sidedly on the desugared
+    // message call (a class operand converted through its conversion
+    // functions).
     // False (diagnosed) when it is ill-formed.
-    bool check_static_assert_message(const IrNode* msg, const Node& sa);
+    bool check_static_assert_message(IrNode* msg, const Node& sa);
 
     static bool is_data_member_decl(const Node& n);
 

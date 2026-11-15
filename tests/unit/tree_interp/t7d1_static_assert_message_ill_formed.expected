@@ -1,17 +1,17 @@
-<unknown>:15:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
-<unknown>:16:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int char8_t))`
-<unknown>:17:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int signed char))`
-<unknown>:18:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it has no usable one
-<unknown>:19:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
-<unknown>:24:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Float double)`
-<unknown>:25:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Pointer (Int char))`
-<unknown>:15:1: error: static_assert failed
-<unknown>:16:1: error: static_assert failed
-<unknown>:17:1: error: static_assert failed
+<unknown>:18:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
+<unknown>:19:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int char8_t))`
+<unknown>:20:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int signed char))`
+<unknown>:22:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
+<unknown>:27:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Float double)`
+<unknown>:28:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Pointer (Int char))`
 <unknown>:18:1: error: static_assert failed
-<unknown>:20:1: error: the message of a static_assert must be produced by a constant expression — out-of-bounds read of 1 byte at offset 3 of a 3-byte static allocation (near 20:34)
+<unknown>:19:1: error: static_assert failed
 <unknown>:20:1: error: static_assert failed
-<unknown>:21:1: error: the message of a static_assert must be produced by a constant expression — a static_assert message whose size() is negative (near 21:34)
+<unknown>:21:1: error: the message of a static_assert must be produced by a constant expression — expression kind not yet supported: Placeholder "method not found" (at 21:34)
 <unknown>:21:1: error: static_assert failed
+<unknown>:23:1: error: the message of a static_assert must be produced by a constant expression — out-of-bounds read of 1 byte at offset 3 of a 3-byte static allocation (near 23:34)
+<unknown>:23:1: error: static_assert failed
+<unknown>:24:1: error: the message of a static_assert must be produced by a constant expression — a static_assert message whose size() is negative (near 24:34)
 <unknown>:24:1: error: static_assert failed
-<unknown>:25:1: error: static_assert failed
+<unknown>:27:1: error: static_assert failed
+<unknown>:28:1: error: static_assert failed

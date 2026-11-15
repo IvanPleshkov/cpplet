@@ -1,0 +1,6 @@
+<unknown>:19:1: error: static_assert failed: cp
+<unknown>:20:1: error: static_assert failed
+<unknown>:21:1: error: static_assert failed: arr
+<unknown>:22:1: error: static_assert failed: u1
+<unknown>:23:1: error: static_assert failed: u2
+<unknown>:24:1: error: static_assert failed: u

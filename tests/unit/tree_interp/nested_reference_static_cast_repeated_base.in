@@ -1,0 +1,34 @@
+// #2300 T7d-1 review r2 R2-2 — `static_cast<DD&>(static_cast<B2&>(a))`
+// with A a REPEATED base of DD: the outer cast restamped the inner cast's
+// node to `DD&`, so the explicit base adjustment (#2065) saw `A&` -> `DD&`
+// (two A subobjects: no offset) and the B2 -> DD step was lost — a wrong
+// address, silently (50 on main and on T7d-1). The outer cast is a
+// `Convert` of the inner one now. Also: a zero-offset nested cast, a
+// nested cast on a polymorphic class, and up through a nested cast.
+// Returns 42; a failing check its number (50 upward). g++ / clang -m64 /
+// -m32 agree.
+struct A { long a = 0; };
+struct B1 : A { long b1 = 1; };
+struct B2 : A { long b2 = 2; };
+struct DD : B1, B2 {};
+struct V { virtual ~V() {} long v = 4; };
+struct W : V { long w = 5; };
+int main() {
+    DD dd;
+    A& a2 = static_cast<B2&>(dd);
+    DD& back = static_cast<DD&>(static_cast<B2&>(a2));
+    if (&back != &dd) return 50;
+    A& a1 = static_cast<B1&>(dd);
+    DD& back1 = static_cast<DD&>(static_cast<B1&>(a1));
+    if (&back1 != &dd) return 51;
+    const B2& cb = static_cast<const B2&>(static_cast<const DD&>(dd));
+    const B2* pb2 = &static_cast<B2&>(dd);
+    if (cb.b2 != 2 || &cb != pb2) return 52;
+    W w;
+    V& v = w;
+    W& w2 = static_cast<W&>(static_cast<V&>(v));
+    if (&w2 != &w || w2.w != 5) return 53;
+    DD& back2 = static_cast<DD&>(static_cast<B2&>(static_cast<A&>(static_cast<B2&>(dd))));
+    if (&back2 != &dd || back2.b2 != 2) return 54;
+    return 42;
+}

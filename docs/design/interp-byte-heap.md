@@ -2584,6 +2584,51 @@ b1, b2, b3b, p2, p4, p4_a–p4_g, p6 now print what g++ does; b4 traps;
 p9 / p9b / p9c (#2065, T7d-2), t0 (`printf`, pre-existing) and b3's
 direct call (#2443) are the filed ones.
 
+**T7d-1 review round 2 (2026-11-16).** Every round-1 fix confirmed; two
+blocking findings, both fixed:
+
+- *R2-1 — the P2741 check was not one-sided.* It refused valid programs
+  clang accepts (and the base ran): a `size()` of class type with
+  `operator size_t`, a `bool` `size()`, a `data()` of class type with
+  `operator const char*`, a `nullptr_t` `data()` (which the IR spells as
+  a pointer to `void`). `check_static_assert_message` now refuses only a
+  PROVABLE mismatch — a `data()` of arithmetic type, of pointer to (or array
+  of) anything but `char`; a `size()` of floating or pointer type — and
+  converts a class operand through its conversion functions
+  (`apply_user_conversion`, to `const char*` / the target's `size_t`), so
+  its message is shown. Let through, unprovable in the IR: a pointer to
+  `void`, a scoped-enumeration `size()` (the review's s24, a documented
+  nit), an untyped operand (a missing `data()` is then reported when the
+  message is evaluated). Test `t7d1_static_assert_message_conversions`
+  (the four shapes and a reference to a `char` array; every message as
+  clang prints it).
+- *R2-2 — a dropped `Convert` (pre-existing, made a wrong final overrider
+  by the anchor rule).* `static_cast<DD&>(static_cast<B2&>(a))` with A a
+  repeated base of DD lowered to `AddrOf(a)` restamped `DD&`: the #2157
+  restamp of a reference cast over a reference-valued operand overwrote the
+  inner cast's class, so base_adjust saw `A&` -> `DD&` (two A subobjects,
+  no offset) and the B2 -> DD step vanished — a wrong address for a byte
+  object too (nest4: 50 on main and head). The outer cast is a `Convert` of
+  the inner one now (lower_expr.cpp), which base_adjust stamps with the
+  base offset (#2065) like a pointer cast's; a zero offset leaves an
+  unstamped `Convert`, the relabel it was. Tests `nested_reference_static_
+  cast_repeated_base` (nest4 and its zero-offset / polymorphic / four-deep
+  forms; 50 on the base) and `t7d1_virtual_member_pointer_after_nested_
+  casts` (r2f; 50 on round 1). r2i check 51 is right now; its check 57
+  (`static_cast<X&>(static_cast<Y1&>(r))` with `Y1` a VIRTUAL base) traps
+  loudly — a virtual step moves no anchor and two A subobjects remain — and
+  is right once T7d-3 makes the virtual step a `Convert`.
+- *Filed (pre-existing on the base, not fixed by the root-cause fix):*
+  #2445 (crash1 / r2k: host SIGSEGV / heap corruption from `q += 2` on an
+  array member through the second repeated-base subobject), #2446 (r2l: a
+  member of that subobject through an `A*` read / written in the wrong
+  subobject — a silent 50, or "one-past-the-end"; `pa->a += 5` then
+  `~B1` traps "FieldAccess parent is not a struct value"), #2447 (`p + q`
+  accepted at compile time), #2448 (found writing the round's test:
+  `&static_cast<B2&>(dd)` as an operand of `==` lowers to a READ of `dd`);
+  #2442 commented (`std::cout << !pg`: the explicit `basic_ios::operator
+  bool` with the built-in shift).
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;

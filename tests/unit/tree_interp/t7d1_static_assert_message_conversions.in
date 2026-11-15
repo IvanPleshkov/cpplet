@@ -1,0 +1,26 @@
+// #2300 T7d-1 review r2 R2-1 — P2741 ([dcl.pre]/12) takes any message whose
+// data() is IMPLICITLY CONVERTIBLE to `const char*` and whose size() is to
+// `std::size_t`: a class with `operator const char*`, `nullptr_t` (with a
+// size of 0), a reference to a `char` array; a class with `operator
+// size_t`, an unscoped enumeration, `bool`. Review round 1's check refused
+// the class, `nullptr_t` and `bool` shapes (valid programs clang accepts;
+// the base accepted them). Every assertion fails, so each message is
+// shown, as clang shows it; none is refused as ill-formed. Exit 1.
+#include <cstddef>
+struct P { const char* p; constexpr operator const char*() const { return p; } };
+struct MP { constexpr P data() const { return P{"cp"}; } constexpr int size() const { return 2; } };
+struct MN { constexpr decltype(nullptr) data() const { return nullptr; } constexpr int size() const { return 0; } };
+struct MA { char b[3] = {'a', 'r', 'r'}; constexpr const char (&data() const)[3] { return b; } constexpr int size() const { return 3; } };
+struct Sz { constexpr operator std::size_t() const { return 2; } };
+struct M1 { constexpr const char* data() const { return "u1"; } constexpr Sz size() const { return {}; } };
+enum UE { two = 2 };
+struct M2 { constexpr const char* data() const { return "u2"; } constexpr UE size() const { return two; } };
+struct M3 { constexpr const char* data() const { return "u3"; } constexpr bool size() const { return true; } };
+static_assert(sizeof(char) == 2, MP{});
+static_assert(sizeof(char) == 2, MN{});
+static_assert(sizeof(char) == 2, MA{});
+static_assert(sizeof(char) == 2, M1{});
+static_assert(sizeof(char) == 2, M2{});
+static_assert(sizeof(char) == 2, M3{});
+static_assert(sizeof(char) == 1, MP{});   // holds: accepted, nothing shown
+int main() { return 42; }
