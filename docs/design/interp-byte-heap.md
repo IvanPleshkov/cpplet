@@ -2379,6 +2379,22 @@ iostreams at once.
   ever a cell after T7d), with an issue per shape. (b) Keep the bridges
   for it until T7e.
 
+**Decisions (2026-11-15, the plan approved).** The user's: **Q7 (a)**,
+four landings T7d-1 … T7d-4; **Q1 (a)**, a vtable is a host record behind
+an address point in a code-region allocation of the group's ABI size, its
+bytes unreadable; **Q2 (a)**, dispatch reads the entry at the callee's ABI
+slot, a function or a thunk; **Q5 (a)**, `std::type_info` in
+`CXXABI::type_info_model`'s layout, declared by std/typeinfo and
+shape-checked by the executor, `name()` keeping cpplet's spelling. The
+coordinator's, on the recommended options: **Q3 (a)**, one
+`dynamic_class_of` with a byte arm and a cell arm until T7d-4; **Q4 (a)**,
+an executor construction context passed at a `ctor_subobject_call`, no
+VTT parameter; **Q6 (a)**, no T7d-0 — P2741's message and the coroutine
+promise ride in T7d-1, std::type_info in T7d-2; **Q8 (a)**, only
+`InitVPtrs` and memcpy / memmove write vptr bytes, any other whole-object
+image store of a dynamic class is an internal error; **Q9 (a)**, a class
+with no valid layout is refused loudly where its object would be created.
+
 ### T7e — delete the cell path; i386 execution; CI
 
 - **Content.** Delete `Value*` from `ValuePayload`, `ValueList` /
