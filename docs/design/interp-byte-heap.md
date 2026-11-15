@@ -2554,6 +2554,36 @@ T7d-2's thunks). Not reproduced: `!pm` on a member function pointer (data
 and function, null and not, in a constant expression and through an NTTP:
 42 on base and head).
 
+Gates of round 1 (code at ddcd3946 + the test edit c1ded260, base
+ea63361f, unmoved): unit 4198 passed / 0 failed / 11 skipped through
+`cpplet-test` plain and STRICT and `run-unit.sh` plain and STRICT; std
+STRICT 1052 / 0 / 5; `target-oracle.sh` ok (468 compilations of 94 corpus
+files, 968 runs); the sweep 212 / 213 at -j 2, `named_character_table_
+data.cpp` over the 45 s wall and clean alone (49 s); the ratchet 0; the
+round touches the lowering (the static_assert message check), so the
+census, the ladder and the judge were re-run, not scoped: the census's
+`bad` counts identical to the base (MaterializeInit 7, every other kind
+0), the ladder rc 0 `placeholders=6 concrete=1`, `ladder-judge.py` rc 0
+with no gain and no new site; every rung at 42 — p1–p7, parser 295 s,
+tparser 296 s, scopes 579 s, resolve 596 s, instantiate 574 s, lower
+842 s / 3.35 GB; side by side with the base: execute 990 s / 3820 MB vs
+964 s / 3789 MB, driver 1371 s / 4275 MB vs 1322 s / 4214 MB (±4 % between
+pairs on this container). Callgrind: member-heavy 10.77 G Ir vs 10.82 G,
+container-heavy 21.507 G vs 21.507 G, the virtual-call bench 2.471 G vs
+2.460 G (+0.45 %: the subobject enumeration per call through a virtual
+member pointer). Mutants (`muts.py`, rewritten for the round's code): 43
+non-equivalent, all KILLED — R1–R16 over the round's code with the
+round-0 ones that still apply; one documented equivalent, E2 (R2: the
+overridden function searched past the NEAREST class of the primary chain —
+the nearest override needs a return adjustment only if every farther one
+does, because a covariant return type derives from the nearer one's, so a
+farther no-adjustment slot never exists; and when the nearest needs none,
+it named the farther function's slot already). Round 0's E1 is gone with
+the code it mutated. The reviewer's probes (run/local/2300-t7d-review/p):
+b1, b2, b3b, p2, p4, p4_a–p4_g, p6 now print what g++ does; b4 traps;
+p9 / p9b / p9c (#2065, T7d-2), t0 (`printf`, pre-existing) and b3's
+direct call (#2443) are the filed ones.
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;
