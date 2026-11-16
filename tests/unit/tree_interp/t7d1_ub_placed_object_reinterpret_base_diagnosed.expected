@@ -1,0 +1,2 @@
+cpplet: cps-interp: access through a `B1` pointer to byte offset 16 inside a `DD` object placed in byte storage, which has no `B1` subobject there: the pointer does not point to a `B1` (undefined behaviour) (near 18:20)
+  #0 main called from <entry>

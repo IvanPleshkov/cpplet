@@ -1,0 +1,21 @@
+// #2300 T7d-1 review r6 (r6_u6): a DD is placed in byte storage. Its B2
+// subobject's address is reinterpreted as a `B1*` and used as a B1, which
+// is undefined ([basic.lval]/11: there is no B1 at that address). g++ and
+// clang happen to call B2's A (1, which returns 50 here). Round 5 and the
+// base both installed a fresh B1 inside the live DD and silently answered
+// 5 (42). Now an access through a `T` pointer to an offset inside a live
+// placed object with no `T` subobject there traps.
+#include <new>
+struct A { virtual int f() { return 1; } long a = 0; };
+struct B1 : A { int f() override { return 5; } };
+struct B2 : A { long pad = 0; };
+struct DD : B1, B2 {};
+int callA(A& a) { return (a.*(&A::f))(); }
+int main() {
+    alignas(DD) unsigned char buf[sizeof(DD)];
+    DD* pd = new (buf) DD;
+    B1* b1 = reinterpret_cast<B1*>(static_cast<B2*>(pd));
+    int r = callA(*b1);
+    pd->~DD();
+    return r == 5 ? 42 : 50;
+}

@@ -6034,6 +6034,20 @@ private:
                         return c;
                     }
             }
+            // #2300 T7d-1 review r6 — inside a placed object, no `t`
+            // subobject at this offset: the pointer does not point to a
+            // `t` ([basic.lval]/11, [expr.static.cast]/11 — a `void*` or
+            // reinterpret_cast round trip to the wrong base). Installing
+            // a `t` there would end the object it is inside (or, once that
+            // one's destructor ran, invent a polymorphic object no
+            // constructor made, #2453): it traps.
+            boom("access through a `" + render_type_or_unknown(t)
+                     + "` pointer to byte offset " + std::to_string(in)
+                     + " inside a `" + render_type_or_unknown(c->type)
+                     + "` object placed in byte storage, which has no `"
+                     + render_type_or_unknown(t)
+                     + "` subobject there: the pointer does not point to a `"
+                     + render_type_or_unknown(t) + "` (undefined behaviour)");
         }
         if (!t || t->kind == TypeKind::Void || t->kind == TypeKind::Function)
             boom("access through a byte address with no object type");

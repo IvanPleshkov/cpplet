@@ -1,0 +1,23 @@
+// #2300 T7d-1 review r6 (r6_u2): a DD is placed in byte storage. Its B2
+// subobject's address goes through `void*` into a `B1*`
+// ([expr.static.cast]/14: the result still points to the B2, not to a
+// B1), so a call through `&A::f` on it is undefined ([basic.lval]/11).
+// g++ and clang happen to call B2's A (1, which returns 50 here). Round
+// 5's interior-address path found no B1 subobject at that offset and fell
+// through to INSTALLING a fresh B1 inside the live DD. That ended the DD,
+// and B1::f ran silently (42). Now an access through a `T` pointer to an
+// offset inside a live placed object with no `T` subobject there traps.
+#include <new>
+struct A { virtual int f() { return 1; } long a = 0; };
+struct B1 : A { int f() override { return 5; } };
+struct B2 : A { long pad = 0; };
+struct DD : B1, B2 {};
+int main() {
+    alignas(DD) unsigned char buf[sizeof(DD)];
+    DD* pd = new (buf) DD;
+    void* v = static_cast<B2*>(pd);
+    B1* wrong = static_cast<B1*>(v);
+    int r = (wrong->*(&A::f))();
+    pd->~DD();
+    return r == 5 ? 42 : 50;
+}

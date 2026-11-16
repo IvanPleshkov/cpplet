@@ -2926,6 +2926,53 @@ ones are:
   element of a placed array is its own overlay. The subobject check is a
   guard.
 
+**T7d-1 review round 6 (2026-11-16).** Landable, with one should-fix,
+fixed here (the UB model wants loud traps):
+
+- *An access through a `T*` to the interior of a placed object, where no
+  `T` subobject sits at that offset, built a fresh `T` inside it* (r6_u2:
+  a DD's B2 address through `void*` into a `B1*`, then `(wrong->*&A::f)
+  ()`. The head returned 42 by quietly running B1::f; the oracles and the
+  base give 50). Round 5's `overlay_cell` found the containing overlay,
+  found no B1 at offset 16, and fell through to `overlay_install`, which
+  ended the DD. It now traps ("access through a `B1` pointer to byte
+  offset 16 inside a `DD` object placed in byte storage, which has no `B1`
+  subobject there"), whether or not the object's destructor has run: an
+  access never installs over a placed object's interior. r6_u6 (the B2
+  address reinterpreted as `B1*`, which the head and the base answered
+  42) traps the same way.
+- Tests: `t7d1_ub_placed_object_wrong_base_diagnosed` (r6_u2) and
+  `t7d1_ub_placed_object_reinterpret_base_diagnosed` (r6_u6). The oracles
+  return 50 at -m64 and -m32 for both. All r5*/r6* probes are unchanged
+  except those two: r6_n1–n5 and r6_v1–v2 return 42.
+- Mutants: R48 (the trap removed) is KILLED by both tests. Round 5's E9
+  (`overlay_cell` taking any interior offset for the containing object)
+  is no longer an equivalent, because the trap depends on the subobject
+  check. It is now R49, KILLED by both tests. R43–R46 were re-run on the
+  changed branch and all are KILLED.
+- Filed: #2453, linked from #2300. A virtual or member-pointer call on a
+  polymorphic object that was never constructed (r6_u3), already
+  destroyed (r6_u4), or whose storage holds another type (r6_u1, r6_u5)
+  is answered, not trapped. This is inherent to the host-cell model, and
+  T7d-2's vptr bytes are the fix. Commented on #2386 (the unhonoured
+  variable `alignas`) with gplace3 and gplace4: after `<memory>`, the
+  namespace-scope `alignas(16)` buffer is misaligned, and a placement
+  into it traps "misaligned write".
+
+Gates of round 6 (interpreter only; the change stays inside
+`overlay_cell`, whose interior-address branch round 5 added, so the
+full std run, the ladder and the rungs were skipped):
+- unit 4211 / 0 / 11 through `cpplet-test` and `run-unit.sh`, plain and
+  STRICT;
+- std STRICT on memory 49, optional 15, vector 72 (1 skipped), variant
+  11 (2 skipped), new 2, inplace_vector 19 and any 4, all passing;
+- `target-oracle.sh` ok;
+- callgrind on the virtual-call bench: 2.500 G Ir (round 5: 2.500 G).
+
+Mutants on the new branch: R48 and R49 KILLED, and R43–R46 re-run and
+KILLED. The total is 77: 70 killed, 7 documented equivalents (R2 = E2,
+E3–E8).
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;
