@@ -345,6 +345,7 @@ std::size_t ptr_meta_hash(const PtrMeta& m) {
     std::size_t h = std::hash<const void*>()(m.prov_base);
     h = h * 1000003u ^ std::hash<std::size_t>()(m.prov_count);
     h = h * 1000003u ^ std::hash<const void*>()(m.obj_root);
+    h = h * 1000003u ^ std::hash<const void*>()(m.obj_cls);
     // Pointers are 16-byte aligned more often than not: fold the high
     // bits down so the low bits the probe masks with carry entropy.
     h ^= h >> 17;
@@ -355,7 +356,7 @@ std::size_t ptr_meta_hash(const PtrMeta& m) {
 
 bool ptr_meta_eq(const PtrMeta& a, const PtrMeta& b) {
     return a.prov_base == b.prov_base && a.prov_count == b.prov_count
-        && a.obj_root == b.obj_root;
+        && a.obj_root == b.obj_root && a.obj_cls == b.obj_cls;
 }
 
 // The index is an open-addressing (linear probe) table of ids into
@@ -425,13 +426,15 @@ void report_ptr_meta_table() {
 }  // namespace
 
 std::uint32_t intern_ptr_meta(Value* prov_base, std::size_t prov_count,
-                              Value* obj_root) {
+                              Value* obj_root, const Class* obj_cls) {
+    if (!obj_root) obj_cls = nullptr;
     if (!prov_base && prov_count == 0 && !obj_root) return 0;
     PtrMetaTable& t = ptr_meta_table();
     PtrMeta key;
     key.prov_base = prov_base;
     key.prov_count = prov_count;
     key.obj_root = obj_root;
+    key.obj_cls = obj_cls;
     if (t.last_id != 0 && ptr_meta_eq(t.last, key)) return t.last_id;
     std::size_t at = ptr_meta_hash(key) & t.mask;
     std::uint32_t id = 0;

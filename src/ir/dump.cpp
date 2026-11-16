@@ -264,6 +264,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             // #2300 T7c — a derived <-> base adjustment (base_adjust.cpp).
             if (n.int_value == 2) out << " +" << n.field_index;
             else if (n.int_value == 3) out << " -" << n.field_index;
+            else if (n.int_value == 6) out << " virtual";
             break;
         case IrKind::VarRef:
             if (n.var_ref) out << ' ' << n.var_ref->name;

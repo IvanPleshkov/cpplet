@@ -422,10 +422,18 @@ struct PtrMeta {
     Value* prov_base = nullptr;
     std::size_t prov_count = 0;
     Value* obj_root = nullptr;
+    // #2300 T7d-1 review r3 — the CLASS of the subobject the anchor's
+    // offset names, when the anchor was moved by an explicit derived <->
+    // base `Convert` (null: not known — every other producer clears it).
+    // The anchor then says "a subobject of this class at this offset";
+    // later unrecorded steps (a zero-offset relabel, a step through a
+    // virtual base) stay BELOW or ABOVE it, which `resolve_subobject`
+    // reads instead of guessing (cps_interp.cpp).
+    const Class* obj_cls = nullptr;
 };
-// Intern a triple; returns its id (0 for the all-null triple).
+// Intern a record; returns its id (0 for the all-null record).
 std::uint32_t intern_ptr_meta(Value* prov_base, std::size_t prov_count,
-                              Value* obj_root);
+                              Value* obj_root, const Class* obj_cls = nullptr);
 // The record an id names (by value: the table may grow under a caller).
 PtrMeta ptr_meta_at(std::uint32_t id);
 // Number of records interned so far (id 0 included) — the growth measure.
@@ -551,22 +559,29 @@ struct Value {
                                   : ptr_meta_at(ptr_meta_id()).obj_root;
     }
     std::int64_t obj_off() const { return obj_off_; }
-    // Replace provenance AND anchor in one step (one intern).
+    const Class* obj_cls() const {
+        return ptr_meta_id() == 0 ? nullptr
+                                  : ptr_meta_at(ptr_meta_id()).obj_cls;
+    }
+    // Replace provenance AND anchor in one step (one intern). `cls`: the
+    // class of the subobject at the anchor, when the caller knows it
+    // (`PtrMeta::obj_cls`); every other producer clears it.
     void set_ptr_meta(Value* base, std::size_t count, Value* root,
-                      std::int64_t off) {
+                      std::int64_t off, const Class* cls = nullptr) {
         if (!root || off < kOffMin || off > kOffMax) {
             root = nullptr;
             off = 0;
+            cls = nullptr;
         }
-        const std::uint32_t id = intern_ptr_meta(base, count, root);
+        const std::uint32_t id = intern_ptr_meta(base, count, root, cls);
         meta_bits_ = (meta_bits_ & kIndetBit) | id;
         obj_off_ = static_cast<std::int32_t>(off);
     }
     void set_prov(Value* base, std::size_t count) {
-        set_ptr_meta(base, count, obj_root(), obj_off());
+        set_ptr_meta(base, count, obj_root(), obj_off(), obj_cls());
     }
-    void set_anchor(Value* root, std::int64_t off) {
-        set_ptr_meta(prov_base(), prov_count(), root, off);
+    void set_anchor(Value* root, std::int64_t off, const Class* cls = nullptr) {
+        set_ptr_meta(prov_base(), prov_count(), root, off, cls);
     }
     // Copy `from`'s provenance + anchor (NOT its indeterminate bit —
     // that belongs to the storage slot, not to the pointer value).
@@ -760,6 +775,10 @@ std::int64_t field_bit_shift(const ::target::Target& tg,
 // check of an unadjusted relabel both ask.
 bool base_subobject_offset(const ::target::Target& tg, const Class* from,
                            const Class* to, std::int64_t& out);
+// #2300 T7d-1 review r3 — is `to` ONE base subobject of a `from` object,
+// reached through a virtual base (its offset dynamic)? base_adjust stamps
+// such a conversion `Convert` 6.
+bool virtual_base_conversion(const Class* from, const Class* to);
 // #2300 T7c — the class's DATA size (Itanium 2.4 `dsize`): the bytes an
 // object of it occupies as a potentially-overlapping subobject (a base,
 // a `[[no_unique_address]]` member) — its `sizeof` less the tail padding a

@@ -27,7 +27,9 @@
 // host-cell pointer as before (cells keep the lazy remap until T7c-2 /
 // T7d). The offsets are the module's target's (`field_byte_offset`), so
 // the IR stays exact per target, as every folded layout number is.
+#include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "ir/ir.h"
@@ -74,7 +76,45 @@ void collect_base(const ::target::Target& tg, const Class* cls, const Class* to,
         collect_base(tg, sub, to, acc + fo, hits, found, via_virtual);
     }
 }
+// #2300 T7d-1 review r3 — the distinct `to` subobjects of a `from` object:
+// a non-virtual one by its path of base indices, one inside a virtual base
+// by that virtual base (shared, [class.mi]/4) and the path below it.
+struct SubobjectKey {
+    const Class* vbase = nullptr;   // the virtual base the path ends in, if any
+    std::string path;               // base indices below it (or from `from`)
+};
+void collect_subobject_keys(const Class* cls, const Class* to, const SubobjectKey& key,
+                            std::vector<SubobjectKey>& out) {
+    if (!cls) return;
+    for (std::size_t i = 0; i < cls->bases.size(); ++i) {
+        const Class* b = cls->bases[i];
+        if (!b) continue;
+        const bool virt = i < cls->base_is_virtual.size() && cls->base_is_virtual[i];
+        SubobjectKey k;
+        if (virt) {
+            k.vbase = b;
+        } else {
+            k.vbase = key.vbase;
+            k.path = key.path + "/" + std::to_string(i);
+        }
+        if (b == to) {
+            bool seen = false;
+            for (const SubobjectKey& o : out)
+                if (o.vbase == k.vbase && o.path == k.path) seen = true;
+            if (!seen) out.push_back(k);
+            continue;
+        }
+        collect_subobject_keys(b, to, k, out);
+    }
+}
 }  // namespace
+
+bool virtual_base_conversion(const Class* from, const Class* to) {
+    if (!from || !to || from == to) return false;
+    std::vector<SubobjectKey> keys;
+    collect_subobject_keys(from, to, SubobjectKey{}, keys);
+    return keys.size() == 1 && keys[0].vbase != nullptr;
+}
 
 bool base_subobject_offset(const ::target::Target& tg, const Class* from,
                            const Class* to, std::int64_t& out) {
@@ -251,6 +291,18 @@ private:
         cv->children.push_back(std::move(e));
         e = std::move(cv);
     }
+    // #2300 T7d-1 review r3 — a derived -> base conversion through a
+    // VIRTUAL base (one subobject, its offset dynamic): `int_value` 6. The
+    // executor moves a host-cell pointer's #645 anchor to the base's
+    // subobject in the dynamic class's layout; T7d-3 gives a byte address
+    // the vbase offset read from the vtable.
+    bool virtual_up(const Class* from, const Class* to) {
+        return virtual_base_conversion(from, to);
+    }
+    static void stamp_virtual(IrNode& cv) {
+        cv.int_value = 6;
+        cv.field_index = 0;
+    }
     static void stamp(IrNode& cv, std::int64_t d) {
         cv.int_value = d > 0 ? 2 : 3;
         cv.field_index = static_cast<std::uint32_t>(d > 0 ? d : -d);
@@ -317,14 +369,17 @@ private:
                           && want->kind == TypeKind::Reference;
         if (!ptrs && !refs) return;
         std::int64_t d = 0;
-        if (!delta(pointee_class(have), pointee_class(want), d) || d == 0) return;
+        const bool virt = virtual_up(pointee_class(have), pointee_class(want));
+        if (!virt && (!delta(pointee_class(have), pointee_class(want), d) || d == 0))
+            return;
         auto cv = std::make_unique<IrNode>();
         cv->kind = IrKind::Convert;
         cv->start_loc = e->start_loc;
         cv->tu_index = e->tu_index;
         cv->ast_back = e->ast_back;
         cv->type = want;
-        stamp(*cv, d);
+        if (virt) stamp_virtual(*cv);
+        else stamp(*cv, d);
         cv->children.push_back(std::move(e));
         e = std::move(cv);
     }
@@ -370,7 +425,8 @@ private:
         TypePtr labelled = n->type;
         if (!computed || !labelled || computed == labelled) return;
         std::int64_t d = 0;
-        if (!delta(pointee_class(computed), pointee_class(labelled), d) || d == 0)
+        if (!virtual_up(pointee_class(computed), pointee_class(labelled))
+            && (!delta(pointee_class(computed), pointee_class(labelled), d) || d == 0))
             return;
         n->type = computed;
         adjust_to(n, labelled);
@@ -531,6 +587,9 @@ private:
                     if (same_kind
                         && delta(pointee_class(from), pointee_class(x.type), d) && d != 0) {
                         stamp(x, d);
+                    } else if (same_kind
+                               && virtual_up(pointee_class(from), pointee_class(x.type))) {
+                        stamp_virtual(x);
                     }
                     // #2300 T7c-2a — `static_cast<T B::*>(pd)` (and an
                     // implicit conversion the lowering spelled as a cast).

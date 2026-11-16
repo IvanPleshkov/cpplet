@@ -1,0 +1,19 @@
+// #2300 T7d-1 review r3 — a call through a pointer to a virtual member
+// function of a REPEATED base, on a host-cell object whose pointer does
+// not prove which subobject it designates: a `new DD` carries no proven
+// class in its #645 anchor, so `B2* -> A*` cannot be told from `B1* -> A*`.
+// g++ / clang call B2's A (42). The executor never guesses: it traps
+// naming the ambiguity (the object becomes bytes in #2300 T7d-2, and the
+// address is the answer).
+struct A { virtual int f() { return 1; } long a = 0; };
+struct B1 : A { int f() override { return 3; } };
+struct B2 : A { long pad = 0; };
+struct DD : B1, B2 {};
+int main() {
+    DD* heap = new DD;
+    B2* hb = heap;
+    A* ha = hb;
+    int r = (ha->*(&A::f))();
+    delete heap;
+    return r == 1 ? 42 : 50;
+}

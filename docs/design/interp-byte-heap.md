@@ -2651,6 +2651,49 @@ equivalents: E2 (round 1) and E3 — the check's array arm: the builtin's
 array argument is decayed by the lowering before the check (a `const char
 (&)[N]` `data()` arrives as `const char*`), so the arm is a guard only.
 
+**T7d-1 review round 3 (2026-11-16).** R2-1 and R2-2 confirmed; one
+blocker, fixed:
+
+- *The anchor rule guessed after a virtual step* (r3f: `Y1& y1 = r; X& x =
+  y1;` with `R : Y2, Q`, `Q : virtual Y1` — Y2's A sits at offset 0 and the
+  anchor, unmoved by the step through the virtual base, matched it: 50).
+  Fixed at the root, both halves:
+  - *the step is seen*: base_adjust stamps a derived -> base conversion
+    through a virtual base (ONE subobject, `virtual_base_conversion`,
+    ir.h) as `Convert` 6 (`Convert virtual` in a dump) on every edge it
+    already covers; the executor moves a host cell's anchor to the base's
+    subobject in the complete object's layout (`virtual_step_anchor`) —
+    T7d-3 gives the same node a byte address's vbase-offset read;
+  - *the anchor proves, or says nothing*: it now records the CLASS at its
+    offset (`PtrMeta::obj_cls`, carried through a place by `Place::cls`):
+    `&v` of a named class object, a `Convert` 2 / 3 whose source anchor was
+    proven, a `Convert` 6 from a proven source. Every other producer — an
+    anchor rebuilt from a place (which cannot tell the whole cell from the
+    base subobject a cell pointer designates), `p ± n`, a fresh allocation,
+    `this`, `dynamic_cast`'s result, an element `p[i]` with `i != 0` —
+    leaves it classless, and a classless anchor proves nothing
+    (`anchored_offset`). The only unseen steps left are zero-offset
+    non-virtual relabels, which move neither the address nor the offset: the
+    answer is the `want` subobject at the anchor's offset joined to its class
+    by a chain of offset-0 non-virtual bases (up or down), else the call
+    traps. r3f, r3e and r2i (checks 57–59) are right now; r2j's array
+    element and heap object (no proven class) and r2a's `uintptr_t` round
+    trip trap — loud, never a wrong subobject.
+- *Nit 2.* The trap no longer names a sub-step; it says the pointer
+  records a subobject only through its explicit base conversions.
+- *Nit 3.* Let through as unprovable (documented): a `data()` whose class
+  converts only to `const void*` (s36: the conversion yields a pointer to
+  `void`, which is how `nullptr_t` lowers too), a scoped-enumeration
+  `size()`.
+- Tests: `t7d1_virtual_member_pointer_virtual_step` (r3f, r3e and cast
+  chains; 50 on the base), `t7d1_virtual_member_pointer_unproven_subobject_
+  diagnosed` (a `new DD` reached through `B2*`: the trap, never a guess).
+  Filed: #2449 (a conversion function TEMPLATE yields null —
+  `const char* s = P<int>{"tm"};`, the review's tconv / s37), #2450 (a
+  host-cell pointer round-tripped through `uintptr_t` traps naming a host
+  address); #2443 commented with the r3f shape on the direct call (the same
+  name-search dispatch, T7d-2).
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;

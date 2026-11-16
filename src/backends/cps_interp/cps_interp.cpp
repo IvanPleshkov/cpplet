@@ -97,6 +97,11 @@ struct Place {
     Value* slot = nullptr;
     Value* root = nullptr;
     std::int64_t off = 0;
+    // #2300 T7d-1 review r3 — the class the #645 anchor proves at `off`
+    // (`PtrMeta::obj_cls`), carried from a pointer to the place it
+    // designates and back (`place_at`, `addr_of`); null when unknown. Any
+    // producer that moves `off` or `slot` builds a fresh Place (null).
+    const Class* cls = nullptr;
     // #685 — a union member's place: the slot is the union's shared
     // storage, `view` is the type the ACCESSED member reads it as.
     // Null for every ordinary place, where the slot's own type is
@@ -161,7 +166,9 @@ inline std::int64_t anchor_off(const Place& p) { return p.root ? p.off : 0; }
 // The place a pointer/reference VALUE designates, inheriting the
 // anchor the pointer carries (#645).
 inline Place place_at(Value* target, const Value& ptr) {
-    return Place{target, ptr.obj_root(), ptr.obj_off()};
+    Place p{target, ptr.obj_root(), ptr.obj_off()};
+    p.cls = ptr.obj_cls();
+    return p;
 }
 
 // #2300 T5 — a character cell built from a code unit's BITS: a value of
@@ -2860,13 +2867,62 @@ private:
         }
         path.pop_back();
     }
+    // Is class `to` reached from class `cls` through non-virtual bases at
+    // offset 0 only (`cls` itself included) — the conversions that move no
+    // address, which base_adjust leaves as relabels?
+    static bool zero_chain(const Class* cls, const Class* to) {
+        if (!cls) return false;
+        if (cls == to) return true;
+        const ::target::RecordLayout& rl = cls->layout.record;
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < cls->bases.size(); ++i) {
+            const Class* b = cls->bases[i];
+            if (!b) continue;
+            const bool virt = i < cls->base_is_virtual.size() && cls->base_is_virtual[i];
+            const bool zero = !virt && k < rl.base_offsets.size() && rl.base_offsets[k] == 0;
+            ++k;
+            if (zero && zero_chain(b, to)) return true;
+        }
+        return false;
+    }
+    // The offset of the `want` subobject a host-cell pointer's #645 anchor
+    // PROVES, -1 when it proves none. The anchor is `{offset a, class K}`:
+    // every explicit derived <-> base `Convert` — a static offset (2 / 3) or
+    // a step through a virtual base (6) — moves it and records the class it
+    // reached (`PtrMeta::obj_cls`), and so does `&v` of a named class
+    // object; any other anchor (one rebuilt from a place, which cannot tell
+    // the whole cell from a base subobject the cell pointer designates)
+    // carries no class and proves nothing. What the executor does not see is a zero-offset
+    // relabel, which moves neither the address nor the subobject's offset:
+    // so the answer is the `want` subobject AT offset `a` that a chain of
+    // offset-0 non-virtual bases joins to K (up or down). Only for the
+    // complete object the anchor was taken in (`complete`).
+    std::int64_t anchored_offset(const Class* complete, const Class* want,
+                                 const Value& ptr, const Value* cell) {
+        if (!complete || ptr.obj_root() != cell) return -1;
+        const std::int64_t a = ptr.obj_off();
+        const Class* k = ptr.obj_cls();
+        if (!k) return -1;   // a position with no class proves nothing
+        std::vector<SubobjectAt> cands;
+        std::vector<std::int64_t> path;
+        bool ok = true;
+        collect_subobjects(complete, 0, complete, want, path, cands, ok);
+        if (!ok) return -1;
+        std::int64_t hit = -1;
+        int n = 0;
+        for (const SubobjectAt& c : cands)
+            if (c.off == a && (zero_chain(k, want) || zero_chain(want, k))) {
+                hit = c.off;
+                ++n;
+            }
+        return n == 1 ? hit : -1;
+    }
     // The offset in `dyn` of the `want` subobject a host-cell pointer
     // designates (`ptr`, the whole object `cell`). A unique one is the
-    // answer; with several (a repeated base), the pointer's #645 anchor —
-    // the offset it reached through the explicit base conversions —
-    // decides: a subobject AT the anchor, else the one subobject reached
-    // through the subobject at the anchor (a virtual step, which moves no
-    // anchor). Anything else is never guessed: it traps.
+    // answer; with several (a repeated base), only what the anchor proves
+    // (`anchored_offset`). An anchor of another object (taken during
+    // construction, when the dynamic class is not the complete one),
+    // several candidates, or no anchor: never guessed — it traps.
     std::int64_t resolve_subobject(const Class* dyn, const Class* want,
                                    const Value& ptr, const Value* cell,
                                    const std::string& what) {
@@ -2882,25 +2938,44 @@ private:
             boom(what + ": a `" + std::string(dyn->name) + "` object has no `"
                  + std::string(want->name) + "` subobject");
         if (cands.size() == 1) return cands[0].off;
-        if (ptr.obj_root() == cell) {
-            const std::int64_t a = ptr.obj_off();
-            const SubobjectAt* exact = nullptr;
-            int n_exact = 0, n_under = 0;
-            const SubobjectAt* under = nullptr;
-            for (const SubobjectAt& s : cands) {
-                if (s.off == a) { exact = &s; ++n_exact; }
-                for (std::int64_t q : s.path)
-                    if (q == a) { under = &s; ++n_under; break; }
-            }
-            if (n_exact == 1) return exact->off;
-            if (n_exact == 0 && n_under == 1) return under->off;
+        const Class* complete = cell && cell->type && cell->type->kind == TypeKind::Struct
+                                    ? cell->type->class_def : nullptr;
+        if (dyn == complete) {
+            const std::int64_t at = anchored_offset(complete, want, ptr, cell);
+            if (at >= 0) return at;
         }
         boom(what + " on a `" + std::string(dyn->name) + "` object, which has "
              + std::to_string(cands.size()) + " `" + std::string(want->name)
              + "` subobjects: this host-cell pointer does not say which one it "
-             "designates (its byte position names none of them; a polymorphic "
-             "object is a host cell until #2300 T7d-2)");
+             "designates (it records a subobject only through its explicit base "
+             "conversions)");
         return 0;
+    }
+    // #2300 T7d-1 review r3 — `Convert` 6, a derived -> base conversion
+    // through a virtual base, on a host-cell pointer: the anchor moves to
+    // the base's ONE subobject below the source subobject the anchor proves
+    // (the virtual base's offset in the complete object's layout), with its
+    // class. When the source subobject is not proven the anchor is dropped,
+    // never kept stale.
+    void virtual_step_anchor(Value& v, const Class* from, const Class* to) {
+        Value* const* cp = std::get_if<Value*>(&v.payload);
+        if (!cp || !*cp || !v.obj_root()) return;
+        Value* root = v.obj_root();
+        const Class* complete = root->type && root->type->kind == TypeKind::Struct
+                                    ? root->type->class_def : nullptr;
+        const std::int64_t fo = complete && from
+                                    ? anchored_offset(complete, from, v, root) : -1;
+        if (fo >= 0) {
+            std::vector<SubobjectAt> below;
+            std::vector<std::int64_t> path;
+            bool ok = true;
+            collect_subobjects(from, fo, complete, to, path, below, ok);
+            if (ok && below.size() == 1) {
+                v.set_anchor(root, below[0].off, to);
+                return;
+            }
+        }
+        v.set_anchor(nullptr, 0);
     }
     // #2300 T7d-1 — the function a call through the Virtual form of a
     // pointer to member function of class `pm_class` calls on the object
@@ -6328,7 +6403,7 @@ private:
         Value v;
         v.type = t;
         v.payload = p.slot;
-        v.set_anchor(anchor_root(p), anchor_off(p));
+        v.set_anchor(anchor_root(p), anchor_off(p), p.cls);
         return v;
     }
     // Element `k` of the array a pointer points into, as a value of
@@ -7238,6 +7313,25 @@ private:
                 case Ctrl::ExecStmt: exec_stmt(*c.node); break;
 
                 case Ctrl::KConvert:
+                    if (c.idx == 6) {
+                        // #2300 T7d-1 review r3 — through a virtual base: a
+                        // host cell's pointer keeps naming the whole object;
+                        // its anchor follows (`virtual_step_anchor`). No
+                        // class with a virtual base is bytes before T7d-3.
+                        if (is_gptr(reg_))
+                            boom("internal: a conversion through a virtual base of "
+                                 "an object in bytes (#2300 T7d-3)");
+                        const auto cls_of = [](TypePtr t) -> const Class* {
+                            while (t && (t->kind == TypeKind::Pointer
+                                         || t->kind == TypeKind::Reference))
+                                t = t->pointee;
+                            return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+                        };
+                        virtual_step_anchor(reg_, cls_of(c.aux ? c.aux->type : nullptr),
+                                            cls_of(c.type));
+                        reg_.type = c.type;
+                        break;
+                    }
                     if (c.idx == 2 || c.idx == 3) {
                         // #2300 T7c (#2065) — the derived <-> base
                         // adjustment: a byte address moves by the base
@@ -7271,7 +7365,19 @@ private:
                             // records WHICH subobject it reached, so the
                             // subobject of a repeated base it designates
                             // stays known (`resolve_subobject`).
-                            reg_.set_anchor(reg_.obj_root(), reg_.obj_off() + d);
+                            TypePtr to = c.type;
+                            while (to && (to->kind == TypeKind::Pointer
+                                          || to->kind == TypeKind::Reference))
+                                to = to->pointee;
+                            // The class is proven only if the source's was:
+                            // an anchor rebuilt from a place (no class) may
+                            // name the whole cell where the pointer named a
+                            // base subobject, and `off + d` from it is no
+                            // position at all.
+                            reg_.set_anchor(reg_.obj_root(), reg_.obj_off() + d,
+                                            reg_.obj_cls() && to
+                                                    && to->kind == TypeKind::Struct
+                                                ? to->class_def : nullptr);
                         }
                         reg_.type = c.type;
                         break;
@@ -7461,6 +7567,23 @@ private:
                              "(it has none; a lowering that needs the object "
                              "once must hold the containing object's)");
                     reg_ = addr_of(reg_place_, c.type);
+                    // #2300 T7d-1 review r3 — `&v` of a NAMED class object
+                    // (a variable or a global of class type, never a
+                    // reference) designates that complete object: its anchor
+                    // records the class (`PtrMeta::obj_cls`), which
+                    // `anchored_offset` requires.
+                    if (c.aux && !reg_place_.bytes && reg_.obj_root() == reg_place_.slot
+                        && reg_.obj_off() == 0
+                        && ((c.aux->kind == IrKind::VarRef && c.aux->var_ref)
+                            || (c.aux->kind == IrKind::GlobalRef && c.aux->global_ref))) {
+                        TypePtr vt = c.aux->kind == IrKind::VarRef ? c.aux->var_ref->type
+                                                                   : c.aux->global_ref->type;
+                        if (vt && vt->kind == TypeKind::Struct && vt->class_def
+                            && reg_place_.slot && reg_place_.slot->type
+                            && reg_place_.slot->type->kind == TypeKind::Struct
+                            && reg_place_.slot->type->class_def == vt->class_def)
+                            reg_.set_anchor(reg_.obj_root(), 0, vt->class_def);
+                    }
                     break;
                 case Ctrl::KDeref: {
                     if (is_gptr(reg_)) {   // #2300 T7a
@@ -7625,6 +7748,7 @@ private:
                         // buffer into unrelated interpreter state.
                         check_ptr_bounds(reg_, *tgt, idx, "Subscript", fail);
                         reg_place_ = place_at(*tgt + idx, reg_);
+                        if (idx != 0) reg_place_.cls = nullptr;   // another element
                         const std::int64_t es = ptr_elem_bytes(module_->target, reg_.type);
                         if (reg_place_.root && es > 0) reg_place_.off += idx * es;
                         else reg_place_ = Place{*tgt + idx, nullptr, 0};
@@ -10723,7 +10847,7 @@ private:
                 // #2300 T7c (#2065) — a derived <-> base adjustment
                 // (base_adjust.cpp): 2 adds `field_index` bytes, 3
                 // subtracts them.
-                if (n.int_value == 2 || n.int_value == 3) {
+                if (n.int_value == 2 || n.int_value == 3 || n.int_value == 6) {
                     k.idx = static_cast<std::size_t>(n.int_value);
                     k.base_idx = n.field_index;
                 }
@@ -10782,6 +10906,7 @@ private:
                     }
                     case UnOp::AddrOf: {
                         Ctrl k = mk(Ctrl::KAddrOf); k.type = n.type;
+                        k.aux = n.children[0].get();
                         push(std::move(k));
                         push(evp(n.children[0].get()));
                         return;

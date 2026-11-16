@@ -1,0 +1,33 @@
+// #2300 T7d-1 review r3 — a repeated base A reached through a VIRTUAL base:
+// R : Y2, Q and Q : virtual Y1, with Y1 and Y2 both deriving X : A. The
+// conversion R -> Y1 goes through the virtual base, which base_adjust left
+// as a relabel: the host-cell pointer's #645 anchor stayed at offset 0,
+// where Y2's A sits, and the call through &A::f resolved there — Y2's
+// override, silently (r3f: 50 on round 2 and on the base). The conversion
+// is a `Convert` (virtual) now, and the anchor follows it to Y1's
+// subobject. Also: the order R : Q, Y2 (r3e), a cast chain, a reference
+// to Q, and a function taking the base by reference. Returns 42; a
+// failing check its number (50 upward). g++ / clang -m64 / -m32 agree.
+struct A { virtual int f() { return 1; } long a = 0; };
+struct X : A { int f() override { return 2; } };
+struct Y1 : X { long y1 = 0; };
+struct Y2 : X { int f() override { return 3; } };
+struct Q : virtual Y1 { };
+struct R : Y2, Q { };
+struct R2 : Q, Y2 { };
+int callA(A& a) { return (a.*(&A::f))(); }
+int main() {
+    R r;
+    Y1& y1 = r;
+    X& x = y1;
+    if (callA(x) != 2) return 50;
+    if (callA(static_cast<X&>(static_cast<Y2&>(r))) != 3) return 51;
+    R2 r2;
+    if (callA(static_cast<X&>(static_cast<Y1&>(r2))) != 2) return 52;
+    if (callA(static_cast<X&>(static_cast<Y2&>(r2))) != 3) return 53;
+    Q& q = r2;
+    if (callA(static_cast<Y1&>(q)) != 2) return 54;
+    A& a = static_cast<X&>(static_cast<Y1&>(r));
+    if ((a.*(&A::f))() != 2) return 55;
+    return 42;
+}
