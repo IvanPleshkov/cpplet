@@ -1,0 +1,56 @@
+// #2300 T7d-2a: the implicit special members of a DYNAMIC class are real
+// constructors. So a default member initializer that calls a virtual
+// function runs while ITS class is being constructed ([class.cdtor]/4)
+// and dispatches to that class's override, not the most-derived one,
+// even when no class in the chain declares a constructor. Before
+// T7d-2a, A's and B's initializers ran in the storage build outside any
+// constructor and dispatched to the complete class. The same rule covers
+// the copy, move and default constructors and an implicit base of a
+// user constructor. Returns 42; a failing check returns its number
+// (50 upward). g++ and clang agree at -m64 and -m32.
+#include <typeinfo>
+struct A {
+    virtual int f() const { return 1; }
+    int fa = f();
+    bool a_saw_a = typeid(*this) == typeid(A);
+};
+struct B : A {
+    int f() const override { return 5; }
+    int fb = f();
+};
+struct C : B {
+    int f() const override { return 9; }
+    int fc = f();
+};
+struct U : C {
+    U() : n(f()) {}
+    U(const U& o) : C(o), n(o.n + 1) {}
+    int n;
+};
+struct H { C c; long tail = 7; };
+int g(C v) { return v.fa * 100 + v.fb * 10 + v.fc; }
+int main() {
+    C c;
+    if (c.fa != 1 || c.fb != 5 || c.fc != 9) return 50;
+    if (!c.a_saw_a) return 51;
+    C d = c;                       // implicit copy: members copied, no NSDMI
+    if (d.fa != 1 || d.fb != 5 || d.fc != 9 || !d.a_saw_a) return 52;
+    d.fa = 3;
+    C e = static_cast<C&&>(d);     // implicit move
+    if (e.fa != 3 || e.f() != 9) return 53;
+    c = e;                         // implicit copy assignment
+    if (c.fa != 3 || c.fb != 5) return 54;
+    U u;                           // a user ctor over implicit bases
+    if (u.fa != 1 || u.fb != 5 || u.fc != 9 || u.n != 9) return 55;
+    U u2 = u;                      // user copy ctor, implicit base copy
+    if (u2.fa != 1 || u2.n != 10) return 56;
+    H h;
+    if (h.c.fa != 1 || h.c.fb != 5 || h.c.fc != 9 || h.tail != 7) return 57;
+    if (g(c) != 359) return 58;    // by value: the copy ctor
+    C* p = new C;
+    if (p->fa != 1 || p->fb != 5) return 59;
+    delete p;
+    C arr[2];
+    if (arr[1].fa != 1 || arr[1].fc != 9) return 60;
+    return 42;
+}

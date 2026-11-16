@@ -1,0 +1,43 @@
+// #2300 T7d-2a: the implicit copy and move constructors of a DYNAMIC
+// class are memberwise. Each subobject is copied by its own constructor
+// or image:
+// - a non-dynamic base, by its image;
+// - a dynamic base, through its copy constructor;
+// - a scalar, an array, a class member;
+// - a reference member, rebound to the same referent.
+// The copy keeps the dynamic type of its own class. Returns 42; a failing
+// check returns its number (50 upward). g++ and clang agree at -m64 and
+// -m32.
+struct P { long p = 1; };
+struct A { virtual int f() const { return 1; } long q = 6; };
+struct M { long m = 8; M() {} M(const M& o) : m(o.m + 100) {} };
+struct B : P, A {
+    int n = 2;
+    int& r;
+    int a[2] = {3, 4};
+    M mm;
+    explicit B(int& x) : r(x) {}
+    int f() const override { return 7; }
+};
+struct C : B { using B::B; int f() const override { return 9; } };
+int call(const A& a) { return a.f(); }
+int main() {
+    int x = 5;
+    B b(x);
+    b.p = 11; b.q = 12; b.n = 13; b.a[1] = 14;
+    B c = b;
+    x = 9;
+    if (c.r != 9 || &c.r != &x) return 50;
+    if (c.p != 11 || c.q != 12 || c.n != 13 || c.a[0] != 3 || c.a[1] != 14) return 51;
+    if (c.mm.m != 108) return 52;                // M's own copy ctor ran
+    if (c.f() != 7 || call(c) != 7) return 53;
+    B d = static_cast<B&&>(c);
+    if (&d.r != &x || d.a[1] != 14 || d.mm.m != 208) return 54;
+    C e(x);
+    e.n = 20;
+    B sliced = e;                                // slicing: a B, not a C
+    if (call(sliced) != 7 || sliced.n != 20 || call(e) != 9) return 55;
+    C f = e;
+    if (call(f) != 9 || f.n != 20) return 56;
+    return 42;
+}

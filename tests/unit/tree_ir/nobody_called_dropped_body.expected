@@ -1,6 +1,6 @@
 (Module
   (Class B
-    (Methods v B B ~B)
+    (Methods v B B operator= ~B)
     (Vtable B::v))
   (Class P<int>
     (Methods ~P<int>))
@@ -62,6 +62,15 @@
   (Function Q<int>::G<char>::g no-body-called
     (Returns (Int int))
     (Param this (Pointer (Struct Q<int>::G<char>))))
+  (Function B::operator=
+    (Returns (Reference (Struct B)))
+    (Param this (Pointer (Struct B)))
+    (Param __other (Reference (Struct B)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef this))))))
   (Function B::~B
     (Returns (Void))
     (Param this (Pointer (Struct B)))

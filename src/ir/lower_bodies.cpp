@@ -525,9 +525,90 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                          i < arg_asts.size() && arg_asts[i]
                              ? *arg_asts[i] : src));
         }
+        // #2300 T7d-2a — the base constructor's trailing default
+        // arguments (`B(int u = 7)` reached by an omitted or empty
+        // mem-initializer), as at every other constructor call.
+        append_ctor_default_args(*call, *base_ctor, arg_irs.size());
         auto stmt = make_node(IrKind::ExprStmt, src);
         stmt->children.push_back(std::move(call));
         return stmt;
+    };
+
+    // #2454 — `: B(o)` where B has no constructor to call: B's
+    // copy / move constructor is TRIVIAL ([class.copy.ctor]/11; a
+    // dynamic class always has a real one, T7d-2a), so the base subobject
+    // is initialised with the image of `o`'s B subobject. Without this
+    // `emit_base_ctor_call` found nothing to call and the mem-initializer
+    // was DROPPED — the base kept its default value. Answers false (and
+    // leaves the arguments alone) for any other shape.
+    auto emit_trivial_base_copy = [&](IrNode& into, Class* base,
+                                      Function* base_ctor,
+                                      std::vector<IrNodePtr>& arg_irs,
+                                      const std::vector<TypePtr>& arg_types,
+                                      const std::vector<const Node*>& arg_asts,
+                                      const Node& src) -> bool {
+        if (arg_irs.size() != 1 || !arg_irs[0]) return false;
+        if (callable_select::ctor_has_runtime_body(base_ctor)
+            || callable_select::ctor_is_declared_only(base_ctor)
+            || callable_select::ctor_is_deleted(base_ctor))
+            return false;
+        TypePtr at = arg_types.empty() ? nullptr : arg_types[0];
+        while (at && at->kind == TypeKind::Reference) at = at->pointee;
+        if (!at || at->kind != TypeKind::Struct || !at->class_def) return false;
+        const auto derives = [&](const auto& self, const Class* c) -> bool {
+            if (!c) return false;
+            if (c == base) return true;
+            for (const Class* b : c->bases)
+                if (self(self, b)) return true;
+            return false;
+        };
+        const std::size_t bs = find_base_slot(base);
+        if (bs == SIZE_MAX) return false;
+        TypePtr bt = module_->types.struct_of(base);
+        const Node& asrc = arg_asts.empty() || !arg_asts[0] ? src : *arg_asts[0];
+        IrNodePtr rd;
+        if (derives(derives, at->class_def)) {
+            // The argument's B subobject, through the base conversion.
+            IrNodePtr ref = bind_ref(std::move(arg_irs[0]),
+                                     module_->types.reference_to(bt, RefKind::LValue),
+                                     asrc);
+            if (!ref) return false;
+            auto deref_src = make_node(IrKind::UnaryOp, src);
+            deref_src->un_op = UnOp::Deref;
+            deref_src->type = bt;
+            deref_src->children.push_back(std::move(ref));
+            rd = make_node(IrKind::LValueToRValue, src);
+            rd->type = bt;
+            rd->children.push_back(std::move(deref_src));
+        } else {
+            // An unrelated class reaching B through its conversion
+            // function (`operator B()`): direct-initialisation
+            // ([class.base.init]/7) of the base from that prvalue, whose
+            // copy is the same trivial one. Anything else is left to
+            // the routes below, argument intact.
+            IrNodePtr conv = apply_user_conversion(std::move(arg_irs[0]), bt, asrc,
+                                                   ConvInit::Direct);
+            if (!conv || !conv->type || conv->type->kind != TypeKind::Struct
+                || conv->type->class_def != base) {
+                arg_irs[0] = std::move(conv);
+                return false;
+            }
+            rd = to_rvalue(std::move(conv));
+            if (!rd) return false;
+        }
+        auto deref = make_node(IrKind::UnaryOp, src);
+        deref->un_op = UnOp::Deref;
+        deref->type = bt;
+        deref->children.push_back(build_base_addr(base, bs, src));
+        auto assign = make_node(IrKind::Assign, src);
+        assign->type = bt;
+        assign->children.push_back(std::move(deref));
+        assign->children.push_back(std::move(rd));
+        own_assign_trivial(*assign, base, AssignRhsCategory::Lvalue);
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(assign));
+        into.children.push_back(std::move(stmt));
+        return true;
     };
 
     // D3 — `arg_asts` carries each argument's own AST node, the only
@@ -1043,6 +1124,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             Function* fc = pick_base_ctor(vb, arg_types);
             const Node* src = mi ? mi : &mem_init_list;
+            if (emit_trivial_base_copy(*vb_block, vb, fc, arg_irs, arg_types,
+                                       arg_asts, *src))
+                continue;
             if (auto stmt = emit_base_ctor_call(
                     vb, fc, std::move(arg_irs), arg_asts, *src)) {
                 vb_block->children.push_back(std::move(stmt));
@@ -1107,6 +1191,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 emit_zero_fill(*block, std::move(deref), *src_for_call);
             }
         }
+        if (emit_trivial_base_copy(*block, base, base_ctor, arg_irs, arg_types,
+                                   arg_asts, *src_for_call))
+            continue;
         if (auto stmt = emit_base_ctor_call(
                 base, base_ctor, std::move(arg_irs), arg_asts,
                 *src_for_call)) {
@@ -1162,7 +1249,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // exactly how round 1 left a 5000-element member initialised
         // by nobody.
         if (!cls || !cls->array_fields_ctor_owned) return false;
-        Function* fd = pick_constructor(elem->class_def, /*args=*/{});
+        Function* fd = default_ctor_or_template(elem->class_def, mem_init_list);
         if (!callable_select::ctor_has_runtime_body(fd)) return false;
         std::size_t total = 1;
         for (std::uint32_t d : dims) {
@@ -1210,6 +1297,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             call->callee = fd;
             call->type = module_->types.void_t();
             call->children.push_back(std::move(addr));
+            append_ctor_default_args(*call, *fd, 0);   // #2300 T7d-2a
             auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
             stmt->children.push_back(std::move(call));
             block->children.push_back(std::move(stmt));
@@ -1230,7 +1318,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         if (fi < cls->field_init_ast.size()
             && cls->field_init_ast[fi]) return;
-        Function* fd = pick_constructor(ft->class_def, /*args=*/{});
+        Function* fd = default_ctor_or_template(ft->class_def, mem_init_list);
         if (!fd) return;
         // Callable now (synthesized / filled `= default` body) or
         // later (user CtorDef whose body is still pending in this
@@ -1256,6 +1344,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         call->callee = fd;
         call->type = module_->types.void_t();
         call->children.push_back(std::move(addr));
+        append_ctor_default_args(*call, *fd, 0);   // #2300 T7d-2a
         auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
         stmt->children.push_back(std::move(call));
         block->children.push_back(std::move(stmt));

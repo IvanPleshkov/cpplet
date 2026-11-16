@@ -4536,6 +4536,23 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
     return base;
 }
 
+// #2300 T7d-2a — a DYNAMIC class ([class.virtual]/1 a polymorphic
+// class, or one with a virtual base): one that has, or inherits, a
+// virtual member function, or has a virtual base anywhere. Asked before
+// `build_vtables` runs, so it reads the declarations: an overrider not
+// spelled `virtual` is caught through the base that declares it.
+bool class_declares_dynamic(const Class* c, int depth) {
+    if (!c || depth > 64) return false;
+    for (std::size_t k = 0; k < c->base_is_virtual.size(); ++k)
+        if (c->base_is_virtual[k]) return true;
+    if (!c->virtual_subobjects.empty()) return true;
+    for (const Function* m : c->methods)
+        if (m && m->owning_class == c && m->is_virtual) return true;
+    for (const Class* b : c->bases)
+        if (class_declares_dynamic(b, depth + 1)) return true;
+    return false;
+}
+
 void Lowerer::synthesize_implicit_constructors() {
     std::unordered_set<Class*> done;
     std::unordered_set<Class*> visiting;
@@ -4599,7 +4616,12 @@ void Lowerer::synthesize_implicit_constructors() {
         call->type = module_->types.void_t();
         call->ctor_subobject_call = subobject;
         call->children.push_back(std::move(this_addr));
+        const bool has_src = src_addr != nullptr;
         if (src_addr) call->children.push_back(std::move(src_addr));
+        // #2300 T7d-2a — a subobject's default constructor whose
+        // parameters all have default arguments (`S(int u = 7)`) gets
+        // them, as every other constructor call does.
+        append_ctor_default_args(*call, *ctor, has_src ? 1 : 0);
         auto stmt = make_node(IrKind::ExprStmt, src);
         stmt->children.push_back(std::move(call));
         return stmt;
@@ -4655,6 +4677,12 @@ void Lowerer::synthesize_implicit_constructors() {
         // reached by this one pass, so both get the same set.
         const bool capturing_closure =
             class_is_closure(c) && !c->fields.empty();
+        // #2300 T7d-2a — every implicit special member of a DYNAMIC class
+        // is a real Function, trivial or not: each construction of such
+        // an object is then a constructor call (the one place T7d-2b's
+        // `InitVPtrs` writes its vptrs), and each assignment a call that
+        // never touches them (docs/design/interp-byte-heap.md §3 T7d-2a).
+        const bool dynamic = class_declares_dynamic(c, 0);
         // Give a member the same representation a user `= delete` has —
         // a body-less declaration node stamped `is_deleted` — instead of
         // simply not declaring it. That is what makes a USE loud:
@@ -4951,7 +4979,46 @@ void Lowerer::synthesize_implicit_constructors() {
             auto body = make_node(IrKind::Block, *anchor);
             bool any_call = false;
             TypePtr self_t = module_->types.struct_of(c);
-            if (kind != 0 && other_v) {
+            // #2300 T7d-2a — a dynamic class is copied / moved MEMBERWISE
+            // ([class.copy.ctor]/14), never as one whole-object image:
+            // its vptrs are its constructor's to write (T7d-2b's
+            // `InitVPtrs`), never a copy of the source's. Every slot that
+            // gets no constructor call below gets its own store instead
+            // (`copy_slot`).
+            const bool memberwise = dynamic && kind != 0 && other_v;
+            auto copy_slot = [&](std::size_t slot, TypePtr slot_t) {
+                if (!memberwise || !slot_t) return;
+                IrNodePtr rhs;
+                if (slot_t->kind == TypeKind::Reference) {
+                    rhs = bind_ref(slot_lvalue(other_v, c, slot, slot_t, *anchor),
+                                   slot_t, *anchor);
+                } else {
+                    rhs = make_node(IrKind::LValueToRValue, *anchor);
+                    rhs->type = slot_t;
+                    rhs->children.push_back(
+                        slot_lvalue(other_v, c, slot, slot_t, *anchor));
+                }
+                if (!rhs) return;
+                auto assign = make_node(IrKind::Assign, *anchor);
+                assign->type = slot_t;
+                assign->children.push_back(
+                    slot_lvalue(this_v, c, slot, slot_t, *anchor));
+                assign->children.push_back(std::move(rhs));
+                // A class slot with no constructor to call is TRIVIALLY
+                // copyable here: its bitwise image is its copy.
+                TypePtr et = slot_t;
+                while (et && et->kind == TypeKind::Array) et = et->array.elem;
+                if (et && et->kind == TypeKind::Struct && et->class_def)
+                    own_assign_trivial(*assign, et->class_def,
+                                       kind == 2 ? AssignRhsCategory::Rvalue
+                                                 : AssignRhsCategory::Lvalue);
+                else if (slot_t->kind == TypeKind::Array)
+                    assign->trivial_bitwise = kind == 2 ? 2 : 1;
+                auto stmt = make_node(IrKind::ExprStmt, *anchor);
+                stmt->children.push_back(std::move(assign));
+                body->children.push_back(std::move(stmt));
+            };
+            if (kind != 0 && other_v && !memberwise) {
                 auto dst_ref = make_node(IrKind::VarRef, *anchor);
                 dst_ref->var_ref = this_v;
                 dst_ref->type = this_v->type;
@@ -5235,7 +5302,20 @@ void Lowerer::synthesize_implicit_constructors() {
                         continue;
                     }
                     Function* vc = pick_effective(vb, probe_for(vb));
-                    if (!vc) continue;
+                    if (!vc) {
+                        // #2300 T7d-2a — a virtual base with no
+                        // constructor: its image, under the same guard.
+                        std::size_t vs = base_slot_of(c, vb);
+                        if (memberwise && vs != SIZE_MAX) {
+                            IrNodePtr saved = std::move(body);
+                            body = make_node(IrKind::Block, *anchor);
+                            copy_slot(vs, module_->types.struct_of(vb));
+                            for (auto& st : body->children)
+                                vb_block->children.push_back(std::move(st));
+                            body = std::move(saved);
+                        }
+                        continue;
+                    }
                     std::size_t slot = base_slot_of(c, vb);
                     if (slot == SIZE_MAX) continue;
                     TypePtr vbt = module_->types.struct_of(vb);
@@ -5277,7 +5357,17 @@ void Lowerer::synthesize_implicit_constructors() {
                     continue;
                 }
                 Function* bc = pick_effective(b, probe_for(b));
-                if (!bc) continue;
+                if (!bc) {
+                    // #2300 T7d-2a — a base with no constructor to call
+                    // (a non-dynamic class: a dynamic one always has
+                    // them) is copied as its image.
+                    std::size_t bs = base_slot_of(c, b);
+                    if (bs != SIZE_MAX) {
+                        copy_slot(bs, module_->types.struct_of(b));
+                        if (memberwise) stamp_inits_slot(*body, bs);
+                    }
+                    continue;
+                }
                 std::size_t slot = base_slot_of(c, b);
                 if (slot == SIZE_MAX) continue;
                 TypePtr bt = module_->types.struct_of(b);
@@ -5325,16 +5415,25 @@ void Lowerer::synthesize_implicit_constructors() {
                 // boundary (a partially built array is the #966
                 // throw-path gap, unchanged here).
                 if (ft && ft->kind == TypeKind::Array) {
-                    if (!array_member_calls(i, ft)) continue;
+                    if (!array_member_calls(i, ft)) {
+                        copy_slot(i, ft);
+                        continue;
+                    }
                     stamp_inits_slot(*body, i);
                     any_call = true;
                     continue;
                 }
                 if (!ft || ft->kind != TypeKind::Struct
-                    || !ft->class_def) continue;
+                    || !ft->class_def) {
+                    copy_slot(i, ft);
+                    continue;
+                }
                 Function* fc = pick_effective(ft->class_def,
                                               probe_for(ft->class_def));
-                if (!fc) continue;
+                if (!fc) {
+                    copy_slot(i, ft);
+                    continue;
+                }
                 IrNodePtr src_addr = (kind == 0)
                     ? nullptr
                     : slot_addr(other_v, c, i, ft, *anchor);
@@ -5351,7 +5450,7 @@ void Lowerer::synthesize_implicit_constructors() {
             // class keeps no Function for it. `keep_trivial` is the one
             // shape where discarding it is wrong — see the copy/move
             // arms below.
-            if (!any_call && !keep_trivial) return nullptr;
+            if (!any_call && !keep_trivial && !dynamic) return nullptr;
             return body;
         };
 
@@ -6023,7 +6122,8 @@ void Lowerer::synthesize_implicit_constructors() {
             } else {
                 fn->body = build_assign_body(fn, false,
                                              fn->params[0].get(),
-                                             fn->params[1].get(), has_assignment_template);
+                                             fn->params[1].get(),
+                                             has_assignment_template || dynamic);
                 if (!fn->body) discard_last_fn();
             }
         }
@@ -6060,7 +6160,8 @@ void Lowerer::synthesize_implicit_constructors() {
             } else {
                 fn->body = build_assign_body(fn, true,
                                              fn->params[0].get(),
-                                             fn->params[1].get(), has_assignment_template);
+                                             fn->params[1].get(),
+                                             has_assignment_template || dynamic);
                 if (!fn->body) discard_last_fn();
             }
         }

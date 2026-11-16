@@ -45,6 +45,10 @@
 namespace ir {
 namespace detail {
 
+// #2300 T7d-2a — a dynamic class (a virtual function, own or inherited,
+// or a virtual base): lower_collect.cpp.
+bool class_declares_dynamic(const Class* c, int depth = 0);
+
 // `tree_has_dependent_name_ref` — "any descendant NameRef still
 // denotes a template parameter". Used by the class-scope alias-chase
 // gate in `lower_type` (primary-template bodies carry a dependent
@@ -903,6 +907,11 @@ public:
                                                // the pass above: it reuses
                                                // the same dtor-call
                                                // builders.
+        verify_dynamic_constructions();        // CPPLET_DBG_DYNIMAGE=1 —
+                                               // #2300 T7d-2a: every
+                                               // dynamic-class object is
+                                               // built by a ctor call
+                                               // (lower_byval.cpp).
         verify_by_value_args();                // CPPLET_DBG_OWNERSHIP=1 —
                                                // D3 completeness: every
                                                // by-address class
@@ -2526,6 +2535,14 @@ private:
     // (`template<class... A> T(A&&...)`). Null when neither exists.
     Function* default_ctor_or_template(Class* cls, const Node& loc_src) {
         if (Function* f = pick_constructor(cls, std::size_t{0})) return f;
+        // #2300 T7d-2a — a constructor every parameter of which has a
+        // default argument IS a default constructor ([class.default.ctor]
+        // /1): `explicit S(bool u = true)`. The arity pick above sees only
+        // zero-parameter ones, so `new S` / `new S()` / a `new T(a...)`
+        // with an empty pack ran NO constructor (the storage stayed
+        // zero / indeterminate, silently). The typed pick weighs default
+        // arguments.
+        if (Function* f = pick_constructor(cls, std::vector<TypePtr>{})) return f;
         if (!cls || !cls->ast_back
             || !callable_select::class_declares_ctor_template(cls)) {
             return nullptr;
@@ -3918,6 +3935,7 @@ private:
     // argument at a by-address class parameter that is NOT an address
     // (an unmigrated site): the structural completeness check for D3.
     void verify_by_value_args();
+    void verify_dynamic_constructions();
 
     // CPPLET_DBG_UNTYPED=1 (#1051 C0) — walk every lowered body and
     // count the operands that reach a type-deciding consumer with no

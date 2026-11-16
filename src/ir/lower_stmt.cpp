@@ -2784,13 +2784,11 @@ bool Lowerer::class_needs_destruction(const Class* c) {
 bool Lowerer::class_has_nontrivial_copy_or_move(const Class* c, int depth) {
     if (!c) return false;
     if (depth > 8) return true;               // give up conservatively
-    // NOT counted, deliberately: virtual functions. [class.copy.ctor]/11
-    // makes a polymorphic class's copy non-trivial for the sake of the
-    // vptr, but this IR has no vptr — the dynamic class travels inside
-    // the `Value` and a bitwise copy carries it — and the lowerer
-    // synthesizes no copy ctor for a class whose members are all
-    // trivial, so "by address" would have nothing to construct with.
-    // Virtual BASES are covered by `class_needs_destruction`.
+    // #2300 T7d-2a — [class.copy.ctor]/11: a DYNAMIC class's copy and
+    // move are never trivial (they write the vptrs), and the lowerer now
+    // synthesizes them as real constructors for every dynamic class, so
+    // passing one by value constructs a parameter object through them.
+    if (class_declares_dynamic(c)) return true;
     bool any_copy_or_move = false;
     bool all_deleted = true;
     for (const Function* m : c->methods) {

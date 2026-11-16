@@ -1,0 +1,52 @@
+// #2300 T7d-2a (#2246 item 1 and part of 2): a constructor whose
+// parameters all have default arguments IS a default constructor
+// ([class.default.ctor]/1), and the arguments it gets are those defaults.
+// Four routes ran NO constructor, or ran one without its defaults:
+// - `new S` / `new S()`, and a `new T(args...)` whose pack is empty (the
+//   `make_unique<SizeofRule>()` in cpplet's own parser, which happens to
+//   default to `false`);
+// - a base subobject default-initialised by an implicit or user
+//   constructor;
+// - a member default-initialised the same way;
+// - an element of a member array.
+// The storage kept a zero or its default member initializer, silently,
+// where every other construction called the constructor. That broke
+// T7d-2a's rule that every construction of a dynamic class is a
+// constructor call. Returns 42; a failing check returns its number (50
+// upward). g++ and clang agree at -m64 and -m32. (`new S[n]` with such
+// a constructor is still #2246.)
+#include <memory>
+struct S { S(int u = 7) : u_(u) {} virtual ~S() {} int u_; };
+struct X { explicit X(bool b = true) : b_(b) {} virtual ~X() {} bool b_; };
+struct D : S { D() {} };
+struct E : S { };
+struct M { S m; M() {} };
+struct N { S m; };
+struct A { S a[2]; };
+template <class T, class... Args> T* make(Args&&... args) {
+    return new T(static_cast<Args&&>(args)...);
+}
+int main() {
+    S* p = new S;
+    if (p->u_ != 7) return 50;
+    S* q = new S();
+    if (q->u_ != 7) return 51;
+    X* x = make<X>();
+    if (!x->b_) return 52;
+    std::unique_ptr<X> ux = std::make_unique<X>();
+    if (!ux->b_) return 53;
+    D d;
+    if (d.u_ != 7) return 54;
+    E e;
+    if (e.u_ != 7) return 55;
+    M m;
+    if (m.m.u_ != 7) return 56;
+    N n;
+    if (n.m.u_ != 7) return 57;
+    A a;
+    if (a.a[1].u_ != 7) return 58;
+    S s;
+    if (s.u_ != 7) return 59;
+    delete p; delete q; delete x;
+    return 42;
+}

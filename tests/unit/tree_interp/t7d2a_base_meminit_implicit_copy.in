@@ -1,0 +1,44 @@
+// #2454: a base mem-initializer that goes through the base's IMPLICIT
+// copy constructor (`Q(const Q& o) : P(o) {}`) used to be dropped. P has
+// no constructor Function (its copy is trivial), so the prologue found
+// nothing to call, and the base kept its default value (cpplet 92). It
+// now initialises the base subobject with the image of `o`'s P
+// subobject: P's copy is trivial. This holds from a derived argument,
+// for a move (`: P(static_cast<P&&>(o))`), through a virtual base, and
+// from an unrelated class through its conversion function `operator P()`.
+// A dynamic base has a real copy constructor since #2300 T7d-2a and is
+// called. Returns 42; a failing check returns its number (50 upward).
+// g++ and clang agree at -m64 and -m32.
+struct P { long a = 0; int b = 0; };
+struct Q : P { Q() {} Q(const Q& o) : P(o) {} };
+struct R : P { R() {} R(R&& o) : P(static_cast<P&&>(o)) {} };
+struct M { P m; M() {} M(const M& o) : m(o.m) {} };
+struct S : P { S() {} explicit S(const Q& q) : P(q) {} };   // from a derived
+struct V : virtual P { V() {} V(const V& o) : P(o) {} };
+struct Z { operator P() const { P p; p.a = 3; p.b = 4; return p; } };
+struct W : P { explicit W(const Z& z) : P(z) {} };   // through operator P()
+struct A { virtual int f() const { return 1; } long x = 0; };
+struct D : A { D() {} D(const D& o) : A(o), y(o.y) {} long y = 0; };
+int main() {
+    Q q; q.a = 5; q.b = 6;
+    Q r = q;
+    if (r.a != 5 || r.b != 6) return 50;
+    R s; s.a = 7;
+    R t = static_cast<R&&>(s);
+    if (t.a != 7) return 51;
+    M x; x.m.a = 8;
+    M y = x;
+    if (y.m.a != 8) return 52;
+    S z(q);
+    if (z.a != 5 || z.b != 6) return 53;
+    V v; v.a = 9;
+    V w = v;
+    if (w.a != 9) return 54;
+    D d; d.x = 11; d.y = 12;
+    D e = d;
+    if (e.x != 11 || e.y != 12 || e.f() != 1) return 55;
+    Z zz;
+    W ww(zz);
+    if (ww.a != 3 || ww.b != 4) return 56;
+    return 42;
+}

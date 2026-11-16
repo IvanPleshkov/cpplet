@@ -1,0 +1,32 @@
+// #2300 T7d-2a: every implicitly-declared special member of a DYNAMIC
+// class is a real Function, even when trivial. That covers the default,
+// copy and move constructors and the copy and move assignment operators.
+// The copy and move constructors are MEMBERWISE: there is no
+// whole-object `Assign` of `B`; each slot gets its own store or call:
+// - the non-dynamic base `P` and the scalar `n` by their images;
+// - the reference member `r` rebound through `bind_ref`;
+// - the array `a` by its image;
+// - the dynamic base `A` through A's copy constructor.
+// So every construction of a `B` below is a constructor call
+// (`Construct` / `Call B`), and assigning a `Q` calls its `operator=`.
+// (B's own copy assignment would be deleted by its reference member,
+// [class.copy.assign]/7: #1082, so it is not used.)
+// T7d-2b writes the vptrs in exactly those constructors.
+struct P { long p = 1; };
+struct A { virtual int f() { return 1; } };
+struct B : P, A {
+    int n = 2;
+    int& r;
+    int a[2] = {3, 4};
+    explicit B(int& x) : r(x) {}
+};
+struct Q : P, A { int n = 6; };
+int main() {
+    int x = 5;
+    B b(x);
+    B c = b;
+    B d = static_cast<B&&>(c);
+    Q q, s;
+    q = s;
+    return d.n + q.n;
+}

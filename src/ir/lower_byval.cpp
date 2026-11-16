@@ -2620,6 +2620,143 @@ struct ByValVerifier {
 
 }  // namespace
 
+// #2300 T7d-2a — CPPLET_DBG_DYNIMAGE=1: the census of what T7d-2b's Q8
+// rule forbids. Every object of a DYNAMIC class must be built by a
+// constructor call (its vptr stores are the constructor's) and assigned
+// by an `operator=` call, so a node that stores a whole dynamic-class
+// object as an IMAGE is a site that would write — or miss — a vptr:
+// an `Assign` of such an object, a `VarDecl` / `Materialize` / `Return`
+// initialised from an lvalue image or a ctor-less `Construct`, a `New`
+// without a constructor, a ctor-less `Construct`. A `VarDecl` with no
+// initializer must be followed by the ctor call that builds it. Prints a
+// count per shape and the first sites; read-only, measurement only.
+namespace {
+struct DynImageCensus {
+    std::size_t per[8] = {};
+    std::vector<std::string> sites;
+    const Function* fn = nullptr;
+    static bool dyn(TypePtr t) {
+        return t && t->kind == TypeKind::Struct && t->class_def
+            && class_declares_dynamic(t->class_def);
+    }
+    void hit(int k, const IrNode& n, const char* what) {
+        ++per[k];
+        if (sites.size() < 40) {
+            std::string s = what;
+            s += " in ";
+            s += fn ? std::string(fn->name) : std::string("?");
+            if (fn && fn->owning_class) {
+                s += " (owner ";
+                s += std::string(fn->owning_class->name);
+                s += ")";
+            }
+            s += " line ";
+            s += std::to_string(n.start_loc.line);
+            if (n.type && n.type->kind == TypeKind::Struct && n.type->class_def) {
+                s += " type ";
+                s += std::string(n.type->class_def->name);
+            }
+            sites.push_back(s);
+        }
+    }
+    static bool image_init(const IrNode* c) {
+        if (!c) return false;
+        if (c->kind == IrKind::LValueToRValue) return true;
+        if (c->kind == IrKind::Construct && !c->callee) return true;
+        return false;
+    }
+    static bool ctor_call_on(const IrNode* st, const Variable* v) {
+        if (!st || st->kind != IrKind::ExprStmt || st->children.empty()) return false;
+        const IrNode* c = st->children[0].get();
+        if (!c || c->kind != IrKind::Call || !c->callee || !c->callee->is_constructor
+            || c->children.empty() || !c->children[0])
+            return false;
+        const IrNode* a = c->children[0].get();
+        return a->kind == IrKind::UnaryOp && a->un_op == UnOp::AddrOf
+            && !a->children.empty() && a->children[0]
+            && a->children[0]->kind == IrKind::VarRef && a->children[0]->var_ref == v;
+    }
+    void walk(const IrNode& n) {
+        switch (n.kind) {
+            case IrKind::Assign:
+                // A placement construction (`trivial_bitwise == 3`) from a
+                // same-class PRVALUE is the elided construction: the
+                // prvalue's own constructor builds the object in place.
+                if (!n.children.empty() && n.children[0] && dyn(n.children[0]->type)
+                    && !(n.trivial_bitwise == 3 && n.children.size() > 1
+                         && n.children[1] && !image_init(n.children[1].get())))
+                    hit(0, n, "Assign");
+                break;
+            case IrKind::VarDecl:
+                if (n.var_ref && dyn(n.var_ref->type) && !n.children.empty()
+                    && image_init(n.children[0].get()))
+                    hit(1, n, "VarDecl-image");
+                break;
+            case IrKind::Materialize:
+                if (dyn(n.type) && !n.children.empty() && image_init(n.children[0].get()))
+                    hit(2, n, "Materialize-image");
+                break;
+            case IrKind::Return:
+                // NRVO (`Return::var_ref`, #460): the local IS the result
+                // object, handed out — no copy is made.
+                if (!n.var_ref && !n.children.empty() && n.children[0]
+                    && dyn(n.children[0]->type)
+                    && image_init(n.children[0].get()))
+                    hit(3, n, "Return-image");
+                break;
+            case IrKind::New:
+                if (n.class_ref && class_declares_dynamic(n.class_ref)
+                    && (!n.callee || n.int_value == 5))
+                    hit(4, n, "New-no-ctor");
+                break;
+            case IrKind::Construct:
+                if (!n.callee && dyn(n.type)) hit(5, n, "Construct-no-ctor");
+                break;
+            default:
+                break;
+        }
+        if (n.kind == IrKind::Block || n.kind == IrKind::ExprBlock) {
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                const IrNode* c = n.children[i].get();
+                if (c && c->kind == IrKind::VarDecl && c->children.empty() && c->var_ref
+                    && dyn(c->var_ref->type) && !c->var_ref->is_static
+                    && !(i + 1 < n.children.size()
+                         && ctor_call_on(n.children[i + 1].get(), c->var_ref))
+                    // value-initialisation: `ZeroFill`, then the ctor
+                    && !(i + 2 < n.children.size() && n.children[i + 1]
+                         && n.children[i + 1]->kind == IrKind::ZeroFill
+                         && ctor_call_on(n.children[i + 2].get(), c->var_ref)))
+                    hit(6, *c, "VarDecl-no-ctor");
+            }
+        }
+        for (const auto& c : n.children) if (c) walk(*c);
+        for (const auto& c : n.cleanup) if (c) walk(*c);
+    }
+};
+}  // namespace
+
+void Lowerer::verify_dynamic_constructions() {
+    static const bool on = std::getenv("CPPLET_DBG_DYNIMAGE") != nullptr;
+    if (!on || !module_) return;
+    DynImageCensus v;
+    for (const auto& fn : module_->functions) {
+        if (!fn || !fn->body) continue;
+        v.fn = fn.get();
+        v.walk(*fn->body);
+    }
+    static const char* names[] = {"Assign", "VarDecl-image", "Materialize-image",
+                                  "Return-image", "New-no-ctor", "Construct-no-ctor",
+                                  "VarDecl-no-ctor", "-"};
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < 7; ++i) total += v.per[i];
+    std::fprintf(stderr, "[dynimage] total=%zu", total);
+    for (std::size_t i = 0; i < 7; ++i)
+        std::fprintf(stderr, " %s=%zu", names[i], v.per[i]);
+    std::fprintf(stderr, "\n");
+    for (const std::string& s : v.sites)
+        std::fprintf(stderr, "[dynimage] %s\n", s.c_str());
+}
+
 void Lowerer::verify_by_value_args() {
     static const bool on = std::getenv("CPPLET_DBG_OWNERSHIP") != nullptr;
     if (!on || !module_) return;

@@ -1,6 +1,6 @@
 # Interpreter memory: guest objects as bytes in target layout (#2048, #2300 T7)
 
-**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2. T7c-2a (member pointers) 2026-11-07, §4.3. T7c-2b + 2c + 2d (the indeterminate register value; every non-polymorphic class in bytes; the array cookie) as one step 2026-11-08: §1.7, §1.9, §1.11, §3, §4.4; its review round 1 (2026-11-09: no relocation — every result object is built in place, the exception object and the coroutine frame in bytes) §3, §4.4. T7d planned 2026-11-15 (four sub-landings, §3 T7d); T7d-1 (the C++ ABI's vtable layout, the Virtual member-pointer form, the P2741 message and the coroutine frame read without member names) 2026-11-15, §3 "T7d-1 as landed".
+**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2. T7c-2a (member pointers) 2026-11-07, §4.3. T7c-2b + 2c + 2d (the indeterminate register value; every non-polymorphic class in bytes; the array cookie) as one step 2026-11-08: §1.7, §1.9, §1.11, §3, §4.4; its review round 1 (2026-11-09: no relocation — every result object is built in place, the exception object and the coroutine frame in bytes) §3, §4.4. T7d planned 2026-11-15 (four sub-landings, §3 T7d; T7d-2 split into 2a / 2b 2026-11-16); T7d-1 (the C++ ABI's vtable layout, the Virtual member-pointer form, the P2741 message and the coroutine frame read without member names) 2026-11-15, §3 "T7d-1 as landed".
 This revision (2026-11-04) re-specifies the 2026-10-01 proposal against
 target-abi.md, which supersedes it wherever they conflict.** Progress:
 T7a landed (5e885fcc); T7b — every scalar object in bytes, the host
@@ -2055,7 +2055,8 @@ through its one observable consumer, the Virtual member-pointer form. So:
 | sub-step | content | widens `class_repr`? | src LOC | depends on |
 |---|---|---|---|---|
 | **T7d-1** | `CXXABI::vtable_layout` (Itanium: the function entries of the primary and secondary vtables, offset-to-top and RTTI positions, two entries per virtual destructor, a new slot for a covariant override needing adjustment); the IR's `VirtualSet` description; the Virtual member-pointer form end to end (encode lifted, `&C::vf` = `1 + vtable offset`, a call through it resolved on the object's dynamic class, cells included); the two non-RTTI field-name readers (P2741 through `data()` / `size()`, the coroutine promise by its lowering-stamped index) | no | +0.8–1.1 K | — |
-| T7d-2 | every polymorphic class WITHOUT a virtual base (and a class holding one) in bytes: vtables in the code region, `InitVPtrs`, dispatch / `typeid` / `dynamic_cast` / virtual `delete` from the vptr, `this` and covariant-return thunks, RTTI objects in bytes (std/typeinfo), `bad_cast` / `bad_typeid` thrown as constructed objects; the bridges narrowed to virtual-base classes | yes | +2.0–2.8 K | 1 |
+| T7d-2a | the implicit special members of every DYNAMIC class synthesized as real Functions (default, copy, move constructors; copy, move assignment; the destructor already was), copy / move MEMBERWISE, so every construction of such an object is a constructor call and every assignment an `operator=` call; #2454 (a base mem-initializer through a trivial implicit copy constructor was dropped); classes still cells | no | +0.4–0.6 K | 1 |
+| T7d-2b | every polymorphic class WITHOUT a virtual base (and a class holding one) in bytes: vtables in the code region, `InitVPtrs`, dispatch / `typeid` / `dynamic_cast` / virtual `delete` from the vptr, `this` and covariant-return thunks, RTTI objects in bytes (std/typeinfo), `bad_cast` / `bad_typeid` thrown as constructed objects; the bridges narrowed to virtual-base classes | yes | +2.0–2.8 K | 2a |
 | T7d-3 | virtual bases in bytes: vbase / vcall offsets and construction vtables in `CXXABI`; `base_adjust`'s dynamic virtual-base step on every edge (a member of a virtual base, `this`, a conversion, a handler); the executor's one run-time upcast routine; the construction context of a base-subobject ctor / dtor | yes (the rest) | +1.4–2.0 K | 2 |
 | T7d-4 | the bridges deleted: overlays, cell proxies, `encode_cells` / `decode_cells` / `cells_of`, the cell dynamic type (`this_cls`, `whole_object_this`, `find_subobject_path`, the `field_origin` remap), typeinfo cells, the cell arms of `CoroFrame` / `ExcObject`, the byte images of cells (`flatten`); the bridge-pinning tests retired — precondition: a census of class objects created as cells reads 0 on unit, std and every rung | no | −1.5–2.5 K | 3 |
 
@@ -2126,7 +2127,127 @@ still serves the register model.
   the class DECLARES, not what was instantiated); the oracle catches the
   first two. The P2741 change is a lowering change: ladder-judge.
 
-**T7d-2 — polymorphic classes without virtual bases in bytes.**
+**T7d-2a — every construction of a dynamic class is a constructor call
+(2026-11-16, split off T7d-2 before building it).** T7d-2's plan put
+`InitVPtrs` "in every constructor of a dynamic class … synthesised and
+user ctors / dtors alike", and Q8 (a) makes any other whole-object image
+store of a dynamic class an internal error. The scoping survey at
+2f0c5e91 found that premise false: the lowering synthesized an implicit
+special member only when some subobject needed a real call, so a
+polymorphic class whose members are trivial had NO constructor Function
+at all. `B b;` was a bare `VarDecl` filled by the storage build, `B c =
+b;` an image copy (`VarDecl c (LValueToRValue b)`), `new B` a ctor-less
+`New`, a user ctor's implicit base a `ZeroFill`, and `D(const D& o) :
+B(o) {}` lowered to NOTHING for the base (#2454, every class). The
+coordinator's decision (option A of the report, as a landing of its own):
+the lowering, not the executor, makes [class.cdtor] and Q8 true by
+construction; T7d-2b (the byte move as planned below) builds on it.
+
+- *Synthesis* (`synthesize_implicit_constructors`, lower_collect.cpp). For
+  a class `class_declares_dynamic` answers for (a virtual function, own or
+  inherited — asked before `build_vtables`, so through the declaring base
+  — or a virtual base) every implicitly-declared special member is kept as
+  a Function even when trivial: the default constructor, the copy and move
+  constructors, the copy and move assignment operators (the destructor
+  already was, for every class). The language's declaration rules are
+  unchanged (a user destructor still suppresses the implicit moves, a user
+  move deletes the implicit copy …). Copy and move constructors of a
+  dynamic class are MEMBERWISE: the blanket whole-object `Assign` seed the
+  synthesis uses for other classes is not emitted, and every slot that gets
+  no constructor call gets its own store instead (a base or member with no
+  constructor — a non-dynamic class, whose image IS its copy — a scalar, an
+  array, a reference rebound through `bind_ref`). The assignment bodies were
+  memberwise already; a dynamic base's slot now calls its `operator=`.
+- *Only dynamic classes.* A non-dynamic class keeps today's rules: it has
+  no vptr, so its construction writes nothing a constructor must own; a
+  trivially copyable one is copied by its image, which is its copy
+  ([class.copy.ctor]/14, the byte model's `store_class`), and a
+  non-trivial one already gets real Functions (a subobject needing a call
+  makes the synthesis keep them). Synthesizing for every class would add
+  a call per trivially-copyable copy across std/ and cpplet's own src/
+  for no semantic gain.
+- *Consequences.* `class_has_nontrivial_copy_or_move` answers true for a
+  dynamic class ([class.copy.ctor]/11), so a by-value dynamic parameter is
+  passed by address (D2) and constructed through the copy / move
+  constructor. Every construction site that already called a synthesized
+  constructor now calls these (VarDecl default / copy / move init, `new`,
+  array elements, `Materialize`, by-value parameters through `pass_arg`,
+  returns, base and member prologues, exception objects). One site needed
+  care: placement `::new (p) T(make())` picked the now-existing implicit
+  move constructor for a same-class PRVALUE; [dcl.init]/17.6.1 elides it,
+  so an implicitly-declared constructor never takes a same-class prvalue
+  there (the implicit-copy route's funnel lends the storage, as before).
+- *#2454.* `: B(o)` whose base has no constructor to call (its copy /
+  move is trivial) now initialises the base subobject with the image of
+  `o`'s B subobject (`emit_trivial_base_copy`, lower_bodies.cpp; a
+  derived argument binds through `bind_ref`'s base conversion, an
+  unrelated class through its conversion function `operator B()` —
+  dropped the same way before); a virtual base under the same guard.
+- *A default constructor with defaulted parameters* (#2246 item 1 and
+  part of item 2). Whole-program census on cpplet's own src/ found
+  `make_unique<SizeofRule>()` building a dynamic object with NO
+  constructor. `explicit SizeofRule(bool unary = false)` is a default
+  constructor ([class.default.ctor]/1), but `default_ctor_or_template`
+  asked only the arity pick (zero-parameter constructors). Fixed: the
+  typed pick weighs default arguments, and the defaults are passed (a
+  zero-argument `new`, a synthesized subobject call, a base, an omitted
+  member, a member array's elements). Before, such constructors ran
+  without their defaults or did not run at all, silently: `new S` read
+  the storage's zero. `new S[n]` with such a constructor stays #2246
+  (the per-element call in the executor takes no arguments).
+- *Evidence.* `CPPLET_DBG_DYNIMAGE=1` (lower_byval.cpp
+  `verify_dynamic_constructions`) walks the finished IR and counts every
+  node that stores a whole dynamic-class object as an image — an `Assign`
+  (a placement construction from a same-class prvalue excepted: that is
+  the elided construction), a `VarDecl` / `Materialize` / `Return` from an
+  lvalue image or a ctor-less `Construct` (an NRVO `return local;`, whose
+  local IS the result object, excepted), a ctor-less `New`, a ctor-less
+  `Construct`, a `VarDecl` not followed by its constructor call (or by
+  `ZeroFill` and then it, value-initialisation). With the synthesis
+  switched off, the probe files read non-zero: d1 reads 3 and the dispatch
+  test reads 5. After this step it reads 0 on the unit corpus (3423 files),
+  on the std corpus (1057) and on cpplet's own src/, the whole-program
+  `--program` dump. The own-src census found the defaulted-parameter
+  default constructor below. A census of 0 is the precondition T7d-2b's
+  Q8 rule needs: from T7d-2b on, a whole-object image store of a dynamic
+  class outside `InitVPtrs` / memcpy / memmove is an internal error.
+- *Tests.* `t7d2a_implicit_ctor_cdtor_dispatch` (default member
+  initializers calling a virtual function and `typeid` while their class
+  is under construction, through ctor-less classes; implicit copy, move,
+  copy assignment; a user ctor and a user copy ctor over implicit bases;
+  a member; by value; `new`; an array), `t7d2a_base_meminit_implicit_copy`
+  (#2454: lvalue, move, member, from a derived argument, through a virtual
+  base, a dynamic base), `t7d2a_memberwise_copy` (each kind of slot, a
+  reference rebound, slicing), `t7d2a_default_ctor_default_args`, and the
+  dump golden `tree_ir/t7d2a_dynamic_special_members`. Two dump goldens gained the synthesized members
+  (`tree_ir/virtual_destructor`, `tree_ir/nobody_called_dropped_body`).
+- *Gates* (head vs base 2f0c5e91; a lowering change, so the full list):
+  - unit 4216 / 0 / 11 through `cpplet-test` and `run-unit.sh`, plain
+    and STRICT;
+  - std STRICT 1052 / 0 / 5;
+  - `target-oracle.sh` ok;
+  - the ladder: `placeholders=6 concrete=1` on both sides,
+    `ladder-judge.py` with 0 functions gaining a Placeholder and 0 new
+    sites. Functions grew 98 936 → 100 158, the synthesized members. 13
+    more uncalled body-less ones are the implicitly deleted members of
+    dynamic classes;
+  - the ownership census: every `bad` count identical to the base
+    (MaterializeInit 7, every other kind 0); `Call` checked 2999 → 3003;
+  - the ratchet 0;
+  - the sweep: 212 / 213 clean, and `named_character_table_data.cpp`,
+    over the 45 s wall, clean alone (51 s);
+  - every rung at 42: p1–p7; parser 294 s; tparser 309 s; scopes 617 s; resolve 589 s; instantiate 601 s; lower 900 s / 3.36 GB; execute 1040 s / 3841 MB (base 1104 s / 3828 MB); driver 1481 s / 4289 MB (base 1546 s / 4274 MB);
+  - callgrind against the base: member-heavy 10.944 G Ir vs 10.944 G,
+    container-heavy 21.545 G vs 21.546 G, the virtual-call bench 2.509 G
+    vs 2.500 G (+0.35 %: the copies of its polymorphic objects are calls
+    now).
+
+  Mutants: 20, of which 19 are KILLED. The survivor is the documented
+  equivalent A3 (the predicate without its virtual-base arm): a class
+  with a virtual base anywhere reaches it through the base whose own
+  `base_is_virtual` the recursion reads.
+
+**T7d-2b — polymorphic classes without virtual bases in bytes** (planned as T7d-2; it builds on T7d-2a above).
 
 - *Predicate.* `class_repr` admits a dynamic class with no virtual base
   anywhere (and a class holding one by value). A class with a virtual base,

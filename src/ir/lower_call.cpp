@@ -645,7 +645,22 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             const bool ctor_is_bitwise_default =
                 ctor && callable_select::is_explicitly_defaulted(ctor)
                 && !callable_select::ctor_has_runtime_body(ctor);
-            if (ok && (!ctor || ctor_is_bitwise_default)
+            // #2300 T7d-2a — a same-class PRVALUE initializer `::new (p)
+            // T(make())` is the object at `p` ([dcl.init]/17.6.1):
+            // no copy / move constructor runs, so an IMPLICIT one this
+            // lowering synthesized (every dynamic class has them) must not
+            // be picked for it — the implicit-copy route's funnel elides
+            // the prvalue into the storage, as it did when no such
+            // Function existed.
+            const bool elide_prvalue_into_implicit =
+                ctor && ctor->implicitly_declared && arg_irs.size() == 1
+                && arg_irs[0] && arg_irs[0]->type
+                && arg_irs[0]->type->kind == TypeKind::Struct
+                && arg_irs[0]->type->class_def == cls
+                && arg_irs[0]->kind != IrKind::LValueToRValue
+                && !is_lvalue_kind(arg_irs[0]->kind);
+            if (ok && (!ctor || ctor_is_bitwise_default
+                       || elide_prvalue_into_implicit)
                 && arg_irs.size() == 1) {
                 TypePtr arg_t = arg_types[0];
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
@@ -985,8 +1000,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // interpreter runs it once per element after allocating
             // the block (KNewArrayCtor). Null when the class has no
             // user default ctor — plain default-init then.
-            out->callee = pick_constructor(elem->class_def,
-                                           std::size_t{0});
+            out->callee = default_ctor_or_template(elem->class_def, n);
         }
         const IrNode* count_ir = count.get();
         out->children.push_back(std::move(count));
@@ -1549,6 +1563,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             out->int_value = 3;   // class-with-ctor marker, zero args
             out->callee = dctor;
+            // #2300 T7d-2a — a default constructor whose parameters all
+            // have default arguments (`S(bool u = true)`): its arguments
+            // are those defaults ([dcl.fct.default]/1), as at every other
+            // constructor call site.
+            append_ctor_default_args(*out, *dctor, 0);
         } else if (empty_init) {
             out->bool_value = true;
         }
