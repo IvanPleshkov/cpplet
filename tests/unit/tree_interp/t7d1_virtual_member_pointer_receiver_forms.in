@@ -1,0 +1,103 @@
+// #2300 T7d-1 review round 4: a virtual member pointer called on a
+// receiver that reaches a repeated base subobject through an ORDINARY
+// expression form. DD has two `A` subobjects (B1's at offset 0, B2's
+// after it); B1 overrides f (5), B2 does not (1). Every form below
+// names its subobject statically, so the call must pick that
+// subobject's final overrider -- never trap. The round-4 bug: a
+// zero-offset reference cast (B1's A) lost the anchor's proven class
+// on the way through the object-expression place (r4b, r4j, r4a 56).
+#include <utility>
+
+struct A {
+  virtual int f() { return 1; }
+  long a = 0;
+  int callf() { return (this->*(&A::f))(); }
+  int callf0() { A* s = this + 0; return (s->*(&A::f))(); }
+};
+struct B1 : A { int f() override { return 5; } };
+struct B2 : A { };
+struct DD : B1, B2 { };
+
+struct Holder { DD m; DD arr[2]; };
+struct RefPair { B1& one; B2& two; };
+
+DD g;
+B1& getb1() { return g; }
+B2& getb2() { return g; }
+
+int via(B1& b) { return b.callf(); }
+int via2(B2& b) { return b.callf(); }
+template <class T> int fwd(T&& t) { return std::forward<T>(t).callf(); }
+int pm(A& a) { return (a.*(&A::f))(); }
+
+int main(int argc, char**) {
+  DD dd;
+  B1& rb = dd;
+  // r4b: the minimal shape
+  if (static_cast<B1&>(dd).callf() != 5) return 50;
+  if (static_cast<B2&>(dd).callf() != 1) return 51;
+  // r4j: call results, ternary of lvalues, .*, qualified call, *&
+  if (getb1().callf() != 5) return 52;
+  if (getb2().callf() != 1) return 53;
+  if ((argc ? rb : static_cast<B1&>(g)).callf() != 5) return 54;
+  if ((static_cast<B1&>(dd).*(&A::f))() != 5) return 55;
+  if ((static_cast<B2&>(dd).*(&A::f))() != 1) return 56;
+  if (static_cast<B1&>(dd).A::callf() != 5) return 57;
+  if ((*static_cast<B1*>(&dd)).callf() != 5) return 58;
+  // member access chains
+  Holder h;
+  if (static_cast<B1&>(h.m).callf() != 5) return 59;
+  if (static_cast<B2&>(h.m).callf() != 1) return 60;
+  if (static_cast<B1&>(h.arr[1]).callf() != 5) return 61;
+  if (static_cast<B2&>(h.arr[0]).callf() != 1) return 62;
+  Holder* hp = &h;
+  if (static_cast<B1&>(hp->m).callf() != 5) return 63;
+  // comma and parentheses
+  if ((argc, static_cast<B1&>(dd)).callf() != 5) return 64;
+  if (((static_cast<B1&>(dd))).callf() != 5) return 65;
+  if ((static_cast<B2&>((dd))).callf() != 1) return 66;
+  // ternary of lvalues, both sides B2
+  if ((argc ? static_cast<B2&>(dd) : static_cast<B2&>(g)).callf() != 1) return 67;
+  // *&x and nested casts
+  if (static_cast<B1&>(*&dd).callf() != 5) return 68;
+  if ((*&static_cast<B1&>(dd)).callf() != 5) return 69;
+  if (static_cast<A&>(static_cast<B1&>(static_cast<B1&>(dd))).callf() != 5) return 70;
+  if (static_cast<A&>(static_cast<B2&>(static_cast<B2&>(dd))).callf() != 1) return 71;
+  // std::move / std::forward to an rvalue reference, then a call
+  if (std::move(static_cast<B1&>(dd)).callf() != 5) return 72;
+  if (static_cast<B2&&>(std::move(dd)).callf() != 1) return 73;
+  if (fwd(static_cast<B1&>(dd)) != 5) return 74;
+  if (fwd(std::move(static_cast<B2&>(dd))) != 1) return 75;
+  // by-reference parameters
+  if (via(dd) != 5) return 76;
+  if (via2(dd) != 1) return 77;
+  if (pm(static_cast<B1&>(dd)) != 5) return 78;
+  if (pm(static_cast<B2&>(dd)) != 1) return 79;
+  // structured bindings to references
+  auto& [hm, harr] = h;
+  if (static_cast<B1&>(hm).callf() != 5) return 80;
+  if (static_cast<B2&>(harr[1]).callf() != 1) return 81;
+  RefPair rp{dd, dd};
+  auto [one, two] = rp;
+  if (one.callf() != 5) return 82;
+  if (two.callf() != 1) return 83;
+  // range-for over an array of DD
+  DD arr[3];
+  int sum = 0;
+  for (DD& e : arr) sum += static_cast<B1&>(e).callf() + static_cast<B2&>(e).callf();
+  if (sum != 18) return 84;
+  for (auto& e : h.arr) sum += static_cast<B2&>(e).callf();
+  if (sum != 20) return 85;
+  // a lambda capturing by reference
+  auto lam = [&] { return static_cast<B1&>(dd).callf() * 10 + static_cast<B2&>(dd).callf(); };
+  if (lam() != 51) return 86;
+  auto lam2 = [&rb] { return rb.callf(); };
+  if (lam2() != 5) return 87;
+  // a global object
+  if (static_cast<B1&>(g).callf() != 5) return 88;
+  if (static_cast<B2&>(g).callf() != 1) return 89;
+  // `this + 0` keeps the proof (`carry_ptr`)
+  if (static_cast<B2&>(dd).callf0() != 1) return 90;
+  if (static_cast<B1&>(dd).callf0() != 5) return 91;
+  return 42;
+}

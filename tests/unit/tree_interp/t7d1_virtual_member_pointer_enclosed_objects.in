@@ -1,0 +1,53 @@
+// #2300 T7d-1 review r4: a repeated-base object ENCLOSED in another one
+// (a member, an array element, an element of a member array) keeps the
+// enclosing object's #645 byte anchor. The proof of its class
+// (`Place::cls`) is attached to that anchor, and a call through a virtual
+// member pointer finds the object's own position inside the enclosing one
+// (`locate_cell`). An earlier version of the round re-rooted the anchor at
+// the member instead, which broke `(char*)&h.n - (char*)&h`. Also tested:
+// a virtual step inside a member (R : Y2, Q with Q : virtual Y1); a
+// pointer to an element advanced with ++ and dereferenced (`*p`, `p->`,
+// `p[i]`); and the byte offsets of the members themselves. Returns 42; a
+// failing check returns its number (50 upward). g++ and clang agree at
+// -m64 and -m32.
+struct A { virtual int f() { return 1; } long a = 0; };
+struct B1 : A { int f() override { return 5; } };
+struct B2 : A { };
+struct DD : B1, B2 { };
+struct X : A { int f() override { return 2; } };
+struct Y1 : X { long y1 = 0; };
+struct Y2 : X { int f() override { return 3; } };
+struct Q : virtual Y1 { };
+struct R : Y2, Q { };
+struct Holder { int x; DD m; DD arr[2]; R r; DD n; };
+struct Outer { long pad; Holder h[2]; };
+int callA(A& a) { return (a.*(&A::f))(); }
+int main() {
+    Outer o;
+    Holder& h = o.h[1];
+    if (callA(static_cast<B1&>(h.m)) != 5) return 50;
+    if (callA(static_cast<B2&>(h.m)) != 1) return 51;
+    if (callA(static_cast<B2&>(o.h[0].arr[1])) != 1) return 52;
+    if (callA(static_cast<B1&>(o.h[1].n)) != 5) return 53;
+    // a virtual step inside a member: R -> Y1 through the virtual base
+    Y1& y1 = h.r;
+    if (callA(static_cast<X&>(y1)) != 2) return 54;
+    if (callA(static_cast<X&>(static_cast<Y2&>(o.h[0].r))) != 3) return 55;
+    // a pointer to an element: ++, *p, p->, p[i]
+    DD* p = h.arr;
+    if (callA(static_cast<B2&>(*p)) != 1) return 56;
+    ++p;
+    if (callA(static_cast<B1&>(*p)) != 5) return 57;
+    if ((static_cast<B1*>(p)->*(&A::f))() != 5) return 58;
+    DD* q = o.h[0].arr;
+    if (callA(static_cast<B2&>(q[1])) != 1) return 59;
+    Holder* hp = &o.h[0];
+    if (callA(static_cast<B1&>(hp[1].m)) != 5) return 60;
+    // the enclosing object's byte offsets are intact
+    if ((char*)&h.n - (char*)&h != (long)__builtin_offsetof(Holder, n)) return 61;
+    if ((char*)&o.h[1].m - (char*)&o != (long)(__builtin_offsetof(Outer, h)
+            + sizeof(Holder) + __builtin_offsetof(Holder, m))) return 62;
+    if ((char*)static_cast<B2*>(&h.m) - (char*)&h.m != (long)sizeof(B1)) return 63;
+    if (&h.arr[1] - &h.arr[0] != 1) return 64;
+    return 42;
+}

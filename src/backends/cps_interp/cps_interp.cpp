@@ -2889,20 +2889,33 @@ private:
     // PROVES, -1 when it proves none. The anchor is `{offset a, class K}`:
     // every explicit derived <-> base `Convert` — a static offset (2 / 3) or
     // a step through a virtual base (6) — moves it and records the class it
-    // reached (`PtrMeta::obj_cls`), and so does `&v` of a named class
-    // object; any other anchor (one rebuilt from a place, which cannot tell
-    // the whole cell from a base subobject the cell pointer designates)
-    // carries no class and proves nothing. What the executor does not see is a zero-offset
+    // reached (`PtrMeta::obj_cls`). A MOST-DERIVED object's own position
+    // proves its class too: the place of a named class object
+    // (`named_object_class`), of a member or an array element
+    // (`prove_complete`), and a pointer or dereference whose static type is
+    // the class of the complete object its anchor stands at
+    // (`located_class`, review r4). Any other anchor (one rebuilt from a
+    // place, which cannot tell the whole cell from a base subobject the
+    // cell pointer designates) carries no class and proves nothing. What the executor does not see is a zero-offset
     // relabel, which moves neither the address nor the subobject's offset:
     // so the answer is the `want` subobject AT offset `a` that a chain of
     // offset-0 non-virtual bases joins to K (up or down). Only for the
-    // complete object the anchor was taken in (`complete`).
+    // complete object `cell` — the anchor's own object, or one inside it
+    // (a member, an array element: the anchor keeps the enclosing object's
+    // byte position, #645), whose offset there `locate_cell` finds by
+    // descending to it.
     std::int64_t anchored_offset(const Class* complete, const Class* want,
                                  const Value& ptr, const Value* cell) {
-        if (!complete || ptr.obj_root() != cell) return -1;
-        const std::int64_t a = ptr.obj_off();
+        Value* const root = ptr.obj_root();
         const Class* k = ptr.obj_cls();
-        if (!k) return -1;   // a position with no class proves nothing
+        if (!complete || !root || !cell || !k) return -1;   // no class proves nothing
+        std::int64_t a = ptr.obj_off();
+        if (root != cell) {
+            std::int64_t at = -1;
+            bool whole = false;
+            if (!locate_in(root, a, cell, at, whole) || !whole) return -1;
+            a -= at;
+        }
         std::vector<SubobjectAt> cands;
         std::vector<std::int64_t> path;
         bool ok = true;
@@ -2961,17 +2974,22 @@ private:
         Value* const* cp = std::get_if<Value*>(&v.payload);
         if (!cp || !*cp || !v.obj_root()) return;
         Value* root = v.obj_root();
-        const Class* complete = root->type && root->type->kind == TypeKind::Struct
-                                    ? root->type->class_def : nullptr;
-        const std::int64_t fo = complete && from
-                                    ? anchored_offset(complete, from, v, root) : -1;
+        Value* cell = *cp;   // the whole object (a host-cell pointer names it)
+        const Class* complete = cell->type && cell->type->kind == TypeKind::Struct
+                                    ? cell->type->class_def : nullptr;
+        std::int64_t at = 0;
+        bool whole = true;
+        if (root != cell && !locate_in(root, v.obj_off(), cell, at, whole))
+            whole = false;
+        const std::int64_t fo = whole && complete && from
+                                    ? anchored_offset(complete, from, v, cell) : -1;
         if (fo >= 0) {
             std::vector<SubobjectAt> below;
             std::vector<std::int64_t> path;
             bool ok = true;
             collect_subobjects(from, fo, complete, to, path, below, ok);
             if (ok && below.size() == 1) {
-                v.set_anchor(root, below[0].off, to);
+                v.set_anchor(root, at + below[0].off, to);
                 return;
             }
         }
@@ -7313,6 +7331,11 @@ private:
                 case Ctrl::ExecStmt: exec_stmt(*c.node); break;
 
                 case Ctrl::KConvert:
+                    // #2300 T7d-1 review r4 — a cell pointer whose static
+                    // type names the complete object it stands at proves
+                    // that object's class before any conversion (a
+                    // relabel included) leaves the type behind.
+                    if (c.aux) prove_pointer(reg_, c.aux->type);
                     if (c.idx == 6) {
                         // #2300 T7d-1 review r3 — through a virtual base: a
                         // host cell's pointer keeps naming the whole object;
@@ -7567,23 +7590,6 @@ private:
                              "(it has none; a lowering that needs the object "
                              "once must hold the containing object's)");
                     reg_ = addr_of(reg_place_, c.type);
-                    // #2300 T7d-1 review r3 — `&v` of a NAMED class object
-                    // (a variable or a global of class type, never a
-                    // reference) designates that complete object: its anchor
-                    // records the class (`PtrMeta::obj_cls`), which
-                    // `anchored_offset` requires.
-                    if (c.aux && !reg_place_.bytes && reg_.obj_root() == reg_place_.slot
-                        && reg_.obj_off() == 0
-                        && ((c.aux->kind == IrKind::VarRef && c.aux->var_ref)
-                            || (c.aux->kind == IrKind::GlobalRef && c.aux->global_ref))) {
-                        TypePtr vt = c.aux->kind == IrKind::VarRef ? c.aux->var_ref->type
-                                                                   : c.aux->global_ref->type;
-                        if (vt && vt->kind == TypeKind::Struct && vt->class_def
-                            && reg_place_.slot && reg_place_.slot->type
-                            && reg_place_.slot->type->kind == TypeKind::Struct
-                            && reg_place_.slot->type->class_def == vt->class_def)
-                            reg_.set_anchor(reg_.obj_root(), 0, vt->class_def);
-                    }
                     break;
                 case Ctrl::KDeref: {
                     if (is_gptr(reg_)) {   // #2300 T7a
@@ -7740,6 +7746,11 @@ private:
                             reg_place_.root = anchor_root(base_pl);
                             reg_place_.off = anchor_off(base_pl) + idx * es;
                         }
+                        // #2300 T7d-1 review r4 — an element is a
+                        // most-derived object: of a dynamic class type,
+                        // the anchor proves its class (`prove_complete`).
+                        if (!past_end && at && at->kind == TypeKind::Array)
+                            prove_complete(reg_place_, at->array.elem);
                     } else {
                         auto* tgt = std::get_if<Value*>(&reg_.payload);
                         if (!tgt || !*tgt) boom("Subscript on null pointer");
@@ -7752,6 +7763,7 @@ private:
                         const std::int64_t es = ptr_elem_bytes(module_->target, reg_.type);
                         if (reg_place_.root && es > 0) reg_place_.off += idx * es;
                         else reg_place_ = Place{*tgt + idx, nullptr, 0};
+                        prove_deref_place(reg_place_, pointee_of(reg_.type));
                     }
                     break;
                 }
@@ -7828,7 +7840,9 @@ private:
                             break;
                         }
                     }
-                    reg_place_ = place_at(*p, reg_); break;
+                    reg_place_ = place_at(*p, reg_);
+                    prove_deref_place(reg_place_, c.type);
+                    break;
                 }
                 case Ctrl::KReadPlace:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "read");
@@ -10101,7 +10115,10 @@ private:
                     else if (is_gptr(*cur))   // #2300 T7a
                         place_of_ptr(*cur, pointee_of(fn.type), reg_place_);
                     else reg_place_ = cur_pl;
-                } else reg_place_ = cur_pl;
+                } else {
+                    reg_place_ = cur_pl;
+                    root_member_object(fn, index);
+                }
                 return;
             }
         }
@@ -10123,8 +10140,24 @@ private:
             else if (is_gptr(*slot))   // #2300 T7a
                 place_of_ptr(*slot, pointee_of(fn.type), reg_place_);
             else reg_place_ = slot_pl;
-        } else reg_place_ = slot_pl;
+        } else {
+            reg_place_ = slot_pl;
+            root_member_object(fn, index);
+        }
         return;
+    }
+    // #2300 T7d-1 review r4 — a MEMBER (not a base subobject) is a
+    // most-derived object of its declared type: of a dynamic class type,
+    // the anchor proves its class (`prove_complete`).
+    void root_member_object(const IrNode& fn, std::size_t index) {
+        const Class* stat = fn.class_ref;
+        if (!stat || index >= stat->fields.size()) return;
+        TypePtr ft = stat->fields[index].type;
+        if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) return;
+        const Class* origin = index < stat->field_origin.size() ? stat->field_origin[index]
+                                                               : nullptr;
+        if (origin && origin != stat && ft->class_def == origin) return;   // a base slot
+        prove_complete(reg_place_, ft);
     }
 
     // Begin a call with the resolved callee and any seed args (e.g. a null
@@ -10906,7 +10939,6 @@ private:
                     }
                     case UnOp::AddrOf: {
                         Ctrl k = mk(Ctrl::KAddrOf); k.type = n.type;
-                        k.aux = n.children[0].get();
                         push(std::move(k));
                         push(evp(n.children[0].get()));
                         return;
@@ -11149,6 +11181,131 @@ private:
         }
     }
 
+    // #2300 T7d-1 review r4 — the place of a NAMED object of class type (a
+    // variable or a global, not a reference) is its complete object: the
+    // class its #645 anchor proves (`Place::cls`), whatever expression then
+    // takes its address — `&v`, a reference binding, a cast's synthetic
+    // `AddrOf`, `*&v`, a member call's object. Null for any other type.
+    static const Class* named_object_class(const Value* slot, TypePtr declared) {
+        if (!slot || !declared || declared->kind != TypeKind::Struct || !declared->class_def
+            || !slot->type || slot->type->kind != TypeKind::Struct
+            || slot->type->class_def != declared->class_def)
+            return nullptr;
+        return declared->class_def;
+    }
+    // #2300 T7d-1 review r4 — the place `pl` designates a MOST-DERIVED
+    // object of type `declared` (a named object, a member, an array
+    // element): when that is a class with a vtable and the place's anchor
+    // stands at the object's own position, the anchor proves its class
+    // (`Place::cls`, what `anchored_offset` requires). An unanchored place
+    // anchors at its own cell (it had no byte position to keep). Only
+    // dynamic classes: the proof serves only `resolve_subobject`.
+    void prove_complete(Place& pl, TypePtr declared) const {
+        if (pl.bytes || pl.one_past || !declared || declared->kind != TypeKind::Struct)
+            return;
+        const Class* c = declared->class_def;
+        if (!c || !c->layout.record.valid || c->layout.record.vptr_offset < 0) return;
+        if (!named_object_class(pl.slot, declared)) return;
+        if (!pl.root) {
+            pl.root = pl.slot;
+            pl.off = 0;
+        }
+        pl.cls = c;
+    }
+    // #2300 T7d-1 review r4 — the byte offset (`at`) of the host cell `x`
+    // in the complete object `root`, found by descending root's cells
+    // along those that contain root's byte `off` (an array's element by
+    // index, a class's fields by their target-layout ranges; a virtual
+    // base slot, which has no static offset, is not entered). `complete`:
+    // x is a most-derived object there — root itself, an array element,
+    // or a member that is not a base subobject. False when the descent
+    // does not reach x.
+    // The descent from an anchor's root: an allocation's base cell
+    // (`new T[n]`, `ptr_val`) anchors the whole block, a run of `n`
+    // elements of its type, so a byte offset past the first element
+    // names a later one.
+    bool locate_in(const Value* root, std::int64_t off, const Value* x,
+                   std::int64_t& at, bool& complete) const {
+        auto it = shared_->block_extent.find(const_cast<Value*>(root));
+        if (it != shared_->block_extent.end() && it->second > 1 && root->type
+            && off >= 0) {
+            const std::int64_t es = type_byte_size(module_->target, root->type);
+            if (es <= 0) return false;
+            const std::int64_t i = off / es;
+            if (static_cast<std::size_t>(i) >= it->second) return false;
+            return locate_cell(root + i, i * es, off, x, true, at, complete);
+        }
+        return locate_cell(root, 0, off, x, true, at, complete);
+    }
+    bool locate_cell(const Value* v, std::int64_t base, std::int64_t off,
+                     const Value* x, bool complete_here, std::int64_t& at,
+                     bool& complete, int depth = 0) const {
+        if (v == x) {
+            at = base;
+            complete = complete_here;
+            return true;
+        }
+        const ValueList* l = get_list_if(&v->payload);
+        if (!l || !v->type || depth > 64 || off < base) return false;
+        const ::target::Target& tg = module_->target;
+        if (v->type->kind == TypeKind::Array) {
+            const std::int64_t es = type_byte_size(tg, v->type->array.elem);
+            if (es <= 0) return false;
+            const std::int64_t i = (off - base) / es;
+            if (i < 0 || static_cast<std::size_t>(i) >= l->size()) return false;
+            return locate_cell(&(*l)[static_cast<std::size_t>(i)], base + i * es, off, x,
+                               true, at, complete, depth + 1);
+        }
+        const Class* cls = v->type->kind == TypeKind::Struct ? v->type->class_def : nullptr;
+        if (!cls) return false;
+        for (std::size_t i = 0; i < l->size() && i < cls->fields.size(); ++i) {
+            const std::int64_t fo = field_byte_offset(tg, cls, i);
+            if (fo < 0) continue;
+            TypePtr ft = cls->fields[i].type;
+            const std::int64_t sz = type_byte_size(tg, ft);
+            const Value* f = &(*l)[i];
+            if (f != x && (sz <= 0 || off >= base + fo + sz || off < base + fo)) continue;
+            const Class* origin = i < cls->field_origin.size() ? cls->field_origin[i] : nullptr;
+            const bool member = !(origin && origin != cls && ft && ft->kind == TypeKind::Struct
+                                  && ft->class_def == origin);
+            if (locate_cell(f, base + fo, off, x, member, at, complete, depth + 1)) return true;
+        }
+        return false;
+    }
+    // #2300 T7d-1 review r4 — the class an anchor `{root, off}` proves for
+    // the host cell `cell` reached through a static type `t` (a class, or
+    // a pointer / reference to one): when the cell is a dynamic-class
+    // object of exactly that class and the anchor stands at its position
+    // as a most-derived object (`locate_cell`). The static type decides
+    // it: a `C` lvalue of a complete `C` object is that object, never one
+    // of its bases. Null otherwise.
+    const Class* located_class(Value* root, std::int64_t off, const Value* cell,
+                               TypePtr t) const {
+        while (t && (t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference))
+            t = t->pointee;
+        if (!root || !cell || !t || t->kind != TypeKind::Struct) return nullptr;
+        const Class* c = t->class_def;
+        if (!c || !c->layout.record.valid || c->layout.record.vptr_offset < 0) return nullptr;
+        if (!named_object_class(cell, t)) return nullptr;
+        std::int64_t at = -1;
+        bool complete = false;
+        if (locate_in(root, off, cell, at, complete) && complete && at == off)
+            return c;
+        return nullptr;
+    }
+    // The place of a dereference (`*p`, `p->`, `p[i]`) with pointee `t`.
+    void prove_deref_place(Place& pl, TypePtr t) const {
+        if (pl.cls || pl.bytes || pl.one_past) return;
+        pl.cls = located_class(pl.root, pl.off, pl.slot, t);
+    }
+    // A cell pointer VALUE of static type `t`, before an explicit
+    // derived <-> base `Convert` moves its anchor.
+    void prove_pointer(Value& v, TypePtr t) const {
+        Value* const* cp = std::get_if<Value*>(&v.payload);
+        if (!cp || !*cp || v.obj_cls() || !v.obj_root()) return;
+        if (const Class* c = located_class(v.obj_root(), v.obj_off(), *cp, t))
+            v.set_anchor(v.obj_root(), v.obj_off(), c);
+    }
     void eval_place(const IrNode& n) {
         switch (n.kind) {
             case IrKind::VarRef: {
@@ -11185,7 +11342,9 @@ private:
                         return;
                     }
                 }
-                reg_place_ = Place{slot, slot, 0}; return;
+                reg_place_ = Place{slot, slot, 0};
+                reg_place_.cls = named_object_class(slot, n.var_ref->type);
+                return;
             }
             case IrKind::GlobalRef: {
                 if (global_bytes(n.global_ref, reg_place_)) return;   // #2300 T7b
@@ -11201,7 +11360,9 @@ private:
                     if (!tgt || !*tgt) boom("use of uninitialised reference");
                     reg_place_ = place_at(*tgt, *g); return;
                 }
-                reg_place_ = Place{g, g, 0}; return;
+                reg_place_ = Place{g, g, 0};
+                reg_place_.cls = named_object_class(g, n.global_ref->type);
+                return;
             }
             case IrKind::StringConst: {
                 // #1696 — a string literal is an lvalue array; only its

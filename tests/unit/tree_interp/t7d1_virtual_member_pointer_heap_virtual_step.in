@@ -1,0 +1,29 @@
+// #2300 T7d-1: a step through a virtual base from a heap object
+// (`new R`). Round 3 could not follow the step, because the anchor `new`
+// minted proved no subobject, so it trapped rather than guess. If it had
+// guessed, it would have used Y2's override (3), the review's r3f. Since
+// review round 4, the conversion's operand `*hp` has static type R, which
+// is the class of the complete object the anchor stands at, and that
+// proves it (`located_class`). The step then lands on Y1's A, so the call
+// gets 2, which agrees with g++ and clang. Also tested: an element of
+// `new R[2]`. Returns 42; a failing check returns its number (50 upward).
+struct A { virtual int f() { return 1; } long a = 0; };
+struct X : A { int f() override { return 2; } };
+struct Y1 : X { long y1 = 0; };
+struct Y2 : X { int f() override { return 3; } };
+struct Q : virtual Y1 { };
+struct R : Y2, Q { };
+int callA(A& a) { return (a.*(&A::f))(); }
+int main() {
+    R* hp = new R;
+    Y1& y = *hp;
+    X& x = y;
+    if (callA(x) != 2) return 50;
+    if (callA(static_cast<X&>(static_cast<Y2&>(*hp))) != 3) return 51;
+    delete hp;
+    R* ra = new R[2];
+    Y1& y2 = ra[1];
+    if (callA(static_cast<X&>(y2)) != 2) return 52;
+    delete[] ra;
+    return 42;
+}

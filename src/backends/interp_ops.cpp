@@ -543,8 +543,10 @@ static void carry_ptr(const ::target::Target& tg, Value& out,
         out.set_ptr_meta(meta.prov_base, meta.prov_count, nullptr, 0);
         return;
     }
+    // #2300 T7d-1 review r4 — `p + 0` is `p`: it keeps the class the
+    // anchor proves; any other step names another object.
     out.set_ptr_meta(meta.prov_base, meta.prov_count, meta.obj_root,
-                     from.obj_off() + k * elem);
+                     from.obj_off() + k * elem, k == 0 ? meta.obj_cls : nullptr);
 }
 
 // Issue #645 — `p - q` in units of the pointee type.

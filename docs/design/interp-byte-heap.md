@@ -2726,6 +2726,134 @@ zero-offset chain: two non-empty subobjects at one offset are nested along
 offset-0 bases, and the one other way — a virtual primary base — is a
 virtual step that re-proves the class).
 
+**T7d-1 review round 4 (2026-11-16).** One blocker, fixed at the root.
+
+- *A zero-offset reference cast used as an object expression lost the
+  anchor's proof* (r4b: `static_cast<B1&>(dd).callf()`, where `callf` calls
+  through `&A::f` on `this` and B1's A sits at offset 0; also r4j and
+  check 56 of r4a). Round 3 proved the class only at `&v` of a named
+  object, which was a hook on the `AddrOf` node. The object of a member
+  call reaches `this` through a place, not through `&v`, so the place
+  round trip dropped the class. The fix makes the proof part of the PLACE.
+  A most-derived object's own position proves its class, and every
+  producer of such a place stamps it:
+  - a named object (`named_object_class`, on the `VarRef` / `GlobalRef`
+    place);
+  - a member that is not a base subobject, and an array element
+    (`prove_complete`).
+
+  Both keep the ENCLOSING object's #645 byte anchor. An intermediate
+  version of the round re-rooted the anchor at the member, and
+  `(char*)&h.n - (char*)&h` broke.
+
+  A pointer or dereference whose static type is the class of the
+  complete object its anchor stands at proves that class too
+  (`located_class`). This covers `*p`, `p->`, `p[i]`, and the operand of
+  any `Convert`, a relabel included. "Stands at" is checked, not assumed:
+  `locate_cell` descends from the anchor's root through the cells that
+  contain its byte offset to find the cell's real position and whether it
+  is most-derived there. `locate_in` treats an allocation's base cell as a
+  run of `n` elements. The static type decides it: a `C` lvalue of a
+  complete `C` object is that object, never one of its bases.
+
+  `anchored_offset` and `virtual_step_anchor` work in the receiver cell's
+  own frame. They find the cell's offset inside the anchor's root (a
+  member, an element) rather than requiring root == cell. The `AddrOf`
+  hook is gone.
+- *The audit* (`t7d1_virtual_member_pointer_receiver_forms`, 42 checks;
+  g++ / clang -m64 / -m32 = 42; the base fails it at 51, B2's subobject
+  through a cast, by the name search that T7d-1 deleted). It covers:
+  r4b, r4j, r4a-56; member access chains (`h.m`, `h.arr[i]`, `hp->m`);
+  comma; parentheses; ternaries of lvalues; `*&x` both ways; nested casts;
+  `std::move` / `std::forward` to an rvalue reference, then a call;
+  by-reference parameters; structured bindings (to members, and a copy
+  holding references); range-for over a `DD` array and over a member
+  array; lambdas capturing by reference; a global; `this + 0`. Every check gets the
+  same subobject g++ gets, and none traps.
+  `t7d1_virtual_member_pointer_enclosed_objects` pins the enclosed
+  objects: members, elements of a member array of an array element, a
+  virtual step inside a member, a stepped element pointer (`++p`, `*p`,
+  `p->`, `p[i]`), and the byte offsets (`(char*)&h.n - (char*)&h`,
+  `offsetof`).
+- *Consequence.* Round 3's two "unproven" tests now get g++'s answer, and
+  they are renamed and extended into positive tests:
+  - a `new DD` and the elements of `new DD[3]` (`p + i`, `p[i]`, `++p`):
+    `t7d1_virtual_member_pointer_heap_object`;
+  - a virtual step from `*hp` with `hp = new R`, and from an element of
+    `new R[2]`: `..._heap_virtual_step`.
+
+  r2j (a vector element, round 3's loud trap) also matches g++ now.
+  `p + 0` keeps the anchor's class (`carry_ptr`, interp_ops.cpp); any
+  other step names another object and drops it. That is the one refusal
+  left, pinned by `t7d1_virtual_member_pointer_unproven_diagnosed` and
+  `..._unproven_convert_diagnosed`: `this + 1 - 1` inside B1's member
+  (offset 0) and inside B2's (where A is not B2's primary base, so `A* a =
+  s` is an explicit `Convert`). The offset is exact but there is no
+  class, and the static type is not the complete object's, so the call
+  traps. g++ and clang get 42 at -m64 and -m32. No other valid program tried
+  in this round reaches the trap: placement new over bytes, a union
+  member, `std::launder`, a temporary bound to a reference, a by-copy
+  capture, a function-local static, a pointer copied with `memcpy` (alone
+  and inside a struct), and through `void*`. A pointer round-tripped
+  through `uintptr_t` stops earlier, at #2450.
+- Filed: #2451, pre-existing. The relational comparison of host-cell
+  pointers to different members or elements of one object follows host
+  allocation order (`&h.m < &h.arr[0]`; the base and the head both give
+  52 where g++ gives 42). The ambiguous-base conversion (`X& sx = s;` with
+  three paths, r4i's original check 54) is a duplicate of #1967 (`c7b`,
+  the argument-binding form): I commented there with the
+  reference-initialiser and pointer forms.
+
+Gates of round 4 (code at the round-4 commit, base ea63361f). The change
+is interpreter only (`cps_interp.cpp`, and one line of `interp_ops.cpp`), so the census, the ladder, the
+sweep, the ratchet and the rungs other than execute were skipped: lowering
+did not change. The runs:
+unit 4207 passed / 0 failed / 11 skipped through `cpplet-test` plain and
+STRICT, and through `run-unit.sh` plain and STRICT; the harness self-test
+ok; std STRICT on iostream 14, sstream 5, ios 4, memory 49, functional 19,
+exception 4 and format 12, all passing; the full std STRICT run 1052 / 0
+/ 5; `target-oracle.sh` ok; the execute rung 42 in 1045 s / 3835 MB
+against the base's 1040 s / 3789 MB. Callgrind against the base (round 3's
+head in brackets): member-heavy 10.94 G Ir vs 10.82 G (10.94 G),
+container-heavy 21.54 G vs 21.52 G (21.54 G), and the virtual-call bench
+2.500 G vs 2.460 G (2.513 G). The round costs nothing measurable: the
+descent runs only where a dynamic class's anchor carries no class yet.
+After those gates, the two `unproven` tests were split and re-blessed, and
+`tree_interp` passed 3298 / 0 / 10 through `cpplet-test`. Those tests also
+pass under STRICT and under `run-one.sh`.
+
+The 123 review probes against g++: r4b, r4j, r4a and r2j now match. The
+remaining differences are the ones already known or filed (b3/b4 #2443,
+crash1/r2k #2445, r2l #2446, r3d #2448, r3u/r2a #2450, tconv #2449,
+p9* #2065, m1/m2/notpm* #2442), the compile-diagnostic s* files, `t0`
+(the `printf` stub), and this round's ambig (#1967), cmpptr and order
+(#2451).
+
+Mutants: 71. 64 are killed, and every non-equivalent one is among them.
+The round's new ones are:
+- R27/R29: a named object's place proves no class;
+- R30/R31: a member's or an element's place proves no class;
+- R32/R33: a dereference or a Convert operand proves no class;
+- R35: an enclosed object proves nothing;
+- R36: the virtual step resolves in the anchor's object;
+- R37: `locate_cell` always takes element 0;
+- R39: an element is not complete;
+- R40: an allocation's later elements are not located;
+- R41/R42: `p + 0` drops the class, or every step keeps it.
+
+R7 and R23 lost their killers when round 3's `unproven` tests turned
+positive, and the new `unproven` tests kill them again. Seven are
+documented equivalents. E2 to E6 are as before, with E4's reasoning
+restated, because a class is now proven for one object (a named one, a
+member, an element, a located dereference), and a valid `p[i]` re-proves
+by location. Two are new:
+- E7: `located_class` without `at == off`. The class it would claim off
+  the object's start is the complete class, and `anchored_offset`
+  accepts a candidate only along an offset-0 chain from it.
+- E8: `locate_cell` taking a base slot for a complete object. The cell it
+  looks for is always a pointer's target or a call's receiver, and a
+  host-cell pointer to a dynamic class names the whole object.
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;
