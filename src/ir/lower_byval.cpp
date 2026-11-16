@@ -36,6 +36,7 @@
 // observable sooner because full-expression temps die on time. Which
 // is why completeness is measured (`verify_by_value_args`), not hoped.
 #include "ir/lower_internal.h"
+#include "ir/result_lend.h"
 #include "ir/callable_select.h"
 #include "semantics/value_category.h"
 #include <cstdio>
@@ -2635,9 +2636,16 @@ struct DynImageCensus {
     std::size_t per[8] = {};
     std::vector<std::string> sites;
     const Function* fn = nullptr;
-    static bool dyn(TypePtr t) {
+    // A DYNAMIC class itself (an aggregate never is one).
+    static bool dyn_class(TypePtr t) {
         return t && t->kind == TypeKind::Struct && t->class_def
             && class_declares_dynamic(t->class_def);
+    }
+    // A type whose image carries vptrs.
+    static bool dyn(TypePtr t) {
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        return t && t->kind == TypeKind::Struct && t->class_def
+            && class_holds_vptr(t->class_def);
     }
     void hit(int k, const IrNode& n, const char* what) {
         ++per[k];
@@ -2679,21 +2687,24 @@ struct DynImageCensus {
     void walk(const IrNode& n) {
         switch (n.kind) {
             case IrKind::Assign:
-                // A placement construction (`trivial_bitwise == 3`) from a
-                // same-class PRVALUE is the elided construction: the
-                // prvalue's own constructor builds the object in place.
+                // A constructing store whose initializer has a PRODUCER
+                // (an elided prvalue, a by-value call, an aggregate's
+                // element producers) is built IN PLACE: the executor lends
+                // the destination to the producer (result_lend.h, the one
+                // predicate both ask).
                 if (!n.children.empty() && n.children[0] && dyn(n.children[0]->type)
-                    && !(n.trivial_bitwise == 3 && n.children.size() > 1
-                         && n.children[1] && !image_init(n.children[1].get())))
+                    && !result_lend::assign_builds_in_place(n))
                     hit(0, n, "Assign");
                 break;
             case IrKind::VarDecl:
                 if (n.var_ref && dyn(n.var_ref->type) && !n.children.empty()
-                    && image_init(n.children[0].get()))
+                    && image_init(n.children[0].get())
+                    && !result_lend::has_producer(n.children[0].get(), n.var_ref->type))
                     hit(1, n, "VarDecl-image");
                 break;
             case IrKind::Materialize:
-                if (dyn(n.type) && !n.children.empty() && image_init(n.children[0].get()))
+                if (dyn(n.type) && !n.children.empty() && image_init(n.children[0].get())
+                    && !result_lend::has_producer(n.children[0].get(), n.type))
                     hit(2, n, "Materialize-image");
                 break;
             case IrKind::Return:
@@ -2701,16 +2712,39 @@ struct DynImageCensus {
                 // object, handed out — no copy is made.
                 if (!n.var_ref && !n.children.empty() && n.children[0]
                     && dyn(n.children[0]->type)
-                    && image_init(n.children[0].get()))
+                    && image_init(n.children[0].get())
+                    && !result_lend::has_producer(n.children[0].get(),
+                                                  n.children[0]->type))
                     hit(3, n, "Return-image");
                 break;
             case IrKind::New:
+                // Mode 5 from an initializer with a producer allocates
+                // first and lends the allocation (`prealloc_new_result`).
+                // A refused initializer (a deferred deleted-copy
+                // Placeholder, #1337) constructs nothing at all.
                 if (n.class_ref && class_declares_dynamic(n.class_ref)
-                    && (!n.callee || n.int_value == 5))
+                    && (!n.callee || n.int_value == 5)
+                    && !(n.int_value == 5 && !n.children.empty() && n.children[0]
+                         && n.children[0]->kind == IrKind::Placeholder)
+                    && !(n.int_value == 5 && !n.children.empty() && n.type
+                         && result_lend::has_producer(n.children[0].get(),
+                                                      n.type->pointee)))
                     hit(4, n, "New-no-ctor");
                 break;
             case IrKind::Construct:
-                if (!n.callee && dyn(n.type)) hit(5, n, "Construct-no-ctor");
+                // A dynamic class is never an aggregate: built only by a
+                // constructor. An aggregate (or array) HOLDING one is
+                // built element-wise: each element of a vptr-holding type
+                // must then be a producer's result object, not an image.
+                if (!n.callee && dyn_class(n.type)) hit(5, n, "Construct-no-ctor");
+                else if (!n.callee) {
+                    for (std::size_t k = 0; k < result_lend::construct_arg_count(n); ++k) {
+                        const IrNode* ch = result_lend::construct_arg(n, k);
+                        if (ch && dyn(ch->type) && image_init(ch)
+                            && !result_lend::has_producer(ch, ch->type))
+                            hit(5, *ch, "Construct-element-image");
+                    }
+                }
                 break;
             default:
                 break;
@@ -2719,7 +2753,7 @@ struct DynImageCensus {
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 const IrNode* c = n.children[i].get();
                 if (c && c->kind == IrKind::VarDecl && c->children.empty() && c->var_ref
-                    && dyn(c->var_ref->type) && !c->var_ref->is_static
+                    && dyn_class(c->var_ref->type) && !c->var_ref->is_static
                     && !(i + 1 < n.children.size()
                          && ctor_call_on(n.children[i + 1].get(), c->var_ref))
                     // value-initialisation: `ZeroFill`, then the ctor

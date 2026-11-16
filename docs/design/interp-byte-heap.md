@@ -2247,6 +2247,152 @@ construction; T7d-2b (the byte move as planned below) builds on it.
   with a virtual base anywhere reaches it through the base whose own
   `base_is_virtual` the recursion reads.
 
+**T7d-2a review round 1 (2026-11-16).** Not landable: one blocker and one
+should-fix. Both are fixed here, and the rest of the round's findings are
+filed.
+
+- *Brace initialisation built a dynamic element in a temporary and
+  relocated it* (t2a_agg, t2a_census: an aggregate member, an array
+  element, `Box<Dy[2]>{{…}}`, an `initializer_list` backing array, a
+  structured binding's source aggregate, a template aggregate. In each,
+  `born != &a.d`, and the head and the base give 50).
+  - The census read 0 because its `Assign` exemption looked only at a
+    placement store. That rule was unsound, and the review was right.
+  - *Fix at the root.* The lowering already hands each element its
+    PRODUCER: `Assign(slot, ExprBlock(Construct tmp(…); read tmp))` with a
+    funnel slot that is `relocated_by_read`, or a by-value `Call`. The
+    executor builds such a producer's result object AT the slot: the
+    T7c-2c lends (`KAssignLend`, `KPlaceInit`, `lend_result_of`,
+    `prealloc_new_result`, the return slot) give the slot's address to the
+    producer, so the element's constructor runs with `this` == the slot.
+  - The executor lends a slot only in BYTES. A dynamic class is a host
+    cell until T7d-2b, so it is relocated today, as it is on the base.
+  - *Demonstrated.* The same shapes with a NON-dynamic class (a byte class
+    with a `this`-recording copy constructor) all run in place now:
+    `t7d2a_inplace_element_construction`, 42; on the base it is 59.
+  - Their dynamic twin, `t7d2b_inplace_element_construction`, is skipped
+    on #2300 T7d-2b. Moving dynamic classes into bytes is the whole
+    remaining step for it: the IR is already the one the byte twin runs.
+  - The static half of the lend is now ONE predicate: `has_producer`,
+    `pure_place`, `is_assignment_store` / `is_placement_store`, and the
+    new `assign_builds_in_place`, all in `src/ir/result_lend.{h,cpp}`,
+    moved verbatim out of cps_interp.cpp, which now calls them.
+  - The census asks that predicate. A store it exempts is exactly one the
+    executor builds in place. Each exemption was re-audited against its
+    lend site:
+    - a constructing `Assign`: `KAssignLend` / `KPlaceInit`;
+    - a `VarDecl` or `Materialize` initializer: `lend_result_of`;
+    - a `Return`: NRVO's adopted local, or the return slot's lend;
+    - a mode-5 `New`: `prealloc_new_result`.
+  - The census also widened from dynamic classes to every class whose
+    image CARRIES a vptr (`class_holds_vptr`: a dynamic class, or one
+    holding one in a member or an array). An aggregate holding a
+    dynamic member is checked element by element
+    (`Construct-element-image`), and a class holding one is now copied
+    and moved MEMBERWISE too, never by a whole-object seed that a
+    member's constructor then overwrites. T7d-2b's Q8 rule then has no
+    image store of a vptr-carrying object left to meet.
+  - `tree_ir/t7d2a_inplace_shapes` pins the producer shape of each case,
+    and the dyncensus gate reads 0 over it.
+- *The placement-elision exemption was unsound* (t2a_elide2: `::new
+  (gbuf) T(make(9))` ran no move, but the object was built elsewhere and
+  copied in).
+  - The exemption is gone. `assign_builds_in_place` stands in its place,
+    and it is the executor's own condition.
+  - The lend is real for a byte class: the byte twin prints `x91`, so
+    `this == p`.
+  - For a dynamic class in 2a it cannot be, and here is why. The placed
+    object is an overlay host CELL. The lends hand a producer a byte
+    address for its result object, and a cell has none. Lending a cell is
+    the #2097 `PlaceLend`, which covers a cell destination, not an
+    overlay installed in byte storage.
+  - T7d-2b removes the overlay for these classes: the placement builds
+    the object in the buffer's bytes, and the same IR lends it.
+- *Mandatory elision on two more paths.*
+  - `new T(make())` ran the move constructor for ANY class (check 57; the
+    byte class too). It now takes the implicit-copy route, whose funnel
+    lends the allocation (`same_class_prvalue`, lower_internal.h), and
+    the placement form the same.
+  - `: t(make())` ran the move constructor (#1165, check 53). It is now
+    the constructing store the executor lends the member to, except for a
+    `[[no_unique_address]]` member, which may overlap. A base subobject
+    is potentially overlapping, so elision into it is not mandatory and
+    is left out.
+  - A by-value argument from a prvalue (check 54) and placement into
+    bytes (56) were already in place for byte classes. For dynamic ones
+    they wait on T7d-2b, pinned by the skipped twin (checks 61 and 62).
+- *#2454's reference-member base, and an aggregate base by braces* (4a).
+  - In t2a_refbase, `WithRef(int& x) : Rf{x}` (list-initialisation of an
+    AGGREGATE base) was DROPPED. The base's reference stayed unbound, and
+    the copy `: Rf(o)` then read it. The base now takes the member route's
+    two legs: a constructor the list selects, else the positional stores.
+  - The trivial base copy, and the memberwise copy's per-slot stores, are
+    now CONSTRUCTING stores (`trivial_bitwise` 0), no longer assignments
+    (`own_assign_trivial` stamped them 1). A reference member is
+    therefore bound, never assigned through.
+- Filed or commented (all pre-existing on base):
+  - (b) an implicitly deleted copy assignment is accepted for a
+    reference or const member: commented on #1082;
+  - (c) a local `alignas` array after another local is misaligned:
+    commented on #2386;
+  - (d) std/variant copy-assigns the alternative instead of
+    copy-constructing it: #2455;
+  - (e) catching a polymorphic class by value copies once instead of
+    twice: #2456;
+  - (f) std/vector growth moves where `move_if_noexcept` requires a
+    copy: #2457.
+  - #1165 commented with the fix above.
+
+- *Tests.* `t7d2a_inplace_element_construction` (42 / 50+: each brace
+  shape, `new T(make())`, `: t(make())`, a by-value argument and
+  placement into bytes record `this` and compare it with the slot;
+  check 63 pins that a glvalue `new T(*this)` is still COPIED),
+  its skipped dynamic twin `t7d2b_inplace_element_construction`, the
+  dump golden `tree_ir/t7d2a_inplace_shapes` (the producer shape of each
+  brace case), and `t7d2a_base_meminit_implicit_copy` checks 56–58
+  (a base reached through a conversion function, the reference-member
+  base, an aggregate base by braces).
+- *Gates* (head vs base 2f0c5e91; a lowering change, so the full list,
+  run on the final binary except where noted):
+  - unit 4218 / 0 / 12 through `cpplet-test` and `run-unit.sh`, plain
+    and STRICT (the one new skip is the T7d-2b twin);
+  - std STRICT 1052 / 0 / 5;
+  - the DYNIMAGE census 0 on the unit corpus, the std corpus (1057)
+    and the own-src `--program` dump;
+  - the ladder: `placeholders=6 concrete=1` on both sides,
+    `ladder-judge.py` with 0 functions gaining a Placeholder and 0 new
+    sites (functions 100 158 → 100 306: the memberwise members of the
+    classes that hold a dynamic one);
+  - the ownership census: every `bad` count identical to the base
+    (MaterializeInit 7, every other kind 0);
+  - on the round's previous binary, which differs from the final one
+    only by inlining the trivial `result_lend` helpers: the ratchet 0;
+    `target-oracle.sh` ok; the sweep 212 / 213 clean, and
+    `named_character_table_data.cpp`, over the 45 s wall, clean alone
+    (50 s); every rung at 42 — p1–p7, parser 284 s, tparser 295 s,
+    scopes 573 s, resolve 580 s, instantiate 595 s, lower 859 s /
+    3.37 GB, driver 1374 s / 4300 MB;
+  - the execute rung on the final binary: 42, 975 s / 3860 MB (base 1104 s / 3828 MB);
+  - callgrind against the base: member-heavy 10.9437 G Ir vs 10.9438 G,
+    container-heavy 21.545 G vs 21.546 G, the virtual-call bench
+    2.509 G vs 2.500 G (unchanged from T7d-2a: its polymorphic copies
+    are calls).
+
+  Mutants: 25, of which 22 are KILLED. The three survivors are
+  equivalent:
+  - A3 (the predicate without its virtual-base arm), as before;
+  - A2 (the predicate without its inherited-virtual arm): a class whose
+    only dynamism is inherited still has a dynamic base, whose
+    synthesized constructors and assignments make its own implicit
+    members non-trivial calls through the same synthesis, and
+    `class_holds_vptr` reaches the base subobject;
+  - A26 (`same_class_prvalue` by the old negative test, so a `*p`
+    glvalue counts as a prvalue): the implicit-copy route then hands
+    the operand to the funnel, which classifies it again and copies a
+    glvalue through the copy constructor, so check 63 still reads the
+    copy. The positive `has_producer` test is kept because it is the
+    executor's own condition, not because a test separates the two.
+
 **T7d-2b — polymorphic classes without virtual bases in bytes** (planned as T7d-2; it builds on T7d-2a above).
 
 - *Predicate.* `class_repr` admits a dynamic class with no virtual base

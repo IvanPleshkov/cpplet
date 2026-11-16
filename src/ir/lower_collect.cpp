@@ -4553,6 +4553,28 @@ bool class_declares_dynamic(const Class* c, int depth) {
     return false;
 }
 
+// #2300 T7d-2a review r1 — a class whose object REPRESENTATION holds a
+// vptr: a dynamic class, or one with a member (or an array of members)
+// that holds one. Its image carries those vptrs, so it is copied and
+// moved memberwise too (each subobject by its own constructor), never by
+// a whole-object image a subobject's constructor then overwrites.
+bool class_holds_vptr(const Class* c, int depth) {
+    if (!c || depth > 64) return false;
+    if (class_declares_dynamic(c, 0)) return true;
+    if (c->ast_back && c->ast_back->keyword_id == KeywordId::Union) return false;
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
+        TypePtr ft = c->fields[i].type;
+        while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+        if (ft && ft->kind == TypeKind::Struct && ft->class_def
+            && ft->class_def != c && class_holds_vptr(ft->class_def, depth + 1))
+            return true;
+    }
+    for (const Class* b : c->bases)
+        if (class_holds_vptr(b, depth + 1)) return true;
+    return false;
+}
+
 void Lowerer::synthesize_implicit_constructors() {
     std::unordered_set<Class*> done;
     std::unordered_set<Class*> visiting;
@@ -4683,6 +4705,7 @@ void Lowerer::synthesize_implicit_constructors() {
         // `InitVPtrs` writes its vptrs), and each assignment a call that
         // never touches them (docs/design/interp-byte-heap.md §3 T7d-2a).
         const bool dynamic = class_declares_dynamic(c, 0);
+        const bool holds_vptr = class_holds_vptr(c, 0);
         // Give a member the same representation a user `= delete` has —
         // a body-less declaration node stamped `is_deleted` — instead of
         // simply not declaring it. That is what makes a USE loud:
@@ -4985,7 +5008,7 @@ void Lowerer::synthesize_implicit_constructors() {
             // `InitVPtrs`), never a copy of the source's. Every slot that
             // gets no constructor call below gets its own store instead
             // (`copy_slot`).
-            const bool memberwise = dynamic && kind != 0 && other_v;
+            const bool memberwise = holds_vptr && kind != 0 && other_v;
             auto copy_slot = [&](std::size_t slot, TypePtr slot_t) {
                 if (!memberwise || !slot_t) return;
                 IrNodePtr rhs;
@@ -5004,16 +5027,11 @@ void Lowerer::synthesize_implicit_constructors() {
                 assign->children.push_back(
                     slot_lvalue(this_v, c, slot, slot_t, *anchor));
                 assign->children.push_back(std::move(rhs));
-                // A class slot with no constructor to call is TRIVIALLY
-                // copyable here: its bitwise image is its copy.
-                TypePtr et = slot_t;
-                while (et && et->kind == TypeKind::Array) et = et->array.elem;
-                if (et && et->kind == TypeKind::Struct && et->class_def)
-                    own_assign_trivial(*assign, et->class_def,
-                                       kind == 2 ? AssignRhsCategory::Rvalue
-                                                 : AssignRhsCategory::Lvalue);
-                else if (slot_t->kind == TypeKind::Array)
-                    assign->trivial_bitwise = kind == 2 ? 2 : 1;
+                // A CONSTRUCTING store (`trivial_bitwise` 0): a class slot
+                // with no constructor to call is initialised by its image,
+                // which is its trivial copy — never an assignment through
+                // the fresh slot (a reference member would be written
+                // through before it is bound, review r1 4a).
                 auto stmt = make_node(IrKind::ExprStmt, *anchor);
                 stmt->children.push_back(std::move(assign));
                 body->children.push_back(std::move(stmt));

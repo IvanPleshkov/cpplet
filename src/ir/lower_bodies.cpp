@@ -604,7 +604,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         assign->type = bt;
         assign->children.push_back(std::move(deref));
         assign->children.push_back(std::move(rd));
-        own_assign_trivial(*assign, base, AssignRhsCategory::Lvalue);
+        // A CONSTRUCTING store (`trivial_bitwise` 0), not an assignment:
+        // the base is initialised by the image, so a reference member is
+        // bound, never written through (review r1 4a).
         auto stmt = make_node(IrKind::ExprStmt, src);
         stmt->children.push_back(std::move(assign));
         into.children.push_back(std::move(stmt));
@@ -1166,6 +1168,27 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         std::vector<TypePtr>   arg_types;
         std::vector<const Node*> arg_asts;
         const Node* src_for_call = mem_init ? mem_init : &mem_init_list;
+        // #2300 T7d-2a review r1 (4a) — `: B{x, y}` on an AGGREGATE base
+        // is list-initialisation of the base subobject ([class.base.init]
+        // /7, [dcl.init.list]/3): the member route's two legs — a
+        // constructor the list selects (a copy from one same-class
+        // element), else the positional aggregate stores. It was DROPPED
+        // (no constructor to call), and a reference member stayed unbound.
+        if (mem_init && mem_init->children.size() >= 2 && mem_init->children[1]
+            && mem_init->children[1]->kind == NodeKind::InitList
+            && !mem_init->children[1]->children.empty() && base->is_aggregate()
+            && base_stamp_slot != SIZE_MAX) {
+            auto addr = build_base_addr(base, base_stamp_slot, *src_for_call);
+            auto blv = make_node(IrKind::UnaryOp, *src_for_call);
+            blv->un_op = UnOp::Deref;
+            blv->type = module_->types.struct_of(base);
+            blv->children.push_back(std::move(addr));
+            if (emit_member_ctor_call(*block, base, *blv, *mem_init->children[1]))
+                continue;
+            if (emit_class_aggregate_assigns(*block, base, *blv,
+                                             *mem_init->children[1]))
+                continue;
+        }
         if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
             continue;
         }
@@ -1790,6 +1813,17 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 addr->children.push_back(std::move(fa));
                 return addr;
             };
+            // #1165 / #2300 T7d-2a review r1 — `: t(make())`: a same-class
+            // PRVALUE initialises the member directly ([dcl.init]/17.6.1;
+            // a member is not a potentially-overlapping subobject unless
+            // `[[no_unique_address]]`), so no copy / move constructor
+            // runs. The constructing store below hands the prvalue to the
+            // member, and the executor lends the member to its producer.
+            if (same_class_prvalue(arg_irs, field_cls)
+                && !(fi < cls->fields.size() && cls->fields[fi].no_unique_address)) {
+                fctor = nullptr;
+                fctor_is_freshly_instantiated = false;
+            }
             if (callable_select::ctor_has_runtime_body(fctor)
                 || fctor_is_freshly_instantiated) {
                 auto call = make_node(IrKind::Call, *c);

@@ -11,6 +11,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/callable_select.h"
 #include "ir/ir.h"
+#include "ir/result_lend.h"
 #include "ir/require_typed.h"
 #include "ir/use_units.h"
 #include "parser/ast.h"
@@ -48,6 +49,9 @@ namespace detail {
 // #2300 T7d-2a — a dynamic class (a virtual function, own or inherited,
 // or a virtual base): lower_collect.cpp.
 bool class_declares_dynamic(const Class* c, int depth = 0);
+// A dynamic class, or one holding a dynamic member (array elements
+// included): its image carries vptrs.
+bool class_holds_vptr(const Class* c, int depth = 0);
 
 // `tree_has_dependent_name_ref` — "any descendant NameRef still
 // denotes a template parameter". Used by the class-scope alias-chase
@@ -2533,6 +2537,22 @@ private:
     // calls: a materialised zero-argument one, else a constructor
     // TEMPLATE instantiated with an empty argument list
     // (`template<class... A> T(A&&...)`). Null when neither exists.
+    // #2300 T7d-2a review r1 — is the ONE initializer in `args` a PRVALUE
+    // of class `cls` itself (a by-value call, a temporary the funnel reads
+    // out), whose result object [dcl.init]/17.6.1 makes the object being
+    // initialised? An lvalue or an xvalue (a reference-typed operand) is
+    // not.
+    // Asked POSITIVELY — the initializer has a producer whose result
+    // object the destination is (`result_lend::has_producer`, the one
+    // predicate the executor's lends ask): a dereference `*p`, a member
+    // or any other glvalue is not one.
+    static bool same_class_prvalue(const std::vector<IrNodePtr>& args,
+                                   const Class* cls) {
+        if (args.size() != 1 || !args[0] || !args[0]->type) return false;
+        const IrNode& a = *args[0];
+        return a.type->kind == TypeKind::Struct && a.type->class_def == cls
+            && result_lend::has_producer(&a, a.type);
+    }
     Function* default_ctor_or_template(Class* cls, const Node& loc_src) {
         if (Function* f = pick_constructor(cls, std::size_t{0})) return f;
         // #2300 T7d-2a — a constructor every parameter of which has a

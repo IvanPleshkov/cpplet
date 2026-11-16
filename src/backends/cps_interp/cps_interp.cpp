@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "backends/interp_ops.h"
+#include "ir/result_lend.h"
 #include "backends/cps_interp/guest_memory.h"
 #include "semantics/coroutine_frame_layout.h"
 #if !defined(__cpplet__)
@@ -417,14 +418,13 @@ void assign_in_place(Value& dst, Value&& src) {
 // the class holds into its own storage (`std::variant`'s `__active_`)
 // still names them.
 bool is_assignment_store(const IrNode& assign) {
-    return assign.trivial_bitwise == 1 || assign.trivial_bitwise == 2
-        || assign.trivial_bitwise == 4 || assign.trivial_bitwise == 5;
+    return ir::result_lend::is_assignment_store(assign);
 }
 // #2097 / #2264 — is this `Assign` the store a class placement new
 // `::new (p) T(x)` / `::new (p) T{…}` builds its object with? ir.h
 // `trivial_bitwise` 3 is stamped on exactly those (lower_call.cpp).
 bool is_placement_store(const IrNode& assign) {
-    return assign.trivial_bitwise == 3;
+    return ir::result_lend::is_placement_store(assign);
 }
 // #2097 / #2264 — where a placement new's store parks cells it must not
 // free. `by_cell`: the list a placement of ANOTHER shape displaced from
@@ -4956,18 +4956,10 @@ private:
 
     // --- Construct (class/array prvalue) ---
     static std::size_t construct_arg_count(const IrNode& n) {
-        std::size_t k = 0;
-        for (auto& c : n.children) if (c) ++k;
-        return k;
+        return ir::result_lend::construct_arg_count(n);
     }
     static const IrNode* construct_arg(const IrNode& n, std::size_t k) {
-        std::size_t seen = 0;
-        for (auto& c : n.children) {
-            if (!c) continue;
-            if (seen == k) return c.get();
-            ++seen;
-        }
-        return nullptr;
+        return ir::result_lend::construct_arg(n, k);
     }
     // Once all child rvalues are collected, either run the ctor (ctor-init)
     // or assemble the aggregate ValueList directly.
@@ -5222,26 +5214,7 @@ private:
     // #667 positional list of bases then own members, or the own members
     // alone; a union is one element) — `-1` for a child no slot takes.
     static std::vector<int> aggregate_child_slots(const IrNode& n) {
-        std::vector<int> out;
-        const Class* cls = n.class_ref;
-        const std::size_t kids = construct_arg_count(n);
-        if (!cls) {
-            for (std::size_t k = 0; k < kids; ++k) out.push_back(static_cast<int>(k));
-            return out;
-        }
-        std::vector<std::size_t> order;
-        const auto own = [&](std::size_t i) {
-            return i < cls->field_origin.size() && cls->field_origin[i] == cls;
-        };
-        if (n.construct_covers_bases)
-            for (std::size_t i = 0; i < cls->fields.size(); ++i)
-                if (i < cls->field_origin.size() && cls->field_origin[i] != cls)
-                    order.push_back(i);
-        for (std::size_t i = 0; i < cls->fields.size(); ++i)
-            if (own(i) && !cls->is_union_shadow_slot(i)) order.push_back(i);
-        for (std::size_t k = 0; k < kids; ++k)
-            out.push_back(k < order.size() ? static_cast<int>(order[k]) : -1);
-        return out;
+        return ir::result_lend::aggregate_child_slots(n);
     }
     // The destination `collect_aggregate_lends` lent the aggregate
     // `Construct` `n` evaluating now, if any.
@@ -5281,82 +5254,13 @@ private:
     }
     // Does `e` have a producer `collect_lends` would lend to?
     static bool has_producer(const IrNode* e, TypePtr dt) {
-        while (e) {
-            if (e->kind == IrKind::LValueToRValue && e->children.size() == 1) {
-                const IrNode* c = e->children[0].get();
-                if (c && c->kind == IrKind::VarRef && c->var_ref
-                    && c->var_ref->relocated_by_read)
-                    return c->var_ref->type == dt;
-                if (c && (c->kind == IrKind::Call || c->kind == IrKind::VirtualCall)) {
-                    e = c;
-                    continue;
-                }
-                return false;
-            }
-            if ((e->kind == IrKind::ExprBlock || e->kind == IrKind::Block)
-                && !e->children.empty()) {
-                e = e->children.back().get();
-                continue;
-            }
-            if (e->kind == IrKind::Ternary && e->children.size() >= 3)
-                return has_producer(e->children[1].get(), dt)
-                       || has_producer(e->children[2].get(), dt);
-            if (e->kind == IrKind::Call || e->kind == IrKind::VirtualCall)
-                return e->type == dt;
-            if (e->kind == IrKind::Construct && !e->callee && e->type == dt) {
-                const std::vector<int> slots = aggregate_child_slots(*e);
-                for (std::size_t k = 0; k < slots.size(); ++k) {
-                    if (slots[k] < 0) continue;
-                    TypePtr ft = nullptr;
-                    if (dt->kind == TypeKind::Array) ft = dt->array.elem;
-                    else if (e->class_ref
-                             && static_cast<std::size_t>(slots[k]) < e->class_ref->fields.size())
-                        ft = e->class_ref->fields[static_cast<std::size_t>(slots[k])].type;
-                    if (ft && has_producer(construct_arg(*e, k), ft)) return true;
-                }
-                // A member the list leaves to its default member
-                // initializer (`assemble_construct`'s own_init) is a
-                // producer's result object too.
-                if (const Class* c = e->class_ref) {
-                    std::vector<bool> taken(c->fields.size(), false);
-                    for (int sl : slots)
-                        if (sl >= 0 && static_cast<std::size_t>(sl) < taken.size())
-                            taken[static_cast<std::size_t>(sl)] = true;
-                    for (std::size_t i = 0; i < c->fields.size(); ++i) {
-                        if (taken[i] || i >= c->field_init_ir.size() || !c->field_init_ir[i]
-                            || i >= c->field_origin.size() || c->field_origin[i] != c)
-                            continue;
-                        if (has_producer(c->field_init_ir[i].get(), c->fields[i].type))
-                            return true;
-                    }
-                }
-                return false;
-            }
-            return e->kind == IrKind::Construct && e->callee && e->var_ref
-                   && e->var_ref->relocated_by_read && e->var_ref->type == dt;
-        }
-        return false;
+        return ir::result_lend::has_producer(e, dt);
     }
     // A place expression whose evaluation has no side effect (no call, no
     // store, no allocation): evaluating it before the initializer is
     // unobservable.
     static bool pure_place(const IrNode& n) {
-        switch (n.kind) {
-            case IrKind::Call: case IrKind::VirtualCall: case IrKind::Assign:
-            case IrKind::ZeroFill: case IrKind::New: case IrKind::Delete:
-            case IrKind::Construct: case IrKind::Materialize: case IrKind::Throw:
-                return false;
-            case IrKind::UnaryOp:
-                if (n.un_op == UnOp::PreInc || n.un_op == UnOp::PreDec
-                    || n.un_op == UnOp::PostInc || n.un_op == UnOp::PostDec)
-                    return false;
-                break;
-            default:
-                break;
-        }
-        for (const auto& c : n.children)
-            if (c && !pure_place(*c)) return false;
-        return true;
+        return ir::result_lend::pure_place(n);
     }
     // The slot `v` of this activation is the result object at `dst`.
     void lend_slot(const Variable* v, GuestAddr dst, TypePtr dt) {

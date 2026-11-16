@@ -6,6 +6,10 @@
 // subobject: P's copy is trivial. This holds from a derived argument,
 // for a move (`: P(static_cast<P&&>(o))`), through a virtual base, and
 // from an unrelated class through its conversion function `operator P()`.
+// The copy is a CONSTRUCTING store, so a base whose only member is a
+// reference is bound, never assigned through (review r1 4a). Aggregate
+// initialisation of an aggregate base (`: Rf{x}`, `: Pt{3, 4}`) was
+// dropped as well.
 // A dynamic base has a real copy constructor since #2300 T7d-2a and is
 // called. Returns 42; a failing check returns its number (50 upward).
 // g++ and clang agree at -m64 and -m32.
@@ -17,6 +21,10 @@ struct S : P { S() {} explicit S(const Q& q) : P(q) {} };   // from a derived
 struct V : virtual P { V() {} V(const V& o) : P(o) {} };
 struct Z { operator P() const { P p; p.a = 3; p.b = 4; return p; } };
 struct W : P { explicit W(const Z& z) : P(z) {} };   // through operator P()
+struct Rf { int& r; };
+struct WithRef : Rf { WithRef(int& x) : Rf{x} {} WithRef(const WithRef& o) : Rf(o) {} };
+struct Pt { int x; int y; };
+struct Pd : Pt { Pd() : Pt{3, 4} {} };              // an aggregate base by braces
 struct A { virtual int f() const { return 1; } long x = 0; };
 struct D : A { D() {} D(const D& o) : A(o), y(o.y) {} long y = 0; };
 int main() {
@@ -40,5 +48,11 @@ int main() {
     Z zz;
     W ww(zz);
     if (ww.a != 3 || ww.b != 4) return 56;
+    int rx = 12;
+    WithRef wr(rx);
+    WithRef wr2 = wr;                  // a base holding only a reference
+    if (&wr.r != &rx || &wr2.r != &rx) return 57;
+    Pd pd;
+    if (pd.x != 3 || pd.y != 4) return 58;
     return 42;
 }

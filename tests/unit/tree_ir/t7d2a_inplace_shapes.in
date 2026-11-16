@@ -1,0 +1,42 @@
+// #2300 T7d-2a review r1: the construction shapes of a DYNAMIC class that
+// are not a constructor call of their own: an aggregate member, an array
+// element, a nested braced member, a structured binding's source, a
+// template aggregate, `new T(make())` and `: t(make())` (#1165); placement
+// new from a prvalue is in the behavioural tests (it needs <new>). Each must be a constructing store whose
+// initializer has a PRODUCER: a `Construct` into a slot the funnel reads
+// out, or a by-value `Call`. The executor builds that producer's result
+// object AT the destination (src/ir/result_lend.h,
+// `assign_builds_in_place`, `has_producer`). From T7d-2b on this happens
+// in bytes; until then a dynamic class is a host cell and the object is
+// relocated (t7d2b_inplace_element_construction is skipped on that).
+// This golden pins the producer shape. Run over this file,
+// `CPPLET_DBG_DYNIMAGE=1` reads 0: the dyncensus gate checks that,
+// because a golden cannot set an environment variable.
+struct D {
+    int v = 0;
+    D() {}
+    D(int x) : v(x) {}
+    D(const D& o) : v(o.v) {}
+    virtual int f() const { return v; }
+    virtual ~D() {}
+};
+struct Agg { int a; D d; };
+template <class T> struct Box { T t; };
+D make(int v) { return D(v); }
+struct Holder { D d; Holder() : d(make(5)) {} };
+int main() {
+    D src(3);
+    Agg a{1, src};
+    Agg b{2, D(4)};
+    D arr[2] = {src, D(5)};
+    Box<D[2]> bx{{src, D(7)}};
+    struct Pr { D x; D y; } pr{src, D(8)};
+    auto [px, py] = pr;
+    Box<D> tb{src};
+    D* q = new D(make(10));
+    Holder h;
+    int r = a.d.f() + b.d.f() + arr[1].f() + bx.t[1].f() + py.f() + tb.t.f()
+          + q->f() + h.d.f();
+    delete q;
+    return r;
+}

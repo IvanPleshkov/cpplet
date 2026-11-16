@@ -646,21 +646,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ctor && callable_select::is_explicitly_defaulted(ctor)
                 && !callable_select::ctor_has_runtime_body(ctor);
             // #2300 T7d-2a — a same-class PRVALUE initializer `::new (p)
-            // T(make())` is the object at `p` ([dcl.init]/17.6.1):
-            // no copy / move constructor runs, so an IMPLICIT one this
-            // lowering synthesized (every dynamic class has them) must not
-            // be picked for it — the implicit-copy route's funnel elides
-            // the prvalue into the storage, as it did when no such
-            // Function existed.
-            const bool elide_prvalue_into_implicit =
-                ctor && ctor->implicitly_declared && arg_irs.size() == 1
-                && arg_irs[0] && arg_irs[0]->type
-                && arg_irs[0]->type->kind == TypeKind::Struct
-                && arg_irs[0]->type->class_def == cls
-                && arg_irs[0]->kind != IrKind::LValueToRValue
-                && !is_lvalue_kind(arg_irs[0]->kind);
-            if (ok && (!ctor || ctor_is_bitwise_default
-                       || elide_prvalue_into_implicit)
+            // T(make())` is the object at `p` ([dcl.init]/17.6.1): NO copy
+            // or move constructor runs — an implicit one this lowering
+            // synthesized (every dynamic class has them) as little as a
+            // user-written one. The implicit-copy route's funnel elides
+            // the prvalue into the storage (the executor lends the
+            // storage to its producer).
+            const bool elide_prvalue = ctor && same_class_prvalue(arg_irs, cls);
+            if (ok && (!ctor || ctor_is_bitwise_default || elide_prvalue)
                 && arg_irs.size() == 1) {
                 TypePtr arg_t = arg_types[0];
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
@@ -1348,7 +1341,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             const bool ctor_is_bitwise_default =
                 ctor && callable_select::is_explicitly_defaulted(ctor)
                 && !callable_select::ctor_has_runtime_body(ctor);
-            if ((!ctor || ctor_is_bitwise_default) && ok
+            // #2300 T7d-2a review r1 — `new T(make())`: the same-class
+            // prvalue IS the new object ([dcl.init]/17.6.1), no move
+            // constructor runs (see the placement twin).
+            const bool elide_prvalue = ctor && same_class_prvalue(arg_irs, cls);
+            if ((!ctor || ctor_is_bitwise_default || elide_prvalue) && ok
                 && arg_irs.size() == 1) {
                 TypePtr arg_t = arg_types[0];
                 if (arg_t && arg_t->kind == TypeKind::Reference) {

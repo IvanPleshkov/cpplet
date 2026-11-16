@@ -1,0 +1,75 @@
+// #2300 T7d-2b: the DYNAMIC twin of t7d2a_inplace_element_construction.
+// Brace initialisation, `new T(make())`, `: t(make())`, placement new and a
+// by-value parameter from a prvalue build each object of a polymorphic class IN PLACE: its
+// constructor runs with `this` = the element's own address, and no move
+// runs. T7d-2a's lowering hands each element its producer (the IR is the
+// one the byte twin runs in place). The executor lends a destination only
+// in BYTES, and a polymorphic class is a host cell until T7d-2b, so here
+// the object is built in a slot of its own and relocated. Skipped on
+// #2300 until T7d-2b. Returns 42; a failing check returns its number (50
+// upward). g++ and clang agree at -m64 and -m32.
+#include <initializer_list>
+#include <new>
+static const void* born = nullptr;
+static int copies = 0, moves = 0;
+struct E {
+    int v = 0;
+    E() { born = this; }
+    E(int x) : v(x) { born = this; }
+    E(const E& o) : v(o.v) { born = this; ++copies; }
+    E(E&& o) : v(o.v) { born = this; ++moves; }
+    virtual int f() const { return v; }
+    virtual ~E() {}
+};
+struct Agg { int a; E e; };
+template <class T> struct Box { T t; };
+E make(int v) { return E(v); }
+struct Holder { E e; Holder() : e(make(5)) {} };
+int take(E e) { return born == &e ? e.f() : -1; }   // by value from a prvalue
+const void* first_backing = nullptr;
+int sum(std::initializer_list<E> il) {
+    first_backing = il.begin();
+    int s = 0;
+    for (const E& x : il) s += x.f();
+    return s;
+}
+int main() {
+    E src(3);
+    copies = moves = 0;
+    Agg a{1, src};
+    if (born != &a.e || a.e.f() != 3 || copies != 1) return 50;
+    Agg b{2, E(4)};
+    if (born != &b.e || b.e.f() != 4 || moves != 0) return 51;
+    E arr[2] = {src, E(5)};
+    if (born != &arr[1] || arr[1].f() != 5) return 52;
+    E arr2[2] = {E(6), src};
+    if (born != &arr2[1] || arr2[1].f() != 3) return 53;
+    Box<E[2]> bx{{src, E(7)}};
+    if (born != &bx.t[1] || bx.t[1].f() != 7) return 54;
+    if (sum({src, E(6)}) != 9 || born != static_cast<const E*>(first_backing) + 1) return 55;
+    struct Pr { E x; E y; } pr{src, E(8)};
+    if (born != &pr.y) return 56;
+    auto [px, py] = pr;
+    if (py.f() != 8 || px.f() != 3) return 57;
+    Box<E> tb{src};
+    if (born != &tb.t || tb.t.f() != 3) return 58;
+    copies = moves = 0;
+    E* q = new E(make(10));
+    if (born != q || moves != 0 || copies != 0) return 59;
+    delete q;
+    Holder h;
+    if (born != &h.e || moves != 0) return 60;
+    alignas(E) unsigned char buf[sizeof(E)];
+    E* p = ::new (buf) E(make(9));
+    if (born != p || moves != 0 || p->f() != 9) return 61;
+    p->~E();
+    copies = moves = 0;
+    if (take(make(7)) != 7 || copies + moves != 0) return 62;
+    // a glvalue `*ep` is NOT a prvalue: `new E(*ep)` copy-constructs
+    E* ep = &src;
+    copies = moves = 0;
+    E* nq = new E(*ep);
+    if (copies != 1 || nq->f() != 3 || born != nq) return 63;
+    delete nq;
+    return 42;
+}
