@@ -2854,6 +2854,78 @@ by location. Two are new:
   looks for is always a pointer's target or a call's receiver, and a
   host-cell pointer to a dynamic class names the whole object.
 
+**T7d-1 review round 5 (2026-11-16).** Landable, with one should-fix,
+fixed here:
+
+- *A class with a repeated polymorphic base, placed into byte storage,
+  trapped at its offset-0 subobject* (r5b_k `callA(static_cast<B1&>
+  (*pd))`, r5b_l `B1* b1 = pd; A* a = b1;`, r5b_c with DX; the base and
+  g++ return 42). A placed class object is an overlay cell, and a pointer
+  to it is a byte address. When the address became the cell
+  (`cellify_this`), the anchor was rebuilt at the cell with no class, and
+  a zero-offset relabel has no `Convert` to re-prove it. The fix: an
+  address is exact, and two subobjects of one non-empty class never share
+  one, so an address of static type `T` proves the `T` subobject at its
+  offset (`address_class`; `cellify_this` and `place_of_ptr` carry it).
+- *The same path hid an older, silent bug (base and head alike).* An
+  address INSIDE a placed object, such as its `B2` subobject at `pd + 16`,
+  found no overlay starting there, so it INSTALLED a fresh `B2` overlay.
+  That ended the complete object: [basic.life]/1.5 storage reuse, applied
+  to a mere view. The call then reached `B2`'s own `f` instead of the
+  complete object's override (a `DY : B1, B2` that overrides `f`: 1 where
+  g++ says 9), and the controls r5b_m and r5b_b returned 42 only because
+  `B2` does not override. Now an address that is a base subobject of the
+  overlay whose storage contains it names that overlay's cell at that
+  offset (`GuestMemory::overlay_containing`, `overlay_cell`).
+- Test: `t7d1_virtual_member_pointer_placed_objects` (22 checks; the base
+  fails at 52). It covers r5b_k, r5b_l and r5b_c; member calls on each
+  subobject, virtual and not; calls through pointers to member functions,
+  where the address itself becomes `this`; storage reuse (DD, then DX in
+  the same buffer); the interior `B2` address of a placed `DY` (virtual
+  call, member pointer call, member read and write); and a
+  buffer that is a member of another object, a `std::byte` array,
+  `aligned_storage<>::type`, a heap `unsigned char[]`, `std::construct_at` and
+  `std::launder`. Every r5b_* probe returns 42.
+- The member-buffer variant met #2437: in a class member's bound (and in
+  a namespace-scope `constexpr`), `sizeof` of a polymorphic class folds
+  without its vptr, so `unsigned char raw[sizeof(DD)]` is 24 bytes, not
+  40. A placement then overlaps the next local and traps loudly. #2437 is
+  commented with these non-template shapes; the test sizes that buffer
+  generously and cites #2437 at the site. `std::aligned_storage_t<sizeof(
+  DD), alignof(DD)>` lowered untyped (STRICT rejects it): filed as #2452
+  (an `alignof` / `sizeof` argument or default for an alias-typed
+  non-type parameter; pre-existing). The test passes the arguments
+  through local constants and cites #2452.
+
+Gates of round 5 (interpreter only: `cps_interp.cpp`, `guest_memory.{h,cpp}`):
+unit 4209 / 0 / 11 through `cpplet-test` and `run-unit.sh` plain. Under
+STRICT, both runners rejected the first version of the new test only
+(`aligned_storage_t`, #2452); the test was changed and the changed file
+passes in all four modes. The full std STRICT run 1052 / 0 / 5;
+`target-oracle.sh` ok; the execute rung 42 in 1048 s / 3828 MB (round 4:
+1045 s / 3835 MB; the base 1040 s / 3789 MB). Callgrind: member-heavy
+10.95 G Ir, container-heavy 21.55 G, the virtual-call bench 2.500 G
+(round 4: 10.94 / 21.54 / 2.500; the base 10.82 / 21.52 / 2.460).
+
+The probes: every r5b_* matches g++ but r5b_o, which is #2437's member
+buffer. r5c_3 (a `std::variant<DD>` storage field) and r5d check 54 (the
+relational order of cell pointers, #2451) are pre-existing: the base
+gives the same answer.
+
+Mutants: 76. 68 are killed and 8 are documented equivalents. The new
+ones are:
+- R43: an interior address installs a fresh overlay;
+- R44: `cellify_this` keeps no offset. It survived its first run and
+  drove the pointer-to-member-function checks 70 and 71, the one path
+  where the address itself becomes `this`;
+- R45: an address proves no class in `cellify_this`;
+- R46: an address proves no class in `place_of_ptr`;
+- E9 (new): `overlay_cell` taking any interior offset for the containing
+  object. A byte address inside a placed object arises only from a base
+  `Convert` on its address: its bytes trap when viewed as bytes, and an
+  element of a placed array is its own overlay. The subobject check is a
+  guard.
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;

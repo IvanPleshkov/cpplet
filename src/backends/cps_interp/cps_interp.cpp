@@ -6008,9 +6008,33 @@ private:
     // overlay — a class is not bytes until T7c). An address with none
     // gets inert storage of the class: the implicit-lifetime object
     // [intro.object]/10 lets an access through a cast pointer name.
-    Value* overlay_cell(GuestAddr g, TypePtr t) {
+    // #2300 T7d-1 review r5 — `inner`, when asked: the offset of `g` in
+    // the returned cell's object. A `t` object at `g` that is a BASE
+    // subobject of the class object whose storage contains `g` (a placed
+    // `D`'s `B2` at `new (buf) D` + 16) is that object's cell at that
+    // offset — installing a fresh `t` overlay there would end the
+    // complete object ([basic.life]/1.5 is storage REUSE, not a view).
+    Value* overlay_cell(GuestAddr g, TypePtr t, std::int64_t* inner = nullptr) {
         const FailFn& fail = boom_fail();
+        if (inner) *inner = 0;
         if (Value* c = gmem().overlay_find(g, fail)) return c;
+        std::uint64_t in = 0;
+        if (Value* c = gmem().overlay_containing(g, in)) {
+            const Class* oc = c->type && c->type->kind == TypeKind::Struct
+                                  ? c->type->class_def : nullptr;
+            const Class* tc = t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+            if (oc && tc) {
+                std::vector<SubobjectAt> cands;
+                std::vector<std::int64_t> path;
+                bool ok = true;
+                collect_subobjects(oc, 0, oc, tc, path, cands, ok);
+                for (const SubobjectAt& sa : cands)
+                    if (ok && sa.off == static_cast<std::int64_t>(in)) {
+                        if (inner) *inner = static_cast<std::int64_t>(in);
+                        return c;
+                    }
+            }
+        }
         if (!t || t->kind == TypeKind::Void || t->kind == TypeKind::Function)
             boom("access through a byte address with no object type");
         return gmem().overlay_install(g, t, default_value_m(t, NsdmiMode::None),
@@ -6042,8 +6066,10 @@ private:
                 boom("a " + render_type_or_unknown(t)
                      + " in byte storage is not supported before T7c");
             }
-            Value* cell = overlay_cell(*g, t);
-            out = Place{cell, cell, 0};
+            std::int64_t in = 0;
+            Value* cell = overlay_cell(*g, t, &in);
+            out = Place{cell, cell, in};
+            out.cls = address_class(t);
             return true;
         }
         return false;
@@ -6068,12 +6094,24 @@ private:
     void cellify_this(Value& tv) {
         if (!is_gptr(tv)) return;
         if (byte_repr(pointee_of(tv.type))) return;
-        Value* cell = cell_target(tv, pointee_of(tv.type));
+        TypePtr pe = pointee_of(tv.type);
+        std::int64_t in = 0;
+        Value* cell = overlay_cell(std::get<GuestAddr>(tv.payload), pe, &in);
         Value out;
         out.type = tv.type;
         out.payload = cell;
-        out.set_ptr_meta(nullptr, 0, cell, 0);
+        out.set_ptr_meta(nullptr, 0, cell, in, address_class(pe));
         tv = out;
+    }
+    // #2300 T7d-1 review r5 — the class a byte ADDRESS of static type `t`
+    // proves: an address is exact, and two subobjects of one non-empty
+    // class never share one, so a `t` object there is the `t` subobject
+    // at that offset (`anchored_offset`). Dynamic classes only.
+    static const Class* address_class(TypePtr t) {
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t || t->kind != TypeKind::Struct || !t->class_def) return nullptr;
+        const Class* c = t->class_def;
+        return c->layout.record.valid && c->layout.record.vptr_offset >= 0 ? c : nullptr;
     }
     // A whole object of byte-representable type `t` (a scalar or an
     // array of scalars) read from / written to guest memory. An array

@@ -1363,6 +1363,19 @@ Value* GuestMemory::overlay_find(GuestAddr at, const FailFn& fail) {
     return it == overlays_.end() ? nullptr : it->second.cell.get();
 }
 
+Value* GuestMemory::overlay_containing(GuestAddr at, std::uint64_t& inner) {
+    mem::Block* b = block_for(at);
+    if (!b || !b->overlays) return nullptr;
+    const std::uint64_t off = at.addr - b->base;
+    auto it = overlays_.upper_bound(std::make_pair(b->id, off));
+    if (it == overlays_.begin()) return nullptr;
+    --it;
+    if (it->first.first != b->id || off >= it->first.second + it->second.size)
+        return nullptr;
+    inner = off - it->first.second;
+    return it->second.cell.get();
+}
+
 Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
                                     const FailFn& fail) {
     // #2300 T7c-2c — the bridge is NARROWED to the classes still held as

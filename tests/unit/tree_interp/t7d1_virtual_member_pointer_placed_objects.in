@@ -1,0 +1,108 @@
+// #2300 T7d-1 review r5: a class with a REPEATED polymorphic base, placed
+// into byte storage (`new (buf) DD`), called through a virtual member
+// pointer. The placed object is an overlay cell at the buffer's address;
+// a pointer to it is a byte ADDRESS, and when it becomes the cell
+// (`cellify_this`, `place_of_ptr`) that address now records its exact
+// offset in the object and the class it is an address of
+// (`address_class`). Before, the offset-0 subobject trapped as "2 A
+// subobjects" (r5b_k, r5b_l, r5b_c). Also, an address INSIDE a placed
+// object (its B2 subobject, `pd` + 16) used to install a fresh B2 overlay
+// there, which ended the complete object ([basic.life]/1.5 is storage
+// reuse, not a view); now it names the placed object's cell at that
+// offset (`overlay_containing`). The storage forms are: a local `unsigned
+// char` buffer, a buffer that is a member of another object, a
+// `std::byte` array, `aligned_storage<>::type`, a heap `unsigned char[]`, and
+// `std::construct_at` / `std::launder`, plus storage reuse (DD, then DX in
+// the same buffer). Returns 42; a failing check returns its number (50
+// upward). g++ and clang agree at -m64 and -m32.
+#include <cstddef>
+#include <memory>
+#include <new>
+#include <type_traits>
+struct A { virtual int f() { return 1; } long a = 0;
+           int callf() { return (this->*(&A::f))(); }
+           virtual int vcallf() { return (this->*(&A::f))(); } };
+struct B1 : A { int f() override { return 5; } };
+struct B2 : A { long pad = 0; };
+struct DD : B1, B2 {};
+struct B2x : A { long pad = 0; int f() override { return 7; } };
+struct DX : B1, B2x {};
+struct DY : B1, B2 { int f() override { return 9; } long y = 3; };
+// The member buffer's bound is not `sizeof(DD)`: #2437 folds a
+// polymorphic class's sizeof without its vptr in a class member's bound,
+// which makes the buffer too small (revert to `sizeof(DD)` when #2437
+// closes).
+struct Holder { long h; alignas(DD) unsigned char raw[4 * sizeof(void*) + 4 * sizeof(long)]; };
+int callA(A& a) { return (a.*(&A::f))(); }
+template <class S, class T> int both(T* p) {
+    return callA(static_cast<B1&>(*p)) * 10 + callA(static_cast<A&>(static_cast<S&>(*p)));
+}
+int main() {
+    alignas(DD) unsigned char buf[sizeof(DD) > sizeof(DX) ? sizeof(DD) : sizeof(DX)];
+    // r5b_k / r5b_l / r5b_c
+    DD* pd = new (buf) DD;
+    if (callA(static_cast<B1&>(*pd)) != 5) return 50;
+    B1* b1 = pd;
+    A* a1 = b1;
+    if ((a1->*(&A::f))() != 5) return 51;
+    if (callA(static_cast<B2&>(*pd)) != 1) return 52;
+    // a member function on each subobject
+    if (static_cast<B2*>(pd)->callf() != 1) return 66;
+    if (static_cast<B1*>(pd)->callf() != 5) return 67;
+    if (static_cast<B2*>(pd)->vcallf() != 1) return 68;
+    if (static_cast<B1*>(pd)->vcallf() != 5) return 69;
+    // through a pointer to member function the address itself becomes
+    // `this` (`cellify_this`), at its offset in the placed object
+    A* a2 = static_cast<B2*>(pd);
+    int (A::*pcallf)() = &A::callf;
+    if ((a2->*pcallf)() != 1) return 70;
+    B2* pb2 = pd;
+    int (B2::*pcallf2)() = &B2::callf;
+    if ((pb2->*pcallf2)() != 1) return 71;
+    pd->~DD();
+    DX* px = new (buf) DX;   // storage reuse: a different class
+    if (callA(static_cast<B1&>(*px)) != 5) return 53;
+    if (callA(static_cast<B2x&>(*px)) != 7) return 54;
+    px->~DX();
+    // an address inside the placed object: its B2 subobject
+    alignas(DY) unsigned char ybuf[sizeof(DY)];
+    DY* py = new (ybuf) DY;
+    B2* yb2 = py;
+    if (yb2->f() != 9) return 55;
+    if (callA(*yb2) != 9) return 56;
+    if (yb2->pad != 0) return 57;
+    py->y = 4;
+    if (py->y != 4) return 58;
+    if (static_cast<B1*>(py)->f() != 9) return 59;
+    py->~DY();
+    // a buffer that is a member of another object
+    Holder h;
+    DD* hd = new (h.raw) DD;
+    if (both<B2>(hd) != 51) return 60;
+    hd->~DD();
+    // a std::byte array, aligned_storage
+    alignas(DX) std::byte bb[sizeof(DX)];
+    DX* bx = new (bb) DX;
+    if (both<B2x>(bx) != 57) return 61;
+    bx->~DX();
+    // The arguments go through constants: a `sizeof` / `alignof` argument
+    // to `aligned_storage` leaves its type untyped (#2452; spell it
+    // `std::aligned_storage_t<sizeof(DD), alignof(DD)>` when that closes).
+    constexpr std::size_t kSize = sizeof(DD), kAlign = alignof(DD);
+    std::aligned_storage<kSize, kAlign>::type st;
+    DD* sd = new (&st) DD;
+    if (both<B2>(sd) != 51) return 62;
+    sd->~DD();
+    // a heap byte buffer
+    unsigned char* heap = new unsigned char[sizeof(DD)];
+    DD* hp = new (heap) DD;
+    if (both<B2>(hp) != 51) return 63;
+    hp->~DD();
+    delete[] heap;
+    // construct_at, then launder
+    DD* cd = std::construct_at(reinterpret_cast<DD*>(buf));
+    if (both<B2>(cd) != 51) return 64;
+    if (both<B2>(std::launder(reinterpret_cast<DD*>(buf))) != 51) return 65;
+    std::destroy_at(cd);
+    return 42;
+}

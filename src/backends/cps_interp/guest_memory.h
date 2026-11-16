@@ -317,6 +317,10 @@ public:
     // a host cell until classes are bytes: it lives here, keyed by its
     // address, and the bytes it covers trap when accessed as bytes.
     Value* overlay_find(GuestAddr at, const FailFn& fail);
+    // #2300 T7d-1 review r5 — the class object whose storage CONTAINS
+    // `at` (a base subobject's address inside it), with `at`'s offset in
+    // it (`inner`); null when no overlay covers `at`.
+    Value* overlay_containing(GuestAddr at, std::uint64_t& inner);
     // The class object at `at` / held in `cell` ends its lifetime: its
     // destructor starts ([basic.life]/1.4), however `this` arrived (a
     // byte address, or already the overlay cell's pointer: `p->~T()`,
