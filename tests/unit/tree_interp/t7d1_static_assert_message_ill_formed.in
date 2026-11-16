@@ -26,4 +26,8 @@ struct FSz { constexpr const char* data() const { return "x"; } constexpr double
 struct PSz { constexpr const char* data() const { return "x"; } constexpr const char* size() const { return "x"; } };
 static_assert(sizeof(char) == 2, FSz{});   // a converted constant expression: no double
 static_assert(sizeof(char) == 2, PSz{});
+struct ID { constexpr int data() const { return 0; } constexpr int size() const { return 0; } };
+struct NA { int b[2] = {65, 66}; constexpr const int (&data() const)[2] { return b; } constexpr int size() const { return 2; } };
+static_assert(sizeof(char) == 2, ID{});   // an int is no pointer (not even a null one)
+static_assert(sizeof(char) == 2, NA{});   // an int array decays to `const int*`
 int main() { return 42; }

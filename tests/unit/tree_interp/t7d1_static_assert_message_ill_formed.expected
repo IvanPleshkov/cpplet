@@ -4,6 +4,8 @@
 <unknown>:22:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
 <unknown>:27:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Float double)`
 <unknown>:28:1: error: the message of a static_assert must have a size() member function returning an object convertible to `std::size_t` ([dcl.pre]/12); it returns `(Pointer (Int char))`
+<unknown>:31:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Int int)`
+<unknown>:32:1: error: the message of a static_assert must have a data() member function returning an object convertible to `const char*` ([dcl.pre]/12); it returns `(Pointer (Int int))`
 <unknown>:18:1: error: static_assert failed
 <unknown>:19:1: error: static_assert failed
 <unknown>:20:1: error: static_assert failed
@@ -15,3 +17,5 @@
 <unknown>:24:1: error: static_assert failed
 <unknown>:27:1: error: static_assert failed
 <unknown>:28:1: error: static_assert failed
+<unknown>:31:1: error: static_assert failed
+<unknown>:32:1: error: static_assert failed

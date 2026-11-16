@@ -2629,6 +2629,28 @@ blocking findings, both fixed:
   #2442 commented (`std::cout << !pg`: the explicit `basic_ios::operator
   bool` with the built-in shift).
 
+Gates of round 2 (code at 979571d5 + the test edit after it, base
+ea63361f, unmoved; the round touches the lowering, so nothing is scoped):
+unit 4201 passed / 0 failed / 11 skipped through `cpplet-test` plain and
+STRICT and `run-unit.sh` plain and STRICT; std STRICT 1052 / 0 / 5;
+`target-oracle.sh` ok (468 compilations of 94 corpus files, 968 runs); the
+sweep 212 / 213, `named_character_table_data.cpp` over the 45 s wall and
+clean alone (48 s); the ratchet 0; the census's `bad` counts identical to
+the base (MaterializeInit 7, every other kind 0); the ladder rc 0
+`placeholders=6 concrete=1`, `ladder-judge.py` rc 0 with no gain and no
+new site; every rung at 42 — p1–p7, parser 292 s, tparser 293 s, scopes
+586 s, resolve 586 s, instantiate 574 s, lower 848 s / 3.34 GB; side by
+side with the base: execute 975 s / 3821 MB vs 933 s / 3789 MB, driver
+1385 s / 4266 MB vs 1338 s / 4199 MB. Callgrind: member-heavy 10.77 G Ir vs
+10.82 G, container-heavy 21.507 G vs 21.507 G, the virtual-call bench
+2.471 G vs 2.460 G. Mutants: 50, of which 48 non-equivalent all KILLED —
+R13–R22 over the round's code with the earlier ones that still apply; R20
+(an integer `data()` accepted) survived its first run and drove the `ID` /
+`NA` cases of `t7d1_static_assert_message_ill_formed`. Two documented
+equivalents: E2 (round 1) and E3 — the check's array arm: the builtin's
+array argument is decayed by the lowering before the check (a `const char
+(&)[N]` `data()` arrives as `const char*`), so the arm is a guard only.
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;
