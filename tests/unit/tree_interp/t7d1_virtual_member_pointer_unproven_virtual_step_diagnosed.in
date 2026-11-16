@@ -1,0 +1,22 @@
+// #2300 T7d-1 review r3 — a step through a virtual base from a pointer
+// whose #645 anchor proves no subobject (a `new R`): the executor cannot
+// follow it, so the anchor is dropped; a later anchor rebuilt from a place
+// names the whole cell at offset 0 with NO class, and Y2's A sits there.
+// Read as "the complete object", it would resolve to Y2's override (3) —
+// the review's r3f, silently. g++ / clang: Y1's (2), 42. The executor
+// never guesses: it traps naming the ambiguity.
+struct A { virtual int f() { return 1; } long a = 0; };
+struct X : A { int f() override { return 2; } };
+struct Y1 : X { long y1 = 0; };
+struct Y2 : X { int f() override { return 3; } };
+struct Q : virtual Y1 { };
+struct R : Y2, Q { };
+int callA(A& a) { return (a.*(&A::f))(); }
+int main() {
+    R* hp = new R;
+    Y1& y = *hp;
+    X& x = y;
+    int r = callA(x);
+    delete hp;
+    return r == 2 ? 42 : 50;
+}

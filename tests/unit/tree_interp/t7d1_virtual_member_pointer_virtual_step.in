@@ -29,5 +29,8 @@ int main() {
     if (callA(static_cast<Y1&>(q)) != 2) return 54;
     A& a = static_cast<X&>(static_cast<Y1&>(r));
     if ((a.*(&A::f))() != 2) return 55;
+    // a nested cast: the outer one is an explicit `Convert` the virtual
+    // step is stamped on (not a relabelling edge)
+    if (callA(static_cast<Y1&>(static_cast<R&>(r))) != 2) return 56;
     return 42;
 }

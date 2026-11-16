@@ -2694,6 +2694,38 @@ blocker, fixed:
   address); #2443 commented with the r3f shape on the direct call (the same
   name-search dispatch, T7d-2).
 
+Gates of round 3 (code at 4a2bbee3 + the test edits after it, base
+ea63361f, unmoved; the round touches base_adjust, so nothing is scoped):
+unit 4203 passed / 0 failed / 11 skipped through `cpplet-test` plain and
+STRICT and `run-unit.sh` plain and STRICT; std STRICT 1052 / 0 / 5;
+`target-oracle.sh` ok; the sweep 212 / 213, `named_character_table_data.cpp`
+over the 45 s wall and clean alone (49 s); the ratchet 0; the census's
+`bad` counts identical to the base (MaterializeInit 7, every other kind
+0); the ladder rc 0 `placeholders=6 concrete=1`, `ladder-judge.py` rc 0
+with no gain and no new site (the whole-program dump gains 285 `Convert
+virtual` nodes — std/'s iostreams through `virtual public basic_ios` —
+and no Placeholder); every rung at 42 — p1–p7, parser 294 s, tparser 307 s, scopes 582 s, resolve 593 s,
+instantiate 609 s, lower 856 s / 3.35 GB; side by side with the base:
+execute 990 s / 3826 MB vs 992 s / 3789 MB, driver 1431 s / 4288 MB vs
+1379 s / 4199 MB. Callgrind against the base (round 2's head in brackets):
+member-heavy 10.94 G Ir vs 10.82 G (10.77 G), container-heavy 21.54 G vs
+21.51 G (21.51 G), the virtual-call bench 2.513 G vs 2.460 G (2.471 G) —
+the round costs ~1.6 % on the member-heavy loop: `Place` grew by a word
+(`cls`, carried by every control-stack entry) and the pointer-metadata
+record by one, the price of an anchor that proves its subobject; it ends
+with the cell model (T7e). Mutants: 57, of which 52 non-equivalent all
+KILLED — R7 (a classless anchor at offset 0 read as the complete object)
+and R25 (the explicit-`Convert` arm of the virtual stamp) survived their
+first run and drove `t7d1_virtual_member_pointer_unproven_virtual_step_
+diagnosed` and check 56 of `t7d1_virtual_member_pointer_virtual_step`;
+five documented equivalents: E2, E3, E4 (`p[i]` keeping the anchor's
+class: a proven class names a single object, which no valid `p[i]` with
+`i != 0` indexes), E5 (the virtual step keeping an anchor it cannot
+follow: that anchor is classless and proves nothing either way), E6 (the
+zero-offset chain: two non-empty subobjects at one offset are nested along
+offset-0 bases, and the one other way — a virtual primary base — is a
+virtual step that re-proves the class).
+
 What T7d-2 inherits: the vtable GROUP is computed for every dynamic class
 (`Class::abi_vtables`) and nothing yet allocates it; `VTableEntry` gains
 the thunk adjustments with the vptr dispatch that reads them;
