@@ -1,0 +1,25 @@
+// #2300 T7d-2b — the mixed period: a class with a virtual base is a host
+// cell until T7d-3, and placing one in byte storage installs a cell over
+// the bytes (an overlay); its non-virtual polymorphic base `A` is a BYTE
+// class. A pointer to that `A` subobject is a byte address INTO the
+// placed cell, and a virtual call, `typeid` and `dynamic_cast` through it
+// must take the cell path (the cell holds the object), not read vptr bytes
+// the cell never wrote. Valid C++; g++ and clang give 42.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <new>
+#include <typeinfo>
+
+struct V0 { long v0 = 0; };
+struct A { virtual int f() { return 1; } virtual ~A() {} long a = 2; };
+struct DD : A, virtual V0 { int f() override { return 7; } };
+
+int main() {
+    alignas(DD) unsigned char buf[sizeof(DD)];
+    DD* pd = new (buf) DD;
+    A* pa = pd;
+    if (pa->f() != 7) return 50;
+    if (typeid(*pa) != typeid(DD)) return 51;
+    if (dynamic_cast<DD*>(pa) != pd) return 52;
+    pd->~DD();
+    return 42;
+}

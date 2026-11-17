@@ -3222,6 +3222,19 @@ private:
         return gmem().overlay_containing(std::get<GuestAddr>(v.payload), in) == nullptr;
     }
 
+    // #2300 T7d-2b — the host cell a CELL-path receiver of the dynamic type
+    // designates: its own `Value*`, or the cell placed over a byte address
+    // (`cellify_this`: a byte-class base of a placed virtual-base object
+    // included). Null for anything else.
+    Value* cell_of_receiver(const Value& v) {
+        if (auto* p = std::get_if<Value*>(&v.payload)) return *p;
+        if (!is_gptr(v)) return nullptr;
+        Value t = v;
+        cellify_this(t);
+        auto* q = std::get_if<Value*>(&t.payload);
+        return q ? *q : nullptr;
+    }
+
     // Does `c` have a virtual destructor (its own, or overriding a base's)?
     static bool has_virtual_destructor(const Class* c) {
         for (const Function* m : c->vtable)
@@ -7773,10 +7786,8 @@ private:
                         reg_ = gptr_val(dn.type, out);
                         break;
                     }
-                    auto* pp = std::get_if<Value*>(&reg_.payload);
-                    Value* ptr = pp ? *pp
-                               : is_gptr(reg_) ? cell_target(reg_, nullptr)
-                                               : nullptr;
+                    const Value operand = reg_;
+                    Value* ptr = cell_of_receiver(reg_);
                     bool ok = false;
                     if (ptr) {
                         Class* dyn = dynamic_class_of(ptr);
@@ -7818,6 +7829,29 @@ private:
                         boom("dynamic_cast to reference failed "
                              "(std::bad_cast)");
                     }
+                    // #2300 T7d-2b — an operand that is a BYTE address into a
+                    // placed cell (a byte-class base of a placed virtual-base
+                    // object) answers a byte address: the placed object's
+                    // start plus the target's offset in the dynamic class.
+                    if (ok && is_gptr(operand)) {
+                        GuestAddr g = std::get<GuestAddr>(operand.payload);
+                        std::uint64_t in = 0;
+                        if (gmem().overlay_containing(g, in)) {
+                            Class* dyn = dynamic_class_of(ptr);
+                            const Class* tgt = dn.class_ref;
+                            std::int64_t off = 0;
+                            if (tgt && tgt != dyn
+                                && !base_subobject_offset(module_->target, dyn, tgt, off))
+                                boom("internal: a dynamic_cast of a placed `"
+                                     + std::string(dyn ? dyn->name : "?") + "` object to `"
+                                     + std::string(tgt->name) + "`, reached through a "
+                                     "virtual base (a vbase offset read at run time: "
+                                     "#2300 T7d-3)");
+                            g.addr = wrap_addr(g.addr - in + static_cast<std::uint64_t>(off));
+                            reg_ = gptr_val(dn.type, g);
+                            break;
+                        }
+                    }
                     Value out_v;
                     out_v.type = dn.type;
                     out_v.payload = ok ? ptr : static_cast<Value*>(nullptr);
@@ -7850,9 +7884,7 @@ private:
                         dyn = dynamic_of(std::get<GuestAddr>(reg_.payload), sc,
                                          "typeid").complete;
                     } else {
-                        Value* cell = np ? *np
-                                    : is_gptr(reg_) ? cell_target(reg_, nullptr) : nullptr;
-                        dyn = dynamic_class_of(cell);
+                        dyn = dynamic_class_of(cell_of_receiver(reg_));
                     }
                     if (!dyn) boom("typeid: receiver isn't a class object");
                     reg_ = gptr_val(dn.type, rtti_object(dyn->name, dn.class_ref));
