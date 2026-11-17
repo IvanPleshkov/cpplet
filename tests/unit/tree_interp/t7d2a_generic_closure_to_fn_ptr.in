@@ -2,9 +2,9 @@
 // through its conversion function TEMPLATE ([expr.prim.lambda.closure]/9):
 // the call operator's template arguments are deduced from the pointer's
 // parameter types (and its deduced return type from that specialisation).
-// cpplet has no such deduction at lowering; the store route declines a
-// generic closure (#2300 T7d-2a review r4), so each call below traps
-// "indirect call through null fn-ptr". Skipped until #1419 lands.
+// cpplet has no such deduction at lowering; each executed conversion
+// below traps "unsupported: conversion of a generic lambda to a function
+// pointer (#1419)" (#2300 T7d-2a review r5). Skipped until #1419 lands.
 // 42 = ran to the end and passed; 50+ numbers the failing check.
 static int sq(int x) { return x * x; }
 using Fn = int (*)(int);

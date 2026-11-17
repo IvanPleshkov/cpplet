@@ -2,7 +2,7 @@
 // function pointer ([expr.prim.lambda.closure]/8) at every STORE: an
 // assignment, an aggregate member, a member assignment, a mem-initializer,
 // a variable initialiser (copy, direct, braced), a return, an array
-// element, a conversion to bool. The store sites stored the closure
+// element, a conversion to bool, a cast (r5). The store sites stored the closure
 // OBJECT into the pointer slot and trapped "indirect call through null
 // fn-ptr"; the always-on class-into-scalar check then rejected even an
 // UNTAKEN `fp = [](int){…};` at compile time. One funnel
@@ -60,5 +60,11 @@ int main(int argc, char**) {
 
     fp = sq;                                                // and back to a function
     if (fp(4) != 16) return 62;
+
+    auto l = [](int x) { return x + 10; };                  // casts (review r5:
+    Fn c1 = Fn(l);                                          // each was a null)
+    Fn c2 = (Fn)l;
+    Fn c3 = static_cast<Fn>(l);
+    if (!c1 || !c2 || !c3 || c1(1) + c2(1) + c3(1) != 33) return 63;
     return 42;
 }

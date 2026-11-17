@@ -1,0 +1,14 @@
+// #2300 T7d-2a review r5 — a GENERIC lambda converted to a function
+// pointer is valid C++ ([expr.prim.lambda.closure]/9), but cpplet cannot
+// deduce `operator()<int>` from the pointer's type yet (#1419). Round 4
+// declined the conversion and left a NULL pointer: `f == nullptr` read
+// true, silently wrong (g++/clang 42). The executed conversion is now a
+// TRAP, so no use of the pointer ever reads a value: here a comparison,
+// never a call. (The untaken branch compiles and runs:
+// t7d2a_generic_closure_untaken.) When #1419 lands this test returns 42.
+using Fn = int (*)(int);
+int main() {
+    Fn f = [](auto x) { return x + 1; };
+    if (f == nullptr) return 50;
+    return 42;
+}

@@ -3483,6 +3483,14 @@ private:
         if (nm == "__builtin_unreachable" || nm == "__builtin_trap") {
             boom(std::string(nm) + "() reached");
         }
+        // #2300 T7d-2a review r5 — a generic lambda's conversion to a
+        // function pointer that the lowering cannot perform (#1419): it
+        // ends the program where the conversion executes, so no use of
+        // the pointer (a call, a comparison, a test) ever reads a value.
+        if (nm == "__cpplet_unsupported_generic_closure_conversion") {
+            boom("unsupported: conversion of a generic lambda to a function "
+                 "pointer (#1419)");
+        }
         if (nm == "__cpplet_current_exception") {
             // signature: long __cpplet_current_exception().
             // Captures the exception currently being HANDLED into the

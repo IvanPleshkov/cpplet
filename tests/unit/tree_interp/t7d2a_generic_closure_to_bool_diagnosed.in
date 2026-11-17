@@ -1,0 +1,8 @@
+// #2300 T7d-2a review r5 — ILL-FORMED: a GENERIC lambda converted to
+// `bool` (g++ and clang reject). Its only conversion is a conversion
+// function TEMPLATE to a pointer to function, and no pointer type can be
+// deduced from `bool`. Round 4 accepted it.
+int main() {
+    bool b = [](auto x) { return x; };
+    return b ? 42 : 50;
+}

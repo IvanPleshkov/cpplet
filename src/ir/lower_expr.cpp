@@ -964,10 +964,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 && inner_struct_t->class_def
                 && is_scalar_kind(target_type)) {
                 Class* cls = inner_struct_t->class_def;
+                // #2300 T7d-2a review r5 — EVERY closure, not only one
+                // without the conversion: `Fn(l)`, `(Fn)l` and
+                // `static_cast<Fn>(l)` of a captureless closure are its
+                // conversion to a pointer to function too
+                // ([expr.prim.lambda.closure]/8). Only the refusal was
+                // routed here, so the cast restamped the closure: a null
+                // pointer, silently. The same converter the stores use
+                // (a generic closure traps, #1419; a non-pointer target
+                // is declined to the arms below).
                 if (cls->ast_back && cls->ast_back->lambda_pointer_conversion
-                        == LambdaPointerConversion::Unavailable) {
-                    if (IrNodePtr rejected = closure_to_fn_ptr_arg(inner, target_type, n)) {
-                        return rejected;
+                        != LambdaPointerConversion::NotClosure) {
+                    if (IrNodePtr fp = closure_to_fn_ptr_arg(inner, target_type, n)) {
+                        return fp;
                     }
                 }
 

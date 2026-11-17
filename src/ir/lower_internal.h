@@ -3444,6 +3444,13 @@ private:
     // by conversion to bool. On success consumes arg, preserving its
     // evaluation; on refusal leaves it intact. Reference destinations
     // bind separately after the referent's conversion.
+    // #2300 T7d-2a review r5 — the intrinsic a declined GENERIC closure
+    // conversion calls: `__cpplet_unsupported_generic_closure_conversion`,
+    // one bodyless stub per destination pointer type (the call's value is
+    // typed as that pointer, never a null standing in for it). The
+    // interpreter traps when the call executes (#1419).
+    Function* generic_closure_conversion_trap(TypePtr target);
+    std::unordered_map<const Type*, Function*> generic_closure_trap_stubs_;
     IrNodePtr closure_to_fn_ptr_arg(IrNodePtr& arg,
                                     const TypePtr& param_t,
                                     const Node& src);

@@ -1,1 +1,1 @@
-#1419 — a generic captureless lambda does not convert to a function pointer: the store route declines it (#2300 T7d-2a review r4), each call traps "indirect call through null fn-ptr".
+#1419 — a generic captureless lambda does not convert to a function pointer: each executed conversion traps "unsupported: conversion of a generic lambda to a function pointer (#1419)" (#2300 T7d-2a review r5).

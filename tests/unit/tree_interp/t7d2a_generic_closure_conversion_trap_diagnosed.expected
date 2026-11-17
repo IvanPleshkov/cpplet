@@ -1,0 +1,2 @@
+cpplet: cps-interp: unsupported: conversion of a generic lambda to a function pointer (#1419) (near 11:12)
+  #0 main called from <entry>

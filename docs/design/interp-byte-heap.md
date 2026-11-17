@@ -2696,6 +2696,99 @@ round 3's class, and a should-fix. Both are fixed here.
   converts the closure before any store, so the check never sees a
   closure at a `bool` slot.
 
+**T7d-2a review round 5 (2026-11-17).** Not landable, with one blocker,
+fixed here: round 4's decline of a generic closure produced a silent
+null.
+
+- *The blocker.* A declined generic conversion left a NULL pointer:
+  `Fn f = [](auto x) { … }; f == nullptr` (t2a5_generic_silent check 50),
+  a call argument tested against null (51), `!arr[0]` (52), and the
+  single shapes t2a5_g2, g5, g6. Calling the pointer trapped, but
+  comparing or testing it read silently wrong. The base had rejected
+  them at compile time.
+- *Fix, as decided: the conversion's own TRAP.* The declined conversion
+  is lowered as a call to an intrinsic,
+  `__cpplet_unsupported_generic_closure_conversion`.
+  - There is one bodyless stub per destination pointer type, so the call
+    is typed as the pointer and no null value is ever emitted.
+  - The interpreter ends the program where the conversion EXECUTES:
+    "unsupported: conversion of a generic lambda to a function pointer
+    (#1419)". An untaken branch still compiles and runs (42).
+  - It covers every site the converter serves: copy-init, assignment,
+    call argument, array element, aggregate member (t2a5_g7, null on the
+    base too), return, and the casts.
+  - `bool b = [](auto x) { … };` (t2a5_g1) is ILL-FORMED: no pointer
+    can be deduced from `bool`. It falls out of the same arm as a
+    compile-time diagnostic, "no viable conversion from a generic
+    lambda to bool".
+- *The casts.* `Fn(l)`, `(Fn)l` and `static_cast<Fn>(l)` of a closure
+  yielded null on the base (t2a5_u8). Both cast arms now ask the same
+  converter as the stores:
+  - the static and C-style cast arm routed only a closure WITHOUT the
+    conversion to it;
+  - the alias functional-cast arm (lower_call.cpp) routed no closure at
+    all.
+- *The check, made one-sided again.* The first gate run found that
+  round 4's closure diagnostic rejected a VALID program:
+  - In `v = *it` over a `std::ranges::transform_view<…, lambda>`, the
+    iterator's `operator*` is lowered returning the CLOSURE type: its
+    `invoke_result_t` is mis-deduced (#2462). The value it yields is the
+    right `int`.
+  - So did a draft `VarDecl` leg of the check, aimed at `void* p =
+    lambda;` (t2a5_v2), on `tests/std/ranges/transform_{direct,pipe}_iterate`
+    (`for (int value : view)`).
+  - The check now judges only a value whose type its own node fixes: a
+    `Construct`, or a read (`LValueToRValue`, or an `ExprBlock`'s result)
+    of a `VarRef`, `GlobalRef`, `FieldAccess` or `Subscript`. A call
+    result's type is its callee's declared return type, so it is never
+    judged.
+  - Every shape the check was written for is such a node: round 2's
+    `Assign(P.a, VarRef o)`, `x = [](int){…}` (a `Construct`) and
+    `A a{lambda}`.
+  - The `VarDecl` leg is dropped. `void* p = lambda;` and the mistyped
+    `operator*` are filed together as #2462.
+  - Pinned by `t7d2a_class_into_scalar_check_skips_call_results` (42;
+    g++ 42, round 4 rejected it).
+- *Tests:*
+  - `t7d2a_generic_closure_conversion_trap_diagnosed`: an executed
+    copy-init followed by a comparison, expecting the trap (g++ 42; it
+    returns 42 once #1419 lands);
+  - `t7d2a_generic_closure_to_bool_diagnosed`;
+  - the three casts as check 63 of `t7d2a_closure_to_fn_ptr_stores`;
+  - `t7d2a_generic_closure_untaken` stays at 42, and the #1419 skip text
+    names the trap.
+- *Filed or commented:*
+  - #2461, `optional<function<int(int)>> o = lambda` traps "a __lambda_0
+    value stored into an object of type std::optional<…>"
+    (pre-existing; the two-step form works);
+  - #1419 commented with the trap and the `bool` diagnostic.
+  - #2462, (a) `void* p = lambda;` and the mistyped
+    `transform_view::iterator::operator*` (#1969's family);
+  - (b), the functional cast, is fixed above, not filed.
+
+- *Gates* (head vs base 2f0c5e91, on the final binary, each heavy job
+  alone under `prlimit --as=10000000000`):
+  - harness self-test ok;
+  - unit 4227 / 0 / 13 through `cpplet-test` and `run-unit.sh`, STRICT;
+  - std STRICT 1052 / 0 / 5. The first run, with the `VarDecl` leg, read
+    1050 / 2; that is what found the false positive above;
+  - the DYNIMAGE census 0 on unit, std and own-src;
+  - the ownership census: every `bad` count identical to the base
+    (MaterializeInit 7, every other kind 0);
+  - the ladder: `placeholders=6 concrete=1` on both sides, `errbytes=0`;
+  - `ladder-judge.py`: 0 functions gaining a Placeholder, 0 new sites,
+    body-less called functions 2 → 2;
+  - rung p4 at 42.
+
+  Mutants (`muts2a_r5.py`): 7, all KILLED:
+  - E1, the declined conversion yielding null (round 4);
+  - E2, the intrinsic not trapping;
+  - E3, a generic closure to `bool` accepted;
+  - E4, the static / C-style cast taking only a refused closure;
+  - E5, the alias functional cast restamping;
+  - E7, the check judging a call's declared type;
+  - E8, the check judging nothing.
+
 **T7d-2b — polymorphic classes without virtual bases in bytes** (planned as T7d-2; it builds on T7d-2a above).
 
 - *Predicate.* `class_repr` admits a dynamic class with no virtual base

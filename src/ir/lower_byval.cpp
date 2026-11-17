@@ -771,6 +771,19 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
     return promote_integral_if_needed(param_t, to_rvalue(std::move(arg)), src);
 }
 
+Function* Lowerer::generic_closure_conversion_trap(TypePtr target) {
+    auto it = generic_closure_trap_stubs_.find(target);
+    if (it != generic_closure_trap_stubs_.end()) return it->second;
+    auto fn = std::make_unique<Function>();
+    fn->name = "__cpplet_unsupported_generic_closure_conversion";
+    fn->return_type = target;
+    fn->is_intrinsic_stub = true;
+    Function* raw = fn.get();
+    module_->functions.push_back(std::move(fn));
+    generic_closure_trap_stubs_.emplace(target, raw);
+    return raw;
+}
+
 IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
                                          const TypePtr& param_t,
                                          const Node& src) {
@@ -806,16 +819,21 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
         || !callable_select::closure_has_function_pointer_conversion(source->class_def)) {
         return nullptr;
     }
-    // #2300 T7d-2a review r4 — a GENERIC closure converts through a
+    // #2300 T7d-2a review r4/r5 — a GENERIC closure converts through a
     // conversion function TEMPLATE ([expr.prim.lambda.closure]/9): the
     // call operator's template arguments are deduced from the pointer's
     // parameter types. cpplet has no such deduction at lowering (the
     // closure holds only the `operator()<…>` specialisations the program
-    // calls), so the match below cannot judge it and its "incompatible"
-    // verdict rejected valid programs (`fp = [](auto x) { … };`, even on
-    // a branch never taken). Declined, never an error: the store keeps
-    // the closure and the call through it traps at run time (#1419).
-    if (target && !to_bool) {
+    // calls, #1419), so the match below cannot judge it.
+    //   * At a pointer to function the program is valid: r3 called it
+    //     "incompatible" and rejected it, r4 declined and left a NULL
+    //     pointer that a comparison read silently wrong. It is now the
+    //     conversion's own TRAP — a call of the r5 intrinsic, typed as the
+    //     pointer, that ends the program when the conversion EXECUTES (an
+    //     untaken branch still compiles and runs). Never a value.
+    //   * At `bool` it is ILL-FORMED: no `T` makes the template's result
+    //     `bool`, and a pointer cannot be deduced from `bool`.
+    {
         bool plain_call_operator = false;
         for (const Function* m : source->class_def->methods) {
             if (m && m->name == "operator()" && !m->is_template_instance) {
@@ -823,7 +841,18 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
                 break;
             }
         }
-        if (!plain_call_operator) return nullptr;
+        if (!plain_call_operator && to_bool) {
+            const std::string reason =
+                "no viable conversion from a generic lambda to bool";
+            report_lowering_error(diag_loc(src), reason);
+            return placeholder(src, reason);
+        }
+        if (!plain_call_operator && target) {
+            auto call = make_node(IrKind::Call, src);
+            call->callee = generic_closure_conversion_trap(target);
+            call->type = target;
+            return sequence_static_receiver(src, std::move(call), std::move(arg));
+        }
     }
     if (target && !to_bool
         && !callable_select::closure_matches_function_type(source->class_def,
@@ -2836,6 +2865,36 @@ struct ClassIntoScalarCheck {
             && c->ast_back->lambda_pointer_conversion
                    != LambdaPointerConversion::NotClosure;
     }
+    // Review r5 — a value's type is CERTAIN only when its node's own
+    // shape fixes it: a construction of the class, or a read of a
+    // variable / global / member / element DECLARED with it (through an
+    // rvalue read or an `ExprBlock`'s result). A call's type is its
+    // callee's DECLARED return type, which semantics may mis-deduce while
+    // the run-time value is right — `transform_view::iterator::operator*`
+    // is lowered returning the CLOSURE (#2462), and `v = *it` was
+    // rejected as "no viable conversion from a lambda". So a call result
+    // (or any other shape) is never judged: one-sided.
+    static bool type_is_certain(const IrNode* v) {
+        for (int depth = 0; v && depth < 16; ++depth) {
+            switch (v->kind) {
+                case IrKind::Construct:
+                case IrKind::VarRef:
+                case IrKind::GlobalRef:
+                case IrKind::FieldAccess:
+                case IrKind::Subscript:
+                    return true;
+                case IrKind::LValueToRValue:
+                    v = v->children.empty() ? nullptr : v->children[0].get();
+                    break;
+                case IrKind::ExprBlock:
+                    v = v->children.empty() ? nullptr : v->children.back().get();
+                    break;
+                default:
+                    return false;
+            }
+        }
+        return false;
+    }
     static bool closure_destination(TypePtr dt) {
         return dt->kind == TypeKind::Bool
             || (dt->kind == TypeKind::Pointer && !dt->member_of && dt->pointee
@@ -2846,6 +2905,12 @@ struct ClassIntoScalarCheck {
         return t;
     }
     void walk(const IrNode& n) {
+        // `Assign` only. Review r5 tried a `VarDecl` initializer too
+        // (`void* p = lambda;`, null on the base) and found it NOT
+        // one-sided: a range-for variable over a `transform_view` is
+        // initialised from `operator*`, whose return type is mis-deduced
+        // as the closure class (#2462) while the value is right — a
+        // valid program would be rejected. Filed instead.
         if (n.kind == IrKind::Assign && n.children.size() == 2 && n.children[0]
             && n.children[1]) {
             TypePtr dt = peel(n.children[0]->type);
@@ -2854,7 +2919,8 @@ struct ClassIntoScalarCheck {
                 && (dt->kind == TypeKind::Int || dt->kind == TypeKind::Bool
                     || dt->kind == TypeKind::Float || dt->kind == TypeKind::Pointer)
                 && !converts_somehow(vt->class_def)
-                && !(is_closure(vt->class_def) && closure_destination(dt))) {
+                && !(is_closure(vt->class_def) && closure_destination(dt))
+                && type_is_certain(n.children[1].get())) {
                 Module::UntypedSite s;
                 s.line = n.start_loc.line;
                 s.column = n.start_loc.column;

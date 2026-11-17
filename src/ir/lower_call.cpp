@@ -3146,6 +3146,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             && inner->children[0]) {
                             inner = std::move(inner->children[0]);
                         }
+                        // #2300 T7d-2a review r5 — a CLOSURE operand at
+                        // a pointer alias (`using Fn = int (*)(int);
+                        // Fn(l)`) converts through its conversion to a
+                        // pointer to function ([expr.prim.lambda.closure]
+                        // /8), which no declared member carries: the
+                        // restamp below relabelled the closure (a null
+                        // pointer, silently). The converter the stores
+                        // and the other casts use.
+                        if (alias_t->kind == TypeKind::Pointer && inner) {
+                            if (IrNodePtr fp = closure_to_fn_ptr_arg(inner, alias_t, n))
+                                return fp;
+                        }
                         // #2160 — a CLASS operand reaches the scalar
                         // the alias names through its conversion
                         // function, exactly as the direct `long(s)`
