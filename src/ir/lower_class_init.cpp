@@ -726,6 +726,51 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
     return cn;
 }
 
+const Node* Lowerer::list_init_whole_object(const Node& init_list, Class* cls,
+                                            IrNodePtr& out) {
+    out.reset();
+    // The holder's children are the elements: a braced list, or the
+    // argument holder of a PARENTHESISED initializer that reached an
+    // aggregate builder (P0960, `new A(…)`, `A(…)`) — there the same
+    // shape is the copy constructor's ([dcl.init.general]/16.6.2.1),
+    // never a one-element aggregate.
+    if (!cls
+        || (init_list.kind != NodeKind::InitList
+            && init_list.kind != NodeKind::ArgList
+            && init_list.kind != NodeKind::ParenExpr))
+        return nullptr;
+    const Node* only = nullptr;
+    std::size_t live = 0;
+    for (const auto& e : init_list.children) {
+        if (!e) continue;
+        ++live;
+        only = e.get();
+    }
+    if (live != 1 || !only || only->kind == NodeKind::InitList
+        || only->kind == NodeKind::DesignatedInit)
+        return nullptr;
+    // A probe until it matches: a class temporary the element
+    // materialises must not stay registered for a destruction no
+    // surviving IR constructs (#1012).
+    FullExprFrame probe(*this, FrameKind::Speculative);
+    IrNodePtr ir = lower_expr(*only);
+    TypePtr t = ir ? ir->type : nullptr;
+    while (t && t->kind == TypeKind::Reference) t = t->pointee;
+    if (!t || t->kind != TypeKind::Struct || !t->class_def) return nullptr;
+    if (t->class_def != cls
+        && !callable_select::class_is_base_of(cls, t->class_def))
+        return nullptr;
+    probe.commit();
+    out = std::move(ir);
+    return only;
+}
+
+IrNodePtr Lowerer::list_whole_object_value(IrNodePtr elem, Class* cls,
+                                           const Node& src) {
+    return own_converted_aggregate_element(std::move(elem),
+                                           module_->types.struct_of(cls), src);
+}
+
 // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
 // type `cls` into an `IrKind::Construct` node — children are the
 // arg values in the class's own-field declaration order; the
@@ -736,40 +781,27 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                   Class* cls,
                                   TypePtr cls_type) {
     if (!cls) return nullptr;
-    // [dcl.init.list]/3.2 — a single non-designated element that is
-    // already of the class's own type initializes the WHOLE object
-    // (copy/move), never member 0. Slotting it into the aggregate
-    // walk below hands a struct value to the first field, which the
-    // interp then reads as that field's scalar (#494 chrono cluster:
-    // `constexpr auto mdl{October/last};` zeroed the month).
-    // Derived-to-base slicing is left to the aggregate fallback —
-    // the interp has no slicing story yet, so only the exact-class
-    // match short-circuits here.
+    // [dcl.init.list]/3.2 — a single non-designated element of the
+    // class's own type, or of a class derived from it, initializes the
+    // WHOLE object (copy/move, slicing a derived one), never member 0.
+    // Slotting it into the aggregate walk below hands a struct value
+    // to the first field, which the interp then reads as that field's
+    // scalar (#494 chrono cluster: `constexpr auto mdl{October/last};`
+    // zeroed the month). The derived form was left to that walk until
+    // #2300 T7d-2a review r2, and trapped "an image larger than its
+    // object".
     {
-        const Node* only = nullptr;
-        std::size_t live = 0;
-        for (const auto& e : init_list.children) {
-            if (!e) continue;
-            ++live;
-            only = e.get();
-        }
-        if (live == 1 && only
-            && only->kind != NodeKind::InitList
-            && only->kind != NodeKind::DesignatedInit) {
-            IrNodePtr ir = lower_expr(*only);
-            TypePtr t = ir ? ir->type : nullptr;
-            while (t && t->kind == TypeKind::Reference) t = t->pointee;
-            if (t && t->kind == TypeKind::Struct && t->class_def == cls) {
-                // #1050 B3 — a COPY of `only`, not an image of it.
-                // `to_rvalue` here handed the caller `LValueToRValue(a)`
-                // and called it the new object; every consumer that
-                // itself funnels (a by-value parameter, an aggregate
-                // element) rescued that by copying the image, but
-                // `return {a};` — which reaches this builder through
-                // `lower_stmt.cpp`'s InitList arm — bound it straight to
-                // the copy constructor's `const T&`.
-                return own_class_prvalue(std::move(ir), cls_type, *only);
-            }
+        IrNodePtr ir;
+        if (const Node* only = list_init_whole_object(init_list, cls, ir)) {
+            // #1050 B3 — a COPY of `only`, not an image of it.
+            // `to_rvalue` here handed the caller `LValueToRValue(a)`
+            // and called it the new object; every consumer that
+            // itself funnels (a by-value parameter, an aggregate
+            // element) rescued that by copying the image, but
+            // `return {a};` — which reaches this builder through
+            // `lower_stmt.cpp`'s InitList arm — bound it straight to
+            // the copy constructor's `const T&`.
+            return own_class_prvalue(std::move(ir), cls_type, *only);
         }
     }
     // #882 — a NON-AGGREGATE reached the positional-decomposition
@@ -5450,6 +5482,28 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            bool* sibling_covered,
                                            bool nsdmi_applied) {
     if (!cls) return false;
+    // [dcl.init.list]/3.2 first: `: P{o}`, `m{p}`, `Agg a{other}` with
+    // `o` of the class or a derived one copy-initialises the WHOLE
+    // object — a constructing store of the funnel's copy, never `o` in
+    // member 0 (#2300 T7d-2a review r2: `Assign(P.a, o)`).
+    {
+        IrNodePtr ir;
+        if (const Node* only = list_init_whole_object(init_list, cls, ir)) {
+            IrNodePtr val = list_whole_object_value(std::move(ir), cls, *only);
+            if (!val) return false;
+            auto assign = make_node(IrKind::Assign, *only);
+            assign->type = module_->types.struct_of(cls);
+            assign->children.push_back(clone_lvalue_ir(base_lvalue, *only));
+            assign->children.push_back(std::move(val));
+            auto stmt = make_node(IrKind::ExprStmt, *only);
+            stmt->children.push_back(std::move(assign));
+            block.children.push_back(std::move(stmt));
+            // Every slot is written by the copy: no default member
+            // initializer is re-evaluated after it.
+            if (sibling_covered) *sibling_covered = true;
+            return true;
+        }
+    }
     // The block route has no #882 step-5 diversion yet — every
     // engagement it traces is a positional decomposition.
     trace_aggregate_gate("block", cls, init_list.children.size(),

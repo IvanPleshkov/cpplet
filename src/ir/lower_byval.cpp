@@ -2769,6 +2769,78 @@ struct DynImageCensus {
 };
 }  // namespace
 
+// #2300 T7d-2a review r2 — `: P{o}` took the aggregate member route and
+// stored the whole `o` into `P::a` (`Assign(FieldAccess P.a, o)`); a byte
+// `long` happened to trap on the size, a reference member bound itself
+// to `o` and the program ran on. No C++ initialisation or assignment
+// stores a class object into a non-class slot — a conversion function
+// or a constructor yields the slot's own type first — so the shape is
+// ALWAYS a lowering bug. One-sided: it fires only when both types are
+// known and the value's (references peeled) is a class while the
+// destination's (references peeled) is a scalar or a pointer, and the
+// value's class has NO conversion function at all (own, inherited, or a
+// template, to any type). A class that has one can make the program
+// valid, and the conversion missing at an aggregate element is a known,
+// pinned gap
+// (`tree_ir/aggregate_base_slot_conversion_fn_kept`, #1245's one-sided
+// rule): a rejection there would refuse a program clang accepts.
+// Bodies of uninstantiated primaries are exempt, as in the untyped
+// census: they are lowered speculatively and never run.
+namespace {
+struct ClassIntoScalarCheck {
+    std::vector<Module::UntypedSite>* out = nullptr;
+    const Function* fn = nullptr;
+    // ANY conversion function, to any type: `D d{q, 5}` with only
+    // `C::operator Base()` brace-elides `q` into `Base::a` today (the
+    // pinned gap), and that program is valid C++.
+    static bool converts_somehow(const Class* c) {
+        return !callable_select::conversion_functions_in_hierarchy(c).empty()
+            || callable_select::class_declares_conversion_template(c);
+    }
+    static TypePtr peel(TypePtr t) {
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t;
+    }
+    void walk(const IrNode& n) {
+        if (n.kind == IrKind::Assign && n.children.size() == 2 && n.children[0]
+            && n.children[1]) {
+            TypePtr dt = peel(n.children[0]->type);
+            TypePtr vt = peel(n.children[1]->type);
+            if (dt && vt && vt->kind == TypeKind::Struct && vt->class_def
+                && (dt->kind == TypeKind::Int || dt->kind == TypeKind::Bool
+                    || dt->kind == TypeKind::Float || dt->kind == TypeKind::Pointer)
+                && !converts_somehow(vt->class_def)) {
+                Module::UntypedSite s;
+                s.line = n.start_loc.line;
+                s.column = n.start_loc.column;
+                s.tu_index = n.tu_index;
+                s.fn = fn;
+                s.text = "internal: a class object stored into a non-class "
+                         "slot in '";
+                if (fn) s.text.append(fn->name.data(), fn->name.size());
+                s.text += "' (#2300 T7d-2a: a lowering bug, not your program)";
+                out->push_back(std::move(s));
+            }
+        }
+        for (const auto& c : n.children) if (c) walk(*c);
+        for (const auto& c : n.cleanup) if (c) walk(*c);
+    }
+};
+}  // namespace
+
+void Lowerer::verify_class_into_scalar_stores() {
+    if (!module_) return;
+    module_->class_into_scalar_sites.clear();
+    ClassIntoScalarCheck v;
+    v.out = &module_->class_into_scalar_sites;
+    for (const auto& fn : module_->functions) {
+        if (!fn || !fn->body) continue;
+        if (fn->ast_back && tree_has_dependent_name_ref(*fn->ast_back)) continue;
+        v.fn = fn.get();
+        v.walk(*fn->body);
+    }
+}
+
 void Lowerer::verify_dynamic_constructions() {
     static const bool on = std::getenv("CPPLET_DBG_DYNIMAGE") != nullptr;
     if (!on || !module_) return;

@@ -911,6 +911,11 @@ public:
                                                // the pass above: it reuses
                                                // the same dtor-call
                                                // builders.
+        verify_class_into_scalar_stores();     // always on — a class
+                                               // object stored into a
+                                               // non-class slot is an
+                                               // internal error
+                                               // (lower_byval.cpp).
         verify_dynamic_constructions();        // CPPLET_DBG_DYNIMAGE=1 —
                                                // #2300 T7d-2a: every
                                                // dynamic-class object is
@@ -1379,6 +1384,25 @@ private:
     // interpreter walks `class_ref->fields` and materialises a
     // ValueList. Returns null if any element doesn't lower or the
     // designated form references an unknown field.
+    // [dcl.init.list]/3.2 — THE classification every braced-list site
+    // asks BEFORE it treats the elements as members: a list of exactly
+    // one element (not itself braced, not designated) whose type is
+    // `cls` or a class DERIVED from it initialises the WHOLE object
+    // from that element (copy / move, slicing a derived one) — it is
+    // never member 0's value. Returns that element's AST and hands its
+    // lowering back in `out` (lowered once, under a Speculative frame
+    // committed only on a match), or null with `out` empty. #2300
+    // T7d-2a review r2: the aggregate member route stored `o` into
+    // `P::a` for `: P{o}`. A parenthesised holder (`ArgList`,
+    // `ParenExpr`) that reaches an aggregate builder is asked the same
+    // question: `new P(d)` is the copy constructor, not P0960.
+    const Node* list_init_whole_object(const Node& init_list, Class* cls,
+                                       IrNodePtr& out);
+    // The whole-object VALUE for a match above: the base-class lvalue
+    // of a derived element (the slice), then the element funnel — a
+    // prvalue elided, a glvalue copy- / move-constructed.
+    IrNodePtr list_whole_object_value(IrNodePtr elem, Class* cls,
+                                      const Node& src);
     IrNodePtr lower_class_construct(const Node& init_list, Class* cls, TypePtr cls_type);
 
     // #882 — the `Construct` that CALLS `ctor` with the brace list's
@@ -3956,6 +3980,7 @@ private:
     // (an unmigrated site): the structural completeness check for D3.
     void verify_by_value_args();
     void verify_dynamic_constructions();
+    void verify_class_into_scalar_stores();
 
     // CPPLET_DBG_UNTYPED=1 (#1051 C0) — walk every lowered body and
     // count the operands that reach a type-deciding consumer with no

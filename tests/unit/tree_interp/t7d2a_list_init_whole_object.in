@@ -1,0 +1,112 @@
+// #2300 T7d-2a review r2 — [dcl.init.list]/3.2: a braced list whose ONE
+// element is of the class itself, or of a class DERIVED from it,
+// copy- / move-initialises the WHOLE object (slicing a derived one). It
+// is never member 0's value. The aggregate member route stored `o` into
+// `P::a` for `: P{o}` (`Assign(FieldAccess P.a, o)`): a byte `long`
+// trapped on the size, and a reference member bound itself to `o`.
+// Every site that classifies a braced list asks the same question
+// (`list_init_whole_object`): a base, a member, a variable, an
+// argument, a return, a nested element, a prvalue `T{x}`. The
+// PARENTHESISED forms that reach the same aggregate builders (P0960:
+// `P q(d)`, `new P(d)`, `P(d)`) are the copy constructor too.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <utility>
+#include <typeinfo>
+
+struct P { long a = 0; long b = 0; };
+struct D : P { long extra = 9; };
+
+// Base mem-initializers, the same class and a derived one.
+struct BrSame : P {
+    BrSame() {}
+    BrSame(const BrSame& o) : P{o} {}           // o's P subobject
+};
+struct BrFromP : P { BrFromP(const P& p) : P{p} {} };
+struct BrFromD : P { BrFromD(const D& d) : P{d} {} };   // sliced
+
+// Member mem-initializers.
+struct MSame { P m; MSame(const P& p) : m{p} {} };
+struct MFromD { P m; MFromD(const D& d) : m{d} {} };
+
+// An aggregate with a reference member: the copy binds the SAME object.
+struct Rf { int& r; long tail = 7; };
+struct DR : Rf { long z = 1; };
+struct WithRef : Rf {
+    WithRef(int& x) : Rf{x, 8} {}
+    WithRef(const WithRef& o) : Rf{o} {}        // o's Rf subobject
+};
+
+// A move: the element is an xvalue.
+struct Mv {
+    long v = 0; int moved_from = 0;
+    Mv() {}
+    Mv(long x) : v(x) {}
+    Mv(const Mv& o) : v(o.v) {}
+    Mv(Mv&& o) : v(o.v) { o.moved_from = 1; }
+};
+struct HoldsMv { Mv m; };
+struct HMvBase : HoldsMv { HMvBase(HoldsMv&& h) : HoldsMv{std::move(h)} {} };
+
+// A dynamic class (not an aggregate: the constructor route), braced
+// from the same class and sliced from a derived one.
+struct Dyn {
+    virtual ~Dyn() {}
+    virtual int id() const { return 1; }
+    long a = 0;
+};
+struct DynD : Dyn { int id() const override { return 2; } long more = 5; };
+struct DynB : Dyn { DynB() { a = 3; } DynB(const DynB& o) : Dyn{o} {} };
+
+long take(P p) { return p.a * 10 + p.b; }
+P ret_same(const P& p) { return {p}; }
+P ret_der(const D& d) { return {d}; }
+struct Outer { P m; long k; };
+
+int main() {
+    D d; d.a = 3; d.b = 4;
+    P p0{1, 2};
+
+    // bases
+    BrSame s0; s0.a = 11; s0.b = 4;
+    BrSame s1 = s0;              if (s1.a != 11 || s1.b != 4) return 50;
+    BrFromP s2(p0);              if (s2.a != 1 || s2.b != 2) return 51;
+    BrFromD s3(d);               if (s3.a != 3 || s3.b != 4) return 52;
+    // members
+    MSame m0(p0);                if (m0.m.a != 1 || m0.m.b != 2) return 53;
+    MFromD m1(d);                if (m1.m.a != 3 || m1.m.b != 4) return 54;
+    // variables
+    P v1{p0};                    if (v1.a != 1 || v1.b != 2) return 55;
+    P v2{d};                     if (v2.a != 3 || v2.b != 4) return 56;
+    P v3 = {d};                  if (v3.a != 3 || v3.b != 4) return 57;
+    // an argument, a return, a nested element, a prvalue
+    if (take({d}) != 34) return 58;
+    if (take({p0}) != 12) return 59;
+    P r1 = ret_same(p0);         if (r1.a != 1 || r1.b != 2) return 60;
+    P r2 = ret_der(d);           if (r2.a != 3 || r2.b != 4) return 61;
+    Outer o2{{d}, 6};            if (o2.m.a != 3 || o2.m.b != 4 || o2.k != 6) return 62;
+    P pt = P{d};                 if (pt.a != 3 || pt.b != 4) return 63;
+    // the reference member: bound to the same int, never to the object
+    int x = 5;
+    WithRef w0(x);
+    WithRef w1 = w0;             if (&w1.r != &x || w1.tail != 8) return 64;
+    DR dr{{x}, 2};
+    Rf rf{dr};                   if (&rf.r != &x || rf.tail != 7) return 65;
+    // the parenthesised forms
+    P q(d);                      if (q.a != 3 || q.b != 4) return 66;
+    P* np = new P(d);            if (np->a != 3 || np->b != 4) return 67;
+    delete np;
+    P fc = P(d);                 if (fc.a != 3 || fc.b != 4) return 72;
+    Rf rp(dr);                   if (&rp.r != &x || rp.tail != 7) return 73;
+    // an xvalue element moves
+    HoldsMv h; h.m.v = 21;
+    HMvBase hb(std::move(h));    if (hb.m.v != 21 || h.m.moved_from != 1) return 68;
+    HoldsMv h2; h2.m.v = 22;
+    HoldsMv h3{std::move(h2)};   if (h3.m.v != 22 || h2.m.moved_from != 1) return 69;
+    // the dynamic class: the same class, and sliced from a derived one
+    DynB db;
+    DynB db2 = db;               if (db2.a != 3 || db2.id() != 1) return 70;
+    DynD dd; dd.a = 6;
+    Dyn sl{dd};                  if (sl.a != 6 || sl.id() != 1
+                                     || typeid(sl) != typeid(Dyn)) return 71;
+    return 42;
+}

@@ -4421,7 +4421,11 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // elision is not, but neither distinction is observable in
         // the assigns this emits. The one shape that must NOT take
         // this route is a single argument of the class's own type:
-        // that is a copy, not a one-element aggregate. It normally
+        // that is a copy, not a one-element aggregate. A DERIVED
+        // class's argument reaches the block builder, whose
+        // `list_init_whole_object` copies the whole base (#2300 T7d-2a
+        // review r2: `Counted k(cb)` stored `cb` into `Counted::v`).
+        // It normally
         // binds the implicit copy ctor above, so this only guards
         // the residue.
         auto paren_aggregate = [&](const Node& args_holder) -> IrNodePtr {

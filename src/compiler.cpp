@@ -1,6 +1,7 @@
 #include "compiler.h"
 #include "text_format.h"
 
+#include <unordered_set>
 #include <cstdint>
 #include <unordered_map>
 
@@ -1781,6 +1782,27 @@ int Compiler::run_pipeline(Stage stop) {
     // whose conditions are roots of the walk.
     timed("drop_unreferenced_instance_bodies",
           [&] { ir::drop_unreferenced_instance_bodies(*module); });
+
+    // #2300 T7d-2a review r2 — a class object stored into a non-class
+    // slot (lower_byval.cpp `verify_class_into_scalar_stores`): always a
+    // lowering bug, so always an error, knob or not — in a body of the
+    // module that RUNS. AFTER the drop above: an eagerly materialised
+    // instance body nothing reachable names (`vector<const Node*>::
+    // vector<Node*>(Node*, Node*)`, a constructor-template probe whose
+    // `construct(p, *first)` stores a `Node` into a `const Node*`) is
+    // one a conforming compiler never instantiates.
+    if (!module->class_into_scalar_sites.empty()) {
+        std::unordered_set<const ir::Function*> live;
+        for (const auto& f : module->functions) live.insert(f.get());
+        for (const auto& site : module->class_into_scalar_sites) {
+            if (site.fn && !live.count(site.fn)) continue;
+            DiagnosticLocation loc;
+            loc.line = site.line;
+            loc.column = site.column;
+            loc.tu_index = site.tu_index;
+            diagnostics_.error(loc, site.text);
+        }
+    }
 
     // --dump-tree-ir: run compile-time static asserts, then print the module.
     if (stop == Stage::TreeIr) {

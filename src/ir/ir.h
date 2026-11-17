@@ -2274,8 +2274,24 @@ struct Module {
         std::uint32_t line = 0;
         std::uint32_t column = 0;
         std::string text;
+        // #951 — the site's TU under `--program` (0: single-TU / unknown);
+        // filled by the class-into-scalar check, read by `--diag-paths`.
+        std::uint32_t tu_index = 0;
+        // The body the site is in (the class-into-scalar check): the
+        // driver reports it only if that body survives
+        // `drop_unreferenced_instance_bodies` — [temp.inst]/3.
+        const Function* fn = nullptr;
     };
     std::vector<UntypedSite> strict_untyped_sites;
+    // #2300 T7d-2a review r2 — the one-sided internal check
+    // (`Lowerer::verify_class_into_scalar_stores`, lower_byval.cpp): an
+    // `Assign` that stores a CLASS object into a non-class slot (a
+    // scalar, a pointer, or a reference to one). No C++ initialisation
+    // or assignment has that shape — a conversion always yields the
+    // slot's own type first — so each site is a lowering bug, and the
+    // driver reports every one as an error before anything runs.
+    // Always on; empty on a healthy lowering.
+    std::vector<UntypedSite> class_into_scalar_sites;
     // #951 — every input path in argv order, so a non-zero
     // `IrNode::tu_index` can be turned back into a file name. Index
     // `i` is TU `i + 1`, matching `stamp_tu_index`'s 1-based stamp.

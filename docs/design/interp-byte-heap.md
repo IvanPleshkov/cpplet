@@ -2393,6 +2393,146 @@ filed.
     copy. The positive `has_producer` test is kept because it is the
     executor's own condition, not because a test separates the two.
 
+**T7d-2a review round 2 (2026-11-17).** Not landable, with one
+blocker, fixed here: round 1's aggregate-base route broke
+[dcl.init.list]/3.2.
+
+- *The blocker.* An aggregate initialised from a braced list whose ONE
+  element is of the class itself, or of a class derived from it, is
+  copy- or move-initialised from that element; the element is never
+  member 0's value.
+  - Round 1's member route for `: P{o}` (4a) went straight to the
+    positional stores: `Assign(FieldAccess P.a, o)`, a whole `Br`
+    stored into a `long`.
+  - The byte `long` trapped on the size. A reference member bound
+    itself to `o`, and the program ran on (t2a2_mr_b: a loud trap on
+    209a3c71, a silent 51 on round 1).
+  - The same shape was already wrong on the base for a member
+    (`m{p}`), for `: P{o}` reached through other routes, and for every
+    DERIVED-class form: a variable `P v{d}`, `P v = {d}`, an argument
+    `f({d})`, `return {d};`, a nested element `{{d}, 6}` and a prvalue
+    `P{d}` (51 or "an image larger than its object").
+- *Fix at the root: ONE classification.*
+  `list_init_whole_object(list, cls, out)` (lower_class_init.cpp)
+  answers /3.2 for every site that classifies a braced list: exactly one
+  element, not braced and not designated, of `cls` or a class derived
+  from it. It lowers the element once, under a Speculative frame that is
+  committed only on a match.
+  - `emit_class_aggregate_assigns`, the statement route behind every
+    base, member, variable and nested element, asks it FIRST. On a match
+    it emits ONE constructing store of the element funnel's copy
+    (`own_converted_aggregate_element`: a prvalue elided, a glvalue
+    copy- or move-constructed, a derived one sliced). Every slot is
+    written, so no default member initializer is re-evaluated after it.
+  - `lower_class_construct`, the prvalue route (`T{x}`, `return {x}`),
+    asks it in place of its old exact-class test.
+  - The argument site (`f({d})`) reaches `lower_class_construct` and
+    needs nothing of its own. An aggregate has no initializer_list
+    constructor for its exact-class shortcut there to skip (mutant B6
+    of the draft was equivalent), so the shortcut is left as it was.
+  - The parenthesised forms that reach the same aggregate builders,
+    P0960 (`P q(d)`, `new P(d)`, `P(d)`), are the copy constructor
+    ([dcl.init.general]/16.6.2.1), never a one-element aggregate. The
+    classification accepts their argument holder (`ArgList`,
+    `ParenExpr`). `P q(d)` stored `d` into `P::a` on the base. A
+    separate derived-class test in `paren_aggregate` (lower_stmt.cpp)
+    would have been a second copy of the rule (draft mutant B5,
+    equivalent), so it was dropped.
+- *A one-sided loud check, always on.*
+  `verify_class_into_scalar_stores` (lower_byval.cpp) reports every
+  `Assign` that stores a CLASS object into a scalar or pointer slot
+  (references peeled on both sides) as an internal error. The driver
+  turns it into a diagnostic before anything runs.
+  - No C++ initialisation or assignment has that shape, so the check
+    fires only on a lowering bug.
+  - It exempts a value class with ANY conversion function (own,
+    inherited, or a template). Such a program can be valid, and the
+    conversion missing at an aggregate element is the known gap that
+    `tree_ir/aggregate_base_slot_conversion_fn_kept` pins (#1245's
+    one-sided rule).
+  - It exempts uninstantiated primaries, as the untyped census does.
+  - The driver reports a site only if its body survives
+    `drop_unreferenced_instance_bodies` ([temp.inst]/3). The first
+    ladder found one site in cpplet's own source, in
+    `allocator_traits<allocator<const Node*>>::construct<const Node*,
+    Node&>`. That body is reached only from an orphan
+    constructor-template instance, `vector<const Node*>::vector<Node*>
+    (Node*, Node*)`, which nothing in the resolved tree names. Its
+    `construct(p, *first)` stores a `Node` into a `const Node*`: the
+    body is ill-formed, and a conforming compiler never instantiates
+    it. The final module drops it, so the check now judges the module
+    that runs.
+  - Each site names its function and carries its TU, so `--diag-paths`
+    prints the file.
+  - On its first unit run the check found `Counted k(cb)`: P0960 for a
+    derived argument, fixed above.
+  - It cannot fire on a healthy compiler (mutant B9 survives, like the
+    harness's dead-run fixture). Under mutant B1 (the statement route
+    without /3.2) it turns t2a2_mr_b, t2a_brbase and t2a2_mr_e into
+    internal errors.
+- *Tests.* `t7d2a_list_init_whole_object` (42 / 50+) covers:
+  - the base, member, variable, argument, return, nested-element and
+    prvalue forms, each from the same class and from a derived one;
+  - an aggregate with a reference member (bound to the same `int`);
+  - an xvalue element (moves);
+  - the dynamic class, braced from itself and sliced from a derived
+    one (`typeid` reads the base);
+  - the parenthesised forms.
+
+  It returns 42; on the base it returns 50. The probes `t2a_brbase`,
+  `t2a_brbase2`, `t2a_baseinit2` and `t2a2_mr_a` … `g` all read 42.
+
+  `tree_ir/return_aggregate_statement_route` was re-blessed. The
+  old exact-class probe in `lower_class_construct` lowered the element
+  with no frame of its own, and that left a `Cleanup ~M(&__tmp_0)` on a
+  temporary no statement constructs. The probe's frame is dropped now,
+  so the cleanup is gone. Execution is unchanged: 42 on head, base and
+  g++.
+- *Out of scope; filed or commented (all pre-existing on the base):*
+  - `T(T(x))` prvalue chains run an extra move (`new T(T(x))`,
+    `T t = T(T(x))`, `: m(T(x))`; probes t2a2_new6, t2a2_new6b,
+    t2a2_new7): #2458;
+  - a copied subobject still runs its default member initializers
+    (the storage build applies them before the copying constructor):
+    #2459. The same build also runs the NSDMI of a member the braced
+    list supplies (`S s{5}` with `int a = bump();`, commented there),
+    and a whole-object copy into an aggregate variable inherits it;
+  - elements already built when a later aggregate or array initializer
+    throws are not destroyed (t2a2_inplace checks 56 and 57): #966
+    is the ctor-unwind ladder for array members, a different
+    mechanism. #1174 already covers the declaration form, so the two
+    probes are commented there.
+
+- *Gates* (head vs base 2f0c5e91, all on the final binary):
+  - harness self-test ok;
+  - unit 4219 / 0 / 12 through `cpplet-test` and `run-unit.sh`, plain
+    and STRICT;
+  - std STRICT 1052 / 0 / 5;
+  - the DYNIMAGE census 0 on the unit corpus and on std (1057);
+  - the ladder: `placeholders=6 concrete=1` on both sides, `errbytes=0`
+    (the always-on check is silent on cpplet's own source), and
+    `ladder-judge.py` with 0 functions gaining a Placeholder, 0 new
+    sites, and body-less called functions 2 → 2;
+  - the own-src census (DYNIMAGE and ownership): DYNIMAGE 0, every ownership `bad` count identical to the base (MaterializeInit 7, every other kind 0), `Call` checked 3003 → 3007;
+  - the execute rung: 42, 992 s / 3846 MB (base 1104 s / 3828 MB).
+
+  Mutants (`muts2a_r2.py`): 8, of which 5 are KILLED:
+  - B1, the statement route without /3.2;
+  - B2, the prvalue builder without it;
+  - B3, the exact class only;
+  - B4, no parenthesised holder;
+  - B10, the check firing despite a conversion function.
+
+  The three survivors are explained:
+  - B7 (the whole-object copy not marking the siblings covered) is
+    equivalent on every reachable shape: automatic, `static` and
+    `thread_local` aggregate variables all read 42 under it, because
+    the sibling re-emit is skipped by the early return either way.
+  - B8 (a braced element accepted) is equivalent: a braced element
+    lowers to no class type, so it never matches.
+  - B9 (the check never firing) cannot be killed by a healthy compiler;
+    under B1 the check fires, as shown above.
+
 **T7d-2b — polymorphic classes without virtual bases in bytes** (planned as T7d-2; it builds on T7d-2a above).
 
 - *Predicate.* `class_repr` admits a dynamic class with no virtual base
