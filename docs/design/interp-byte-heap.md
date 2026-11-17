@@ -3094,10 +3094,11 @@ and these notes. Details and deviations:
   Their byte twin, `t7d2b_ub_wrong_base_virtual_call_diagnosed`, uses
   the shape bytes do catch: a virtual call through the wrong `B1*`,
   which #2453's primary-chain check refuses.
-- *The bridge pins* (the five silent tests of the probe, and the cell
-  messages) now use a class with an empty virtual base, so each still
-  pins the cell path that serves T7d-3's classes. Each has a byte twin
-  among the new tests.
+- *The bridge pins* (four of the five silent tests of the probe, and
+  the cell messages) now use a class with an empty virtual base, so each
+  still pins the cell path that serves T7d-3's classes. Each has a byte
+  twin among the new tests. The fifth, `class_operator_delete_dynamic`,
+  was not moved: it passes unchanged in bytes (corrected in review r1).
 - *Tests.*
   - `target_t7d2b_vptr_bytes`;
   - `t7d2b_construction_dispatch`;
@@ -3174,6 +3175,161 @@ and these notes. Details and deviations:
     declaration that disagrees with the ABI's model;
   - M18 (Q8's store check removed) is the net under the lowering's
     construction discipline, whose census reads 0.
+
+**T7d-2b review round 1 (2026-11-17).** The round found three blockers
+on bc0abad8. Each is fixed at its root.
+
+- *B1: a holder of a polymorphic object, as a prvalue.* Q8 (a class store
+  of a vptr carrier must be a construction) refused aggregates, closures
+  and arrays that HOLD a polymorphic object by value: `S1 s = mk();`,
+  `take(S1())`, `b = S1{}`, a lambda capturing an `E` by copy, `Report
+  r{e, 3}` in a handler, `std::variant<D, E>` assignment. The assembled
+  value is a `ValueList`, not an image, and the check asked only for an
+  image's `built_at`.
+  - `vptr_parts_in_place` (cps_interp.cpp) states what makes such a store
+    a construction: every part that carries a vptr was built at its own
+    slot (an image whose `built_at` is that slot), recursively through
+    fields and array elements. `store_class` asks it.
+  - Two producers were not lent their slot.
+    - The value-initialised `T()` tail of `assemble_construct` re-imaged
+      a lent aggregate without `built_at`; it now stamps it when the
+      parts are in place.
+    - `has_producer` (result_lend.cpp) did not count a default member
+      initializer that is a constructor call (`E e{};`), so `b[0] =
+      S1{}` was not lent its destination.
+  - The DYNIMAGE census counts the same thing statically
+    (`part_not_in_place`, lower_byval.cpp): a store of a holder is
+    counted under `Aggregate-part` unless every vptr-holding part is a
+    producer's result. That covers listed elements, default member
+    initializers and trailing array elements. The holder shapes it used
+    to report as `Return-image` (NSDMI-built, so in place) are no longer
+    counted.
+  - Tests: `t7d2b_polymorphic_holder_prvalues` (every shape the round
+    named, plus nested NSDMIs, a non-aggregate holder, structured
+    bindings and thrown holders) and its `_std` twin (an exception
+    object copied into an aggregate and a closure, `variant`,
+    `optional`).
+- *B2: `std::vector<T>` of a polymorphic T without a default
+  constructor.* std::allocator was `new T[n]`, which default-constructs
+  every element. The #1144 bridge zero-filled the storage of a class
+  without a default constructor, and every container destroyed slots it
+  never constructed. In bytes the destructor's vptr read named no vtable.
+  - `::operator new(n)` is callable now (#767). The operator-name rule
+    gives an explicitly called `operator new` / `operator delete`, and a
+    `::`-qualified free operator, #655's NameRef spelling. That works in
+    every expression position: an initializer, an argument, a statement
+    head, after `if (…)` / `else`. The prefold's pin agrees. The array
+    forms are filed as `operator new[]` / `operator delete[]`; they
+    shared the scalar forms' symbol.
+  - The executor serves a call of the bodiless global functions std/new
+    declares (`global_allocation_function`) with a block of a new kind,
+    `OperatorNew` / `OperatorNewArray`. The block is raw storage: no
+    object, no type. Release checks five things, each a loud trap:
+    - the form;
+    - the base address;
+    - the size of a sized delete ([new.delete.single]/11);
+    - the alignment;
+    - that a delete-expression is not used on it.
+  - std/memory: `allocate` is `::operator new(n * sizeof(T))`. It uses
+    the aligned form for an over-aligned T and throws
+    `bad_array_new_length` on overflow. `deallocate` is the matching
+    sized `::operator delete`. `allocator_traits::construct` is a plain
+    placement; it no longer destroys first.
+  - std/vector and std/deque destroy exactly their live elements, and
+    `_reset_cell` is gone. An insertion constructs the slots past the
+    old end and move-assigns only live ones (`_open_gap` / `_put`).
+    Deque's chunks come from `allocator_traits::allocate`, which retires
+    CB-118's departure. `unordered_set`'s `erase_if` no longer builds a
+    `new Key[n]` buffer.
+  - `new T[n]` of a class with no usable default constructor is a
+    compile-time error ([expr.new]/24, [class.default.ctor]).
+    - It is one-sided through `class_lacks_default_ctor`, now shared from
+      callable_select and also asked by the executor.
+    - It is skipped for placement forms and for a braced list that covers
+      a constant count.
+    - It is reported only for a body the program uses (a new
+      `Module::deferred_error_sites`, reported after
+      `drop_unreferenced_instance_bodies` like the class-into-scalar
+      check).
+    - The executor's zero-fill bridge for arrays is a loud internal trap
+      now. The single-object arm stays for std/list's sentinel (#1144).
+  - `tests/std/vector/converting_elem_ownership` is un-skipped (#1144).
+  - Tests:
+    - `t7d2b_vector_raw_storage` and `t7d2b_deque_raw_storage`: every
+      mutator, lifetimes balanced, an over-aligned element;
+    - `t7d2b_global_operator_new_delete`;
+    - three `_diagnosed` traps: a wrong sized delete, a form mismatch, a
+      delete-expression on raw storage;
+    - `t7d2b_new_array_no_default_ctor_diagnosed`.
+- *B3: `shared_ptr<B> s = shared_ptr<M>` with `B` a non-primary base.*
+  std/memory had no converting members, so the lowering copied the
+  `shared_ptr<M>` bits into the `shared_ptr<B>`.
+  - shared_ptr gained its converting copy and move constructors and
+    assignments, and the converting `explicit shared_ptr(const
+    weak_ptr<Y>&)`. weak_ptr gained its converting constructors (from
+    `shared_ptr<Y>`, and from `weak_ptr<Y>` through `lock()`) and
+    assignments. All of them are constrained on `is_convertible_v<Y*,
+    T*>`. The stored pointer is converted (adjusted); the control block
+    is shared.
+  - The ill-formed program is now diagnosed. Initialising or assigning a
+    class object from an object of an UNRELATED class lowered to a copy
+    of its bits. The always-on one-sided walk of lower_byval.cpp reports
+    it as "no viable conversion". It is one-sided:
+    - both types are certain;
+    - neither class derives from the other;
+    - the source has no conversion function;
+    - the destination has no constructor template.
+  - Tests: `t7d2b_shared_ptr_converting` and
+    `t7d2b_unrelated_class_init_diagnosed`.
+- *Should-fix.* The "bridge pins" paragraph above said five tests
+  moved. Four did; the fifth, `class_operator_delete_dynamic`, passes
+  unchanged in bytes.
+- *Filed.*
+  - #2464: `S1 a[2] = {};` leaves the elements unconstructed;
+  - #2465: a defined pure virtual, called virtually during construction,
+    runs its body;
+  - #2466: storage reuse without `std::launder` is not caught;
+  - #2467: `std::variant` `in_place_type` self-recursion in `tget`;
+  - #2468: no limit on guest call depth (an unbounded recursion exhausts
+    host memory);
+  - #2469: the global allocation functions are not implicitly declared
+    without `<new>`.
+  - Comments on #2463 (`*p == typeid(B)` is false), #2246 (`new D[n]`
+    drops a defaulted constructor's arguments), #1865 (the
+    injected-class-name statement form met in shared_ptr), #767, #1144
+    and #1378.
+
+- *Gates* (the final binary of the round vs base 3314e3c5; each heavy job
+  alone under `prlimit --as=10000000000`):
+  - harness self-test ok;
+  - unit 4260 / 0 / 12 in all four modes;
+  - std STRICT 1053 / 0 / 4 (the #1144 skip lifted);
+  - the DYNIMAGE census on own-src 0. On std it reads 0. On unit, three
+    files are non-zero:
+    - `t7d2b_new_array_no_default_ctor_diagnosed`, a rejected program;
+    - the vector and deque raw-storage tests. Their sites sit in
+      [temp.inst]/3-dead bodies: `construct<N>()`, `deque(n)` and
+      `resize(n)` for an `N` without a default constructor, which the
+      program never calls and the driver drops.
+    - One census imprecision was found: a FULLY covered braced array new
+      of such a class (`new N[2]{N(1), N(2)}`, valid, runs 42) counts as
+      `New-no-ctor`. Its `New` carries no element constructor because
+      the element stores construct.
+  - the ownership census: every `bad` count identical to the base
+    (MaterializeInit 7, every other kind 0);
+  - the ladder plus judge: concrete Placeholders 1 / 1, no function
+    gaining; view 1n 2 / 2. The replaceable allocation functions the
+    executor serves are not dropped bodies
+    (`is_executor_served_allocation_fn`).
+  - the target oracle ok;
+  - the sweep 213 clean plus `named_character_table_data`, which timed
+    out in the sweep and is clean alone (55 s, 0 Placeholders);
+  - the untyped ratchet 0;
+  - every rung, p1–p7 through `execute` and `driver`, 42;
+  - callgrind vs the base: members +1.36 %, classes +1.20 %, vcalls
+    +3.88 %;
+  - mutants: 17 of 17 killed (`run/local/2300-t7d/muts_r1.py`), the new
+    routes of B1, B2 and B3 each with its killing test.
 
 **T7d-3 — virtual bases in bytes.**
 

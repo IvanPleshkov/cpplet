@@ -1,21 +1,14 @@
 // #334 — element ctor/dtor accounting across the mutating operations.
 //
-// cpplet's `std::allocator` pairs `allocate(n)` with `new T[n]` and
-// `deallocate` with `delete[]`, so EVERY cell of a block gets a dtor
-// when the block goes back — not just the `[0, size())` prefix. That
-// makes two shapes wrong:
-//   * a destroy loop run just before `deallocate` destructs the live
-//     prefix twice (a double free for a resource-owning T);
-//   * a destroy that keeps the storage (clear / pop_back / erase /
-//     resize-down) leaves a dead cell for `delete[]` to destroy again.
-// The fix pairs each in-place destruction with a re-established
-// fresh cell (`vector::_reset_cell`) and makes
-// `allocator_traits::construct` destroy the live cell it overwrites.
+// std::allocator hands out raw storage (`::operator new`, #1144 /
+// #2300 T7d-2b review r1 B2), so only the `[0, size())` prefix holds
+// objects: each one is destroyed exactly once, by the mutation that ends
+// it or by the destructor before `deallocate`. (The #334 cell model paired
+// `allocate` with `new T[n]` and re-filled every destroyed cell.)
 //
 // The invariant asserted here is the balance itself: constructions ==
 // destructions once the vector is gone. The absolute counts are an
-// implementation detail of the cell model (they are higher than a
-// raw-storage libstdc++ would report), so they are deliberately not
+// implementation detail (growth policy), so they are deliberately not
 // pinned.
 
 #include <vector>

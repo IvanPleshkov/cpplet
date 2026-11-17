@@ -1,0 +1,2 @@
+<unknown>:13:5: error: no viable conversion from 'P<C>' to 'P<A>' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:14:5: error: no viable conversion from 'R' to 'Q' (no constructor of the destination takes it, and it has no conversion function)

@@ -1,0 +1,10 @@
+// #2300 T7d-2b review r1 B2 — [new.delete.array]/10: `operator delete[]`
+// releases only what `operator new[]` returned; storage from the scalar
+// `operator new` released by the array form is undefined. It traps naming
+// both forms.
+#include <new>
+int main() {
+    void* p = ::operator new(16);
+    ::operator delete[](p);
+    return 42;
+}

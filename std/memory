@@ -72,14 +72,21 @@ struct allocator {
 
     // https://en.cppreference.com/w/cpp/memory/allocator/allocate
     //
-    // cpplet model: the standard's `allocate` returns uninitialized
-    // storage for `n` Ts. cpplet's tree-interp has no separate
-    // uninitialized-memory bucket — every heap cell is already a
-    // valid `Value` of its element type. `new T[n]` produces exactly
-    // such a contiguous run, so we use it as the allocation primitive
-    // and let `construct` / `destroy` (further down) layer the
-    // initialise / destroy semantics on top.
-    [[nodiscard]] constexpr T* allocate(size_t n) { return new T[n]; }
+    // [allocator.members]/2-5: storage for `n` objects of type T, none
+    // of them created, obtained from `::operator new` — the aligned form
+    // for an over-aligned T ([basic.align]/3) — and `bad_array_new_length`
+    // when `n * sizeof(T)` does not fit in a `size_t`. #1144: this used to
+    // be `new T[n]`, which default-constructs every element (ill-formed
+    // for a T without a default constructor) and made every container
+    // destroy a cell it never constructed (#2300 T7d-2b review r1 B2).
+    [[nodiscard]] constexpr T* allocate(size_t n) {
+        if (n > static_cast<size_t>(-1) / sizeof(T)) throw bad_array_new_length();
+        if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+            return static_cast<T*>(::operator new(n * sizeof(T),
+                                                  static_cast<align_val_t>(alignof(T))));
+        else
+            return static_cast<T*>(::operator new(n * sizeof(T)));
+    }
     // https://en.cppreference.com/w/cpp/memory/allocator/allocate_at_least
     //
     // Standard ([allocator.members]/9): returns an
@@ -92,10 +99,17 @@ struct allocator {
     }
     // https://en.cppreference.com/w/cpp/memory/allocator/deallocate
     //
-    // cpplet's `delete[]` walks per-cell dtors and (V1) leaks the
-    // backing block. The size argument is ignored — cpplet tracks
-    // the allocation length on the heap entry itself.
-    constexpr void deallocate(T* p, size_t) { delete[] p; }
+    // [allocator.members]/7-9: `p` came from `allocate(n)` with this very
+    // `n`, and every object in it is already destroyed; the storage goes
+    // back through the matching sized (and, over-aligned, aligned)
+    // `::operator delete`, whose size the executor checks against the
+    // allocation's — a container passing the wrong count traps.
+    constexpr void deallocate(T* p, size_t n) {
+        if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+            ::operator delete(p, n * sizeof(T), static_cast<align_val_t>(alignof(T)));
+        else
+            ::operator delete(p, n * sizeof(T));
+    }
 };
 
 // https://en.cppreference.com/w/cpp/memory/allocation_result
@@ -317,25 +331,14 @@ struct allocator_traits {
     // — placement-new `::new ((void*)p) T(forward<Args>(args)...)`,
     // with `a.construct(p, args...)` opt-in if Alloc provides it.
     //
-    // cpplet V1 narrowing vs the standard:
-    //   * `allocate` returns cells already valid as T (cpplet's
-    //     tagged-value model has no separate uninitialised-memory
-    //     bucket — `new T[n]` is the allocate primitive). We
-    //     placement-new on top of the default-constructed cell so
-    //     the user's chosen ctor runs.
-    //   * `a.construct(p, args...)` opt-in (when Alloc provides it)
-    //     is deferred — currently we always use the default body.
-    //
-    // Because the cell is ALIVE on entry, the old object has to be
-    // destroyed before the placement-new — otherwise its resources
-    // leak and the cell's ctor/dtor counts never balance. This is
-    // the compensating half of the `allocate == new T[n]` model:
-    // `allocate`/`deallocate` own one ctor/dtor per cell, and each
-    // `construct`/`destroy` pair owns exactly one more. See #334.
+    // cpplet narrowing vs the standard: the `a.construct(p, args...)`
+    // opt-in (when Alloc provides it) is deferred — the default body
+    // always runs. `p` is storage no object lives in (`allocate`'s, or
+    // one a `destroy` ended): the object is created there, nothing is
+    // destroyed first (#1144).
     template<class T, class... Args>
     static constexpr void construct(Alloc& a, T* p, Args&&... args) {
         (void)a;
-        p->~T();
         ::new ((void*)p) T(static_cast<Args&&>(args)...);
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
@@ -344,13 +347,6 @@ struct allocator_traits {
     //   `template<class T> static constexpr void destroy(Alloc&, T* p);`
     // — calls `p->~T()` (or `Alloc::destroy(p)` if Alloc provides it).
     //
-    // Stays the plain standard body: unlike `construct`, `destroy` is
-    // routinely called on storage the allocator never handed out (an
-    // automatic object, a member), so it must not assume the cell is
-    // one of `allocate`'s. A container whose cells DID come from
-    // `allocate` owes the block a live T afterwards — `delete[]` in
-    // `deallocate` destroys every cell — so it is the container that
-    // re-establishes the fresh-cell state (see `vector::_reset_cell`).
     template<class T>
     static constexpr void destroy(Alloc& a, T* p) {
         (void)a;
@@ -934,9 +930,37 @@ public:
         // and leave r empty as the standard requires.
         r.__disown();
     }
+    // https://en.cppreference.com/w/cpp/memory/shared_ptr/shared_ptr
+    // [util.smartptr.shared.const]/18-24 — share (copy) or take over
+    // (move) the ownership of `r`, whose `Y*` is compatible with `T*`
+    // ([util.smartptr.shared.general]/6: convertible). The stored
+    // pointer is CONVERTED, so a non-primary base is the adjusted
+    // address of that subobject (#2300 T7d-2b review r1 B3: without
+    // these, `shared_ptr<B> s = shared_ptr<M>(...)` copied `M`'s pointer
+    // bits as a `B*`). The control block — and with it the deleter of the
+    // type actually allocated — is shared unchanged.
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    shared_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
+        if (ctrl_) ++ctrl_->strong;
+    }
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    shared_ptr(shared_ptr<Y>&& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
+        r.__disown();
+    }
     // Adopt from weak_ptr (throws bad_weak_ptr if expired).
     // weak_ptr forward-declared, body defined after weak_ptr.
     explicit shared_ptr(const weak_ptr<T>& r);
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    explicit shared_ptr(const weak_ptr<Y>& r) : ptr_(nullptr), ctrl_(nullptr) {
+        shared_ptr<Y> s = r.lock();
+        if (!s) throw bad_weak_ptr();
+        ptr_ = s.get();
+        ctrl_ = s.__ctrl();
+        s.__disown();
+    }
     ~shared_ptr() { _release(); }
 
     shared_ptr& operator=(const shared_ptr& r) noexcept {
@@ -954,6 +978,21 @@ public:
         ctrl_ = r.ctrl_;
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
+        return *this;
+    }
+    // [util.smartptr.shared.assign]/1-4: `shared_ptr(r).swap(*this)`.
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    shared_ptr& operator=(const shared_ptr<Y>& r) noexcept {
+        shared_ptr tmp(r);
+        tmp.swap(*this);
+        return *this;
+    }
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    shared_ptr& operator=(shared_ptr<Y>&& r) noexcept {
+        shared_ptr tmp(static_cast<shared_ptr<Y>&&>(r));
+        tmp.swap(*this);
         return *this;
     }
 
@@ -1194,6 +1233,29 @@ public:
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
     }
+    // [util.smartptr.weak.const]/3-7 (#2300 T7d-2b review r1 B3) — the
+    // converting forms, `Y*` compatible with `T*`. From a shared_ptr the
+    // pointer converts directly; from a weak_ptr it is converted through
+    // `lock()`, since an expired weak_ptr's object may be gone (a
+    // conversion to a virtual base reads it) — an expired one yields a
+    // null stored pointer and keeps observing the control block.
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    weak_ptr(const shared_ptr<Y>& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
+        if (ctrl_) ++ctrl_->weak;
+    }
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    weak_ptr(const weak_ptr<Y>& r) noexcept : ptr_(nullptr), ctrl_(r.__ctrl()) {
+        if (ctrl_) ++ctrl_->weak;
+        shared_ptr<Y> s = r.lock();
+        ptr_ = s.get();
+    }
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    weak_ptr(weak_ptr<Y>&& r) noexcept : weak_ptr(static_cast<const weak_ptr<Y>&>(r)) {
+        r.reset();
+    }
     ~weak_ptr() { _release(); }
 
     weak_ptr& operator=(const weak_ptr& r) noexcept {
@@ -1218,6 +1280,21 @@ public:
         ctrl_ = r.ctrl_;
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
+        return *this;
+    }
+    // [util.smartptr.weak.assign]: `weak_ptr(r).swap(*this)`.
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    weak_ptr& operator=(const shared_ptr<Y>& r) noexcept {
+        weak_ptr tmp(r);
+        tmp.swap(*this);
+        return *this;
+    }
+    template<class Y>
+    requires (is_convertible_v<Y*, T*>)
+    weak_ptr& operator=(const weak_ptr<Y>& r) noexcept {
+        weak_ptr tmp(r);
+        tmp.swap(*this);
         return *this;
     }
 

@@ -1791,17 +1791,19 @@ int Compiler::run_pipeline(Stage stop) {
     // vector<Node*>(Node*, Node*)`, a constructor-template probe whose
     // `construct(p, *first)` stores a `Node` into a `const Node*`) is
     // one a conforming compiler never instantiates.
-    if (!module->class_into_scalar_sites.empty()) {
+    if (!module->class_into_scalar_sites.empty() || !module->deferred_error_sites.empty()) {
         std::unordered_set<const ir::Function*> live;
         for (const auto& f : module->functions) live.insert(f.get());
-        for (const auto& site : module->class_into_scalar_sites) {
-            if (site.fn && !live.count(site.fn)) continue;
-            DiagnosticLocation loc;
-            loc.line = site.line;
-            loc.column = site.column;
-            loc.tu_index = site.tu_index;
-            diagnostics_.error(loc, site.text);
-        }
+        for (const auto* sites : {&module->class_into_scalar_sites,
+                                  &module->deferred_error_sites})
+            for (const auto& site : *sites) {
+                if (site.fn && !live.count(site.fn)) continue;
+                DiagnosticLocation loc;
+                loc.line = site.line;
+                loc.column = site.column;
+                loc.tu_index = site.tu_index;
+                diagnostics_.error(loc, site.text);
+            }
     }
 
     // --dump-tree-ir: run compile-time static asserts, then print the module.

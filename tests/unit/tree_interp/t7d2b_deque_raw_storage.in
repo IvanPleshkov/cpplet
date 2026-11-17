@@ -1,0 +1,56 @@
+// #2300 T7d-2b review r1 B2 (#1144) — std::deque of a POLYMORPHIC element
+// type with no default constructor: chunks are `allocator_traits::allocate`d
+// raw storage (they were `new T[CHUNK]`, which needs a default constructor),
+// ends construct in place, removals destroy, middle insertions construct the
+// slots past the old end and assign only live ones. Lifetimes balance.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <deque>
+#include <string>
+int live = 0;
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct N : B { int v; std::string s; explicit N(int x) : v(x), s(x, 'q') { ++live; }
+    N(const N& o) : v(o.v), s(o.s) { ++live; }
+    N(N&& o) : v(o.v), s(static_cast<std::string&&>(o.s)) { ++live; }
+    N& operator=(const N& o) { v = o.v; s = o.s; return *this; }
+    N& operator=(N&& o) { v = o.v; s = static_cast<std::string&&>(o.s); return *this; }
+    ~N() { --live; }
+    int f() const override { return v; } };
+int sum(const std::deque<N>& v) { int s = 0; for (const B& b : v) s += b.f(); return s; }
+int main() {
+    {
+        std::deque<N> v;
+        for (int i = 1; i <= 5; ++i) v.emplace_back(i);
+        v.emplace_front(20);
+        v.push_front(N(30));
+        if (sum(v) != 65 || v.front().f() != 30) return 50;
+        v.pop_front(); v.pop_front();
+        if (sum(v) != 15) return 51;
+        v.insert(v.begin() + 1, N(10));
+        if (sum(v) != 25 || v[1].f() != 10 || v.size() != 6) return 52;
+        v.insert(v.begin() + 2, 3, N(7));
+        if (sum(v) != 46 || v.size() != 9) return 53;
+        v.insert(v.end(), N(1));
+        v.erase(v.begin());
+        if (v[0].f() != 10 || v.size() != 9) return 54;
+        v.erase(v.begin() + 1, v.begin() + 4);
+        if (v.size() != 6 || sum(v) != 25) return 55;
+        v.pop_back();
+        v.emplace(v.begin(), 100);
+        v.emplace(v.end(), 200);
+        if (v[0].f() != 100 || v.back().f() != 200) return 56;
+        std::deque<N> w = v;
+        if (sum(w) != sum(v)) return 57;
+        w.resize(2, N(9));
+        w.resize(4, N(9));
+        if (w[3].f() != 9 || w.size() != 4) return 58;
+        std::deque<N> m = static_cast<std::deque<N>&&>(w);
+        m = v;
+        v.clear();
+        if (!v.empty()) return 59;
+        v.insert(v.begin(), {N(1), N(2)});
+        if (sum(v) != 3) return 60;
+        v = static_cast<std::deque<N>&&>(m);
+    }
+    if (live != 0) return 61;
+    return 42;
+}

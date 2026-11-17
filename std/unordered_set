@@ -378,21 +378,21 @@ void swap(unordered_set<Key, Hash, Pred>& x, unordered_set<Key, Hash, Pred>& y) 
 template<class Key, class Hash, class Pred, class Predicate>
 typename unordered_set<Key, Hash, Pred>::size_type erase_if(unordered_set<Key, Hash, Pred>& c, Predicate pred) {
     typename unordered_set<Key, Hash, Pred>::size_type removed = 0;
-    // Walk all items, collecting those to remove into a buffer first
-    // to avoid invalidating iterator during traversal.
-    typename unordered_set<Key, Hash, Pred>::const_iterator it = c.begin();
-    typename unordered_set<Key, Hash, Pred>::const_iterator ae = c.end();
-    Key* to_remove = new Key[c.size()];
-    size_t n = 0;
-    while (it != ae) {
-        if (pred(*it)) { to_remove[n++] = *it; }
-        ++it;
-    }
-    for (size_t i = 0; i < n; ++i) {
-        c.erase(to_remove[i]);
+    // [unord.set.erasure]: erase every element satisfying `pred`. The
+    // set offers no `erase(const_iterator)` yet, so each match is erased
+    // by key and the walk restarts (an erase invalidates the iterator).
+    // #2300 T7d-2b review r1 B2 — the matches used to be collected into
+    // a `new Key[c.size()]` buffer, which default-constructs every key: a
+    // Key without a default constructor was ill-formed there.
+    for (;;) {
+        typename unordered_set<Key, Hash, Pred>::const_iterator it = c.begin();
+        typename unordered_set<Key, Hash, Pred>::const_iterator ae = c.end();
+        while (it != ae && !pred(*it)) ++it;
+        if (it == ae) break;
+        Key k = *it;
+        c.erase(k);
         ++removed;
     }
-    delete[] to_remove;
     return removed;
 }
 

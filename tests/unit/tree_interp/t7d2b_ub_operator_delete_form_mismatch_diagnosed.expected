@@ -1,0 +1,2 @@
+cpplet: cps-interp: `operator delete[]` of storage `operator new` returned ([new.delete]: the forms must match) (near 8:7)
+  #0 main called from <entry>

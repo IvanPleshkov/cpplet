@@ -3241,6 +3241,92 @@ Function* find_method(Class* cls, std::string_view name,
     return picked;
 }
 
+static bool ctor_template_callable_without_args(const Class* c) {
+    if (!c || !c->ast_back) return false;
+    const Node* body = nullptr;
+    for (const auto& ch : c->ast_back->children)
+        if (ch && ch->kind == NodeKind::ClassBody) { body = ch.get(); break; }
+    if (!body) return false;
+    auto zero_callable = [](const Node& n) {
+        if (n.kind != NodeKind::CtorDef && n.kind != NodeKind::CtorDecl) return false;
+        const auto w = arity_window(&n);
+        // A pack ParamDecl counts as required in the window; it binds
+        // no argument at all here.
+        return w && w->required <= (w->has_pack ? 1u : 0u);
+    };
+    for (const auto& member : body->children) {
+        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        for (const auto& tc : member->children) {
+            if (!tc) continue;
+            if (zero_callable(*tc)) return true;
+            if (tc->kind != NodeKind::DeclModifierList) continue;
+            for (const auto& mc : tc->children)
+                if (mc && zero_callable(*mc)) return true;
+        }
+    }
+    return false;
+}
+bool is_executor_served_allocation_fn(const Function& f) {
+    return !f.body && !f.owning_class
+        && (f.name == "operator new" || f.name == "operator new[]"
+            || f.name == "operator delete" || f.name == "operator delete[]");
+}
+
+bool class_lacks_default_ctor(const Class* c, int depth) {
+    if (!c || depth > 32) return false;
+    const Function* dflt = nullptr;
+    bool user_declared = false;
+    // [class.default.ctor]/1: a default constructor is one callable
+    // with no argument — every parameter defaulted (`X(int = 1)`, the
+    // defaults on whichever declaration spells them) or a C ellipsis
+    // (#2300 T7c-2b/2c/2d review r4, S-1: `X(int = 1)` read as "none"
+    // and its storage was zero-filled — a silent value where the base
+    // trapped on an uninitialized read).
+    for (const Function* m : c->methods) {
+        if (!m || !m->is_constructor || m->owning_class != c) continue;
+        if (m->params.size() == 1
+            || ctor_accepts_arity(*m, 0)) {
+            if (!dflt || m->params.size() == 1) dflt = m;
+        } else if (m->ast_back && (m->ast_back->kind == NodeKind::CtorDef
+                                   || m->ast_back->kind == NodeKind::CtorDecl))
+            user_declared = true;
+    }
+    // A constructor TEMPLATE has no Function until something
+    // instantiates it; one whose parameters are all defaulted or a
+    // trailing pack is callable with no argument, so the class has a
+    // default constructor ([class.default.ctor]/1) — no bridge (the
+    // loud direction when in doubt: an uninitialized read traps).
+    if (!dflt && ctor_template_callable_without_args(c)) return false;
+    if (dflt && is_deleted_function(dflt)) return true;
+    if (!dflt && user_declared) return true;
+    // A user-provided default constructor is usable as it is.
+    if (dflt && !dflt->implicitly_declared
+        && !is_explicitly_defaulted(dflt)
+        && dflt->ast_back && dflt->ast_back->kind == NodeKind::CtorDef
+        && dflt->body)
+        return false;
+    // An implicit (possibly not even materialized: an aggregate's) or
+    // defaulted one is deleted when a subobject has no usable default
+    // constructor ([class.default.ctor]/2).
+    for (const Class* b : c->bases)
+        if (b && class_lacks_default_ctor(b, depth + 1)) return true;
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
+        if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
+        const bool has_init = (i < c->field_init_ir.size() && c->field_init_ir[i])
+                              || (i < c->field_init_ast.size() && c->field_init_ast[i]);
+        if (has_init) continue;
+        TypePtr ft = c->fields[i].type;
+        if (!ft) continue;
+        if (ft->kind == TypeKind::Reference) return true;
+        while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+        if (ft && ft->kind == TypeKind::Struct && ft->class_def
+            && class_lacks_default_ctor(ft->class_def, depth + 1))
+            return true;
+    }
+    return false;
+}
+
 }  // namespace callable_select
 }  // namespace detail
 }  // namespace ir

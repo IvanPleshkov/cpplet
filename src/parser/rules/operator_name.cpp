@@ -95,6 +95,51 @@ bool spellable_conversion_target(const Node& t) {
 // The resulting OperatorName plays the role of a function-name slot
 // in func-decl / func-def: it satisfies the "name" position via the
 // same is_name_for_decl helper they use.
+// #655 — a LEFT PIN for an explicit call of a free operator function:
+// only anchors that cannot open a declarator convert — `=` `,` `;` `==`
+// `!=` `!` `return`, or the head position of an argument/init slot.
+// #2300 T7d-2b review r1 B2 — a `::` in front (`::operator new(n)`)
+// is pinned by what precedes the `::`: a nested-name-specifier's `::`
+// follows a name, never one of these anchors.
+static bool explicit_call_pin(const Node& p, std::size_t i, int back = 1) {
+    const Node* prev = peek(p, i, -back);
+    if (!prev)
+        return p.kind == NodeKind::ParenGroup || p.kind == NodeKind::ParenExpr
+            || p.kind == NodeKind::ArgList || p.kind == NodeKind::InitList
+            || p.kind == NodeKind::Block;
+    if (prev->kind == NodeKind::TokenPunct) {
+        switch (prev->punct_id) {
+            case PunctuatorId::Assign:
+            case PunctuatorId::Comma:
+            case PunctuatorId::Semicolon:
+            case PunctuatorId::Equal:
+            case PunctuatorId::NotEqual:
+            case PunctuatorId::LogicalNot:
+                return true;
+            case PunctuatorId::ScopeResolution:
+                return back == 1 && explicit_call_pin(p, i, 2);
+            default:
+                return false;
+        }
+    }
+    // A statement's head inside a block: the statement before it is
+    // already folded (`void* v = ::operator new(8); ::operator delete(v);`).
+    if (p.kind == NodeKind::Block && is_substatement(prev)) return true;
+    // A substatement's head: after `else` / `do`, or after the closing
+    // paren of an `if` / `while` / `for` / `switch` header
+    // (`if constexpr (c) ::operator delete(p); else ::operator delete(p, n);`).
+    if (is_kw(prev, KeywordId::Else) || is_kw(prev, KeywordId::Do)) return true;
+    if (prev->kind == NodeKind::ParenGroup) {
+        const Node* kw = peek(p, i, -back - 1);
+        if (is_kw(kw, KeywordId::Constexpr) || is_kw(kw, KeywordId::Consteval))
+            kw = peek(p, i, -back - 2);
+        if (is_kw(kw, KeywordId::If) || is_kw(kw, KeywordId::While)
+            || is_kw(kw, KeywordId::For) || is_kw(kw, KeywordId::Switch))
+            return true;
+    }
+    return is_kw(prev, KeywordId::Return) || is_kw(prev, KeywordId::CoReturn);
+}
+
 class OperatorNameRule : public Rule {
 public:
     std::string_view name() const override { return "operator-name"; }
@@ -137,34 +182,7 @@ public:
             if (tail && (tail->kind == NodeKind::ParenGroup
                           || tail->kind == NodeKind::ParenExpr
                           || is_punct(tail, PunctuatorId::LeftParen))) {
-                bool expr_pin = false;
-                const Node* prev = (i > 0) ? peek(p, i, -1) : nullptr;
-                if (prev) {
-                    if (prev->kind == NodeKind::TokenPunct) {
-                        switch (prev->punct_id) {
-                            case PunctuatorId::Assign:
-                            case PunctuatorId::Comma:
-                            case PunctuatorId::Semicolon:
-                            case PunctuatorId::Equal:
-                            case PunctuatorId::NotEqual:
-                            case PunctuatorId::LogicalNot:
-                                expr_pin = true;
-                                break;
-                            default:
-                                break;
-                        }
-                    } else if (is_kw(prev, KeywordId::Return)
-                                || is_kw(prev, KeywordId::CoReturn)) {
-                        expr_pin = true;
-                    }
-                } else {
-                    expr_pin = p.kind == NodeKind::ParenGroup
-                        || p.kind == NodeKind::ParenExpr
-                        || p.kind == NodeKind::ArgList
-                        || p.kind == NodeKind::InitList
-                        || p.kind == NodeKind::Block;
-                }
-                if (expr_pin) {
+                if (explicit_call_pin(p, i)) {
                     std::string_view sp = spell_operator_punct(arg->punct_id);
                     if (!sp.empty()) {
                         auto nr = fresh(NodeKind::NameRef, *kw, *arg);
@@ -201,6 +219,25 @@ public:
                 && third->children.empty()) {
                 rep->punct_id = PunctuatorId::LeftBracket;
                 alive = 3;
+            }
+            // #2300 T7d-2b review r1 B2 — an explicit call of a global
+            // allocation / deallocation function (`::operator new(n)`,
+            // `operator delete(p)`, [new.delete]): the #655 NameRef
+            // spelling, under the pin a free operator call uses. The
+            // array form keeps its `[]` in the name, which is the key
+            // `scope_builder` files it under.
+            const Node* tail = peek(p, i, alive);
+            if (tail && (tail->kind == NodeKind::ParenGroup
+                          || tail->kind == NodeKind::ParenExpr
+                          || is_punct(tail, PunctuatorId::LeftParen))
+                && explicit_call_pin(p, i)) {
+                auto nr = fresh(NodeKind::NameRef, *kw, *peek(p, i, alive - 1));
+                nr->text = rep->keyword_id == KeywordId::New
+                               ? (alive == 3 ? "operator new[]" : "operator new")
+                               : (alive == 3 ? "operator delete[]" : "operator delete");
+                const std::size_t span = raw_span(p, i, alive);
+                if (!span) return {};
+                return {span, std::move(nr)};
             }
         } else if (arg->kind == NodeKind::BuiltinType) {
             // Conversion operator with builtin target: `operator int()`,

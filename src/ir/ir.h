@@ -2303,6 +2303,12 @@ struct Module {
     // driver reports every one as an error before anything runs.
     // Always on; empty on a healthy lowering.
     std::vector<UntypedSite> class_into_scalar_sites;
+    // #2300 T7d-2b review r1 B2 — a program error the lowering finds in
+    // a body ([temp.inst]: only a body the program USES is instantiated,
+    // so the driver reports a site only if its body survives
+    // `drop_unreferenced_instance_bodies`, like the check above). Today:
+    // `new T[n]` of a class with no default constructor.
+    std::vector<UntypedSite> deferred_error_sites;
     // #951 — every input path in argv order, so a non-zero
     // `IrNode::tu_index` can be turned back into a file name. Index
     // `i` is TU `i + 1`, matching `stamp_tu_index`'s 1-based stamp.

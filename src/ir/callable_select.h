@@ -616,6 +616,23 @@ bool is_deleted_function(const Function* f);
 // that runs no member constructor at all.
 bool is_explicitly_defaulted(const Function* f);
 
+// [class.default.ctor] — does class `c` provably have NO usable default
+// constructor (none declared while another constructor is, a deleted one,
+// or an implicit / defaulted one deleted by a subobject, /2)? One-sided:
+// a constructor template callable with no argument, or anything not
+// provable, answers false. Shared by the executor's #1144 bridge (a
+// single `new X` of such a class zero-fills its storage) and the
+// lowering's `new T[n]` diagnostic (#2300 T7d-2b review r1 B2).
+bool class_lacks_default_ctor(const Class* c, int depth = 0);
+
+// #2300 T7d-2b review r1 B2 — a replaceable global allocation or
+// deallocation function ([new.delete]) the program did not define: a
+// bodiless namespace-scope `operator new` / `operator new[]` / `operator
+// delete` / `operator delete[]` (std/new declares them). The executor
+// serves a call of one with raw storage (`global_allocation_function`),
+// so it is not a dropped body (#1938, `unexpectedly_bodyless`).
+bool is_executor_served_allocation_fn(const Function& f);
+
 // Site 6 — ambiguity-recovery re-pick over same-name member
 // overloads (`hits`), scored against the call's arg ASTs +
 // pre-lowered arg types. Arity gate: [required, total] window

@@ -1,0 +1,46 @@
+// #2300 T7d-2b review r1 B3 — shared_ptr / weak_ptr converting construction
+// and assignment (copy and move, `Y*` convertible to `T*`): the stored
+// pointer is CONVERTED, so a non-primary polymorphic base `B` of `M` (after
+// `X`) is the adjusted subobject address, the control block is shared, the
+// counts are right and `M` is destroyed exactly once per allocation. Without
+// the converting members `shared_ptr<B> s = shared_ptr<M>(...)` copied the
+// `M*` bits as a `B*` and the virtual call trapped on the wrong subobject.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <memory>
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+int dd = 0;
+struct X { long long pad = 1; virtual ~X() {} };
+struct M : X, B { int f() const override { return 9; } ~M() override { dd += 10; } };
+int main() {
+    { std::shared_ptr<B> s = std::make_shared<M>(); std::shared_ptr<B> s2 = s;
+      if (s2->f() != 9 || s.use_count() != 2) return 50; }
+    if (dd != 10) return 51;
+    { std::shared_ptr<B> s(new M); if (s->f() != 9) return 52; }
+    if (dd != 20) return 53;
+    {
+        std::shared_ptr<M> m = std::make_shared<M>();
+        std::shared_ptr<B> s = m;
+        if (s->f() != 9 || m.use_count() != 2) return 54;
+        std::shared_ptr<B> t;
+        t = m;
+        if (t->f() != 9 || m.use_count() != 3) return 55;
+        std::shared_ptr<X> x = std::move(m);
+        if (m || x.use_count() != 3 || x->pad != 1) return 56;
+        t = std::shared_ptr<M>(new M);
+        if (t->f() != 9 || s.use_count() != 2) return 57;
+        std::weak_ptr<B> w = s;
+        std::weak_ptr<X> wx = x;
+        std::weak_ptr<B> w2 = w;
+        std::shared_ptr<B> l = w2.lock();
+        if (!l || l->f() != 9 || w.use_count() != 3) return 58;
+        std::weak_ptr<B> w3;
+        w3 = s;
+        if (w3.lock()->f() != 9) return 59;
+        std::shared_ptr<M> sm = std::make_shared<M>();
+        std::weak_ptr<M> wm = sm;
+        std::shared_ptr<B> fromw(wm);
+        if (fromw->f() != 9 || sm.use_count() != 2) return 60;
+    }
+    if (dd != 50) return 61;
+    return 42;
+}

@@ -1,0 +1,63 @@
+// #2300 T7d-2b review r1 B2 (#767, #1144) — explicit calls of the replaceable
+// global allocation functions ([new.delete]): `::operator new(n)` /
+// `operator new(n)` parse as calls in every expression position (an
+// initializer, an argument, a statement head, after `if (...)` / `else`) and
+// return RAW storage (no object, no type); objects of every kind are created
+// there by placement and ended by their destructor; the plain, sized,
+// aligned and array forms release it. `::operator+(a, b)` parses too.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <new>
+#include <string>
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct N : B { int v; explicit N(int x) : v(x) {} int f() const override { return v; } };
+struct V0 { int z = 3; };
+struct VB : virtual V0 { int w; VB(int x) : w(x) {} };   // a virtual base: still cells
+struct S { std::string s; int k; };
+struct alignas(64) AL { int a; };
+struct P { int v; };
+int operator+(P a, P b) { return a.v + b.v; }
+int dtors = 0;
+struct C { int q; C(int x) : q(x) {} ~C() { ++dtors; } };
+template<class T, class... A>
+int roundtrip(int n, A... a) {
+    T* p = static_cast<T*>(::operator new(sizeof(T) * n));
+    for (int i = 0; i < n; ++i) ::new ((void*)(p + i)) T(a...);
+    for (int i = 0; i < n; ++i) (p + i)->~T();
+    ::operator delete(p, sizeof(T) * n);
+    return n;
+}
+void release(void* p, bool sized, unsigned long n) {
+    if (sized) ::operator delete(p, n);
+    else ::operator delete(p);
+}
+int main() {
+    if (roundtrip<int>(3, 5) != 3) return 50;
+    if (roundtrip<N>(3, 7) != 3) return 51;
+    if (roundtrip<VB>(2, 2) != 2) return 52;
+    if (roundtrip<S>(2) != 2) return 53;
+    if (roundtrip<C>(4, 1) != 4 || dtors != 4) return 54;
+    N* p = static_cast<N*>(::operator new(sizeof(N) * 2));
+    ::new ((void*)(p + 1)) N(9);
+    const B& r = p[1];
+    if (r.f() != 9) return 55;
+    p[1].~N();
+    release(p, true, sizeof(N) * 2);
+    void* v = operator new(8);
+    release(v, false, 0);
+    void* al = ::operator new(sizeof(AL) * 2, static_cast<std::align_val_t>(alignof(AL)));
+    if (reinterpret_cast<unsigned long>(al) % 64 != 0) return 56;
+    AL* a = ::new (al) AL{5};
+    if (a->a != 5) return 57;
+    if (a) ::operator delete(al, static_cast<std::align_val_t>(alignof(AL)));
+    else ::operator delete(al);
+    void* arr = ::operator new[](16);
+    ::operator delete[](arr, 16);
+    void* z = ::operator new(0);   // a unique non-null pointer ([basic.stc.dynamic.allocation]/2)
+    if (!z) return 58;
+    ::operator delete(z);
+    ::operator delete(nullptr);    // no effect
+    P x{40}, y{2};
+    int s = ::operator+(x, y);
+    if (s != 42) return 59;
+    return 42;
+}

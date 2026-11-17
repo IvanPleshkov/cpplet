@@ -145,11 +145,10 @@ public:
     }
     constexpr ~vector() {
         if (_data) {
-            // No explicit destroy loop here: deallocate (= `delete[]`)
-            // already runs a dtor for every cell of the block, so
-            // destroying first would double-destruct the live prefix
-            // — a double free for a resource-owning T. Same reasoning
-            // as `_grow_storage` below. See #334.
+            // [container.reqmts]: the elements are destroyed, then the
+            // storage goes back — `allocate` hands out raw storage
+            // (#1144), so only `[0, size())` holds objects.
+            _destroy_range(0, _size);
             allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
         }
     }
@@ -171,7 +170,7 @@ public:
     // standard conformance.
     constexpr vector& operator=(const vector& x) {
         if (this == &x) return *this;
-        for (size_type i = 0; i < _size; ++i) _reset_cell(i);
+        _destroy_range(0, _size);
         _size = 0;
         if (allocator_traits<Allocator>::
                 propagate_on_container_copy_assignment::value) {
@@ -205,10 +204,8 @@ public:
     // allocator.
     constexpr vector& operator=(vector&& x) noexcept {
         if (this == &x) return *this;
-        // The old storage is released unconditionally just below, and
-        // `delete[]` destroys every cell of it — no destroy loop here
-        // (it would double-destruct the live prefix). See #334.
         if (_data) {
+            _destroy_range(0, _size);
             allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
         }
         if (allocator_traits<Allocator>::
@@ -227,7 +224,7 @@ public:
     // The allocator stays put — IL-assignment is not allocator-
     // propagating.
     constexpr vector& operator=(initializer_list<T> il) {
-        for (size_type i = 0; i < _size; ++i) _reset_cell(i);
+        _destroy_range(0, _size);
         _size = 0;
         const size_type n = il.size();
         if (n > _cap) {
@@ -256,7 +253,7 @@ public:
     template<class InputIt>
     requires (!is_integral_v<InputIt>)
     constexpr void assign(InputIt first, InputIt last) {
-        for (size_type i = 0; i < _size; ++i) _reset_cell(i);
+        _destroy_range(0, _size);
         _size = 0;
         while (first != last) {
             if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
@@ -270,7 +267,7 @@ public:
     // allocator stays put — `assign` is not allocator-propagating
     // per [container.alloc.reqmts].
     constexpr void assign(size_type n, const T& value) {
-        for (size_type i = 0; i < _size; ++i) _reset_cell(i);
+        _destroy_range(0, _size);
         _size = 0;
         if (n > _cap) {
             if (_data) {
@@ -285,7 +282,7 @@ public:
         _size = n;
     }
     constexpr void assign(initializer_list<T> il) {
-        for (size_type i = 0; i < _size; ++i) _reset_cell(i);
+        _destroy_range(0, _size);
         _size = 0;
         for (auto it = il.begin(); it != il.end(); ++it) {
             if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
@@ -347,7 +344,7 @@ public:
     // allocator_traits::construct.
     constexpr void resize(size_type sz) {
         if (sz < _size) {
-            for (size_type i = sz; i < _size; ++i) _reset_cell(i);
+            _destroy_range(sz, _size);
             _size = sz;
             return;
         }
@@ -365,7 +362,7 @@ public:
     // `c` for the new elements.
     constexpr void resize(size_type sz, const T& c) {
         if (sz < _size) {
-            for (size_type i = sz; i < _size; ++i) _reset_cell(i);
+            _destroy_range(sz, _size);
             _size = sz;
             return;
         }
@@ -403,8 +400,7 @@ public:
             allocator_traits<Allocator>::construct(_alloc, new_data + i,
                                                    static_cast<T&&>(_data[i]));
         }
-        // No destroy loop before the deallocate — `delete[]` runs the
-        // per-cell dtors of the old block itself. See #334.
+        _destroy_range(0, _size);
         allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
         _data = new_data;
         _cap = _size;
@@ -514,7 +510,7 @@ public:
     // https://en.cppreference.com/w/cpp/container/vector/pop_back
     constexpr void pop_back() {
         --_size;
-        _reset_cell(_size);
+        _destroy_range(_size, _size + 1);
     }
 
     // https://en.cppreference.com/w/cpp/container/vector/emplace
@@ -525,58 +521,52 @@ public:
     template<class... Args> constexpr iterator emplace(iterator pos, Args&&... args) {
         size_type idx = pos - _data;
         // **CB-LATER** (#332): same hole as `emplace_back` — the
-        // element is built after `reserve` has freed the old buffer
-        // and after the shift has overwritten the slots `args` may
-        // name. Hoisting it into a local `T tmp(args...)` is the
+        // element is built after the reallocation has freed the old
+        // buffer and after the shift has overwritten the slots `args`
+        // may name. Hoisting it into a local `T tmp(args...)` is the
         // standard fix but does not survive cpplet: a variadic-
         // constructed local of class type reads indeterminate here.
-        if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
-        for (size_type i = _size; i > idx; --i) _data[i] = static_cast<T&&>(_data[i - 1]);
+        if (idx == _size) {
+            emplace_back(static_cast<Args&&>(args)...);
+            return _data + idx;
+        }
+        // `idx` is below the old end: once the gap opens it holds a
+        // moved-from element, which is assigned the new one.
+        const size_type old = _open_gap(idx, 1);
         _data[idx] = T(static_cast<Args&&>(args)...);
-        ++_size;
+        _size = old + 1;
         return _data + idx;
     }
     // https://en.cppreference.com/w/cpp/container/vector/insert
     // Insert single element by const-ref before pos; return iterator to
     // the inserted element.
     // `x` is allowed to name an element of this very vector
-    // ([sequence.reqmts]) — `v.insert(it, v[k])`. Both the `reserve`
+    // ([sequence.reqmts]) — `v.insert(it, v[k])`. Both the reallocation
     // (frees the buffer) and the right-shift (overwrites the slot)
     // invalidate it, so take a copy up front (#332).
     constexpr iterator insert(const_iterator pos, const T& x) {
         size_type idx = pos - _data;
         T tmp = x;
-        if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
-        // Shift [idx, _size) right by 1. The shift relocates existing
-        // elements, so it moves; only the freshly inserted element is
-        // copy-assigned from `tmp` (#524).
-        for (size_type i = _size; i > idx; --i) _data[i] = static_cast<T&&>(_data[i - 1]);
-        _data[idx] = tmp;
-        ++_size;
+        const size_type old = _open_gap(idx, 1);
+        _put(idx, old, static_cast<T&&>(tmp));
+        _size = old + 1;
         return _data + idx;
     }
     constexpr iterator insert(const_iterator pos, T&& x) {
         size_type idx = pos - _data;
         T tmp = static_cast<T&&>(x);
-        if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
-        for (size_type i = _size; i > idx; --i) _data[i] = static_cast<T&&>(_data[i - 1]);
-        _data[idx] = static_cast<T&&>(tmp);
-        ++_size;
+        const size_type old = _open_gap(idx, 1);
+        _put(idx, old, static_cast<T&&>(tmp));
+        _size = old + 1;
         return _data + idx;
     }
     constexpr iterator insert(const_iterator pos, size_type n, const T& x) {
         size_type idx = pos - _data;
         if (n == 0) return _data + idx;
         T tmp = x;
-        if (_size + n > _cap) {
-            size_type new_cap = _cap;
-            if (new_cap == 0) new_cap = 1;
-            while (new_cap < _size + n) new_cap *= 2;
-            reserve(new_cap);
-        }
-        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = static_cast<T&&>(_data[i - 1]);
-        for (size_type i = 0; i < n; ++i) _data[idx + i] = tmp;
-        _size += n;
+        const size_type old = _open_gap(idx, n);
+        for (size_type i = 0; i < n; ++i) _put(idx + i, old, tmp);
+        _size = old + n;
         return _data + idx;
     }
     template<class InputIt>
@@ -586,19 +576,13 @@ public:
         size_type n = 0;
         for (InputIt it = first; it != last; ++it) ++n;
         if (n == 0) return _data + idx;
-        if (_size + n > _cap) {
-            size_type new_cap = _cap;
-            if (new_cap == 0) new_cap = 1;
-            while (new_cap < _size + n) new_cap *= 2;
-            reserve(new_cap);
-        }
-        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = static_cast<T&&>(_data[i - 1]);
+        const size_type old = _open_gap(idx, n);
         size_type j = 0;
         for (InputIt it = first; it != last; ++it) {
-            _data[idx + j] = *it;
+            _put(idx + j, old, *it);
             ++j;
         }
-        _size += n;
+        _size = old + n;
         return _data + idx;
     }
     // https://en.cppreference.com/w/cpp/container/vector/insert_range
@@ -626,16 +610,10 @@ public:
         size_type idx = pos - _data;
         size_type n = il.size();
         if (n == 0) return _data + idx;
-        if (_size + n > _cap) {
-            size_type new_cap = _cap;
-            if (new_cap == 0) new_cap = 1;
-            while (new_cap < _size + n) new_cap *= 2;
-            reserve(new_cap);
-        }
-        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = static_cast<T&&>(_data[i - 1]);
+        const size_type old = _open_gap(idx, n);
         const T* src = il.begin();
-        for (size_type i = 0; i < n; ++i) _data[idx + i] = src[i];
-        _size += n;
+        for (size_type i = 0; i < n; ++i) _put(idx + i, old, src[i]);
+        _size = old + n;
         return _data + idx;
     }
     // https://en.cppreference.com/w/cpp/container/vector/erase
@@ -643,12 +621,12 @@ public:
     // [vector.modifiers]/4: the erased elements are destroyed. Here
     // the hole is closed by shifting the tail down one slot, so the
     // element that loses its owner is the one now sitting past the
-    // new end — destroy THAT cell, not `pos`. See #334.
+    // new end — destroy THAT one, not `pos`. See #334.
     constexpr iterator erase(const_iterator pos) {
         size_type idx = pos - _data;
         for (size_type i = idx + 1; i < _size; ++i) _data[i - 1] = static_cast<T&&>(_data[i]);
         --_size;
-        _reset_cell(_size);
+        _destroy_range(_size, _size + 1);
         return _data + idx;
     }
     constexpr iterator erase(const_iterator first, const_iterator last) {
@@ -657,8 +635,8 @@ public:
         size_type n = end_idx - begin_idx;
         if (n == 0) return _data + begin_idx;
         for (size_type i = end_idx; i < _size; ++i) _data[i - n] = static_cast<T&&>(_data[i]);
+        _destroy_range(_size - n, _size);
         _size -= n;
-        for (size_type i = 0; i < n; ++i) _reset_cell(_size + i);
         return _data + begin_idx;
     }
     // https://en.cppreference.com/w/cpp/container/vector/swap
@@ -682,25 +660,43 @@ public:
     }
     // https://en.cppreference.com/w/cpp/container/vector/clear
     constexpr void clear() noexcept {
-        for (size_type i = 0; i < _size; ++i) _reset_cell(i);
+        _destroy_range(0, _size);
         _size = 0;
     }
 
 private:
-    // Ends the lifetime of the element in cell `i` while leaving the
-    // cell the live `T` that `allocate` handed over.
-    //
-    // cpplet's allocator pairs `allocate(n)` with `new T[n]` and
-    // `deallocate` with `delete[]`, so every cell of a block — not
-    // just the `[0, _size)` prefix — gets a dtor when the block goes
-    // back. A cell left destroyed would therefore be destroyed a
-    // second time later (double free for a resource-owning T), which
-    // is why every in-place destruction has to re-establish the
-    // fresh-cell state. `allocator_traits::construct` is the mirror
-    // image: it destroys the live cell before placement-newing. See #334.
-    constexpr void _reset_cell(size_type i) {
-        allocator_traits<Allocator>::destroy(_alloc, _data + i);
-        ::new ((void*)(_data + i)) T();
+    // Ends the lifetime of the elements in `[first, last)`; their storage
+    // stays the block's (#1144: `allocate` is raw storage, so a destroyed
+    // slot holds no object and nothing destroys it again).
+    constexpr void _destroy_range(size_type first, size_type last) {
+        for (size_type i = first; i < last; ++i)
+            allocator_traits<Allocator>::destroy(_alloc, _data + i);
+    }
+    // Opens `n` slots at `idx` for an insertion and answers the old
+    // size; `_size` is the caller's to set once the slots are filled.
+    // The elements at and past `idx` move up by `n`: the ones that land
+    // past the old end are MOVE-CONSTRUCTED there (that storage holds no
+    // object), the rest are move-assigned, highest first. Of the gap, a
+    // slot below the old end holds a moved-from element (assign it), one
+    // at or past it holds nothing (construct it) — `_put`.
+    constexpr size_type _open_gap(size_type idx, size_type n) {
+        if (_size + n > _cap) {
+            size_type new_cap = _cap == 0 ? 1 : _cap;
+            while (new_cap < _size + n) new_cap *= 2;
+            _grow_storage(new_cap);
+        }
+        const size_type old = _size;
+        for (size_type j = old + n; j-- > old;) {
+            if (j < idx + n) break;
+            allocator_traits<Allocator>::construct(_alloc, _data + j,
+                                                   static_cast<T&&>(_data[j - n]));
+        }
+        for (size_type j = old; j-- > idx + n;) _data[j] = static_cast<T&&>(_data[j - n]);
+        return old;
+    }
+    template<class U> constexpr void _put(size_type j, size_type live_end, U&& v) {
+        if (j < live_end) _data[j] = static_cast<U&&>(v);
+        else allocator_traits<Allocator>::construct(_alloc, _data + j, static_cast<U&&>(v));
     }
 
     // Reallocates storage to capacity `new_cap` (which must be ≥ _size),
@@ -725,12 +721,10 @@ private:
         // way; the two now agree.
         //
         // `allocator_traits::construct` is the same spelling
-        // `push_back` / `emplace_back` use: it ends the fresh cell's
-        // `allocate`-owned lifetime and placement-news the element in
-        // its place (see `_reset_cell` for the `allocate == new T[n]`
-        // bookkeeping). The moved-from source cell stays live and is
-        // destroyed by `deallocate` (= `delete[]`) below, which is the
-        // "destroy the old element" half of the relocation.
+        // `push_back` / `emplace_back` use: it creates the element in
+        // the fresh storage. The moved-from source is then destroyed —
+        // the "destroy the old element" half of the relocation — and
+        // the old storage released.
         //
         // The cast is a plain `static_cast<T&&>` rather than
         // `move_if_noexcept`: cpplet's interpreter has no unwinding to
@@ -741,12 +735,8 @@ private:
             allocator_traits<Allocator>::construct(_alloc, new_data + i,
                                                    static_cast<T&&>(_data[i]));
         }
-        // deallocate (= `delete[]`) already runs element dtors, so
-        // we skip the explicit destroy loop — calling both would
-        // double-destruct each element (cpplet's allocator pairs
-        // `allocate(n)` with `new T[n]` / `delete[]` rather than
-        // raw byte storage, which the standard prescribes).
         if (_data) {
+            _destroy_range(0, _size);
             allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
         }
         _data = new_data;
@@ -754,9 +744,9 @@ private:
     }
 
     // Heap-allocated contiguous storage routed through `_alloc` (the
-    // bound `Allocator`). The default `allocator<T>` lowers
-    // `allocate(n)` to `new T[n]` and `deallocate(p, n)` to
-    // `delete[] p`; custom allocators (e.g. `pmr::polymorphic_allocator`)
+    // bound `Allocator`). The default `allocator<T>` takes it from
+    // `::operator new` and gives it back to `::operator delete`, both
+    // sized; custom allocators (e.g. `pmr::polymorphic_allocator`)
     // can substitute their own backing without vector having to know.
     // Per-element construct / destroy goes through
     // `allocator_traits<Allocator>` so non-trivial element types

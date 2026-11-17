@@ -996,6 +996,43 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             out->callee = default_ctor_or_template(elem->class_def, n);
         }
         const IrNode* count_ir = count.get();
+        // #2300 T7d-2b review r1 B2 — every element a new-initializer
+        // does not cover is default-initialised (no initializer) or
+        // value-initialised / copy-initialised from `{}` ([expr.new]/24,
+        // [dcl.init.aggr]/5); for a class without a usable default
+        // constructor that is ill-formed ([dcl.init]/7, [class.default.ctor]
+        // /2). One-sided: only a provable lack (`class_lacks_default_ctor`),
+        // never a placement form, and a braced list that covers a constant
+        // count in full is fine. Reported only if the body is used.
+        if (!placement && elem->kind == TypeKind::Struct && elem->class_def
+            && callable_select::class_lacks_default_ctor(elem->class_def)
+            && !(current_fn_ && current_fn_->ast_back
+                 && tree_has_dependent_name_ref(*current_fn_->ast_back))) {
+            const Node* in = (n.children.size() > type_index + 1)
+                                 ? n.children[type_index + 1].get() : nullptr;
+            std::size_t listed = 0;
+            if (in && (in->kind == NodeKind::InitList || in->kind == NodeKind::Block))
+                for (const auto& c : in->children)
+                    if (c && c->kind != NodeKind::TokenPunct) ++listed;
+            const bool covered = count_ir && count_ir->kind == IrKind::IntConst
+                                 && count_ir->int_value >= 0
+                                 && listed >= static_cast<std::size_t>(count_ir->int_value);
+            if (!covered) {
+                Module::UntypedSite s;
+                const DiagnosticLocation loc = diag_loc(n);
+                s.line = loc.line;
+                s.column = loc.column;
+                s.tu_index = loc.tu_index;
+                s.fn = current_fn_;
+                const std::string nm(elem->class_def->name);
+                s.text = "an array new-expression of '" + nm + "' "
+                         + (in ? "value-initializes" : "default-initializes")
+                         + " elements its initializer does not cover, but '" + nm
+                         + "' has no default constructor ([expr.new]/24, "
+                           "[class.default.ctor])";
+                module_->deferred_error_sites.push_back(std::move(s));
+            }
+        }
         out->children.push_back(std::move(count));
         if (placement) {
             const Node& place = *n.children[0];

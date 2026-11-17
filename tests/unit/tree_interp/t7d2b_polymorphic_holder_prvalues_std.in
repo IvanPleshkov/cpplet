@@ -1,0 +1,36 @@
+// #2300 T7d-2b review r1 B1 — the std/ shapes of a polymorphic object held
+// by value in a prvalue holder: an exception object copied into an
+// aggregate and into a closure inside its handler, and a polymorphic
+// alternative assigned into a std::variant / std::optional.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <variant>
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct E : B { int f() const override { return 7; } };
+struct D : B { int k = 4; int f() const override { return k; } };
+struct Report { std::runtime_error err; int code; };
+int main() {
+    try { throw std::runtime_error("boom"); }
+    catch (const std::runtime_error& e) {
+        Report r{e, 3};
+        if (std::string(r.err.what()) != "boom" || r.code != 3) return 50;
+        auto keep = [e] { return std::string(e.what()); };
+        if (keep() != "boom") return 51;
+        auto keep2 = keep;
+        if (keep2() != "boom") return 52;
+    }
+    std::variant<D, E> v;
+    if (std::get<D>(v).f() != 4) return 53;
+    v = E{};
+    if (std::get<E>(v).f() != 7) return 54;
+    const B& rb = std::get<E>(v);
+    if (rb.f() != 7) return 55;
+    std::optional<E> o;
+    o = E{};
+    if (!o || o->f() != 7) return 56;
+    std::optional<E> o2 = o;
+    if (o2->f() != 7) return 57;
+    return 42;
+}

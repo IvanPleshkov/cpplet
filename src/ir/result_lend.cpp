@@ -74,7 +74,17 @@ bool has_producer(const IrNode* e, TypePtr dt) {
                     if (taken[i] || i >= c->field_init_ir.size() || !c->field_init_ir[i]
                         || i >= c->field_origin.size() || c->field_origin[i] != c)
                         continue;
-                    if (has_producer(c->field_init_ir[i].get(), c->fields[i].type))
+                    const IrNode* init = c->field_init_ir[i].get();
+                    if (has_producer(init, c->fields[i].type)) return true;
+                    // #2300 T7d-2b review r1 B1 — a default member
+                    // initializer that is a CONSTRUCTOR call (`E e{};`
+                    // lowers to a bare `Construct E` with its ctor) builds
+                    // its object at the member once the aggregate is lent
+                    // a destination (`assemble_construct`'s `res_at`);
+                    // without the lend it is built in a temporary and
+                    // stored as an image — `b[0] = S1{}` refused by Q8.
+                    if (init->kind == IrKind::Construct && init->callee
+                        && init->type == c->fields[i].type)
                         return true;
                 }
             }

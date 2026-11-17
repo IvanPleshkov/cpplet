@@ -57,7 +57,11 @@ using ProvId = std::uint64_t;
 // directory walk: opaque, in the code region, never data).
 enum class BlockKind : std::uint8_t {
     Heap, HeapArray, Literal, Code, Frame, Static, ThreadLocal, HostHandle,
-    Exception   // #2300 T7c-2c review r1 F2 — a thrown object of a byte class
+    Exception,  // #2300 T7c-2c review r1 F2 — a thrown object of a byte class
+    // #2300 T7d-2b review r1 B2 — raw storage a call of the replaceable
+    // global `operator new` / `operator new[]` returned ([new.delete]):
+    // no object, no type; released only by the matching `operator delete`.
+    OperatorNew, OperatorNewArray
 };
 // Does a block of this kind hold data (bytes a load or store may reach)?
 inline bool holds_data(BlockKind k) {

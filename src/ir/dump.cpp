@@ -42,6 +42,7 @@ bool unexpectedly_bodyless(const Function& f) {
     if (detail::callable_select::is_deleted_function(&f)) return false;
     if (detail::callable_select::is_explicitly_defaulted(&f)) return false;
     if (f.ast_back && f.ast_back->is_pure_virtual) return false;
+    if (detail::callable_select::is_executor_served_allocation_fn(f)) return false;
     return true;
 }
 

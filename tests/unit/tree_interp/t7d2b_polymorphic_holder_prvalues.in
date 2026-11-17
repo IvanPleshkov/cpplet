@@ -1,0 +1,76 @@
+// #2300 T7d-2b review r1 B1 — an aggregate, a closure or an array that
+// HOLDS a polymorphic object by value, as a prvalue: storing it is a
+// construction (every vptr-carrying part was built at its own slot), never
+// an image copy. Each shape below once tripped the Q8 rule ("a class
+// store of a `S1` object, which carries a vptr") on the byte heap.
+// 42 = ran to the end; 50+ = the numbered check failed.
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct E : B { int v = 7; int f() const override { return v; } };
+struct S1 { E e{}; };                         // holder via a default member init
+struct A1 { E e; int k; };                    // holder via the list
+struct S2 { int i = 0; S1 s{}; };             // nested holders
+struct S3 { S1 a = S1{}; S1 b = {}; };
+struct W { int a; E e; int b; };              // holder in the middle
+struct H { E e; int k; H() : k(1) {} };       // non-aggregate holder
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Hd, class... T> struct storage<Hd, T...> { Hd head_{}; storage<T...> tail_{}; };
+
+S1 mk() { return S1{}; }
+S1 mk2() { return S1(); }
+A1 mk3() { return A1{E{}, 3}; }
+W mkw() { return {1, E{}, 2}; }
+H mkh() { return H(); }
+H mkh2() { H h; return h; }
+int take(S1 s) { return s.e.f(); }
+int use(H h) { return h.e.f(); }
+int via(const B& b) { return b.f(); }
+
+int main() {
+    // returned prvalues
+    { S1 s = mk(); if (s.e.f() != 7) return 50; }
+    { S1 s = mk2(); if (s.e.f() != 7) return 51; }
+    { A1 a = mk3(); if (a.e.f() != 7 || a.k != 3) return 52; }
+    // by-value arguments from a prvalue
+    if (take(S1{}) != 7) return 53;
+    if (take(S1()) != 7) return 54;
+    // assignment from a prvalue
+    { S1 a; S1 b; b = a; b = S1{}; if (b.e.f() != 7) return 55; }
+    // value-initialisation of an aggregate holder
+    { S1 u = S1(); S1 w{}; S1 x = {E{}}; if (via(u.e) + via(w.e) + via(x.e) != 21) return 56; }
+    // nested default member initializers
+    { S2 s; S3 t; if (s.s.e.f() != 7 || via(t.a.e) != 7 || via(t.b.e) != 7) return 57; }
+    { storage<E> s; storage<B, E> s2; if (s.head_.f() != 7 || via(s2.tail_.head_) != 7) return 58; }
+    // a holder with the polymorphic member in the middle, and arrays of them
+    {
+        W w{1, {}, 2}; if (via(w.e) != 7) return 59;
+        W x = w; x = w; if (x.e.f() != 7) return 60;
+        W z = mkw(); if (z.e.f() != 7 || z.b != 2) return 61;
+        W arr[2] = {{1, E{}, 2}, {3, E{}, 4}}; if (via(arr[1].e) != 7) return 62;
+        S1 b[2] = {S1{}, S1{}}; b[0] = S1{}; if (via(b[0].e) + via(b[1].e) != 14) return 63;
+    }
+    // a non-aggregate holder
+    {
+        H h; h = H(); if (h.e.f() != 7) return 64;
+        H a = mkh(); H b = mkh2(); if (a.e.f() != 7 || b.e.f() != 7) return 65;
+        if (use(H()) != 7 || use(a) != 7) return 66;
+        E e2 = [] { return E(); }(); if (via(e2) != 7) return 67;
+        auto [x, y] = [] { struct P { E e; int i; }; return P{E{}, 1}; }();
+        if (via(x) != 7 || y != 1) return 68;
+    }
+    // closures capturing a polymorphic object by copy, and their copies
+    {
+        E e;
+        auto l = [e]() { return e.f(); };
+        if (l() != 7) return 69;
+        auto l2 = l;
+        if (l2() != 7) return 70;
+        auto m = [e = E{}]() { const B& r = e; return r.f(); };
+        auto m2 = m;
+        if (m() != 7 || m2() != 7) return 71;
+    }
+    // thrown holders
+    try { throw S1{}; } catch (S1& s) { if (s.e.f() != 7) return 72; }
+    try { throw A1{E{}, 1}; } catch (A1& s) { if (via(s.e) != 7) return 73; }
+    return 42;
+}

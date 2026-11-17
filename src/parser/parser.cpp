@@ -202,13 +202,53 @@ bool operator_kw_is_expression_pinned(
                 case PunctuatorId::NotEqual:
                 case PunctuatorId::LogicalNot:
                     return true;
+                case PunctuatorId::ScopeResolution:
+                    // #2300 T7d-2b review r1 B2 — `::operator new(n)`:
+                    // a GLOBAL qualifier is pinned by what precedes it,
+                    // exactly as the bare keyword is; a `::` after a
+                    // name (`C::operator==(`) is a qualified declarator
+                    // and the walk below refuses it.
+                    for (std::size_t j = k; j-- > 0;) {
+                        const Node* t = sibs[j].get();
+                        if (!t) continue;
+                        if (t->kind == NodeKind::TokenId || t->kind == NodeKind::NameRef
+                            || (t->kind == NodeKind::TokenPunct
+                                && (t->punct_id == PunctuatorId::Greater
+                                    || t->punct_id == PunctuatorId::RightShift)))
+                            return false;
+                        return operator_kw_is_expression_pinned(sibs, j + 1);
+                    }
+                    return true;
                 default:
                     return false;
             }
         }
         if (s->kind == NodeKind::TokenKw) {
+            // #2300 T7d-2b review r1 B2 — `else` / `do` head a
+            // substatement, as does the closing paren of an `if` /
+            // `while` / `for` / `switch` header (below).
             return s->keyword_id == KeywordId::Return
-                || s->keyword_id == KeywordId::CoReturn;
+                || s->keyword_id == KeywordId::CoReturn
+                || s->keyword_id == KeywordId::Else
+                || s->keyword_id == KeywordId::Do;
+        }
+        if (s->kind == NodeKind::ParenGroup) {
+            const Node* kw = nullptr;
+            std::size_t j = k;
+            const auto before = [&]() -> const Node* {
+                while (j-- > 0)
+                    if (sibs[j]) return sibs[j].get();
+                return nullptr;
+            };
+            kw = before();
+            if (kw && kw->kind == NodeKind::TokenKw
+                && (kw->keyword_id == KeywordId::Constexpr
+                    || kw->keyword_id == KeywordId::Consteval))
+                kw = before();
+            return kw && kw->kind == NodeKind::TokenKw
+                && (kw->keyword_id == KeywordId::If || kw->keyword_id == KeywordId::While
+                    || kw->keyword_id == KeywordId::For
+                    || kw->keyword_id == KeywordId::Switch);
         }
         return false;
     }

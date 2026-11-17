@@ -1,0 +1,2 @@
+cpplet: cps-interp: delete of a pointer no new-expression returned (raw storage from `operator new`: it is released by `operator delete`) (near 10:5)
+  #0 main called from <entry>

@@ -31,8 +31,16 @@ thread_local bool g_internal_linkage = false;
 // declarations (`Vec operator+(...)`) get registered in the symbol
 // table under a consistent key that callsite resolution can look up.
 std::string_view operator_name_text(const Node& n, SymbolTable& st) {
-    if (n.keyword_id == KeywordId::New) return "operator new";
-    if (n.keyword_id == KeywordId::Delete) return "operator delete";
+    // #2300 T7d-2b review r1 B2 — the array forms are distinct
+    // functions ([new.delete.array]); `lower_collect` spells the IR
+    // handle `operator new[]` / `operator delete[]`, and so does the
+    // symbol key, or `::operator new(n)` would see `operator new[]` as an
+    // equally good candidate.
+    if (n.keyword_id == KeywordId::New)
+        return n.punct_id == PunctuatorId::LeftBracket ? "operator new[]" : "operator new";
+    if (n.keyword_id == KeywordId::Delete)
+        return n.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
+                                                       : "operator delete";
     // #814 — cv-qualified conversion target (`operator const char*`).
     // The parser carries the whole target type as the OperatorName's
     // one child; spell it through the SHARED speller so this key and
@@ -81,8 +89,16 @@ std::string_view operator_name_text(const Node& n, SymbolTable& st) {
 // composite, and for any other shape.
 std::string_view simple_operator_name_text(const Node& n) {
     if (n.kind != NodeKind::OperatorName) return {};
-    if (n.keyword_id == KeywordId::New) return "operator new";
-    if (n.keyword_id == KeywordId::Delete) return "operator delete";
+    // #2300 T7d-2b review r1 B2 — the array forms are distinct
+    // functions ([new.delete.array]); `lower_collect` spells the IR
+    // handle `operator new[]` / `operator delete[]`, and so does the
+    // symbol key, or `::operator new(n)` would see `operator new[]` as an
+    // equally good candidate.
+    if (n.keyword_id == KeywordId::New)
+        return n.punct_id == PunctuatorId::LeftBracket ? "operator new[]" : "operator new";
+    if (n.keyword_id == KeywordId::Delete)
+        return n.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
+                                                       : "operator delete";
     if (conv_target_of_operator_name(n) || !n.ud_suffix.empty()) return {};
     switch (n.punct_id) {
         case PunctuatorId::Plus:           return "operator+";

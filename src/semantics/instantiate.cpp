@@ -3284,8 +3284,11 @@ void scan_for_requests(const Node& n,
 // Mirrors the table in scope_builder.cpp; kept local so the
 // canonical-name builder doesn't pull in scope_builder.
 std::string spell_operator_name(const Node& op) {
-    if (op.keyword_id == KeywordId::New) return "operator new";
-    if (op.keyword_id == KeywordId::Delete) return "operator delete";
+    if (op.keyword_id == KeywordId::New)   // #2300 T7d-2b review r1 B2
+        return op.punct_id == PunctuatorId::LeftBracket ? "operator new[]" : "operator new";
+    if (op.keyword_id == KeywordId::Delete)
+        return op.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
+                                                        : "operator delete";
     // #1223 r2 — a conversion-function TEMPLATE is named by its target,
     // through THE conversion-name speller: `template<class U> operator
     // U()` and `template<class U> operator U*()` are two templates, and

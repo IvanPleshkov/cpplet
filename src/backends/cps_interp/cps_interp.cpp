@@ -2588,89 +2588,16 @@ private:
     // the defaulted one is deleted — a member or base without a usable one,
     // a reference or const member without a default member initializer)?
     // A program cannot default-initialize such a class (ill-formed); only
-    // std/'s two departures do: `allocator::allocate` is `new T[n]` and the
-    // list sentinel is a `new __list_node<T>` holding a T (#1144). The cell
-    // model handed those slots zero cells, which std/ then destroys; the
-    // byte model zero-initializes their storage the same way, a temporary
-    // bridge reverted with #1144 (raw storage) — blocked by #2437 and #767.
-    static bool ctor_template_callable_without_args(const Class* c) {
-        if (!c || !c->ast_back) return false;
-        const Node* body = nullptr;
-        for (const auto& ch : c->ast_back->children)
-            if (ch && ch->kind == NodeKind::ClassBody) { body = ch.get(); break; }
-        if (!body) return false;
-        auto zero_callable = [](const Node& n) {
-            if (n.kind != NodeKind::CtorDef && n.kind != NodeKind::CtorDecl) return false;
-            const auto w = detail::callable_select::arity_window(&n);
-            // A pack ParamDecl counts as required in the window; it binds
-            // no argument at all here.
-            return w && w->required <= (w->has_pack ? 1u : 0u);
-        };
-        for (const auto& member : body->children) {
-            if (!member || member->kind != NodeKind::TemplateDecl) continue;
-            for (const auto& tc : member->children) {
-                if (!tc) continue;
-                if (zero_callable(*tc)) return true;
-                if (tc->kind != NodeKind::DeclModifierList) continue;
-                for (const auto& mc : tc->children)
-                    if (mc && zero_callable(*mc)) return true;
-            }
-        }
-        return false;
-    }
-    static bool class_lacks_default_ctor(const Class* c, int depth = 0) {
-        if (!c || depth > 32) return false;
-        const Function* dflt = nullptr;
-        bool user_declared = false;
-        // [class.default.ctor]/1: a default constructor is one callable
-        // with no argument — every parameter defaulted (`X(int = 1)`, the
-        // defaults on whichever declaration spells them) or a C ellipsis
-        // (#2300 T7c-2b/2c/2d review r4, S-1: `X(int = 1)` read as "none"
-        // and its storage was zero-filled — a silent value where the base
-        // trapped on an uninitialized read).
-        for (const Function* m : c->methods) {
-            if (!m || !m->is_constructor || m->owning_class != c) continue;
-            if (m->params.size() == 1
-                || detail::callable_select::ctor_accepts_arity(*m, 0)) {
-                if (!dflt || m->params.size() == 1) dflt = m;
-            } else if (m->ast_back && (m->ast_back->kind == NodeKind::CtorDef
-                                       || m->ast_back->kind == NodeKind::CtorDecl))
-                user_declared = true;
-        }
-        // A constructor TEMPLATE has no Function until something
-        // instantiates it; one whose parameters are all defaulted or a
-        // trailing pack is callable with no argument, so the class has a
-        // default constructor ([class.default.ctor]/1) — no bridge (the
-        // loud direction when in doubt: an uninitialized read traps).
-        if (!dflt && ctor_template_callable_without_args(c)) return false;
-        if (dflt && detail::callable_select::is_deleted_function(dflt)) return true;
-        if (!dflt && user_declared) return true;
-        // A user-provided default constructor is usable as it is.
-        if (dflt && !dflt->implicitly_declared
-            && !detail::callable_select::is_explicitly_defaulted(dflt)
-            && dflt->ast_back && dflt->ast_back->kind == NodeKind::CtorDef
-            && dflt->body)
-            return false;
-        // An implicit (possibly not even materialized: an aggregate's) or
-        // defaulted one is deleted when a subobject has no usable default
-        // constructor ([class.default.ctor]/2).
-        for (const Class* b : c->bases)
-            if (b && class_lacks_default_ctor(b, depth + 1)) return true;
-        for (std::size_t i = 0; i < c->fields.size(); ++i) {
-            if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
-            if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
-            const bool has_init = (i < c->field_init_ir.size() && c->field_init_ir[i])
-                                  || (i < c->field_init_ast.size() && c->field_init_ast[i]);
-            if (has_init) continue;
-            TypePtr ft = c->fields[i].type;
-            if (!ft) continue;
-            if (ft->kind == TypeKind::Reference) return true;
-            while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
-            if (ft && ft->kind == TypeKind::Struct && ft->class_def
-                && class_lacks_default_ctor(ft->class_def, depth + 1))
-                return true;
-        }
-        return false;
+    // std/'s one remaining departure does: the list sentinel is a `new
+    // __list_node<T>` holding a T (#1144). The cell model handed that slot
+    // a zero cell, which std/ then destroys; the byte model zero-
+    // initializes its storage the same way, a temporary bridge reverted
+    // with the sentinel's fix. `allocator::allocate` is raw storage since
+    // #2300 T7d-2b review r1 B2, and an array `new T[n]` of such a class is
+    // a compile-time error there; the predicate moved to callable_select,
+    // where that diagnostic asks it too.
+    static bool class_lacks_default_ctor(const Class* c) {
+        return detail::callable_select::class_lacks_default_ctor(c);
     }
     NsdmiMode member_nsdmi_mode(TypePtr ft, NsdmiMode mode) const {
         if (mode != NsdmiMode::CtorOwned || !ft || ft->kind != TypeKind::Struct
@@ -3762,6 +3689,121 @@ private:
     void set_mutex_word(TypePtr t, GuestAddr g, std::int64_t v) {
         gmem().store(t, g, make_int_value(tinfo(), t, Wide::from_i64(v)), boom_fail());
     }
+    // #2300 T7d-2b review r1 B2 — which optional parameters a replaceable
+    // global (de)allocation function declares, past its first: a size
+    // (`std::size_t`), an alignment (`std::align_val_t`, an enumeration the
+    // IR holds as its `size_t` underlying type, so it is told apart by its
+    // declared name) and a `const std::nothrow_t&`.
+    struct AllocFnForm { bool size = false, align = false, nothrow = false; };
+    AllocFnForm alloc_fn_form(const Function& fn) {
+        auto it = alloc_fn_forms_.find(&fn);
+        if (it != alloc_fn_forms_.end()) return it->second;
+        AllocFnForm f;
+        const auto names = [](const ::Node* n, std::string_view want) {
+            std::vector<const ::Node*> todo{n};
+            while (!todo.empty()) {
+                const ::Node* c = todo.back();
+                todo.pop_back();
+                if (!c) continue;
+                if (c->text == want) return true;
+                for (const auto& ch : c->children) todo.push_back(ch.get());
+            }
+            return false;
+        };
+        for (std::size_t i = 1; i < fn.params.size(); ++i) {
+            const Variable* p = fn.params[i].get();
+            const ::Node* decl = p ? p->ast_back : nullptr;
+            if (p && p->type && p->type->kind == TypeKind::Reference) f.nothrow = true;
+            else if (decl && names(decl, "align_val_t")) f.align = true;
+            else f.size = true;
+        }
+        alloc_fn_forms_[&fn] = f;
+        return f;
+    }
+    void global_allocation_function(const Function& fn, const std::vector<Value>& args,
+                                    Value& out) {
+        const std::string_view nm = fn.name;
+        const bool array = nm.back() == ']';
+        const AllocFnForm form = alloc_fn_form(fn);
+        const std::uint64_t def_align = tinfo().default_new_align;
+        const auto u64 = [](const Value& v) {
+            return static_cast<std::uint64_t>(to_wide(v).lo);
+        };
+        out = Value{};
+        out.type = fn.return_type;
+        if (nm.rfind("operator new", 0) == 0) {
+            if (args.empty()) boom("internal: `" + std::string(nm) + "` without a size");
+            const std::uint64_t n = u64(args[0]);
+            std::uint64_t al = def_align;
+            if (form.align) {
+                if (args.size() < 2) boom("internal: `" + std::string(nm) + "` without an alignment");
+                al = u64(args[1]);
+                // The alignment is a power of two ([basic.align]/4); any
+                // other value is undefined.
+                if (al == 0 || (al & (al - 1)) != 0)
+                    boom("`" + std::string(nm) + "` with an alignment of " + std::to_string(al)
+                         + ", which is not a power of two ([basic.align]/4)");
+            }
+            GuestAddr g = gmem().allocate(n, al,
+                                         array ? mem::BlockKind::OperatorNewArray
+                                               : mem::BlockKind::OperatorNew,
+                                         nullptr);
+            if (heap_stats_enabled()) {
+                ++shared_->stat_blocks_allocated;
+                shared_->stat_byte_blocks += 1;
+            }
+            out = gptr_val(fn.return_type, g);
+            return;
+        }
+        // `operator delete` / `operator delete[]`.
+        out = Value{};
+        out.type = fn.return_type;
+        if (args.empty() || !to_bool(args[0])) return;   // a null pointer: no effect
+        const std::string what = "`" + std::string(nm) + "`";
+        if (!is_gptr(args[0]))
+            boom(what + " of a pointer no `operator new` returned (a class object "
+                        "the executor holds as a host cell)");
+        const GuestAddr g = std::get<GuestAddr>(args[0].payload);
+        mem::Block* b = gmem().block_for(g);
+        if (!b) {
+            if (g.prov && gmem().space().issued(g.prov))
+                boom(what + " of storage already released (a double free)");
+            boom(what + " of a pointer no `operator new` returned");
+        }
+        const mem::BlockKind want = array ? mem::BlockKind::OperatorNewArray
+                                          : mem::BlockKind::OperatorNew;
+        if (b->kind != want) {
+            if (b->kind == mem::BlockKind::OperatorNew
+                || b->kind == mem::BlockKind::OperatorNewArray)
+                boom(what + " of storage `" + mem::block_kind_name(b->kind)
+                     + "` returned ([new.delete]: the forms must match)");
+            boom(what + " of storage no `" + (array ? "operator new[]" : "operator new")
+                 + "` returned (" + mem::block_kind_name(b->kind)
+                 + " storage; an object a new-expression created is released by a "
+                   "delete-expression)");
+        }
+        if (b->base != g.addr)
+            boom(what + " of an interior pointer (not the address `operator new` returned)");
+        std::size_t k = 1;
+        if (form.size) {
+            const std::uint64_t sz = k < args.size() ? u64(args[k]) : 0;
+            ++k;
+            if (sz != b->size)
+                boom(what + " with a size of " + std::to_string(sz) + " bytes, but the storage "
+                     "was allocated for " + std::to_string(b->size)
+                     + " ([new.delete.single]/11: the size must be the requested one)");
+        }
+        const std::uint64_t al = form.align && k < args.size() ? u64(args[k]) : def_align;
+        const std::uint64_t got = std::max<std::uint64_t>(al, def_align);
+        if (b->align != got)
+            boom(what + (form.align ? " with an alignment of " + std::to_string(al)
+                                    : std::string(" without an alignment"))
+                 + ", but the storage was allocated with an alignment of "
+                 + std::to_string(b->align)
+                 + " ([new.delete.single]/10: the forms must match)");
+        gmem().release(g);
+    }
+    std::unordered_map<const Function*, AllocFnForm> alloc_fn_forms_;
     bool try_intrinsic(const Function& fn, const std::vector<Value>& args,
                        Value& out) {
         const std::string_view nm = fn.name;
@@ -3785,6 +3827,13 @@ private:
         if (nm == "__cpplet_unsupported_generic_closure_conversion") {
             boom("unsupported: conversion of a generic lambda to a function "
                  "pointer (#1419)");
+        }
+        // #2300 T7d-2b review r1 B2 — the replaceable global allocation
+        // and deallocation functions std/new declares ([new.delete]): a
+        // call of one that the program did not replace (no body).
+        if (detail::callable_select::is_executor_served_allocation_fn(fn)) {
+            global_allocation_function(fn, args, out);
+            return true;
         }
         if (nm == "__cpplet_current_exception") {
             // signature: long __cpplet_current_exception().
@@ -5941,6 +5990,13 @@ private:
         // initialisation: its padding stays indeterminate.)
         if (n.bool_value && byte_repr(n.type)) {
             const FailFn& fail = boom_fail();
+            // #2300 T7d-2b review r1 B1 — an aggregate built at its lent
+            // destination whose polymorphic parts were built there: the
+            // zero-filled image IS that object (`vptr_parts_in_place`).
+            const GuestAddr* agg = aggregate_lend_of(n);
+            const bool in_place = agg && n.type->kind == TypeKind::Struct
+                                  && carries_vptr(n.type->class_def)
+                                  && vptr_parts_in_place(v, n.type, *agg);
             const std::uint64_t sz =
                 static_cast<std::uint64_t>(type_byte_size(module_->target, n.type));
             mem::Block sb = gmem().scratch(sz);
@@ -5952,6 +6008,7 @@ private:
             out.payload = ImageBox(new ObjectImage());
             gmem().block_to_image(sb, 0, sz, *get_image_if(&out.payload));
             gmem().drop_scratch(sb);
+            if (in_place) get_image_if(&out.payload)->built_at = agg->addr;
             return out;
         }
         return v;
@@ -6439,6 +6496,53 @@ private:
         }
         return false;
     }
+    // #2300 T7d-2b review r1 B1 — is every part of the class value `v`
+    // that carries a vptr the object built IN PLACE at its own destination
+    // (`g`, plus the part's offset)? An aggregate's assembled value (a
+    // `ValueList`: a closure, an aggregate holding a polymorphic member, an
+    // array of them) is a CONSTRUCTION when it is: each polymorphic element
+    // was built at its slot by its constructor (`collect_aggregate_lends`),
+    // and storing its image there writes its own bytes back. An image that
+    // names another object (`built_at`) is a relocation; a value with no
+    // record of where it was built is not provably in place.
+    bool vptr_parts_in_place(const Value& v, TypePtr t, GuestAddr g, int depth = 0) {
+        if (!t || depth > 64) return false;
+        if (t->kind == TypeKind::Struct) {
+            if (!carries_vptr(t->class_def)) return true;
+            if (const ObjectImage* img = get_image_if(&v.payload))
+                return img->built_at && img->built_at == g.addr;
+            const ValueList* fl = get_list_if(&v.payload);
+            const Class* c = t->class_def;
+            if (!fl || !c || c->layout.record.vptr_offset >= 0 || fl->size() != c->fields.size())
+                return false;
+            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                TypePtr ft = c->fields[i].type;
+                const std::int64_t fo = field_byte_offset(module_->target, c, i);
+                if (fo < 0) return false;
+                GuestAddr fg = g;
+                fg.addr += static_cast<std::uint64_t>(fo);
+                if (!vptr_parts_in_place((*fl)[i], ft, fg, depth + 1)) return false;
+            }
+            return true;
+        }
+        if (t->kind == TypeKind::Array) {
+            TypePtr et = t->array.elem;
+            TypePtr base = et;
+            while (base && base->kind == TypeKind::Array) base = base->array.elem;
+            if (!base || base->kind != TypeKind::Struct || !carries_vptr(base->class_def))
+                return true;
+            const ValueList* el = get_list_if(&v.payload);
+            if (!el) return false;
+            const std::uint64_t es = static_cast<std::uint64_t>(type_byte_size(module_->target, et));
+            for (std::size_t i = 0; i < el->size(); ++i) {
+                GuestAddr eg = g;
+                eg.addr += es * i;
+                if (!vptr_parts_in_place((*el)[i], et, eg, depth + 1)) return false;
+            }
+            return true;
+        }
+        return true;
+    }
     void store_class(TypePtr t, GuestAddr g, const Value& v, std::uint64_t len) {
         const FailFn& fail = boom_fail();
         if (v.type && v.type->kind == TypeKind::Reference) {
@@ -6456,8 +6560,7 @@ private:
         // T7d-2a, so a store here is a path the lowering missed — loud. The
         // one store allowed is an object built in place onto itself.
         if (t && t->kind == TypeKind::Struct && carries_vptr(t->class_def)) {
-            const ObjectImage* img = get_image_if(&v.payload);
-            if (!(img && img->built_at && img->built_at == g.addr))
+            if (!vptr_parts_in_place(v, t, g))
                 boom("internal: a class store of a `" + render_type_or_unknown(t)
                      + "` object, which carries a vptr: only its constructors "
                        "(InitVPtrs) and memcpy / memmove write one (#2300 T7d-2b, "
@@ -8317,26 +8420,23 @@ private:
                             // bytes start uninitialised; any initializer
                             // (`()`, `{...}`: the lowerer stamps the New)
                             // value-initialises what it does not cover.
-                            // #1144 — std/memory's #334 `allocate` is
-                            // `new T[n]`, also for a class with NO default
-                            // constructor (ill-formed C++ that cpplet
-                            // accepts; `allocator_traits::construct` then
-                            // destroys each element before building it).
-                            // The cell model handed it zero cells; in
-                            // bytes its storage is zero-initialised the
-                            // same way, so that destruction reads the
-                            // empty object the cell model did, not
-                            // indeterminate bytes. Reverted when #1144 /
-                            // T7e makes `allocate` raw storage.
-                            // (A constructor whose every parameter has a
-                            // default argument is the default one the
-                            // lowering names in `callee`.)
-                            const bool no_default = pe->kind == TypeKind::Struct
-                                && class_lacks_default_ctor(pe->class_def);
+                            // #2300 T7d-2b review r1 B2 — an array of a
+                            // class with no default constructor is
+                            // ill-formed and diagnosed by the lowering
+                            // (`deferred_error_sites`); std/memory's
+                            // `allocate` is raw storage since #1144, so
+                            // nothing reaches here with one.
+                            if (pe->kind == TypeKind::Struct
+                                && class_lacks_default_ctor(pe->class_def)
+                                && nn.new_array_init_count < static_cast<std::uint64_t>(cnt))
+                                boom("internal: an array new-expression of `"
+                                     + render_type_or_unknown(pe) + "`, which has no "
+                                     "default constructor, reached the executor "
+                                     "(the lowering diagnoses it)");
                             reg_ = alloc_bytes(nn.type, pe,
                                                static_cast<std::uint64_t>(cnt),
                                                /*array=*/true,
-                                               nn.bool_value || no_default,
+                                               nn.bool_value,
                                                array_cookie_of(pe));   // #2300 T7c-2d
                             // #2300 T7c — class elements: their default
                             // member initialisers, then the per-element
@@ -8785,6 +8885,10 @@ private:
                                         ? " (automatic storage)"
                                     : b->kind == mem::BlockKind::Exception
                                         ? " (an exception object)"
+                                    : b->kind == mem::BlockKind::OperatorNew
+                                          || b->kind == mem::BlockKind::OperatorNewArray
+                                        ? " (raw storage from `operator new`: it is "
+                                          "released by `operator delete`)"
                                         : " (an interior pointer)"));
                         const bool arr = b->kind == mem::BlockKind::HeapArray;
                         if (arr != c.flag)

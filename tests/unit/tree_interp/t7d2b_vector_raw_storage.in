@@ -1,0 +1,72 @@
+// #2300 T7d-2b review r1 B2 (#1144) — std::vector of a POLYMORPHIC element
+// type with no default constructor, through every mutator: std::allocator
+// hands out raw storage from `::operator new`, elements are created by
+// placement and ended by their destructor, and the storage goes back through
+// the sized `::operator delete` (whose size the executor checks). Element
+// lifetimes balance (`live`), an over-aligned element is aligned, and an
+// exception class (polymorphic, no default constructor) is a valid element.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <vector>
+#include <string>
+#include <stdexcept>
+int live = 0, made = 0;
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct N : B { int v; std::string s; explicit N(int x) : v(x), s(x, 'q') { ++live; ++made; }
+    N(const N& o) : v(o.v), s(o.s) { ++live; ++made; }
+    N(N&& o) : v(o.v), s(static_cast<std::string&&>(o.s)) { ++live; ++made; }
+    N& operator=(const N& o) { v = o.v; s = o.s; return *this; }
+    N& operator=(N&& o) { v = o.v; s = static_cast<std::string&&>(o.s); return *this; }
+    ~N() { --live; }
+    int f() const override { return v; } };
+struct alignas(64) W { int a; explicit W(int x) : a(x) {} };
+int sum(const std::vector<N>& v) { int s = 0; for (const B& b : v) s += b.f(); return s; }
+int main() {
+    {
+        std::vector<N> v;
+        for (int i = 1; i <= 5; ++i) v.emplace_back(i);
+        if (sum(v) != 15) return 50;
+        v.insert(v.begin() + 1, N(10));
+        if (sum(v) != 25 || v[1].f() != 10 || v.size() != 6) return 51;
+        v.insert(v.begin() + 2, 3, N(7));
+        if (sum(v) != 46 || v.size() != 9) return 52;
+        v.erase(v.begin());
+        if (v[0].f() != 10 || v.size() != 8) return 53;
+        v.erase(v.begin() + 1, v.begin() + 4);
+        if (v.size() != 5 || sum(v) != 24) return 54;
+        v.pop_back();
+        v.emplace(v.begin(), 100);
+        if (v[0].f() != 100 || v.back().f() != 4) return 55;
+        v.emplace(v.end(), 200);
+        if (v.back().f() != 200) return 56;
+        std::vector<N> w = v;
+        w.resize(2, N(9));
+        w.resize(4, N(9));
+        if (w[3].f() != 9 || w.size() != 4) return 57;
+        w = v;
+        if (sum(w) != sum(v)) return 58;
+        w.shrink_to_fit();
+        std::vector<N> m = static_cast<std::vector<N>&&>(w);
+        if (m.size() != v.size()) return 59;
+        v.clear();
+        if (!v.empty()) return 60;
+        v.insert(v.end(), {N(1), N(2)});
+        if (sum(v) != 3) return 61;
+        std::vector<N> u(3, N(4));
+        if (sum(u) != 12) return 62;
+        u.assign(2, N(5));
+        if (sum(u) != 10) return 63;
+    }
+    if (live != 0) return 64;
+    {
+        std::vector<W> a;
+        for (int i = 0; i < 4; ++i) a.emplace_back(i);
+        if (reinterpret_cast<unsigned long>(&a[1]) % 64 != 0 || a[3].a != 3) return 65;
+    }
+    try {
+        std::vector<std::runtime_error> e;
+        e.push_back(std::runtime_error("x"));
+        e.emplace_back("y");
+        if (std::string(e[1].what()) != "y") return 66;
+    } catch (...) { return 67; }
+    return 42;
+}

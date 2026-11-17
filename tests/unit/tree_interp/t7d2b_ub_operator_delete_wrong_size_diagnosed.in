@@ -1,0 +1,10 @@
+// #2300 T7d-2b review r1 B2 — [new.delete.single]/11: the size passed to a
+// sized `operator delete` must be the one the allocation requested. A
+// container that hands std::allocator a wrong count lands here; it traps
+// with both sizes named. g++: no diagnosis (the libc allocator ignores it).
+#include <new>
+int main() {
+    void* p = ::operator new(16);
+    ::operator delete(p, 8);
+    return 42;
+}

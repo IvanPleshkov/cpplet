@@ -1,0 +1,2 @@
+cpplet: cps-interp: `operator delete` with a size of 8 bytes, but the storage was allocated for 16 ([new.delete.single]/11: the size must be the requested one) (near 8:7)
+  #0 main called from <entry>

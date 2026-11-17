@@ -1,0 +1,1 @@
+<unknown>:12:12: error: an array new-expression of 'N' default-initializes elements its initializer does not cover, but 'N' has no default constructor ([expr.new]/24, [class.default.ctor])

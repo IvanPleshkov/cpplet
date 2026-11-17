@@ -2688,7 +2688,7 @@ struct ByValVerifier {
 // count per shape and the first sites; read-only, measurement only.
 namespace {
 struct DynImageCensus {
-    std::size_t per[8] = {};
+    std::size_t per[9] = {};
     std::vector<std::string> sites;
     const Function* fn = nullptr;
     // A DYNAMIC class itself (an aggregate never is one).
@@ -2739,7 +2739,98 @@ struct DynImageCensus {
             && !a->children.empty() && a->children[0]
             && a->children[0]->kind == IrKind::VarRef && a->children[0]->var_ref == v;
     }
+    // #2300 T7d-2b review r1 B1 — the static twin of the executor's
+    // `vptr_parts_in_place` (cps_interp.cpp, `store_class`'s Q8 rule).
+    // `has_producer` answers "does the executor LEND this initializer a
+    // destination" and is true for an aggregate when ANY element has a
+    // producer; storing the aggregate is a construction only when EVERY
+    // part that carries a vptr was built at its own slot. A dynamic class
+    // part: a constructor call (never an image), or a producer's result.
+    // A holder (an aggregate, a closure, an array) built by a ctor-less
+    // `Construct`: each vptr-holding element recursively, a member the
+    // list leaves to its default member initializer through that
+    // initializer, and one with neither is an UNCONSTRUCTED part (`S1
+    // a[2] = {};`'s a[1], filed). Any other holder value is a copy and
+    // must be a producer's result. Returns the first offending node.
+    const IrNode* part_not_in_place(const IrNode* e, TypePtr dt, int depth = 0) {
+        if (!e || !dyn(dt) || depth > 64) return nullptr;
+        if (dyn_class(dt))
+            return (!image_init(e) || result_lend::has_producer(e, dt)) ? nullptr : e;
+        const IrNode* b = e;
+        while ((b->kind == IrKind::ExprBlock || b->kind == IrKind::Block)
+               && !b->children.empty() && b->children.back())
+            b = b->children.back().get();
+        if (b->kind != IrKind::Construct || b->callee || b->type != dt)
+            return (!image_init(b) || result_lend::has_producer(b, dt)) ? nullptr : b;
+        const std::vector<int> slots = result_lend::aggregate_child_slots(*b);
+        if (dt->kind == TypeKind::Array) {
+            const std::size_t n = result_lend::construct_arg_count(*b);
+            for (std::size_t k = 0; k < n; ++k)
+                if (const IrNode* bad = part_not_in_place(result_lend::construct_arg(*b, k),
+                                                          dt->array.elem, depth + 1))
+                    return bad;
+            if (dt->array.size > 0 && n < static_cast<std::size_t>(dt->array.size)
+                && dyn(dt->array.elem))
+                return b;  // trailing elements nobody constructs
+            return nullptr;
+        }
+        const Class* c = b->class_ref;
+        if (!c) return nullptr;
+        std::vector<bool> taken(c->fields.size(), false);
+        for (std::size_t k = 0; k < slots.size(); ++k) {
+            if (slots[k] < 0 || static_cast<std::size_t>(slots[k]) >= c->fields.size())
+                continue;
+            const std::size_t i = static_cast<std::size_t>(slots[k]);
+            taken[i] = true;
+            if (const IrNode* bad = part_not_in_place(result_lend::construct_arg(*b, k),
+                                                      c->fields[i].type, depth + 1))
+                return bad;
+        }
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (taken[i] || !dyn(c->fields[i].type)) continue;
+            if (i >= c->field_origin.size() || c->field_origin[i] != c) continue;
+            if (c->is_union_shadow_slot(i)) continue;
+            const IrNode* init = i < c->field_init_ir.size() ? c->field_init_ir[i].get()
+                                                             : nullptr;
+            if (!init) return b;
+            if (const IrNode* bad = part_not_in_place(init, c->fields[i].type, depth + 1))
+                return bad;
+        }
+        return nullptr;
+    }
+    // A whole-object store of a HOLDER (not itself dynamic) the census's
+    // dynamic-class rules cannot see: counted once, at the store.
+    void holder_store(const IrNode& n, const IrNode* init, TypePtr dt) {
+        if (!init || !dyn(dt) || dyn_class(dt)) return;
+        if (const IrNode* bad = part_not_in_place(init, dt)) {
+            (void)bad;
+            hit(7, n, "Aggregate-part");
+        }
+    }
     void walk(const IrNode& n) {
+        switch (n.kind) {
+            case IrKind::VarDecl:
+                if (n.var_ref && !n.children.empty())
+                    holder_store(n, n.children[0].get(), n.var_ref->type);
+                break;
+            case IrKind::Materialize:
+            case IrKind::Return:
+                if (!n.children.empty() && n.children[0]
+                    && !(n.kind == IrKind::Return && n.var_ref))
+                    holder_store(n, n.children[0].get(),
+                                 n.kind == IrKind::Return ? n.children[0]->type : n.type);
+                break;
+            case IrKind::Assign:
+                if (n.children.size() >= 2 && n.children[1]
+                    && result_lend::assign_builds_in_place(n)) {
+                    TypePtr dt = n.children[0] ? n.children[0]->type : nullptr;
+                    while (dt && dt->kind == TypeKind::Reference) dt = dt->pointee;
+                    holder_store(n, n.children[1].get(), dt);
+                }
+                break;
+            default:
+                break;
+        }
         switch (n.kind) {
             case IrKind::Assign:
                 // A constructing store whose initializer has a PRODUCER
@@ -2753,12 +2844,14 @@ struct DynImageCensus {
                 break;
             case IrKind::VarDecl:
                 if (n.var_ref && dyn(n.var_ref->type) && !n.children.empty()
+                    && dyn_class(n.var_ref->type)
                     && image_init(n.children[0].get())
                     && !result_lend::has_producer(n.children[0].get(), n.var_ref->type))
                     hit(1, n, "VarDecl-image");
                 break;
             case IrKind::Materialize:
-                if (dyn(n.type) && !n.children.empty() && image_init(n.children[0].get())
+                if (dyn_class(n.type) && !n.children.empty()
+                    && image_init(n.children[0].get())
                     && !result_lend::has_producer(n.children[0].get(), n.type))
                     hit(2, n, "Materialize-image");
                 break;
@@ -2766,7 +2859,7 @@ struct DynImageCensus {
                 // NRVO (`Return::var_ref`, #460): the local IS the result
                 // object, handed out — no copy is made.
                 if (!n.var_ref && !n.children.empty() && n.children[0]
-                    && dyn(n.children[0]->type)
+                    && dyn_class(n.children[0]->type)
                     && image_init(n.children[0].get())
                     && !result_lend::has_producer(n.children[0].get(),
                                                   n.children[0]->type))
@@ -2904,7 +2997,57 @@ struct ClassIntoScalarCheck {
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
         return t;
     }
+    // #2300 T7d-2b review r1 B3 — a CLASS object stored whole into a slot
+    // of an UNRELATED class: `P<A> pa = pc;` with `pc` a `P<C>` and no
+    // `P<A>` constructor taking one lowered to `VarDecl pa (pc)`, a copy
+    // of the `P<C>` bits — `shared_ptr<B> s = shared_ptr<M>(…)` ran on
+    // with `M`'s pointer bits as a `B*`. Initialisation and assignment
+    // of a class reach another class's object only through a constructor,
+    // an `operator=` or a conversion function, each a call; so the shape
+    // is the program's error (no viable conversion), found where the
+    // lowering failed to report it. One-sided: both types certain, the
+    // classes unrelated by derivation either way (slicing and its
+    // mistakes are other shapes), the value's class with no conversion
+    // function, and the destination's with no constructor template (it
+    // might accept the value through an instantiation the lowering did
+    // not make — not judged).
+    bool unrelated_class_store(TypePtr dt, const IrNode* value) const {
+        TypePtr vt = value ? peel(value->type) : nullptr;
+        if (!dt || !vt || dt->kind != TypeKind::Struct || vt->kind != TypeKind::Struct)
+            return false;
+        const Class* d = dt->class_def;
+        const Class* v = vt->class_def;
+        if (!d || !v || d == v) return false;
+        if (callable_select::class_is_base_of(d, v) || callable_select::class_is_base_of(v, d))
+            return false;
+        if (converts_somehow(v) || is_closure(v) || is_closure(d)) return false;
+        if (callable_select::class_declares_ctor_template(d)) return false;
+        return type_is_certain(value);
+    }
+    void report_unrelated(const IrNode& n, TypePtr dt, const IrNode* value) {
+        Module::UntypedSite s;
+        s.line = n.start_loc.line;
+        s.column = n.start_loc.column;
+        s.tu_index = n.tu_index;
+        s.fn = fn;
+        s.text = "no viable conversion from '" + std::string(peel(value->type)->class_def->name)
+                 + "' to '" + std::string(dt->class_def->name)
+                 + "' (no constructor of the destination takes it, and it has no "
+                   "conversion function)";
+        out->push_back(std::move(s));
+    }
     void walk(const IrNode& n) {
+        if (n.kind == IrKind::VarDecl && n.var_ref && n.var_ref->type
+            && n.var_ref->type->kind == TypeKind::Struct && !n.children.empty()
+            && n.children[0] && unrelated_class_store(n.var_ref->type, n.children[0].get()))
+            report_unrelated(n, n.var_ref->type, n.children[0].get());
+        if (n.kind == IrKind::Assign && n.children.size() == 2 && n.children[0]
+            && n.children[1]) {
+            TypePtr dt = peel(n.children[0]->type);
+            if (dt && dt->kind == TypeKind::Struct
+                && unrelated_class_store(dt, n.children[1].get()))
+                report_unrelated(n, dt, n.children[1].get());
+        }
         // `Assign` only. Review r5 tried a `VarDecl` initializer too
         // (`void* p = lambda;`, null on the base) and found it NOT
         // one-sided: a range-for variable over a `transform_view` is
@@ -2971,11 +3114,11 @@ void Lowerer::verify_dynamic_constructions() {
     }
     static const char* names[] = {"Assign", "VarDecl-image", "Materialize-image",
                                   "Return-image", "New-no-ctor", "Construct-no-ctor",
-                                  "VarDecl-no-ctor", "-"};
+                                  "VarDecl-no-ctor", "Aggregate-part", "-"};
     std::size_t total = 0;
-    for (std::size_t i = 0; i < 7; ++i) total += v.per[i];
+    for (std::size_t i = 0; i < 8; ++i) total += v.per[i];
     std::fprintf(stderr, "[dynimage] total=%zu", total);
-    for (std::size_t i = 0; i < 7; ++i)
+    for (std::size_t i = 0; i < 8; ++i)
         std::fprintf(stderr, " %s=%zu", names[i], v.per[i]);
     std::fprintf(stderr, "\n");
     for (const std::string& s : v.sites)

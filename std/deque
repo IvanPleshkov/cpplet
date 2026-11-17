@@ -158,20 +158,15 @@ constexpr bool operator!=(const __deque_const_iterator<T, A>& a, const __deque_i
 // `_front_off` left (allocating a new chunk if it hits 0);
 // push_back writes one-past-end and grows the chunk / map as needed.
 //
-// Allocator usage: the standard mandates that every T-storage
-// allocation route through `allocator_traits<Allocator>::allocate /
-// deallocate / construct / destroy` so custom allocators (e.g.
-// `pmr::polymorphic_allocator`) can intercept allocation AND
-// placement ([container.requirements.general]/4). cpplet's picker
-// currently throws an int when `allocator_traits<Allocator>::
-// allocate(_alloc, CHUNK)` appears inside this template's method
-// bodies — even though the standalone minimal repro works (CB-118).
-// As a STANDARD-DEPARTURE we use raw `new T[CHUNK]` / `delete[]`,
-// which matches the default-allocator behavior byte-for-byte but
-// bypasses custom allocator instrumentation. Switch to `allocator_
-// traits<Allocator>::*` once CB-118 lands. The map of `ChunkPtr`
-// is container metadata (no T involvement) and uses plain `new` /
-// `delete` regardless.
+// Allocator usage: every element chunk is storage for CHUNK Ts with no
+// object in it, from `allocator_traits<Allocator>::allocate`, and goes
+// back through `deallocate` once its elements are destroyed
+// ([container.reqmts]); an element is created in it by placement and
+// ended by its destructor (#1144 — the chunks used to be `new
+// T[CHUNK]`, which needs a default constructor, so a deque of a T
+// without one built every slot through the zero-filling bridge, #2300
+// T7d-2b review r1 B2). The map of `ChunkPtr` is container metadata
+// (no T involvement) and uses plain `new` / `delete`.
 //
 // CHUNK is intentionally small (4) so tests easily span multi-chunk
 // state. The map grows by doubling and centering. No SBO.
@@ -239,30 +234,26 @@ private:
     // freshly appended block into an interior insert position, which
     // is what makes the range `insert` single-pass over its input
     // (an InputIterator range may not be traversed twice).
-    // #1050 r2 — the element cells' lifetime, in the std/vector storage
-    // model (`_reset_cell` / `allocator_traits::construct` there): a
-    // chunk comes from `new T[CHUNK]`, so every cell already holds a
-    // live T; building an element ends that cell's object and
-    // CONSTRUCTS the new one in place, and releasing an element
-    // re-establishes the fresh-cell state. An element added at an END
-    // (`push_*`, `emplace_*`) is therefore constructed, never ASSIGNED:
-    // [sequence.reqmts] asks only Cpp17CopyInsertable / MoveInsertable /
-    // EmplaceConstructible there, and assigning bound T's `operator=`
-    // — a move-constructible element whose copy assignment is deleted
-    // (`struct M { M(M&&); ~M(); };`) is a valid `deque` element and was
-    // rejected by the deleted-assignment report. A removal (`pop_*`,
-    // `clear`, the vacated tail of `erase`) never assigns either — it
-    // used to write `T()` over the cell. (Middle `insert` / `erase`
-    // still shift by assignment: [deque.modifiers] requires
-    // MoveAssignable there.)
+    // #1050 r2 — an element added at an END (`push_*`, `emplace_*`) is
+    // CONSTRUCTED in its slot, never ASSIGNED: [sequence.reqmts] asks
+    // only Cpp17CopyInsertable / MoveInsertable / EmplaceConstructible
+    // there — a move-constructible element whose copy assignment is
+    // deleted (`struct M { M(M&&); ~M(); };`) is a valid `deque` element.
+    // A removal (`pop_*`, `clear`, the vacated tail of `erase`) destroys
+    // the element and leaves its slot raw storage. (Middle `insert` /
+    // `erase` shift live elements by assignment: [deque.modifiers]
+    // requires MoveAssignable there.)
     template<class... Args>
     void _construct_cell(T* p, Args&&... args) {
-        p->~T();
         ::new ((void*)p) T(static_cast<Args&&>(args)...);
     }
-    void _reset_cell(T* p) {
-        p->~T();
-        ::new ((void*)p) T();
+    void _destroy_cell(T* p) { p->~T(); }
+    T* _new_chunk() { return allocator_traits<Allocator>::allocate(_alloc, CHUNK); }
+    // The slot of index `i` — a live element below `_size`, raw storage
+    // at and past it.
+    T* _slot(size_t i) const {
+        size_t total = _front_off + i;
+        return _map[_front_node + total / CHUNK].p + total % CHUNK;
     }
     // The cell one past the back, its chunk allocated (the map grown if
     // needed); `_size` is NOT bumped — the caller constructs, then counts.
@@ -277,9 +268,7 @@ private:
         }
         T* chunk = _map[node].p;
         if (chunk == nullptr) {
-            // CB-118: spec mandates allocator_traits<...>::allocate
-            // here; picker throws int. Default-allocator equivalent.
-            chunk = new T[CHUNK];
+            chunk = _new_chunk();
             _map[node].p = chunk;
         }
         return chunk + off;
@@ -299,7 +288,7 @@ private:
         // `_front_node == 2` with `_front_off == CHUNK / 2`, so the
         // very first push_front lands inside a chunk that nobody has
         // allocated yet.
-        if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
+        if (!_map[_front_node].p) _map[_front_node].p = _new_chunk();
         return _map[_front_node].p + _front_off;
     }
     void _reverse_range(size_t lo, size_t hi) {
@@ -311,49 +300,51 @@ private:
             ++lo;
         }
     }
-    // Extend the back by `n` slots WITHOUT constructing or assigning a
-    // T into them. The storage model hands out already-constructed
-    // cells (`allocator::allocate` is `new T[n]`, see std/memory), so
-    // appending only has to make sure the covering chunks exist and
-    // bump `_size`. Routing through `push_back(T())` instead — what
-    // this used to do — demanded that T be *copy*-assignable
-    // (push_back's parameter is `const T&`), which [sequence.reqmts]
-    // does not require of `insert`: a move-only T failed here while
-    // working in std/vector (#536).
-    void _extend_back(size_t n) {
+    // Make the `n` slots past the back exist (their chunks allocated,
+    // the map grown) without creating anything in them or counting them.
+    void _reserve_back(size_t n) {
         _ensure_map();
         for (size_t k = 0; k < n; ++k) {
-            size_t total = _front_off + _size;
+            size_t total = _front_off + _size + k;
             size_t node = _front_node + total / CHUNK;
             if (node >= _map_cap) {
                 _grow_map(false);
                 node = _front_node + total / CHUNK;
             }
-            if (_map[node].p == nullptr) _map[node].p = new T[CHUNK];
-            ++_size;
+            if (_map[node].p == nullptr) _map[node].p = _new_chunk();
         }
     }
-    // Open a gap of `n` slots at index `idx`, shifting everything from
-    // `idx` on to the right. Shared by the count+value and
-    // single-element inserts. The shift is by MOVE — the standard
-    // requires only MoveInsertable + MoveAssignable of a sequence
-    // container's relocation ([container.reqmts]), and copy-shifting
-    // is the anti-pattern #524 purged from std/vector. Every caller
-    // overwrites [idx, idx + n) afterwards, so the moved-from slots
-    // left behind are never observed.
-    void _open_gap(size_t idx, size_t n) {
-        _extend_back(n);
-        for (size_t i = _size; i > idx + n; --i) _at(i - 1) = static_cast<T&&>(_at(i - 1 - n));
+    // Open a gap of `n` slots at index `idx` and answer the old size;
+    // `_size` is the caller's to set once the gap is filled. Everything
+    // from `idx` on moves up by `n` — by MOVE ([container.reqmts] asks
+    // only MoveInsertable + MoveAssignable, and copy-shifting is the
+    // anti-pattern #524 purged from std/vector): an element landing past
+    // the old end is move-CONSTRUCTED there (raw storage), the rest are
+    // move-assigned, highest first. A gap slot below the old end holds a
+    // moved-from element, one at or past it nothing — `_put`.
+    size_t _open_gap(size_t idx, size_t n) {
+        _reserve_back(n);
+        const size_t old = _size;
+        for (size_t j = old + n; j-- > old;) {
+            if (j < idx + n) break;
+            _construct_cell(_slot(j), static_cast<T&&>(_at(j - n)));
+        }
+        for (size_t j = old; j-- > idx + n;) _at(j) = static_cast<T&&>(_at(j - n));
+        return old;
+    }
+    template<class U> void _put(size_t j, size_t live_end, U&& v) {
+        if (j < live_end) _at(j) = static_cast<U&&>(v);
+        else _construct_cell(_slot(j), static_cast<U&&>(v));
     }
     void _free_all() {
         if (!_map) return;
-        // CB-118: should be `allocator_traits<Allocator>::deallocate(
-        // _alloc, _map[i].p, CHUNK)` per spec. Picker throws — use
-        // raw `delete[]` (default-allocator equivalent).
+        for (size_t i = 0; i < _size; ++i) _destroy_cell(_slot(i));
+        _size = 0;
         for (size_t i = 0; i < _map_cap; ++i) {
-            if (_map[i].p) delete[] _map[i].p;
+            if (_map[i].p) allocator_traits<Allocator>::deallocate(_alloc, _map[i].p, CHUNK);
         }
         delete[] _map;
+        _map = nullptr;
     }
 
 public:
@@ -530,11 +521,7 @@ public:
     }
 
     void pop_front() {
-        // Reset the popped slot to the default-constructed T so
-        // any owning class-template Ts (e.g. shared_ptr) release
-        // their resource immediately rather than waiting for the
-        // chunk's eventual delete[].
-        _reset_cell(_map[_front_node].p + _front_off);
+        _destroy_cell(_map[_front_node].p + _front_off);
         ++_front_off;
         if (_front_off == CHUNK) {
             _front_off = 0;
@@ -546,7 +533,7 @@ public:
         size_t total = _front_off + _size - 1;
         size_t node = _front_node + total / CHUNK;
         size_t off = total % CHUNK;
-        _reset_cell(_map[node].p + off);
+        _destroy_cell(_map[node].p + off);
         --_size;
     }
 
@@ -563,30 +550,19 @@ public:
         size_t ts = _size; _size = other._size; other._size = ts;
     }
     void clear() noexcept {
-        // Reset each live slot to default-constructed T so owning
-        // class-template Ts release immediately (without waiting
-        // for chunk delete[]). Iterate via the same map indexing
-        // push_back uses.
-        for (size_t i = 0; i < _size; ++i) {
-            size_t total = _front_off + i;
-            size_t node = _front_node + total / CHUNK;
-            size_t off = total % CHUNK;
-            if (_map && node < _map_cap && _map[node].p) {
-                _reset_cell(_map[node].p + off);
-            }
-        }
+        // Destroy each element; the chunks stay, as raw storage.
+        for (size_t i = 0; i < _size; ++i) _destroy_cell(_slot(i));
         _size = 0;
         _front_off = CHUNK / 2;
     }
 
     // The closing shifts move rather than copy ([container.reqmts]
-    // asks only for MoveAssignable), then release the vacated tail
-    // slots the way `pop_back` does so an owning T frees its resource
-    // now instead of at the chunk's eventual `delete[]` (#536).
+    // asks only for MoveAssignable), then destroy the vacated tail
+    // elements the way `pop_back` does (#536).
     iterator erase(const_iterator p) {
         size_type idx = p._idx;
         for (size_type i = idx; i + 1 < _size; ++i) _at(i) = static_cast<T&&>(_at(i + 1));
-        _reset_cell(&_at(_size - 1));
+        _destroy_cell(_slot(_size - 1));
         --_size;
         return iterator(this, idx);
     }
@@ -596,28 +572,31 @@ public:
         size_type n = to - from;
         if (n == 0) return iterator(this, from);
         for (size_type i = to; i < _size; ++i) _at(i - n) = static_cast<T&&>(_at(i));
-        for (size_type i = _size - n; i < _size; ++i) _reset_cell(&_at(i));
+        for (size_type i = _size - n; i < _size; ++i) _destroy_cell(_slot(i));
         _size -= n;
         return iterator(this, from);
     }
     // https://en.cppreference.com/w/cpp/container/deque/insert
     iterator insert(const_iterator p, const T& v) {
         size_type idx = p._idx;
-        _open_gap(idx, 1);
-        _at(idx) = v;
+        const size_type old = _open_gap(idx, 1);
+        _put(idx, old, v);
+        _size = old + 1;
         return iterator(this, idx);
     }
     iterator insert(const_iterator p, T&& v) {
         size_type idx = p._idx;
-        _open_gap(idx, 1);
-        _at(idx) = static_cast<T&&>(v);
+        const size_type old = _open_gap(idx, 1);
+        _put(idx, old, static_cast<T&&>(v));
+        _size = old + 1;
         return iterator(this, idx);
     }
     iterator insert(const_iterator p, size_type n, const T& v) {
         size_type idx = p._idx;
         if (n == 0) return iterator(this, idx);
-        _open_gap(idx, n);
-        for (size_type i = 0; i < n; ++i) _at(idx + i) = v;
+        const size_type old = _open_gap(idx, n);
+        for (size_type i = 0; i < n; ++i) _put(idx + i, old, v);
+        _size = old + n;
         return iterator(this, idx);
     }
     // Iterator-range insert. The `!is_integral_v<InputIt>` guard is
@@ -647,15 +626,22 @@ public:
         size_type n = il.size();
         if (n == 0) return iterator(this, idx);
         const T* src = il.begin();
-        _open_gap(idx, n);
-        for (size_type i = 0; i < n; ++i) _at(idx + i) = src[i];
+        const size_type old = _open_gap(idx, n);
+        for (size_type i = 0; i < n; ++i) _put(idx + i, old, src[i]);
+        _size = old + n;
         return iterator(this, idx);
     }
     // https://en.cppreference.com/w/cpp/container/deque/emplace
     template<class... Args> iterator emplace(const_iterator p, Args&&... args) {
         size_type idx = p._idx;
-        _open_gap(idx, 1);
+        if (idx == _size) {
+            emplace_back(static_cast<Args&&>(args)...);
+            return iterator(this, idx);
+        }
+        // Below the old end the gap slot holds a moved-from element.
+        const size_type old = _open_gap(idx, 1);
         _at(idx) = T(static_cast<Args&&>(args)...);
+        _size = old + 1;
         return iterator(this, idx);
     }
 

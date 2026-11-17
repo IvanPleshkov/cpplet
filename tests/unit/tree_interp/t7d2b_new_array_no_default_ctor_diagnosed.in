@@ -1,0 +1,17 @@
+// #2300 T7d-2b review r1 B2 — `new T[n]` default-initialises its elements
+// ([expr.new]/24), so for a class with no default constructor it is
+// ill-formed ([class.default.ctor]). cpplet used to accept it and zero-fill
+// the storage (the #1144 bridge for std/memory's old `allocate`), which
+// silently returned 0 here. A diagnostic now, reported only for a body the
+// program uses.
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct N : B { int v; explicit N(int x) : v(x) {} int f() const override { return v; } };
+template<class X> X* unused(int n) { return new X[n]; }   // never instantiated for N
+int main() {
+    N* ok = new N[2]{N(1), N(2)};          // every element initialised: fine
+    N* p = new N[2];
+    int r = p[1].f() + ok[0].f();
+    delete[] p;
+    delete[] ok;
+    return r;
+}

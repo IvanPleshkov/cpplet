@@ -1,0 +1,16 @@
+// #2300 T7d-2b review r1 B3 — initialising (or assigning) a class object
+// from an object of an UNRELATED class with no constructor that takes it and
+// no conversion function is ill-formed. cpplet lowered it to a copy of the
+// source's bits (`shared_ptr<B> s = shared_ptr<M>(...)` ran with `M*` bits as
+// a `B*`). Both sites are reported.
+template<class T> struct P { T* p; explicit P(T* q) : p(q) {} P(const P& o) : p(o.p) {} };
+struct A { int a = 5; };
+struct C { long long pad = 1; int c = 7; };
+struct Q { int x; Q(int v) : x(v) {} };
+struct R { int y = 3; };
+int main() {
+    P<C> pc(new C);
+    P<A> pa = pc;
+    Q q = R{};
+    return pa.p->a + q.x;
+}
