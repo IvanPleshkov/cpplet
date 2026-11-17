@@ -1,0 +1,10 @@
+// #2300 T7d-2a review r4 — ILL-FORMED: a closure as an `int` array
+// element (g++ and clang reject; a closure converts only to a pointer to
+// function, or on to bool). The list validator diagnoses it, as it did
+// on the base; round 3's closure exemption there was too broad and let
+// the program run silently with 0. The exemption is now limited to a
+// pointer-to-function element.
+int main() {
+    int arr[2] = {1, [](int x) { return x; }};
+    return arr[1];
+}

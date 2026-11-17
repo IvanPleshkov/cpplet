@@ -8323,16 +8323,23 @@ ListConversion list_conversion(const Node& list, const Node& target,
         const Node* a = source.get();
         const Node* p = &param;
         by_value_param_views(a, p);
-        // #2300 T7d-2a review r3 — a closure element converts to a pointer
-        // to function (or on to `bool`) through its conversion function
+        // #2300 T7d-2a review r3/r4 — a closure element converts to a
+        // POINTER TO FUNCTION through its conversion function
         // ([expr.prim.lambda.closure]/8), which `conversion_rank` does not
         // model: `Fn arr[2] = {[](int x) { … }, sq};` was refused as
-        // "array element cannot be initialized". Not judged here (one-sided:
-        // an unknown verdict, never a rejection); the lowering converts it.
+        // "array element cannot be initialized". Not judged at such a
+        // parameter (an unknown verdict, never a rejection); the lowering
+        // converts it. Any OTHER parameter keeps the verdict: a closure in
+        // an `int` / `bool` array stays diagnosed, as on the base (r4).
         if (const Declaration* sc = class_decl_for_type(*a, st, scope, registry);
-            sc && verdict_is_closure_class(sc)
-            && !class_decl_for_type(*p, st, ps, registry))
-            return unknown;
+            sc && verdict_is_closure_class(sc) && parameter_core
+            && parameter_core->kind == NodeKind::PointerType
+            && !parameter_core->children.empty() && parameter_core->children[0]) {
+            const Node* pointee = list_type_core(parameter_core->children[0].get(),
+                                                 st, ps, registry);
+            if (pointee && pointee->kind == NodeKind::FunctionType)
+                return unknown;
+        }
         ListConversion result;
         result.rank = conversion_rank(*a, *p, st, scope, ps, true,
             arg_category(arg, source.get(), st, scope));

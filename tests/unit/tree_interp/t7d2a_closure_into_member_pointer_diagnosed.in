@@ -1,0 +1,14 @@
+// #2300 T7d-2a review r4 — ILL-FORMED: a lambda assigned to a pointer to
+// MEMBER function (g++ and clang reject: the closure converts only to a
+// pointer to function, [expr.prim.lambda.closure]/8). Round 3's store
+// route matched the member pointer's function type (its first parameter
+// is the object pointer) and the call then ran nothing, silently. The
+// conversion now declines a member-pointer destination, and the store is
+// reported as the program's error.
+struct S { int m(int x) { return x; } };
+int main() {
+    int (S::*pm)(int) = &S::m;
+    pm = [](S*, int x) { return x + 1; };
+    S s;
+    return (s.*pm)(1);
+}

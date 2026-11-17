@@ -2614,6 +2614,88 @@ program.
   alone gives the base's 42 and runtime trap. So the exemption is what
   keeps a site the funnel misses silent.
 
+**T7d-2a review round 4 (2026-11-17).** Not landable: one blocker, of
+round 3's class, and a should-fix. Both are fixed here.
+
+- *The blocker: a generic closure.* `fp = [](auto x) { return x + 1; };`
+  on a branch never taken (t2a4_generic_untaken) compiled on g++, clang,
+  the base and round 1. Round 3's store route rejected it with "lambda
+  conversion has incompatible function pointer type".
+  - A generic closure converts through a conversion function TEMPLATE
+    ([expr.prim.lambda.closure]/9), whose `operator()` template arguments
+    are deduced from the pointer's parameter types.
+  - cpplet's lowering has only the `operator()<…>` specialisations the
+    program calls. Deducing one from a function-pointer type would need
+    an instantiation at lowering time (#2124's shape), which is large.
+  - So `closure_to_fn_ptr_arg` DECLINES a closure with no non-template
+    `operator()`, and never errors on it. The program compiles, and an
+    executed call through the pointer traps "indirect call through null
+    fn-ptr", loudly.
+  - The decline covers every route, so copy-initialisation and call
+    arguments no longer reject a valid generic lambda either (they did
+    on the base).
+  - The arity-mismatch and wrong-return-type rejections for NON-generic
+    closures stay (t2a4_q, t2a4_r).
+  - The conversion itself is #1419's, which is commented. The executed
+    forms are pinned by `t7d2a_generic_closure_to_fn_ptr`: assignment,
+    aggregate member, array element, a deduced `double` return and
+    copy-init (42 / 50+; skipped on #1419).
+- *A pointer to member function* is not a destination of the closure's
+  conversion. Round 3 matched it by the member pointer's function type
+  (its first parameter is the object pointer), and `(s.*pm)(1)` then ran
+  nothing (t2a4_pmf, t2a4_p). It is declined and reported (below).
+- *The closure exemptions narrowed* (the should-fix).
+  - The list validator leaves only a POINTER-TO-FUNCTION parameter
+    unjudged. A closure in an `int` or `bool` array is diagnosed again
+    ("array element cannot be initialized…"), as on the base.
+    `t2a4_closure_int` ran silently with 0 on round 3.
+  - `verify_class_into_scalar_stores` exempts a closure only at a
+    pointer to (non-member) function, or at `bool`. Those are the two
+    destinations its conversion reaches.
+  - Any other scalar store of a closure is ill-formed, so it is
+    reported as the PROGRAM's error: "no viable conversion from a lambda
+    to '…' (a closure converts only to a pointer to function, or to
+    bool)". It is never an internal error, and it can never fire on a
+    valid program.
+  - That covers `x = lambda` into `long`, `A a{lambda}` into a `long`
+    member, and `pm = lambda`. The base stored 0 or ran nothing,
+    silently.
+- *Tests:*
+  - `t7d2a_generic_closure_untaken` (42): assignment, member assignment,
+    aggregate member, array element and copy-init, all on untaken
+    branches;
+  - `t7d2a_generic_closure_to_fn_ptr` (skipped on #1419);
+  - `t7d2a_closure_into_int_diagnosed`, `t7d2a_closure_into_long_diagnosed`
+    and `t7d2a_closure_into_member_pointer_diagnosed` (exit 1 with the
+    diagnostic; g++ rejects each).
+
+- *Gates* (head vs base 2f0c5e91, on the final binary, each heavy job
+  alone under `prlimit --as=10000000000`):
+  - harness self-test ok;
+  - unit 4224 / 0 / 13 through `cpplet-test` and `run-unit.sh`, STRICT
+    (the new skip is the #1419 pin);
+  - std STRICT 1052 / 0 / 5;
+  - the DYNIMAGE census 0 on unit, std and own-src;
+  - the ownership census: every `bad` count identical to the base
+    (MaterializeInit 7, every other kind 0);
+  - the ladder: `placeholders=6 concrete=1` on both sides, `errbytes=0`;
+  - `ladder-judge.py`: 0 functions gaining a Placeholder, 0 new sites,
+    body-less called functions 2 → 2;
+  - rung p4 at 42 (the change stays within the closure route, the check
+    and the list validator's closure arm).
+
+  Mutants (`muts2a_r4.py`): 6, of which 5 are KILLED:
+  - D1, a member pointer taken as a destination;
+  - D2, a generic closure judged instead of declined;
+  - D3, the validator exempting any non-class parameter;
+  - D4, the check exempting every closure;
+  - D5, a member pointer admitted as a closure destination.
+
+  The survivor, D6 (`bool` dropped from the check's closure
+  destinations), is equivalent: `apply_user_conversion`'s `bool` arm
+  converts the closure before any store, so the check never sees a
+  closure at a `bool` slot.
+
 **T7d-2b — polymorphic classes without virtual bases in bytes** (planned as T7d-2; it builds on T7d-2a above).
 
 - *Predicate.* `class_repr` admits a dynamic class with no virtual base

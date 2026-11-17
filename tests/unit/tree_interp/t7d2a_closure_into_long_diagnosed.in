@@ -1,0 +1,13 @@
+// #2300 T7d-2a review r4 — ILL-FORMED: a closure stored into `long`
+// slots, by an assignment and as an aggregate member (g++ and clang
+// reject). The base and round 3 stored the closure object and read 0
+// silently. `verify_class_into_scalar_stores` now exempts a closure only
+// at a pointer to function or bool, and reports every other store as the
+// program's error: no viable conversion.
+struct A { long v; };
+int main() {
+    long x = 7;
+    x = [](int y) { return y; };
+    A a{[] { return 1; }};
+    return (int)(x + a.v);
+}

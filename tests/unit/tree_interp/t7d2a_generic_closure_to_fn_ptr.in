@@ -1,0 +1,27 @@
+// #1419 — a GENERIC captureless lambda converts to a pointer to function
+// through its conversion function TEMPLATE ([expr.prim.lambda.closure]/9):
+// the call operator's template arguments are deduced from the pointer's
+// parameter types (and its deduced return type from that specialisation).
+// cpplet has no such deduction at lowering; the store route declines a
+// generic closure (#2300 T7d-2a review r4), so each call below traps
+// "indirect call through null fn-ptr". Skipped until #1419 lands.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+static int sq(int x) { return x * x; }
+using Fn = int (*)(int);
+using Dn = double (*)(double);
+struct H { Fn fp; };
+
+int main() {
+    Fn fp = sq;
+    fp = [](auto x) { return x + 1; };                       // assignment
+    if (fp(1) != 2) return 50;
+    H h{[](auto x) { return x + 2; }};                       // aggregate member
+    if (h.fp(1) != 3) return 51;
+    Fn arr[2] = {sq, [](auto x) { return x * 3; }};          // array element
+    if (arr[1](2) != 6) return 52;
+    Dn d = [](auto x) { return x / 2; };                     // deduced return type: double
+    if (d(3.0) != 1.5) return 53;
+    Fn c = [](auto x) { return x + 4; };                     // copy-init
+    if (c(1) != 5) return 54;
+    return 42;
+}

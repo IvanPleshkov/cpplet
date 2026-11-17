@@ -1,0 +1,1 @@
+<unknown>:11:5: error: no viable conversion from a lambda to '(MemberPointer S (Function (Int int) (Pointer (Struct S)) (Int int)))' (a closure converts only to a pointer to function, or to bool)

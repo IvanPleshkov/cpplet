@@ -782,6 +782,13 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
         || !target->pointee || target->pointee->kind != TypeKind::Function)) {
         return nullptr;
     }
+    // #2300 T7d-2a review r4 — a pointer to MEMBER function is not a
+    // destination of the closure's conversion ([expr.prim.lambda.closure]/8
+    // names a pointer to function): `pm = [](S*, int) {};` matched the
+    // member pointer's function type (its first parameter is the object
+    // pointer) and the call then ran nothing. Declined: the store keeps
+    // the closure, and `verify_class_into_scalar_stores` rejects it.
+    if (target && !to_bool && target->member_of) return nullptr;
     TypePtr source = arg->type;
     if (source && source->kind == TypeKind::Reference) source = source->pointee;
     if (!source || source->kind != TypeKind::Struct || !source->class_def
@@ -798,6 +805,25 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
     if ((param_t && param_t->kind == TypeKind::Reference)
         || !callable_select::closure_has_function_pointer_conversion(source->class_def)) {
         return nullptr;
+    }
+    // #2300 T7d-2a review r4 — a GENERIC closure converts through a
+    // conversion function TEMPLATE ([expr.prim.lambda.closure]/9): the
+    // call operator's template arguments are deduced from the pointer's
+    // parameter types. cpplet has no such deduction at lowering (the
+    // closure holds only the `operator()<…>` specialisations the program
+    // calls), so the match below cannot judge it and its "incompatible"
+    // verdict rejected valid programs (`fp = [](auto x) { … };`, even on
+    // a branch never taken). Declined, never an error: the store keeps
+    // the closure and the call through it traps at run time (#1419).
+    if (target && !to_bool) {
+        bool plain_call_operator = false;
+        for (const Function* m : source->class_def->methods) {
+            if (m && m->name == "operator()" && !m->is_template_instance) {
+                plain_call_operator = true;
+                break;
+            }
+        }
+        if (!plain_call_operator) return nullptr;
     }
     if (target && !to_bool
         && !callable_select::closure_matches_function_type(source->class_def,
@@ -2793,22 +2819,27 @@ struct ClassIntoScalarCheck {
     // ANY conversion function, to any type: `D d{q, 5}` with only
     // `C::operator Base()` brace-elides `q` into `Base::a` today (the
     // pinned gap), and that program is valid C++.
-    //
-    // A CLOSURE too, captureless or not: its conversion to a pointer to
-    // function ([expr.prim.lambda.closure]/8, a generic one through a
-    // template, /9) is not a declared member of the lowered class, so the
-    // hierarchy walk above cannot see it. The store sites convert it
-    // (`apply_user_conversion` → `closure_to_fn_ptr_arg`, review r3), but
-    // the check must never reject a program g++ accepts, so a site that
-    // still misses the conversion stays silent here (the semantics side's
-    // `class_has_no_conversion_function` reads every closure the same way).
     static bool converts_somehow(const Class* c) {
-        if (c->ast_back
-            && c->ast_back->lambda_pointer_conversion
-                   != LambdaPointerConversion::NotClosure)
-            return true;
         return !callable_select::conversion_functions_in_hierarchy(c).empty()
             || callable_select::class_declares_conversion_template(c);
+    }
+    // A CLOSURE's one conversion ([expr.prim.lambda.closure]/8, a generic
+    // one through a template, /9) is to a pointer to FUNCTION, and on to
+    // `bool` by a boolean conversion — not a declared member of the
+    // lowered class, so the walk above cannot see it. Review r4: those two
+    // destinations are exempt (the store sites convert, and a generic
+    // closure is declined, #1419); every other scalar destination — an
+    // `int`, a `long`, a pointer to member function — is ILL-FORMED, so
+    // it is reported as the program's error, not as a lowering bug.
+    static bool is_closure(const Class* c) {
+        return c->ast_back
+            && c->ast_back->lambda_pointer_conversion
+                   != LambdaPointerConversion::NotClosure;
+    }
+    static bool closure_destination(TypePtr dt) {
+        return dt->kind == TypeKind::Bool
+            || (dt->kind == TypeKind::Pointer && !dt->member_of && dt->pointee
+                && dt->pointee->kind == TypeKind::Function);
     }
     static TypePtr peel(TypePtr t) {
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
@@ -2822,16 +2853,25 @@ struct ClassIntoScalarCheck {
             if (dt && vt && vt->kind == TypeKind::Struct && vt->class_def
                 && (dt->kind == TypeKind::Int || dt->kind == TypeKind::Bool
                     || dt->kind == TypeKind::Float || dt->kind == TypeKind::Pointer)
-                && !converts_somehow(vt->class_def)) {
+                && !converts_somehow(vt->class_def)
+                && !(is_closure(vt->class_def) && closure_destination(dt))) {
                 Module::UntypedSite s;
                 s.line = n.start_loc.line;
                 s.column = n.start_loc.column;
                 s.tu_index = n.tu_index;
                 s.fn = fn;
-                s.text = "internal: a class object stored into a non-class "
-                         "slot in '";
-                if (fn) s.text.append(fn->name.data(), fn->name.size());
-                s.text += "' (#2300 T7d-2a: a lowering bug, not your program)";
+                if (is_closure(vt->class_def)) {
+                    s.text = "no viable conversion from a lambda to '"
+                             + spell_ir_type_for_reason(dt)
+                             + "' (a closure converts only to a pointer to "
+                               "function, or to bool)";
+                } else {
+                    s.text = "internal: a class object stored into a "
+                             "non-class slot in '";
+                    if (fn) s.text.append(fn->name.data(), fn->name.size());
+                    s.text += "' (#2300 T7d-2a: a lowering bug, not your "
+                              "program)";
+                }
                 out->push_back(std::move(s));
             }
         }

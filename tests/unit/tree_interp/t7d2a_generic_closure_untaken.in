@@ -1,0 +1,28 @@
+// #2300 T7d-2a review r4 — a GENERIC captureless lambda stored into a
+// function pointer on branches that never run. Valid C++ (the closure's
+// conversion function TEMPLATE, [expr.prim.lambda.closure]/9), so it must
+// compile and run. Round 3's store route rejected it at compile time
+// ("lambda conversion has incompatible function pointer type"): the route
+// could not deduce `operator()<int>` and called that a mismatch. It now
+// DECLINES a generic closure (#1419 is the conversion itself; the executed
+// forms are pinned by t7d2a_generic_closure_to_fn_ptr.skip).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+static int sq(int x) { return x * x; }
+using Fn = int (*)(int);
+struct H { Fn fp; };
+
+int main(int argc, char**) {
+    Fn fp = sq;
+    if (argc > 5) fp = [](auto x) { return x + 1; };                 // assignment
+    if (fp(3) != 9) return 50;
+    H h{sq};
+    if (argc > 5) h.fp = [](auto x) { return x + 2; };               // member assignment
+    if (h.fp(2) != 4) return 51;
+    if (argc > 5) {
+        H g{[](auto x) { return x + 3; }};                           // aggregate member
+        Fn arr[2] = {sq, [](auto x) { return x * 2; }};              // array element
+        Fn c = [](auto x) -> decltype(x) { return x; };              // copy-init
+        return g.fp(1) + arr[1](1) + c(1);
+    }
+    return 42;
+}
