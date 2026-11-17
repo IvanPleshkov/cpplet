@@ -2889,6 +2889,107 @@ null.
   now decodes a pointer and looks up a record (callgrind on a
   dispatch-heavy loop, base vs head).
 
+**T7d-2b plan refresh (2026-11-17, at 3314e3c5, before any code).** The
+T7d-2b paragraph above stands; this records what T7d-1 and T7d-2a left
+for it, the measured fallout, the stages, and the defaults taken where the
+decisions above leave a detail open. No question here is a fork for the
+user: Q1 (a), Q2 (a), Q3 (a), Q5 (a) and Q8 (a) decide the design.
+
+- *What is already there.*
+  - `Class::abi_vtables` (the `CXXABI::vtable_layout` group, built at
+    the end of lowering) and `virtual_member_callee`, which resolves a
+    Virtual member pointer through the dynamic class's group (T7d-1).
+  - Every construction of a dynamic class is a constructor call, and
+    every holder of one is copied memberwise. The DYNIMAGE census reads
+    0 on unit, std and own-src (T7d-2a). So the lowering already gives
+    `InitVPtrs` one place to sit in every constructor, and Q8 nothing
+    to break.
+  - `VTableEntry` has no adjustments yet: T7d-1 declared them "with
+    their consumer, the dispatch of T7d-2".
+- *Measured fallout.* A probe build that widens only `class_repr`
+  (admitting a dynamic class with no virtual base anywhere;
+  run/local/2300-t7d2b/probe-unit.log) fails 105 of 4240 unit tests
+  (84 at ea63361f):
+  - 54 are "virtual-call: null receiver" (dispatch has no byte arm);
+  - 10 are the Virtual member-pointer call's "internal: … on an object
+    in bytes" refusal;
+  - 6 are delete through a base;
+  - the rest are goldens that pin a bridge or a T7d-1 refusal;
+  - 5 return a wrong value silently: `class_operator_delete_dynamic`,
+    `heap_delete_recycles_block`, `heap_free_size_class_reuse`,
+    `t7a_ub_overlay_nontrivial_write_diagnosed` and
+    `t7b_cell_proxy_release`. Each pins a bridge, and they move to a
+    virtual-base class, as planned.
+- *Stages* (local commits, each green on unit plain and STRICT before it
+  is committed):
+  1. **ABI and IR, no behaviour change.**
+     - `VTableEntry` gains `this_adjustment` (the non-virtual offset
+       from the entry's subobject to the overrider's class subobject)
+       and `return_adjustment` (the covariant base offset, non-virtual
+       only; a virtual one is T7d-3 and refused).
+     - `CXXABI::type_info_model()` gives the vptr and name-pointer
+       offsets, size and alignment, from the target.
+     - The IR kind `InitVPtrs(this, C)` is inserted by one lowering
+       pass in every constructor of a dynamic class at the base / member
+       boundary (`ctor_inits_slot`), and at destructor entry. The
+       executor treats it as a no-op on a cell.
+     - A dump golden for the pass; the target oracle for the
+       adjustments (a corpus file that prints `(char*)static_cast<B*>(d)
+       - (char*)d` and a covariant return's offset, under g++ and clang
+       at -m64 and -m32).
+  2. **The byte path.** These cannot be split, because the predicate
+     only widens once every reader of the dynamic type has a byte arm:
+     - `class_repr` admits a dynamic class with no virtual base;
+     - vtable-group records and thunks in the code region;
+     - `InitVPtrs` stores;
+     - `dynamic_of`;
+     - dispatch, the member-pointer call, `typeid` (RTTI objects,
+       std/typeinfo's `__name`), `dynamic_cast` and virtual `delete`;
+     - `bad_cast` / `bad_typeid` constructed;
+     - the Q8 executor check;
+     - the #2453 check;
+     - the bridges narrowed, with their tests moved;
+     - `t7d2b_inplace_element_construction` un-skipped.
+  3. **Red → green tests and docs**, the list in the T7d-2b paragraph
+     above, plus t2a_elide2's dynamic shapes (placement into bytes,
+     `new T(make())`: `this` stable).
+- *Defaults taken* (none changes a decision above):
+  - **The one predicate.** `GuestMemory::class_repr` stays the single
+    bytes-or-cells decider. Every byte-only entry (the `InitVPtrs` byte
+    arm, `dynamic_of`, the thunk call) traps "internal: a class with a
+    virtual base on the byte path (T7d-3)" if a class with virtual
+    subobjects reaches it, so the T7d-3 boundary is loud.
+  - **#2453.** `dynamic_of(address, static class)` requires the vptr's
+    record to be a vtable of a group whose subobject class is the static
+    class, or has it on its PRIMARY chain (the primary vtable serves its
+    whole primary chain). Anything else traps "a `T` access to storage
+    holding a `U`". A never-constructed object's vptr bytes are
+    uninitialised, so it traps by the init bits. A destroyed object's
+    bytes are made uninitialised by `KEndLifetime`, so it traps the same
+    way.
+  - **Destruction.** `InitVPtrs` at destructor entry stores the
+    destructor class's vtables, so [class.cdtor]/4 dispatch during
+    destruction is the base's, as the standard requires.
+  - **Q8 in the executor.** `store_class` / `write_image` of a dynamic
+    class's WHOLE object outside a constructing lend is an internal
+    error. A base-subobject or member image (slicing, `B b = d`)
+    never writes the destination's vptr bytes. memcpy and memmove copy
+    them as bytes.
+  - **RTTI.** One sealed static block per type, created on first
+    `typeid`, laid out by `type_info_model()`, its vptr std::type_info's
+    group; the name is a sealed string block. std/typeinfo declares
+    `const char* __name` only. `before` and `hash_code` are computed in
+    the guest from the name (a `strcmp` and an FNV hash), with no
+    intrinsic and no field read by name. The executor shape-checks the
+    class once against the model.
+  - **Performance.** A virtual call decodes the vptr and looks up one
+    record (a flat hash map keyed by address point, per `GuestMemory`).
+    Callgrind on the virtual-call bench against the base is a gate, and
+    a regression over 5 % gets a per-record entry cache before landing.
+- *Risks* as in the T7d-2b paragraph above. The rungs are where they
+  show; every stage runs p1–p7 before its commit, and stage 2 the full
+  rung set.
+
 **T7d-3 — virtual bases in bytes.**
 
 - *ABI.* `VTableLayout` gains the vbase-offset and vcall-offset
