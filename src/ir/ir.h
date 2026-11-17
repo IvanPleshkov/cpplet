@@ -1149,6 +1149,17 @@ enum class IrKind {
     // no initialiser runs a second time (the constructor applies its own,
     // #787). A host-cell object (the cell model) is zero already: no-op.
     ZeroFill,
+    // #2300 T7d-2b — the vptr stores of [class.cdtor]/4: `class_ref` C,
+    // children: [`this`]. Inserted by `Lowerer::insert_vptr_stores` in
+    // every constructor of a class with a vptr after its base subobjects
+    // are initialised and before its members are, and at every destructor's
+    // entry. The backend writes, at the vptr of each of C's dynamic
+    // subobjects in the object `this` points to, the address point of that
+    // subobject's vtable in C's group — so a virtual call while C's
+    // constructor or destructor runs dispatches to C's overriders. The ONLY
+    // writer of a vptr besides memcpy / memmove (Q8 a). A host-cell object
+    // carries its dynamic type elsewhere (`Value::type`): no-op.
+    InitVPtrs,
 
     // ----- Fallback -----
     // Carries an AST back-pointer + reason. Lowering pass emits this

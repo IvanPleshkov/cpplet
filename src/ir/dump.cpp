@@ -138,6 +138,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::ContractCheck:  return "ContractCheck";
         case IrKind::NsdmiInit:      return "NsdmiInit";
         case IrKind::ZeroFill:       return "ZeroFill";
+        case IrKind::InitVPtrs:      return "InitVPtrs";
         case IrKind::Placeholder:    return "Placeholder";
     }
     return "?";
@@ -308,6 +309,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             out << " @slot=" << n.field_index;
             break;
         case IrKind::Construct:
+        case IrKind::InitVPtrs:
             if (n.class_ref) out << ' ' << n.class_ref->name;
             else             out << " ?";
             break;

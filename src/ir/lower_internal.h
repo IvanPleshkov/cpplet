@@ -902,6 +902,14 @@ public:
                                                // statements have already
                                                // been wired with their
                                                // local-cleanup tails.
+        insert_vptr_stores();                  // #2300 T7d-2b —
+                                               // [class.cdtor]/4: the
+                                               // vptr stores of every
+                                               // ctor / dtor of a class
+                                               // with a vptr. BEFORE the
+                                               // unwind ladder, which
+                                               // regroups the statements
+                                               // whose stamps it reads.
         wrap_ctors_for_subobject_unwind();     // [except.ctor]/3 (#764) —
                                                // give every ctor the
                                                // cleanup ladder that
@@ -1487,6 +1495,7 @@ private:
     // dtors` (it reuses that pass's per-subobject dtor-call builders)
     // and after body lowering (the ladder rewrites the finished body).
     void wrap_ctors_for_subobject_unwind();
+    void insert_vptr_stores();
 
     // Build `Call(~Base, &this->base_subobject)`. The base subobject
     // lives at the slot in `derived->fields` whose origin == base;

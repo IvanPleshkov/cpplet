@@ -89,7 +89,7 @@ bool has_producer(const IrNode* e, TypePtr dt) {
 bool pure_place(const IrNode& n) {
     switch (n.kind) {
         case IrKind::Call: case IrKind::VirtualCall: case IrKind::Assign:
-        case IrKind::ZeroFill: case IrKind::New: case IrKind::Delete:
+        case IrKind::ZeroFill: case IrKind::InitVPtrs: case IrKind::New: case IrKind::Delete:
         case IrKind::Construct: case IrKind::Materialize: case IrKind::Throw:
             return false;
         case IrKind::UnaryOp:

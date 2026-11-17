@@ -21,7 +21,9 @@
     (Param this (Pointer (Struct B)))
     (Local __most_derived (Bool))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs B
+          (VarRef this)))))
   (Function B::B deleted
     (Returns (Void))
     (Param this (Pointer (Struct B)))
@@ -75,7 +77,9 @@
     (Returns (Void))
     (Param this (Pointer (Struct B)))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs B
+          (VarRef this)))))
   (Function P<int>::~P<int>
     (Returns (Void))
     (Param this (Pointer (Struct P<int>)))

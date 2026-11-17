@@ -1197,7 +1197,11 @@ namespace {
 // such an override a slot of its own (2.5.2) — only when the conversion
 // is not the identity: a base at a non-zero offset, or a virtual one.
 bool return_needs_adjustment(const ::target::Target& tg, const Function* base,
-                             const Function* derived) {
+                             const Function* derived,
+                             std::int64_t* offset_out = nullptr,
+                             bool* virtual_out = nullptr) {
+    if (offset_out) *offset_out = 0;
+    if (virtual_out) *virtual_out = false;
     TypePtr rb = base->return_type;
     TypePtr rd = derived->return_type;
     if (!rb || !rd || rb == rd) return false;
@@ -1210,9 +1214,14 @@ bool return_needs_adjustment(const ::target::Target& tg, const Function* base,
         || !pb->class_def || !pd->class_def || pb->class_def == pd->class_def)
         return false;
     std::int64_t off = 0;
-    if (base_subobject_offset(tg, pd->class_def, pb->class_def, off))
+    if (base_subobject_offset(tg, pd->class_def, pb->class_def, off)) {
+        if (offset_out) *offset_out = off;
         return off != 0;
-    return true;   // through a virtual base (or ambiguous): never the identity
+    }
+    // Through a virtual base (or ambiguous): never the identity, and not a
+    // constant of the class (T7d-3).
+    if (virtual_out) *virtual_out = true;
+    return true;
 }
 
 void collect_ancestors(Class* cls, std::vector<Class*>& out) {
@@ -1259,7 +1268,8 @@ void Lowerer::build_abi_vtables() {
                     ::target::VirtualFunctionShape::Overridden o;
                     o.function.set = &a->abi_virtuals;
                     o.function.index = static_cast<std::uint32_t>(i);
-                    o.return_adjustment = return_needs_adjustment(tg, f, m);
+                    o.return_adjustment = return_needs_adjustment(
+                        tg, f, m, &o.return_offset, &o.return_virtual);
                     fs.overrides.push_back(o);
                 }
             }
@@ -7071,6 +7081,69 @@ bool subtree_declares(const IrNode& n, const Variable* v) {
 // Phase-1 guard block's stamp): a throw from inside that block
 // destroys none of them, the conservative direction (a leak, never a
 // double-free). See docs/maps/lowerer.md.
+// #2300 T7d-2b — [class.cdtor]/4: while a constructor or destructor of C
+// runs, a virtual call on the object under construction dispatches to C's
+// overriders. Itanium realises it by the vptr stores each ctor / dtor of a
+// dynamic class makes (`InitVPtrs`, ir.h): in a constructor after the base
+// subobjects are initialised (their ctors stored THEIR vtables) and before
+// the members are (a member's initializer may call a virtual function of
+// `this`, [class.base.init]/16), and at a destructor's entry (the members
+// and bases are destroyed after the body, each base's dtor storing its own
+// vtables again). The boundary is read off the statements' subobject stamps
+// (`ctor_inits_slot`, the same the unwind ladder reads): after the last
+// one that initialises a base subobject. A delegating constructor stores
+// nothing — its target constructor did ([class.base.init]/6). Every
+// constructor body takes this one pass, user-written and synthesized alike.
+void Lowerer::insert_vptr_stores() {
+    for (const auto& fn : module_->functions) {
+        if (!fn || !fn->body || fn->body->kind != IrKind::Block) continue;
+        if (!fn->is_constructor && !fn->is_destructor) continue;
+        Class* cls = fn->owning_class;
+        // A class has a vptr exactly when it is dynamic ([class.virtual]:
+        // a virtual function, own or inherited, or a virtual base — T7d-2a's
+        // predicate; the layouts are computed after lowering).
+        if (!cls || !class_declares_dynamic(cls)) continue;
+        Variable* this_var = fn->params.empty() ? nullptr : fn->params.front().get();
+        if (!this_var || this_var->name != "this") continue;
+        // A function-try-block wraps the whole body: the stores belong
+        // inside it, where the prologue's statements are.
+        IrNode* target = fn->body.get();
+        if (target->children.size() == 1 && target->children[0]
+            && target->children[0]->kind == IrKind::Try
+            && !target->children[0]->children.empty()
+            && target->children[0]->children[0]
+            && target->children[0]->children[0]->kind == IrKind::Block) {
+            target = target->children[0]->children[0].get();
+        }
+        std::size_t at = 0;
+        if (fn->is_constructor) {
+            bool delegating = false;
+            for (std::size_t j = 0; j < target->children.size(); ++j) {
+                const IrNode* s = target->children[j].get();
+                if (!s) continue;
+                if (s->ctor_inits_slot == kCtorInitsAllSlots) { delegating = true; break; }
+                if (s->ctor_inits_slot < 0) continue;
+                const std::size_t slot = static_cast<std::size_t>(s->ctor_inits_slot);
+                const Class* origin = slot < cls->field_origin.size()
+                                          ? cls->field_origin[slot] : nullptr;
+                if (origin && origin != cls) at = j + 1;   // a base subobject
+            }
+            if (delegating) continue;
+        }
+        const Node* src = fn->ast_back ? fn->ast_back : cls->ast_back;
+        if (!src) continue;
+        auto store = make_node(IrKind::InitVPtrs, *src);
+        store->class_ref = cls;
+        auto self = make_node(IrKind::VarRef, *src);
+        self->var_ref = this_var;
+        self->type = this_var->type;
+        store->children.push_back(std::move(self));
+        target->children.insert(target->children.begin()
+                                    + static_cast<std::ptrdiff_t>(at),
+                                std::move(store));
+    }
+}
+
 void Lowerer::wrap_ctors_for_subobject_unwind() {
     struct Sub { std::size_t slot; Class* base; Function* dtor; bool virt; };
     for (const auto& fn : module_->functions) {

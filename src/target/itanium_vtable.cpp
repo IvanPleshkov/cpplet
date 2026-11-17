@@ -45,6 +45,9 @@ struct GraphNode {
     const VirtualSet* set = nullptr;
     i64 offset = 0;
     bool is_vbase = false;
+    // A virtual base, or a subobject of one: its offset from another
+    // subobject is not a constant of the class (T7d-3's vcall offsets).
+    bool in_vbase = false;
     std::vector<std::size_t> children;
     std::vector<bool> child_virtual;
 };
@@ -137,6 +140,7 @@ private:
                     g.set = bs;
                     g.offset = off;
                     g.is_vbase = true;
+                    g.in_vbase = true;
                     nodes_.push_back(g);
                     c = nodes_.size() - 1;
                     expand(c);
@@ -151,6 +155,7 @@ private:
                 g.layout = b.layout;
                 g.set = bs;
                 g.offset = base_off + layout->base_offsets[i];
+                g.in_vbase = nodes_[n].in_vbase;
                 nodes_.push_back(g);
                 c = nodes_.size() - 1;
                 expand(c);
@@ -318,6 +323,24 @@ private:
         }
         if (fin.size() != 1) return e;   // no unique final overrider
         e.overrider = fin[0].fn;
+        // #2300 T7d-2b — the thunk. `this` arrives as the address of the
+        // vtable's subobject X; the overrider expects its own class's
+        // subobject. Constant unless either side lies in a virtual base.
+        const std::size_t z = fin[0].node;
+        e.this_adjustment = nodes_[z].offset - nodes_[x].offset;
+        e.this_adjustment_virtual = e.this_adjustment != 0
+            && (nodes_[z].in_vbase || nodes_[x].in_vbase);
+        // The covariant return: from the overrider's return class to the
+        // slot's (the overrider lists the slot's function among those it
+        // overrides, with the offset the caller computed).
+        if (!(e.overrider == e.slot)) {
+            for (const VirtualFunctionShape::Overridden& o : fshape(e.overrider).overrides) {
+                if (!(o.function == e.slot) || !o.return_adjustment) continue;
+                e.return_adjustment = o.return_offset;
+                e.return_adjustment_virtual = o.return_virtual;
+                break;
+            }
+        }
         return e;
     }
 
@@ -372,6 +395,20 @@ private:
 };
 
 }  // namespace
+
+TypeInfoModel ItaniumCXXABI::type_info_model() const {
+    // Itanium 2.9.4: `class type_info { vptr; const char* __name; }` — two
+    // data pointers of the target, aligned as one.
+    TypeInfoModel m;
+    const ScalarRep p = info_.pointer_rep(AddressSpace::Data);
+    if (p.size <= 0 || p.align <= 0) return m;
+    m.vptr_offset = 0;
+    m.name_offset = p.size;
+    m.size = 2 * p.size;
+    m.align = p.align;
+    m.valid = true;
+    return m;
+}
 
 VTableLayout ItaniumCXXABI::vtable_layout(const RecordShape& shape,
                                           const RecordLayout& layout,

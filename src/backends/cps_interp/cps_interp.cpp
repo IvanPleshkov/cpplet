@@ -10608,6 +10608,12 @@ private:
             // have (nested Machine, `field_init_this` bound to the
             // object) — the difference is WHEN, and that the storage
             // build skipped it (`Class::nsdmi_ctor_owned`).
+            case IrKind::InitVPtrs:
+                // #2300 T7d-2b stage 1 — no object of a class with a vptr is
+                // in bytes yet: a host cell carries its dynamic type in its
+                // `Value::type` / `this_cls`. The byte stores come with the
+                // predicate (stage 2).
+                break;
             case IrKind::ZeroFill: {
                 // #2300 T7c — value-initialisation's zero step (ir.h).
                 if (n.children.empty() || !n.children[0]) break;

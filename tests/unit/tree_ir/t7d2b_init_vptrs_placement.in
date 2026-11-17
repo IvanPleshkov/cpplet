@@ -1,0 +1,37 @@
+// #2300 T7d-2b stage 1 — where `InitVPtrs` goes ([class.cdtor]/4;
+// `Lowerer::insert_vptr_stores`): in every constructor of a class with a
+// vptr AFTER its base subobjects are initialised and BEFORE its members
+// are, and at every destructor's entry. Shapes:
+//   R   — no base: the stores come first, before the member init;
+//   B   — a base and a member: after `B`'s ctor call, before `M`'s;
+//   D   — a function-try-block constructor: inside the try body;
+//   Del — a delegating constructor: NONE (the target constructor stores);
+//   Inh — an inheriting constructor and the synthesized copy constructor;
+//   every destructor: first statement of its body.
+struct M { int v; M(int x) : v(x) {} };
+struct R {
+    M m;
+    R() : m(1) {}
+    virtual int f() { return 1; }
+    virtual ~R() {}
+};
+struct B : R {
+    M n;
+    B() : R(), n(2) {}
+    int f() override { return 2; }
+    ~B() override { n.v = 0; }
+};
+struct D : B {
+    D() try : B() {} catch (...) {}
+};
+struct Del : R {
+    Del(int) : R() {}
+    Del() : Del(7) {}
+};
+struct Inh : B {
+    using B::B;
+};
+int main() {
+    R r; B b; D d; Del e; Inh i; Inh j = i;
+    return r.f() + b.f() + d.f() + e.f() + j.f();
+}

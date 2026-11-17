@@ -252,6 +252,13 @@ struct VirtualFunctionShape {
     struct Overridden {
         VirtualFunctionRef function;
         bool return_adjustment = false;
+        // #2300 T7d-2b — the adjustment itself, when `return_adjustment`:
+        // the offset of the overridden function's return class within the
+        // override's (the caller's layout answers it), or `return_virtual`
+        // when the path crosses a virtual base (a run-time vbase offset,
+        // T7d-3).
+        std::int64_t return_offset = 0;
+        bool return_virtual = false;
     };
     std::vector<Overridden> overrides;
 };
@@ -270,14 +277,24 @@ struct VirtualSet {
 // the entry (the class whose layout it follows declares it, or a base of
 // it); `overrider` the final overrider of `slot` for the vtable's
 // subobject in the laid-out class ([class.virtual]/2; `set` null: none is
-// unique — an ill-formed class nobody may call through this entry). The
-// thunk's adjustments (`this`, through a vcall offset, the covariant
-// return) are declared with their consumer, the dispatch of T7d-2.
+// unique — an ill-formed class nobody may call through this entry).
+//
+// #2300 T7d-2b — the THUNK an entry stands for when it is not the
+// overrider itself (Itanium 2.5.3): `this_adjustment` bytes added to the
+// vtable's subobject address to reach the overrider's class subobject, and
+// `return_adjustment` bytes added to a covariant pointer / reference the
+// overrider returns, to reach the slot's return class (zero: none). A
+// `*_virtual` adjustment crosses a virtual base — a vcall / vbase offset
+// read at run time, which T7d-3 adds; its consumer refuses it loudly.
 struct VTableEntry {
     enum class Kind : std::uint8_t { Function, CompleteDtor, DeletingDtor };
     Kind kind = Kind::Function;
     VirtualFunctionRef slot;
     VirtualFunctionRef overrider;
+    std::int64_t this_adjustment = 0;
+    bool this_adjustment_virtual = false;
+    std::int64_t return_adjustment = 0;
+    bool return_adjustment_virtual = false;
 };
 // One vtable of a group: the vtable of the subobject of class `record` at
 // `offset` in the complete object (offset-to-top is `-offset`), laid out
@@ -297,6 +314,14 @@ struct VTable {
 // components of a class with virtual bases and its construction vtables
 // (T7d-3, with their consumer) — they sit in front of an address point,
 // so the function entries' offsets from it are exact already.
+struct TypeInfoModel {
+    bool valid = false;
+    std::int64_t size = -1;
+    std::int64_t align = -1;
+    std::int64_t vptr_offset = -1;
+    std::int64_t name_offset = -1;
+};
+
 struct VTableLayout {
     bool valid = false;
     std::int64_t size = -1;
@@ -387,6 +412,13 @@ public:
     virtual VTableLayout vtable_layout(const RecordShape& shape,
                                        const RecordLayout& layout,
                                        const VirtualSet& virtuals) const = 0;
+
+    // #2300 T7d-2b — the layout of a `std::type_info` object, the RTTI
+    // object `typeid` yields (docs/design/interp-byte-heap.md Q5 a): the
+    // ABI's, which the standard library's declaration must match (the
+    // executor checks std/typeinfo's class against it). Itanium 2.9.4: a
+    // vptr, then `const char* __name`, each one pointer of the target.
+    virtual TypeInfoModel type_info_model() const = 0;
 };
 
 // The Itanium C++ ABI (itanium-cxx-abi.github.io/cxx-abi/abi.html), the
@@ -410,6 +442,7 @@ public:
     ArrayCookie array_cookie(const ArrayCookieFacts& facts) const override;
     VTableLayout vtable_layout(const RecordShape& shape, const RecordLayout& layout,
                                const VirtualSet& virtuals) const override;
+    TypeInfoModel type_info_model() const override;
 
 private:
     const TargetInfo& info_;

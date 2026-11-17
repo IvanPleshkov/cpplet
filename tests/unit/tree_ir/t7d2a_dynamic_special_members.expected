@@ -43,6 +43,8 @@
                       (VarRef this))))))
             (Try
               (Block
+                (InitVPtrs B
+                  (VarRef this))
                 (NsdmiInit B.n)
                 (ExprStmt
                   (Assign
@@ -150,19 +152,25 @@
     (Param this (Pointer (Struct A)))
     (Local __most_derived (Bool))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs A
+          (VarRef this)))))
   (Function A::A
     (Returns (Void))
     (Param this (Pointer (Struct A)))
     (Param __other (Reference (Struct A)))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs A
+          (VarRef this)))))
   (Function A::A
     (Returns (Void))
     (Param this (Pointer (Struct A)))
     (Param __other (RvalueReference (Struct A)))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs A
+          (VarRef this)))))
   (Function A::operator=
     (Returns (Reference (Struct A)))
     (Param this (Pointer (Struct A)))
@@ -208,6 +216,8 @@
                     (VarRef __other)))))
             (Try
               (Block
+                (InitVPtrs B
+                  (VarRef this))
                 (ExprStmt
                   (Assign
                     (FieldAccess B.n
@@ -277,6 +287,8 @@
                     (VarRef __other)))))
             (Try
               (Block
+                (InitVPtrs B
+                  (VarRef this))
                 (ExprStmt
                   (Assign
                     (FieldAccess B.n
@@ -435,6 +447,8 @@
                       (VarRef this))))))
             (Try
               (Block
+                (InitVPtrs Q
+                  (VarRef this))
                 (NsdmiInit Q.n))
               (Catch
                 (Block
@@ -481,6 +495,8 @@
                     (VarRef __other)))))
             (Try
               (Block
+                (InitVPtrs Q
+                  (VarRef this))
                 (ExprStmt
                   (Assign
                     (FieldAccess Q.n
@@ -534,6 +550,8 @@
                     (VarRef __other)))))
             (Try
               (Block
+                (InitVPtrs Q
+                  (VarRef this))
                 (ExprStmt
                   (Assign
                     (FieldAccess Q.n
@@ -637,12 +655,16 @@
     (Returns (Void))
     (Param this (Pointer (Struct A)))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs A
+          (VarRef this)))))
   (Function B::~B
     (Returns (Void))
     (Param this (Pointer (Struct B)))
     (Body
       (Block
+        (InitVPtrs B
+          (VarRef this))
         (ExprStmt
           (Call ~A
             (UnaryOp AddrOf
@@ -660,6 +682,8 @@
     (Param this (Pointer (Struct Q)))
     (Body
       (Block
+        (InitVPtrs Q
+          (VarRef this))
         (ExprStmt
           (Call ~A
             (UnaryOp AddrOf

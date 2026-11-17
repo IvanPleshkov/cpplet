@@ -26,6 +26,8 @@
     (Local __most_derived (Bool))
     (Body
       (Block
+        (InitVPtrs D
+          (VarRef this))
         (NsdmiInit D.v))))
   (Function D::D
     (Returns (Void))
@@ -34,6 +36,8 @@
     (Local __most_derived (Bool))
     (Body
       (Block
+        (InitVPtrs D
+          (VarRef this))
         (ExprStmt
           (Assign
             (FieldAccess D.v
@@ -48,6 +52,8 @@
     (Local __most_derived (Bool))
     (Body
       (Block
+        (InitVPtrs D
+          (VarRef this))
         (ExprStmt
           (Assign
             (FieldAccess D.v
@@ -70,7 +76,9 @@
     (Returns (Void))
     (Param this (Pointer (Struct D)))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs D
+          (VarRef this)))))
   (Function make
     (Returns (Struct D))
     (Param v (Int int))

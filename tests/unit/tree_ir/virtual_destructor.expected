@@ -10,12 +10,16 @@
     (Returns (Void))
     (Param this (Pointer (Struct A)))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs A
+          (VarRef this)))))
   (Function B::~B virtual
     (Returns (Void))
     (Param this (Pointer (Struct B)))
     (Body
       (Block
+        (InitVPtrs B
+          (VarRef this))
         (ExprStmt
           (Call ~A
             (UnaryOp AddrOf
@@ -33,13 +37,17 @@
     (Param this (Pointer (Struct A)))
     (Local __most_derived (Bool))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs A
+          (VarRef this)))))
   (Function A::A
     (Returns (Void))
     (Param this (Pointer (Struct A)))
     (Param __other (Reference (Struct A)))
     (Body
-      (Block)))
+      (Block
+        (InitVPtrs A
+          (VarRef this)))))
   (Function A::operator=
     (Returns (Reference (Struct A)))
     (Param this (Pointer (Struct A)))
@@ -62,7 +70,9 @@
                 (UnaryOp Deref
                   (VarRef this))))))
         (Try
-          (Block)
+          (Block
+            (InitVPtrs B
+              (VarRef this)))
           (Catch
             (Block
               (ExprStmt
@@ -88,7 +98,9 @@
               (FieldAccess B.A
                 (VarRef __other)))))
         (Try
-          (Block)
+          (Block
+            (InitVPtrs B
+              (VarRef this)))
           (Catch
             (Block
               (ExprStmt
