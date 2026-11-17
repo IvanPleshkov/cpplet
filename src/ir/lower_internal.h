@@ -5210,6 +5210,21 @@ private:
                 return converted;
             }
         }
+        // #2300 T7d-2a review r3 — a captureless closure's conversion to
+        // its FUNCTION POINTER ([expr.prim.lambda.closure]/8) is a
+        // conversion function too, at every consumer of this one entry:
+        // an assignment `fp = [](int){…}`, an aggregate member, a member
+        // assignment, a mem-initializer. They stored the closure object
+        // itself into the pointer slot ("indirect call through null
+        // fn-ptr"); copy-initialisation and call arguments already
+        // converted through `closure_to_fn_ptr_arg`. A reference
+        // destination is refused there (it binds after the referent).
+        if (closure_target && closure_target->kind == TypeKind::Pointer
+            && dst->kind != TypeKind::Reference) {
+            if (IrNodePtr converted = closure_to_fn_ptr_arg(expr, closure_target, src)) {
+                return converted;
+            }
+        }
         // #2183 — every conversion consumer shares the same negative proof.
         // Keep reporting here, where eager instance-body errors are deferred.
         if (cls->ast_back && cls->ast_back->lambda_pointer_conversion

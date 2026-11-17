@@ -1,0 +1,64 @@
+// #2300 T7d-2a review r3 — a captureless closure's conversion to its
+// function pointer ([expr.prim.lambda.closure]/8) at every STORE: an
+// assignment, an aggregate member, a member assignment, a mem-initializer,
+// a variable initialiser (copy, direct, braced), a return, an array
+// element, a conversion to bool. The store sites stored the closure
+// OBJECT into the pointer slot and trapped "indirect call through null
+// fn-ptr"; the always-on class-into-scalar check then rejected even an
+// UNTAKEN `fp = [](int){…};` at compile time. One funnel
+// (`apply_user_conversion` → `closure_to_fn_ptr_arg`) for all of them.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+static int sq(int x) { return x * x; }
+using Fn = int (*)(int);
+
+struct H { Fn fp; };
+struct M { Fn fp; M() : fp([](int x) { return x + 6; }) {} };
+struct MB { Fn fp; MB() : fp{[](int x) { return x + 7; }} {} };
+struct Pair { Fn a; int k; };
+
+Fn make() { return [](int x) { return x + 8; }; }
+Fn make_braced() { return {[](int x) { return x + 9; }}; }
+
+int main(int argc, char**) {
+    Fn fp = sq;
+    if (argc > 5) fp = [](int x) { return x + 2; };       // never taken
+    if (fp(3) != 9) return 50;
+
+    fp = [](int x) { return x + 2; };                       // assignment
+    if (fp(1) != 3) return 51;
+
+    H h{[](int x) { return x + 4; }};                       // aggregate member
+    if (h.fp(1) != 5) return 52;
+
+    h.fp = [](int x) { return x + 5; };                     // member assignment
+    if (h.fp(1) != 6) return 53;
+
+    M m;                                                    // mem-initializer
+    if (m.fp(1) != 7) return 54;
+    MB mb;                                                  // braced mem-initializer
+    if (mb.fp(1) != 8) return 55;
+
+    Fn c = [](int x) { return x + 1; };                     // copy-init
+    Fn d([](int x) { return x + 2; });                      // direct-init
+    Fn e{[](int x) { return x + 3; }};                      // braced init
+    if (c(1) != 2 || d(1) != 3 || e(1) != 4) return 56;
+
+    if (make()(1) != 9 || make_braced()(1) != 10) return 57;   // return
+
+    Fn arr[2] = {[](int x) { return x * 3; }, sq};          // array elements
+    if (arr[0](2) != 6 || arr[1](2) != 4) return 58;
+
+    Pair pr{[](int x) { return x - 1; }, 4};                // aggregate, two elements
+    if (pr.a(5) != 4 || pr.k != 4) return 59;
+
+    bool (*pred)(int) = nullptr;
+    pred = [](int v) { return v > 0; };
+    if (!pred(1) || pred(-1)) return 60;
+
+    bool b = [](int) { return 0; };                         // closure -> pointer -> bool
+    if (!b) return 61;
+
+    fp = sq;                                                // and back to a function
+    if (fp(4) != 16) return 62;
+    return 42;
+}

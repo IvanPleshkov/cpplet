@@ -2533,6 +2533,87 @@ blocker, fixed here: round 1's aggregate-base route broke
   - B9 (the check never firing) cannot be killed by a healthy compiler;
     under B1 the check fires, as shown above.
 
+**T7d-2a review round 3 (2026-11-17).** Not landable, with one blocker,
+fixed here: the always-on class-into-scalar check rejected a valid
+program.
+
+- *The blocker.* `fp = [](int x) { return x + 2; };` on a branch that
+  never runs (t2a3_lam_untaken) was a compile-time internal error on
+  round 2. g++, clang, the base and round 1 all give 42.
+  - The store itself was already wrong on the base: an assignment, an
+    aggregate member, a member assignment or a mem-initializer from a
+    captureless lambda put the closure OBJECT into the pointer slot,
+    and the call trapped "indirect call through null fn-ptr"
+    (t2a3_lam_b, d, e, f, h; t2a3_probe2x check 50).
+  - The check rejected it because cpplet does not declare the
+    closure-to-function-pointer conversion as a member, so
+    `converts_somehow` answered false.
+- *Fix at the root: one funnel.* `apply_user_conversion` is the entry
+  every one of those store sites shares, and it now routes a
+  pointer-typed destination through `closure_to_fn_ptr_arg`. Its `bool`
+  destination already did that, and copy-initialisation and call
+  arguments already called that converter. All six probes read 42.
+- *The array-element form* (`Fn arr[2] = {[](int x) { … }, sq};`) was
+  refused earlier, by the semantics side's list validator ("array
+  element cannot be initialized from its initializer list", the base
+  too), because `conversion_rank` has no closure arm. Its `element`
+  check now gives no verdict for a closure element at a non-class
+  parameter (one-sided: unknown, never a rejection), and the lowering
+  converts it.
+- *The check re-audited.* In valid C++ a class value reaches a scalar or
+  pointer slot only through a conversion function. That includes a
+  template one, an inherited one, and a closure's implicit conversion
+  ([expr.prim.lambda.closure]/8 and /9), which the lowered class does
+  not declare.
+  - The exemption now also covers every closure, the same reading as
+    the semantics side's `class_has_no_conversion_function`. A store
+    site that still misses the conversion therefore stays silent
+    instead of rejecting a program g++ accepts.
+  - Nothing else reaches the slot: an overloaded operator yields its
+    own return type before the store, and an enumeration is not a
+    class.
+- *Tests.* `t7d2a_closure_to_fn_ptr_stores` (42 / 50+; exit 1 on the
+  base) covers:
+  - the untaken branch;
+  - an assignment;
+  - an aggregate member;
+  - a member assignment;
+  - a mem-initializer, plain and braced;
+  - copy, direct and braced variable initialisation;
+  - a return, plain and braced;
+  - array elements;
+  - a two-element aggregate;
+  - a `bool (*)(int)` assignment;
+  - closure → pointer → `bool`.
+- *Filed.* #2460: a reference declaration with a braced initializer
+  (`int& r{x};`, `const P& cr{d};`, probe t2a3_crefbrace) folds as a
+  type plus the expression `&r{x}`, so the reference is never declared
+  (pre-existing; a parser issue).
+
+- *Gates* (head vs base 2f0c5e91, on the final binary, each heavy job
+  alone under `prlimit --as=10000000000`):
+  - harness self-test ok;
+  - unit 4220 / 0 / 12 through `cpplet-test` and `run-unit.sh`, STRICT;
+  - std STRICT 1052 / 0 / 5;
+  - the DYNIMAGE census 0 on unit and std;
+  - the ladder: `placeholders=6 concrete=1` on both sides, `errbytes=0`;
+  - `ladder-judge.py`: 0 functions gaining a Placeholder, 0 new sites,
+    body-less called functions 2 → 2.
+
+  The execute rung was not re-run: the change touches only the check
+  and the closure conversion, which the brief exempts.
+
+  Mutants (`muts2a_r3.py`), 3:
+  - C1 (the store funnel without the closure arm) is KILLED;
+  - C2 (the validator ranking a closure element incompatible) is KILLED;
+  - C3 (no closure exemption in the check) survives by design: with the
+    funnel converting, no closure reaches a scalar slot.
+
+  C1 and C3 together reproduce round 2's blocker. The untaken and the
+  taken assignment both become compile-time internal errors, while C1
+  alone gives the base's 42 and runtime trap. So the exemption is what
+  keeps a site the funnel misses silent.
+
 **T7d-2b — polymorphic classes without virtual bases in bytes** (planned as T7d-2; it builds on T7d-2a above).
 
 - *Predicate.* `class_repr` admits a dynamic class with no virtual base

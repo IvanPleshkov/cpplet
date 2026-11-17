@@ -8248,6 +8248,8 @@ const Node* initializer_list_element(const Node& type, SymbolTable& st,
         ? tid->children[1]->children[0].get() : nullptr;
 }
 
+bool verdict_is_closure_class(const Declaration* cls);
+
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
                                const Scope* target_scope,
@@ -8321,6 +8323,16 @@ ListConversion list_conversion(const Node& list, const Node& target,
         const Node* a = source.get();
         const Node* p = &param;
         by_value_param_views(a, p);
+        // #2300 T7d-2a review r3 — a closure element converts to a pointer
+        // to function (or on to `bool`) through its conversion function
+        // ([expr.prim.lambda.closure]/8), which `conversion_rank` does not
+        // model: `Fn arr[2] = {[](int x) { … }, sq};` was refused as
+        // "array element cannot be initialized". Not judged here (one-sided:
+        // an unknown verdict, never a rejection); the lowering converts it.
+        if (const Declaration* sc = class_decl_for_type(*a, st, scope, registry);
+            sc && verdict_is_closure_class(sc)
+            && !class_decl_for_type(*p, st, ps, registry))
+            return unknown;
         ListConversion result;
         result.rank = conversion_rank(*a, *p, st, scope, ps, true,
             arg_category(arg, source.get(), st, scope));

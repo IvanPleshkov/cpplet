@@ -2793,7 +2793,20 @@ struct ClassIntoScalarCheck {
     // ANY conversion function, to any type: `D d{q, 5}` with only
     // `C::operator Base()` brace-elides `q` into `Base::a` today (the
     // pinned gap), and that program is valid C++.
+    //
+    // A CLOSURE too, captureless or not: its conversion to a pointer to
+    // function ([expr.prim.lambda.closure]/8, a generic one through a
+    // template, /9) is not a declared member of the lowered class, so the
+    // hierarchy walk above cannot see it. The store sites convert it
+    // (`apply_user_conversion` → `closure_to_fn_ptr_arg`, review r3), but
+    // the check must never reject a program g++ accepts, so a site that
+    // still misses the conversion stays silent here (the semantics side's
+    // `class_has_no_conversion_function` reads every closure the same way).
     static bool converts_somehow(const Class* c) {
+        if (c->ast_back
+            && c->ast_back->lambda_pointer_conversion
+                   != LambdaPointerConversion::NotClosure)
+            return true;
         return !callable_select::conversion_functions_in_hierarchy(c).empty()
             || callable_select::class_declares_conversion_template(c);
     }
