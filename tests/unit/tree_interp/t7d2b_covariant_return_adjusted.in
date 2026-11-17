@@ -1,0 +1,42 @@
+// #2300 T7d-2b — a covariant override whose return class is a base at a
+// NON-ZERO offset (p08): a call through the base's slot runs the thunk,
+// which moves the returned pointer / reference from the derived return
+// class to the base's (Itanium 2.5.3), so it designates the right
+// subobject; null stays null. Also through a pointer to member function,
+// whose vtable entry is the same thunk. In the cell model a base pointer
+// was the whole object's, so no adjustment was needed (or possible).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+struct Pad { virtual ~Pad() {} long pad = 1; };
+struct R { virtual int id() { return 1; } long r = 2; };
+struct RD : Pad, R { int id() override { return 2; } long rd = 3; };   // R at a non-zero offset
+
+static RD the_rd;
+
+struct Base {
+    virtual R* make() { return nullptr; }
+    virtual R& ref() { static R r; return r; }
+    virtual ~Base() {}
+};
+struct Derived : Base {
+    RD* make() override { return &the_rd; }
+    RD& ref() override { return the_rd; }
+};
+struct Null : Base { RD* make() override { return nullptr; } };
+
+int main() {
+    Derived d;
+    Base* b = &d;
+    R* r = b->make();
+    if (r != static_cast<R*>(&the_rd)) return 50;      // adjusted to R-in-RD
+    if (static_cast<void*>(r) == static_cast<void*>(&the_rd)) return 51;
+    if (r->id() != 2 || r->r != 2) return 52;
+    R& rr = b->ref();
+    if (&rr != static_cast<R*>(&the_rd)) return 53;
+    Null n;
+    Base* bn = &n;
+    if (bn->make() != nullptr) return 54;               // null is not adjusted
+    R* (Base::*pm)() = &Base::make;
+    R* viapm = (b->*pm)();
+    if (viapm != static_cast<R*>(&the_rd)) return 55;   // the same thunk
+    return 42;
+}

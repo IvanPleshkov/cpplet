@@ -1,2 +1,2 @@
-cpplet: cps-interp: the bytes of a class object placed in byte storage are not observable yet (a polymorphic class, or one holding one, stays a host cell until #2300 T7d gives it its vptr; before that only a trivially copyable class without a bit-field, union, virtual function, virtual base or reference member has a byte form) (near 10:13)
+cpplet: cps-interp: the bytes of a class object placed in byte storage are not observable yet (a class with a virtual base, or one holding one, stays a host cell until #2300 T7d-3 gives it its vbase offsets) (near 14:13)
   #0 main called from <entry>

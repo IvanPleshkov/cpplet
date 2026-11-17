@@ -9,42 +9,50 @@ namespace std {
 
 // https://en.cppreference.com/w/cpp/types/type_info
 //
-// #626 — real minimal implementation. `typeid(...)` evaluates to a
-// reference to an INTERNED per-type cell built by the interpreter
-// (cps_interp's `typeinfo_cell`): one cell per type identity, so
-// address identity of the cell IS type identity — `operator==`
-// compares `this` against `&rhs` and needs no per-type state. The
-// interpreter fills the two data members by NAME (`__n`, `__id`), so
-// they can be reordered here but must not be renamed. `__n` points at
-// an interned NUL-terminated identity spelling (the dynamic class
-// name for polymorphic glvalues); `__id` is a process-unique ordinal
-// (stable within a run, not across runs — same contract as
-// hash_code).
-//
-// The earlier throw-0 stub cited CB-167 (derived-instance dispatch
-// bypassing base operator==) as the reason bodies couldn't work;
-// that no longer applies because cpplet's cells are exactly
-// `type_info`-typed, never derived.
+// #2300 T7d-2b (docs/design/interp-byte-heap.md Q5 a) — the executor plays
+// the compiler that emits RTTI, this header the runtime library that
+// declares it, as libstdc++ does: `typeid` yields one static object per
+// type laid out by the C++ ABI's `type_info_model()` (Itanium 2.9.4: the
+// vptr, then `const char* __name`). That member is this class's ONLY data
+// member and its declaration must match the model — the executor checks
+// the class's SHAPE once and refuses a mismatch loudly; it never reads a
+// member by name. One object per type: `operator==` is address identity.
+// `name()` is cpplet's spelling of the type ([type.info]/9 leaves it
+// implementation-defined); `before` and `hash_code` derive from it.
 class type_info {
 public:
-    const char* __n;
-    size_t __id;
-
     virtual ~type_info() = default;
     // https://en.cppreference.com/w/cpp/types/type_info/operator_cmp
     bool operator==(const type_info& rhs) const noexcept { return this == &rhs; }
     // https://en.cppreference.com/w/cpp/types/type_info/before
-    bool before(const type_info& rhs) const noexcept { return __id < rhs.__id; }
+    // An implementation-defined total order ([type.info]/3): the names'
+    // lexicographic order, distinct types having distinct names.
+    bool before(const type_info& rhs) const noexcept {
+        const char* a = __name;
+        const char* b = rhs.__name;
+        while (*a && *a == *b) { ++a; ++b; }
+        return static_cast<unsigned char>(*a) < static_cast<unsigned char>(*b);
+    }
     // https://en.cppreference.com/w/cpp/types/type_info/hash_code
-    size_t hash_code() const noexcept { return __id; }
+    // FNV-1a over the name: equal for one type, stable within a run.
+    size_t hash_code() const noexcept {
+        size_t h = static_cast<size_t>(2166136261u);
+        for (const char* p = __name; *p; ++p) {
+            h ^= static_cast<unsigned char>(*p);
+            h *= static_cast<size_t>(16777619u);
+        }
+        return h;
+    }
     // https://en.cppreference.com/w/cpp/types/type_info/name
-    const char* name() const noexcept { return __n; }
+    const char* name() const noexcept { return __name; }
 
     type_info(const type_info&) = delete;
     type_info& operator=(const type_info&) = delete;
+
+private:
+    const char* __name;
 };
 
-// https://en.cppreference.com/w/cpp/types/bad_cast
 class bad_cast : public exception {
 public:
     bad_cast() noexcept {}

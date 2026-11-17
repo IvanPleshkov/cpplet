@@ -3,7 +3,11 @@
 // same T7a bridge limit as the write.
 // cpplet: an interpreter trap naming the access (exit 1).
 #include <new>
-struct N { int v; N(int x) : v(x) {} virtual ~N() { v = 0; } };   // polymorphic: a cell until T7d (#2300 T7c-2c)
+// #2300 T7d-2b — a class with a VIRTUAL base stays a host cell until
+// T7d-3 (every other polymorphic class is bytes since T7d-2b), so the
+// class below has one: this test pins the cell path that still serves it.
+struct V0 {};
+struct N : virtual V0 { int v; N(int x) : v(x) {} virtual ~N() { v = 0; } };
 int main() {
     unsigned char* buf = new unsigned char[sizeof(N)];
     N* n = new (buf) N(4);

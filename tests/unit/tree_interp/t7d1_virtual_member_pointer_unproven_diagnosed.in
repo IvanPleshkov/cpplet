@@ -17,7 +17,11 @@ struct B1 : A { int f() override { return 3; }
 struct P { virtual int p() { return 0; } };   // dynamic: B2's primary base
 struct B2 : P, A {   // A at a non-zero offset: `A* a = s` is a Convert
     int g() { B2* s = this + 1 - 1; A* a = s; return (a->*(&A::f))(); } };
-struct DD : B1, B2 {};
+// #2300 T7d-2b — a class with a VIRTUAL base stays a host cell until
+// T7d-3 (every other polymorphic class is bytes since T7d-2b), so the
+// class below has one: this test pins the cell path that still serves it.
+struct V0 {};
+struct DD : B1, B2, virtual V0 {};
 int main(int argc, char**) {
     DD dd;
     if (argc == 1 && static_cast<B1&>(dd).h() != 3) return 50;

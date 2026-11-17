@@ -1,0 +1,2 @@
+cpplet: cps-interp: read of a function's code (a function pointer is not data) (near 11:19)
+  #0 main called from <entry>

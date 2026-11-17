@@ -1,0 +1,2 @@
+cpplet: cps-interp: a virtual call: f @slot=0 through a `B1` glvalue on storage holding a `B2` subobject of a `DD` object ([basic.lval]/11, [basic.life]/7) (near 17:13)
+  #0 main called from <entry>

@@ -1,0 +1,13 @@
+// #2300 T7d-2b — UNDEFINED: reading the vtable through the vptr
+// (`((void**)vptr)[0]`, the g++ peeking idiom). A vtable is a host record
+// behind an address point in the code region (Q1 a): its bytes are not
+// data, so the read traps like any data access to the code region.
+#include <cstring>
+struct B { virtual int f() { return 1; } virtual ~B() {} };
+int main() {
+    B b;
+    void* vptr = nullptr;
+    std::memcpy(&vptr, &b, sizeof vptr);
+    void* first = static_cast<void**>(vptr)[0];
+    return first != nullptr ? 50 : 51;
+}

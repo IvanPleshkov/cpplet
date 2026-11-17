@@ -478,8 +478,15 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     }
                     Class* src = static_class_of(operand_lv->type);
                     if (src && !src->vtable.empty()) {
+                        // #2300 T7d-2b — bound as the SOURCE class: the
+                        // executor reads the operand's dynamic type through
+                        // its static class's vptr (the node's own type is
+                        // the target).
                         IrNodePtr ref = bind_ref(std::move(operand_lv),
-                                                  target_type, n);
+                                                  module_->types.reference_to(
+                                                      module_->types.struct_of(src),
+                                                      RefKind::LValue),
+                                                  n);
                         auto dc = make_node(IrKind::DynCast, n);
                         dc->type = target_type;
                         dc->class_ref = target_type->pointee->class_def;
@@ -511,12 +518,13 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 break;
                             }
                         }
+                        // #2300 T7d-2b — the thrown object is CONSTRUCTED
+                        // (`throw std::bad_cast()`): a polymorphic class in
+                        // bytes has no dynamic type until its constructor
+                        // stores its vptr.
                         if (bc_cls) {
-                            auto thr = make_node(IrKind::Throw, n);
-                            thr->type =
-                                module_->types.struct_of(bc_cls);
-                            thr->class_ref = bc_cls;
-                            dc->children.push_back(std::move(thr));
+                            if (IrNodePtr thr = throw_default_constructed(bc_cls, n))
+                                dc->children.push_back(std::move(thr));
                         }
                         return dc;
                     }
@@ -4313,14 +4321,40 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         // Binding a GLVALUE operand to read its dynamic type: an
         // lvalue reference to the object, whatever the operand's own
         // value category was.
-        IrNodePtr addr = bind_ref(
-            std::move(e),
-            module_->types.reference_to(et, RefKind::LValue), n);
+        // #2300 T7d-2b — `typeid(*p)`: the operand is the POINTER `p`
+        // itself, so a null one reaches the TypeId node (which throws
+        // std::bad_typeid, [expr.typeid]/3) instead of trapping in the
+        // indirection first.
+        IrNodePtr addr;
+        if (e->kind == IrKind::UnaryOp && e->un_op == UnOp::Deref
+            && !e->children.empty() && e->children[0] && e->children[0]->type
+            && e->children[0]->type->kind == TypeKind::Pointer) {
+            addr = to_rvalue(std::move(e->children[0]));
+        } else {
+            addr = bind_ref(std::move(e),
+                            module_->types.reference_to(et, RefKind::LValue), n);
+        }
         auto out = make_node(IrKind::TypeId, n);
         out->type = result_t;
         out->class_ref = ti_cls;
         out->int_value = 1;   // runtime form
         out->children.push_back(std::move(addr));
+        // #2300 T7d-2b — [expr.typeid]/3: `typeid(*p)` of a null `p` THROWS
+        // std::bad_typeid (any other null glvalue is undefined, and traps):
+        // the constructed throw rides as a second child, as dynamic_cast's.
+        const Node* inner = &op;
+        while (inner->kind == NodeKind::ParenExpr && inner->children.size() == 1
+               && inner->children[0])
+            inner = inner->children[0].get();
+        if (inner->kind == NodeKind::UnaryOp && inner->punct_id == PunctuatorId::Star) {
+            for (const auto& c : module_->classes) {
+                if (c && c->name == "std::bad_typeid") {
+                    if (IrNodePtr thr = throw_default_constructed(c.get(), n))
+                        out->children.push_back(std::move(thr));
+                    break;
+                }
+            }
+        }
         return out;
     }
     // Non-polymorphic expression: unevaluated, identity is the

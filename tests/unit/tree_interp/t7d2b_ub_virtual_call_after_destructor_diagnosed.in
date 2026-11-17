@@ -1,0 +1,12 @@
+// #2300 T7d-2b — UNDEFINED: a virtual call on an object whose destructor
+// has finished ([basic.life]/6). Its bytes are no longer an object's
+// (`KEndLifetime` makes them uninitialised), so the vptr read traps
+// (p13; a host cell answered 42, as g++ happens to).
+#include <new>
+struct B { virtual int f() { return 1; } virtual ~B() {} };
+int main() {
+    alignas(B) unsigned char buf[sizeof(B)];
+    B* p = new (buf) B;
+    p->~B();
+    return p->f() == 1 ? 50 : 51;
+}

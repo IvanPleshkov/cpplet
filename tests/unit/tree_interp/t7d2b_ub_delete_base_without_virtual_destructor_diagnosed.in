@@ -1,0 +1,11 @@
+// #2300 T7d-2b — UNDEFINED: `delete` of a `D` through a `B*` whose class
+// is polymorphic but whose destructor is not virtual ([expr.delete]/3):
+// the static type is not the dynamic type, and no virtual destructor
+// names the object to delete. Trapped, never a partial destruction.
+struct B { virtual int f() { return 1; } ~B() {} long b = 0; };
+struct D : B { int f() override { return 2; } long d = 0; };
+int main() {
+    B* p = new D;
+    delete p;
+    return 50;
+}

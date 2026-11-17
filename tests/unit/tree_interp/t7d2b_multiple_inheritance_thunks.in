@@ -1,0 +1,41 @@
+// #2300 T7d-2b — multiple inheritance in bytes (p07, p12): a secondary
+// base subobject has its own address; an override of a secondary base's
+// function is reached through a `this`-adjusting thunk (the vtable entry of
+// S-in-D moves `this` from the S subobject to D); a virtual destructor
+// through the secondary base deletes the most-derived object at its own
+// address (offset-to-top) and runs every destructor once. In the cell model
+// the base pointer WAS the whole object's (p07 read 50).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+static int dtors = 0;
+
+struct B { virtual int f() { return 1; } virtual ~B() { dtors += 1; } long b = 2; };
+struct S { virtual int g() { return 10; } virtual ~S() { dtors += 10; } long s = 3; };
+struct D : B, S {
+    long d = 4;
+    int f() override { return 5; }
+    int g() override { return 100 + static_cast<int>(d + s); }   // reads D's members
+    ~D() override { dtors += 100; }
+};
+struct E : D { int g() override { return 1000; } };
+
+int main() {
+    D dd;
+    S* ps = &dd;
+    if (static_cast<void*>(ps) == static_cast<void*>(&dd)) return 50;   // its own address
+    if (static_cast<D*>(ps) != &dd) return 51;                            // and back
+    if (ps->g() != 107) return 52;          // the thunk adjusted `this`
+    B* pb = &dd;
+    if (pb->f() != 5) return 53;
+    E e;
+    S* pe = &e;
+    if (pe->g() != 1000) return 54;         // E's overrider through S-in-E
+
+    S* heap = new D;
+    delete heap;                            // through the secondary base
+    if (dtors != 111) return 55;
+    dtors = 0;
+    B* heap2 = new E;
+    delete heap2;
+    if (dtors != 111) return 56;
+    return 42;
+}

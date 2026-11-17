@@ -1,0 +1,44 @@
+// #2300 T7d-2b — `typeid` in bytes (p09): the RTTI object of a
+// polymorphic glvalue's DYNAMIC type, read from its vptr; one object per
+// type (`==` is identity), laid out by the ABI's type_info model (a vptr,
+// then the name pointer — std/typeinfo declares exactly that); `name()` is
+// cpplet's spelling; `before` / `hash_code` derive from it. `typeid(*p)` of
+// a null `p` THROWS std::bad_typeid ([expr.typeid]/3) — a constructed
+// object, its vptr set by its constructor (before T7d-2b: a trap). During
+// B's constructor the dynamic type is B ([class.cdtor]/5).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <typeinfo>
+#include <cstring>
+
+static const std::type_info* in_ctor = nullptr;
+struct B { B() { in_ctor = &typeid(*this); } virtual ~B() {} };
+struct D : B {};
+struct E : D {};
+struct Plain { int x = 0; };
+
+int main() {
+    E e;
+    B& b = e;
+    if (typeid(b) != typeid(E)) return 50;
+    if (&typeid(b) != &typeid(E)) return 51;          // one object per type
+    if (typeid(b) == typeid(D)) return 52;
+    if (in_ctor != &typeid(B)) return 53;            // [class.cdtor]/5 (`!=` on a
+                                                     // dereference: #2463)
+    if (std::strcmp(typeid(E).name(), typeid(D).name()) == 0) return 54;
+    if (typeid(E).name()[0] == 0) return 61;
+    if (typeid(D).hash_code() != typeid(D).hash_code()) return 55;
+    if (typeid(D).before(typeid(E)) == typeid(E).before(typeid(D))) return 56;
+    if (typeid(D).before(typeid(D))) return 57;      // irreflexive
+    Plain pl;
+    if (typeid(pl) != typeid(Plain)) return 58;       // static form
+    if (sizeof(std::type_info) != 2 * sizeof(void*)) return 59;   // the model
+    B* np = nullptr;
+    int caught = 0;
+    try {
+        (void)typeid(*np);
+    } catch (const std::bad_typeid& x) {
+        caught = typeid(x) == typeid(std::bad_typeid) ? 1 : 2;
+    }
+    if (caught != 1) return 60;
+    return 42;
+}

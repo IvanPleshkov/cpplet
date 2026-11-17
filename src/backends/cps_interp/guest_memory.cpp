@@ -278,11 +278,9 @@ public:
             if (!gm.flatten(ov.cell.get(), ov.cell->type, 0, sp.leaves, true)) {
                 undo();
                 fail("the bytes of a class object placed in byte storage are "
-                     "not observable yet (a polymorphic class, or one holding "
-                     "one, stays a host cell until #2300 T7d gives it its "
-                     "vptr; before that only a trivially copyable class "
-                     "without a bit-field, union, virtual function, virtual "
-                     "base or reference member has a byte form)");
+                     "not observable yet (a class with a virtual base, or one "
+                     "holding one, stays a host cell until #2300 T7d-3 gives "
+                     "it its vbase offsets)");
             }
             for (const GuestMemory::CellLeaf& l : sp.leaves) {
                 const std::uint64_t lo = o + static_cast<std::uint64_t>(l.off);
@@ -1012,11 +1010,16 @@ bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     if (!c->flattened || c->incomplete) return false;
     const std::int64_t ds = class_data_size(tg, c);
     if (ds < 0) return false;
-    bool ok = c->vtable.empty() && c->virtual_subobjects.empty();
+    // #2300 T7d-2b — a polymorphic class is bytes (its vptr written by
+    // `InitVPtrs`, its dynamic type read from it), EXCEPT one with a
+    // virtual base anywhere (the T7d-3 boundary: a vbase offset is read
+    // from the vtable, which T7d-3 adds) — it, and every class holding one
+    // (the member check below), stays a host cell. A dynamic class needs a
+    // valid vtable group to have a vptr to write.
+    bool ok = c->virtual_subobjects.empty();
     for (std::size_t k = 0; ok && k < c->base_is_virtual.size(); ++k)
         if (c->base_is_virtual[k]) ok = false;
-    for (const Function* m : c->methods)
-        if (ok && m && m->is_virtual) ok = false;
+    if (ok && c->layout.record.vptr_offset >= 0 && !c->abi_vtables.valid) ok = false;
     // Guard a (malformed) self-containing class: asked again while being
     // decided, it answers "cell".
     c->byte_repr_verdict = 0;
@@ -1219,6 +1222,82 @@ std::uint64_t GuestMemory::code_address(const Function* f) {
     code_of_.emplace(f, a);
     fn_at_.emplace(a, f);
     return a;
+}
+
+namespace {
+// The class of a vtable's record shape: `c` or one of its (direct or
+// indirect, virtual or not) bases.
+const Class* class_of_shape(const Class* c, const ::target::RecordShape* r, int depth = 0) {
+    if (!c || depth > 64) return nullptr;
+    if (&c->layout.shape == r) return c;
+    for (const Class* b : c->bases)
+        if (const Class* hit = class_of_shape(b, r, depth + 1)) return hit;
+    return nullptr;
+}
+}  // namespace
+
+const std::vector<std::uint64_t>& GuestMemory::vtable_group(const Class* c) {
+    auto it = vtable_groups_.find(c);
+    if (it != vtable_groups_.end()) return it->second;
+    std::vector<std::uint64_t>& aps = vtable_groups_[c];
+    if (!c) return aps;
+    const ::target::VTableLayout& vt = c->abi_vtables;
+    if (!vt.valid || vt.size <= 0 || vt.entry_size <= 0) return aps;
+    mem::Address base = 0;
+    try {
+        base = space_.allocate(static_cast<std::uint64_t>(vt.size),
+                               static_cast<std::uint64_t>(vt.entry_size),
+                               mem::BlockKind::Code);
+    } catch (const mem::MemoryFault& f) {
+        throw std::runtime_error("cps-interp: " + f.what);
+    }
+    using Kind = ::target::VTableEntry::Kind;
+    for (std::size_t i = 0; i < vt.vtables.size(); ++i) {
+        const ::target::VTable& t = vt.vtables[i];
+        VTableRecord r;
+        r.complete = c;
+        r.subobject = class_of_shape(c, t.record);
+        r.index = i;
+        r.offset = t.offset;
+        for (const ::target::VTableEntry& e : t.functions) {
+            const Function* fn = abi_virtual_function(e.overrider);
+            if (!fn) { r.entries.push_back(0); continue; }
+            const bool plain = (e.kind == Kind::Function || e.kind == Kind::CompleteDtor)
+                               && e.this_adjustment == 0 && e.return_adjustment == 0
+                               && !e.this_adjustment_virtual
+                               && !e.return_adjustment_virtual;
+            if (plain) { r.entries.push_back(code_address(fn)); continue; }
+            mem::Address a = 0;
+            try {
+                a = space_.allocate(1, tg_.info.function_align, mem::BlockKind::Code);
+            } catch (const mem::MemoryFault& f) {
+                throw std::runtime_error("cps-interp: " + f.what);
+            }
+            ThunkRecord th;
+            th.fn = fn;
+            th.kind = e.kind;
+            th.this_adjustment = e.this_adjustment;
+            th.this_virtual = e.this_adjustment_virtual;
+            th.return_adjustment = e.return_adjustment;
+            th.return_virtual = e.return_adjustment_virtual;
+            thunk_at_.emplace(a, th);
+            r.entries.push_back(a);
+        }
+        const std::uint64_t ap = base + static_cast<std::uint64_t>(t.address_point);
+        vtable_at_.emplace(ap, std::move(r));
+        aps.push_back(ap);
+    }
+    return aps;
+}
+
+const GuestMemory::VTableRecord* GuestMemory::vtable_at(std::uint64_t a) const {
+    auto it = vtable_at_.find(a);
+    return it == vtable_at_.end() ? nullptr : &it->second;
+}
+
+const GuestMemory::ThunkRecord* GuestMemory::thunk_at(std::uint64_t a) const {
+    auto it = thunk_at_.find(a);
+    return it == thunk_at_.end() ? nullptr : &it->second;
 }
 
 std::uint64_t GuestMemory::host_handle_address() {

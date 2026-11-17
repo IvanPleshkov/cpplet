@@ -1,0 +1,12 @@
+// #2300 T7d-2b — UNDEFINED: the storage of a polymorphic object reused by
+// an `int` ([basic.life]/1.5 ends the object), then a virtual call through
+// the old pointer: the bytes no longer hold a vptr naming a vtable.
+#include <new>
+struct N { virtual int f() { return 4; } virtual ~N() {} long v = 4; };
+int main() {
+    alignas(N) unsigned char buf[sizeof(N)];
+    N* n = new (buf) N;
+    int* i = new (buf) int(0x12345);
+    if (*i != 0x12345) return 50;
+    return n->f() == 4 ? 51 : 52;
+}

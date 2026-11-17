@@ -228,6 +228,43 @@ public:
     // address; no `this` adjustment. False: a virtual `f` whose class has
     // no vtable layout (an internal error the caller reports).
     bool member_function_ptr(const Function* f, MemberPtr& out);
+    // ---- vtables (#2300 T7d-2b; docs/design/interp-byte-heap.md Q1 a) --
+    // A class's vtable GROUP (`Class::abi_vtables`) is one allocation in
+    // the code region, of the group's ABI size, made on first need; its
+    // bytes are not data. Each vtable's ADDRESS POINT (the value a vptr
+    // holds) has a host record: which complete class the group is of,
+    // which subobject the vtable serves, and each entry's code address —
+    // the overrider's own, or a THUNK's, a code allocation of its own whose
+    // record carries the adjustments.
+    struct VTableRecord {
+        const Class* complete = nullptr;
+        const Class* subobject = nullptr;
+        std::size_t index = 0;
+        // The subobject's offset in the complete object (offset-to-top is
+        // its negation).
+        std::int64_t offset = 0;
+        // The function entries, in slot order: code addresses, 0 for a
+        // slot with no unique final overrider.
+        std::vector<std::uint64_t> entries;
+    };
+    struct ThunkRecord {
+        const Function* fn = nullptr;
+        ::target::VTableEntry::Kind kind = ::target::VTableEntry::Kind::Function;
+        std::int64_t this_adjustment = 0;
+        bool this_virtual = false;
+        std::int64_t return_adjustment = 0;
+        bool return_virtual = false;
+    };
+    // The address point of each vtable of `c`'s group, in the group's
+    // order (allocated and recorded on first need); empty when `c` has no
+    // valid vtable layout.
+    const std::vector<std::uint64_t>& vtable_group(const Class* c);
+    // The record of the vtable whose address point is exactly `a`; null
+    // otherwise (raw storage, a forged or stale vptr).
+    const VTableRecord* vtable_at(std::uint64_t a) const;
+    // The thunk whose code address is exactly `a`; null otherwise.
+    const ThunkRecord* thunk_at(std::uint64_t a) const;
+
     // #2300 T7b — a fresh address for one host object the guest holds
     // (an open file, a directory walk): a block of its own in the code
     // region, never released, never data — so a handle value is an
@@ -364,6 +401,10 @@ private:
     std::unordered_map<const Type*, bool> nonzero_null_;
     std::unordered_map<const Function*, std::uint64_t> code_of_;
     std::unordered_map<std::uint64_t, const Function*> fn_at_;
+    // #2300 T7d-2b — the vtable groups and thunks (above).
+    std::unordered_map<const Class*, std::vector<std::uint64_t>> vtable_groups_;
+    std::unordered_map<std::uint64_t, VTableRecord> vtable_at_;
+    std::unordered_map<std::uint64_t, ThunkRecord> thunk_at_;
     void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len);
     friend class OverlayAccess;
 

@@ -1,0 +1,2 @@
+cpplet: cps-interp: a virtual call: f @slot=0 on a `N` object whose vptr names no vtable: its bytes were not written by a constructor ([basic.life]/6) (near 11:12)
+  #0 main called from <entry>

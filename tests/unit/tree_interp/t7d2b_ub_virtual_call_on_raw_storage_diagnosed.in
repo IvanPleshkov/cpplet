@@ -1,0 +1,10 @@
+// #2300 T7d-2b — UNDEFINED: a virtual call through a pointer to storage
+// where no object was ever constructed (a polymorphic class is not an
+// implicit-lifetime type, [intro.object]/10): the vptr bytes are
+// uninitialised and the read traps (#2453's never-constructed case).
+struct B { virtual int f() { return 1; } virtual ~B() {} };
+int main() {
+    alignas(B) unsigned char buf[sizeof(B)];
+    B* p = reinterpret_cast<B*>(buf);
+    return p->f() == 1 ? 50 : 51;
+}

@@ -1,0 +1,52 @@
+// #2300 T7d-2b — [class.cdtor]/4 in bytes: while B's constructor or
+// destructor runs as a base of D, the object's vptr is B's (InitVPtrs at
+// the base / member boundary of each constructor, at each destructor's
+// entry), so a virtual call dispatches to B's overrider and the vptr's
+// bytes equal a complete B's; after D's constructor they are D's. A member
+// initialiser that calls a virtual function sees the class whose
+// constructor is running ([class.base.init]/16). (p02, made observable.)
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <cstring>
+
+static unsigned char seen_in_b_ctor[sizeof(void*)];
+static unsigned char seen_in_b_dtor[sizeof(void*)];
+static int calls_in_b_ctor = 0, calls_in_b_dtor = 0, member_saw = 0;
+
+struct B {
+    virtual int who() const { return 1; }
+    B() {
+        std::memcpy(seen_in_b_ctor, this, sizeof(void*));
+        calls_in_b_ctor = who();
+    }
+    virtual ~B() {
+        std::memcpy(seen_in_b_dtor, this, sizeof(void*));
+        calls_in_b_dtor = who();
+    }
+};
+struct Probe { int v; Probe(int x) : v(x) {} };
+struct D : B {
+    Probe p;
+    int who() const override { return 2; }
+    D() : B(), p(who()) { member_saw = p.v; }
+    ~D() override {}
+};
+
+int main() {
+    unsigned char complete_b[sizeof(void*)], complete_d[sizeof(void*)];
+    {
+        B b;
+        std::memcpy(complete_b, &b, sizeof(void*));
+    }
+    {
+        D d;
+        std::memcpy(complete_d, &d, sizeof(void*));
+        if (calls_in_b_ctor != 1) return 50;                   // B's overrider
+        if (std::memcmp(seen_in_b_ctor, complete_b, sizeof(void*)) != 0) return 51;
+        if (std::memcmp(seen_in_b_ctor, complete_d, sizeof(void*)) == 0) return 52;
+        if (member_saw != 2) return 53;                        // D's, in D's ctor
+        if (d.who() != 2) return 54;
+    }
+    if (calls_in_b_dtor != 1) return 55;                       // B's again
+    if (std::memcmp(seen_in_b_dtor, complete_b, sizeof(void*)) != 0) return 56;
+    return 42;
+}

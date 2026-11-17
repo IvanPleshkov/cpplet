@@ -1,0 +1,11 @@
+// #2300 T7d-2b — UNDEFINED: the object's bytes overwritten through a
+// character view, then a virtual call: the vptr no longer names a vtable
+// and the read traps (before T7d-2b the cell model refused the write).
+#include <new>
+struct N { virtual int f() { return 4; } virtual ~N() {} int v = 4; };
+int main() {
+    alignas(N) unsigned char buf[sizeof(N)];
+    N* n = new (buf) N;
+    buf[0] = static_cast<unsigned char>(buf[0] ^ 0x5a);
+    return n->f() == 4 ? 50 : 51;
+}

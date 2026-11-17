@@ -1,0 +1,19 @@
+// #2300 T7d-2b — a T7d-3 boundary, LOUD: a covariant override whose return
+// class reaches the overridden function's return class through a VIRTUAL
+// base needs a return adjustment read from the returned object's vtable
+// (a vbase offset, T7d-3). The overriding classes have no virtual base,
+// so they are bytes since T7d-2b; the thunk's virtual return adjustment
+// is refused as an internal error naming T7d-3 — never an unadjusted
+// pointer. Valid C++ (g++ / clang: 42); this test returns 42 once T7d-3
+// lands.
+struct R1 { virtual ~R1() {} long r1 = 1; };
+struct R2 : virtual R1 { long r2 = 2; };
+static R2 the_r2;
+struct Base { virtual R1* get() { return nullptr; } virtual ~Base() {} };
+struct Derived : Base { R2* get() override { return &the_r2; } };
+int main() {
+    Derived d;
+    Base* b = &d;
+    R1* r = b->get();
+    return r == static_cast<R1*>(&the_r2) ? 42 : 50;
+}

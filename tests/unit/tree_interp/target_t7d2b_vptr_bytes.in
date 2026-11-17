@@ -1,0 +1,58 @@
+// #2300 T7d-2b — a polymorphic object IS bytes: a character view shows
+// its vptr where the C++ ABI puts it, and the members after it at the
+// ABI's offsets (Itanium: the vptr first, one data pointer of the target).
+// The vptr's VALUE is the implementation's; what is portable, and pinned
+// here, is: it is non-zero; two objects of one class hold the same one;
+// a derived class's differs; a secondary base of a multiply-derived object
+// has its own, at that base's offset; memcpy copies it as bytes (a
+// polymorphic object is not trivially copyable, so the copy is read as
+// bytes only, never used as an object). Expectations are written in
+// `sizeof(void*)`, so -m32 reads the same. Before T7d-2b a polymorphic
+// object was a host cell and a character view of it trapped (p01, p15).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <cstring>
+#include <cstddef>
+
+struct B { virtual int f() { return 1; } int b = 7; };
+struct D : B { int f() override { return 2; } int d = 9; };
+struct S { virtual ~S() {} int s = 11; };
+struct M : B, S { int m = 13; };
+
+static bool nonzero(const unsigned char* p, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) if (p[i]) return true;
+    return false;
+}
+
+int main() {
+    const std::size_t P = sizeof(void*);
+    B b1, b2;
+    D d;
+    const unsigned char* v1 = reinterpret_cast<const unsigned char*>(&b1);
+    const unsigned char* v2 = reinterpret_cast<const unsigned char*>(&b2);
+    const unsigned char* vd = reinterpret_cast<const unsigned char*>(&d);
+    if (!nonzero(v1, P)) return 50;                       // a vptr is there
+    if (std::memcmp(v1, v2, P) != 0) return 51;           // one per class
+    if (std::memcmp(v1, vd, P) == 0) return 52;           // D's differs
+    int bv = 0;
+    std::memcpy(&bv, v1 + P, sizeof bv);
+    if (bv != 7) return 53;                               // `b` right after it
+    int dv = 0;
+    std::memcpy(&dv, vd + P + sizeof(int), sizeof dv);
+    if (dv != 9) return 54;                               // `d` after `b`
+    if (sizeof(B) != 2 * P && sizeof(B) != P + sizeof(int)) return 55;
+
+    M m;
+    const unsigned char* vm = reinterpret_cast<const unsigned char*>(&m);
+    const unsigned char* vs = reinterpret_cast<const unsigned char*>(static_cast<S*>(&m));
+    if (vs == vm) return 56;                              // a secondary base
+    if (!nonzero(vs, P)) return 57;                       // with its own vptr
+    if (std::memcmp(vm, vs, P) == 0) return 58;           // another vtable
+    S s;
+    if (std::memcmp(vs, reinterpret_cast<const unsigned char*>(&s), P) == 0)
+        return 59;                                        // S-in-M is not a complete S's
+
+    unsigned char copy[sizeof(D)];
+    std::memcpy(copy, &d, sizeof d);                      // bytes, vptr included
+    if (std::memcmp(copy, vd, sizeof d) != 0) return 60;
+    return 42;
+}

@@ -4,10 +4,11 @@
 // constructor runs with `this` = the element's own address, and no move
 // runs. T7d-2a's lowering hands each element its producer (the IR is the
 // one the byte twin runs in place). The executor lends a destination only
-// in BYTES, and a polymorphic class is a host cell until T7d-2b, so here
-// the object is built in a slot of its own and relocated. Skipped on
-// #2300 until T7d-2b. Returns 42; a failing check returns its number (50
-// upward). g++ and clang agree at -m64 and -m32.
+// in BYTES; since T7d-2b a polymorphic class without a virtual base IS
+// bytes, so the lend reaches it and `this` is stable (until T7d-2b the
+// object was built in a slot of its own and relocated; this test was
+// skipped). Returns 42; a failing check returns its number (50 upward).
+// g++ and clang agree at -m64 and -m32.
 #include <initializer_list>
 #include <new>
 static const void* born = nullptr;

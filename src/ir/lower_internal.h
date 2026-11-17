@@ -1412,6 +1412,13 @@ private:
     IrNodePtr list_whole_object_value(IrNodePtr elem, Class* cls,
                                       const Node& src);
     IrNodePtr lower_class_construct(const Node& init_list, Class* cls, TypePtr cls_type);
+    // #2300 T7d-2b — `throw C()` for a class the runtime raises (the
+    // std::bad_cast of a failed reference `dynamic_cast`, the
+    // std::bad_typeid of `typeid(*p)` with `p` null): a `Throw` whose
+    // operand CONSTRUCTS the object, so its constructor runs (and stores
+    // its vptr) like any thrown object's. Null when the class has no
+    // default construction.
+    IrNodePtr throw_default_constructed(Class* cls, const Node& src);
 
     // #882 — the `Construct` that CALLS `ctor` with the brace list's
     // elements (elements lowered against the ctor's PARAMETER types),

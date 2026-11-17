@@ -1,0 +1,2 @@
+cpplet: cps-interp: internal: a virtual call: get @slot=0: the vtable entry of `Derived` is a thunk whose covariant return adjustment crosses a virtual base (a vbase offset read at run time: #2300 T7d-3) (near 17:13)
+  #0 main called from <entry>

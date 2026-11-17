@@ -1,0 +1,49 @@
+// #2300 T7d-2b — `dynamic_cast` in bytes ([expr.dynamic.cast]/7-9): the
+// most-derived object at offset-to-top; a downcast, a cross cast between
+// the two bases of a multiply-derived object (a different address), `void*`
+// (the complete object), failure (null), a target reached only through a
+// private base (null), an ambiguous target (null), and the reference form
+// throwing a CONSTRUCTED std::bad_cast. In the cell model a cross cast
+// answered the complete object's address.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <typeinfo>
+
+struct A { virtual ~A() {} long a = 1; };
+struct B { virtual ~B() {} long b = 2; };
+struct C : A, B { long c = 3; };
+struct Other { virtual ~Other() {} };
+struct Hidden : private A, public B {};   // A only through a private base
+struct L : A {};
+struct R : A {};
+struct Diamond : L, R {};       // two A subobjects (non-virtual)
+
+int main() {
+    C c;
+    A* pa = &c;
+    B* pb = &c;
+    if (dynamic_cast<C*>(pa) != &c) return 50;                 // down
+    if (dynamic_cast<C*>(pb) != &c) return 51;                 // down from a secondary base
+    B* cross = dynamic_cast<B*>(pa);
+    if (cross != pb) return 52;                                // cross: B-in-C
+    if (static_cast<void*>(cross) == static_cast<void*>(pa)) return 53;
+    if (dynamic_cast<void*>(pb) != static_cast<void*>(&c)) return 54;
+    if (dynamic_cast<Other*>(pa) != nullptr) return 55;        // failure
+    Hidden h;
+    B* hb = &h;
+    if (dynamic_cast<A*>(hb) != nullptr) return 56;            // private: no cross cast
+    Diamond dm;
+    L* pl = &dm;
+    if (dynamic_cast<Diamond*>(pl) != &dm) return 57;
+    A* pla = static_cast<L*>(&dm);
+    if (dynamic_cast<A*>(static_cast<B*>(nullptr)) != nullptr) return 58;
+    if (dynamic_cast<R*>(pla) != static_cast<R*>(&dm)) return 59;   // cross in a diamond
+    int caught = 0;
+    try {
+        A& ra = c;
+        (void)dynamic_cast<Other&>(ra);
+    } catch (const std::bad_cast& e) {
+        caught = typeid(e) == typeid(std::bad_cast) ? 1 : 2;
+    }
+    if (caught != 1) return 60;
+    return 42;
+}

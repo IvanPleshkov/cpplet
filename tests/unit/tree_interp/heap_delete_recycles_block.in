@@ -18,7 +18,11 @@
 
 // #2300 T7c-2c — a class still held as cells: a polymorphic one (every
 // other class is bytes since T7c-2c; polymorphic classes follow in T7d).
-struct Box { int v = 0; Box() {} Box(int x) : v(x) {} virtual ~Box() {} };
+// #2300 T7d-2b — a class with a VIRTUAL base stays a host cell until
+// T7d-3 (every other polymorphic class is bytes since T7d-2b), so the
+// class below has one: this test pins the cell path that still serves it.
+struct V0 {};
+struct Box : virtual V0 { int v = 0; Box() {} Box(int x) : v(x) {} virtual ~Box() {} };
 
 struct Tracker {
     int* counter;

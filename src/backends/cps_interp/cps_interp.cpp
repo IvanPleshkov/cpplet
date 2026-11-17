@@ -806,6 +806,8 @@ struct Ctrl {
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
         KResumeUnwind, KThrow, KPopException, KUnbindTemps, KCtorProgress,
         KRestoreConstantEvaluation, KEndLifetime, KZeroFill,
+        // #2300 T7d-2b — the vptr stores; a thunk's covariant return
+        KInitVPtrs, KRetAdjust,
         // frame markers
         FActivation, FScope, FLoop, FTry, FContract,
     } tag;
@@ -938,6 +940,9 @@ struct Shared {
     std::unordered_map<const IrNode*, SoftFloat> soft_literals;
     std::vector<std::unique_ptr<Value>> typeinfo_pool;
     std::int64_t typeinfo_next_id = 1;
+    // #2300 T7d-2b — the RTTI objects in bytes, one per type spelling.
+    std::unordered_map<std::string, GuestAddr> rtti_objects;
+    bool rtti_shape_checked = false;
     // Issue #452 — element count of every contiguous block the
     // interpreter hands the guest a pointer into (heap allocations and
     // string-literal cells), keyed by the block's BASE cell. Read only
@@ -3004,8 +3009,236 @@ private:
     // class (`Class::abi_vtables`). Until T7d-2 such an object is a host
     // cell, whose pointer names the whole object: the subobject's offset is
     // the static class's in the dynamic class's layout plus `adj`.
+    // ---- #2300 T7d-2b: the dynamic type of a byte object -----------------
+    // A vptr's bytes: a pointer-width unsigned integer holding the address
+    // point of a vtable of a recorded group (`GuestMemory::vtable_group`).
+    // No provenance: the code region is not data, and the record — not the
+    // bits — is what the executor trusts.
+    TypePtr vptr_type() const {
+        return const_cast<TypeArena&>(module_->types).int_t(tinfo().uintptr_type);
+    }
+    // THE T7d-3 boundary: a class with a virtual base is never bytes until
+    // T7d-3 (`GuestMemory::class_repr`); one reaching a byte-only path is an
+    // internal error, never a silently wrong vtable.
+    [[noreturn]] void boom_t7d3(const Class* c, const std::string& what) {
+        boom("internal: " + what + " on a `" + std::string(c ? c->name : "?")
+             + "` object in bytes, whose class has a virtual base: its vtable "
+               "components (vbase / vcall offsets) are #2300 T7d-3's");
+    }
+    // Is `s` on the primary base chain of `r` (`r` itself included)? The
+    // primary vtable of `r` serves its whole primary chain at one address.
+    static bool on_primary_chain(const Class* r, const Class* s) {
+        for (int depth = 0; r && depth < 64; ++depth) {
+            if (r == s) return true;
+            const ::target::RecordLayout& l = r->layout.record;
+            if (!l.primary || l.primary_is_virtual) return false;
+            const Class* next = nullptr;
+            for (const Class* b : r->bases)
+                if (b && &b->layout.shape == l.primary) { next = b; break; }
+            r = next;
+        }
+        return false;
+    }
+    // The record of the vtable a byte object's `s` subobject at `at` names
+    // (#2453: the object must BE an `s` — the vtable's subobject class is
+    // `s` or has `s` on its primary chain). Traps on a vptr nothing wrote
+    // (never constructed, or destroyed: `KEndLifetime` uninitialised it), on
+    // one naming no vtable, and on storage holding another type.
+    const GuestMemory::VTableRecord& dynamic_of(GuestAddr at, const Class* s,
+                                                const std::string& what) {
+        if (!s) boom("internal: " + what + " with no static class");
+        if (!s->virtual_subobjects.empty()) boom_t7d3(s, what);
+        const ::target::RecordLayout& l = s->layout.record;
+        if (!l.valid || l.vptr_offset < 0)
+            boom("internal: " + what + " on `" + std::string(s->name)
+                 + "`, which has no vptr");
+        GuestAddr v = at;
+        v.addr = wrap_addr(at.addr + static_cast<std::uint64_t>(l.vptr_offset));
+        const FailFn& fail = boom_fail();
+        TypePtr vt = vptr_type();
+        const std::uint64_t n = static_cast<std::uint64_t>(type_byte_size(module_->target, vt));
+        if (!gmem().initialised(v, n, fail))
+            boom(what + " on a `" + std::string(s->name) + "` object whose vptr is "
+                 "uninitialised: the object was never constructed, or its lifetime "
+                 "has ended ([basic.life]/6-7)");
+        const std::uint64_t ap = to_wide(gmem().load(vt, v, fail)).lo;
+        const GuestMemory::VTableRecord* r = gmem().vtable_at(ap);
+        if (!r)
+            boom(what + " on a `" + std::string(s->name) + "` object whose vptr "
+                 "names no vtable: its bytes were not written by a constructor "
+                 "([basic.life]/6)");
+        if (r->subobject != s && !on_primary_chain(r->subobject, s))
+            boom(what + " through a `" + std::string(s->name) + "` glvalue on storage "
+                 "holding a `" + std::string(r->subobject ? r->subobject->name : "?")
+                 + "` subobject of a `" + std::string(r->complete->name)
+                 + "` object ([basic.lval]/11, [basic.life]/7)");
+        return *r;
+    }
+    // [class.cdtor]/4 — the vptr stores of C's constructor / destructor on
+    // the byte object at `at` (InitVPtrs, ir.h): at the vptr of each of C's
+    // dynamic subobjects, the address point of that subobject's vtable in
+    // C's group.
+    void init_vptrs(GuestAddr at, const Class* c) {
+        if (!c) return;
+        if (!c->virtual_subobjects.empty()) boom_t7d3(c, "constructing the vptrs");
+        const std::vector<std::uint64_t>& aps = gmem().vtable_group(c);
+        if (aps.empty())
+            boom("internal: class `" + std::string(c->name)
+                 + "` has no vtable group to store (#2300 T7d-2b)");
+        const FailFn& fail = boom_fail();
+        TypePtr vt = vptr_type();
+        for (std::uint64_t ap : aps) {
+            const GuestMemory::VTableRecord* r = gmem().vtable_at(ap);
+            if (!r || !r->subobject || r->subobject->layout.record.vptr_offset < 0)
+                boom("internal: a vtable of `" + std::string(c->name)
+                     + "` serves no polymorphic subobject");
+            GuestAddr v = at;
+            v.addr = wrap_addr(at.addr + static_cast<std::uint64_t>(r->offset)
+                               + static_cast<std::uint64_t>(
+                                     r->subobject->layout.record.vptr_offset));
+            gmem().store(vt, v, make_int_value(tinfo(), vt, Wide::from_u64(ap)), fail);
+        }
+    }
+    // The function a vtable entry runs, with its thunk's adjustments
+    // (`entry` is a code address of the record: the overrider's own, or a
+    // thunk's).
+    struct VEntry {
+        Function* fn = nullptr;
+        std::int64_t this_adjustment = 0;
+        std::int64_t return_adjustment = 0;
+        ::target::VTableEntry::Kind kind = ::target::VTableEntry::Kind::Function;
+    };
+    VEntry virtual_entry(const GuestMemory::VTableRecord& r, std::uint64_t slot_off,
+                         const std::string& what) {
+        const ::target::VTableLayout& vt = r.complete->abi_vtables;
+        const std::uint64_t es = static_cast<std::uint64_t>(vt.entry_size);
+        if (es == 0 || slot_off % es != 0 || slot_off / es >= r.entries.size())
+            boom(what + ": vtable offset " + std::to_string(slot_off)
+                 + " names no slot of the vtable of the `"
+                 + std::string(r.subobject ? r.subobject->name : "?") + "` subobject of a `"
+                 + std::string(r.complete->name) + "` object");
+        const std::uint64_t code = r.entries[slot_off / es];
+        if (code == 0)
+            boom(what + ": `" + std::string(r.complete->name)
+                 + "` has no unique final overrider for the slot ([class.virtual]/2)");
+        VEntry out;
+        if (const GuestMemory::ThunkRecord* th = gmem().thunk_at(code)) {
+            if (th->this_virtual || th->return_virtual)
+                boom("internal: " + what + ": the vtable entry of `"
+                     + std::string(r.complete->name) + "` is a thunk whose "
+                     + (th->return_virtual ? "covariant return" : "`this`")
+                     + " adjustment crosses a virtual base (a vbase offset read at "
+                       "run time: #2300 T7d-3)");
+            out.fn = const_cast<Function*>(th->fn);
+            out.this_adjustment = th->this_adjustment;
+            out.return_adjustment = th->return_adjustment;
+            out.kind = th->kind;
+            return out;
+        }
+        out.fn = const_cast<Function*>(gmem().function_at(code));
+        if (!out.fn) boom("internal: a vtable entry names no function");
+        return out;
+    }
+    // #2300 T7d-2b (Q5 a) — the RTTI object of the type spelled `name`: one
+    // sealed static block per type, laid out by the ABI's
+    // `type_info_model()` — the vptr (std::type_info's group), then the
+    // name pointer — which std/typeinfo's class must match (checked once,
+    // by SHAPE: one data member, a pointer to `char`, at the model's
+    // offset; never read by name). `operator==` is address identity: one
+    // object per type. `name()` is cpplet's spelling ([type.info]/9).
+    GuestAddr rtti_object(std::string_view name, const Class* ti) {
+        std::string key(name);
+        auto it = shared_->rtti_objects.find(key);
+        if (it != shared_->rtti_objects.end()) return it->second;
+        if (!ti) boom("typeid without <typeinfo> ([expr.typeid]/6)");
+        const ::target::TypeInfoModel m = module_->target.cxx_abi().type_info_model();
+        const ::target::RecordLayout& l = ti->layout.record;
+        std::size_t name_field = static_cast<std::size_t>(-1);
+        std::size_t own = 0;
+        for (std::size_t i = 0; i < ti->fields.size(); ++i) {
+            if (i < ti->field_origin.size() && ti->field_origin[i] != ti) continue;
+            ++own;
+            name_field = i;
+        }
+        TypePtr nt = name_field < ti->fields.size() ? ti->fields[name_field].type : nullptr;
+        TypePtr char_t = nt && nt->kind == TypeKind::Pointer ? nt->pointee : nullptr;
+        const bool shape_ok =
+            m.valid && l.valid && byte_repr(struct_type_of(const_cast<Class*>(ti)))
+            && l.vptr_offset == m.vptr_offset
+            && type_byte_size(module_->target, struct_type_of(const_cast<Class*>(ti))) == m.size
+            && own == 1 && char_t && char_t->kind == TypeKind::Int
+            && char_t->int_.kind == ::target::IntKind::Char
+            && field_byte_offset(module_->target, ti, name_field) == m.name_offset;
+        if (!shape_ok)
+            boom("internal: std::type_info's declaration (std/typeinfo) does not "
+                 "match the ABI's type_info model (a vptr, then one `const char*` "
+                 "at offset " + std::to_string(m.name_offset) + ", "
+                 + std::to_string(m.size) + " bytes)");
+        GuestAddr g = gmem().allocate(static_cast<std::uint64_t>(m.size),
+                                      static_cast<std::uint64_t>(m.align),
+                                      mem::BlockKind::Literal,
+                                      struct_type_of(const_cast<Class*>(ti)));
+        init_vptrs(g, ti);
+        std::vector<std::uint64_t> units;
+        for (char ch : key) units.push_back(static_cast<std::uint8_t>(ch));
+        GuestAddr name_at = static_chars(char_t, units);
+        gmem().seal(name_at);
+        GuestAddr f = g;
+        f.addr += static_cast<std::uint64_t>(m.name_offset);
+        gmem().store(nt, f, gptr_val(nt, name_at), boom_fail());
+        gmem().seal(g);
+        shared_->rtti_objects.emplace(std::move(key), g);
+        return g;
+    }
+    // #2300 T7d-2b — every subobject of class `t` in an object of class
+    // `c` at `at`, with whether its path from `c` is all public bases (the
+    // [expr.dynamic.cast]/8 search). A class with a virtual base is never
+    // here (bytes stop at T7d-3's boundary).
+    struct SubObj { std::int64_t off; bool pub; };
+    static void subobjects_of(const Class* c, const Class* t, std::int64_t at, bool pub,
+                              std::vector<SubObj>& out, int depth = 0) {
+        if (!c || depth > 64) return;
+        if (c == t) out.push_back({at, pub});
+        const ::target::RecordLayout& l = c->layout.record;
+        std::size_t j = 0;
+        for (std::size_t i = 0; i < c->bases.size(); ++i) {
+            const Class* b = c->bases[i];
+            if (!b) continue;
+            const std::int64_t bo = j < l.base_offsets.size() ? l.base_offsets[j] : -1;
+            ++j;
+            if (bo < 0) continue;
+            const bool bp = pub && (i >= c->base_is_public.size() || c->base_is_public[i]);
+            subobjects_of(b, t, at + bo, bp, out, depth + 1);
+        }
+    }
+
+    // #2300 T7d-2b — a pointer the byte arms of the dynamic type serve: a
+    // byte address that is not inside a host cell placed in byte storage
+    // (an overlay: a virtual-base class's object `new (buf) D` — cells until
+    // T7d-3 — reached through a pointer to one of its byte-class bases).
+    bool byte_object(const Value& v) {
+        if (!is_gptr(v)) return false;
+        std::uint64_t in = 0;
+        return gmem().overlay_containing(std::get<GuestAddr>(v.payload), in) == nullptr;
+    }
+
+    // Does `c` have a virtual destructor (its own, or overriding a base's)?
+    static bool has_virtual_destructor(const Class* c) {
+        for (const Function* m : c->vtable)
+            if (m && m->is_destructor) return true;
+        return false;
+    }
+    // A covariant return's adjustment, run when the overrider returns.
+    void push_return_adjustment(std::int64_t adj, TypePtr to) {
+        if (adj == 0) return;
+        Ctrl k = mk(Ctrl::KRetAdjust);
+        k.held.payload = Wide::from_i64(adj);
+        k.type = to;
+        push(std::move(k));
+    }
+
     const Function* virtual_member_callee(const MemberPtr& pm, const Class* pm_class,
-                                          Value& recv) {
+                                          Value& recv, TypePtr call_type = nullptr) {
         // A class with no vptr has no vtable for the bytes to index: they
         // were not made by `&C::f` (forged, or copied from another class).
         if (pm_class && pm_class->layout.record.valid
@@ -3015,13 +3248,62 @@ private:
                  + std::to_string(pm.word >> 1) + "), and `"
                  + std::string(pm_class->name)
                  + "` has no vtable (it is not polymorphic)");
+        // #2300 T7d-2b — a byte object: the dynamic class from the vptr of
+        // its `pm_class` subobject, then the vtable of the subobject at
+        // `this + adj` in that class's group, then the entry at the
+        // pointer's vtable offset — the function or thunk the vtable holds
+        // (its `this` adjustment applied on top of `adj`, which the caller
+        // adds; a covariant return adjusted when it returns).
+        if (byte_object(recv)) {
+            if (!pm_class)
+                boom("call through a virtual member function pointer on an object "
+                     "that is not of a class type");
+            GuestAddr a = std::get<GuestAddr>(recv.payload);
+            const GuestMemory::VTableRecord& r0 =
+                dynamic_of(a, pm_class, "a call through a virtual member function pointer");
+            const Class* dyn = r0.complete;
+            const std::int64_t at = r0.offset + pm.delta;
+            const ::target::VTableLayout& vt = dyn->abi_vtables;
+            const std::vector<std::uint64_t>& aps = gmem().vtable_group(dyn);
+            const GuestMemory::VTableRecord* rec = nullptr;
+            const ::target::VTable* table = nullptr;
+            for (std::size_t i = 0; i < vt.vtables.size() && i < aps.size(); ++i)
+                if (vt.vtables[i].offset == at) {
+                    rec = gmem().vtable_at(aps[i]);
+                    table = &vt.vtables[i];
+                }
+            const std::uint64_t off = pm.word >> 1;
+            const std::uint64_t es = static_cast<std::uint64_t>(vt.entry_size);
+            if (!rec)
+                boom("call through an invalid pointer to member function: the `"
+                     + std::string(dyn->name) + "` object has no vtable at offset "
+                     + std::to_string(at) + " (its adjustment names no polymorphic "
+                     "subobject)");
+            if (es == 0 || off % es != 0 || off / es >= rec->entries.size())
+                boom("call through an invalid pointer to member function: vtable "
+                     "offset " + std::to_string(off) + " names no slot of the "
+                     "vtable of the `" + std::string(dyn->name) + "` object at offset "
+                     + std::to_string(at) + " (" + std::to_string(rec->entries.size())
+                     + " slots of " + std::to_string(es) + " bytes)");
+            // The slot's kind is the ABI's (a destructor's entry with no
+            // adjustment is the destructor's own address, no thunk record).
+            if (table && off / es < table->functions.size()
+                && table->functions[off / es].kind != ::target::VTableEntry::Kind::Function)
+                boom("call through an invalid pointer to member function: vtable "
+                     "offset " + std::to_string(off) + " names a destructor's slot");
+            VEntry e = virtual_entry(*rec, off, "call through a pointer to member function");
+            a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(e.this_adjustment));
+            recv.payload = a;
+            push_return_adjustment(e.return_adjustment, call_type);
+            return e.fn;
+        }
         cellify_this(recv);   // #2300 T7a — an overlay receiver
         Value* const* pp = std::get_if<Value*>(&recv.payload);
         if (!pp || !*pp) {
             if (is_gptr(recv))
                 boom("internal: a call through a virtual member function pointer "
-                     "on an object in bytes (a polymorphic class is a host cell "
-                     "until #2300 T7d-2)");
+                     "on a byte address that names no host cell (#2300 T7d-2b: "
+                     "only a class with a virtual base is a cell)");
             boom("call through a pointer to member function on a null object pointer");
         }
         Class* dyn = dynamic_class_of(*pp);
@@ -6019,8 +6301,14 @@ private:
     // a byte class (#2300 T7c): then `this` is the address.
     void cellify_this(Value& tv) {
         if (!is_gptr(tv)) return;
-        if (byte_repr(pointee_of(tv.type))) return;
         TypePtr pe = pointee_of(tv.type);
+        // #2300 T7d-2b — a byte class's pointer is a byte object's, unless
+        // it points INTO a host cell placed in byte storage: a base of a
+        // virtual-base class (a cell until T7d-3) reached through it.
+        if (byte_repr(pe)) {
+            std::uint64_t in = 0;
+            if (!gmem().overlay_containing(std::get<GuestAddr>(tv.payload), in)) return;
+        }
         std::int64_t in = 0;
         Value* cell = overlay_cell(std::get<GuestAddr>(tv.payload), pe, &in);
         Value out;
@@ -6125,6 +6413,19 @@ private:
     // Store the class value `v` into the object of class type `t` at `g`:
     // its first `len` bytes (`data_size`: a base subobject's tail padding
     // may hold a derived member).
+    // #2300 T7d-2b — does an object of class `c` carry a vptr in its
+    // bytes (its own, a base's, or a member's / array element's)?
+    static bool carries_vptr(const Class* c, int depth = 0) {
+        if (!c || depth > 64) return false;
+        if (c->layout.record.valid && c->layout.record.vptr_offset >= 0) return true;
+        for (const Field& f : c->fields) {
+            TypePtr ft = f.type;
+            while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+            if (ft && ft->kind == TypeKind::Struct && carries_vptr(ft->class_def, depth + 1))
+                return true;
+        }
+        return false;
+    }
     void store_class(TypePtr t, GuestAddr g, const Value& v, std::uint64_t len) {
         const FailFn& fail = boom_fail();
         if (v.type && v.type->kind == TypeKind::Reference) {
@@ -6133,6 +6434,21 @@ private:
                 boom("class store from a null reference");
             store_class(t, g, load_from(rp, nullptr), len);
             return;
+        }
+        // #2300 T7d-2b (Q8 a) — only a constructor's `InitVPtrs` and memcpy /
+        // memmove write a vptr. A class store of an object that carries one
+        // would write the SOURCE's vptr (a slicing copy dispatching to the
+        // derived class, a relocated object whose pointers stay behind):
+        // every such object is constructed by a constructor call since
+        // T7d-2a, so a store here is a path the lowering missed — loud. The
+        // one store allowed is an object built in place onto itself.
+        if (t && t->kind == TypeKind::Struct && carries_vptr(t->class_def)) {
+            const ObjectImage* img = get_image_if(&v.payload);
+            if (!(img && img->built_at && img->built_at == g.addr))
+                boom("internal: a class store of a `" + render_type_or_unknown(t)
+                     + "` object, which carries a vptr: only its constructors "
+                       "(InitVPtrs) and memcpy / memmove write one (#2300 T7d-2b, "
+                       "Q8 a)");
         }
         // A DERIVED class value stored into a base object: the base
         // subobject is what is copied ([class.copy.assign], slicing).
@@ -7397,6 +7713,66 @@ private:
                     // subobject pointer already points at the whole
                     // object in the tagged-value model.
                     const IrNode& dn = *c.node;
+                    // #2300 T7d-2b — a byte object: [expr.dynamic.cast]/7-8
+                    // over its layout. The most-derived object is at
+                    // offset-to-top from the operand; `void*` is it; else
+                    // the unique T the source is a public base of (a
+                    // downcast), else the unique public T of the complete
+                    // object when the source is a public base of it (a
+                    // cross cast).
+                    if (byte_object(reg_)) {
+                        const Class* src = dn.children.empty() || !dn.children[0]
+                                               ? nullptr
+                                               : pointee_class_of(dn.children[0]->type);
+                        GuestAddr g = std::get<GuestAddr>(reg_.payload);
+                        const GuestMemory::VTableRecord& r = dynamic_of(g, src, "dynamic_cast");
+                        GuestAddr most = g;
+                        most.addr = wrap_addr(g.addr - static_cast<std::uint64_t>(r.offset));
+                        const Class* tgt = dn.class_ref;
+                        std::int64_t found = -1;
+                        if (!tgt) {
+                            found = 0;
+                        } else {
+                            std::vector<SubObj> ts;
+                            subobjects_of(r.complete, tgt, 0, true, ts);
+                            int down = 0;
+                            std::int64_t down_at = -1;
+                            for (const SubObj& t : ts) {
+                                std::vector<SubObj> ss;
+                                subobjects_of(tgt, src, t.off, true, ss);
+                                for (const SubObj& s : ss)
+                                    if (s.pub && s.off == r.offset) { ++down; down_at = t.off; break; }
+                            }
+                            if (down == 1) {
+                                found = down_at;
+                            } else {
+                                std::vector<SubObj> sc;
+                                subobjects_of(r.complete, src, 0, true, sc);
+                                bool src_pub = false;
+                                for (const SubObj& s : sc)
+                                    if (s.off == r.offset && s.pub) src_pub = true;
+                                if (src_pub && ts.size() == 1 && ts[0].pub) found = ts[0].off;
+                            }
+                        }
+                        if (found < 0) {
+                            if (dn.int_value == 1) {
+                                const IrNode* thr = dn.children.size() >= 2
+                                                        ? dn.children[1].get() : nullptr;
+                                if (!thr) boom("dynamic_cast to reference failed "
+                                               "(std::bad_cast)");
+                                push(ev(thr));
+                                break;
+                            }
+                            Value nv; nv.type = dn.type;
+                            nv.payload = static_cast<Value*>(nullptr);
+                            reg_ = nv;
+                            break;
+                        }
+                        GuestAddr out = most;
+                        out.addr = wrap_addr(most.addr + static_cast<std::uint64_t>(found));
+                        reg_ = gptr_val(dn.type, out);
+                        break;
+                    }
                     auto* pp = std::get_if<Value*>(&reg_.payload);
                     Value* ptr = pp ? *pp
                                : is_gptr(reg_) ? cell_target(reg_, nullptr)
@@ -7431,12 +7807,9 @@ private:
                         const IrNode* thr = dn.children.size() >= 2
                                                 ? dn.children[1].get()
                                                 : nullptr;
-                        if (thr && thr->type) {
-                            uw_ = Unwind{Unwind::Throw,
-                                         default_value(thr->type),
-                                         {}, thr->type};
-                            unwinding_ = true;
-                            ++uncaught_count_;
+                        // #2300 T7d-2b — the constructed `throw bad_cast()`.
+                        if (thr) {
+                            push(ev(thr));
                             break;
                         }
                         // <typeinfo> absent: no bad_cast class exists
@@ -7458,16 +7831,31 @@ private:
                     // std::bad_typeid ([expr.typeid]/3) — loud abort
                     // until #568's throw machinery is std-complete.
                     const IrNode& dn = *c.node;
-                    auto* pp = std::get_if<Value*>(&reg_.payload);
-                    Value* ptr = pp ? *pp
-                               : is_gptr(reg_) ? cell_target(reg_, nullptr)
-                                               : nullptr;
-                    if (!ptr) boom("typeid of null glvalue (std::bad_typeid)");
-                    Class* dyn = dynamic_class_of(ptr);
+                    // #2300 T7d-2b — [expr.typeid]/3: `typeid(*p)` of a null
+                    // `p` throws the constructed std::bad_typeid the
+                    // lowering attached; any other null glvalue traps.
+                    auto* np = std::get_if<Value*>(&reg_.payload);
+                    if (np && !*np) {
+                        if (dn.children.size() >= 2 && dn.children[1]) {
+                            push(ev(dn.children[1].get()));
+                            break;
+                        }
+                        boom("typeid of null glvalue (std::bad_typeid)");
+                    }
+                    const Class* dyn = nullptr;
+                    if (byte_object(reg_)) {
+                        const Class* sc = dn.children.empty() || !dn.children[0]
+                                              ? nullptr
+                                              : pointee_class_of(dn.children[0]->type);
+                        dyn = dynamic_of(std::get<GuestAddr>(reg_.payload), sc,
+                                         "typeid").complete;
+                    } else {
+                        Value* cell = np ? *np
+                                    : is_gptr(reg_) ? cell_target(reg_, nullptr) : nullptr;
+                        dyn = dynamic_class_of(cell);
+                    }
                     if (!dyn) boom("typeid: receiver isn't a class object");
-                    Value v; v.type = dn.type;
-                    v.payload = typeinfo_cell(dyn->name, dn);
-                    reg_ = v;
+                    reg_ = gptr_val(dn.type, rtti_object(dyn->name, dn.class_ref));
                     break;
                 }
                 case Ctrl::KLToR: {
@@ -7847,6 +8235,14 @@ private:
                     // placement's lent temp (#2097) in the storage.
                     if (Place bp; !c.place.slot && var_bytes(c.node->var_ref, bp)) {
                         reg_ = load_from(bp, nullptr);   // #2300 T7c
+                        // #2300 T7d-2b — the image names the object the
+                        // constructor built (`ObjectImage::built_at`): an
+                        // object carrying a vptr may only become that same
+                        // object (Q8, `store_class`), never a copy of it.
+                        if (ObjectImage* img = get_image_if(&reg_.payload))
+                            if (reg_.type && reg_.type->kind == TypeKind::Struct
+                                && carries_vptr(reg_.type->class_def))
+                                img->built_at = bp.gaddr().addr;
                     } else if (c.place.slot) {
                         reg_ = *c.place.slot;
                     } else if (c.node->var_ref->is_thread_local
@@ -8231,11 +8627,29 @@ private:
                         // and every pointer into them is dangling from
                         // here on (a later access traps as a use after
                         // free). Scalars have no destructor.
-                        const GuestAddr g = std::get<GuestAddr>(reg_.payload);
+                        GuestAddr g = std::get<GuestAddr>(reg_.payload);
                         TypePtr pt = c.node && !c.node->children.empty()
                                          ? c.node->children[0]->type : nullptr;
                         while (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
                         TypePtr pe = pt && pt->kind == TypeKind::Pointer ? pt->pointee : nullptr;
+                        // #2300 T7d-2b — [expr.delete]/3: through a base with
+                        // a VIRTUAL destructor the object deleted is the
+                        // most-derived one its vptr names (the deleting
+                        // destructor of the dynamic class, Itanium 2.5.2),
+                        // at offset-to-top from the operand; the class-scope
+                        // `operator delete` is looked up in that class
+                        // ([class.free]/4). Everything below then treats it
+                        // as a delete of the dynamic class at its own address.
+                        if (!c.flag && pe && pe->kind == TypeKind::Struct && pe->class_def
+                            && byte_repr(pe) && has_virtual_destructor(pe->class_def)
+                            && byte_object(reg_)) {
+                            const GuestMemory::VTableRecord& r =
+                                dynamic_of(g, pe->class_def, "delete");
+                            if (r.complete != pe->class_def || r.offset != 0) {
+                                g.addr = wrap_addr(g.addr - static_cast<std::uint64_t>(r.offset));
+                                pe = struct_type_of(const_cast<Class*>(r.complete));
+                            }
+                        }
                         if (pe && pe->kind == TypeKind::Struct && byte_repr(pe)) {
                             // #2300 T7c — an object of a byte class. A
                             // class-scope `operator delete` ([class.free]/4)
@@ -8793,6 +9207,37 @@ private:
                 case Ctrl::KVCallThis: {
                     // reg_ = receiver pointer; resolve the dynamic override.
                     const IrNode& vn = *c.node;
+                    // #2300 T7d-2b — a byte object: the entry at the callee's
+                    // ABI slot of the vtable the receiver's vptr names
+                    // (Q2 a). base_adjust converted the receiver to the
+                    // callee's class (its `this` parameter).
+                    if (byte_object(reg_) && vn.callee && vn.callee->owning_class) {
+                        const Function* callee = vn.callee;
+                        const std::string what = "a virtual call" + vcall_target(vn);
+                        GuestAddr at = std::get<GuestAddr>(reg_.payload);
+                        const GuestMemory::VTableRecord& r =
+                            dynamic_of(at, callee->owning_class, what);
+                        const std::int64_t off = virtual_member_offset(callee);
+                        if (off < 0)
+                            boom("internal: " + what + ": the callee has no vtable slot");
+                        VEntry e = virtual_entry(r, static_cast<std::uint64_t>(off), what);
+                        if (!e.fn->body) boom("pure virtual function called");
+                        at.addr = wrap_addr(at.addr + static_cast<std::uint64_t>(e.this_adjustment));
+                        Value this_v = gptr_val(e.fn->params.empty() || !e.fn->params[0]
+                                                    ? reg_.type : e.fn->params[0]->type,
+                                                at);
+                        push_return_adjustment(e.return_adjustment, vn.type);
+                        if (construct_arg_count(vn) <= 1) {
+                            if (!result_lends_.empty()) arm_result_lend(vn);
+                            enter_function(*e.fn, {this_v});
+                        } else {
+                            Ctrl k = mk(Ctrl::KVCallArg); k.node = &vn;
+                            k.callee = e.fn; k.idx = 1; k.held = this_v;
+                            push(std::move(k));
+                            push(ev(construct_arg(vn, 1)));
+                        }
+                        break;
+                    }
                     cellify_this(reg_);   // #2300 T7a — an overlay receiver
                     auto* pp = std::get_if<Value*>(&reg_.payload);
                     Value* recv = pp ? *pp : nullptr;
@@ -9185,6 +9630,26 @@ private:
                                                 true, fail);
                         gmem().zero_uninit(reg_place_.gaddr(),
                                            gmem().data_size(reg_place_.btype()), fail);
+                    }
+                    break;
+                case Ctrl::KInitVPtrs:
+                    // A byte object gets its vptrs; a host cell carries its
+                    // dynamic type in `Value::type` / `this_cls` (the
+                    // virtual-base classes until T7d-3, and a polymorphic
+                    // base subobject of one): nothing to write.
+                    if (byte_object(reg_))
+                        init_vptrs(std::get<GuestAddr>(reg_.payload), c.node->class_ref);
+                    break;
+                case Ctrl::KRetAdjust:
+                    // A thunk's covariant return (Itanium 2.5.3): the
+                    // overrider's pointer / reference moved to the slot's
+                    // return class. A null pointer stays null.
+                    if (is_gptr(reg_)) {
+                        GuestAddr g = std::get<GuestAddr>(reg_.payload);
+                        g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(
+                                                        to_wide(c.held).lo));
+                        reg_.payload = g;
+                        if (c.type) reg_.type = c.type;
                     }
                     break;
                 case Ctrl::KEndLifetime:
@@ -10149,7 +10614,7 @@ private:
             if (const MemberPtr* pm = std::get_if<MemberPtr>(&c.held.payload)) {
                 if (pm->word & 1)   // #2300 T7d-1 — the Virtual form
                     c.callee = virtual_member_callee(
-                        *pm, c.node->children[0]->type->member_of, reg_);
+                        *pm, c.node->children[0]->type->member_of, reg_, c.node->type);
                 // #2300 T7c-2a — `this` of a call through a pointer to
                 // member function is the object's address plus the
                 // pointer's adjustment (Itanium `adj`: the base subobject
@@ -10609,10 +11074,10 @@ private:
             // object) — the difference is WHEN, and that the storage
             // build skipped it (`Class::nsdmi_ctor_owned`).
             case IrKind::InitVPtrs:
-                // #2300 T7d-2b stage 1 — no object of a class with a vptr is
-                // in bytes yet: a host cell carries its dynamic type in its
-                // `Value::type` / `this_cls`. The byte stores come with the
-                // predicate (stage 2).
+                // #2300 T7d-2b — [class.cdtor]/4's vptr stores (ir.h).
+                if (n.children.empty() || !n.children[0] || !n.class_ref) break;
+                push(mk_node(Ctrl::KInitVPtrs, &n));
+                push(ev(n.children[0].get()));
                 break;
             case IrKind::ZeroFill: {
                 // #2300 T7c — value-initialisation's zero step (ir.h).
@@ -10867,9 +11332,8 @@ private:
             case IrKind::TypeId: {
                 if (n.int_value != 1) {
                     // Static form: identity spelled at lowering.
-                    Value v; v.type = n.type;
-                    v.payload = typeinfo_cell(n.text, n);
-                    reg_ = v; return;
+                    reg_ = gptr_val(n.type, rtti_object(n.text, n.class_ref));
+                    return;
                 }
                 Ctrl k = mk(Ctrl::KTypeId); k.node = &n;
                 push(std::move(k));

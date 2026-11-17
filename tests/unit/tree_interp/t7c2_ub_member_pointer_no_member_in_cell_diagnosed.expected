@@ -1,2 +1,2 @@
-cpplet: cps-interp: access through an invalid pointer to member: no member of type `int` at offset 3 of S (at 15:12)
+cpplet: cps-interp: access through an invalid pointer to member: no member of type `int` at offset 3 of S (at 19:12)
   #0 main called from <entry>

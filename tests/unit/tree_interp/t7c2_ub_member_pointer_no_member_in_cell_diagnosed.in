@@ -6,7 +6,11 @@
 // member of type `int` at offset 3" instead of reading some other member.
 #include <cstddef>
 #include <cstring>
-struct S { int a = 1; int b = 2; virtual ~S() {} };
+// #2300 T7d-2b — a class with a VIRTUAL base stays a host cell until
+// T7d-3 (every other polymorphic class is bytes since T7d-2b), so the
+// class below has one: this test pins the cell path that still serves it.
+struct V0 {};
+struct S : virtual V0 { int a = 1; int b = 2; virtual ~S() {} };
 int main() {
     S s;
     int S::* p = &S::a;

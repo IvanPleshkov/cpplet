@@ -1,0 +1,20 @@
+// #2300 T7d-2b (#2453) — UNDEFINED: a `B1*` that does not point to a `B1`
+// (it points to the `B2` subobject of a `DD`), used for a virtual call. The
+// vptr there names B2-in-DD's vtable, whose subobject class is not `B1` and
+// does not have `B1` on its primary chain: the storage holds another type
+// ([basic.lval]/11), and the call traps. The byte twin of
+// t7d1_ub_placed_object_wrong_base_diagnosed (a cell pin since T7d-2b).
+#include <new>
+struct A { virtual int f() { return 1; } long a = 0; };
+struct B1 : A { int f() override { return 5; } };
+struct B2 : A { long pad = 0; };
+struct DD : B1, B2 {};
+int main() {
+    alignas(DD) unsigned char buf[sizeof(DD)];
+    DD* pd = new (buf) DD;
+    void* v = static_cast<B2*>(pd);
+    B1* wrong = static_cast<B1*>(v);
+    int r = wrong->f();
+    pd->~DD();
+    return r == 5 ? 50 : 51;
+}

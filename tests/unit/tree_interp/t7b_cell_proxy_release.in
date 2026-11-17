@@ -14,7 +14,11 @@ extern "C" unsigned long __cpplet_debug_cell_proxies();
 
 // #2300 T7c-2c — a class still held as cells (polymorphic, until T7d); a
 // pointer to any other class is a byte address and owns no proxy.
-struct S { int v; S(int x) : v(x) {} virtual ~S() {} };
+// #2300 T7d-2b — a class with a VIRTUAL base stays a host cell until
+// T7d-3 (every other polymorphic class is bytes since T7d-2b), so the
+// class below has one: this test pins the cell path that still serves it.
+struct V0 {};
+struct S : virtual V0 { int v; S(int x) : v(x) {} virtual ~S() {} };
 
 static int churn(S* s) {
     S* local = s;                    // a frame slot: one entry

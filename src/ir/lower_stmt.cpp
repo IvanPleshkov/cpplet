@@ -3479,6 +3479,24 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     return frame.close_around(std::move(out), n);
 }
 
+IrNodePtr Lowerer::throw_default_constructed(Class* cls, const Node& src) {
+    if (!cls) return nullptr;
+    auto list = std::make_unique<Node>();
+    list->kind = NodeKind::InitList;
+    list->start_loc = src.start_loc;
+    list->end_loc = src.end_loc;
+    const Node& synth = own_synth_node(std::move(list));
+    TypePtr t = module_->types.struct_of(cls);
+    IrNodePtr raw = lower_class_construct(synth, cls, t);
+    if (!raw || raw->kind == IrKind::Placeholder) return nullptr;
+    auto out = make_node(IrKind::Throw, src);
+    out->type = t;
+    out->class_ref = cls;
+    out->children.push_back(own_throw_object(std::move(raw), t, src,
+                                             InitCategory::AsWritten));
+    return out;
+}
+
 IrNodePtr Lowerer::lower_throw(const Node& n) {
     auto out = make_node(IrKind::Throw, n);
     if (!n.children.empty() && n.children[0]) {

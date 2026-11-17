@@ -1,0 +1,28 @@
+// #2300 T7d-2b — slicing never moves a vptr (Q8 a; p06): `B b = d`, a
+// `B` parameter initialised from a `D`, and `b = d` (B's copy assignment)
+// copy the B part of `d`, while `b`'s vptr stays B's — only a constructor
+// writes a vptr (InitVPtrs). The members are copied; the dispatch is B's.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <cstring>
+
+struct B { virtual int who() const { return 1; } int v = 0; };
+struct D : B { int who() const override { return 2; } int extra = 5; };
+
+static int by_value(B b) { return b.who() * 10 + b.v; }
+
+int main() {
+    D d;
+    d.v = 7;
+    B b = d;                                    // copy-construction slices
+    if (b.who() != 1 || b.v != 7) return 50;
+    if (by_value(d) != 17) return 51;           // a by-value parameter too
+    B c;
+    c = d;                                      // copy assignment slices
+    if (c.who() != 1 || c.v != 7) return 52;
+    B complete;
+    if (std::memcmp(&b, &complete, sizeof(void*)) != 0) return 53;   // B's vptr
+    if (std::memcmp(&c, &complete, sizeof(void*)) != 0) return 54;
+    B& rb = d;
+    if (rb.who() != 2) return 55;               // the object itself is still a D
+    return 42;
+}

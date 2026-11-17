@@ -1,0 +1,46 @@
+// #2300 T7d-2b — a polymorphic exception object in bytes (p04): built in
+// place by its constructor, so `this` in the constructor is the address a
+// handler binds; its dynamic type is the thrown expression's STATIC type
+// ([except.throw]/3: `throw r` with `r` a `B&` to a `D` throws a `B`, whose
+// vptr is B's); a handler of a base class binds the base subobject and
+// dispatches to the object's overrider. In the cell model the caught object
+// was not the one the constructor built (p04 read 50).
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+static const void* built = nullptr;
+struct B {
+    B() { built = this; }
+    B(const B&) { built = this; }
+    virtual int who() const { return 1; }
+    virtual ~B() {}
+};
+struct D : B {
+    D() {}
+    D(const D& o) : B(o) {}
+    int who() const override { return 2; }
+};
+struct Pad { virtual ~Pad() {} long p = 0; };
+struct M : Pad, B { int who() const override { return 3; } };   // B at a non-zero offset
+
+int main() {
+    try { throw D(); }
+    catch (const B& b) {
+        if (static_cast<const void*>(&b) != built) return 50;   // the object built
+        if (b.who() != 2) return 51;
+    }
+    D d;
+    B& r = d;
+    try { throw r; }                                          // a B, sliced
+    catch (const B& b) {
+        if (b.who() != 1) return 52;
+        if (static_cast<const void*>(&b) != built) return 53;
+    }
+    try { throw M(); }
+    catch (const B& b) {                                      // the B-in-M subobject
+        if (b.who() != 3) return 54;
+    }
+    try { throw d; }                                          // an lvalue of the derived type
+    catch (const D& x) {
+        if (x.who() != 2 || static_cast<const void*>(&x) != built) return 55;
+    }
+    return 42;
+}
