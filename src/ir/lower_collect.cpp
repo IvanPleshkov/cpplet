@@ -1224,6 +1224,21 @@ bool return_needs_adjustment(const ::target::Target& tg, const Function* base,
     return true;
 }
 
+// #2300 T7d-3 — may `a` and `b` share a vcall offset (Itanium 2.5.2;
+// clang's `MethodsCanShareVCallOffset`)? Two destructors always; else the
+// same name, parameter types and qualifiers — `matches_override` without
+// its return-type rule, since the two need not override each other.
+bool same_virtual_signature(const Function* a, const Function* b) {
+    if (a->is_destructor || b->is_destructor) return a->is_destructor && b->is_destructor;
+    if (a->name != b->name || a->is_const_method != b->is_const_method
+        || a->ref_qualifier != b->ref_qualifier || a->params.size() != b->params.size())
+        return false;
+    for (std::size_t i = 1; i < a->params.size(); ++i)
+        if (!a->params[i] || !b->params[i] || a->params[i]->type != b->params[i]->type)
+            return false;
+    return true;
+}
+
 void collect_ancestors(Class* cls, std::vector<Class*>& out) {
     for (Class* b : cls->bases) {
         if (!b || std::find(out.begin(), out.end(), b) != out.end()) continue;
@@ -1241,6 +1256,20 @@ void collect_ancestors(Class* cls, std::vector<Class*>& out) {
 // a base's set exists when a derived class names it.
 void Lowerer::build_abi_vtables() {
     const ::target::Target& tg = module_->target;
+    // #2300 T7d-3 — the signature ids (`VirtualFunctionShape::signature`):
+    // one per class of `same_virtual_signature`, by name.
+    std::unordered_map<std::string_view, std::vector<std::pair<const Function*, std::uint32_t>>>
+        sigs;
+    std::uint32_t next_sig = 1;
+    const std::uint32_t dtor_sig = next_sig++;
+    auto signature_of = [&](const Function* m) -> std::uint32_t {
+        if (m->is_destructor) return dtor_sig;
+        auto& v = sigs[m->name];
+        for (const auto& [f, id] : v)
+            if (same_virtual_signature(f, m)) return id;
+        v.emplace_back(m, next_sig);
+        return next_sig++;
+    };
     for (Class* cls : bases_first_order(module_->classes)) {
         if (!cls || cls->abi_virtuals_built) continue;
         cls->abi_virtuals_built = true;
@@ -1261,6 +1290,7 @@ void Lowerer::build_abi_vtables() {
             if (!m || m->owning_class != cls || !m->is_virtual) continue;
             ::target::VirtualFunctionShape fs;
             fs.is_destructor = m->is_destructor;
+            fs.signature = signature_of(m);
             for (Class* a : ancestors) {
                 for (std::size_t i = 0; i < a->abi_virtual_fns.size(); ++i) {
                     Function* f = a->abi_virtual_fns[i];

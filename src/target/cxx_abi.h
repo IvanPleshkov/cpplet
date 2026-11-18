@@ -244,6 +244,14 @@ inline bool operator==(const VirtualFunctionRef& a, const VirtualFunctionRef& b)
 }
 struct VirtualFunctionShape {
     bool is_destructor = false;
+    // #2300 T7d-3 — the function's SIGNATURE, as an id the caller assigns:
+    // equal for two functions with the same name, parameter-type-list and
+    // qualifiers ([class.virtual]/2 without the return type), and one id
+    // for every destructor. Itanium 2.5.2 gives a virtual base's vtable
+    // ONE vcall offset per signature (clang's `MethodsCanShareVCallOffset`:
+    // two functions of one virtual base may share it with no override
+    // between them).
+    std::uint32_t signature = 0;
     // Every virtual function of a (direct or indirect) BASE class this one
     // overrides ([class.virtual]/2 — the caller lists them all, the ABI
     // closes nothing), each with whether the override's return type
@@ -255,8 +263,8 @@ struct VirtualFunctionShape {
         // #2300 T7d-2b — the adjustment itself, when `return_adjustment`:
         // the offset of the overridden function's return class within the
         // override's (the caller's layout answers it), or `return_virtual`
-        // when the path crosses a virtual base (a run-time vbase offset,
-        // T7d-3).
+        // when the path crosses a virtual base (a vbase offset read from
+        // the returned object at run time — the caller converts it, T7d-3).
         std::int64_t return_offset = 0;
         bool return_virtual = false;
     };
@@ -283,9 +291,17 @@ struct VirtualSet {
 // overrider itself (Itanium 2.5.3): `this_adjustment` bytes added to the
 // vtable's subobject address to reach the overrider's class subobject, and
 // `return_adjustment` bytes added to a covariant pointer / reference the
-// overrider returns, to reach the slot's return class (zero: none). A
-// `*_virtual` adjustment crosses a virtual base — a vcall / vbase offset
-// read at run time, which T7d-3 adds; its consumer refuses it loudly.
+// overrider returns, to reach the slot's return class (zero: none).
+//
+// #2300 T7d-3 — a `this` adjustment that crosses a virtual base
+// (`this_adjustment_virtual`) is Itanium's virtual thunk: first the
+// NON-VIRTUAL `this_adjustment` (to the virtual base `this_vbase`, the
+// last one on the path from the overrider to the vtable's subobject), then
+// the vcall offset read from that virtual base's vtable at
+// `this_vcall_offset` bytes from its address point. A return adjustment
+// that crosses one (`return_adjustment_virtual`) is a derived-to-base
+// conversion of the returned pointer the caller runs (a vbase offset read
+// from the returned object); `return_adjustment` is then unused.
 struct VTableEntry {
     enum class Kind : std::uint8_t { Function, CompleteDtor, DeletingDtor };
     Kind kind = Kind::Function;
@@ -293,6 +309,8 @@ struct VTableEntry {
     VirtualFunctionRef overrider;
     std::int64_t this_adjustment = 0;
     bool this_adjustment_virtual = false;
+    const RecordShape* this_vbase = nullptr;
+    std::int64_t this_vcall_offset = 0;
     std::int64_t return_adjustment = 0;
     bool return_adjustment_virtual = false;
 };
@@ -301,19 +319,36 @@ struct VTableEntry {
 // as `record`'s primary vtable. `address_point`: where a vptr points, in
 // bytes from the start of the group; function entry k sits at
 // `address_point + k * entry_size`.
+//
+// #2300 T7d-3 — `offsets`: the vcall- and vbase-offset components
+// (Itanium 2.5.2), the k-th at `address_point - (k + 3) * entry_size`
+// (below offset-to-top and the RTTI pointer), in the ABI's order: the
+// primary base's nearest the address point. A vbase offset is the virtual
+// base's offset from this vtable's subobject; a vcall offset (only in the
+// vtable of a virtual base or of what shares one) the offset from that
+// virtual base to the final overrider's subobject. In a CONSTRUCTION
+// group (`construction_vtable_layout`) `offset` is from the base under
+// construction, and the components are the complete class's.
 struct VTable {
     const RecordShape* record = nullptr;
     std::int64_t offset = 0;
     bool in_virtual_base = false;
     std::int64_t address_point = 0;
     std::vector<VTableEntry> functions;
+    std::vector<std::int64_t> offsets;
+};
+// #2300 T7d-3 — where the vbase offset of one virtual base sits, in bytes
+// from the address point of any vtable that serves the class (the same in
+// all of them: a base's components keep their places in its derived
+// classes' vtables).
+struct VBaseOffsetPosition {
+    const RecordShape* vbase = nullptr;
+    std::int64_t position = 0;
 };
 // The vtable GROUP of a class (Itanium 2.5): the primary vtable first,
 // then the secondary vtables. `entry_size` is the size of a function
-// entry; `size` the group's bytes. NOT YET: the vcall- and vbase-offset
-// components of a class with virtual bases and its construction vtables
-// (T7d-3, with their consumer) — they sit in front of an address point,
-// so the function entries' offsets from it are exact already.
+// entry; `size` the group's bytes, the vcall- and vbase-offset components
+// included (T7d-3).
 struct TypeInfoModel {
     bool valid = false;
     std::int64_t size = -1;
@@ -333,6 +368,9 @@ struct VTableLayout {
     // in the nearest class of the primary chain, when no return adjustment
     // is needed, else its own new slot — clang's `getMethodVTableIndex`).
     std::vector<std::int64_t> method_offsets;
+    // #2300 T7d-3 — the class's every virtual base (direct or indirect)
+    // with the position of its vbase offset.
+    std::vector<VBaseOffsetPosition> vbase_offsets;
 };
 
 class CXXABI {
@@ -413,6 +451,21 @@ public:
                                        const RecordLayout& layout,
                                        const VirtualSet& virtuals) const = 0;
 
+    // #2300 T7d-3 — the CONSTRUCTION vtable group of the base subobject of
+    // class `base` at `base_offset` in a complete object of the class
+    // `shape` / `layout` / `virtuals` describe (Itanium 2.6.2, "B-in-C"):
+    // what the vptrs of that base's subobjects hold while its constructor
+    // or destructor runs ([class.cdtor]/4) — the base's own final
+    // overriders, offsets to top from the base, and the vbase and vcall
+    // offsets of the complete class's layout. The vtables are the base's
+    // group's, in its order. Not valid when no dynamic subobject of class
+    // `base` sits at `base_offset`.
+    virtual VTableLayout construction_vtable_layout(const RecordShape& shape,
+                                                    const RecordLayout& layout,
+                                                    const VirtualSet& virtuals,
+                                                    const RecordShape* base,
+                                                    std::int64_t base_offset) const = 0;
+
     // #2300 T7d-2b — the layout of a `std::type_info` object, the RTTI
     // object `typeid` yields (docs/design/interp-byte-heap.md Q5 a): the
     // ABI's, which the standard library's declaration must match (the
@@ -442,6 +495,11 @@ public:
     ArrayCookie array_cookie(const ArrayCookieFacts& facts) const override;
     VTableLayout vtable_layout(const RecordShape& shape, const RecordLayout& layout,
                                const VirtualSet& virtuals) const override;
+    VTableLayout construction_vtable_layout(const RecordShape& shape,
+                                            const RecordLayout& layout,
+                                            const VirtualSet& virtuals,
+                                            const RecordShape* base,
+                                            std::int64_t base_offset) const override;
     TypeInfoModel type_info_model() const override;
 
 private:
