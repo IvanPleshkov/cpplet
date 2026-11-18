@@ -4036,6 +4036,92 @@ census is the evidence. *Risk:* a cell producer the census missed is now a
 host crash path — every removed entry point becomes an internal error
 first, and the gate runs with those errors armed.
 
+**T7d-4 plan refresh (2026-11-18, at 0eba08f7 = main 7874a3fd + the T7d-3
+review-r2 follow-up, before any deletion).** The T7d-4 paragraph above
+stands; this records the census it asks for, which does NOT read 0 yet,
+and the work that makes it 0 before the bridges go.
+
+- *The census* (a probe build never landed: `run/local/2300-t7d4/
+  census_patch.py`; `CPPLET_DBG_CELLCLASS=1` counts every
+  `default_value` of a class type that is not byte-representable — a
+  would-be cell OBJECT — every `overlay_install` and every `cell_proxy`,
+  and separately the `default_value`s of byte classes, which are register
+  values for T7e). Run with `--execute` over every unit behavioural test
+  and every std test (`run/local/2300-t7d4/census-{unit,std}.txt`):
+  - unit: 12 of 3469 tests (4 with cell objects, 11 with proxies), std:
+    8 of 1057 (8 and 4) — no overlay anywhere. (One census process was
+    killed for memory while the T7d-3 r2 gates ran beside it; stage 0
+    re-runs the census alone.)
+  - cell objects, five producers:
+    1. `std::array<T, 0>` (std/array declares `T elems[N]`: a zero-length
+       array has no valid layout, so the class is a cell) — std/array
+       basic, comparisons;
+    2. the inline constexpr customisation-point objects of std/ranges
+       (`views::all`, `keys`, `values`, `reverse`, `common`, `as_const`,
+       `as_rvalue`: `inline constexpr __values_fn values{};`) — namespace-
+       scope objects initialised while lowering still runs, when
+       `class_repr` answers "no" for a class whose layout is not final
+       yet (it does not cache that answer); every TU that includes
+       <ranges> (std variant / vector tests, unit
+       `coop_interleave`, `instance_lambda_params`, …);
+    3. `std::__fn_holder<R, closure, …>` (std::function's holder of a
+       lambda) in std/functional function_basic, function_alias_param_
+       types, return_closure_in_function, and unit
+       `il_ctor_elem_vector_of_function` — not reproduced by a plain
+       `std::function<int(int)> f = [](int x){…}`, so a shape-specific
+       producer (to be minimised first);
+    4. `std::__ordered_node<…>` (std/map's node) in three unit tests and
+       `std::aligned_storage::type` in `t7d1_virtual_member_pointer_
+       placed_objects`;
+    5. `std::basic_ostringstream` / `basic_stringbuf` in std/string
+       `conditional_string_and_cstr_arm`.
+  - cell proxies — pointers to the cells above and, in the
+    contract-handler and exception tests (`contract_handler_dispatch`,
+    `t7c_ub_catch_cref_temporary_after_handler_diagnosed`, …), to cells
+    the probe does not name (its proxy key carries no type; stage 0 adds
+    it).
+  - The rungs are not measured yet: they need the probe binary under
+    the rung scripts (~2 h); the first stage runs them.
+- *What that means for the plan.* None of the five is a class with no
+  valid layout in the sense of Q9 except (1), and (1) is a valid program
+  (std::array<T, 0> is required, [array.zero]): refusing any of them
+  would be a false refusal of valid code. So T7d-4 gets a stage 0 that
+  removes the producers, and only then the deletion:
+  0. **Census to 0** (each with a red -> green test that would trap
+     loudly once the bridges are gone):
+     - std/array: a partial specialisation `array<T, 0>` with no element
+       storage ([array.zero]: `begin() == end()`, unique value);
+     - `class_repr` asked before the layout is final: lay out every class
+       before the first constant evaluation that can create an object
+       (or let the predicate compute the layout on demand), so the
+       namespace-scope objects of (2) are bytes from the start;
+     - (3), (4), (5): minimise each, find why its class reaches
+       `default_value` as a non-byte class, fix at the producer;
+     - re-run the census over unit, std and every rung: 0 cell objects,
+       0 overlays, 0 proxies.
+  1. **Every bridge entry point an internal error** (the T7d-4
+     paragraph's risk): `overlay_install`, `cell_proxy`,
+     `encode_cells` / `decode_cells` / `flatten`, `cell_target`,
+     `cellify_this`'s cell arm, `refuse_char_view_of_cell`, the cell arms
+     of the dynamic type (`dynamic_class_of`'s cell arm, `this_obj` /
+     `this_cls`, `whole_object_this`, `resolve_subobject`,
+     `anchored_offset`, `virtual_step_anchor`, `find_subobject_path`,
+     `subobject_slot`, `enter_field_slot`'s remap, `is_vbase_slot`),
+     `typeinfo_cell`, the cell arms of `CoroFrame` / `ExcObject` /
+     `object_field` — and a class with no valid layout refused where its
+     object would be created (Q9). Full gates with them armed.
+  2. **The deletion** of everything stage 1 armed, with
+     `__cpplet_debug_cell_proxies` and the remaining bridge-pinning tests
+     (`t7a_*overlay*` that still pin a cell, `t7d1_*` cell-anchor tests);
+     §1.11 shrinks to the register model T7e removes.
+  3. Docs, gates, mutants (each armed entry: removed -> a test fails).
+- *Defaults.* No user decision is needed: Q9 (a) settles a class with
+  no valid layout, and the census shows that the classes reaching the
+  cell path are valid ones the producers must stop sending there.
+- *Size.* Stage 0 is new work the 2026-11-15 estimate did not include
+  (five producers, one std/ header); stages 1–2 are the −1.5–2.5 K
+  deletion as planned.
+
 *Gates*, every sub-step: the full list at the head of §3, plus callgrind
 (a virtual-dispatch loop, the T7c-2 member-heavy and container-heavy
 guests) and the execute / driver rungs' wall time and RSS side by side
