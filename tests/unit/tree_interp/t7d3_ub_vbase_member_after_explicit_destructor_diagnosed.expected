@@ -1,0 +1,2 @@
+cpplet: cps-interp: read of uninitialised memory: the `int` at offset 24 of a 56-byte frame allocation was never written (near 15:12)
+  #0 main called from <entry>

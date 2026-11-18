@@ -1,0 +1,18 @@
+// #2300 T7d-3 review r1 F1 — a virtual call through the virtual base after
+// the complete object's explicit destructor call: undefined
+// ([basic.life]/7). The complete-object destructor ends the WHOLE object's
+// lifetime, its virtual base included, so V's vptr is uninitialised and
+// the call traps. (Before the review the destructor ended only A's
+// non-virtual part: the call dispatched silently to A::f, 40.) g++
+// returns 7 (the vptr V's destructor left), clang 40.
+// cpplet: an interpreter trap naming the call (exit 1).
+#include <new>
+struct V { int v = 5; virtual int f() { return 7; } virtual ~V() {} };
+struct A : virtual V { int a = 1; int f() override { return 40; } };
+int main() {
+    alignas(A) unsigned char buf[sizeof(A)];
+    A* p = new (buf) A;
+    V* vp = p;
+    p->~A();
+    return vp->f();
+}

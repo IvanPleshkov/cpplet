@@ -1,0 +1,42 @@
+// #2300 T7d-3 review r1 F1 — the Itanium destructor split. A destructor
+// called for a COMPLETE object destroys the object's virtual bases after
+// its own non-virtual part ([class.dtor]/13); called for a base subobject
+// it leaves them to the complete object's. Every call that is not a
+// base-subobject call is a complete-object call: an explicit `p->~A()`,
+// a virtual destructor call through the virtual base (`vr->~V()`), a
+// scope exit, `delete` (also through `unique_ptr<V>`), an array. Before
+// the review the virtual bases were destroyed only at the complete-
+// destruction sites, so an explicit call never destroyed V (vd stayed 0).
+// Storage reused by a placement new after an explicit destructor call.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <new>
+#include <memory>
+int vd = 0, ad = 0, bd = 0;
+struct V { int v = 5; virtual ~V() { ++vd; } };
+struct A : virtual V { int a = 1; ~A() override { ++ad; } };
+struct B : virtual V { ~B() override { ++bd; } };
+struct D : A, B {};   // one V, destroyed once
+int main() {
+    alignas(D) unsigned char buf[sizeof(D)];
+    A* p = new (buf) A;
+    p->~A();
+    if (ad != 1 || vd != 1) return 50;
+    A* r = new (buf) A;                       // the storage reused
+    if (r->v != 5) return 51;
+    V* vr = r;
+    vr->~V();                                 // the complete A's destructor
+    if (vd != 2 || ad != 2) return 52;
+    { A loc; }
+    if (vd != 3 || ad != 3) return 53;
+    D* d = new (buf) D;
+    d->~D();
+    if (vd != 4 || ad != 4 || bd != 1) return 54;   // V once, not per base
+    { std::unique_ptr<V> up(new D); }
+    if (vd != 5 || ad != 5 || bd != 2) return 55;
+    { A arr[3]; }
+    if (vd != 8 || ad != 8) return 56;
+    V* heap = new A;
+    delete heap;
+    if (vd != 9 || ad != 9) return 57;
+    return 42;
+}

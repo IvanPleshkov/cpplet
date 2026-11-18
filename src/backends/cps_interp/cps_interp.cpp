@@ -729,6 +729,9 @@ struct Env {
     // window before those stores. Null: none.
     const Class* cctx_class = nullptr;
     GuestAddr cctx_addr;
+    // #2300 T7d-3 review r1 B0 — this activation registered its object in
+    // `Shared::under_construction` (removed by `pop_activation`).
+    bool registered_construction = false;
     // #2300 T7b — the activation's frame block (docs/design/interp-byte-
     // heap.md §1.6): its byte-representable parameters and locals live
     // there at `Variable::frame_offset`; `vars` holds the rest (class
@@ -966,6 +969,20 @@ struct Shared {
     // #2300 T7d-3 — `Machine::up_path` per (from, to) class pair: the path
     // of a derived -> base conversion is a property of the two classes.
     std::map<std::pair<const Class*, const Class*>, UpPathRec> up_paths;
+    // #2300 T7d-3 review r1 B0 — the objects UNDER CONSTRUCTION, keyed by
+    // address: each complete object with virtual bases whose most-derived
+    // constructor is running (registered at its entry, removed when that
+    // activation ends, normally or by an exception). Before a constructor's
+    // `InitVPtrs` a `this` converted to a virtual base ([class.cdtor]/3) —
+    // wherever the conversion runs, a helper the constructor calls
+    // included — is answered from this table by the object's ADDRESS (no
+    // stack scan): the complete class's layout places the virtual base.
+    struct UnderConstruction {
+        std::uint64_t addr = 0;
+        std::uint64_t size = 0;
+        const Class* cls = nullptr;
+    };
+    std::vector<UnderConstruction> under_construction;
     // Issue #452 — element count of every contiguous block the
     // interpreter hands the guest a pointer into (heap allocations and
     // string-literal cells), keyed by the block's BASE cell. Read only
@@ -1947,6 +1964,15 @@ private:
     // pointer to one of its locals that outlives it is a use after free
     // ([basic.stc.auto]/1, [basic.stc.general]/4).
     void pop_activation() {
+        if (envs_.back().registered_construction) {
+            auto& uc = shared_->under_construction;
+            for (std::size_t i = uc.size(); i > 0; --i)
+                if (uc[i - 1].addr == envs_.back().cctx_addr.addr
+                    && uc[i - 1].cls == envs_.back().cctx_class) {
+                    uc.erase(uc.begin() + static_cast<std::ptrdiff_t>(i - 1));
+                    break;
+                }
+        }
         const GuestAddr f = envs_.back().frame;
         std::vector<std::pair<const Function*, GuestAddr>> aux =
             std::move(envs_.back().aux_frames);
@@ -3078,11 +3104,10 @@ private:
             gmem().store(vt, v, make_int_value(tinfo(), vt, Wide::from_u64(ap)), fail);
         }
     }
-    // #2300 T7d-3 — the bytes a destructor's end of lifetime uninitialises:
-    // a class with virtual bases ends only its NON-VIRTUAL part (`nvsize`);
-    // cpplet destroys each virtual base by its own call at the complete-
-    // destruction site, which ends that one's, and a base subobject's
-    // complete-object layout reaches into other subobjects.
+    // #2300 T7d-3 — the non-virtual part of an object of type `t` (`nvsize`
+    // for a class with virtual bases, else its data size): what a BASE
+    // subobject's end of lifetime and zero step reach — its complete-object
+    // layout would reach into other subobjects.
     std::uint64_t lifetime_size(TypePtr t) {
         if (t && t->kind == TypeKind::Struct && t->class_def
             && !t->class_def->layout.record.vbases.empty()
@@ -3137,9 +3162,10 @@ private:
     // position for `vb` (Itanium 2.5.2). In the window a constructor's
     // `InitVPtrs` has not reached yet ([class.cdtor]/3 allows the
     // conversion once the class's construction has started), the vptr does
-    // not serve `from`: the INNERMOST activation's construction context
-    // answers when its complete object holds a `from` subobject at `a` —
-    // the virtual base's offset is then the complete layout's.
+    // not serve `from`: an object UNDER CONSTRUCTION holding a `from`
+    // subobject at `a` (`Shared::under_construction`, looked up by address
+    // — review r1 B0) answers, the virtual base's offset being its complete
+    // class's layout's. Anything else traps.
     GuestAddr vbase_address(GuestAddr a, const Class* from, const Class* vb,
                             const std::string& what) {
         std::int64_t pos = 0;
@@ -3157,10 +3183,12 @@ private:
                                               vtable_component(*r, pos, what)));
             return out;
         }
-        const Env* e = envs_.empty() ? nullptr : &envs_.back();
-        if (e && e->cctx_class && a.addr - e->cctx_addr.addr < 0x8000000000000000ull) {
-            const Class* cc = e->cctx_class;
-            const std::int64_t off = static_cast<std::int64_t>(a.addr - e->cctx_addr.addr);
+        const auto& uc = shared_->under_construction;
+        for (std::size_t i = uc.size(); i > 0; --i) {
+            const Shared::UnderConstruction& u = uc[i - 1];
+            if (a.addr < u.addr || a.addr - u.addr >= u.size) continue;
+            const Class* cc = u.cls;
+            const std::int64_t off = static_cast<std::int64_t>(a.addr - u.addr);
             std::vector<SubObj> fs;
             subobjects_static(cc, from, fs);
             bool here = false;
@@ -3169,13 +3197,18 @@ private:
             std::int64_t vo = -1;
             for (const ::target::VirtualBaseOffset& v : cc->layout.record.vbases)
                 if (v.record == &vb->layout.shape) vo = v.offset;
-            if (cc == vb) vo = 0;
             if (here && vo >= 0) {
-                GuestAddr out = e->cctx_addr;
-                out.addr = wrap_addr(out.addr + static_cast<std::uint64_t>(vo));
+                GuestAddr out = a;
+                out.addr = wrap_addr(u.addr + static_cast<std::uint64_t>(vo));
                 return out;
             }
         }
+        if (why == 1)
+            boom(what + " on a `" + std::string(from->name) + "` object whose vptr is "
+                 "uninitialised and which is no object under construction (its "
+                 "constructor's pre-vptr window covers only the object it builds): "
+                 "it was never constructed, or its lifetime has ended "
+                 "([basic.life]/6-7, [class.cdtor]/3)");
         (void)dynamic_of(a, from, what);   // the trap, with its message
         boom("internal: " + what + ": no vbase offset");
     }
@@ -5421,6 +5454,29 @@ private:
                 e.this_obj = *t;
                 e.this_cls = fn.owning_class;
             }
+            // #2300 T7d-3 review r1 — the COMPLETE-object destructor of a
+            // class with virtual bases (any call but a base-subobject one)
+            // destroys the virtual bases where a complete object of its
+            // class has them. Entered on an object whose vtable says it is
+            // a base subobject of something larger (`cp->~C()` on the C of a
+            // D), it would destroy bytes of other subobjects: undefined, and
+            // refused before anything runs.
+            if (is_gptr(tv) && fn.is_destructor && most_derived && !cctx_class
+                && !fn.owning_class->layout.record.vbases.empty()
+                && fn.owning_class->layout.record.vptr_offset >= 0) {
+                int why = 0;
+                const GuestMemory::VTableRecord* r =
+                    try_dynamic_of(std::get<GuestAddr>(tv.payload), fn.owning_class, why);
+                if (why == 0 && (r->true_complete != fn.owning_class || r->true_offset != 0))
+                    boom("the destructor of `" + std::string(fn.owning_class->name)
+                         + "` called for a complete object on a `"
+                         + std::string(fn.owning_class->name)
+                         + "` that is a base subobject of a `"
+                         + std::string(r->true_complete ? r->true_complete->name : "?")
+                         + "`: it would destroy that object's virtual bases at a "
+                           "complete `" + std::string(fn.owning_class->name)
+                         + "`'s offsets ([class.dtor]/18, [basic.life]/7)");
+            }
             // #2300 T7d-3 — the construction context (Q4 a).
             if (is_gptr(tv)) {
                 if (cctx_class) {
@@ -5429,6 +5485,18 @@ private:
                 } else if (most_derived) {
                     e.cctx_class = fn.owning_class;
                     e.cctx_addr = std::get<GuestAddr>(tv.payload);
+                    // #2300 T7d-3 review r1 B0 — a complete object with
+                    // virtual bases, under construction from here.
+                    if (fn.is_constructor
+                        && !fn.owning_class->layout.record.vbases.empty()) {
+                        Shared::UnderConstruction u;
+                        u.addr = e.cctx_addr.addr;
+                        u.size = static_cast<std::uint64_t>(type_byte_size(
+                            module_->target, struct_type_of(const_cast<Class*>(fn.owning_class))));
+                        u.cls = fn.owning_class;
+                        shared_->under_construction.push_back(u);
+                        e.registered_construction = true;
+                    }
                 }
             }
         }
@@ -5442,6 +5510,11 @@ private:
             Ctrl end = mk(Ctrl::KEndLifetime);
             end.held = e_this_for_lifetime(fn, e);
             end.type = pointee_of(fn.params[0]->type);
+            // #2300 T7d-3 review r1 F1 — the complete-object destructor
+            // ends the whole object (its virtual bases destroyed inside
+            // it); a base subobject's ends its non-virtual part only.
+            end.idx = static_cast<std::size_t>(most_derived ? gmem().data_size(end.type)
+                                                            : lifetime_size(end.type));
             push(std::move(end));
         }
         envs_.push_back(std::move(e));
@@ -7632,22 +7705,9 @@ private:
                 return;
             }
         };
+        // (#2300 T7d-3 review r1 F1 — the complete-object destructor
+        // destroys the virtual bases itself.)
         run_dtor(cls, g, false);
-        // #2300 T7d-3 — the complete object's virtual bases, after its own
-        // destructor, in the reverse of their construction order
-        // ([class.dtor]/13), each where the class's layout places it.
-        for (auto it = cls->virtual_subobjects.rbegin(); it != cls->virtual_subobjects.rend();
-             ++it) {
-            const Class* vb = *it;
-            if (!vb) continue;
-            std::int64_t vo = -1;
-            for (const ::target::VirtualBaseOffset& v : cls->layout.record.vbases)
-                if (v.record == &vb->layout.shape) vo = v.offset;
-            if (vo < 0) continue;
-            GuestAddr at = g;
-            at.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(vo));
-            run_dtor(vb, at, true);
-        }
     }
     // #1149 — the exception object's dynamic type lives on the unwind
     // register (`Unwind::thrown_type`), not on the `Value`, so the
@@ -7670,10 +7730,9 @@ private:
             Machine sub(*this, Nested{});
             sub.run_entry(*d, {std::move(this_arg)});
         };
+        // (#2300 T7d-3 review r1 F1 — the complete-object destructor
+        // destroys the virtual bases itself.)
         invoke(own_dtor(dyn));
-        for (auto it = dyn->virtual_subobjects.rbegin();
-             it != dyn->virtual_subobjects.rend(); ++it)
-            if (*it) invoke(own_dtor(*it));
     }
 
     // #1149 — the exception object's three refcount primitives. A
@@ -10159,7 +10218,7 @@ private:
                     // value bytes are no longer an object's.
                     if (shared_->memory)
                         gmem().uninit(std::get<GuestAddr>(c.held.payload),
-                                      lifetime_size(c.type), fail);
+                                      static_cast<std::uint64_t>(c.idx), fail);
                     break;
                 case Ctrl::KPopException:
                     // #1149 — the handler completed; the exception
@@ -10894,14 +10953,20 @@ private:
             if (!vb) boom("internal: a virtual base slot of no class" + loc_suffix(fn));
             if (fn.bool_value) {
                 reg_place_ = field_place_bytes(obj, c, index, &fn);
+                // Review r1 S1 — the stamp is a claim the vtable can refute:
+                // whenever the vptr names a vtable serving `c`, the object
+                // must BE a complete `c` (a base subobject's would place the
+                // virtual base elsewhere). Uninitialised or another class's
+                // vptr (Phase 1, a destructor's epilogue): nothing to check.
                 int why = 0;
                 const GuestMemory::VTableRecord* r = try_dynamic_of(obj, c, why);
-                if (why == 0 && r->true_complete == c && r->true_offset == 0
-                    && vbase_address(obj, c, vb, "a virtual base").addr
-                           != reg_place_.gaddr().addr)
+                if (why == 0 && (r->true_complete != c || r->true_offset != 0))
                     boom("internal: the virtual base `" + std::string(vb->name)
-                         + "` of a complete `" + std::string(c->name)
-                         + "` is not where its layout places it" + loc_suffix(fn));
+                         + "` reached at the static offset of a COMPLETE `"
+                         + std::string(c->name) + "` in a `" + std::string(c->name)
+                         + "` that is a base subobject of a `"
+                         + std::string(r->true_complete ? r->true_complete->name : "?")
+                         + "` (#2300 T7d-3)" + loc_suffix(fn));
                 return;
             }
             reg_place_ = byte_place(vbase_address(obj, c, vb,
@@ -11115,28 +11180,14 @@ private:
 
     // #2300 T7d-3 — a constructor / destructor entered on a BASE subobject
     // (`ctor_subobject_call`) runs in the construction context of the
-    // complete object (Q4 a): the one the call states (`class_ref`, a
-    // virtual base's destructor at a complete-destruction site — the
-    // complete address is `this` less the virtual base's static offset),
-    // else its caller's, the derived constructor / destructor running it.
+    // complete object (Q4 a): its caller's, the derived constructor /
+    // destructor running it (since review r1 F1 a virtual base's
+    // destructor too: the complete-object destructor calls it).
     void arm_subobject_context(const IrNode& n, const Function& callee,
                                const std::vector<Value>& args) {
+        (void)n;
+        (void)callee;
         if (args.empty() || !is_gptr(args[0])) return;
-        if (n.class_ref) {
-            const Class* oc = callee.owning_class;
-            std::int64_t vo = -1;
-            for (const ::target::VirtualBaseOffset& v : n.class_ref->layout.record.vbases)
-                if (oc && v.record == &oc->layout.shape) vo = v.offset;
-            if (vo < 0)
-                boom("internal: a virtual base's destructor call states the complete "
-                     "class `" + std::string(n.class_ref->name) + "`, which has no `"
-                     + std::string(oc ? oc->name : "?") + "` virtual base (#2300 T7d-3)");
-            GuestAddr a = std::get<GuestAddr>(args[0].payload);
-            a.addr = wrap_addr(a.addr - static_cast<std::uint64_t>(vo));
-            pending_cctx_class_ = n.class_ref;
-            pending_cctx_addr_ = a;
-            return;
-        }
         if (envs_.empty() || !envs_.back().cctx_class) return;
         pending_cctx_class_ = envs_.back().cctx_class;
         pending_cctx_addr_ = envs_.back().cctx_addr;

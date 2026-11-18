@@ -1,10 +1,11 @@
 // #2300 T7d-3 — the lowering's stamps for virtual bases in bytes:
 //  - `FieldAccess D.V complete`: a virtual base reached at the complete
 //    object's static offset, in the `if (__most_derived)` Phase-1 block
-//    and its cleanup, and at a complete-destruction site (main's cleanup);
+//    and its cleanup, and in the destructor's `if (__most_derived)` tail;
 //    every other vbase-slot access reads the offset from the vtable;
-//  - `Call ~V in D`: a virtual base's destructor at a complete-destruction
-//    site, run in D's construction context;
+//  - the destructor of a class with virtual bases destroys them itself
+//    when entered for a complete object (review r1 F1: `~D` ends with
+//    `if (__most_derived) { ~V(...) }`; main's cleanup calls `~D` only);
 //  - `ZeroFill base` (a base subobject's zero step reaches its non-virtual
 //    part only) and `ZeroFill delegating-this`;
 //  - `Call D delegating`: a delegating constructor's target, which

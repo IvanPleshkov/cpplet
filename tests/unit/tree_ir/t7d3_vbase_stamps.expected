@@ -242,26 +242,14 @@
               (UnaryOp AddrOf
                 (VarRef g)))))
         (Cleanup
-          (Block
-            (ExprStmt
-              (Call ~G
-                (UnaryOp AddrOf
-                  (VarRef g))))
-            (ExprStmt
-              (Call ~V in G
-                (UnaryOp AddrOf
-                  (FieldAccess G.V complete
-                    (VarRef g))))))
-          (Block
-            (ExprStmt
-              (Call ~D
-                (UnaryOp AddrOf
-                  (VarRef d))))
-            (ExprStmt
-              (Call ~V in D
-                (UnaryOp AddrOf
-                  (FieldAccess D.V complete
-                    (VarRef d))))))))))
+          (ExprStmt
+            (Call ~G
+              (UnaryOp AddrOf
+                (VarRef g))))
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef d))))))))
   (Function V::V
     (Returns (Void))
     (Param this (Pointer (Struct V)))
@@ -803,13 +791,24 @@
   (Function A::~A virtual
     (Returns (Void))
     (Param this (Pointer (Struct A)))
+    (Local __most_derived (Bool))
     (Body
       (Block
         (InitVPtrs A
-          (VarRef this)))))
+          (VarRef this))
+        (If
+          (VarRef __most_derived)
+          (Block
+            (ExprStmt
+              (Call ~V
+                (UnaryOp AddrOf
+                  (FieldAccess A.V complete
+                    (UnaryOp Deref
+                      (VarRef this)))))))))))
   (Function D::~D virtual
     (Returns (Void))
     (Param this (Pointer (Struct D)))
+    (Local __most_derived (Bool))
     (Body
       (Block
         (InitVPtrs D
@@ -819,10 +818,20 @@
             (UnaryOp AddrOf
               (FieldAccess D.A
                 (UnaryOp Deref
-                  (VarRef this)))))))))
+                  (VarRef this))))))
+        (If
+          (VarRef __most_derived)
+          (Block
+            (ExprStmt
+              (Call ~V
+                (UnaryOp AddrOf
+                  (FieldAccess D.V complete
+                    (UnaryOp Deref
+                      (VarRef this)))))))))))
   (Function G::~G virtual
     (Returns (Void))
     (Param this (Pointer (Struct G)))
+    (Local __most_derived (Bool))
     (Body
       (Block
         (InitVPtrs G
@@ -832,5 +841,14 @@
             (UnaryOp AddrOf
               (FieldAccess G.A
                 (UnaryOp Deref
-                  (VarRef this)))))))))
+                  (VarRef this))))))
+        (If
+          (VarRef __most_derived)
+          (Block
+            (ExprStmt
+              (Call ~V
+                (UnaryOp AddrOf
+                  (FieldAccess G.V complete
+                    (UnaryOp Deref
+                      (VarRef this)))))))))))
   (Entry main))

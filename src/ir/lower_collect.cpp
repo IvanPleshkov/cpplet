@@ -7021,6 +7021,48 @@ void Lowerer::append_member_destruction_to_dtors() {
             fn->body->children.push_back(
                 emit_base_dtor_call(this_var, cls, base, base_dtor));
         }
+        // #2300 T7d-3 review r1 F1 — the Itanium split (D1 / D2): the
+        // destructor entered for a COMPLETE object (any call that is not a
+        // base-subobject call: a scope exit, `delete`, an explicit
+        // `p->~T()`, a virtual destructor call through a base) then
+        // destroys the virtual bases, in the reverse of their construction
+        // order ([class.dtor]/13); entered for a base subobject
+        // (`ctor_subobject_call`) it leaves them to the complete object's.
+        // The runtime guard is the constructors' `__most_derived`. The
+        // complete-destruction sites no longer destroy virtual bases
+        // themselves: this is the one place.
+        if (!cls->virtual_subobjects.empty()) {
+            if (!fn->most_derived_local) {
+                auto md = std::make_unique<Variable>();
+                md->name = st_.intern("__most_derived");
+                md->type = module_->types.bool_t();
+                md->start_loc = cls->start_loc;
+                md->ast_back = this_var->ast_back;
+                fn->most_derived_local = md.get();
+                fn->locals.push_back(std::move(md));
+            }
+            const Node* src = this_var->ast_back ? this_var->ast_back : cls->ast_back;
+            auto guard_body = src ? make_node(IrKind::Block, *src) : nullptr;
+            for (auto it = cls->virtual_subobjects.rbegin();
+                 guard_body && it != cls->virtual_subobjects.rend(); ++it) {
+                Class* vb = *it;
+                if (!vb) continue;
+                Function* vd = find_dtor(vb);
+                if (!vd) continue;
+                if (IrNodePtr d = emit_base_dtor_call(this_var, cls, vb, vd))
+                    guard_body->children.push_back(std::move(d));
+            }
+            if (guard_body && !guard_body->children.empty()) {
+                stamp_complete_vbase_slots(*guard_body, cls);
+                auto cond = make_node(IrKind::VarRef, *src);
+                cond->var_ref = fn->most_derived_local;
+                cond->type = fn->most_derived_local->type;
+                auto if_stmt = make_node(IrKind::If, *src);
+                if_stmt->children.push_back(std::move(cond));
+                if_stmt->children.push_back(std::move(guard_body));
+                fn->body->children.push_back(std::move(if_stmt));
+            }
+        }
         if (early_exit && fn->body->children.size() > tail_begin) {
             const Node* src = cls->ast_back ? cls->ast_back
                                             : this_var->ast_back;

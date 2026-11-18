@@ -1,0 +1,20 @@
+// #2300 T7d-3 review r1 — the destructor of `C` (which has a virtual base)
+// called explicitly on the `C` base subobject of a `D`: a call that is not
+// a base-subobject call is a COMPLETE-object destructor call, which would
+// destroy V where a complete `C` has it — bytes of D's other members here
+// (g++ / clang run ~V on them: 51). Undefined ([class.dtor]/18,
+// [basic.life]/7); refused at the call, before anything runs.
+// cpplet: an interpreter trap naming the call (exit 1).
+#include <new>
+int vd = 0;
+struct V { int tag = 77; ~V() { vd += tag; } };
+struct C : virtual V { int c = 1; ~C() {} };
+struct P { long long pad[4] = {1, 2, 3, 4}; };
+struct D : P, C { long long more[4] = {5, 6, 7, 8}; };
+int main() {
+    D d;
+    C* cp = &d;
+    cp->~C();
+    new (cp) C;
+    return vd == 77 ? 50 : 51;
+}

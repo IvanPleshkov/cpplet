@@ -1,3 +1,3 @@
-cpplet: cps-interp: access to the virtual base `V` on a `A` object whose vptr is uninitialised: the object was never constructed, or its lifetime has ended ([basic.life]/6-7) (near 12:25)
+cpplet: cps-interp: access to the virtual base `V` on a `A` object whose vptr is uninitialised and which is no object under construction (its constructor's pre-vptr window covers only the object it builds): it was never constructed, or its lifetime has ended ([basic.life]/6-7, [class.cdtor]/3) (near 12:25)
   #0 read called from 18:12
   #1 main called from <entry>

@@ -1,0 +1,2 @@
+cpplet: cps-interp: the destructor of `C` called for a complete object on a `C` that is a base subobject of a `D`: it would destroy that object's virtual bases at a complete `C`'s offsets ([class.dtor]/18, [basic.life]/7) (near 17:5)
+  #0 main called from <entry>

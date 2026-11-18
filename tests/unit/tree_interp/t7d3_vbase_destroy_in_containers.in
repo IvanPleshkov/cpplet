@@ -1,0 +1,40 @@
+// #2300 T7d-3 review r1 F1 — library code destroys an element with an
+// explicit destructor call (`allocator_traits::destroy`, `p->~T()`), which
+// is a complete-object call: the element's virtual base V — holding the
+// resource here — is destroyed with it. Before the review only a
+// complete-destruction site destroyed virtual bases, so vector's
+// `pop_back`, `erase`, `clear` and every smart pointer leaked V.
+// (std::optional and a re-assigned std::variant are not checked here:
+// std/optional keeps a T alive while disengaged — it default-constructs
+// one and `reset` destroys nothing, #2482 — and
+// std/variant assigns over a default-constructed slot, #2455; neither
+// depends on virtual bases.)
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <vector>
+#include <memory>
+int vc = 0, vd = 0;
+struct V {
+    int v = 5;
+    V() { ++vc; }
+    V(const V& o) : v(o.v) { ++vc; }
+    virtual ~V() { ++vd; }
+};
+struct A : virtual V { int a = 1; };
+int main() {
+    {
+        std::vector<A> v(4);
+        v.pop_back();
+        if (vc - vd != 3) return 50;
+        v.erase(v.begin());
+        if (vc - vd != 2) return 51;
+        v.clear();
+        if (vc != vd) return 52;
+    }
+    if (vc != vd) return 53;
+    { auto sp = std::make_shared<A>(); }
+    if (vc != vd) return 54;
+    { std::unique_ptr<A> up(new A); up.reset(); if (vc != vd) return 55; }
+    { std::unique_ptr<V> uv(new A); }
+    if (vc != vd) return 56;
+    return 42;
+}

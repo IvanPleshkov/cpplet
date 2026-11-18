@@ -1528,24 +1528,19 @@ private:
     IrNodePtr emit_member_array_dtor_calls(Variable* this_var, Class* cls,
                                            std::size_t field_idx);
 
-    // Common helper: emit `Call(~T)` followed by `Call(~V)` for each
-    // virtual base subobject of T, in reverse `virtual_subobjects`
-    // order. Each call uses a fresh lvalue built by `lv_factory` (the
-    // IR doesn't share subtrees, so every Call gets its own copy of
-    // the addressee expression). Returns either a single ExprStmt
-    // (no vbases) or a Block wrapping the sequence.
+    // Common helper: emit `Call(~T)` on the complete object. (#2300
+    // T7d-3 review r1 F1: the complete-object destructor destroys T's
+    // virtual bases itself — `append_member_destruction_to_dtors` —
+    // so this site no longer emits a `Call(~V)` per virtual base.)
+    // `lv_factory` builds the addressee. Returns an ExprStmt.
     template <typename Factory>
     IrNodePtr build_complete_destruction(Class* obj_cls, TypePtr obj_type,
                                           Function* primary_dtor,
                                           Factory lv_factory,
                                           const Node& src) {
+        (void)obj_cls;
         auto seq = make_node(IrKind::Block, src);
-        // #2300 T7d-3 — a virtual base's destructor runs on a BASE
-        // subobject of the complete `obj_cls` object: a subobject call
-        // whose construction context (Q4 a) the call states, the complete
-        // class (`class_ref`), since the caller is no ctor / dtor of it.
-        auto emit = [&](IrNodePtr lvalue, TypePtr lv_type, Function* d,
-                        Class* complete = nullptr) {
+        auto emit = [&](IrNodePtr lvalue, TypePtr lv_type, Function* d) {
             auto addr = make_node(IrKind::UnaryOp, src);
             addr->un_op = UnOp::AddrOf;
             addr->type = module_->types.pointer_to(lv_type);
@@ -1553,51 +1548,13 @@ private:
             auto call = make_node(IrKind::Call, src);
             call->callee = d;
             call->type = module_->types.void_t();
-            if (complete) {
-                call->ctor_subobject_call = true;
-                call->class_ref = complete;
-            }
             call->children.push_back(std::move(addr));
             auto stmt = make_node(IrKind::ExprStmt, src);
             stmt->children.push_back(std::move(call));
             seq->children.push_back(std::move(stmt));
         };
-        // Primary dtor: receive `&local` directly.
+        // The complete-object destructor: receives `&local` directly.
         emit(lv_factory(), obj_type, primary_dtor);
-        // Virtual base subobjects live at specific slots in
-        // `obj_cls->fields` (the nested layout). Navigate to each
-        // vbase slot before calling its dtor so the `this` it
-        // receives points at the actual vbase Value, not the
-        // most-derived storage root.
-        if (obj_cls) {
-            for (auto it = obj_cls->virtual_subobjects.rbegin();
-                 it != obj_cls->virtual_subobjects.rend(); ++it) {
-                Class* vbase = *it;
-                if (!vbase) continue;
-                Function* vd = find_dtor(vbase);
-                if (!vd) continue;
-                std::size_t slot_idx = SIZE_MAX;
-                for (std::size_t i = 0; i < obj_cls->fields.size(); ++i) {
-                    if (obj_cls->field_origin[i] == vbase) {
-                        slot_idx = i;
-                        break;
-                    }
-                }
-                if (slot_idx == SIZE_MAX) continue;
-                auto lv = lv_factory();
-                auto fa = make_node(IrKind::FieldAccess, src);
-                fa->class_ref = obj_cls;
-                fa->field_index = static_cast<std::uint32_t>(slot_idx);
-                // #2300 T7d-3 — the object IS a complete `obj_cls`: its
-                // virtual base is where the class's layout places it (its
-                // vptrs may already have ended with the destructor above).
-                fa->bool_value = true;
-                TypePtr vb_type = module_->types.struct_of(vbase);
-                fa->type = vb_type;
-                fa->children.push_back(std::move(lv));
-                emit(std::move(fa), vb_type, vd, obj_cls);
-            }
-        }
         if (seq->children.size() == 1) {
             return std::move(seq->children.front());
         }

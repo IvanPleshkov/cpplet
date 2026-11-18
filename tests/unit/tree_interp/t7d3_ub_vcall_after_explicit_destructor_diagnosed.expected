@@ -1,0 +1,2 @@
+cpplet: cps-interp: a virtual call: f @slot=0 on a `V` object whose vptr is uninitialised: the object was never constructed, or its lifetime has ended ([basic.life]/6-7) (near 17:12)
+  #0 main called from <entry>

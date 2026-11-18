@@ -1,0 +1,43 @@
+// #2300 T7d-3 review r1 B0 — [class.cdtor]/3 allows converting a pointer
+// to a class under construction to its virtual base once that class's
+// construction has started, before its constructor stores its vptrs —
+// also inside a function the constructor calls. The vptr does not serve
+// the class yet, so the conversion is answered from the table of objects
+// UNDER CONSTRUCTION, by address: the complete object's layout places the
+// virtual base. Through a helper from the class's own constructor, from
+// the constructor of a larger object it is a base of, and through a
+// helper that throws (the object leaves the table when its constructor
+// unwinds; the next one at the same address is registered afresh).
+// Before the review the helper forms trapped "vptr is uninitialised"
+// (the base, in cells, answered 42).
+// Returns 42; a failing check its number (50 upward). clang agrees at -m64
+// and -m32; g++ reads the not-yet-stored vptr (a crash, or 50).
+struct V { int v = 7; virtual ~V() {} };
+struct X { int got; X(int g) : got(g) {} };
+struct A2;
+struct A3;
+int get_from_A(A2* a);
+int thrower(A3* a);
+struct A2 : X, virtual V { A2() : X(get_from_A(this)) {} };
+int get_from_A(A2* a) { V* v = a; return v->v; }
+struct P { long pad[3] = {0, 0, 0}; };
+struct B2 : P, A2 { B2() : V() {} };
+struct A3 : X, virtual V { A3() : X(thrower(this)) {} };
+bool fail_once = true;
+int thrower(A3* a) {
+    V* v = a;
+    if (fail_once) { fail_once = false; throw v->v; }
+    return v->v + 1;
+}
+int main() {
+    A2 a;
+    if (a.got != 7) return 50;
+    B2 b;
+    if (b.got != 7) return 51;
+    int caught = 0;
+    try { A3 t; (void)t; } catch (int x) { caught = x; }
+    if (caught != 7) return 52;
+    A3 again;
+    if (again.got != 8) return 53;
+    return 42;
+}

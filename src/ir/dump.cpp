@@ -306,10 +306,6 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
         case IrKind::Call:
             if (n.callee) out << ' ' << n.callee->name;
             else          out << " ?";
-            // #2300 T7d-3 — a virtual base's destructor at a complete-
-            // destruction site, run in the construction context of the
-            // complete class.
-            if (n.ctor_subobject_call && n.class_ref) out << " in " << n.class_ref->name;
             if (n.ctor_delegating_call) out << " delegating";
             break;
         case IrKind::VirtualCall:
