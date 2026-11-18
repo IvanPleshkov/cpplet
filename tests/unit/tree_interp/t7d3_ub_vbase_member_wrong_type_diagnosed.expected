@@ -1,0 +1,3 @@
+cpplet: cps-interp: access to the virtual base `V` through a `A` glvalue on storage holding a `B` subobject of a `B` object ([basic.lval]/11, [basic.life]/7) (near 11:25)
+  #0 read called from 15:12
+  #1 main called from <entry>

@@ -1,0 +1,37 @@
+// #2300 T7d-3 — value-initialisation in a virtual-base hierarchy, in
+// bytes. Zero-initialising a BASE subobject reaches its non-virtual part
+// only ([dcl.init]/6.2: "and, if the object is not a base class subobject,
+// each virtual base class subobject") — zeroing the complete-object layout
+// of `A` inside `D` would overwrite D's other subobjects — while a
+// complete object's virtual bases are zeroed with it. `: V()` on a VIRTUAL
+// base value-initialises it (it used to be dropped: the cell model's zero
+// cells hid it). A pointer to data member is zero-initialised to its null
+// value (-1 under Itanium), in the non-virtual part and in the virtual
+// base, and never outside the object.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct V { int v; int V::* pm; };
+struct A : virtual V { int a; int A::* am; };
+struct P { int p = 9; };
+struct D : P, A {
+    int d;
+    D() : V(), A() { d = 5; }
+};
+struct E : P, A { int e = 3; };
+struct F : A { F() : A() {} int f = 4; };   // V not value-initialised here
+struct G : F { G() : V(), F() {} };
+int main() {
+    D d;
+    if (d.a != 0 || d.v != 0 || d.p != 9 || d.d != 5) return 50;
+    if (d.am != nullptr || d.pm != nullptr) return 51;
+    E e{};
+    if (e.a != 0 || e.v != 0 || e.p != 9 || e.e != 3) return 52;
+    if (e.am != nullptr || e.pm != nullptr) return 53;
+    A* pa = new A();
+    if (pa->a != 0 || pa->v != 0 || pa->am != nullptr || pa->pm != nullptr) return 54;
+    delete pa;
+    A arr[2] = {};
+    if (arr[1].a != 0 || arr[1].v != 0 || arr[1].pm != nullptr) return 55;
+    G g;
+    if (g.a != 0 || g.f != 4 || g.v != 0 || g.am != nullptr || g.pm != nullptr) return 56;
+    return 42;
+}

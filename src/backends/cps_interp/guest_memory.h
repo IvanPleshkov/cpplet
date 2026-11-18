@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -177,10 +178,15 @@ public:
     // initialised yet — call it BEFORE `zero_uninit` of the object.
     // `has_nonzero_null`: does `t` hold one (cached per class)?
     bool has_nonzero_null(TypePtr t);
+    // #2300 T7d-3 — `as_base`: the object is a BASE subobject, whose
+    // virtual bases (its first `virtual_subobjects.size()` slots, placed at
+    // the complete-object offsets of its own class) are the complete
+    // object's to visit, not its own: skipped. A base slot is always walked
+    // as a base.
     void null_member_ptrs(mem::Block& b, std::uint64_t off, TypePtr t,
-                          bool only_uninit, const FailFn& fail);
+                          bool only_uninit, const FailFn& fail, bool as_base = false);
     void null_member_ptrs(GuestAddr at, TypePtr t, bool only_uninit,
-                          const FailFn& fail);
+                          const FailFn& fail, bool as_base = false);
     // memcpy / memmove semantics: `n` bytes, init bits and provenance
     // copied with them; overlap handled as memmove.
     void copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
@@ -236,6 +242,16 @@ public:
     // which subobject the vtable serves, and each entry's code address —
     // the overrider's own, or a THUNK's, a code allocation of its own whose
     // record carries the adjustments.
+    //
+    // #2300 T7d-3 — a record also carries the vtable's vcall- and
+    // vbase-offset components (`offsets`, the ABI's order: the k-th sits
+    // `k + 3` entries below the address point) and the classes whose
+    // subobject at that address the vtable SERVES (its primary chain, a
+    // virtual primary base placed there included). A CONSTRUCTION group
+    // (Itanium 2.6.2, B-in-C) has the base under construction as its
+    // `complete` class (offsets to top are from it, [class.cdtor]) and the
+    // complete object's class and the subobject's offset in it as
+    // `true_complete` / `true_offset`.
     struct VTableRecord {
         const Class* complete = nullptr;
         const Class* subobject = nullptr;
@@ -246,19 +262,45 @@ public:
         // The function entries, in slot order: code addresses, 0 for a
         // slot with no unique final overrider.
         std::vector<std::uint64_t> entries;
+        std::vector<std::int64_t> offsets;
+        std::vector<const Class*> serves;
+        const Class* true_complete = nullptr;
+        std::int64_t true_offset = 0;
+        // The group's layout and address points (the record's own group).
+        const ::target::VTableLayout* layout = nullptr;
+        const std::vector<std::uint64_t>* group = nullptr;
+        bool serves_class(const Class* c) const {
+            for (const Class* s : serves)
+                if (s == c) return true;
+            return false;
+        }
     };
+    // #2300 T7d-3 — a virtual `this` thunk adds `this_adjustment`, then the
+    // vcall offset at `vcall_offset` (bytes from the address point) of the
+    // vtable of the virtual base `this_vbase` it then points to; a virtual
+    // return adjustment converts the returned pointer from `return_from`
+    // to `return_to` (the executor's `upcast`).
     struct ThunkRecord {
         const Function* fn = nullptr;
         ::target::VTableEntry::Kind kind = ::target::VTableEntry::Kind::Function;
         std::int64_t this_adjustment = 0;
         bool this_virtual = false;
+        const Class* this_vbase = nullptr;
+        std::int64_t vcall_offset = 0;
         std::int64_t return_adjustment = 0;
         bool return_virtual = false;
+        const Class* return_from = nullptr;
+        const Class* return_to = nullptr;
     };
     // The address point of each vtable of `c`'s group, in the group's
     // order (allocated and recorded on first need); empty when `c` has no
     // valid vtable layout.
     const std::vector<std::uint64_t>& vtable_group(const Class* c);
+    // #2300 T7d-3 — the construction group of the `base` subobject at
+    // `offset` in a complete `c` (`CXXABI::construction_vtable_layout`),
+    // made on first need; empty when there is none.
+    const std::vector<std::uint64_t>& construction_group(const Class* c, const Class* base,
+                                                         std::int64_t offset);
     // The record of the vtable whose address point is exactly `a`; null
     // otherwise (raw storage, a forged or stale vptr).
     const VTableRecord* vtable_at(std::uint64_t a) const;
@@ -403,6 +445,14 @@ private:
     std::unordered_map<std::uint64_t, const Function*> fn_at_;
     // #2300 T7d-2b — the vtable groups and thunks (above).
     std::unordered_map<const Class*, std::vector<std::uint64_t>> vtable_groups_;
+    // #2300 T7d-3 — construction groups by (complete class, base, offset),
+    // with the layouts they were made from.
+    std::map<std::tuple<const Class*, const Class*, std::int64_t>,
+             std::pair<std::unique_ptr<::target::VTableLayout>, std::vector<std::uint64_t>>>
+        construction_groups_;
+    void make_group(const Class* complete, const ::target::VTableLayout& vt,
+                    const Class* true_complete, std::int64_t base_offset,
+                    std::vector<std::uint64_t>& aps);
     std::unordered_map<std::uint64_t, VTableRecord> vtable_at_;
     std::unordered_map<std::uint64_t, ThunkRecord> thunk_at_;
     void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len);

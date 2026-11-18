@@ -1,0 +1,38 @@
+// #2300 T7d-3 — [class.cdtor]/3: a pointer to a class under construction
+// may be converted to a virtual base once the class's construction has
+// started — BEFORE its constructor stores its vptrs (the standard's own
+// example: `E() : D((C*)this), X(this)`). The vptr does not serve the
+// class yet then, so the vbase offset comes from the constructor's
+// construction context (Q4 a: the complete object it is building, passed
+// explicitly), for a conversion in the constructor's own mem-initializer
+// and in the constructor of a base it is initialising. Native compilers
+// disagree on the first form (g++ reads the not-yet-stored vptr); clang
+// and cpplet answer from the complete object's layout.
+// Returns 42; a failing check its number (50 upward). clang agrees at -m64
+// and -m32; g++ returns 50 at -m64 and crashes at -m32.
+struct V { int v = 7; };
+struct E;
+int seen = 0;
+struct X { X(E* e); };
+struct E : X, virtual V {
+    int e = 1;
+    E() : X(this) {}
+};
+X::X(E* e) { V* pv = e; seen = pv->v; }   // E's construction has started
+struct F : E, virtual V { int f = 2; F() {} };
+struct X2 { X2(V* v) { seen += v->v * 10; } };
+struct E2 : X2, virtual V { E2() : X2(this) {} };   // converted at the call
+struct F2 : E2 { long pad[3] = {0, 0, 0}; };
+int main() {
+    E e;
+    if (seen != 7) return 50;
+    F f;
+    if (seen != 7) return 51;
+    seen = 0;
+    E2 e2;
+    if (seen != 70) return 52;
+    seen = 0;
+    F2 f2;
+    if (seen != 70) return 53;
+    return 42;
+}

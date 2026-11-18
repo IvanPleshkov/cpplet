@@ -5104,9 +5104,11 @@ void Lowerer::emit_value_init_store(IrNode& block, Class* cls,
     emit_zero_fill(block, std::move(dst), src);
 }
 
-void Lowerer::emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src) {
+void Lowerer::emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src,
+                             int mode) {
     if (!lvalue) return;
     auto z = make_node(IrKind::ZeroFill, src);
+    z->int_value = mode;
     z->children.push_back(std::move(lvalue));
     block.children.push_back(std::move(z));
 }

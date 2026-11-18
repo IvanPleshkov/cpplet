@@ -1036,7 +1036,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 deref->un_op = UnOp::Deref;
                 deref->type = module_->types.struct_of(cls);
                 deref->children.push_back(std::move(this_ref));
-                emit_zero_fill(*block, std::move(deref), *delegating_mi);
+                emit_zero_fill(*block, std::move(deref), *delegating_mi, 2);
             }
             if (target && target->ast_back) {
                 const Node& tb = *target->ast_back;
@@ -1055,9 +1055,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 auto call = make_node(IrKind::Call, *delegating_mi);
                 call->callee = target;
                 call->type = module_->types.void_t();
-                // The delegating ctor's own `this` IS the complete
-                // object — pass it through unchanged (no base-
-                // subobject offsetting, no `ctor_subobject_call`).
+                // The delegating ctor's own `this` IS the object — pass it
+                // through unchanged (no base-subobject offsetting). It is
+                // a base subobject exactly when the delegating constructor
+                // was entered for one: the target inherits that
+                // (`ctor_delegating_call`, #2268 item 3).
+                call->ctor_delegating_call = true;
                 auto this_ref = make_node(IrKind::VarRef, *delegating_mi);
                 this_ref->var_ref = this_param;
                 this_ref->type = this_param->type;
@@ -1126,6 +1129,25 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             Function* fc = pick_base_ctor(vb, arg_types);
             const Node* src = mi ? mi : &mem_init_list;
+            // #2300 T7d-3 — `: V()` VALUE-initialises the virtual base as
+            // Phase 2 does a non-virtual one ([dcl.init]/9): with no
+            // user-provided default constructor, zero-initialisation of its
+            // (base-subobject, non-virtual) part first. It was dropped —
+            // the cell model's zero cells hid it.
+            if (mi && arg_irs.empty()
+                && (!fc || fc->implicitly_declared
+                    || callable_select::is_explicitly_defaulted(fc))
+                && !callable_select::ctor_is_deleted(fc)) {
+                const std::size_t bs = find_base_slot(vb);
+                if (bs != SIZE_MAX) {
+                    auto addr = build_base_addr(vb, bs, *src);
+                    auto deref = make_node(IrKind::UnaryOp, *src);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = module_->types.struct_of(vb);
+                    deref->children.push_back(std::move(addr));
+                    emit_zero_fill(*vb_block, std::move(deref), *src, 1);
+                }
+            }
             if (emit_trivial_base_copy(*vb_block, vb, fc, arg_irs, arg_types,
                                        arg_asts, *src))
                 continue;
@@ -1135,6 +1157,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
         }
         if (!vb_block->children.empty()) {
+            stamp_complete_vbase_slots(*vb_block, cls);
             // `if (__most_derived) { vb_block }`.
             auto cond = make_node(IrKind::VarRef, mem_init_list);
             cond->var_ref = fn.most_derived_local;
@@ -1211,7 +1234,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 deref->un_op = UnOp::Deref;
                 deref->type = module_->types.struct_of(base);
                 deref->children.push_back(std::move(addr));
-                emit_zero_fill(*block, std::move(deref), *src_for_call);
+                emit_zero_fill(*block, std::move(deref), *src_for_call, 1);
             }
         }
         if (emit_trivial_base_copy(*block, base, base_ctor, arg_irs, arg_types,

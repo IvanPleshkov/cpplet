@@ -1,0 +1,21 @@
+// #2300 T7d-3 — [class.cdtor]/4 in a NESTED virtual hierarchy, in bytes:
+// `V : virtual W` is itself a virtual base of `A` and `D`. While V's
+// constructor and destructor run as a base of D they dispatch to V's
+// overrider and read W where D placed it (V-in-D's construction vtables);
+// V's destructor runs at D's complete-destruction site, which hands it D's
+// construction context (`Call ~V in D`); A's to A's; W's own at the end.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+int log_[16]; int n = 0;
+struct W { int w = 1; virtual int id() { return 1; } virtual ~W() { log_[n++] = id(); } };
+struct V : virtual W { int v = 2; V() { log_[n++] = 10 + id() + w; } int id() override { return 2; } ~V() override { log_[n++] = 20 + id() + w; } };
+struct A : virtual V { int a = 3; A() { log_[n++] = 30 + id() + w + v; } int id() override { return 3; } ~A() override { log_[n++] = 40 + id() + w; } };
+struct P { long p[3] = {0, 0, 0}; };
+struct D : P, A { D() { w = 5; } int id() override { return 4; } };
+int main() {
+    { D d; if (d.id() != 4) return 50; W& rw = d; if (rw.id() != 4) return 51; }
+    // ctor: W(), V(): 10+2+1, A(): 30+3+1+2 ; dtor: ~A: 40+3+5, ~V: 20+2+5, ~W: 1
+    const int want[] = {13, 36, 48, 27, 1};
+    if (n != 5) return 60 + n;
+    for (int i = 0; i < 5; ++i) if (log_[i] != want[i]) return 70 + i;
+    return 42;
+}

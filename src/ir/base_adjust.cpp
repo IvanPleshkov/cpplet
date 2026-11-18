@@ -20,12 +20,14 @@
 // and one of its bases at a NON-ZERO offset, the value goes through a
 // `Convert` stamped with that offset: `int_value` 2 adds `field_index`
 // bytes (derived -> base), 3 subtracts them (base -> derived). A
-// zero-offset conversion stays a relabel: the address is the same. A
-// path through a virtual base, or an ambiguous one, is left alone (a
-// virtual base's offset is dynamic: T7d). The executor applies the
-// offset to a byte address, keeps a null pointer null, and relabels a
-// host-cell pointer as before (cells keep the lazy remap until T7c-2 /
-// T7d). The offsets are the module's target's (`field_byte_offset`), so
+// zero-offset conversion stays a relabel: the address is the same. An
+// ambiguous path is left alone. A derived -> base path through a VIRTUAL
+// base is a `Convert` 6 (#2300 T7d-1 r3): its offset is read from the
+// object's vtable at run time (#2300 T7d-3, the executor's `upcast`), and
+// every gate below that asks whether a conversion moves the address asks
+// `moves`, the static and the virtual case alike. The executor applies
+// the offset to a byte address, keeps a null pointer null, and relabels a
+// host-cell pointer as before. The offsets are the module's target's (`field_byte_offset`), so
 // the IR stays exact per target, as every folded layout number is.
 #include <algorithm>
 #include <cstdint>
@@ -294,10 +296,19 @@ private:
     // #2300 T7d-1 review r3 — a derived -> base conversion through a
     // VIRTUAL base (one subobject, its offset dynamic): `int_value` 6. The
     // executor moves a host-cell pointer's #645 anchor to the base's
-    // subobject in the dynamic class's layout; T7d-3 gives a byte address
-    // the vbase offset read from the vtable.
+    // subobject in the dynamic class's layout; since T7d-3 a byte address
+    // moves by the vbase offset read from the object's vtable (`upcast`).
     bool virtual_up(const Class* from, const Class* to) {
         return virtual_base_conversion(from, to);
+    }
+    // #2300 T7d-3 — does a pointer to `from` change its address when it
+    // becomes a pointer to `to`: a base at a non-zero offset either way, or
+    // a base reached through a virtual base (every gate below that used to
+    // ask only the static `delta` asks this, so no edge skips the virtual
+    // step).
+    bool moves(const Class* from, const Class* to) {
+        std::int64_t d = 0;
+        return (delta(from, to, d) && d != 0) || virtual_up(from, to);
     }
     static void stamp_virtual(IrNode& cv) {
         cv.int_value = 6;
@@ -341,8 +352,7 @@ private:
             && e->type->kind == TypeKind::Reference && e->type->pointee
             && e->type->pointee->kind == TypeKind::Pointer
             && !e->type->pointee->member_of) {
-            std::int64_t d = 0;
-            if (delta(pointee_class(e->type->pointee), pointee_class(want), d) && d != 0)
+            if (moves(pointee_class(e->type->pointee), pointee_class(want)))
                 e = detail::referent_value(std::move(e));
         }
         // A reference to a POINTER of one class bound to a pointer of
@@ -357,9 +367,7 @@ private:
             && e->type->pointee->kind == TypeKind::Pointer
             && want->pointee->kind == TypeKind::Pointer
             && !e->type->pointee->member_of && !want->pointee->member_of) {
-            std::int64_t d = 0;
-            if (delta(pointee_class(e->type->pointee), pointee_class(want->pointee), d)
-                && d != 0)
+            if (moves(pointee_class(e->type->pointee), pointee_class(want->pointee)))
                 bind_converted_temporary(e, want);
             return;
         }
@@ -434,9 +442,7 @@ private:
     void unrelabel_ref_to_pointer(IrNodePtr& n, TypePtr computed) {
         TypePtr labelled = n->type;
         if (!computed || !labelled || computed == labelled) return;
-        std::int64_t d = 0;
-        if (!delta(pointee_class(computed->pointee), pointee_class(labelled->pointee), d)
-            || d == 0)
+        if (!moves(pointee_class(computed->pointee), pointee_class(labelled->pointee)))
             return;
         n->type = computed;
         adjust_to(n, labelled);
@@ -520,8 +526,7 @@ private:
                         && pt->kind == TypeKind::Pointer) {
                         // A pointer read typed as a reference to it (the
                         // value is the pointer all the same).
-                        std::int64_t d = 0;
-                        if (delta(pointee_class(pt), obj->class_def, d) && d != 0) {
+                        if (moves(pointee_class(pt), obj->class_def)) {
                             x.children[0]->type = pt;
                             adjust_to(x.children[0], m_.types.pointer_to(obj));
                         }
@@ -610,7 +615,8 @@ private:
                     const Class* oc = class_of(obj->type);
                     std::int64_t off = 0;
                     if (oc && oc != x.class_ref
-                        && base_offset(oc, x.class_ref, off) && off != 0) {
+                        && ((base_offset(oc, x.class_ref, off) && off != 0)
+                            || virtual_up(oc, x.class_ref))) {
                         TypePtr from_ref = m_.types.reference_to(
                             peel_ref(obj->type), RefKind::LValue);
                         if (!obj->type || obj->type->kind != TypeKind::Reference) {
@@ -774,12 +780,14 @@ private:
                             const Class* a = ptr_value_class(x.children[0]->type);
                             const Class* b = ptr_value_class(x.children[1]->type);
                             std::int64_t off = 0;
-                            // The composite pointer type is the base's.
+                            // The composite pointer type is the base's
+                            // (#2300 T7d-3: a virtual one's included).
                             if (a && b && a != b
-                                && (base_offset(a, b, off) || base_offset(b, a, off))) {
+                                && (base_offset(a, b, off) || base_offset(b, a, off)
+                                    || virtual_up(a, b) || virtual_up(b, a))) {
                                 read_pointer_glvalue(x.children[0]);
                                 read_pointer_glvalue(x.children[1]);
-                                if (base_offset(a, b, off))
+                                if (base_offset(a, b, off) || virtual_up(a, b))
                                     adjust_to(x.children[0], x.children[1]->type);
                                 else
                                     adjust_to(x.children[1], x.children[0]->type);

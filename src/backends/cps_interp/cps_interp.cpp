@@ -6,6 +6,7 @@
 #include <deque>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -718,6 +719,16 @@ struct Env {
     Value this_ptr;
     Value* this_obj = nullptr;
     const Class* this_cls = nullptr;
+    // #2300 T7d-3 — the CONSTRUCTION CONTEXT (Q4 a) of a constructor or
+    // destructor running on a byte object: the class and address of the
+    // complete object under construction / destruction. Its own class and
+    // `this` when entered most-derived; the caller's at a
+    // `ctor_subobject_call` (or the complete class the call states). Read
+    // by its `InitVPtrs` (a base with a virtual base stores the
+    // construction vtable of the base in that class) and by `upcast`'s
+    // window before those stores. Null: none.
+    const Class* cctx_class = nullptr;
+    GuestAddr cctx_addr;
     // #2300 T7b — the activation's frame block (docs/design/interp-byte-
     // heap.md §1.6): its byte-representable parameters and locals live
     // there at `Variable::frame_offset`; `vars` holds the rest (class
@@ -866,6 +877,15 @@ struct HostHandle {
 // Process-level shared state (§3 partition). Every Machine — entry and
 // nested — points at one of these; nested machines see the same globals,
 // heap, and string pool as the top-level run.
+// #2300 T7d-3 — the path of a derived -> base conversion (Machine::up_path):
+// the last virtual base on it (null: none) and the static offset after it.
+// `found` false: no such base, or an ambiguous one.
+struct UpPathRec {
+    bool found = false;
+    const Class* vbase = nullptr;
+    std::int64_t rest = 0;
+};
+
 struct Shared {
     // #2300 T7a — guest memory: the virtual address space and the byte
     // codec (guest_memory.h). Created on first use from the module's
@@ -943,6 +963,9 @@ struct Shared {
     // #2300 T7d-2b — the RTTI objects in bytes, one per type spelling.
     std::unordered_map<std::string, GuestAddr> rtti_objects;
     bool rtti_shape_checked = false;
+    // #2300 T7d-3 — `Machine::up_path` per (from, to) class pair: the path
+    // of a derived -> base conversion is a property of the two classes.
+    std::map<std::pair<const Class*, const Class*>, UpPathRec> up_paths;
     // Issue #452 — element count of every contiguous block the
     // interpreter hands the guest a pointer into (heap allocations and
     // string-literal cells), keyed by the block's BASE cell. Read only
@@ -1662,6 +1685,10 @@ private:
     const IrNode* ref_bind_node_ = nullptr;
     // Taken by the next `enter_function` (set right before it).
     GuestAddr pending_result_dst_;
+    // #2300 T7d-3 — the construction context a subobject call hands the
+    // constructor / destructor it enters (`arm_subobject_context`).
+    const Class* pending_cctx_class_ = nullptr;
+    GuestAddr pending_cctx_addr_;
     // `return_slot`'s cache.
     std::unordered_map<const Function*, const Variable*> return_slot_;
     std::size_t lend_serial_ = 0;
@@ -2944,77 +2971,96 @@ private:
     TypePtr vptr_type() const {
         return const_cast<TypeArena&>(module_->types).int_t(tinfo().uintptr_type);
     }
-    // THE T7d-3 boundary: a class with a virtual base is never bytes until
-    // T7d-3 (`GuestMemory::class_repr`); one reaching a byte-only path is an
-    // internal error, never a silently wrong vtable.
-    [[noreturn]] void boom_t7d3(const Class* c, const std::string& what) {
-        boom("internal: " + what + " on a `" + std::string(c ? c->name : "?")
-             + "` object in bytes, whose class has a virtual base: its vtable "
-               "components (vbase / vcall offsets) are #2300 T7d-3's");
-    }
-    // Is `s` on the primary base chain of `r` (`r` itself included)? The
-    // primary vtable of `r` serves its whole primary chain at one address.
-    static bool on_primary_chain(const Class* r, const Class* s) {
-        for (int depth = 0; r && depth < 64; ++depth) {
-            if (r == s) return true;
-            const ::target::RecordLayout& l = r->layout.record;
-            if (!l.primary || l.primary_is_virtual) return false;
-            const Class* next = nullptr;
-            for (const Class* b : r->bases)
-                if (b && &b->layout.shape == l.primary) { next = b; break; }
-            r = next;
-        }
-        return false;
-    }
-    // The record of the vtable a byte object's `s` subobject at `at` names
-    // (#2453: the object must BE an `s` — the vtable's subobject class is
-    // `s` or has `s` on its primary chain). Traps on a vptr nothing wrote
-    // (never constructed, or destroyed: `KEndLifetime` uninitialised it), on
-    // one naming no vtable, and on storage holding another type.
-    const GuestMemory::VTableRecord& dynamic_of(GuestAddr at, const Class* s,
-                                                const std::string& what) {
-        if (!s) boom("internal: " + what + " with no static class");
-        if (!s->virtual_subobjects.empty()) boom_t7d3(s, what);
+    // The record of the vtable a byte object's `s` subobject at `at` names,
+    // or null with `why` set: 1 — the vptr bytes are uninitialised (never
+    // constructed, or destroyed: `KEndLifetime` uninitialised them); 2 —
+    // they name no vtable; 3 — the vtable does not serve `s` (#2453: the
+    // object is not an `s` — its subobject class neither is `s` nor has it
+    // on its primary chain, a virtual primary base placed there included).
+    const GuestMemory::VTableRecord* try_dynamic_of(GuestAddr at, const Class* s, int& why) {
+        why = 0;
         const ::target::RecordLayout& l = s->layout.record;
-        if (!l.valid || l.vptr_offset < 0)
-            boom("internal: " + what + " on `" + std::string(s->name)
-                 + "`, which has no vptr");
         GuestAddr v = at;
         v.addr = wrap_addr(at.addr + static_cast<std::uint64_t>(l.vptr_offset));
         const FailFn& fail = boom_fail();
         TypePtr vt = vptr_type();
         const std::uint64_t n = static_cast<std::uint64_t>(type_byte_size(module_->target, vt));
-        if (!gmem().initialised(v, n, fail))
+        if (!gmem().initialised(v, n, fail)) { why = 1; return nullptr; }
+        const std::uint64_t ap = to_wide(gmem().load(vt, v, fail)).lo;
+        const GuestMemory::VTableRecord* r = gmem().vtable_at(ap);
+        if (!r) { why = 2; return nullptr; }
+        if (!r->serves_class(s)) { why = 3; return r; }
+        return r;
+    }
+    const GuestMemory::VTableRecord& dynamic_of(GuestAddr at, const Class* s,
+                                                const std::string& what) {
+        if (!s) boom("internal: " + what + " with no static class");
+        const ::target::RecordLayout& l = s->layout.record;
+        if (!l.valid || l.vptr_offset < 0)
+            boom("internal: " + what + " on `" + std::string(s->name)
+                 + "`, which has no vptr");
+        int why = 0;
+        const GuestMemory::VTableRecord* r = try_dynamic_of(at, s, why);
+        if (why == 1)
             boom(what + " on a `" + std::string(s->name) + "` object whose vptr is "
                  "uninitialised: the object was never constructed, or its lifetime "
                  "has ended ([basic.life]/6-7)");
-        const std::uint64_t ap = to_wide(gmem().load(vt, v, fail)).lo;
-        const GuestMemory::VTableRecord* r = gmem().vtable_at(ap);
-        if (!r)
+        if (why == 2)
             boom(what + " on a `" + std::string(s->name) + "` object whose vptr "
                  "names no vtable: its bytes were not written by a constructor "
                  "([basic.life]/6)");
-        if (r->subobject != s && !on_primary_chain(r->subobject, s))
+        if (why == 3)
             boom(what + " through a `" + std::string(s->name) + "` glvalue on storage "
                  "holding a `" + std::string(r->subobject ? r->subobject->name : "?")
                  + "` subobject of a `" + std::string(r->complete->name)
                  + "` object ([basic.lval]/11, [basic.life]/7)");
         return *r;
     }
+    // #2300 T7d-3 — the vcall / vbase-offset component of record `r` at
+    // `position` bytes from its address point (negative: the k-th
+    // component sits k + 3 entries below it, `VTable::offsets`).
+    std::int64_t vtable_component(const GuestMemory::VTableRecord& r, std::int64_t position,
+                                  const std::string& what) {
+        const std::int64_t es = r.layout ? r.layout->entry_size : 0;
+        const std::int64_t k = es > 0 && position % es == 0 ? -position / es - 3 : -1;
+        if (k < 0 || static_cast<std::size_t>(k) >= r.offsets.size())
+            boom("internal: " + what + ": no vcall / vbase offset at " + std::to_string(position)
+                 + " in the vtable of the `" + std::string(r.subobject ? r.subobject->name : "?")
+                 + "` subobject of a `" + std::string(r.complete->name) + "` object");
+        return r.offsets[static_cast<std::size_t>(k)];
+    }
     // [class.cdtor]/4 — the vptr stores of C's constructor / destructor on
     // the byte object at `at` (InitVPtrs, ir.h): at the vptr of each of C's
     // dynamic subobjects, the address point of that subobject's vtable in
-    // C's group.
+    // C's group — or, when C has a virtual base and is a BASE subobject of
+    // the object under construction (the activation's construction
+    // context, Q4 a), in the construction group of C-in-the-complete-class
+    // (Itanium 2.6.2): C's overriders over the complete object's offsets.
     void init_vptrs(GuestAddr at, const Class* c) {
         if (!c) return;
-        if (!c->virtual_subobjects.empty()) boom_t7d3(c, "constructing the vptrs");
-        const std::vector<std::uint64_t>& aps = gmem().vtable_group(c);
-        if (aps.empty())
+        const Env* e = envs_.empty() ? nullptr : &envs_.back();
+        const bool vbases = !c->layout.record.vbases.empty();
+        const std::vector<std::uint64_t>* aps = nullptr;
+        if (!vbases || !e || !e->cctx_class
+            || (e->cctx_class == c && e->cctx_addr.addr == at.addr)) {
+            if (vbases && (!e || !e->cctx_class))
+                boom("internal: constructing the vptrs of a `" + std::string(c->name)
+                     + "` object with no construction context (#2300 T7d-3)");
+            aps = &gmem().vtable_group(c);
+        } else {
+            const std::int64_t off = static_cast<std::int64_t>(at.addr - e->cctx_addr.addr);
+            aps = &gmem().construction_group(e->cctx_class, c, off);
+            if (aps->empty())
+                boom("internal: no construction vtable for the `" + std::string(c->name)
+                     + "` subobject at offset " + std::to_string(off) + " of a `"
+                     + std::string(e->cctx_class->name) + "` object (#2300 T7d-3)");
+        }
+        if (aps->empty())
             boom("internal: class `" + std::string(c->name)
                  + "` has no vtable group to store (#2300 T7d-2b)");
         const FailFn& fail = boom_fail();
         TypePtr vt = vptr_type();
-        for (std::uint64_t ap : aps) {
+        for (std::uint64_t ap : *aps) {
             const GuestMemory::VTableRecord* r = gmem().vtable_at(ap);
             if (!r || !r->subobject || r->subobject->layout.record.vptr_offset < 0)
                 boom("internal: a vtable of `" + std::string(c->name)
@@ -3026,19 +3072,140 @@ private:
             gmem().store(vt, v, make_int_value(tinfo(), vt, Wide::from_u64(ap)), fail);
         }
     }
-    // The function a vtable entry runs, with its thunk's adjustments
-    // (`entry` is a code address of the record: the overrider's own, or a
-    // thunk's).
+    // #2300 T7d-3 — the bytes a destructor's end of lifetime uninitialises:
+    // a class with virtual bases ends only its NON-VIRTUAL part (`nvsize`);
+    // cpplet destroys each virtual base by its own call at the complete-
+    // destruction site, which ends that one's, and a base subobject's
+    // complete-object layout reaches into other subobjects.
+    std::uint64_t lifetime_size(TypePtr t) {
+        if (t && t->kind == TypeKind::Struct && t->class_def
+            && !t->class_def->layout.record.vbases.empty()
+            && t->class_def->layout.record.nvsize > 0)
+            return static_cast<std::uint64_t>(t->class_def->layout.record.nvsize);
+        return gmem().data_size(t);
+    }
+    // ---- #2300 T7d-3: the one run-time derived -> base conversion -------
+    // The unique `to` subobject below a `from` object, as a path: the last
+    // virtual base on it (null: none) and the static offset after it (from
+    // `from` when there is none). `found` false: no such subobject, or
+    // several (ambiguous).
+    using UpPath = UpPathRec;
+    static void up_paths(const Class* c, const Class* to, const Class* vb, std::int64_t acc,
+                         std::vector<UpPath>& out, int depth = 0) {
+        if (!c || depth > 64) return;
+        if (c == to) {
+            for (const UpPath& p : out)
+                if (p.vbase == vb && p.rest == acc) return;   // one subobject
+            UpPath p;
+            p.found = true;
+            p.vbase = vb;
+            p.rest = acc;
+            out.push_back(p);
+            return;
+        }
+        const ::target::RecordLayout& l = c->layout.record;
+        std::size_t j = 0;
+        for (std::size_t i = 0; i < c->bases.size(); ++i) {
+            const Class* b = c->bases[i];
+            if (!b) continue;
+            const std::int64_t bo = j < l.base_offsets.size() ? l.base_offsets[j] : -1;
+            ++j;
+            if (i < c->base_is_virtual.size() && c->base_is_virtual[i])
+                up_paths(b, to, b, 0, out, depth + 1);
+            else if (bo >= 0)
+                up_paths(b, to, vb, acc + bo, out, depth + 1);
+        }
+    }
+    const UpPath& up_path(const Class* from, const Class* to) {
+        auto key = std::make_pair(from, to);
+        auto it = shared_->up_paths.find(key);
+        if (it != shared_->up_paths.end()) return it->second;
+        std::vector<UpPath> all;
+        up_paths(from, to, nullptr, 0, all);
+        UpPath p;
+        if (all.size() == 1) p = all[0];
+        return shared_->up_paths.emplace(key, p).first->second;
+    }
+    // The address of the virtual base `vb` of the `from` object at `a`:
+    // `a` plus the vbase offset read from the object's vtable at `from`'s
+    // position for `vb` (Itanium 2.5.2). In the window a constructor's
+    // `InitVPtrs` has not reached yet ([class.cdtor]/3 allows the
+    // conversion once the class's construction has started), the vptr does
+    // not serve `from`: the INNERMOST activation's construction context
+    // answers when its complete object holds a `from` subobject at `a` —
+    // the virtual base's offset is then the complete layout's.
+    GuestAddr vbase_address(GuestAddr a, const Class* from, const Class* vb,
+                            const std::string& what) {
+        std::int64_t pos = 0;
+        for (const ::target::VBaseOffsetPosition& p : from->abi_vtables.vbase_offsets)
+            if (p.vbase == &vb->layout.shape) pos = p.position;
+        if (pos == 0)
+            boom("internal: " + what + ": `" + std::string(vb->name)
+                 + "` is no virtual base of `" + std::string(from->name)
+                 + "` in its vtable layout (#2300 T7d-3)");
+        int why = 0;
+        const GuestMemory::VTableRecord* r = try_dynamic_of(a, from, why);
+        if (why == 0) {
+            GuestAddr out = a;
+            out.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(
+                                              vtable_component(*r, pos, what)));
+            return out;
+        }
+        const Env* e = envs_.empty() ? nullptr : &envs_.back();
+        if (e && e->cctx_class && a.addr - e->cctx_addr.addr < 0x8000000000000000ull) {
+            const Class* cc = e->cctx_class;
+            const std::int64_t off = static_cast<std::int64_t>(a.addr - e->cctx_addr.addr);
+            std::vector<SubObj> fs;
+            subobjects_static(cc, from, fs);
+            bool here = false;
+            for (const SubObj& s : fs)
+                if (s.off == off) here = true;
+            std::int64_t vo = -1;
+            for (const ::target::VirtualBaseOffset& v : cc->layout.record.vbases)
+                if (v.record == &vb->layout.shape) vo = v.offset;
+            if (cc == vb) vo = 0;
+            if (here && vo >= 0) {
+                GuestAddr out = e->cctx_addr;
+                out.addr = wrap_addr(out.addr + static_cast<std::uint64_t>(vo));
+                return out;
+            }
+        }
+        (void)dynamic_of(a, from, what);   // the trap, with its message
+        boom("internal: " + what + ": no vbase offset");
+    }
+    // [except.handle]/3 — a handler of a base class (or a pointer to one)
+    // binds the thrown object's (or pointer's) base subobject: `upcast`,
+    // static or through a virtual base. False (nothing moved) when `to` is
+    // no unique base of `from`.
+    bool handler_upcast(GuestAddr& a, const Class* from, const Class* to) {
+        if (!from || !to || from == to || !up_path(from, to).found) return false;
+        a = upcast(a, from, to, "a handler's base conversion");
+        return true;
+    }
+    // [conv.ptr]/3, [expr.static.cast]/11's inverse — a pointer to a `from`
+    // object at `a` converted to its unique `to` base subobject: the static
+    // offset, or, through a virtual base, that base's address from the
+    // object's vtable and then the static rest.
+    GuestAddr upcast(GuestAddr a, const Class* from, const Class* to, const std::string& what) {
+        if (!from || !to || from == to) return a;
+        const UpPath& p = up_path(from, to);
+        if (!p.found)
+            boom("internal: " + what + ": `" + std::string(to->name)
+                 + "` is no unique base of `" + std::string(from->name) + "`");
+        GuestAddr out = p.vbase ? vbase_address(a, from, p.vbase, what) : a;
+        out.addr = wrap_addr(out.addr + static_cast<std::uint64_t>(p.rest));
+        return out;
+    }
+    // The function a vtable entry runs, and its thunk (`entry` is a code
+    // address of the record: the overrider's own, or a thunk's).
     struct VEntry {
         Function* fn = nullptr;
-        std::int64_t this_adjustment = 0;
-        std::int64_t return_adjustment = 0;
+        const GuestMemory::ThunkRecord* thunk = nullptr;
         ::target::VTableEntry::Kind kind = ::target::VTableEntry::Kind::Function;
     };
     VEntry virtual_entry(const GuestMemory::VTableRecord& r, std::uint64_t slot_off,
                          const std::string& what) {
-        const ::target::VTableLayout& vt = r.complete->abi_vtables;
-        const std::uint64_t es = static_cast<std::uint64_t>(vt.entry_size);
+        const std::uint64_t es = r.layout ? static_cast<std::uint64_t>(r.layout->entry_size) : 0;
         if (es == 0 || slot_off % es != 0 || slot_off / es >= r.entries.size())
             boom(what + ": vtable offset " + std::to_string(slot_off)
                  + " names no slot of the vtable of the `"
@@ -3050,21 +3217,30 @@ private:
                  + "` has no unique final overrider for the slot ([class.virtual]/2)");
         VEntry out;
         if (const GuestMemory::ThunkRecord* th = gmem().thunk_at(code)) {
-            if (th->this_virtual || th->return_virtual)
-                boom("internal: " + what + ": the vtable entry of `"
-                     + std::string(r.complete->name) + "` is a thunk whose "
-                     + (th->return_virtual ? "covariant return" : "`this`")
-                     + " adjustment crosses a virtual base (a vbase offset read at "
-                       "run time: #2300 T7d-3)");
             out.fn = const_cast<Function*>(th->fn);
-            out.this_adjustment = th->this_adjustment;
-            out.return_adjustment = th->return_adjustment;
+            out.thunk = th;
             out.kind = th->kind;
             return out;
         }
         out.fn = const_cast<Function*>(gmem().function_at(code));
         if (!out.fn) boom("internal: a vtable entry names no function");
         return out;
+    }
+    // A thunk's `this` adjustment (Itanium 2.5.3): the non-virtual part,
+    // then — for a virtual thunk — the vcall offset read from the vtable of
+    // the virtual base `this` then points to.
+    GuestAddr thunk_this(const VEntry& e, GuestAddr at, const std::string& what) {
+        if (!e.thunk) return at;
+        at.addr = wrap_addr(at.addr + static_cast<std::uint64_t>(e.thunk->this_adjustment));
+        if (e.thunk->this_virtual) {
+            if (!e.thunk->this_vbase)
+                boom("internal: " + what + ": a virtual thunk names no virtual base");
+            const GuestMemory::VTableRecord& w =
+                dynamic_of(at, e.thunk->this_vbase, what + " (a virtual thunk)");
+            at.addr = wrap_addr(at.addr + static_cast<std::uint64_t>(
+                                              vtable_component(w, e.thunk->vcall_offset, what)));
+        }
+        return at;
     }
     // #2300 T7d-2b (Q5 a) — the RTTI object of the type spelled `name`: one
     // sealed static block per type, laid out by the ABI's
@@ -3118,14 +3294,24 @@ private:
         return g;
     }
     // #2300 T7d-2b — every subobject of class `t` in an object of class
-    // `c` at `at`, with whether its path from `c` is all public bases (the
-    // [expr.dynamic.cast]/8 search). A class with a virtual base is never
-    // here (bytes stop at T7d-3's boundary).
+    // `c` at `at`, with whether a path to it from `c` is all public bases
+    // (the [expr.dynamic.cast]/8 search). #2300 T7d-3 — a virtual base sits
+    // where `vbo` places it (its offset from the MOST-DERIVED object, which
+    // is what `at` counts from; -1: unknown), once however many paths reach
+    // it ([class.mi]/4): a subobject is listed once, public when any path
+    // to it is. `kNoVBase`: `vbo` cannot place it.
     struct SubObj { std::int64_t off; bool pub; };
-    static void subobjects_of(const Class* c, const Class* t, std::int64_t at, bool pub,
-                              std::vector<SubObj>& out, int depth = 0) {
+    static constexpr std::int64_t kNoVBase = std::numeric_limits<std::int64_t>::min();
+    template <class VBO>
+    static void subobjects_in(const Class* c, const Class* t, std::int64_t at, bool pub,
+                              const VBO& vbo, std::vector<SubObj>& out, int depth = 0) {
         if (!c || depth > 64) return;
-        if (c == t) out.push_back({at, pub});
+        if (c == t) {
+            bool merged = false;
+            for (SubObj& o : out)
+                if (o.off == at) { o.pub = o.pub || pub; merged = true; }
+            if (!merged) out.push_back({at, pub});
+        }
         const ::target::RecordLayout& l = c->layout.record;
         std::size_t j = 0;
         for (std::size_t i = 0; i < c->bases.size(); ++i) {
@@ -3133,16 +3319,51 @@ private:
             if (!b) continue;
             const std::int64_t bo = j < l.base_offsets.size() ? l.base_offsets[j] : -1;
             ++j;
-            if (bo < 0) continue;
             const bool bp = pub && (i >= c->base_is_public.size() || c->base_is_public[i]);
-            subobjects_of(b, t, at + bo, bp, out, depth + 1);
+            if (i < c->base_is_virtual.size() && c->base_is_virtual[i]) {
+                const std::int64_t vo = vbo(b);
+                if (vo != kNoVBase) subobjects_in(b, t, vo, bp, vbo, out, depth + 1);
+                continue;
+            }
+            if (bo < 0) continue;
+            subobjects_in(b, t, at + bo, bp, vbo, out, depth + 1);
         }
+    }
+    // The subobjects of class `t` in a COMPLETE object of class `cc` (its
+    // virtual bases where its own layout places them).
+    static void subobjects_static(const Class* cc, const Class* t, std::vector<SubObj>& out) {
+        auto vbo = [cc](const Class* vb) -> std::int64_t {
+            for (const ::target::VirtualBaseOffset& v : cc->layout.record.vbases)
+                if (v.record == &vb->layout.shape) return v.offset;
+            return kNoVBase;
+        };
+        subobjects_in(cc, t, 0, true, vbo, out);
+    }
+    // The subobjects of class `t` in the most-derived object of record `r`
+    // (`r.complete` at offset-to-top from `r`'s subobject): its virtual
+    // bases where the vbase offsets of its own vtable place them — during
+    // construction, the construction group's ([class.cdtor]/6).
+    void subobjects_dynamic(const GuestMemory::VTableRecord& r, const Class* t,
+                            std::vector<SubObj>& out, const std::string& what) {
+        const Class* m = r.complete;
+        const GuestMemory::VTableRecord* top =
+            r.group && !r.group->empty() ? gmem().vtable_at((*r.group)[0]) : nullptr;
+        auto vbo = [&](const Class* vb) -> std::int64_t {
+            for (const ::target::VBaseOffsetPosition& p : m->abi_vtables.vbase_offsets)
+                if (p.vbase == &vb->layout.shape) {
+                    if (!top) boom("internal: " + what + ": a group with no primary vtable");
+                    return vtable_component(*top, p.position, what);
+                }
+            boom("internal: " + what + ": `" + std::string(vb->name)
+                 + "` is no virtual base of `" + std::string(m->name) + "`");
+        };
+        subobjects_in(m, t, 0, true, vbo, out);
     }
 
     // #2300 T7d-2b — a pointer the byte arms of the dynamic type serve: a
     // byte address that is not inside a host cell placed in byte storage
-    // (an overlay: a virtual-base class's object `new (buf) D` — cells until
-    // T7d-3 — reached through a pointer to one of its byte-class bases).
+    // (an overlay: since #2300 T7d-3 only an object of a class with no
+    // valid byte layout is a cell — T7d-4 refuses those and deletes this).
     bool byte_object(const Value& v) {
         if (!is_gptr(v)) return false;
         std::uint64_t in = 0;
@@ -3168,12 +3389,23 @@ private:
             if (m && m->is_destructor) return true;
         return false;
     }
-    // A covariant return's adjustment, run when the overrider returns.
-    void push_return_adjustment(std::int64_t adj, TypePtr to) {
-        if (adj == 0) return;
+    // A covariant return's adjustment, run when the overrider returns: a
+    // constant offset, or (#2300 T7d-3, `flag`) a conversion through a
+    // virtual base — `upcast` of the returned pointer from the thunk's
+    // `return_from` to its `return_to`, the thunk record carried in
+    // `held` as its host address.
+    void push_return_adjustment(const VEntry& e, TypePtr to) {
+        if (!e.thunk) return;
         Ctrl k = mk(Ctrl::KRetAdjust);
-        k.held.payload = Wide::from_i64(adj);
         k.type = to;
+        if (e.thunk->return_virtual) {
+            k.flag = true;
+            k.held.payload = Wide::from_u64(static_cast<std::uint64_t>(
+                reinterpret_cast<std::uintptr_t>(e.thunk)));
+        } else {
+            if (e.thunk->return_adjustment == 0) return;
+            k.held.payload = Wide::from_i64(e.thunk->return_adjustment);
+        }
         push(std::move(k));
     }
 
@@ -3203,8 +3435,10 @@ private:
                 dynamic_of(a, pm_class, "a call through a virtual member function pointer");
             const Class* dyn = r0.complete;
             const std::int64_t at = r0.offset + pm.delta;
-            const ::target::VTableLayout& vt = dyn->abi_vtables;
-            const std::vector<std::uint64_t>& aps = gmem().vtable_group(dyn);
+            // The record's own group: a construction group during a base's
+            // construction ([class.cdtor]/4).
+            const ::target::VTableLayout& vt = *r0.layout;
+            const std::vector<std::uint64_t>& aps = *r0.group;
             const GuestMemory::VTableRecord* rec = nullptr;
             const ::target::VTable* table = nullptr;
             for (std::size_t i = 0; i < vt.vtables.size() && i < aps.size(); ++i)
@@ -3232,9 +3466,14 @@ private:
                 boom("call through an invalid pointer to member function: vtable "
                      "offset " + std::to_string(off) + " names a destructor's slot");
             VEntry e = virtual_entry(*rec, off, "call through a pointer to member function");
-            a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(e.this_adjustment));
+            // The thunk adjusts the subobject at `this + adj`; the caller
+            // adds `adj` afterwards.
+            GuestAddr t = a;
+            t.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(pm.delta));
+            t = thunk_this(e, t, "a call through a pointer to member function");
+            a.addr = wrap_addr(t.addr - static_cast<std::uint64_t>(pm.delta));
             recv.payload = a;
-            push_return_adjustment(e.return_adjustment, call_type);
+            push_return_adjustment(e, call_type);
             return e.fn;
         }
         cellify_this(recv);   // #2300 T7a — an overlay receiver
@@ -5076,6 +5315,10 @@ private:
         // #2300 T7c-2c — the result address its caller lent (one call's).
         const GuestAddr result_dst = pending_result_dst_;
         pending_result_dst_ = GuestAddr{};
+        const Class* const cctx_class = pending_cctx_class_;
+        const GuestAddr cctx_addr = pending_cctx_addr_;
+        pending_cctx_class_ = nullptr;
+        pending_cctx_addr_ = GuestAddr{};
         if (!fn.body)
             for (const Value& a : args)
                 if (a.is_indeterminate())
@@ -5168,6 +5411,16 @@ private:
                 e.this_ptr = tv;
                 e.this_obj = *t;
                 e.this_cls = fn.owning_class;
+            }
+            // #2300 T7d-3 — the construction context (Q4 a).
+            if (is_gptr(tv)) {
+                if (cctx_class) {
+                    e.cctx_class = cctx_class;
+                    e.cctx_addr = cctx_addr;
+                } else if (most_derived) {
+                    e.cctx_class = fn.owning_class;
+                    e.cctx_addr = std::get<GuestAddr>(tv.payload);
+                }
             }
         }
         // #2300 T7c — a destructor that completes on an object in bytes
@@ -6274,6 +6527,14 @@ private:
                  + " relabelled as a pointer to " + std::string(b->name)
                  + " without its base-offset adjustment (an unadjusted "
                    "derived <-> base conversion, #2065)");
+        // #2300 T7d-3 — the virtual arm: a path through a virtual base
+        // moves the address by an offset read at run time (`Convert` 6);
+        // a relabel without that step is the complete layout's guess.
+        if (virtual_base_conversion(a, b) || virtual_base_conversion(b, a))
+            boom("internal: a pointer to " + std::string(a->name)
+                 + " relabelled as a pointer to " + std::string(b->name)
+                 + " without its virtual-base step (an unadjusted conversion "
+                   "through a virtual base, #2300 T7d-3)");
     }
     // A class object at a byte address: the host cell placed there (T7a
     // overlay — a class is not bytes until T7c). An address with none
@@ -6380,8 +6641,9 @@ private:
         if (!is_gptr(tv)) return;
         TypePtr pe = pointee_of(tv.type);
         // #2300 T7d-2b — a byte class's pointer is a byte object's, unless
-        // it points INTO a host cell placed in byte storage: a base of a
-        // virtual-base class (a cell until T7d-3) reached through it.
+        // it points INTO a host cell placed in byte storage (a base of a
+        // class still held as a cell — since T7d-3, one with no valid byte
+        // layout — reached through it).
         if (byte_repr(pe)) {
             std::uint64_t in = 0;
             if (!gmem().overlay_containing(std::get<GuestAddr>(tv.payload), in)) return;
@@ -7343,15 +7605,39 @@ private:
             return;
         }
         if (t->kind != TypeKind::Struct || !t->class_def) return;
-        for (Function* m : t->class_def->methods) {
-            if (!m || !m->is_destructor || m->owning_class != t->class_def
-                || !m->body)
-                continue;
-            Machine sub(*this, Nested{});
-            sub.run_entry(*m, {gptr_val(m->params.empty() ? nullptr
-                                                            : m->params.front()->type,
-                                        g)});
-            return;
+        const Class* cls = t->class_def;
+        auto run_dtor = [&](const Class* c, GuestAddr at, bool subobject) {
+            for (Function* m : c->methods) {
+                if (!m || !m->is_destructor || m->owning_class != c || !m->body)
+                    continue;
+                Machine sub(*this, Nested{});
+                if (subobject) {
+                    // #2300 T7d-3 — a virtual base of the complete `cls`
+                    // object at `g` (its construction context, Q4 a).
+                    sub.pending_cctx_class_ = cls;
+                    sub.pending_cctx_addr_ = g;
+                }
+                sub.run_entry(*m, {gptr_val(m->params.empty() ? nullptr
+                                                                : m->params.front()->type,
+                                            at)});
+                return;
+            }
+        };
+        run_dtor(cls, g, false);
+        // #2300 T7d-3 — the complete object's virtual bases, after its own
+        // destructor, in the reverse of their construction order
+        // ([class.dtor]/13), each where the class's layout places it.
+        for (auto it = cls->virtual_subobjects.rbegin(); it != cls->virtual_subobjects.rend();
+             ++it) {
+            const Class* vb = *it;
+            if (!vb) continue;
+            std::int64_t vo = -1;
+            for (const ::target::VirtualBaseOffset& v : cls->layout.record.vbases)
+                if (v.record == &vb->layout.shape) vo = v.offset;
+            if (vo < 0) continue;
+            GuestAddr at = g;
+            at.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(vo));
+            run_dtor(vb, at, true);
         }
     }
     // #1149 — the exception object's dynamic type lives on the unwind
@@ -7740,19 +8026,26 @@ private:
                     // relabel included) leaves the type behind.
                     if (c.aux) prove_pointer(reg_, c.aux->type);
                     if (c.idx == 6) {
-                        // #2300 T7d-1 review r3 — through a virtual base: a
-                        // host cell's pointer keeps naming the whole object;
-                        // its anchor follows (`virtual_step_anchor`). No
-                        // class with a virtual base is bytes before T7d-3.
-                        if (is_gptr(reg_))
-                            boom("internal: a conversion through a virtual base of "
-                                 "an object in bytes (#2300 T7d-3)");
                         const auto cls_of = [](TypePtr t) -> const Class* {
                             while (t && (t->kind == TypeKind::Pointer
                                          || t->kind == TypeKind::Reference))
                                 t = t->pointee;
                             return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
                         };
+                        // #2300 T7d-3 — a byte address moves to the virtual
+                        // base's subobject the object's vtable places
+                        // (`upcast`); a null pointer stays null.
+                        if (is_gptr(reg_)) {
+                            reg_.payload = upcast(std::get<GuestAddr>(reg_.payload),
+                                                  cls_of(c.aux ? c.aux->type : nullptr),
+                                                  cls_of(c.type),
+                                                  "a conversion to a virtual base");
+                            reg_.type = c.type;
+                            break;
+                        }
+                        // #2300 T7d-1 review r3 — a host cell's pointer keeps
+                        // naming the whole object; its anchor follows
+                        // (`virtual_step_anchor`).
                         virtual_step_anchor(reg_, cls_of(c.aux ? c.aux->type : nullptr),
                                             cls_of(c.type));
                         reg_.type = c.type;
@@ -7852,32 +8145,55 @@ private:
                         GuestAddr most = g;
                         most.addr = wrap_addr(g.addr - static_cast<std::uint64_t>(r.offset));
                         const Class* tgt = dn.class_ref;
-                        std::int64_t found = -1;
+                        std::int64_t found = 0;
+                        bool hit = false;   // (an offset may be negative: a construction group's)
                         if (!tgt) {
-                            found = 0;
+                            hit = true;
                         } else {
+                            // #2300 T7d-3 — the most-derived object's
+                            // virtual bases where its vtable places them.
                             std::vector<SubObj> ts;
-                            subobjects_of(r.complete, tgt, 0, true, ts);
+                            subobjects_dynamic(r, tgt, ts, "dynamic_cast");
+                            std::vector<SubObj> sc;
+                            subobjects_dynamic(r, src, sc, "dynamic_cast");
                             int down = 0;
                             std::int64_t down_at = -1;
                             for (const SubObj& t : ts) {
+                                // The source subobject is inside this `T`
+                                // when it is a public `src` subobject of the
+                                // `T` at `t.off`: its own non-virtual tree,
+                                // and the virtual bases it shares.
                                 std::vector<SubObj> ss;
-                                subobjects_of(tgt, src, t.off, true, ss);
+                                const Class* m = r.complete;
+                                const GuestMemory::VTableRecord* top =
+                                    r.group && !r.group->empty()
+                                        ? gmem().vtable_at((*r.group)[0]) : nullptr;
+                                auto vbo = [&](const Class* vb) -> std::int64_t {
+                                    for (const ::target::VBaseOffsetPosition& p :
+                                         m->abi_vtables.vbase_offsets)
+                                        if (p.vbase == &vb->layout.shape && top)
+                                            return vtable_component(*top, p.position,
+                                                                    "dynamic_cast");
+                                    return kNoVBase;
+                                };
+                                subobjects_in(tgt, src, t.off, true, vbo, ss);
                                 for (const SubObj& s : ss)
                                     if (s.pub && s.off == r.offset) { ++down; down_at = t.off; break; }
                             }
                             if (down == 1) {
                                 found = down_at;
+                                hit = true;
                             } else {
-                                std::vector<SubObj> sc;
-                                subobjects_of(r.complete, src, 0, true, sc);
                                 bool src_pub = false;
                                 for (const SubObj& s : sc)
                                     if (s.off == r.offset && s.pub) src_pub = true;
-                                if (src_pub && ts.size() == 1 && ts[0].pub) found = ts[0].off;
+                                if (src_pub && ts.size() == 1 && ts[0].pub) {
+                                    found = ts[0].off;
+                                    hit = true;
+                                }
                             }
                         }
-                        if (found < 0) {
+                        if (!hit) {
                             if (dn.int_value == 1) {
                                 const IrNode* thr = dn.children.size() >= 2
                                                         ? dn.children[1].get() : nullptr;
@@ -7952,11 +8268,11 @@ private:
                             std::int64_t off = 0;
                             if (tgt && tgt != dyn
                                 && !base_subobject_offset(module_->target, dyn, tgt, off))
-                                boom("internal: a dynamic_cast of a placed `"
+                                boom("internal: a dynamic_cast of a placed host-cell `"
                                      + std::string(dyn ? dyn->name : "?") + "` object to `"
                                      + std::string(tgt->name) + "`, reached through a "
-                                     "virtual base (a vbase offset read at run time: "
-                                     "#2300 T7d-3)");
+                                     "virtual base (a class with a virtual base is bytes "
+                                     "since #2300 T7d-3)");
                             g.addr = wrap_addr(g.addr - in + static_cast<std::uint64_t>(off));
                             reg_ = gptr_val(dn.type, g);
                             break;
@@ -8136,13 +8452,10 @@ private:
                         GuestAddr g = reg_place_.gaddr();
                         TypePtr ot = reg_place_.btype();
                         while (ot && ot->kind == TypeKind::Reference) ot = ot->pointee;
+                        // #2300 T7d-3 — through a virtual base too.
                         if (pmc && ot && ot->kind == TypeKind::Struct
-                            && ot->class_def != pmc) {
-                            std::int64_t off = 0;
-                            if (base_subobject_offset(module_->target, ot->class_def,
-                                                      pmc, off))
-                                g.addr += static_cast<std::uint64_t>(off);
-                        }
+                            && ot->class_def != pmc && up_path(ot->class_def, pmc).found)
+                            g = upcast(g, ot->class_def, pmc, "a pointer-to-member access");
                         gmem().check_arith(g, m.delta, 1, "pointer-to-member access",
                                            fail);
                         g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(m.delta));
@@ -9391,11 +9704,11 @@ private:
                             boom("internal: " + what + ": the callee has no vtable slot");
                         VEntry e = virtual_entry(r, static_cast<std::uint64_t>(off), what);
                         if (!e.fn->body) boom("pure virtual function called");
-                        at.addr = wrap_addr(at.addr + static_cast<std::uint64_t>(e.this_adjustment));
+                        at = thunk_this(e, at, what);
                         Value this_v = gptr_val(e.fn->params.empty() || !e.fn->params[0]
                                                     ? reg_.type : e.fn->params[0]->type,
                                                 at);
-                        push_return_adjustment(e.return_adjustment, vn.type);
+                        push_return_adjustment(e, vn.type);
                         if (construct_arg_count(vn) <= 1) {
                             if (!result_lends_.empty()) arm_result_lend(vn);
                             enter_function(*e.fn, {this_v});
@@ -9794,18 +10107,33 @@ private:
                     // The bytes no initialiser has written become zero;
                     // a cell object is zero already.
                     if (reg_place_.bytes && !reg_place_.bit_width && reg_place_.btype()) {
+                        // #2300 T7d-3 — a BASE subobject of a class with
+                        // virtual bases zeroes its non-virtual part only
+                        // ([dcl.init]/6.2); a delegating constructor's
+                        // `*this` is one unless it runs most-derived.
+                        TypePtr zt = reg_place_.btype();
+                        std::uint64_t n = gmem().data_size(zt);
+                        const std::int64_t mode = c.node ? c.node->int_value : 0;
+                        if (mode != 0 && zt->kind == TypeKind::Struct && zt->class_def
+                            && !zt->class_def->layout.record.vbases.empty()) {
+                            const Env* e = envs_.empty() ? nullptr : &envs_.back();
+                            const bool complete =
+                                mode == 2 && e && e->cctx_class == zt->class_def
+                                && e->cctx_addr.addr == reg_place_.gaddr().addr;
+                            if (!complete)
+                                n = lifetime_size(zt);
+                        }
                         // #2300 T7c-2a — a member pointer's zero is its null.
-                        gmem().null_member_ptrs(reg_place_.gaddr(), reg_place_.btype(),
-                                                true, fail);
-                        gmem().zero_uninit(reg_place_.gaddr(),
-                                           gmem().data_size(reg_place_.btype()), fail);
+                        gmem().null_member_ptrs(reg_place_.gaddr(), zt, true, fail,
+                                                n != gmem().data_size(zt));
+                        gmem().zero_uninit(reg_place_.gaddr(), n, fail);
                     }
                     break;
                 case Ctrl::KInitVPtrs:
                     // A byte object gets its vptrs; a host cell carries its
-                    // dynamic type in `Value::type` / `this_cls` (the
-                    // virtual-base classes until T7d-3, and a polymorphic
-                    // base subobject of one): nothing to write.
+                    // dynamic type in `Value::type` / `this_cls` (since
+                    // #2300 T7d-3 only a class with no valid byte layout, and
+                    // a polymorphic base subobject of one): nothing to write.
                     if (byte_object(reg_))
                         init_vptrs(std::get<GuestAddr>(reg_.payload), c.node->class_ref);
                     break;
@@ -9815,8 +10143,16 @@ private:
                     // return class. A null pointer stays null.
                     if (is_gptr(reg_)) {
                         GuestAddr g = std::get<GuestAddr>(reg_.payload);
-                        g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(
-                                                        to_wide(c.held).lo));
+                        if (c.flag) {
+                            // #2300 T7d-3 — through a virtual base.
+                            const auto* th = reinterpret_cast<const GuestMemory::ThunkRecord*>(
+                                static_cast<std::uintptr_t>(to_wide(c.held).lo));
+                            g = upcast(g, th->return_from, th->return_to,
+                                       "a covariant return through a virtual base");
+                        } else {
+                            g.addr = wrap_addr(g.addr + static_cast<std::uint64_t>(
+                                                            to_wide(c.held).lo));
+                        }
                         reg_.payload = g;
                         if (c.type) reg_.type = c.type;
                     }
@@ -9826,7 +10162,7 @@ private:
                     // value bytes are no longer an object's.
                     if (shared_->memory)
                         gmem().uninit(std::get<GuestAddr>(c.held.payload),
-                                      gmem().data_size(c.type), fail);
+                                      lifetime_size(c.type), fail);
                     break;
                 case Ctrl::KPopException:
                     // #1149 — the handler completed; the exception
@@ -10046,14 +10382,10 @@ private:
                         TypePtr ht = cc->var_ref->type;
                         TypePtr hc = by_ref ? pointee_of(ht) : ht;
                         GuestAddr a = exc_rec->at;
-                        std::int64_t off = 0;
+                        // #2300 T7d-3 — through a virtual base too (`upcast`).
                         if (hc && hc->kind == TypeKind::Struct && hc->class_def
-                            && exc_rec->type && exc_rec->type->class_def
-                            && hc->class_def != exc_rec->type->class_def
-                            && base_subobject_offset(module_->target,
-                                                     exc_rec->type->class_def,
-                                                     hc->class_def, off))
-                            a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(off));
+                            && exc_rec->type && exc_rec->type->class_def)
+                            handler_upcast(a, exc_rec->type->class_def, hc->class_def);
                         Value hv;
                         Place bp;
                         const bool hb = var_bytes(cc->var_ref, bp) && !bp.bit_width;
@@ -10089,13 +10421,11 @@ private:
                             const Class* tc = pointee_class_of(uw_.thrown_type);
                             const Class* hc = hp && hp->kind == TypeKind::Pointer
                                                   ? pointee_class_of(hp) : nullptr;
-                            std::int64_t off = 0;
-                            if (tc && hc && tc != hc
-                                && base_subobject_offset(module_->target, tc, hc, off)) {
+                            if (tc && hc && tc != hc && up_path(tc, hc).found) {
                                 Value conv = *exc_obj;
                                 if (auto* g = std::get_if<GuestAddr>(&conv.payload)) {
                                     GuestAddr a = *g;
-                                    a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(off));
+                                    handler_upcast(a, tc, hc);
                                     conv.payload = a;
                                 }
                                 conv.type = hp;
@@ -10132,12 +10462,10 @@ private:
                             {
                                 const Class* tc = pointee_class_of(uw_.thrown_type);
                                 const Class* hc = pointee_class_of(cc->var_ref->type);
-                                std::int64_t off = 0;
-                                if (tc && hc && tc != hc
-                                    && base_subobject_offset(module_->target, tc, hc, off)) {
+                                if (tc && hc && tc != hc && up_path(tc, hc).found) {
                                     if (auto* g = std::get_if<GuestAddr>(&sliced.payload)) {
                                         GuestAddr a = *g;
-                                        a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(off));
+                                        handler_upcast(a, tc, hc);
                                         sliced.payload = a;
                                     }
                                     sliced.type = cc->var_ref->type;
@@ -10555,6 +10883,36 @@ private:
                  + " on an object of class " + std::string(ot->class_def->name)
                  + " in byte storage (a base conversion the lowering did not "
                    "adjust, #2065)" + loc_suffix(fn));
+        // #2300 T7d-3 — a VIRTUAL base's slot (the first
+        // `virtual_subobjects.size()` fields): its offset is the complete
+        // object's, so a `c` that is a base subobject of a more derived
+        // object has it elsewhere — read from the object's vtable
+        // (`vbase_address`). A complete object the lowering proved
+        // (`bool_value`) takes the layout's offset, checked against the
+        // vtable while that serves it.
+        if (index < c->virtual_subobjects.size()) {
+            const GuestAddr obj = reg_place_.gaddr();
+            TypePtr vt = c->fields[index].type;
+            const Class* vb = vt && vt->kind == TypeKind::Struct ? vt->class_def : nullptr;
+            if (!vb) boom("internal: a virtual base slot of no class" + loc_suffix(fn));
+            if (fn.bool_value) {
+                reg_place_ = field_place_bytes(obj, c, index, &fn);
+                int why = 0;
+                const GuestMemory::VTableRecord* r = try_dynamic_of(obj, c, why);
+                if (why == 0 && r->true_complete == c && r->true_offset == 0
+                    && vbase_address(obj, c, vb, "a virtual base").addr
+                           != reg_place_.gaddr().addr)
+                    boom("internal: the virtual base `" + std::string(vb->name)
+                         + "` of a complete `" + std::string(c->name)
+                         + "` is not where its layout places it" + loc_suffix(fn));
+                return;
+            }
+            reg_place_ = byte_place(vbase_address(obj, c, vb,
+                                                  "access to the virtual base `"
+                                                      + std::string(vb->name) + "`"),
+                                    vt);
+            return;
+        }
         reg_place_ = field_place_bytes(reg_place_.gaddr(), c, index, &fn);
         // #2300 T7c-2c — a REFERENCE member is a pointer in the object's
         // bytes. The store that binds it (`ref_bind_node_`: a mem-
@@ -10758,6 +11116,50 @@ private:
         prove_complete(reg_place_, ft);
     }
 
+    // #2300 T7d-3 — a constructor / destructor entered on a BASE subobject
+    // (`ctor_subobject_call`) runs in the construction context of the
+    // complete object (Q4 a): the one the call states (`class_ref`, a
+    // virtual base's destructor at a complete-destruction site — the
+    // complete address is `this` less the virtual base's static offset),
+    // else its caller's, the derived constructor / destructor running it.
+    void arm_subobject_context(const IrNode& n, const Function& callee,
+                               const std::vector<Value>& args) {
+        if (args.empty() || !is_gptr(args[0])) return;
+        if (n.class_ref) {
+            const Class* oc = callee.owning_class;
+            std::int64_t vo = -1;
+            for (const ::target::VirtualBaseOffset& v : n.class_ref->layout.record.vbases)
+                if (oc && v.record == &oc->layout.shape) vo = v.offset;
+            if (vo < 0)
+                boom("internal: a virtual base's destructor call states the complete "
+                     "class `" + std::string(n.class_ref->name) + "`, which has no `"
+                     + std::string(oc ? oc->name : "?") + "` virtual base (#2300 T7d-3)");
+            GuestAddr a = std::get<GuestAddr>(args[0].payload);
+            a.addr = wrap_addr(a.addr - static_cast<std::uint64_t>(vo));
+            pending_cctx_class_ = n.class_ref;
+            pending_cctx_addr_ = a;
+            return;
+        }
+        if (envs_.empty() || !envs_.back().cctx_class) return;
+        pending_cctx_class_ = envs_.back().cctx_class;
+        pending_cctx_addr_ = envs_.back().cctx_addr;
+    }
+
+    // #2300 T7d-3 (#2268 item 3) — a delegating constructor's target runs
+    // on the same object in the same construction: the caller's context
+    // passes on, and it is most-derived exactly when the caller was (its
+    // context names its own object). A caller with no context (an object
+    // held as a host cell) keeps the old answer, most-derived.
+    bool arm_delegated_context(const std::vector<Value>& args) {
+        if (envs_.empty() || !envs_.back().cctx_class) return true;
+        const Env& e = envs_.back();
+        pending_cctx_class_ = e.cctx_class;
+        pending_cctx_addr_ = e.cctx_addr;
+        if (args.empty() || !is_gptr(args[0]) || !e.fn || !e.fn->owning_class) return true;
+        return e.cctx_class == e.fn->owning_class
+               && e.cctx_addr.addr == std::get<GuestAddr>(args[0].payload).addr;
+    }
+
     // Begin a call with the resolved callee and any seed args (e.g. a null
     // `this` for captureless-lambda fn-ptrs). 0 real args → enter directly.
     // `pm`: the pointer to member function a `(o.*pf)(...)` calls
@@ -10768,6 +11170,7 @@ private:
         if (arg_count(n) == 0) {
             if (!lends_.empty()) arm_call_lend(n);   // #2097
             if (!result_lends_.empty()) arm_result_lend(n);   // #2300 T7c-2c
+            if (n.ctor_subobject_call) arm_subobject_context(n, *callee, seed);
             enter_function(*callee, seed, !n.ctor_subobject_call);
             return;
         }
@@ -10824,8 +11227,12 @@ private:
                 boom("pure virtual function called");
             if (!lends_.empty() && c.node) arm_call_lend(*c.node);   // #2097
             if (!result_lends_.empty() && c.node) arm_result_lend(*c.node);   // #2300 T7c-2c
-            enter_function(*c.callee, c.args,
-                           !(c.node && c.node->ctor_subobject_call));
+            if (c.node && c.node->ctor_subobject_call)
+                arm_subobject_context(*c.node, *c.callee, c.args);
+            bool most_derived = !(c.node && c.node->ctor_subobject_call);
+            if (c.node && c.node->ctor_delegating_call)
+                most_derived = arm_delegated_context(c.args);
+            enter_function(*c.callee, c.args, most_derived);
         }
     }
 

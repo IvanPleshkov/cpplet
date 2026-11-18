@@ -1,0 +1,19 @@
+// #2300 T7d-3 — a member of a virtual base read through a reference to an
+// object whose lifetime has ended (its destructor ran): undefined
+// ([basic.life]/7). The virtual base's offset is read from the object's
+// vptr, which the destructor's end of lifetime left uninitialised, so the
+// read traps there instead of guessing the offset from a stale vtable.
+// g++ / clang read whatever the storage holds (42 here).
+// cpplet: an interpreter trap naming the access (exit 1).
+#include <new>
+struct V { int v = 7; };
+struct A : virtual V { int a = 1; virtual ~A() {} };
+struct D : A { int d = 2; };
+int read(A& a) { return a.v; }
+int main() {
+    alignas(D) unsigned char buf[sizeof(D)];
+    D* d = new (buf) D;
+    A& a = *d;
+    d->~D();
+    return read(a) == 7 ? 42 : 50;
+}

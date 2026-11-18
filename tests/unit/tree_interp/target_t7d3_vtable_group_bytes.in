@@ -1,0 +1,71 @@
+// #2300 T7d-3 — the vtable GROUP of a class with virtual bases, observed
+// through the vptr bytes of one object's subobjects: the distance between
+// two address points of one group, in pointers of the target, is fixed by
+// the ABI (Itanium 2.5.2) — each vtable's vcall- and vbase-offset
+// components, offset-to-top, the RTTI pointer and the function entries in
+// front of the next address point. g++ and clang at -m64 and -m32 agree on
+// every number below (the corpus oracle compiles this file for both
+// triples); cpplet runs it on x86_64 until T7e opens i386 `--execute`.
+//   D, E: secondary vtables of a non-virtual base (B) and of two virtual
+//         bases, a virtual base of a virtual base;
+//   F:    a virtual base that is a primary base (A) beside a non-dynamic one;
+//   H, K: a nearly empty virtual base that is a PRIMARY base (G's NE), and
+//         one that is an INDIRECT primary chosen as the complete class's
+//         own primary (K's NE, "all of them indirect primaries").
+// Returns 42; a failing check its number (50 upward).
+#include <cstring>
+#include <cstdint>
+static std::intptr_t vp(const void* p) {
+    std::intptr_t r;
+    std::memcpy(&r, p, sizeof r);
+    return r;
+}
+struct V { virtual int v() { return 1; } long x = 1; };
+struct W { virtual int w() { return 2; } virtual int w2() { return 22; } long y = 2; };
+struct A : virtual V { virtual int a() { return 3; } long ax = 3; };
+struct B : virtual V, virtual W { virtual int b() { return 4; } int v() override { return 5; } long bx = 4; };
+struct D : A, B { int w() override { return 6; } long dx = 5; };
+struct E : virtual D { virtual ~E() {} };
+struct N { long n = 0; };
+struct F : N, virtual A { int a() override { return 7; } };
+struct NE { virtual int ne() { return 0; } virtual int ne2() { return 0; } };
+struct G : virtual NE { virtual int g() { return 1; } int ne() override { return 8; } long gx = 1; };
+struct H : G, virtual W { int w2() override { return 9; } int ne2() override { return 3; } long hx = 2; };
+struct K : virtual H { virtual ~K() {} };
+int main() {
+    const std::intptr_t ps = static_cast<std::intptr_t>(sizeof(void*));
+    D d;
+    const std::intptr_t d0 = vp(&d);
+    if ((vp(static_cast<B*>(&d)) - d0) / ps != 6) return 50;
+    if ((vp(static_cast<V*>(&d)) - d0) / ps != 11) return 51;
+    if ((vp(static_cast<W*>(&d)) - d0) / ps != 16) return 52;
+    E e;
+    const std::intptr_t e0 = vp(&e);
+    if ((vp(static_cast<D*>(&e)) - e0) / ps != 10) return 53;
+    if ((vp(static_cast<B*>(&e)) - e0) / ps != 16) return 54;
+    if ((vp(static_cast<V*>(&e)) - e0) / ps != 21) return 55;
+    if ((vp(static_cast<W*>(&e)) - e0) / ps != 26) return 56;
+    F f;
+    const std::intptr_t f0 = vp(&f);
+    if ((vp(static_cast<A*>(&f)) - f0) / ps != 5) return 57;
+    if ((vp(static_cast<V*>(&f)) - f0) / ps != 9) return 58;
+    H h;
+    const std::intptr_t h0 = vp(&h);
+    if (vp(static_cast<G*>(&h)) != h0) return 59;    // G is H's primary base
+    if (vp(static_cast<NE*>(&h)) != h0) return 60;   // NE is G's
+    if ((vp(static_cast<W*>(&h)) - h0) / ps != 8) return 61;
+    K k;
+    const std::intptr_t k0 = vp(&k);
+    if ((vp(static_cast<H*>(&k)) - k0) / ps != 12) return 62;
+    if ((vp(static_cast<G*>(&k)) - k0) / ps != 12) return 63;
+    if (vp(static_cast<NE*>(&k)) != k0) return 64;   // NE is K's primary base
+    if ((vp(static_cast<W*>(&k)) - k0) / ps != 20) return 65;
+    if (reinterpret_cast<char*>(static_cast<NE*>(&k)) != reinterpret_cast<char*>(&k))
+        return 66;
+    // The vptrs of two objects of one class are equal, of different
+    // classes different.
+    D d2;
+    if (vp(&d2) != d0) return 67;
+    if (vp(static_cast<V*>(&d2)) == vp(static_cast<V*>(&e))) return 68;
+    return 42;
+}

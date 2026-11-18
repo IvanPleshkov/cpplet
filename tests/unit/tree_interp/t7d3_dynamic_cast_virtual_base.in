@@ -1,0 +1,51 @@
+// #2300 T7d-3 — dynamic_cast across virtual bases in bytes (probe p03):
+// the most-derived object from offset-to-top, its virtual bases where its
+// vtable's vbase offsets place them. Cross cast, downcast, `void*`, a
+// failed cast, and a repeated NON-virtual base beside a virtual one (the
+// cross cast to it is ambiguous: null). Before T7d-3 the class was a host
+// cell whose pointers all named the complete object (p03: 51).
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <typeinfo>
+struct V { virtual ~V() {} int v = 1; };
+struct L : virtual V { int l = 2; };
+struct R : virtual V { int r = 3; };
+struct D : L, R { int d = 4; };
+struct X { virtual ~X() {} int x = 9; };
+struct LX : X, virtual V {};
+struct RX : X, virtual V {};
+struct E : LX, RX { long e = 5; };   // two X subobjects, one V
+struct Pad { long p[3] = {1, 2, 3}; };
+struct F : Pad, D { int f = 6; };    // D a base subobject at an offset
+int main() {
+    D d;
+    V* pv = static_cast<L*>(&d);
+    R* pr = dynamic_cast<R*>(pv);
+    if (!pr || pr->r != 3) return 50;
+    if ((void*)pr == (void*)&d) return 51;
+    D* pd = dynamic_cast<D*>(pr);
+    if (pd != &d) return 52;
+    if (dynamic_cast<void*>(pr) != (void*)&d) return 53;
+    L* pl = dynamic_cast<L*>(pr);
+    if (pl != static_cast<L*>(&d)) return 54;
+    if (dynamic_cast<D*>(pv) != &d) return 55;
+    if (dynamic_cast<X*>(pv) != nullptr) return 56;   // no X in a D
+    E e;
+    V* ev = &e;
+    if (dynamic_cast<X*>(ev) != nullptr) return 57;   // two X: ambiguous
+    if (dynamic_cast<LX*>(ev) != static_cast<LX*>(&e)) return 58;
+    if (dynamic_cast<E*>(ev) != &e) return 59;
+    X* rx = static_cast<RX*>(&e);
+    if (dynamic_cast<V*>(rx) != ev) return 60;   // up through the virtual base
+    if (dynamic_cast<RX*>(rx) != static_cast<RX*>(&e)) return 61;
+    F f;
+    V* fv = &f;
+    if (dynamic_cast<F*>(fv) != &f) return 62;
+    if (dynamic_cast<R*>(fv) != static_cast<R*>(&f)) return 63;
+    if (dynamic_cast<void*>(fv) != (void*)&f) return 64;
+    try {
+        (void)dynamic_cast<X&>(*ev);
+        return 65;
+    } catch (...) {
+    }
+    return 42;
+}

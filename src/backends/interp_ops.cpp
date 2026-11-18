@@ -472,8 +472,8 @@ void refuse_char_view_of_cell(const Value& carrier, const Value* p,
         return;
     if (!p->type || p->type->kind != TypeKind::Struct) return;
     fail("a character view of a class object the executor still holds as "
-         "host cells (a class with a virtual base, or one holding one: "
-         "#2300 T7d-3) is not observable yet");
+         "host cells (a class with no valid byte layout, which #2300 T7d-4 "
+         "refuses where it is created) is not observable");
 }
 
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,

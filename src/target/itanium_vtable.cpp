@@ -250,10 +250,14 @@ private:
         return p;
     }
 
-    // The child of node `n` that is its class's primary base (kNone: none).
-    std::size_t primary_child(std::size_t n) const {
+    // The node of node `n`'s class's primary base (kNone: none): a direct
+    // non-virtual base, or a virtual base — which Itanium 2.4 lets be an
+    // INDIRECT one (the first nearly empty virtual base when all of them
+    // are some base's primary already).
+    std::size_t primary_child(std::size_t n) {
         const RecordLayout* layout = nodes_[n].layout;
         if (!layout->primary) return kNone;
+        if (layout->primary_is_virtual) return vbase_node(layout->primary);
         for (std::size_t k = 0; k < nodes_[n].children.size(); ++k) {
             const std::size_t c = nodes_[n].children[k];
             if (nodes_[c].shape == layout->primary

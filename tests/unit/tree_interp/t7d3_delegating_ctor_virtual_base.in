@@ -1,0 +1,47 @@
+// #2300 T7d-3, #2268 item 3 — a DELEGATING constructor entered for a base
+// subobject: its target runs on the same object in the same construction
+// ([class.base.init]/6), so it is not the most-derived constructor either
+// and must not initialise the virtual base a second time
+// ([class.base.init]/13), and its vptrs hold the construction vtables of
+// the base in the complete class (a virtual call from the target
+// dispatches to the base's overrider, [class.cdtor]/4). Entered for a
+// complete object, the same target initialises the virtual base.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+int built = 0;
+struct V {
+    int x = 0;
+    V() { ++built; }
+    V(int a) : x(a) { ++built; }
+    virtual int who() { return 0; }
+};
+struct D : virtual V {
+    int v = 0;
+    int tag = 0;
+    int seen = -1;
+    D(int a, int t) : V(a), v(a), tag(t) { seen = who(); }
+    D(int a) : D(a, 77) {}
+    D() : D(9) {}
+    int who() override { return 1; }
+};
+struct E : D {
+    E() : D(5) {}
+    int who() override { return 2; }
+};
+struct F : E { F() : V(3) {} };
+int main() {
+    {
+        E e;
+        if (built != 1) return 50;              // V once, by E
+        if (e.x != 0) return 51;                // E's V(), not D's V(a)
+        if (e.v != 5 || e.tag != 77) return 52;
+        if (e.seen != 1) return 53;             // D-in-E's vtable
+        if (e.who() != 2) return 54;
+    }
+    built = 0;
+    D d;
+    if (built != 1 || d.x != 9 || d.v != 9 || d.tag != 77 || d.seen != 1) return 55;
+    built = 0;
+    F f;
+    if (built != 1 || f.x != 3 || f.seen != 1) return 56;
+    return 42;
+}

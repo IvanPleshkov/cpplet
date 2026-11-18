@@ -1219,7 +1219,8 @@ bool return_needs_adjustment(const ::target::Target& tg, const Function* base,
         return off != 0;
     }
     // Through a virtual base (or ambiguous): never the identity, and not a
-    // constant of the class (T7d-3).
+    // constant of the class — the thunk converts the returned pointer at
+    // run time (#2300 T7d-3, the executor's `upcast`).
     if (virtual_out) *virtual_out = true;
     return true;
 }
@@ -7355,6 +7356,7 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
                     cond->var_ref = fn->most_derived_local;
                     cond->type = fn->most_derived_local->type;
                     auto guard_body = make_node(IrKind::Block, *src);
+                    stamp_complete_vbase_slots(*d, cls);
                     guard_body->children.push_back(std::move(d));
                     auto if_stmt = make_node(IrKind::If, *src);
                     if_stmt->children.push_back(std::move(cond));
@@ -7394,6 +7396,20 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
 // nested layout, the base dtor then indexes into its own subobj
 // payload using its own (subobj-mode) field indices — no offset
 // arithmetic on the pointer.
+void Lowerer::stamp_complete_vbase_slots(IrNode& n, const Class* cls) {
+    for (auto& c : n.children)
+        if (c) stamp_complete_vbase_slots(*c, cls);
+    if (n.kind != IrKind::FieldAccess || n.class_ref != cls
+        || n.field_index >= cls->virtual_subobjects.size() || n.children.empty()
+        || !n.children[0])
+        return;
+    const IrNode& obj = *n.children[0];
+    if (obj.kind == IrKind::UnaryOp && obj.un_op == UnOp::Deref && obj.children.size() == 1
+        && obj.children[0] && obj.children[0]->kind == IrKind::VarRef
+        && obj.children[0]->var_ref && obj.children[0]->var_ref->name == "this")
+        n.bool_value = true;
+}
+
 IrNodePtr Lowerer::emit_base_dtor_call(Variable* this_var, Class* derived,
                               Class* base, Function* dtor) {
     const Node* src = this_var->ast_back;
@@ -7431,6 +7447,10 @@ IrNodePtr Lowerer::emit_base_dtor_call(Variable* this_var, Class* derived,
     auto call = make_node(IrKind::Call, *src);
     call->callee = dtor;
     call->type = module_->types.void_t();
+    // #2300 T7d-3 — a base subobject's destructor: the caller's
+    // construction context passes to it (Q4 a), so its `InitVPtrs` stores
+    // the construction vtable of the base in the complete class.
+    call->ctor_subobject_call = true;
     call->children.push_back(std::move(addr));
 
     auto stmt = make_node(IrKind::ExprStmt, *src);

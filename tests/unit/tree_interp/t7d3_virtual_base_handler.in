@@ -1,0 +1,46 @@
+// #2300 T7d-3 — handlers that bind a VIRTUAL base of the thrown object
+// ([except.handle]/3): `catch (V&)` of a thrown `D`, `catch (V*)` and
+// `catch (V* const&)` of a thrown `D*`, the pointer pointing at a `D` that
+// is itself a base subobject at an offset. The run-time conversion reads
+// the vbase offset from the object's vtable.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct V { virtual ~V() {} int v = 1; };
+struct L : virtual V { int l = 2; };
+struct R : virtual V { int r = 3; };
+struct D : L, R { int d = 4; };
+struct Pad { long p[3] = {9, 9, 9}; };
+struct W : Pad, D { int w = 5; };
+int main() {
+    try {
+        D d;
+        d.v = 17;
+        throw d;
+    } catch (V& v) {
+        if (v.v != 17) return 50;
+        if (dynamic_cast<D*>(&v) == nullptr) return 51;
+    }
+    try {
+        throw D();
+    } catch (R& r) {
+        if (r.r != 3 || r.v != 1) return 52;
+    }
+    static W w;
+    w.v = 23;
+    D* pd = &w;
+    try {
+        throw pd;
+    } catch (V* pv) {
+        if (pv != static_cast<V*>(&w) || pv->v != 23) return 53;
+    }
+    try {
+        throw pd;
+    } catch (V* const& pv) {
+        if (pv != static_cast<V*>(&w) || pv->v != 23) return 54;
+    }
+    try {
+        throw static_cast<L*>(pd);
+    } catch (const V* pv) {
+        if (pv->v != 23) return 55;
+    }
+    return 42;
+}

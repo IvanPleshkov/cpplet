@@ -1,0 +1,42 @@
+// #2300 T7d-3 — a covariant override whose return class reaches the
+// overridden function's return class through a VIRTUAL base: the thunk's
+// return adjustment reads the vbase offset from the RETURNED object's
+// vtable (Itanium 2.5.3), so it is right for a return class that is itself
+// a base subobject of something larger. Until T7d-3 the thunk was refused
+// loudly (t7d2b_covariant_virtual_base_return_t7d3_diagnosed, retired).
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct R1 { virtual ~R1() {} long r1 = 1; };
+struct R2 : virtual R1 { long r2 = 2; };
+struct Pad { long p[3] = {7, 8, 9}; };
+struct R3 : Pad, R2 { long r3 = 3; };   // R2 a base subobject at an offset
+static R2 the_r2;
+static R3 the_r3;
+struct Base { virtual R1* get() { return nullptr; } virtual ~Base() {} };
+struct Derived : Base { R2* get() override { return &the_r2; } };
+struct Other : Base { R2* get() override { return &the_r3; } };
+struct Null : Base { R2* get() override { return nullptr; } };
+// A reference return, through a member pointer.
+struct RBase { virtual R1& ref() = 0; virtual ~RBase() {} };
+struct RDerived : RBase { R2& ref() override { return the_r3; } };
+int main() {
+    Derived d;
+    Base* b = &d;
+    R1* r = b->get();
+    if (r != static_cast<R1*>(&the_r2)) return 50;
+    if (r->r1 != 1) return 51;
+    Other o;
+    b = &o;
+    r = b->get();
+    if (r != static_cast<R1*>(&the_r3)) return 52;
+    if (reinterpret_cast<char*>(r) == reinterpret_cast<char*>(&the_r3)) return 53;
+    Null n;
+    b = &n;
+    if (b->get() != nullptr) return 54;   // a null pointer is not adjusted
+    RDerived rd;
+    RBase& rb = rd;
+    R1& (RBase::*pm)() = &RBase::ref;
+    R1& rr = (rb.*pm)();
+    if (&rr != static_cast<R1*>(&the_r3)) return 55;
+    if (static_cast<R2*>(o.get()) != static_cast<R2*>(&the_r3)) return 56;
+    return 42;
+}

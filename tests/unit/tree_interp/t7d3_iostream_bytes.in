@@ -1,0 +1,64 @@
+// #2300 T7d-3 — the iostreams in bytes: `basic_ostream` and
+// `basic_istream` are `virtual public basic_ios`, so every stream was a
+// host cell until T7d-3. A `char*` view of `std::cout`'s object (its vptr
+// is its first bytes: non-zero, equal for two `std::ostream` views of one
+// object), an `ostringstream` as a MEMBER, a class DERIVED from one (the
+// `basic_ios` state reached through the derived class's virtual base), a
+// stream passed as `std::ostream&` (the `basic_ios` virtual base read
+// through a base subobject), and an `istringstream`.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <cstring>
+#include <cstdint>
+struct Report {
+    int id = 3;
+    std::ostringstream out;
+    std::string text() { out << "id=" << id; return out.str(); }
+};
+struct Logger : std::ostringstream {
+    int lines = 0;
+    // (Through `std::ostream&`: deducing the free inserters' `basic_ostream<
+    // C, T>&` from a class derived through the `std::ostringstream` alias
+    // fails, #1962.)
+    Logger& line(const char* s) {
+        static_cast<std::ostream&>(*this) << s << '\n';
+        ++lines;
+        return *this;
+    }
+};
+static void put(std::ostream& os, int v) { os << '[' << v << ']'; }
+int main() {
+    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(&std::cout);
+    std::uintptr_t vptr = 0;
+    std::memcpy(&vptr, bytes, sizeof vptr);
+    if (vptr == 0) return 50;
+    std::ostream& os = std::cout;
+    std::uintptr_t again = 0;
+    std::memcpy(&again, &os, sizeof again);
+    if (again != vptr) return 51;
+    if (!std::cout.good()) return 52;
+    Report r;
+    if (r.text() != "id=3") return 53;
+    Logger lg;
+    lg.line("a").line("bc");
+    if (lg.lines != 2 || lg.str() != "a\nbc\n") return 54;
+    put(lg, 7);
+    if (lg.str() != "a\nbc\n[7]") return 55;
+    std::ostream& base = lg;
+    base.setstate(std::ios::failbit);
+    if (!lg.fail() || lg.good()) return 56;
+    lg.clear();
+    if (!lg.good()) return 57;
+    std::ostringstream a;
+    a << "left" << 1;
+    std::ostream* pa = &a;
+    *pa << '!';
+    if (a.str() != "left1!") return 58;
+    std::istringstream in("12 34");
+    int x = 0, y = 0;
+    in >> x >> y;
+    if (x != 12 || y != 34 || !in.eof()) return 59;
+    return 42;
+}

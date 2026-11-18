@@ -222,7 +222,7 @@
     (Body
       (Block
         (ExprStmt
-          (Call Del
+          (Call Del delegating
             (VarRef this)
             (IntConst 7)))
         (Try

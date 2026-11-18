@@ -1540,7 +1540,12 @@ private:
                                           Factory lv_factory,
                                           const Node& src) {
         auto seq = make_node(IrKind::Block, src);
-        auto emit = [&](IrNodePtr lvalue, TypePtr lv_type, Function* d) {
+        // #2300 T7d-3 — a virtual base's destructor runs on a BASE
+        // subobject of the complete `obj_cls` object: a subobject call
+        // whose construction context (Q4 a) the call states, the complete
+        // class (`class_ref`), since the caller is no ctor / dtor of it.
+        auto emit = [&](IrNodePtr lvalue, TypePtr lv_type, Function* d,
+                        Class* complete = nullptr) {
             auto addr = make_node(IrKind::UnaryOp, src);
             addr->un_op = UnOp::AddrOf;
             addr->type = module_->types.pointer_to(lv_type);
@@ -1548,6 +1553,10 @@ private:
             auto call = make_node(IrKind::Call, src);
             call->callee = d;
             call->type = module_->types.void_t();
+            if (complete) {
+                call->ctor_subobject_call = true;
+                call->class_ref = complete;
+            }
             call->children.push_back(std::move(addr));
             auto stmt = make_node(IrKind::ExprStmt, src);
             stmt->children.push_back(std::move(call));
@@ -1579,10 +1588,14 @@ private:
                 auto fa = make_node(IrKind::FieldAccess, src);
                 fa->class_ref = obj_cls;
                 fa->field_index = static_cast<std::uint32_t>(slot_idx);
+                // #2300 T7d-3 — the object IS a complete `obj_cls`: its
+                // virtual base is where the class's layout places it (its
+                // vptrs may already have ended with the destructor above).
+                fa->bool_value = true;
                 TypePtr vb_type = module_->types.struct_of(vbase);
                 fa->type = vb_type;
                 fa->children.push_back(std::move(lv));
-                emit(std::move(fa), vb_type, vd);
+                emit(std::move(fa), vb_type, vd, obj_cls);
             }
         }
         if (seq->children.size() == 1) {
@@ -1590,6 +1603,13 @@ private:
         }
         return seq;
     }
+
+    // #2300 T7d-3 — stamp every vbase-slot `FieldAccess` of class `cls`
+    // on `*this` in `n` as an access to a COMPLETE object (`bool_value`):
+    // the static offset, for a block only a most-derived constructor /
+    // destructor runs (`if (__most_derived)`), where the vptrs are not
+    // (yet, or any more) the object's.
+    static void stamp_complete_vbase_slots(IrNode& n, const Class* cls);
 
     // Locate the destructor for a class. Prefers the class's own dtor
     // (user-defined or implicit-synthesised); falls back to inherited
@@ -2905,7 +2925,10 @@ private:
                                const IrNode& lvalue, const Node& src);
     // #2300 T7c — `ZeroFill(lvalue)`: value-initialisation's zero step
     // ahead of the default-initialisation (ir.h `IrKind::ZeroFill`).
-    void emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src);
+    // #2300 T7d-3 — `mode` (the node's `int_value`): 0 a complete object,
+    // 1 a BASE subobject, 2 a delegating constructor's `*this` (a base
+    // subobject unless the activation is the most-derived one).
+    void emit_zero_fill(IrNode& block, IrNodePtr lvalue, const Node& src, int mode = 0);
 
     // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
     // produced IR is a Block:

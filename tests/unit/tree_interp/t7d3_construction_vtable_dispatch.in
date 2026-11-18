@@ -1,0 +1,75 @@
+// #2300 T7d-3 — [class.cdtor]/4-6 in a virtual-base hierarchy, in bytes
+// (probe p14): while a base's constructor or destructor runs, the vptrs of
+// its subobjects hold its CONSTRUCTION vtables (Itanium 2.6.2, "A-in-D"):
+// its own overriders, offsets to top from it, and the vbase offsets of the
+// complete object's layout (the virtual base `V` is where `D` put it, not
+// where a complete `A` would). Virtual calls, a vbase member read,
+// `typeid` and `dynamic_cast` from A's constructor and destructor, and
+// from a virtual base's constructor (V-in-D), and a thunk through a vcall
+// offset (B overrides V's function: B-in-D's V vtable has a virtual thunk).
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <typeinfo>
+struct V {
+    int v = 5;
+    V() { seen_v = who(); }
+    virtual int who() { return 0; }
+    virtual ~V() { seen_vd = who(); }
+    static int seen_v;
+    static int seen_vd;
+};
+int V::seen_v = -1;
+int V::seen_vd = -1;
+struct A : virtual V {
+    int got = 0;
+    bool type_ok = false;
+    bool cast_ok = false;
+    A() {
+        got = who() * 10 + v;
+        type_ok = typeid(*this) == typeid(A);
+        V* pv = this;
+        type_ok = type_ok && typeid(*pv) == typeid(A);
+        cast_ok = dynamic_cast<A*>(pv) == this && dynamic_cast<void*>(pv) == this;
+    }
+    ~A() { dgot = who(); }
+    int who() override { return 1; }
+    static int dgot;
+};
+int A::dgot = -1;
+struct B : virtual V {
+    int bgot = 0;
+    B() { V* pv = this; bgot = pv->who(); }   // a thunk to B::who
+    int who() override { return 3; }
+};
+struct P { long pad[2] = {0, 0}; };
+struct D : P, A {
+    D() { v = 6; }
+    int who() override { return 2; }
+};
+struct E : P, B, A {
+    int who() override { return 4; }
+};
+int main() {
+    {
+        D d;
+        if (d.got != 15) return 50;
+        if (!d.type_ok) return 51;
+        if (!d.cast_ok) return 52;
+        if (V::seen_v != 0) return 53;
+        if (d.who() != 2) return 54;
+        V& rv = d;
+        if (rv.who() != 2 || rv.v != 6) return 55;
+        if (typeid(rv) != typeid(D)) return 56;
+    }
+    if (A::dgot != 1) return 57;
+    if (V::seen_vd != 0) return 58;
+    {
+        E e;
+        if (e.bgot != 3) return 59;
+        if (e.got != 15) return 60;
+        V& rv = e;
+        if (rv.who() != 4) return 61;
+    }
+    A a;
+    if (a.got != 15 || !a.type_ok || !a.cast_ok) return 62;
+    return 42;
+}

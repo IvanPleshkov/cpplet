@@ -1,0 +1,55 @@
+// #2300 T7d-3 — Itanium VIRTUAL thunks (2.5.3): a function of a virtual
+// base overridden in a class that reaches it through a virtual base is
+// entered from the virtual base's vtable with `this` moved by a VCALL
+// OFFSET read from that vtable — the distance depends on the complete
+// object, so it cannot be a constant of the thunk. Direct calls through a
+// virtual base, calls through a member pointer, the deleting destructor
+// through the virtual base (`delete pv`), the same calls on objects whose
+// `A` / `B` sit at other offsets (two complete classes), and during a
+// base's construction (the construction vtable's own vcall offsets).
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct V {
+    int v = 3;
+    virtual int f() { return 1; }
+    virtual int g() { return 10; }
+    virtual ~V() {}
+};
+int destroyed = 0;
+struct A : virtual V {
+    int a = 4;
+    int f() override { return 100 + a + v; }
+};
+struct B : virtual V {
+    int b[3] = {1, 2, 3};
+    int during = 0;
+    B() { V* pv = this; during = pv->g(); }
+    int g() override { return 200 + b[2] + v; }
+};
+struct D : A, B {
+    int dd = 6;
+    ~D() override { ++destroyed; }
+};
+struct Pad { long p[5] = {0, 0, 0, 0, 0}; };
+struct E : Pad, B, A { int ee = 7; };
+int main() {
+    D d;
+    V* pv = &d;
+    if (pv->f() != 107) return 50;     // V -> A through the vcall offset
+    if (pv->g() != 206) return 51;     // V -> B
+    if (d.during != 206) return 52;    // B-in-D's construction vtable
+    int (V::*pf)() = &V::f;
+    int (V::*pg)() = &V::g;
+    if ((pv->*pf)() != 107 || (pv->*pg)() != 206) return 53;
+    E e;
+    pv = &e;
+    e.v = 13;
+    if (pv->f() != 117 || pv->g() != 216) return 54;
+    if ((pv->*pf)() != 117) return 55;
+    B* pb = &e;
+    if (pb->f() != 117) return 56;     // B's V vtable, E's overrider
+    V* heap = new D;
+    if (heap->f() != 107) return 57;
+    delete heap;                       // the deleting destructor's thunk
+    if (destroyed != 1) return 58;
+    return 42;
+}

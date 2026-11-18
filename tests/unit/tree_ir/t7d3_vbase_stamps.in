@@ -1,0 +1,28 @@
+// #2300 T7d-3 — the lowering's stamps for virtual bases in bytes:
+//  - `FieldAccess D.V complete`: a virtual base reached at the complete
+//    object's static offset, in the `if (__most_derived)` Phase-1 block
+//    and its cleanup, and at a complete-destruction site (main's cleanup);
+//    every other vbase-slot access reads the offset from the vtable;
+//  - `Call ~V in D`: a virtual base's destructor at a complete-destruction
+//    site, run in D's construction context;
+//  - `ZeroFill base` (a base subobject's zero step reaches its non-virtual
+//    part only) and `ZeroFill delegating-this`;
+//  - `Call D delegating`: a delegating constructor's target, which
+//    inherits the delegating activation's most-derivedness (#2268);
+//  - `Convert virtual`: a conversion to the virtual base.
+struct V { int v; virtual ~V() {} };
+struct A : virtual V { int a; };
+struct D : A {
+    D() : V(), A() {}
+    D(int) : D() {}
+};
+struct G : A {
+    G() = default;
+    G(int) : G() {}   // value-initialises: ZeroFill delegating-this
+};
+int get(A& a) { V& r = a; return r.v; }
+int main() {
+    D d(1);
+    G g(2);
+    return get(d) + get(g);
+}

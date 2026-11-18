@@ -1,0 +1,69 @@
+// #2300 T7d-3 — the CONSTRUCTION vtable (Itanium 2.6.2) made observable
+// (probe p14): inside `A()` run as a base of `D`, the vptr of the A
+// subobject is neither a complete `A`'s nor `D`'s — it is A-in-D's, whose
+// vbase offset places the virtual base `V` where `D` puts it, so the
+// member of `V` read through it is D's. The same in `~A()`. Inside a
+// complete `A` it is A's own. g++ and clang at -m64 and -m32 agree (the
+// corpus oracle compiles this file for both triples); cpplet runs it on
+// x86_64 until T7e opens i386 `--execute`.
+// Returns 42; a failing check its number (50 upward).
+#include <cstring>
+#include <cstdint>
+static std::intptr_t vp(const void* p) {
+    std::intptr_t r;
+    std::memcpy(&r, p, sizeof r);
+    return r;
+}
+struct V {
+    int v;
+    explicit V(int x = 5) : v(x) {}
+    virtual int who() { return 0; }
+    virtual ~V() {}
+};
+struct A : virtual V {
+    std::intptr_t ctor_vptr = 0;
+    int ctor_v = 0;
+    int ctor_who = 0;
+    static std::intptr_t dtor_vptr;
+    static int dtor_v;
+    A() {
+        ctor_vptr = vp(this);
+        ctor_v = v;
+        ctor_who = who();
+    }
+    ~A() {
+        dtor_vptr = vp(this);
+        dtor_v = v;
+    }
+    int who() override { return 1; }
+};
+std::intptr_t A::dtor_vptr = 0;
+int A::dtor_v = 0;
+struct P { long pad[3] = {1, 2, 3}; };
+struct D : P, A {
+    D() : V(77) {}
+    int who() override { return 2; }
+};
+int main() {
+    std::intptr_t complete_a = 0;
+    std::intptr_t d_vptr = 0;
+    {
+        A a;
+        complete_a = vp(&a);
+        if (a.ctor_vptr != complete_a) return 50;   // a complete A: its own
+        if (a.ctor_v != 5 || a.ctor_who != 1) return 51;
+    }
+    if (A::dtor_vptr != complete_a || A::dtor_v != 5) return 52;
+    {
+        D d;
+        d_vptr = vp(static_cast<A*>(&d));
+        if (d.ctor_vptr == complete_a) return 53;   // A-in-D, not A
+        if (d.ctor_vptr == d_vptr) return 54;       // and not D's
+        if (d.ctor_v != 77) return 55;              // D's V, through A-in-D
+        if (d.ctor_who != 1) return 56;             // [class.cdtor]/4
+        if (static_cast<A&>(d).who() != 2) return 57;
+    }
+    if (A::dtor_vptr == complete_a || A::dtor_vptr == d_vptr) return 58;
+    if (A::dtor_v != 77) return 59;
+    return 42;
+}

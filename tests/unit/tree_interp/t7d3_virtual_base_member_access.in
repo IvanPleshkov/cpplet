@@ -1,0 +1,58 @@
+// #2300 T7d-3 — a member of a virtual base reached in bytes (probe p11):
+// through a reference and a pointer of an intermediate class whose object
+// is a base subobject of two different complete classes, through `this`
+// in a member function of the intermediate class and of the virtual base,
+// through a data member pointer, and a store. The vbase offset is read
+// from the object's vtable; the complete layout's offset would name the
+// wrong bytes for `E`'s `A`.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct V {
+    int v = 1;
+    int get() const { return v; }
+    void set(int x) { v = x; }
+};
+struct A : virtual V {
+    int a = 2;
+    int vplus() const { return v + a; }
+    V* vself() { return this; }
+};
+struct P { long pad[3] = {0, 0, 0}; };
+struct E : P, A { int e = 3; };
+struct F : P, virtual V, A { int f = 4; };   // V before A in the base list
+struct G : A { long g[2] = {7, 8}; };
+int byref(A& a) { return a.v; }
+int byptr(const A* a) { return a->get(); }
+int main() {
+    A a;
+    E e;
+    e.v = 7;
+    if (byref(a) != 1 || byptr(&a) != 1) return 50;
+    if (byref(e) != 7 || byptr(&e) != 7) return 51;
+    A& ea = e;
+    if (ea.vplus() != 9) return 52;
+    ea.set(11);
+    if (e.v != 11 || ea.get() != 11) return 53;
+    if (ea.vself() != static_cast<V*>(&e)) return 54;
+    F f;
+    f.v = 13;
+    A& fa = f;
+    if (fa.v != 13 || fa.vplus() != 15) return 55;
+    int V::* pm = &V::v;
+    if (fa.*pm != 13 || ea.*pm != 11) return 56;
+    G* g = new G;
+    A* ga = g;
+    ga->v = 21;
+    if (g->v != 21 || g->g[0] != 7 || g->g[1] != 8) return 57;
+    delete g;
+    // The A subobjects of different complete classes keep their own V.
+    if (byref(a) != 1 || byref(e) != 11 || byref(f) != 13) return 58;
+    // Implicit conversions to the virtual base: a comparison's composite
+    // pointer type, an argument, a conditional's arms.
+    V* pv = ea.vself();
+    if (!(pv == &e) || pv != &ea) return 59;
+    E* pe = &e;
+    F* pf = &f;
+    V* either = byref(e) > 0 ? static_cast<V*>(pe) : pf;
+    if (either != pv) return 60;
+    return 42;
+}

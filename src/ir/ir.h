@@ -1149,6 +1149,11 @@ enum class IrKind {
     // no initialiser runs a second time (the constructor applies its own,
     // #787). A host-cell object (the cell model) is zero already: no-op.
     ZeroFill,
+    // (#2300 T7d-3 — `int_value`: 0 the object is complete; 1 it is a base
+    // subobject, whose zero-initialisation reaches its non-virtual part
+    // only ([dcl.init]/6.2: "if the object is not a base class subobject,
+    // each virtual base class subobject"); 2 a delegating constructor's
+    // `*this`, a base subobject unless the constructor runs most-derived.)
     // #2300 T7d-2b — the vptr stores of [class.cdtor]/4: `class_ref` C,
     // children: [`this`]. Inserted by `Lowerer::insert_vptr_stores` in
     // every constructor of a class with a vptr after its base subobjects
@@ -1255,6 +1260,12 @@ struct IrNodePayload {
     // Default `false` means most-derived; the prologue sets it
     // `true` on the base-ctor calls it emits.
     bool ctor_subobject_call = false;
+    // #2300 T7d-3 (#2268 item 3) — the call of a DELEGATING constructor's
+    // target ([class.base.init]/6): it builds the same object the
+    // delegating constructor was entered for, so it inherits that
+    // activation's most-derivedness (a base subobject's target must not
+    // initialise the virtual bases again) and its construction context.
+    bool ctor_delegating_call = false;
     // `Construct` children fill the POSITIONAL ELEMENT LIST of an
     // aggregate — its direct base subobjects in declaration order
     // first, then its own non-static data members ([dcl.init.aggr]/2)

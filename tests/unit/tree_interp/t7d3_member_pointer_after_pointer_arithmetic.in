@@ -1,0 +1,27 @@
+// #2300 T7d-3 — a call through a virtual member pointer of a REPEATED base,
+// on a pointer that went through arithmetic (`this + 1 - 1`) and a base
+// conversion, inside an object with a virtual base. While such an object
+// was a host cell, the pointer's #645 anchor proved no class after the
+// arithmetic, so the call trapped naming the ambiguity
+// (t7d1_virtual_member_pointer_unproven{,_convert}_diagnosed, retired):
+// in bytes the address IS the answer. B1's A is at offset 0, B2's at a
+// non-zero one (`A* a = s` an explicit conversion there).
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct A { virtual int f() { return 1; } long a = 0; };
+struct B1 : A { int f() override { return 3; }
+    int h() { B1* s = this + 1 - 1; A* a = s; return (a->*(&A::f))(); } };
+struct P { virtual int p() { return 0; } };   // dynamic: B2's primary base
+struct B2 : P, A {
+    int g() { B2* s = this + 1 - 1; A* a = s; return (a->*(&A::f))(); } };
+struct V0 { int v0 = 5; };
+struct DD : B1, B2, virtual V0 {};
+int main() {
+    DD dd;
+    if (static_cast<B1&>(dd).h() != 3) return 50;
+    if (static_cast<B2&>(dd).g() != 1) return 51;
+    DD* heap = new DD;
+    if (static_cast<B2*>(heap)->g() != 1) return 52;
+    if (heap->v0 != 5) return 53;
+    delete heap;
+    return 42;
+}

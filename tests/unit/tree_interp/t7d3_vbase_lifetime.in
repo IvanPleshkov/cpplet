@@ -1,0 +1,60 @@
+// #2300 T7d-3 — lifetimes in a virtual-base hierarchy in bytes. A class's
+// destructor ends the lifetime of its NON-VIRTUAL part only; its virtual
+// bases are destroyed after it ([class.dtor]/13: the complete object's
+// virtual bases last, in the reverse of their construction order), each
+// by its own destructor, which must still find its object intact — a
+// destructor that ended its complete-object layout's bytes would end the
+// virtual base too (or, for a base subobject, bytes of other members).
+// Automatic, heap (`delete` through a virtual destructor of a base) and
+// array objects, and a base subobject whose complete layout reaches past
+// it.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+int order[16];
+int n = 0;
+struct V {
+    int v = 7;
+    virtual ~V() { order[n++] = 100 + v; }
+};
+struct W {
+    int w = 8;
+    virtual ~W() { order[n++] = 200 + w; }
+};
+struct A : virtual V {
+    int a = 1;
+    ~A() override { order[n++] = 300 + a + v; }   // reads V in its destructor
+};
+struct B : virtual V, virtual W {
+    int b = 2;
+    ~B() override { order[n++] = 400 + b + w; }
+};
+struct D : A, B {
+    int d = 3;
+    ~D() override { order[n++] = 500 + d + v + w; }
+};
+struct Tail { int t = 9; };
+struct H : A, Tail { int h = 4; ~H() override { order[n++] = 600 + t + h; } };
+int check(const int* want, int count) {
+    if (n != count) return 0;
+    for (int i = 0; i < count; ++i)
+        if (order[i] != want[i]) return 0;
+    n = 0;
+    return 1;
+}
+int main() {
+    { D d; }
+    const int dw[] = {518, 410, 308, 208, 107};
+    if (!check(dw, 5)) return 50;
+    V* pv = new D;
+    delete pv;
+    if (!check(dw, 5)) return 51;
+    A* pa = new D;
+    delete pa;
+    if (!check(dw, 5)) return 52;
+    { D arr[2]; }
+    const int aw[] = {518, 410, 308, 208, 107, 518, 410, 308, 208, 107};
+    if (!check(aw, 10)) return 53;
+    { H h; }
+    const int hw[] = {613, 308, 107};
+    if (!check(hw, 3)) return 54;
+    return 42;
+}

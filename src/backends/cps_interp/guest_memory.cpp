@@ -278,9 +278,9 @@ public:
             if (!gm.flatten(ov.cell.get(), ov.cell->type, 0, sp.leaves, true)) {
                 undo();
                 fail("the bytes of a class object placed in byte storage are "
-                     "not observable yet (a class with a virtual base, or one "
-                     "holding one, stays a host cell until #2300 T7d-3 gives "
-                     "it its vbase offsets)");
+                     "not observable: the executor holds it as a host cell (a "
+                     "class with no valid byte layout, which #2300 T7d-4 "
+                     "refuses where it is created)");
             }
             for (const GuestMemory::CellLeaf& l : sp.leaves) {
                 const std::uint64_t lo = o + static_cast<std::uint64_t>(l.off);
@@ -776,7 +776,7 @@ bool GuestMemory::has_nonzero_null(TypePtr t) {
 }
 
 void GuestMemory::null_member_ptrs(mem::Block& b, std::uint64_t off, TypePtr t,
-                                   bool only_uninit, const FailFn& fail) {
+                                   bool only_uninit, const FailFn& fail, bool as_base) {
     if (!has_nonzero_null(t)) return;
     if (t->member_of) {
         const std::uint64_t size = desc(t).size;
@@ -796,25 +796,33 @@ void GuestMemory::null_member_ptrs(mem::Block& b, std::uint64_t off, TypePtr t,
         return;
     }
     const Class* c = t->class_def;
-    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+    for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; i < c->fields.size();
+         ++i) {
         // [dcl.init.general]/6.3: a union's FIRST member is the one zero-
         // initialised; the others are shadow slots of the same storage.
         if (c->is_union_shadow_slot(i) || c->fields[i].bit_width >= 0) continue;
         const std::int64_t fo = field_byte_offset(tg_, c, i);
         if (fo < 0) continue;
-        null_member_ptrs(b, off + static_cast<std::uint64_t>(fo), c->fields[i].type,
-                         only_uninit, fail);
+        TypePtr ft = c->fields[i].type;
+        const bool base_slot = i < c->field_origin.size() && c->field_origin[i] != c
+                               && ft && ft->kind == TypeKind::Struct
+                               && ft->class_def == c->field_origin[i];
+        null_member_ptrs(b, off + static_cast<std::uint64_t>(fo), ft, only_uninit, fail,
+                         base_slot);
     }
 }
 
 void GuestMemory::null_member_ptrs(GuestAddr at, TypePtr t, bool only_uninit,
-                                   const FailFn& fail) {
+                                   const FailFn& fail, bool as_base) {
     if (!has_nonzero_null(t)) return;
-    const std::uint64_t n = static_cast<std::uint64_t>(type_byte_size(tg_, t));
+    std::uint64_t n = static_cast<std::uint64_t>(type_byte_size(tg_, t));
+    if (as_base && t->kind == TypeKind::Struct && t->class_def
+        && t->class_def->layout.record.nvsize > 0)
+        n = static_cast<std::uint64_t>(t->class_def->layout.record.nvsize);
     const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
     mem::Block& b = *r.block;
     OverlayAccess oa(*this, b, r.off, n, true, fail);
-    null_member_ptrs(b, r.off, t, only_uninit, fail);
+    null_member_ptrs(b, r.off, t, only_uninit, fail, as_base);
     oa.commit(fail);
 }
 
@@ -996,9 +1004,10 @@ bool GuestMemory::class_trivially_copyable(const Class* c) {
 }
 
 // #2300 T7c-1 — the class predicate (docs/design/interp-byte-heap.md §3
-// T7c): a complete class with a valid layout, no vptr and no virtual base,
-// whose every base and member is byte-representable (a reference member
-// and a pointer to member are). Closed under subobjects. A coroutine frame
+// T7c): a complete class with a valid layout whose every base and member
+// is byte-representable (a reference member and a pointer to member are).
+// Closed under subobjects. A dynamic class since T7d-2b (one with a
+// virtual base since T7d-3) needs a valid vtable group as well. A coroutine frame
 // is no exception since T7c-2c review r1: its intrinsics read either form
 // (`Machine::CoroFrame`), so a local of a class in bytes is built in the
 // frame itself rather than relocated into a cell. A class whose layout is
@@ -1010,16 +1019,11 @@ bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     if (!c->flattened || c->incomplete) return false;
     const std::int64_t ds = class_data_size(tg, c);
     if (ds < 0) return false;
-    // #2300 T7d-2b — a polymorphic class is bytes (its vptr written by
-    // `InitVPtrs`, its dynamic type read from it), EXCEPT one with a
-    // virtual base anywhere (the T7d-3 boundary: a vbase offset is read
-    // from the vtable, which T7d-3 adds) — it, and every class holding one
-    // (the member check below), stays a host cell. A dynamic class needs a
-    // valid vtable group to have a vptr to write.
-    bool ok = c->virtual_subobjects.empty();
-    for (std::size_t k = 0; ok && k < c->base_is_virtual.size(); ++k)
-        if (c->base_is_virtual[k]) ok = false;
-    if (ok && c->layout.record.vptr_offset >= 0 && !c->abi_vtables.valid) ok = false;
+    // #2300 T7d-2b / T7d-3 — a polymorphic class is bytes (its vptr written
+    // by `InitVPtrs`, its dynamic type and its virtual bases' offsets read
+    // from it); it needs a valid vtable group to have a vptr to write.
+    bool ok = true;
+    if (c->layout.record.vptr_offset >= 0 && !c->abi_vtables.valid) ok = false;
     // Guard a (malformed) self-containing class: asked again while being
     // decided, it answers "cell".
     c->byte_repr_verdict = 0;
@@ -1234,15 +1238,46 @@ const Class* class_of_shape(const Class* c, const ::target::RecordShape* r, int 
         if (const Class* hit = class_of_shape(b, r, depth + 1)) return hit;
     return nullptr;
 }
+
+// #2300 T7d-3 — the classes the vtable of the `s` subobject at `o` in a
+// complete `tc` serves: its primary chain, a virtual primary base included
+// only where the complete object places it at the same address.
+std::vector<const Class*> served_classes(const Class* tc, const Class* s, std::int64_t o) {
+    std::vector<const Class*> out;
+    for (int depth = 0; s && depth < 64; ++depth) {
+        out.push_back(s);
+        const ::target::RecordLayout& l = s->layout.record;
+        if (!l.primary) break;
+        const Class* next = nullptr;
+        for (const Class* b : s->bases)
+            if (b && &b->layout.shape == l.primary) { next = b; break; }
+        // A virtual primary base may be an INDIRECT one (Itanium 2.4).
+        if (!next && l.primary_is_virtual)
+            for (const Class* b : s->virtual_subobjects)
+                if (b && &b->layout.shape == l.primary) { next = b; break; }
+        if (!next) break;
+        if (l.primary_is_virtual) {
+            bool here = false;
+            for (const ::target::VirtualBaseOffset& v : tc->layout.record.vbases)
+                if (v.record == l.primary && v.offset == o) here = true;
+            if (!here) break;
+        }
+        s = next;
+    }
+    return out;
+}
+// The class a pointer / reference return type names (null: none).
+const Class* returned_class(TypePtr t) {
+    if (!t || (t->kind != TypeKind::Pointer && t->kind != TypeKind::Reference)) return nullptr;
+    TypePtr p = t->pointee;
+    return p && p->kind == TypeKind::Struct ? p->class_def : nullptr;
+}
 }  // namespace
 
-const std::vector<std::uint64_t>& GuestMemory::vtable_group(const Class* c) {
-    auto it = vtable_groups_.find(c);
-    if (it != vtable_groups_.end()) return it->second;
-    std::vector<std::uint64_t>& aps = vtable_groups_[c];
-    if (!c) return aps;
-    const ::target::VTableLayout& vt = c->abi_vtables;
-    if (!vt.valid || vt.size <= 0 || vt.entry_size <= 0) return aps;
+void GuestMemory::make_group(const Class* c, const ::target::VTableLayout& vt,
+                             const Class* true_complete, std::int64_t base_offset,
+                             std::vector<std::uint64_t>& aps) {
+    if (!vt.valid || vt.size <= 0 || vt.entry_size <= 0) return;
     mem::Address base = 0;
     try {
         base = space_.allocate(static_cast<std::uint64_t>(vt.size),
@@ -1256,9 +1291,15 @@ const std::vector<std::uint64_t>& GuestMemory::vtable_group(const Class* c) {
         const ::target::VTable& t = vt.vtables[i];
         VTableRecord r;
         r.complete = c;
-        r.subobject = class_of_shape(c, t.record);
+        r.subobject = class_of_shape(true_complete, t.record);
         r.index = i;
         r.offset = t.offset;
+        r.offsets = t.offsets;
+        r.true_complete = true_complete;
+        r.true_offset = base_offset + t.offset;
+        r.serves = served_classes(true_complete, r.subobject, r.true_offset);
+        r.layout = &vt;
+        r.group = &aps;
         for (const ::target::VTableEntry& e : t.functions) {
             const Function* fn = abi_virtual_function(e.overrider);
             if (!fn) { r.entries.push_back(0); continue; }
@@ -1278,8 +1319,17 @@ const std::vector<std::uint64_t>& GuestMemory::vtable_group(const Class* c) {
             th.kind = e.kind;
             th.this_adjustment = e.this_adjustment;
             th.this_virtual = e.this_adjustment_virtual;
+            if (th.this_virtual) {
+                th.this_vbase = class_of_shape(true_complete, e.this_vbase);
+                th.vcall_offset = e.this_vcall_offset;
+            }
             th.return_adjustment = e.return_adjustment;
             th.return_virtual = e.return_adjustment_virtual;
+            if (th.return_virtual) {
+                const Function* slot = abi_virtual_function(e.slot);
+                th.return_from = returned_class(fn->return_type);
+                th.return_to = slot ? returned_class(slot->return_type) : nullptr;
+            }
             thunk_at_.emplace(a, th);
             r.entries.push_back(a);
         }
@@ -1287,7 +1337,31 @@ const std::vector<std::uint64_t>& GuestMemory::vtable_group(const Class* c) {
         vtable_at_.emplace(ap, std::move(r));
         aps.push_back(ap);
     }
+}
+
+const std::vector<std::uint64_t>& GuestMemory::vtable_group(const Class* c) {
+    auto it = vtable_groups_.find(c);
+    if (it != vtable_groups_.end()) return it->second;
+    std::vector<std::uint64_t>& aps = vtable_groups_[c];
+    if (!c) return aps;
+    make_group(c, c->abi_vtables, c, 0, aps);
     return aps;
+}
+
+const std::vector<std::uint64_t>& GuestMemory::construction_group(const Class* c,
+                                                                  const Class* base,
+                                                                  std::int64_t offset) {
+    auto key = std::make_tuple(c, base, offset);
+    auto it = construction_groups_.find(key);
+    if (it != construction_groups_.end()) return it->second.second;
+    auto& slot = construction_groups_[key];
+    if (!c || !base || !c->abi_virtuals_built) return slot.second;
+    slot.first = std::make_unique<::target::VTableLayout>(
+        tg_.cxx_abi().construction_vtable_layout(c->layout.shape, c->layout.record,
+                                                 c->abi_virtuals, &base->layout.shape,
+                                                 offset));
+    make_group(base, *slot.first, c, offset, slot.second);
+    return slot.second;
 }
 
 const GuestMemory::VTableRecord* GuestMemory::vtable_at(std::uint64_t a) const {

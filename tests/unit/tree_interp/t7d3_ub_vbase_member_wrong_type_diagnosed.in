@@ -1,0 +1,16 @@
+// #2300 T7d-3 — a member of a virtual base read through an `A&` bound to
+// storage that holds a `B` (a reinterpret_cast between two unrelated
+// classes that share the virtual base): undefined ([basic.lval]/11). The
+// vbase offset is read from the object's vptr, which names a vtable that
+// serves no `A` (#2453's check), so the read traps instead of using B's
+// offset as if it were A's. g++ / clang read B's member (42 here).
+// cpplet: an interpreter trap naming the access (exit 1).
+struct V { int v = 7; };
+struct A : virtual V { int a = 1; virtual ~A() {} };
+struct B : virtual V { long pad[2] = {0, 0}; int b = 2; virtual ~B() {} };
+int read(A& a) { return a.v; }
+int main() {
+    B b;
+    A& wrong = reinterpret_cast<A&>(b);
+    return read(wrong) == 7 ? 42 : 50;
+}

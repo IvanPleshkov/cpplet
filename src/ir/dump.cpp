@@ -294,6 +294,9 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
             } else {
                 out << '#' << n.field_index;
             }
+            // #2300 T7d-3 — a virtual base reached at the complete
+            // object's static offset.
+            if (n.bool_value) out << " complete";
             break;
         case IrKind::MemberPtrAccess:
             // `MemberPtrAccess ClassName` — the index is a child
@@ -303,11 +306,22 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
         case IrKind::Call:
             if (n.callee) out << ' ' << n.callee->name;
             else          out << " ?";
+            // #2300 T7d-3 — a virtual base's destructor at a complete-
+            // destruction site, run in the construction context of the
+            // complete class.
+            if (n.ctor_subobject_call && n.class_ref) out << " in " << n.class_ref->name;
+            if (n.ctor_delegating_call) out << " delegating";
             break;
         case IrKind::VirtualCall:
             if (n.callee) out << ' ' << n.callee->name;
             else          out << " ?";
             out << " @slot=" << n.field_index;
+            break;
+        case IrKind::ZeroFill:
+            // #2300 T7d-3 — a base subobject's zero step (its non-virtual
+            // part), or a delegating constructor's `*this`.
+            if (n.int_value == 1) out << " base";
+            else if (n.int_value == 2) out << " delegating-this";
             break;
         case IrKind::Construct:
         case IrKind::InitVPtrs:

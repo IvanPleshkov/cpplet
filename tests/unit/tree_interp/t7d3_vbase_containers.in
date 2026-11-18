@@ -1,0 +1,34 @@
+// #2300 T7d-3 — objects of a virtual-base class in containers and raw
+// storage, in bytes: std::vector growth (relocation by the copy / move
+// constructors, each a construction in place), a copy of the vector, an
+// erase (assignments through the virtual base), placement new, and an
+// array new with a cookie; virtual calls through the virtual base and a
+// thunk (B's override reached from V's vtable) on every element.
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <vector>
+#include <new>
+struct V { int v = 1; virtual int who() const { return v; } virtual ~V() {} };
+struct A : virtual V { int a = 2; };
+struct B : virtual V { int b = 3; int who() const override { return 100 + v; } };
+struct D : A, B { int d = 4; D(int x) { v = x; } };
+int main() {
+    std::vector<D> vs;
+    for (int i = 0; i < 20; ++i) vs.emplace_back(i);
+    int sum = 0;
+    for (const D& x : vs) { const V& r = x; sum += r.who(); }
+    if (sum != 2000 + 190) return 50;
+    std::vector<D> copy = vs;
+    const A& a5 = copy[5];
+    if (a5.v != 5) return 51;
+    vs.erase(vs.begin());
+    if (static_cast<const B&>(vs[0]).who() != 101) return 52;
+    alignas(D) unsigned char buf[sizeof(D)];
+    D* p = new (buf) D(9);
+    V* pv = p;
+    if (pv->who() != 109) return 53;
+    p->~D();
+    D* arr = new D[3]{D(1), D(2), D(3)};
+    if (static_cast<V&>(arr[2]).who() != 103) return 54;
+    delete[] arr;
+    return 42;
+}
