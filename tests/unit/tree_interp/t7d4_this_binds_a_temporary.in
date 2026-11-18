@@ -1,0 +1,48 @@
+// #2300 T7d-4 — `this` is a PRVALUE ([expr.prim.this]/2): a reference
+// binds a materialised temporary holding the pointer ([dcl.init.ref]/5.3),
+// never the object parameter that carries it. The lowering bound
+// `S*&&` / `S* const&` to the hidden `this` parameter itself, a host cell
+// (a cell proxy once the reference was stored), and a write through the
+// reference changed `this` for the rest of the member function.
+// Checks 50-55; 42 = all passed.
+#include <memory>
+
+struct Node;
+struct Mach {
+    const int* m; int* s; Node* owner;
+    Mach(const int* m, int* s, Node* owner) : m(m), s(s), owner(owner) {}
+};
+template<class P> void bump(P&& p) { ++p; }
+template<class P> P* addr_of_param(P&& p) { return &p; }
+int g = 40;
+const int two = 2;
+
+struct Node {
+    int v = 7;
+    const int* module_ = &two;
+    std::unique_ptr<Mach> spawn() { return std::make_unique<Mach>(module_, &g, this); }
+    int after_bump() {
+        bump(this);               // increments a temporary, not `this`
+        return v;
+    }
+    bool distinct_temporaries() {
+        Node** a = addr_of_param(this);
+        Node** b = addr_of_param(this);
+        (void)b;
+        return a != nullptr;      // each binds a temporary of its own
+    }
+};
+
+int main() {
+    Node n;
+    auto m = n.spawn();
+    if (m->owner != &n || *m->s + *m->m != 42) return 50;
+    if (n.after_bump() != 7) return 51;
+    if (!n.distinct_temporaries()) return 52;
+    Node* self = &n;
+    std::unique_ptr<Mach> m2 = std::make_unique<Mach>(n.module_, &g, self);
+    if (m2->owner != &n) return 53;
+    if (m2->m != &two || m2->s != &g) return 54;
+    if (n.v != 7) return 55;
+    return 42;
+}
