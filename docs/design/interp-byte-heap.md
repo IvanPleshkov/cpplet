@@ -3482,6 +3482,164 @@ should-fixes, all fixed at the root.
   converted without the dynamic step, traps). The iostream move is the
   self-interp rungs' second large change.
 
+**T7d-3 plan refresh (2026-11-18, at 5b78fff4, before any code).** The
+T7d-3 paragraph above stands; this records what T7d-2b left for it, the
+measured fallout, the stages, and the defaults taken where the decisions
+leave a detail open. No question here is a fork for the user: Q2 (a), Q4
+(a) and Q8 (a) decide the design, and every default below follows one of
+them or the UB model.
+
+- *What is already there.*
+  - The byte path of every polymorphic class without a virtual base:
+    vtable-group records (`GuestMemory::vtable_group`), thunks,
+    `InitVPtrs`, `dynamic_of` with #2453's check, dispatch, the
+    member-pointer call, `typeid`, `dynamic_cast`, virtual `delete`.
+  - `Convert` 6 (`virtual_base_conversion`, base_adjust.cpp) already marks
+    every derived -> base conversion that crosses a virtual base, on every
+    edge base_adjust covers; its executor arm moves a host cell's anchor
+    and refuses a byte address ("internal: … #2300 T7d-3").
+  - A member of a virtual base is reached through the virtual base's
+    SLOT: `FieldAccess X.V` (the first `virtual_subobjects.size()` fields
+    of X), whose `field_byte_offset` is V's offset in a COMPLETE X. That
+    node is the virtual edge of member access, `this` of a member call of
+    V included (`&x.V`).
+  - The thunk adjustments are computed (`this_adjustment_virtual`,
+    `return_adjustment_virtual`) and refused at their consumer.
+- *Measured fallout.* A probe build that only drops the virtual-base
+  refusal of `class_repr` (run/local/2300-t7d3/probe-unit.log) fails 75
+  of 4278 unit tests, every one at the first byte-only entry (`InitVPtrs`'
+  T7d-3 refusal): 37 virtual-base tests (diamonds, RAII, member
+  access, delete, inheriting constructors, lookup through a virtual base),
+  15 stream tests (std::cout is a `basic_ostream`, a `virtual public
+  basic_ios`), and 23 tests of the #2300 series — the bridge pins T7d-2b
+  moved onto a virtual-base class and the T7d-1 member-pointer tests
+  through a virtual base. 48 std tests include a stream header directly and
+  `std/` has 25 headers that name the streams (bitset, chrono, complex,
+  filesystem, random, regex …); 37 files of cpplet's own src/ use
+  `std::ostringstream`, so every self-interp rung moves its diagnostic
+  streams to bytes. src/ declares no virtual base of its own.
+- *Stages* (local commits, each green on unit plain and STRICT):
+  1. **ABI, no behaviour change.** In `CXXABI::vtable_layout` (Itanium
+     2.5.2, clang's `VCallAndVBaseOffsetBuilder` where the text leaves a
+     choice):
+     - every vtable gets its vcall- and vbase-offset components in front
+       of offset-to-top (the primary base's nearest the address point,
+       vcall offsets only in a virtual base's vtable, one per function
+       signature — `VirtualFunctionShape::signature`, an id the IR
+       assigns: equal for functions with the same name, parameter list
+       and qualifiers, one for every destructor); the address points and
+       the group size become the ABI's;
+     - `VTableLayout::vbase_offsets`: per virtual base of the class, the
+       position of its vbase offset (from the address point) — the same
+       in every vtable that serves the class, so a conversion reads it
+       knowing only the static class;
+     - a `this` thunk crossing a virtual base becomes Itanium's
+       `{non-virtual, vcall offset position}` (the vcall offset of the
+       overridden function in the vtable of the LAST virtual base on the
+       overrider -> subobject path); a return adjustment crossing one stays
+       `{virtual, classes}` and is run by the executor's `upcast`;
+     - `CXXABI::construction_vtable_layout(shape, layout, virtuals, base
+       subobject)` (2.6): the group of B-in-C — B's overriders, offsets
+       to top relative to B, vbase and vcall offsets of C's layout.
+     - Red -> green, native-checked: `target_t7d3_vtable_group_bytes`
+       prints the differences between the vptrs of one object's
+       subobjects (address-point deltas inside one group — comparable
+       with g++ / clang at -m64 / -m32, the corpus oracle compiles it for
+       both triples).
+  2. **The byte path** (cannot be split: the predicate widens only once
+     every reader of a virtual-base offset has a byte arm):
+     - `class_repr` admits every class with a valid layout;
+     - records carry the vcall / vbase components, the classes they serve
+       (the primary chain, a virtual primary base placed at the
+       subobject's offset included), and — for a construction group —
+       the TRUE complete class and the subobject's offset in it;
+     - the construction context (Q4 a): an activation of a ctor / dtor of
+       a byte class records `(complete class, complete address)` — its
+       own class and `this` when entered most-derived, the CALLER's
+       context at a `ctor_subobject_call`, and the class the lowering
+       stamps on a virtual base's destructor call at a complete-
+       destruction site (the address then the static vbase offset back).
+       A base destructor call is a subobject call now (it was not
+       stamped); `InitVPtrs(this, B)` stores B's own group when B has no
+       virtual base or is the complete object, else B-in-C's;
+     - `upcast(address, from, to)`: the static steps by layout; a path
+       through a virtual base reads the vbase offset of the LAST virtual
+       base on it from `from`'s vptr (`dynamic_of`'s checks, then the
+       record's component at `from`'s position), then the static
+       remainder. Callers: `Convert` 6's byte arm, a vbase-slot
+       `FieldAccess` (the member-access edge), a covariant return thunk,
+       `dynamic_cast`'s subobject search, a pointer handler;
+     - a vbase-slot `FieldAccess` whose object is provably COMPLETE takes
+       the static offset — the lowering stamps it (`bool_value`) in the
+       Phase-1 virtual-base block of a most-derived constructor, the
+       virtual-base destructor calls of a complete-destruction site and
+       their `__most_derived` cleanup, where the vptr is not (or no
+       longer) the object's; everywhere else the read is dynamic;
+     - dispatch: a virtual `this` thunk adds its non-virtual part, then
+       the vcall offset read from the vptr at that address; a covariant
+       return through a virtual base runs `upcast` on the result;
+     - `dynamic_cast`, `delete`, `typeid`: the most-derived object's
+       virtual bases are placed by the record's vbase offsets (during
+       construction the most-derived object is the class under
+       construction, [class.cdtor]/6);
+     - `check_relabel` gains the virtual arm: a byte pointer whose class
+       reaches the other through a virtual base, relabelled with no
+       `Convert` 6, traps;
+     - a destructor's end of lifetime covers the class's NON-VIRTUAL part
+       (`nvsize`): cpplet destroys virtual bases by separate calls at the
+       complete-destruction site, which end their own;
+     - the bridge pins T7d-2b moved onto a virtual-base class: each now
+       runs its byte twin's path; its golden is re-blessed to the byte
+       behaviour, or the test is retired to T7d-4 where its byte twin
+       already pins the same property (listed when landed);
+     - `t7c2_member_pointer_diamond_cell` un-skipped (#2415).
+  3. **Red -> green tests and docs**: the T7d-3 paragraph's list, plus
+     `t7d3_construction_vtable_dispatch` (virtual calls, `typeid`,
+     `dynamic_cast` from a base constructor / destructor of a virtual-base
+     hierarchy), `t7d3_virtual_thunks` (a vcall-offset thunk through a
+     member pointer and a direct call; a covariant return through a
+     virtual base, which turns `t7d2b_covariant_virtual_base_return_t7d3_
+     diagnosed` green), `t7d3_vbase_lifetime` (destruction order, the
+     nvsize end of lifetime), `_diagnosed`: a conversion through an
+     unrelabelled vbase path, a vbase member read after destruction,
+     storage holding another type.
+- *Defaults taken.*
+  - **The member-access edge is the executor's, at the vbase slot.** The
+    plan's "FieldAccess of a member in a virtual base becomes the member
+    of the converted V glvalue" is already the IR's shape: the access
+    goes through `FieldAccess X.V`. Rewriting it as `Convert` 6 would
+    change every dump for the same read; the slot access reads the vbase
+    offset instead, and the lowering only stamps the provably complete
+    accesses static.
+  - **The window before a constructor's vptr stores.** [class.cdtor]/3
+    makes a conversion of `this` to a virtual base valid once the
+    construction of the class has started, before its `InitVPtrs`
+    (`E() : X(this)`, the standard's own example). The vptr does not yet
+    serve the class then. `upcast` then asks the INNERMOST activation's
+    construction context (never a scan): when it is a constructor or
+    destructor whose complete object holds a `from` subobject at that
+    address, the virtual base's offset is the complete layout's. Any
+    other conversion through an object whose vptr does not serve its
+    class traps (storage holding another type, #2453). Native compilers
+    disagree on this window (run/local/2300-t7d3/probes/w1.cpp: g++ -m64
+    crashes, g++ -m32 returns a wrong value, clang 42); cpplet answers
+    clang's 42 for every activation that IS the construction, and traps
+    loudly in a helper function called from it.
+  - **The UB net.** A vbase offset is read only through `dynamic_of`, so
+    a never-constructed or destroyed object (uninitialised vptr), a forged
+    vptr and storage of another type trap at the read.
+  - **Performance.** A vbase-member access now reads the vptr and looks up
+    a record (the dispatch path's cost). The iostreams take it on every
+    `basic_ios` access. Callgrind against the base on the three T7c-2 /
+    T7d-2b benches plus a virtual-base member loop and a stream loop; a
+    regression over 5 % gets a per-record cache before landing.
+- *Risks.* Every whole-object walk of a class with virtual bases
+  (`store_class`, `initialised`, zero-fill, the image codecs) assumes a
+  COMPLETE object: on a base subobject it reaches the complete layout's
+  vbase slots, which lie in other subobjects. The landing audits each and
+  restricts a base subobject to its non-virtual part. The rungs move their
+  diagnostic streams to bytes.
+
 **T7d-4 — the bridges deleted.** After T7d-3 no class object should be
 created as a cell; a census (a probe build counting `default_value` /
 `build_struct_fields` of a class type, as T7b's census counted scalar
