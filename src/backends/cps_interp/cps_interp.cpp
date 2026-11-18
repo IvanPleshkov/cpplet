@@ -977,10 +977,15 @@ struct Shared {
     // wherever the conversion runs, a helper the constructor calls
     // included — is answered from this table by the object's ADDRESS (no
     // stack scan): the complete class's layout places the virtual base.
+    // (Review r2: `stored` lists the subobjects — address, class — whose
+    // constructor or destructor has run its `InitVPtrs`: from then on that
+    // subobject's vptr is its own, and bytes that do not serve it are a
+    // corrupted or forged vptr, never the window.)
     struct UnderConstruction {
         std::uint64_t addr = 0;
         std::uint64_t size = 0;
         const Class* cls = nullptr;
+        std::vector<std::pair<std::uint64_t, const Class*>> stored;
     };
     std::vector<UnderConstruction> under_construction;
     // Issue #452 — element count of every contiguous block the
@@ -3090,6 +3095,14 @@ private:
         if (aps->empty())
             boom("internal: class `" + std::string(c->name)
                  + "` has no vtable group to store (#2300 T7d-2b)");
+        // Review r2 — record the store on the object under construction
+        // that holds this subobject (`vbase_address`'s window ends here).
+        auto& uc = shared_->under_construction;
+        for (std::size_t i = uc.size(); i > 0; --i)
+            if (at.addr >= uc[i - 1].addr && at.addr - uc[i - 1].addr < uc[i - 1].size) {
+                uc[i - 1].stored.emplace_back(at.addr, c);
+                break;
+            }
         const FailFn& fail = boom_fail();
         TypePtr vt = vptr_type();
         for (std::uint64_t ap : *aps) {
@@ -3183,10 +3196,20 @@ private:
                                               vtable_component(*r, pos, what)));
             return out;
         }
+        // Review r2 — the window ends at the `from` subobject's own
+        // `InitVPtrs`: once that ran, a vptr that does not serve `from`
+        // (bytes naming no vtable included) is corrupted or forged and
+        // traps below. Before it the bytes are not yet the object's vptr
+        // (uninitialised, a base's, or whatever the storage held: a zeroed
+        // static, reused storage).
         const auto& uc = shared_->under_construction;
         for (std::size_t i = uc.size(); i > 0; --i) {
             const Shared::UnderConstruction& u = uc[i - 1];
             if (a.addr < u.addr || a.addr - u.addr >= u.size) continue;
+            bool own_stored = false;
+            for (const auto& st : u.stored)
+                if (st.first == a.addr && st.second == from) own_stored = true;
+            if (own_stored) continue;
             const Class* cc = u.cls;
             const std::int64_t off = static_cast<std::int64_t>(a.addr - u.addr);
             std::vector<SubObj> fs;

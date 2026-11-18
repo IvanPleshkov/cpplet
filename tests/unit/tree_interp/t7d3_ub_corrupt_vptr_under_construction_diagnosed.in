@@ -1,0 +1,25 @@
+// #2300 T7d-3 review r2 — inside A's constructor, after its vptr stores,
+// `this`'s vptr bytes are overwritten with junk (undefined: they name no
+// vtable), then `this` is converted to its virtual base. The object IS
+// under construction, but the table of objects under construction answers
+// only a vptr nothing wrote yet or one naming a vtable that does not serve
+// the class yet (a base's, before the class's own stores); bytes that
+// name NO vtable trap, as they do outside construction. (Round 1 answered
+// from the table silently: 50.) clang crashes (139).
+// cpplet: an interpreter trap naming the conversion (exit 1).
+#include <string.h>
+struct V { int v = 7; virtual ~V() {} };
+struct A : virtual V {
+    int a = 1;
+    int seen = 0;
+    A() {
+        long long junk = 0x1234;
+        memcpy((void*)this, &junk, sizeof junk);
+        V* p = this;
+        seen = p->v;
+    }
+};
+int main() {
+    A a;
+    return a.seen == 7 ? 50 : 51;
+}
