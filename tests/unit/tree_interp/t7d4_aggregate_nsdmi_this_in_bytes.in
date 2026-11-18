@@ -1,0 +1,57 @@
+// #2300 T7d-4 — a default member initializer of an AGGREGATE that names
+// `this` (an earlier member, or the pointer itself) runs on the object
+// under construction, which is the aggregate's result object
+// ([dcl.init.aggr]/5, [class.base.init]/9; C++17 guaranteed elision: a
+// prvalue initialises its destination directly). The executor bound that
+// `this` to the host register list the aggregate was assembled in — a
+// host cell, so a `this` kept in the object named no byte address (a cell
+// proxy) and compared unequal to the object's own address.
+// Checks 50-58; 42 = all passed.
+#include <cstddef>
+#include <cstring>
+
+int g_calls = 0;
+int tenfold(int a) { ++g_calls; return a * 10; }
+
+struct Agg {
+    int a = 3;
+    int b = tenfold(a);           // reads the member before it
+    const Agg* self = this;       // the object itself
+};
+struct Outer {
+    int k = 1;
+    Agg in{7};
+    int last = in.b + k;          // a member's member, through `this`
+};
+struct Bits {
+    unsigned lo : 4 = 5;
+    unsigned hi : 4 = lo + 1;     // a bit-field read through `this`
+};
+
+Agg make(int v) { return Agg{v}; }
+
+int main() {
+    Agg x{2};
+    if (x.b != 20 || x.self != &x) return 50;
+    Agg y{};
+    if (y.a != 3 || y.b != 30 || y.self != &y) return 51;
+    Agg* q = new Agg[2]{{1}, {4}};
+    if (q[0].b != 10 || q[1].b != 40) return 52;
+    if (q[0].self != &q[0] || q[1].self != &q[1]) return 53;
+    delete[] q;
+    Agg r = make(5);
+    // (`r.self` may name a temporary: [class.temporary]/3 lets a trivially
+    // copyable class be returned by a copy, which the x86-64 ABI does.)
+    if (r.b != 50) return 54;
+    Outer o;
+    if (o.in.b != 70 || o.last != 71 || o.in.self != &o.in) return 55;
+    Bits bits{};
+    if (bits.lo != 5 || bits.hi != 6) return 56;
+    // The pointer's bytes are the object's address.
+    const Agg* copied = nullptr;
+    std::memcpy(&copied, reinterpret_cast<const unsigned char*>(&x)
+                             + offsetof(Agg, self), sizeof copied);
+    if (copied != &x) return 57;
+    if (g_calls < 6) return 58;   // (exactly 6: #2431)
+    return 42;
+}

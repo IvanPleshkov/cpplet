@@ -414,6 +414,19 @@ public:
         // takes extra skeleton passes to assemble, `multi-decl` wins
         // the race on the interior `T t, Rest...` and mis-splits the
         // param list, leaving the function unregistered.
+        // #2452 — the same smoking gun OUTSIDE a ParenGroup: a template
+        // parameter list whose header has not folded yet sits flat in its
+        // parent (`template < int L , T A = f ( 1 ) >` at namespace scope),
+        // and `int L , T A` read as the multi-declarator `int L, T;` broke
+        // the header for good (the class template vanished, every use of
+        // it named an uninstantiated primary). A post-comma declarator
+        // NAME followed by another name is no multi-declarator anywhere
+        // (`int a, b c;` is ill-formed), so this never refuses a split a
+        // valid declaration needs.
+        if (p.kind != NodeKind::ParenGroup && next_name->kind == NodeKind::NameRef) {
+            const Node* after_name = peek(p, comma_idx, 2);
+            if (after_name && after_name->kind == NodeKind::NameRef) return {};
+        }
         if (p.kind == NodeKind::ParenGroup && !is_statement_header(p)) {
             // #809 — `is_pack` on a ParenGroup is the prefold
             // declarator silhouette (CB-104 operator head, CB-194

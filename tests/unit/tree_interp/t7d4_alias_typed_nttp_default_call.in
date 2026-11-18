@@ -1,0 +1,46 @@
+// #2452 (#2300 T7d-4) — a template header whose later parameter is typed
+// by an ALIAS and has a default that folds to a call-like expression
+// (`size_t Align = alignof(M)`, `T A = f(1)`) sits flat at namespace
+// scope until the header folds, and `multi-decl` read `size_t Len,
+// size_t Align` as the multi-declarator `size_t Len, size_t;`. The class
+// template vanished: `std::aligned_storage<16, 8>::type` named the
+// PRIMARY's nested class, `alignas(Align) unsigned char data[Len]` with
+// no bound — no layout, a host cell (its memcpy refused), and untyped
+// under CPPLET_UNTYPED_STRICT. (A `sizeof` / `alignof` OF A CLASS as the
+// argument or default — `aligned_storage_t<16>`, whose default is
+// `alignof(max_align_t)` — is #2452's remaining half: no instance.)
+// Checks 50-56; 42 = all passed.
+#include <cstring>
+#include <new>
+#include <type_traits>
+
+using size_t_alias = unsigned long;
+struct M { long double x; };
+constexpr int f(int v) { return v + 1; }
+template<size_t_alias Len, size_t_alias Align = alignof(M)>
+struct my_storage { struct type { alignas(Align) unsigned char data[Len]; }; };
+template<size_t_alias Len, size_t_alias Align = alignof(M)>
+using my_storage_t = typename my_storage<Len, Align>::type;
+using T = int;
+template<int L, T A = f(1)> struct X { static constexpr int value = L + A; };
+struct DD { long a, b; };
+
+int main() {
+    my_storage_t<16, 8> st;
+    typename my_storage<32, 4>::type sd;
+    if (sizeof st != 16 || alignof(decltype(st)) != 8) return 50;
+    if (sizeof sd != 32 || alignof(decltype(sd)) != 4) return 51;
+    if (X<40>::value != 42) return 52;
+    std::aligned_storage<16, 8>::type a;
+    std::aligned_storage_t<16, 16> b;
+    if (sizeof a != 16 || sizeof b != 16) return 53;
+    if (alignof(decltype(a)) != 8 || alignof(decltype(b)) != 16) return 54;
+    unsigned char bytes[16] = {7, 1};
+    std::memcpy(&a, bytes, sizeof a);
+    std::memcpy(&b, &a, sizeof b);
+    if (reinterpret_cast<unsigned char*>(&b)[0] != 7) return 55;
+    DD* pd = new (&a) DD{3, 4};
+    if (pd->a + pd->b != 7 || static_cast<void*>(pd) != static_cast<void*>(&a))
+        return 56;
+    return 42;
+}

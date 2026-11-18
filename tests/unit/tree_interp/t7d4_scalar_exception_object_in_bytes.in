@@ -1,0 +1,68 @@
+// #2300 T7d-4 — an exception object of a SCALAR type (an int, a pointer,
+// a pointer to member) is an object in bytes like any other: a handler
+// that binds it by reference names its address, which can be viewed,
+// copied through its bytes and compared. It was a host cell, so a
+// pointer to it stored into bytes was a cell proxy whose bytes did not
+// survive a character copy, and its bytes could not be viewed.
+// Checks 50-59; 42 = all passed.
+#include <cstring>
+#include <exception>
+
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+C gc;
+struct S { int m = 7; };
+
+int main() {
+    // An int, caught by reference: the object's bytes.
+    try {
+        throw 0x01020304;
+    } catch (int& r) {
+        const unsigned char* p = reinterpret_cast<const unsigned char*>(&r);
+        if (p[0] != 0x04 || p[3] != 0x01) return 50;
+        int* q = nullptr;
+        int* rp = &r;
+        unsigned char* d = reinterpret_cast<unsigned char*>(&q);
+        const unsigned char* s = reinterpret_cast<const unsigned char*>(&rp);
+        for (unsigned i = 0; i < sizeof q; ++i) d[i] = s[i];
+        if (q != &r || *q != 0x01020304) return 51;
+        r = 9;                               // the object itself changes
+        try { throw; } catch (const int& again) {
+            if (again != 9 || &again != &r) return 52;
+        }
+    }
+    // A pointer to a class, caught as a pointer to a base by value and
+    // by const reference: the converted pointer (B is at a non-zero
+    // offset in C).
+    try { throw &gc; } catch (B* e) {
+        if (e != static_cast<B*>(&gc) || e->b != 2) return 53;
+    }
+    try { throw &gc; } catch (B* const& e) {
+        if (e != static_cast<B*>(&gc) || e->b != 2) return 54;
+        B* copy = nullptr;
+        std::memcpy(&copy, &e, sizeof copy);
+        if (copy != e) return 55;
+    }
+    try { throw &gc; } catch (C* const& e) {
+        if (e != &gc) return 56;
+    }
+    // A pointer to member.
+    try { throw &S::m; } catch (int S::* pm) {
+        S s;
+        if (s.*pm != 7) return 57;
+    }
+    // A captured scalar exception, rethrown.
+    std::exception_ptr ep;
+    try { throw 40L; } catch (...) { ep = std::current_exception(); }
+    try { std::rethrow_exception(ep); } catch (long v) {
+        if (v != 40) return 58;
+    }
+    try { std::rethrow_exception(ep); } catch (long& v) {
+        v += 2;
+    }
+    try { std::rethrow_exception(ep); } catch (const long& v) {
+        if (v != 42) return 59;
+    }
+    return 42;
+}

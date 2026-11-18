@@ -76,6 +76,11 @@ bool has_producer(const IrNode* e, TypePtr dt) {
                         continue;
                     const IrNode* init = c->field_init_ir[i].get();
                     if (has_producer(init, c->fields[i].type)) return true;
+                    // #2300 T7d-4 — a default member initializer that may
+                    // name `this` (the members before it) reads the object
+                    // under construction, which is in bytes at the
+                    // aggregate's destination (`assemble_construct`).
+                    if (c->field_init_this) return true;
                     // #2300 T7d-2b review r1 B1 — a default member
                     // initializer that is a CONSTRUCTOR call (`E e{};`
                     // lowers to a bare `Construct E` with its ctor) builds

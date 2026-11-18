@@ -1,0 +1,43 @@
+// #2300 T7d-4 — the strings a contract violation hands the handler
+// (`__cpp_contracts_invoke`'s `comment` and `file`) are static character
+// arrays in bytes, like string literals. The executor built them as
+// UNTYPED host cells, so a `const char*` to them stored into bytes was a
+// cell proxy: its bytes were a host address that a character copy could
+// not carry, and no character view of the text was possible.
+// Run under -fcontracts=observe (the .args file): the handler returns and
+// execution continues. Checks 50-55; 42 = all passed.
+const char* g_comment = nullptr;
+const char* g_file = nullptr;
+int g_line = 0, g_kind = 0;
+
+namespace std::contracts {
+inline void __cpp_contracts_invoke(int kind, int, int, const char* comment,
+                                   const char* file, int line) {
+    g_kind = kind;
+    g_comment = comment;   // stored into a global's bytes
+    g_file = file;
+    g_line = line;
+}
+}
+
+#include <contracts>
+#include <cstring>
+
+int square(int x) pre(x >= 0) { return x * x; }
+
+int main() {
+    if (square(-3) != 9) return 50;
+    if (g_kind != 1 || g_line != 26) return 51;
+    if (!g_comment || std::strcmp(g_comment, "x >= 0") != 0) return 52;
+    if (!g_file || std::strlen(g_file) == 0) return 53;
+    // The pointer's own bytes, copied one character at a time, are the
+    // text's address.
+    const char* copy = nullptr;
+    const unsigned char* src = reinterpret_cast<const unsigned char*>(&g_comment);
+    unsigned char* dst = reinterpret_cast<unsigned char*>(&copy);
+    for (unsigned i = 0; i < sizeof copy; ++i) dst[i] = src[i];
+    if (copy != g_comment || copy[0] != 'x' || copy[6] != 0) return 54;
+    const unsigned char* text = reinterpret_cast<const unsigned char*>(g_comment);
+    if (text[2] != '>') return 55;
+    return 42;
+}

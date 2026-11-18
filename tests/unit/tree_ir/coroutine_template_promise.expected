@@ -2,11 +2,6 @@
   (Class std::max_align_t
     (Field __max_align_storage (Array (Int unsigned char) 32))
     (Methods ~max_align_t))
-  (Class std::aligned_storage
-    (Methods ~aligned_storage))
-  (Class std::aligned_storage::type
-    (Field data (Array (Int unsigned char) 0))
-    (Methods ~type))
   (Class std::partial_ordering
     (Methods ~partial_ordering))
   (Class std::weak_ordering
@@ -1524,16 +1519,6 @@
     (Param this (Pointer (Struct std::max_align_t)))
     (Body
       (Block)))
-  (Function std::aligned_storage::~aligned_storage
-    (Returns (Void))
-    (Param this (Pointer (Struct std::aligned_storage)))
-    (Body
-      (Block)))
-  (Function std::aligned_storage::type::~type
-    (Returns (Void))
-    (Param this (Pointer (Struct std::aligned_storage::type)))
-    (Body
-      (Block)))
   (Function std::partial_ordering::~partial_ordering
     (Returns (Void))
     (Param this (Pointer (Struct std::partial_ordering)))
@@ -1800,8 +1785,6 @@
     (Param this (Pointer (Struct task<int>::promise_type)))
     (Body
       (Block)))
-  (GlobalVar Len (Int unsigned long))
-  (GlobalVar Len (Int unsigned long))
   (GlobalVar less (Struct std::partial_ordering)
     (Construct std::partial_ordering
       (UnaryOp Neg

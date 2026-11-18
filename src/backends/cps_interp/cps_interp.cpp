@@ -794,6 +794,10 @@ struct ExcObject {
     // the end of the temporary's lifetime, not host UB in the interpreter
     // (the #451 rule `Shared::heap` follows).
     std::vector<std::unique_ptr<Value>> converted;
+    // #2300 T7d-4 — the same temporaries for an object in bytes: one
+    // `Exception` block each, RELEASED with the object, so a pointer that
+    // kept `&e` past the handler names a dead allocation and traps.
+    std::vector<GuestAddr> converted_at;
 };
 
 // One entry on the unified control stack: either a continuation to run, or
@@ -6262,8 +6266,57 @@ private:
         v.payload = ValueList{};
         ValueList& fields = *get_list_if(&v.payload);
         fields.reserve(cls->fields.size());
+        // #2300 T7d-4 — the object a default member initializer's `this`
+        // names ([class.base.init]/9 via [dcl.init.aggr]/5: it reads the
+        // members initialised before it) is in BYTES: the aggregate's lent
+        // destination, or else a temporary heap object the aggregate is
+        // built in and read back from. Set up at the first initializer
+        // that needs `this`; from then on every member is stored there as
+        // it is initialised, and the result is that object's image. (It
+        // used to be `&v`, a pointer to this register list — a host cell
+        // that a `this` stored into bytes turned into a cell proxy.)
+        GuestAddr self_at;
+        bool self_bytes = false, self_temp = false;
+        const GuestAddr* self_lent = nullptr;
+        const FailFn& afail = boom_fail();
+        auto spill_field = [&](std::size_t i) {
+            if (!self_bytes || i >= fields.size()) return;
+            const Field& fd = cls->fields[i];
+            const std::int64_t fo = field_byte_offset(module_->target, cls, i);
+            if (fo < 0) boom("internal: an aggregate member with no offset (#2300 T7d-4)");
+            GuestAddr fa = self_at;
+            fa.addr += static_cast<std::uint64_t>(fo);
+            const Value& fv = fields[i];
+            if (fv.is_indeterminate() && !get_image_if(&fv.payload)
+                && !holds_list(fv.payload))
+                return;   // a member left default-initialised: no bytes yet
+            if (fd.bit_width >= 0) {
+                const std::int64_t sh = field_bit_shift(module_->target, cls, i);
+                gmem().store_bits(fd.type, fa, static_cast<unsigned>(sh < 0 ? 0 : sh),
+                                  static_cast<unsigned>(fd.bit_width),
+                                  narrow_arith(fv, fd.type), afail);
+                return;
+            }
+            store_object(fd.type, fa, fv);
+        };
+        auto begin_self_bytes = [&]() {
+            if (self_bytes || !byte_repr(n.type) || n.type->kind != TypeKind::Struct) return;
+            self_lent = aggregate_lend_of(n);
+            if (self_lent) {
+                self_at = *self_lent;
+            } else {
+                self_at = gmem().allocate(
+                    static_cast<std::uint64_t>(type_byte_size(module_->target, n.type)),
+                    static_cast<std::uint64_t>(type_byte_align(module_->target, n.type)),
+                    mem::BlockKind::Heap, n.type);
+                self_temp = true;
+            }
+            self_bytes = true;
+            for (std::size_t j = 0; j < fields.size(); ++j) spill_field(j);
+        };
         std::size_t own_pos = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            spill_field(i == 0 ? static_cast<std::size_t>(-1) : i - 1);
             const bool is_own = (i < cls->field_origin.size())
                                 && cls->field_origin[i] == cls;
             Value* supplied = by_slot.empty() ? nullptr : by_slot[i];
@@ -6318,10 +6371,12 @@ private:
                             res_at = &fat;
                         }
                     }
+                    if (cls->field_init_this) begin_self_bytes();
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
                         *own_init, cls->field_init_this,
-                        cls->field_init_this ? &v : nullptr, nullptr,
+                        cls->field_init_this && !self_bytes ? &v : nullptr,
+                        self_bytes ? &self_at : nullptr,
                         res_at, cls->fields[i].type);
                     // A byte class's list is encoded whole by its store
                     // (below), which checks a producer's object lands
@@ -6341,6 +6396,20 @@ private:
                 sv.payload = build_struct_fields(base, cls->fields[i].type);
                 fields.push_back(std::move(sv));
             }
+        }
+        // #2300 T7d-4 — built in bytes: the object there is the value (a
+        // default member initializer may have written an earlier member
+        // through `this`). A lent destination IS the result object; a
+        // temporary is read back and released.
+        if (self_bytes) {
+            spill_field(fields.size() - 1);
+            const std::uint64_t sz =
+                static_cast<std::uint64_t>(type_byte_size(module_->target, n.type));
+            if (n.bool_value) gmem().zero_uninit(self_at, sz, afail);
+            Value out = load_object(n.type, self_at);
+            if (self_lent) get_image_if(&out.payload)->built_at = self_at.addr;
+            if (self_temp) gmem().release(self_at);
+            return out;
         }
         // #2300 T7c — a class still held as cells holds its members as
         // cells: a member value read from bytes (an image) is decoded. (A
@@ -7805,10 +7874,29 @@ private:
             exception_objects_.push_back(std::make_unique<ExcObject>());
         }
         ExcObject* o = exception_objects_[idx].get();
-        // #2300 T7c — the exception object stays a host cell until T7d.
-        o->value = cells_of(v);
         o->type = dyn_t;
         o->refs = 1;
+        // #2300 T7d-4 — an exception object of a scalar type (an
+        // arithmetic, enumeration, pointer or pointer-to-member type:
+        // [except.throw]/3 decays an array or function operand) is bytes
+        // too: an `Exception` block of the thrown type, initialised from
+        // the operand ([except.throw]/3: copy-initialisation).
+        if (dyn_t && dyn_t->kind != TypeKind::Struct && byte_repr(dyn_t)
+            && (v.type || v.payload.index() != 0)) {
+            Value sv = v;
+            if (sv.type && sv.type->kind == TypeKind::Reference) {
+                Place rp;
+                if (place_of_ptr(sv, pointee_of(sv.type), rp)) sv = load_from(rp, nullptr);
+            }
+            o->at = gmem().allocate(
+                static_cast<std::uint64_t>(type_byte_size(module_->target, dyn_t)),
+                static_cast<std::uint64_t>(type_byte_align(module_->target, dyn_t)),
+                mem::BlockKind::Exception, dyn_t);
+            store_object(dyn_t, o->at, narrow_arith(std::move(sv), dyn_t));
+            return o;
+        }
+        // #2300 T7c — the exception object stays a host cell until T7d.
+        o->value = cells_of(v);
         return o;
     }
     static void exc_addref(ExcObject* o) { if (o) ++o->refs; }
@@ -7831,6 +7919,8 @@ private:
             dead_catch_temps_.push_back(std::move(t));
         }
         o->converted.clear();
+        for (const GuestAddr& t : o->converted_at) gmem().release(t);
+        o->converted_at.clear();
         // #1156 — and the `exception_ptr` handle slot, if the object
         // ever had one, goes back to the free list HERE: this is the
         // one moment at which nothing can name the object any more.
@@ -7911,24 +8001,42 @@ private:
                 if (f && f->name == "__cpp_contracts_invoke") { invoke = f.get(); break; }
             if (invoke && invoke->body) {
                 handler_called = true;
-                auto mk_cstr = [&](const std::string& s) -> Value* {
-                    auto blk = std::make_unique<std::vector<Value>>();
-                    for (unsigned char ch : s) {
-                        Value c; c.payload = Wide::from_i64(static_cast<std::int64_t>(ch));
-                        blk->push_back(std::move(c));
-                    }
-                    Value t; t.payload = Wide::from_i64(0); blk->push_back(std::move(t));
-                    Value* base = blk->data(); shared_->heap.push_back(std::move(blk));
-                    return base;
+                // `(int kind, int semantic, int detection, const char*
+                // comment, const char* file, int line)` (std/contracts):
+                // each argument a value of its parameter's type, the two
+                // strings static character blocks in bytes, as literals
+                // are (#2300 T7d-4 — they were untyped host cells).
+                if (invoke->params.size() != 6)
+                    boom("internal: __cpp_contracts_invoke takes "
+                         + std::to_string(invoke->params.size())
+                         + " parameters, not 6");
+                auto param_t = [&](std::size_t i) -> TypePtr {
+                    return invoke->params[i] ? invoke->params[i]->type : nullptr;
+                };
+                auto mk_int = [&](std::size_t i, std::int64_t v) {
+                    Value r; r.type = param_t(i); r.payload = Wide::from_i64(v);
+                    return r;
+                };
+                auto mk_cstr = [&](std::size_t i, const std::string& s) {
+                    TypePtr pt = param_t(i);
+                    TypePtr ct = pointee_of(pt);
+                    if (!ct || !byte_repr(ct))
+                        boom("internal: __cpp_contracts_invoke's parameter "
+                             + std::to_string(i + 1) + " is no `const char*`");
+                    std::vector<std::uint64_t> units;
+                    for (unsigned char ch : s) units.push_back(ch);
+                    GuestAddr g = static_chars(ct, units);
+                    gmem().seal(g);
+                    return gptr_val(pt, g);
                 };
                 const int sem_tag = (sem == 1) ? 2 : (sem == 2) ? 3 : 4;
-                std::vector<Value> args(6);
-                args[0].payload = Wide::from_i64(static_cast<std::int64_t>(n.int_value + 1));
-                args[1].payload = Wide::from_i64(static_cast<std::int64_t>(sem_tag));
-                args[2].payload = Wide::from_i64(static_cast<std::int64_t>(predicate_threw ? 2 : 1));
-                args[3].payload = mk_cstr(std::string(n.text));
-                args[4].payload = mk_cstr(module_->source_file_path);
-                args[5].payload = Wide::from_i64(static_cast<std::int64_t>(n.start_loc.line));
+                std::vector<Value> args;
+                args.push_back(mk_int(0, n.int_value + 1));
+                args.push_back(mk_int(1, sem_tag));
+                args.push_back(mk_int(2, predicate_threw ? 2 : 1));
+                args.push_back(mk_cstr(3, std::string(n.text)));
+                args.push_back(mk_cstr(4, module_->source_file_path));
+                args.push_back(mk_int(5, n.start_loc.line));
                 Machine sub(*this, Nested{}); sub.run_entry(*invoke, args);
                 if (!terminate) return;
             }
@@ -10503,7 +10611,39 @@ private:
                         Value hv;
                         Place bp;
                         const bool hb = var_bytes(cc->var_ref, bp) && !bp.bit_width;
-                        if (by_ref) {
+                        // #2300 T7d-4 — a thrown POINTER to a class caught
+                        // as a pointer to a base ([except.handle]/3.3): the
+                        // handler's pointer is the converted one. By value
+                        // it is initialised with it; a `B* const&` binds a
+                        // TEMPORARY holding it ([dcl.init.ref]/5.4.2),
+                        // which lives as long as the exception object.
+                        TypePtr hp = hc && hc->kind == TypeKind::Pointer ? hc : nullptr;
+                        const Class* tpc = pointee_class_of(exc_rec->type);
+                        const Class* hpc = hp ? pointee_class_of(hp) : nullptr;
+                        const bool ptr_conv = tpc && hpc && tpc != hpc
+                                              && up_path(tpc, hpc).found;
+                        Value conv;
+                        if (ptr_conv) {
+                            conv = load_object(exc_rec->type, a);
+                            if (auto* g = std::get_if<GuestAddr>(&conv.payload)) {
+                                GuestAddr pa = *g;
+                                if (pa.addr != 0) handler_upcast(pa, tpc, hpc);
+                                conv.payload = pa;
+                            }
+                            conv.type = hp;
+                        }
+                        if (by_ref && ptr_conv) {
+                            GuestAddr t = gmem().allocate(
+                                static_cast<std::uint64_t>(type_byte_size(module_->target, hp)),
+                                static_cast<std::uint64_t>(type_byte_align(module_->target, hp)),
+                                mem::BlockKind::Exception, hp);
+                            store_object(hp, t, conv);
+                            exc_rec->converted_at.push_back(t);
+                            hv.type = ht;
+                            hv.payload = t;
+                        } else if (ptr_conv) {
+                            hv = std::move(conv);
+                        } else if (by_ref) {
                             hv.type = ht;
                             hv.payload = a;
                         } else if (hb && hc && hc->kind == TypeKind::Struct

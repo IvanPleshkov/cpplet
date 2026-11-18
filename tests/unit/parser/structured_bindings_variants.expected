@@ -3037,54 +3037,50 @@
               (TemplateArgList
                 (NameRef T)))
             (NameRef type))))
-      (TokenKw template)
-      (TokenPunct <)
-      (VarDecl
-        (NameRef size_t)
-        (NameRef Len))
-      (NameRef size_t)
-      (NameRef size_t)
-      (NameRef Align)
-      (TokenPunct =)
-      (SizeofExpr
-        (NameRef max_align_t))
-      (TokenPunct >)
-      (ClassDecl struct
-        (NameRef aligned_storage)
-        (ClassBody struct
-          (ClassDecl struct
-            (NameRef type)
-            (ClassBody struct
-              (DeclModifierList
-                (TokenKw alignas)
-                (ParenExpr
-                  (NameRef Align))
-                (VarDecl
-                  (ArrayType
-                    (BuiltinType unsigned char)
-                    (NameRef Len))
-                  (NameRef data)))))))
-      (TokenKw template)
-      (TokenPunct <)
-      (VarDecl
-        (NameRef size_t)
-        (NameRef Len))
-      (NameRef size_t)
-      (NameRef size_t)
-      (NameRef Align)
-      (TokenPunct =)
-      (SizeofExpr
-        (NameRef max_align_t))
-      (TokenPunct >)
-      (UsingAliasDecl
-        (NameRef aligned_storage_t)
-        (QualifiedName
-          (TemplateId
-            (NameRef aligned_storage)
-            (TemplateArgList
-              (NameRef Len)
-              (NameRef Align)))
-          (NameRef type)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef Len))
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef Align)
+            (SizeofExpr
+              (NameRef max_align_t))))
+        (ClassDecl struct
+          (NameRef aligned_storage)
+          (ClassBody struct
+            (ClassDecl struct
+              (NameRef type)
+              (ClassBody struct
+                (DeclModifierList
+                  (TokenKw alignas)
+                  (ParenExpr
+                    (NameRef Align))
+                  (VarDecl
+                    (ArrayType
+                      (BuiltinType unsigned char)
+                      (NameRef Len))
+                    (NameRef data))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef Len))
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef Align)
+            (SizeofExpr
+              (NameRef max_align_t))))
+        (UsingAliasDecl
+          (NameRef aligned_storage_t)
+          (QualifiedName
+            (TemplateId
+              (NameRef aligned_storage)
+              (TemplateArgList
+                (NameRef Len)
+                (NameRef Align)))
+            (NameRef type))))
       (TemplateDecl
         (TemplateParamList
           (TemplateNonTypeParam
