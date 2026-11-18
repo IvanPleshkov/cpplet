@@ -1,0 +1,18 @@
+// #2300 T7d-3 review r1 F1 — the complete-object destructor ends the
+// lifetime of the WHOLE object, its virtual bases included, even one with
+// a trivial destructor that no call ends on its own: a member of that
+// virtual base read through a pointer to it after `p->~A()` is undefined
+// ([basic.life]/7) and traps as a read of uninitialised bytes. (An end of
+// lifetime covering only A's non-virtual part would serve 5 silently.)
+// g++ / clang read 5.
+// cpplet: an interpreter trap naming the read (exit 1).
+#include <new>
+struct V { int v = 5; };
+struct A : virtual V { int a = 1; virtual ~A() {} };
+int main() {
+    alignas(A) unsigned char buf[sizeof(A)];
+    A* p = new (buf) A;
+    V* vp = p;
+    p->~A();
+    return vp->v;
+}
