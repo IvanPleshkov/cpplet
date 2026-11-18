@@ -1044,6 +1044,12 @@ private:
     void qualify_class_names(std::size_t from);
 
     void resolve_one_base(Class& cls, const Node& base_spec);
+    // #2485 (#2300 T7d-4) — the classes whose bases `resolve_class_bases` has
+    // linked. It runs in `lower`'s phase A and again for every late batch
+    // of new class trees (lower_class_init.cpp), each time over ALL of
+    // `module_->classes`; `resolve_one_base` APPENDS, so a class linked
+    // twice had every base twice — a class with no valid layout.
+    std::unordered_set<const Class*> bases_resolved_;
 
     void flatten_class_fields(const Node& /*root*/);
     // #2300 T4 re-review N1 — one class (its bases first), and a class a
@@ -4462,6 +4468,18 @@ private:
             && source_type && source_type->kind == TypeKind::Array) {
             return bind_ref(decay_array_to_pointer(std::move(expr)),
                             ref_type, src, how);
+        }
+        // #2300 T7d-4 — a reference to FUNCTION binds the function itself
+        // ([dcl.init.ref]/5.1: a function lvalue): its value is the
+        // function's code address, as a pointer to it is. The prvalue
+        // fallback below materialised the designator into a temporary
+        // of FUNCTION type — an object no function type can have, built
+        // as a host cell — and bound the reference to that.
+        if (ref_type && ref_type->kind == TypeKind::Reference && ref_type->pointee
+            && ref_type->pointee->kind == TypeKind::Function
+            && expr->kind == IrKind::FuncAddr) {
+            expr->type = ref_type;
+            return expr;
         }
         const bool is_lv = is_lvalue_kind(expr->kind)
                               || (expr->kind == IrKind::UnaryOp

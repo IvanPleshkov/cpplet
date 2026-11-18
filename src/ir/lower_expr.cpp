@@ -1170,7 +1170,13 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 auto class_pointee = [](TypePtr t) -> bool {
                     return t && t->pointee && t->pointee->kind == TypeKind::Struct;
                 };
-                if (class_pointee(inner->type) || class_pointee(target_type)) {
+                // #2300 T7d-4 — and a string literal: its node's type IS
+                // its element type (`StringConst` builds the array of
+                // `pointee` code units), so `(void*)"A"` restamped as
+                // `void*` was a literal with no character type, built as
+                // host cells instead of its static block of bytes.
+                if (class_pointee(inner->type) || class_pointee(target_type)
+                    || inner->kind == IrKind::StringConst) {
                     auto cv = make_node(IrKind::Convert, n);
                     cv->type = target_type;
                     cv->int_value = (n.keyword_id == KeywordId::ReinterpretCast

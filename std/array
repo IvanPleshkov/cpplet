@@ -84,6 +84,61 @@ struct array {
     constexpr const T* data() const noexcept { return elems; }
 };
 
+// https://eel.is/c++draft/array.zero — `array<T, 0>` has no elements:
+// `T elems[0]` is not a valid declaration ([dcl.array]/1 wants a bound
+// greater than zero), so the zero case is its own class, an empty
+// aggregate like libstdc++'s (sizeof 1). `begin() == end()` is one
+// unique value, the null pointer, and `data()` returns it too; `front()`,
+// `back()` and `operator[]` have no element to name ([array.zero]/4, a
+// precondition violation) and dereference that null pointer, which traps.
+// `T` need not be default-constructible.
+template<class T>
+struct array<T, 0> {
+    using value_type = T;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using reference = T&;
+    using const_reference = const T&;
+    using iterator = T*;
+    using const_iterator = const T*;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    constexpr void fill(const T&) {}
+    constexpr void swap(array&) noexcept {}
+
+    constexpr iterator begin() noexcept { return nullptr; }
+    constexpr const_iterator begin() const noexcept { return nullptr; }
+    constexpr iterator end() noexcept { return nullptr; }
+    constexpr const_iterator end() const noexcept { return nullptr; }
+    constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    constexpr const_iterator cbegin() const noexcept { return nullptr; }
+    constexpr const_iterator cend() const noexcept { return nullptr; }
+    constexpr const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
+
+    constexpr size_type size() const noexcept { return 0; }
+    constexpr size_type max_size() const noexcept { return 0; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return true; }
+
+    constexpr reference operator[](size_type) { return *data(); }
+    constexpr const_reference operator[](size_type) const { return *data(); }
+    constexpr reference at(size_type) { throw out_of_range("array::at"); }
+    constexpr const_reference at(size_type) const { throw out_of_range("array::at"); }
+    constexpr reference front() { return *data(); }
+    constexpr const_reference front() const { return *data(); }
+    constexpr reference back() { return *data(); }
+    constexpr const_reference back() const { return *data(); }
+
+    constexpr T* data() noexcept { return nullptr; }
+    constexpr const T* data() const noexcept { return nullptr; }
+};
+
 template<class T, class... U> array(T, U...) -> array<T, 1 + sizeof...(U)>;
 
 // https://en.cppreference.com/w/cpp/container/array/operator_cmp

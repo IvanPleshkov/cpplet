@@ -6694,7 +6694,34 @@ private:
     // The place a pointer / reference VALUE designates, for an object of
     // static type `t` (null: the pointer type's pointee). False for a
     // null or non-pointer value.
+    // #2300 T7d-4 — the place a FUNCTION lvalue designates (`*fp`, a
+    // reference to function): the function's code address in the code
+    // space, typed by the function type. It is no object: a load yields
+    // the function (its decay, `load_from`), `&` its address (`addr_of`),
+    // and anything that reads or writes it as data traps (the code space
+    // holds no data, §1.8).
+    Place function_place(const Function* f, TypePtr fn_t) {
+        GuestAddr g;
+        g.addr = gmem().code_address(f);
+        return byte_place(g, fn_t);
+    }
+    static bool is_function_place(const Place& p) {
+        return p.bytes && p.btype() && p.btype()->kind == TypeKind::Function;
+    }
+    Value function_value(const Place& p, TypePtr t) {
+        Value v;
+        v.type = t;
+        v.payload = const_cast<Function*>(gmem().function_at(p.gaddr().addr));
+        return v;
+    }
     bool place_of_ptr(const Value& ptr, TypePtr t, Place& out) {
+        if (auto* f = std::get_if<Function*>(&ptr.payload)) {
+            while (t && t->kind == TypeKind::Reference) t = t->pointee;
+            if (!t) t = pointee_of(ptr.type);
+            if (!*f || !t || t->kind != TypeKind::Function) return false;
+            out = function_place(*f, t);
+            return true;
+        }
         if (auto* p = std::get_if<Value*>(&ptr.payload)) {
             if (!*p) return false;
             out = place_at(*p, ptr);
@@ -7143,6 +7170,9 @@ private:
 
     // Read the object a place designates.
     Value load_from(const Place& p, const IrNode* src) {
+        // #2300 T7d-4 — a function lvalue read is its decay: the function.
+        if (is_function_place(p))
+            return function_value(p, p.btype());
         if (p.bytes && p.bit_width) {   // #2300 T7c — a bit-field
             CPPLET_REJECT_ONE_PAST(p, "read");
             return gmem().load_bits(p.btype(), p.gaddr(), p.bit_shift,
@@ -7187,6 +7217,7 @@ private:
     }
     // The pointer to a place (`&place`).
     Value addr_of(const Place& p, TypePtr t) {
+        if (is_function_place(p)) return function_value(p, t);   // #2300 T7d-4
         if (p.bytes) return gptr_val(t, p.gaddr());
         Value v;
         v.type = t;
@@ -9866,6 +9897,10 @@ private:
                         place_of_ptr(reg_, pointee_of(reg_.type), reg_place_);
                         break;
                     }
+                    // #2300 T7d-4 — or a function (a `F&` return).
+                    if (std::holds_alternative<Function*>(reg_.payload)
+                        && place_of_ptr(reg_, pointee_of(reg_.type), reg_place_))
+                        break;
                     auto* t = std::get_if<Value*>(&reg_.payload);
                     if (!t || !*t) boom("reference-returning call yielded null");
                     reg_place_ = place_at(*t, reg_);
@@ -12394,8 +12429,8 @@ private:
                 Value* slot = var_slot(n.var_ref);
                 if (n.var_ref && n.var_ref->type
                     && n.var_ref->type->kind == TypeKind::Reference) {
-                    if (is_gptr(*slot)) {   // #2300 T7a
-                        place_of_ptr(*slot, pointee_of(n.var_ref->type), reg_place_);
+                    if (is_gptr(*slot) || std::holds_alternative<Function*>(slot->payload)) {   // #2300 T7a, T7d-4 (a function)
+                        if (!place_of_ptr(*slot, pointee_of(n.var_ref->type), reg_place_)) boom("use of uninitialised reference");
                         return;
                     }
                     auto* tgt = std::get_if<Value*>(&slot->payload);
@@ -12433,8 +12468,8 @@ private:
                 // #2175 — the referent IS the place, as for a
                 // reference local (`VarRef` above).
                 if (global_is_reference(n.global_ref)) {
-                    if (is_gptr(*g)) {   // #2300 T7a
-                        place_of_ptr(*g, pointee_of(n.global_ref->type), reg_place_);
+                    if (is_gptr(*g) || std::holds_alternative<Function*>(g->payload)) {   // #2300 T7a, T7d-4 (a function)
+                        if (!place_of_ptr(*g, pointee_of(n.global_ref->type), reg_place_)) boom("use of uninitialised reference");
                         return;
                     }
                     auto* tgt = std::get_if<Value*>(&g->payload);

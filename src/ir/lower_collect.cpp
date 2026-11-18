@@ -345,6 +345,13 @@ void Lowerer::stamp_aggregate_verdicts() {
 void Lowerer::resolve_class_bases() {
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
+        // #2485 (#2300 T7d-4) — once per class. This pass runs again for every
+        // late batch of class trees (the drain in lower_class_init.cpp)
+        // and walks every class each time; `resolve_one_base` appends, so
+        // an already linked class got each base a second time: `struct
+        // D : B` with `bases == {B, B}` and one base slot, which has no
+        // layout (a host cell until T7d-4, a refusal after it).
+        if (!bases_resolved_.insert(cls.get()).second) continue;
         const Node& cd = *cls->ast_back;
         // Anchor `current_scope_` at the class's own scope for the
         // duration of its base resolution. `resolve_class_decl`

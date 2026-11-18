@@ -1,0 +1,75 @@
+// [array.zero] — `std::array<T, 0>` (#2300 T7d-4). The primary template
+// declares `T elems[N]`, and a zero bound is no valid array declaration,
+// so `array<T, 0>` used to be a class with no valid layout: a host cell,
+// whose bytes could not be viewed (a character view of it was refused) and
+// which T7d-4 would refuse outright. It is its own empty aggregate now.
+// Checks 50-66; 42 = all passed.
+#include <array>
+#include <compare>
+#include <cstring>
+#include <stdexcept>
+
+struct NoDefault {
+    explicit NoDefault(int v) : v(v) {}
+    int v;
+};
+
+int main() {
+    std::array<int, 0> z{};
+    if (!z.empty() || z.size() != 0 || z.max_size() != 0) return 50;
+    // [array.zero]/2: begin() == end(), a unique value.
+    if (z.begin() != z.end() || z.cbegin() != z.cend()) return 51;
+    if (z.rbegin() != z.rend()) return 52;
+    int n = 0;
+    for (int x : z) n += x + 1;
+    if (n != 0) return 53;
+    // A complete object has a non-zero size and its own address.
+    std::array<int, 0> e1;
+    std::array<int, 0> e2;
+    if (sizeof(e1) == 0) return 54;
+    if (static_cast<void*>(&e1) == static_cast<void*>(&e2)) return 55;
+    // Its object representation can be copied like any trivially
+    // copyable object's.
+    unsigned char bytes[sizeof(e1)];
+    std::memcpy(bytes, &e1, sizeof e1);
+    std::memcpy(&e2, bytes, sizeof e2);
+    const unsigned char* view = reinterpret_cast<const unsigned char*>(&e1);
+    for (unsigned i = 0; i < sizeof e1; ++i) bytes[i] = view[i];
+    if (!(e1 == e2) || e1 != e2) return 56;
+    if ((e1 <=> e2) != 0) return 57;
+    e1.swap(e2);
+    std::swap(e1, e2);
+    e1.fill(7);
+    if (!e1.empty()) return 58;
+    // at() has no valid index.
+    bool threw = false;
+    try {
+        (void)z.at(0);
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    if (!threw) return 59;
+    // T need not be default-constructible ([array.zero]/1: the zero
+    // case holds no T at all).
+    std::array<NoDefault, 0> nd{};
+    if (nd.size() != 0 || nd.begin() != nd.end()) return 60;
+    // Copies, as members and by value.
+    struct Holder { std::array<int, 0> a; int k; };
+    Holder h{{}, 5};
+    Holder h2 = h;
+    if (h2.k != 5 || !h2.a.empty()) return 61;
+    std::array<int, 0> c = z;
+    if (c.size() != 0) return 62;
+    const std::array<int, 0>& cr = c;
+    if (cr.data() != cr.data() || cr.begin() != cr.end()) return 63;
+    // Arrays of them, on the heap and placed into storage.
+    std::array<int, 0> two[2];
+    if (&two[0] == &two[1] || sizeof two != 2 * sizeof two[0]) return 64;
+    auto* q = new std::array<int, 0>{};
+    if (!q->empty()) return 65;
+    delete q;
+    alignas(std::array<int, 0>) unsigned char buf[sizeof(std::array<int, 0>)];
+    std::array<int, 0>* r = ::new (buf) std::array<int, 0>{};
+    if (r->size() != 0) return 66;
+    return 42;
+}

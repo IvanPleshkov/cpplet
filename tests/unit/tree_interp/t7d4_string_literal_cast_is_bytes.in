@@ -1,0 +1,34 @@
+// #2300 T7d-4 — a string literal cast to another pointer type is still
+// the literal's static array of characters. `(void*)"B"` restamped the
+// literal node as `void*`, and the executor builds a literal from its
+// node's pointee type: with no character type it fell back to an array of
+// host cells, a pointer to which stored into bytes was a cell proxy —
+// so its bytes were a host address that a character copy could not
+// carry (a trap where g++ reads 'B').
+// Checks 50-54; 42 = all passed.
+#include <cstring>
+
+const unsigned char* bytes_of(const void* p) {
+    return static_cast<const unsigned char*>(p);
+}
+
+int main() {
+    void* v = (void*)"BC";
+    const void* cv = static_cast<const void*>("DE");
+    const unsigned char* u = reinterpret_cast<const unsigned char*>("FG");
+    if (static_cast<const char*>(v)[0] != 'B' || static_cast<const char*>(v)[2] != 0)
+        return 50;
+    if (bytes_of(cv)[1] != 'E' || u[0] != 'F') return 51;
+    // The pointer's own bytes, copied one character at a time, are the
+    // literal's address.
+    void* w = nullptr;
+    const unsigned char* src = reinterpret_cast<const unsigned char*>(&v);
+    unsigned char* dst = reinterpret_cast<unsigned char*>(&w);
+    for (unsigned i = 0; i < sizeof v; ++i) dst[i] = src[i];
+    if (w != v) return 52;
+    if (static_cast<const char*>(w)[1] != 'C') return 53;
+    // Writing into a literal is undefined; reading it through any
+    // character type is not.
+    if (std::strlen(static_cast<const char*>(v)) != 2) return 54;
+    return 42;
+}

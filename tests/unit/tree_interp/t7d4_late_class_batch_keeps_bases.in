@@ -1,0 +1,42 @@
+// #2485 (#2300 T7d-4) — a late batch of class trees must not re-link the bases
+// of classes linked before it. `w = 3` instantiates W's converting
+// constructor template at LOWERING time and, through it, the new class
+// `C3<int>`; the late drain then ran `resolve_class_bases` over EVERY
+// class again, and `resolve_one_base` appends: `D` had `bases == {B, B}`
+// with one base slot, a class with no valid layout. Such a class was a
+// host cell, so the bytes of `d` could not be viewed (a refusal of a
+// valid program) and the whole bridge machinery stood behind it; after
+// T7d-4 it would be refused outright. Every class here is bytes.
+// Checks 50-55; 42 = all passed.
+#include <cstring>
+
+template<class T> struct C3 { static int get() { return 3; } };
+struct B { int x = 1; };
+struct D : B { int y = 2; };
+struct E : D { int z = 4; };
+struct W {
+    int v = 0;
+    W() = default;
+    W(const W&) = default;
+    W& operator=(const W& o) { v = o.v; return *this; }
+    template<class T> W(const T& t) { v = C3<T>::get(); }
+};
+
+int main() {
+    W w;
+    w = 3;                                  // the late batch: C3<int>
+    if (w.v != 3) return 50;
+    D d;
+    if (d.x != 1 || d.y != 2) return 51;
+    // The object representation of `d`: its base's int, then its own.
+    int words[2] = {0, 0};
+    std::memcpy(words, &d, sizeof words);
+    if (words[0] != 1 || words[1] != 2) return 52;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(&d);
+    if (p[sizeof(int)] != 2) return 53;
+    E e;
+    B* pb = &e;                             // one B subobject, not two
+    if (pb->x != 1 || static_cast<E*>(pb)->z != 4) return 54;
+    if (sizeof(E) != 3 * sizeof(int)) return 55;
+    return 42;
+}

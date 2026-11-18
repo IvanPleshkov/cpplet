@@ -1,0 +1,41 @@
+// #2300 T7d-4 — a reference to FUNCTION binds the function itself
+// ([dcl.init.ref]/5.1): its value is the function's code address, as a
+// pointer to it is. `g(is_one_f)` with `auto&& pred` used to materialise
+// the designator into a temporary of FUNCTION type (no object can have
+// one) built as a host cell, bind `pred` to that cell, and store a cell
+// proxy where the closure captured `&pred`; the bytes of a reference
+// member were that cell's host address, not the function's.
+// Checks 50-57; 42 = all passed.
+#include <cstring>
+
+bool is_one_f(int x) { return x == 1; }
+int add3(int a, int b, int c) { return a + b + c; }
+bool g(auto&& pred) {
+    auto inner = [&pred](int x) { return pred(x); };
+    return inner(1);
+}
+int h(int (&f)(int, int, int)) { return f(1, 2, 3); }
+int fwd(int (&f)(int, int, int)) { return h(f); }
+bool (&pick())(int) { return is_one_f; }
+bool (&gr)(int) = is_one_f;
+struct Holder { bool (&f)(int); };
+
+int main() {
+    if (!g(is_one_f)) return 50;
+    if (h(add3) != 6 || fwd(add3) != 6) return 51;
+    bool (&r)(int) = is_one_f;
+    if (!r(1) || r(2)) return 52;
+    if (&r != &is_one_f) return 53;
+    bool (*p)(int) = r;
+    if (p != is_one_f || &pick() != &is_one_f || !pick()(1)) return 54;
+    if (&gr != &is_one_f || !gr(1)) return 55;
+    // A reference member's bytes are its referent's address.
+    Holder hd{is_one_f};
+    bool (*q)(int) = nullptr;
+    static_assert(sizeof(Holder) == sizeof q);
+    std::memcpy(&q, &hd, sizeof q);
+    if (q != &is_one_f || !q(1)) return 56;
+    bool (&back)(int) = *q;
+    if (&back != &is_one_f) return 57;
+    return 42;
+}

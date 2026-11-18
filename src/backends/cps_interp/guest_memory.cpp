@@ -15,8 +15,11 @@ namespace {
 
 // A pointer to function, never a pointer to member FUNCTION (whose carrier
 // type is a pointer to a function too, but whose bytes are the ABI's).
+// #2300 T7d-4 — a reference to function too: its bytes are the function's
+// code address, exactly as a pointer to it.
 bool is_fn_pointer(TypePtr t) {
-    return t && t->kind == TypeKind::Pointer && !t->member_of && t->pointee
+    return t && (t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference)
+           && !t->member_of && t->pointee
            && t->pointee->kind == TypeKind::Function;
 }
 
