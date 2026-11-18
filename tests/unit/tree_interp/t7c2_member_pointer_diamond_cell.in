@@ -4,11 +4,16 @@
 // has the member). The cell pointer to that subobject does not record
 // which `A` it is, so the offset cannot be resolved in the complete object
 // and the access traps loudly (never a wrong member). Skipped on #2415.
+// #2300 T7d-3 — no class object is a host cell any more (D since T7d-2b;
+// `DV`, which also has a virtual base, since T7d-3, where the base still
+// trapped "no member of type `int` at offset 8 of A"): both run.
 // Returns 42; a failing check its number (50 upward). g++ / clang agree.
 struct A { int a = 100; };
 struct L : A { int l = 10; };
 struct R : A { int r = 20; };
 struct D : L, R { int d = 30; virtual ~D() {} };
+struct V0 { int v0 = 1; };
+struct DV : L, R, virtual V0 { int d = 30; virtual ~DV() {} };
 int main() {
     D d;
     int R::* pr = static_cast<int R::*>(&D::d);
@@ -17,5 +22,12 @@ int main() {
     A& ra = rr;
     if (rr.*pr != 30) return 50;
     if (ra.*pa != 30) return 51;
+    DV dv;
+    int R::* qr = static_cast<int R::*>(&DV::d);
+    int A::* qa = static_cast<int A::*>(qr);
+    R& vr = dv;
+    A& va = vr;
+    if (vr.*qr != 30) return 52;
+    if (va.*qa != 30) return 53;
     return 42;
 }
