@@ -2865,12 +2865,21 @@ struct DynImageCensus {
                                                   n.children[0]->type))
                     hit(3, n, "Return-image");
                 break;
-            case IrKind::New:
+            case IrKind::New: {
                 // Mode 5 from an initializer with a producer allocates
                 // first and lends the allocation (`prealloc_new_result`).
                 // A refused initializer (a deferred deleted-copy
                 // Placeholder, #1337) constructs nothing at all.
-                if (n.class_ref && class_declares_dynamic(n.class_ref)
+                // #2300 T7d-2b review r2 — an array new whose braced list
+                // covers a constant count (`new N[2]{N(1), N(2)}`) carries
+                // no element constructor: the element stores that follow
+                // construct every element.
+                const bool covered_array = n.new_array_init_count > 0 && !n.children.empty()
+                    && n.children[0] && n.children[0]->kind == IrKind::IntConst
+                    && n.children[0]->int_value >= 0
+                    && static_cast<std::uint64_t>(n.children[0]->int_value)
+                           <= n.new_array_init_count;
+                if (n.class_ref && class_declares_dynamic(n.class_ref) && !covered_array
                     && (!n.callee || n.int_value == 5)
                     && !(n.int_value == 5 && !n.children.empty() && n.children[0]
                          && n.children[0]->kind == IrKind::Placeholder)
@@ -2879,6 +2888,7 @@ struct DynImageCensus {
                                                       n.type->pointee)))
                     hit(4, n, "New-no-ctor");
                 break;
+            }
             case IrKind::Construct:
                 // A dynamic class is never an aggregate: built only by a
                 // constructor. An aggregate (or array) HOLDING one is
@@ -3104,10 +3114,18 @@ void Lowerer::verify_class_into_scalar_stores() {
 }
 
 void Lowerer::verify_dynamic_constructions() {
+    // #2300 T7d-2b review r2 — reported by the driver after
+    // `drop_unreferenced_instance_bodies` (`report_dynamic_constructions`):
+    // a body [temp.inst]/3 never instantiates (`construct<N>()` of a class
+    // without a default constructor, std::vector never calling it) is not
+    // a construction the program makes.
+}
+
+void report_dynamic_constructions_impl(const Module& m) {
     static const bool on = std::getenv("CPPLET_DBG_DYNIMAGE") != nullptr;
-    if (!on || !module_) return;
+    if (!on) return;
     DynImageCensus v;
-    for (const auto& fn : module_->functions) {
+    for (const auto& fn : m.functions) {
         if (!fn || !fn->body) continue;
         v.fn = fn.get();
         v.walk(*fn->body);
@@ -3581,4 +3599,9 @@ void Lowerer::verify_typed_operands() {
 }
 
 }  // namespace detail
+
+void report_dynamic_constructions(const Module& m) {
+    detail::report_dynamic_constructions_impl(m);
+}
+
 }  // namespace ir

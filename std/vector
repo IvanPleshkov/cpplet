@@ -395,11 +395,8 @@ public:
             return;
         }
         T* new_data = allocator_traits<Allocator>::allocate(_alloc, _size);
-        for (size_type i = 0; i < _size; ++i) {
-            // Relocation: move out of the old cell (#524).
-            allocator_traits<Allocator>::construct(_alloc, new_data + i,
-                                                   static_cast<T&&>(_data[i]));
-        }
+        // Relocation: move out of the old cell (#524), guarded.
+        _relocate_into(new_data, _size);
         _destroy_range(0, _size);
         allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
         _data = new_data;
@@ -430,15 +427,9 @@ public:
     constexpr const T* data() const noexcept { return _data; }
 
     // https://en.cppreference.com/w/cpp/container/vector/emplace_back
-    // **CB-LATER** (#332): an argument naming an element of this very
-    // vector (`v.emplace_back(v[0])`) is read after `_grow_storage`
-    // has freed the buffer it points into. The standard fix — build
-    // the element into a temporary first, then relocate it — cannot
-    // be used here: routing the element through a move loses state
-    // for class Ts under cpplet (same CB-116 family the `push_back`
-    // note below describes), and it regresses
-    // tests/std/vector/emplace_back*.  `emplace_back(v[k])` does not
-    // lower at all today, so the hole is unreachable in practice.
+    // #332: an argument may name an element of this very vector
+    // (`v.emplace_back(v[0])`); at capacity the element is built in the
+    // new storage before the old one is released (below).
     //
     // #1265 — the arguments are FORWARDED
     // ([sequence.reqmts]: `emplace_back(args)` is
@@ -452,10 +443,33 @@ public:
     // `vector<pair<int, unique_ptr<N>>>` trapped in pair's ctor with
     // "no callable copy constructor". Same fix, same reason as
     // #1246's in `unordered_map::emplace`. An LVALUE caller still
-    // copies — the cast collapses to an lvalue — so the CB-LATER
-    // aliasing note above is unaffected.
+    // copies — the cast collapses to an lvalue.
     template<class... Args> constexpr reference emplace_back(Args&&... args) {
-        if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+        if (_size == _cap) {
+            // #332 / #2300 T7d-2b review r2 — an argument may name an
+            // element of this vector (`v.emplace_back(v[0])`): the new
+            // element is built in the NEW storage first, while the old
+            // one is still alive, then the old elements are relocated.
+            const size_type new_cap = _cap == 0 ? 1 : _cap * 2;
+            T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
+            try {
+                allocator_traits<Allocator>::construct(_alloc, new_data + _size,
+                                                       static_cast<Args&&>(args)...);
+            } catch (...) {
+                allocator_traits<Allocator>::deallocate(_alloc, new_data, new_cap);
+                throw;
+            }
+            // A relocation that throws destroys the new element too.
+            _relocate_into(new_data, new_cap, _size);
+            if (_data) {
+                _destroy_range(0, _size);
+                allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
+            }
+            _data = new_data;
+            _cap = new_cap;
+            ++_size;
+            return _data[_size - 1];
+        }
         allocator_traits<Allocator>::construct(_alloc, _data + _size,
                                                static_cast<Args&&>(args)...);
         ++_size;
@@ -520,20 +534,18 @@ public:
     // misses the picker, so the overload takes plain `iterator`.
     template<class... Args> constexpr iterator emplace(iterator pos, Args&&... args) {
         size_type idx = pos - _data;
-        // **CB-LATER** (#332): same hole as `emplace_back` — the
-        // element is built after the reallocation has freed the old
-        // buffer and after the shift has overwritten the slots `args`
-        // may name. Hoisting it into a local `T tmp(args...)` is the
-        // standard fix but does not survive cpplet: a variadic-
-        // constructed local of class type reads indeterminate here.
         if (idx == _size) {
             emplace_back(static_cast<Args&&>(args)...);
             return _data + idx;
         }
-        // `idx` is below the old end: once the gap opens it holds a
-        // moved-from element, which is assigned the new one.
+        // #332 / #2300 T7d-2b review r2 — `args` may name an element of
+        // this vector, which the reallocation frees and the shift
+        // overwrites: the element is built first ([sequence.reqmts]
+        // EmplaceConstructible), then moved into the gap (a moved-from
+        // element below the old end: assigned).
+        T tmp(static_cast<Args&&>(args)...);
         const size_type old = _open_gap(idx, 1);
-        _data[idx] = T(static_cast<Args&&>(args)...);
+        _data[idx] = static_cast<T&&>(tmp);
         _size = old + 1;
         return _data + idx;
     }
@@ -694,6 +706,27 @@ private:
         for (size_type j = old; j-- > idx + n;) _data[j] = static_cast<T&&>(_data[j - n]);
         return old;
     }
+    // Builds `[0, _size)` into `new_data` (capacity `new_cap`, fresh from
+    // `allocate`) from the current elements. If a construction throws,
+    // the ones built are destroyed — and the element at `extra`, if the
+    // caller already built one there — and `new_data` is deallocated
+    // before the exception propagates; the current storage is untouched.
+    constexpr void _relocate_into(T* new_data, size_type new_cap,
+                                  size_type extra = static_cast<size_type>(-1)) {
+        size_type i = 0;
+        try {
+            for (; i < _size; ++i)
+                allocator_traits<Allocator>::construct(_alloc, new_data + i,
+                                                       static_cast<T&&>(_data[i]));
+        } catch (...) {
+            for (size_type j = 0; j < i; ++j)
+                allocator_traits<Allocator>::destroy(_alloc, new_data + j);
+            if (extra != static_cast<size_type>(-1))
+                allocator_traits<Allocator>::destroy(_alloc, new_data + extra);
+            allocator_traits<Allocator>::deallocate(_alloc, new_data, new_cap);
+            throw;
+        }
+    }
     template<class U> constexpr void _put(size_type j, size_type live_end, U&& v) {
         if (j < live_end) _data[j] = static_cast<U&&>(v);
         else allocator_traits<Allocator>::construct(_alloc, _data + j, static_cast<U&&>(v));
@@ -731,10 +764,12 @@ private:
         // roll a half-migrated buffer back with, so the strong
         // exception guarantee the `move_if_noexcept` dance buys is not
         // observable, and a move-only T must move here in any case.
-        for (size_type i = 0; i < _size; ++i) {
-            allocator_traits<Allocator>::construct(_alloc, new_data + i,
-                                                   static_cast<T&&>(_data[i]));
-        }
+        // #2300 T7d-2b review r2 — a relocation that throws part-way
+        // (a copy constructor, when T has no move constructor) destroys
+        // the elements it built, gives the new storage back and rethrows:
+        // the vector is left as it was ([vector.capacity]/[container.reqmts]
+        // strong guarantee for a copy; the source is untouched by a copy).
+        _relocate_into(new_data, new_cap);
         if (_data) {
             _destroy_range(0, _size);
             allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);

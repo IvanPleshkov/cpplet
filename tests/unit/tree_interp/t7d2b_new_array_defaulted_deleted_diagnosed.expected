@@ -1,0 +1,2 @@
+<unknown>:12:14: error: an array new-expression of 'InM' default-initializes elements its initializer does not cover, but 'InM' has no default constructor ([expr.new]/24, [class.default.ctor])
+<unknown>:13:14: error: an array new-expression of 'InR' default-initializes elements its initializer does not cover, but 'InR' has no default constructor ([expr.new]/24, [class.default.ctor])

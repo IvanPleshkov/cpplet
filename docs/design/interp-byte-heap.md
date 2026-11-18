@@ -3331,6 +3331,112 @@ on bc0abad8. Each is fixed at its root.
   - mutants: 17 of 17 killed (`run/local/2300-t7d/muts_r1.py`), the new
     routes of B1, B2 and B3 each with its killing test.
 
+**T7d-2b review round 2 (2026-11-18).** One blocker and a set of
+should-fixes, all fixed at the root.
+
+- *R2-B1: `new X[n]` rejected a valid program.* `class_lacks_default_ctor`
+  counted a default constructor as user-provided only when it was defined
+  in the class with a body. So `struct Y { M m; Y(); }; Y::Y() : m(6) {}`
+  read as lacking one, and `new Y[2]` was an error. Now a default
+  constructor that is user-declared and not defaulted on its first
+  declaration is user-provided wherever its definition lives
+  ([dcl.fct.def.default]/5). That includes an out-of-line `= default`.
+  Only an implicit constructor, or one defaulted on its first
+  declaration, gets the subobject scan. All three callers ask this one
+  predicate: the lowering's `new T[n]` error, the executor's array trap,
+  and the single-object bridge.
+  - Tests: `t7d2b_new_array_user_provided_default_ctor` (defined out of
+    line, `= default` out of line, defaulted in class; with a member that
+    has no default constructor, a reference member, and plain) and
+    `t7d2b_new_array_defaulted_deleted_diagnosed` (the deleted
+    in-class-defaulted cases are still errors).
+  - A reference member's default member initializer stores the
+    referent's value instead of binding it, on every route (#2470,
+    pre-existing).
+- *Allocation-function pairing.* A new-expression obtains storage from
+  the allocation function it selects. The matching delete-expression
+  calls the matching deallocation function ([expr.new]/9,
+  [expr.delete]/10); when the class declares none, both are the global
+  ones. Three cases followed from that and were false traps:
+  - storage a class `operator new` got from `::operator new`, deleted
+    with no class `operator delete`, is released by the global one;
+  - a class `operator delete` that forwards to `::operator delete`
+    releases a plain new-expression's block;
+  - an object placed into `::operator new` storage may be ended by
+    `delete`, including a class still held as cells.
+  Round 1's `t7d2b_ub_delete_expression_on_raw_storage_diagnosed` had
+  asserted UB on that last, valid shape. It is replaced by
+  `t7d2b_allocation_function_pairing` and a real mismatch,
+  `t7d2b_ub_delete_expression_form_mismatch_diagnosed`: `operator
+  new[]` storage released by a scalar delete.
+- *An array captured by copy* now initializes its closure field element
+  by element ([expr.prim.lambda.capture]/15). Each element goes through
+  the ownership funnel: a class element is copy-constructed in its slot,
+  a scalar is read. The field used to receive the decayed outer array.
+  For a polymorphic element that was a Q8 image store; for a scalar
+  array the executor refused it (pre-existing).
+  - Test: `t7d2b_lambda_array_capture`.
+- *The containers of round 1.*
+  - std/vector: a relocation that throws destroys what it built
+    (including an element `emplace_back` already placed in the new
+    storage), frees the new storage and rethrows; the vector is
+    unchanged.
+  - std/vector: `emplace` / `emplace_back` build the element before the
+    shift or the reallocation, so an argument that names an element is
+    still valid (#332's aliasing hole, which the old code documented as
+    a known gap).
+  - std/deque: a throwing `emplace_front` / `push_front` undoes its
+    front step ([deque.modifiers]/2).
+  - std/deque: the range constructor exists. Without it, `deque(first,
+    last)` fell to a parenthesized aggregate initialization of the
+    private members (#882), and the next `push_front` read garbage.
+  - shared_ptr adopts a `unique_ptr<Y, D>&&` ([util.smartptr.shared.const]
+    /32). Only the default deleter is supported; any other deleter is a
+    `throw 0` stub (#1752). Without the constructor, the unique_ptr's
+    bits were stored in the shared_ptr. The "no viable conversion" check
+    does not judge call results, which is why it stayed silent there
+    (#2462).
+  - Tests: `t7d2b_container_exception_safety` and
+    `t7d2b_shared_ptr_from_unique`.
+- *The DYNIMAGE census.* The driver now reports it after
+  `drop_unreferenced_instance_bodies` (`report_dynamic_constructions`),
+  so a body [temp.inst]/3 never instantiates is no longer counted (for
+  example `construct<N>()` for an `N` without a default constructor). A
+  braced array new that covers a constant count is not `New-no-ctor`.
+  Unit reads 0 except in rejected programs; std and own-src read 0.
+- *Filed and commented.*
+  - Filed: #2470 (the reference default member initializer), #2471
+    (`new (std::nothrow)` yields null), #2472 (qualified and address-taken
+    operator-function names), #2473 (`a.operator<(b)` beside a defaulted
+    `<=>` reported ambiguous), #2474 (conversion functions at an array
+    element, to a derived reference, and `reference_wrapper` to `T&`),
+    #2475 (the `*_pointer_cast` stubs).
+  - Commented: #2419 (a replaced global `operator new` is ignored by
+    new-expressions while explicit calls now use it), #767 (class-template
+    `operator new`, class `operator new[]`), #1434, #2011 (`optional<int>`
+    to `optional<long>`), #882 (the deque shape).
+
+- *Gates* (the final binary of round 2 vs base 3314e3c5; each heavy job
+  alone under `prlimit --as=10000000000`):
+  - harness self-test ok;
+  - unit 4266 / 0 / 12 in all four modes;
+  - std STRICT 1053 / 0 / 4;
+  - the DYNIMAGE census: own-src 0, std 0; unit 0 except in a rejected
+    program, `t7d2b_new_array_no_default_ctor_diagnosed`;
+  - the ownership census: every `bad` count identical to the base
+    (MaterializeInit 7, every other kind 0);
+  - the ladder plus judge: concrete Placeholders 1 / 1, no function
+    gaining; view 1n 2 / 2;
+  - the target oracle ok;
+  - the sweep: 213 TUs clean, plus `named_character_table_data`, which
+    timed out in the sweep and is clean alone (61 s);
+  - the untyped ratchet 0;
+  - every rung, p1–p7 through `execute` and `driver`, 42;
+  - callgrind vs the base: members +1.51 %, classes +1.47 %, vcalls
+    +4.00 %;
+  - mutants: 25 of 25 killed (`run/local/2300-t7d/muts_r2.py`: round 1's
+    routes, with R5 and R7 retargeted, plus S1–S8 for round 2's).
+
 **T7d-3 — virtual bases in bytes.**
 
 - *ABI.* `VTableLayout` gains the vbase-offset and vcall-offset

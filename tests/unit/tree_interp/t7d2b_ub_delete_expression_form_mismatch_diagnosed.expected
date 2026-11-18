@@ -1,0 +1,2 @@
+cpplet: cps-interp: delete of a pointer no new-expression returned (storage from `operator new[]`, which this delete-expression would release through `operator delete`: the forms must match, [new.delete]) (near 11:5)
+  #0 main called from <entry>

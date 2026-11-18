@@ -3299,11 +3299,20 @@ bool class_lacks_default_ctor(const Class* c, int depth) {
     if (!dflt && ctor_template_callable_without_args(c)) return false;
     if (dflt && is_deleted_function(dflt)) return true;
     if (!dflt && user_declared) return true;
-    // A user-provided default constructor is usable as it is.
-    if (dflt && !dflt->implicitly_declared
-        && !is_explicitly_defaulted(dflt)
-        && dflt->ast_back && dflt->ast_back->kind == NodeKind::CtorDef
-        && dflt->body)
+    // A USER-PROVIDED default constructor is usable as it is: one that
+    // is user-declared and not defaulted on its FIRST declaration
+    // ([dcl.fct.def.default]/5), wherever its definition lives — an
+    // out-of-line definition (`X(); … X::X() : m(5) {}`) or an
+    // out-of-line `= default` (`X::X() = default;`) included. Its
+    // mem-initializers decide how the subobjects are built (#2300 T7d-2b
+    // review r2 R2-B1: only an in-class `CtorDef` with a body counted, so
+    // `struct Y { M m; Y(); }; Y::Y() : m(6) {}` read as lacking one and
+    // `new Y[2]` was rejected). Only an implicit constructor or one
+    // defaulted on its first declaration takes the subobject scan below.
+    if (dflt && !dflt->implicitly_declared && dflt->ast_back
+        && (dflt->ast_back->kind == NodeKind::CtorDef
+            || dflt->ast_back->kind == NodeKind::CtorDecl)
+        && !dflt->ast_back->is_defaulted)
         return false;
     // An implicit (possibly not even materialized: an aggregate's) or
     // defaulted one is deleted when a subobject has no usable default

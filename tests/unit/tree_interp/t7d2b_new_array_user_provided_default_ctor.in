@@ -1,0 +1,46 @@
+// #2300 T7d-2b review r2 R2-B1 — `new X[n]` of a class whose default
+// constructor is USER-PROVIDED ([dcl.fct.def.default]/5: user-declared and
+// not defaulted on its first declaration), wherever its definition lives:
+// defined out of line, or `= default` out of line. Its mem-initializers (or
+// the members' default initializers) build the subobjects, so a member
+// without a default constructor and a reference member are fine. The
+// `new T[n]` diagnostic read only an in-class definition as user-provided
+// and rejected these valid programs. Also: an in-class `= default` whose
+// members all have default member initializers. (A REFERENCE member's
+// default member initializer is not used here: it stores the referent's
+// value, not its address, on every route — #2470, pre-existing.)
+// 42 = ran to the end; 50+ = the numbered check failed.
+struct M { int v; M(int x) : v(x) {} M() = delete; };
+int g = 3;
+
+struct OolM { M m; OolM(); };                 // defined out of line
+OolM::OolM() : m(5) {}
+struct OolR { int& r; OolR(); };
+OolR::OolR() : r(g) {}
+struct OolPlain { int k; OolPlain(); };
+OolPlain::OolPlain() : k(9) {}
+
+struct DefM { M m{4}; DefM(); };              // `= default` out of line
+DefM::DefM() = default;
+struct DefPlain { int k = 8; DefPlain(); };
+DefPlain::DefPlain() = default;
+
+struct InM { M m{6}; InM() = default; };      // defaulted in class
+struct InPlain { int k = 7; InPlain() = default; };
+
+template<class T> int first(int n, int (*get)(const T&)) {
+    T* a = new T[n];
+    int r = get(a[n - 1]);
+    delete[] a;
+    return r;
+}
+int main() {
+    if (first<OolM>(3, [](const OolM& x) { return x.m.v; }) != 5) return 50;
+    if (first<OolR>(2, [](const OolR& x) { return x.r; }) != 3) return 51;
+    if (first<OolPlain>(2, [](const OolPlain& x) { return x.k; }) != 9) return 52;
+    if (first<DefM>(2, [](const DefM& x) { return x.m.v; }) != 4) return 53;
+    if (first<DefPlain>(2, [](const DefPlain& x) { return x.k; }) != 8) return 55;
+    if (first<InM>(2, [](const InM& x) { return x.m.v; }) != 6) return 56;
+    if (first<InPlain>(2, [](const InPlain& x) { return x.k; }) != 7) return 58;
+    return 42;
+}

@@ -949,6 +949,31 @@ public:
     shared_ptr(shared_ptr<Y>&& r) noexcept : ptr_(r.get()), ctrl_(r.__ctrl()) {
         r.__disown();
     }
+    // [util.smartptr.shared.const]/32-34 (#2300 T7d-2b review r2) — take
+    // over the object a `unique_ptr<Y, D>` owns, its pointer converted to
+    // `T*`. Absent, `shared_ptr<B> s = std::move(u)` stored the
+    // unique_ptr's bits in the shared_ptr and its destructor read garbage.
+    // The default deleter only: shared_ptr has no deleter support yet
+    // (#1752), so any other `D` is a loud stub, not a silent `delete`.
+    template<class Y, class D>
+    requires (!is_array_v<Y> && is_convertible_v<Y*, T*>)
+    shared_ptr(unique_ptr<Y, D>&& r) : ptr_(nullptr), ctrl_(nullptr) {
+        if constexpr (!is_same_v<D, default_delete<Y>>) {
+            throw 0;   // #1752: a unique_ptr with a custom deleter
+        } else {
+            Y* p = r.get();
+            if (p) {
+                ctrl_ = new __sp_ctrl;
+                ctrl_->strong = 1;
+                ctrl_->weak = 1;
+                ctrl_->combined = 0;
+                ctrl_->object = static_cast<void*>(p);
+                ctrl_->deleter = new __sp_obj_deleter<Y>();
+                ptr_ = p;
+                r.release();
+            }
+        }
+    }
     // Adopt from weak_ptr (throws bad_weak_ptr if expired).
     // weak_ptr forward-declared, body defined after weak_ptr.
     explicit shared_ptr(const weak_ptr<T>& r);
@@ -985,6 +1010,13 @@ public:
     requires (is_convertible_v<Y*, T*>)
     shared_ptr& operator=(const shared_ptr<Y>& r) noexcept {
         shared_ptr tmp(r);
+        tmp.swap(*this);
+        return *this;
+    }
+    template<class Y, class D>
+    requires (!is_array_v<Y> && is_convertible_v<Y*, T*>)
+    shared_ptr& operator=(unique_ptr<Y, D>&& r) {
+        shared_ptr tmp(static_cast<unique_ptr<Y, D>&&>(r));
         tmp.swap(*this);
         return *this;
     }

@@ -1,0 +1,39 @@
+// #2300 T7d-2b review r2 — a new-expression obtains its storage from the
+// allocation function it selects, and the matching delete-expression calls
+// the matching deallocation function ([expr.new]/9, [expr.delete]/10): the
+// global ones when the class declares none. So storage a class `operator
+// new` got from `::operator new`, deleted with no class `operator delete`,
+// is released by the global one; a class `operator delete` that forwards
+// to `::operator delete` releases a plain new-expression's storage; and an
+// object placed into `::operator new` storage may be ended by `delete`.
+// Each was a false "no new-expression returned it" trap.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <new>
+int news = 0, dels = 0, dtors = 0;
+struct P { static void* operator new(std::size_t n) { ++news; return ::operator new(n); }
+           int k = 2; ~P() { ++dtors; } };
+struct OD { long long z = 0; virtual ~OD() { ++dtors; }
+            static void operator delete(void* p) { dels += 1; operator delete(p, 1); }
+            static void operator delete(void* p, int) { dels += 10; ::operator delete(p); } };
+struct B { virtual int f() const { return 1; } virtual ~B() { ++dtors; } };
+struct D : B { int v = 9; int f() const override { return v; } };
+struct V0 { int z = 3; };
+struct VB : virtual V0 { int w = 4; ~VB() { ++dtors; } };   // still held as cells
+int main() {
+    P* p = new P;
+    if (news != 1 || p->k != 2) return 50;
+    delete p;
+    if (dtors != 1) return 51;
+    OD* o = new OD;
+    delete o;
+    if (dels != 11 || dtors != 2) return 52;
+    B* b = ::new (::operator new(sizeof(D))) D;
+    if (b->f() != 9) return 53;
+    delete b;                                  // the virtual destructor finds D
+    if (dtors != 3) return 54;
+    VB* v = ::new (::operator new(sizeof(VB))) VB;
+    if (v->z + v->w != 7) return 55;
+    delete v;
+    if (dtors != 4) return 56;
+    return 42;
+}

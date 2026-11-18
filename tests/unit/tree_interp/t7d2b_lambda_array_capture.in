@@ -1,0 +1,42 @@
+// #2300 T7d-2b review r2 — an ARRAY captured by copy initialises the
+// closure's array member element by element ([expr.prim.lambda.capture]/15):
+// a polymorphic element is copy-constructed in its slot (its vptr is a
+// constructor's), a by-address class (std::string) is copied, a scalar is
+// read, also for a 2-D array and for a copy of the closure. The closure
+// field used to receive the DECAYED outer array: the Q8 store check refused
+// the polymorphic case and the executor refused the scalar one.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <string>
+int ctors = 0, dtors = 0;
+struct B { virtual int f() const { return 1; } virtual ~B() { ++dtors; } };
+struct E : B {
+    int v;
+    E(int x = 7) : v(x) {}
+    E(const E& o) : B(o), v(o.v) { ++ctors; }
+    int f() const override { return v; }
+};
+int main() {
+    {
+        E arr[2] = {E(5), E(6)};
+        auto l = [arr] { const B& x = arr[1]; return x.f() + arr[0].f(); };
+        if (l() != 11) return 50;
+        if (ctors != 2) return 51;               // each element copy-constructed
+        auto l2 = l;
+        if (l2() != 11 || ctors != 4) return 52;
+        arr[1].v = 100;
+        if (l() != 11) return 53;                // a copy, not a reference
+    }
+    if (dtors != ctors + 2) return 54;           // every copy destroyed, and arr's two
+    E m[2][2] = {{E(1), E(2)}, {E(3), E(4)}};
+    auto lm = [m] { const B& x = m[1][0]; return x.f() + m[0][1].f(); };
+    if (lm() != 5) return 55;
+    std::string s[2] = {"ab", "cde"};
+    auto ls = [s] { return s[0].size() + s[1].size(); };
+    s[1] = "z";
+    if (ls() != 5) return 56;
+    int n[3] = {1, 2, 3};
+    auto ln = [n] { return n[0] + n[2]; };
+    n[0] = 50;
+    if (ln() != 4) return 57;
+    return 42;
+}

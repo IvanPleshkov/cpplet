@@ -1782,6 +1782,7 @@ int Compiler::run_pipeline(Stage stop) {
     // whose conditions are roots of the walk.
     timed("drop_unreferenced_instance_bodies",
           [&] { ir::drop_unreferenced_instance_bodies(*module); });
+    ir::report_dynamic_constructions(*module);
 
     // #2300 T7d-2a review r2 — a class object stored into a non-class
     // slot (lower_byval.cpp `verify_class_into_scalar_stores`): always a

@@ -3772,7 +3772,14 @@ private:
         }
         const mem::BlockKind want = array ? mem::BlockKind::OperatorNewArray
                                           : mem::BlockKind::OperatorNew;
-        if (b->kind != want) {
+        // #2300 T7d-2b review r2 — a new-expression obtains its storage from
+        // the allocation function it selects, the global one when the class
+        // has none: its block (`Heap` / `HeapArray`) is storage the global
+        // `operator new` / `operator new[]` returned, and a class
+        // `operator delete` forwarding to the global one releases it.
+        const mem::BlockKind expr_kind = array ? mem::BlockKind::HeapArray
+                                               : mem::BlockKind::Heap;
+        if (b->kind != want && b->kind != expr_kind) {
             if (b->kind == mem::BlockKind::OperatorNew
                 || b->kind == mem::BlockKind::OperatorNewArray)
                 boom(what + " of storage `" + mem::block_kind_name(b->kind)
@@ -8824,6 +8831,19 @@ private:
                                 if (Function* dyn = find_class_alloc_fn(
                                         cell->type->class_def, "operator delete"))
                                     dealloc = dyn;
+                            if (cell && (!dealloc || !dealloc->body)) {
+                                // #2300 T7d-2b review r2 — placed in storage
+                                // the global `operator new` returned, deleted
+                                // through the global `operator delete`.
+                                mem::Block* rb = gmem().block_for(g);
+                                if (rb && rb->kind == mem::BlockKind::OperatorNew
+                                    && rb->base == g.addr) {
+                                    run_complete_destruction(cell);
+                                    gmem().release(g);
+                                    reg_ = voidv;
+                                    break;
+                                }
+                            }
                             if (!cell || !dealloc || !dealloc->body)
                                 boom("delete of a class object placed in byte storage "
                                      "(no new-expression of that type returned it)");
@@ -8872,9 +8892,18 @@ private:
                                      ? " (the allocation's base: its array cookie "
                                        "precedes the elements)"
                                      : " (an interior pointer)"));
+                        // #2300 T7d-2b review r2 — storage the global
+                        // `operator new` returned (`OperatorNew`) is the
+                        // storage of a (scalar) new-expression whose
+                        // allocation function obtained it there — a class
+                        // `operator new` that forwards, a placement new into
+                        // it — and the global `operator delete` this
+                        // delete-expression calls (no class one) is its
+                        // matching deallocation function ([expr.delete]/10).
+                        const bool raw_scalar = !c.flag && b->kind == mem::BlockKind::OperatorNew;
                         if ((ck.size == 0 && b->base != g.addr)
                             || (b->kind != mem::BlockKind::Heap
-                                && b->kind != mem::BlockKind::HeapArray))
+                                && b->kind != mem::BlockKind::HeapArray && !raw_scalar))
                             boom(std::string("delete of a pointer no new-expression returned")
                                  + (b->kind == mem::BlockKind::Literal
                                     || b->kind == mem::BlockKind::Static
@@ -8885,10 +8914,14 @@ private:
                                         ? " (automatic storage)"
                                     : b->kind == mem::BlockKind::Exception
                                         ? " (an exception object)"
+                                    : b->kind == mem::BlockKind::OperatorNewArray
+                                        ? " (storage from `operator new[]`, which this "
+                                          "delete-expression would release through "
+                                          "`operator delete`: the forms must match, "
+                                          "[new.delete])"
                                     : b->kind == mem::BlockKind::OperatorNew
-                                          || b->kind == mem::BlockKind::OperatorNewArray
-                                        ? " (raw storage from `operator new`: it is "
-                                          "released by `operator delete`)"
+                                        ? " (storage from `operator new`, released by "
+                                          "a scalar delete-expression or `operator delete` only)"
                                         : " (an interior pointer)"));
                         const bool arr = b->kind == mem::BlockKind::HeapArray;
                         if (arr != c.flag)

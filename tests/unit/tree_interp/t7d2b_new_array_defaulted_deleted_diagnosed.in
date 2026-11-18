@@ -1,0 +1,18 @@
+// #2300 T7d-2b review r2 R2-B1 — the other side of the line: a default
+// constructor defaulted on its FIRST declaration is not user-provided, and
+// it is defined as deleted when a member has no default constructor and no
+// default member initializer, or a reference member has none
+// ([class.default.ctor]/2). `new X[n]` of either class is ill-formed; both
+// are reported (clang / g++ reject them too).
+struct M { int v; M(int x) : v(x) {} };
+int g = 3;
+struct InM { M m; InM() = default; };
+struct InR { int& r; InR() = default; };
+int main() {
+    InM* a = new InM[2];
+    InR* b = new InR[2];
+    int r = a[1].m.v + b[1].r;
+    delete[] a;
+    delete[] b;
+    return r;
+}

@@ -1346,11 +1346,62 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // `[t = T{1}]` elides). Non-class fields, reference
                 // fields and bitwise-copied classes pass straight
                 // through to `to_rvalue`.
+                // #2300 T7d-2b review r2 — an ARRAY captured by copy
+                // initialises its field element by element
+                // ([expr.prim.lambda.capture]/15): an array aggregate
+                // `Construct` of the owned elements, each a class
+                // element copy-constructed into its slot (`own_
+                // aggregate_element`) or a scalar read — never a bitwise
+                // image of the outer array (Q8 refused `[arr]` of a
+                // polymorphic `E arr[2]`).
+                std::function<IrNodePtr(const std::function<IrNodePtr()>&, TypePtr,
+                                        const Node&)>
+                    own_array_elements;
+                own_array_elements = [&](const std::function<IrNodePtr()>& place,
+                                         TypePtr t, const Node& src) -> IrNodePtr {
+                    if (!t || t->kind != TypeKind::Array)
+                        return own_aggregate_element(place(), t, src);
+                    auto agg = make_node(IrKind::Construct, n);
+                    agg->type = t;
+                    TypePtr idx_t = module_->types.int_t(::target::IntKind::Int);
+                    for (std::uint32_t i = 0; i < t->array.size; ++i) {
+                        auto elem_place = [&, i]() -> IrNodePtr {
+                            auto sub = make_node(IrKind::Subscript, n);
+                            sub->type = t->array.elem;
+                            sub->children.push_back(place());
+                            auto k = make_node(IrKind::IntConst, n);
+                            k->int_value = static_cast<std::int64_t>(i);
+                            k->type = idx_t;
+                            sub->children.push_back(std::move(k));
+                            return sub;
+                        };
+                        agg->children.push_back(
+                            own_array_elements(elem_place, t->array.elem, src));
+                    }
+                    return agg;
+                };
+                // Every element type: a scalar array's field used to be
+                // handed the DECAYED outer array (`&arr[0]`) and the
+                // executor refused it ("a non-array value encoded as an
+                // array object", pre-existing for `[n]` of `int n[3]`).
+                auto array_needs_elements = [&](TypePtr t) {
+                    return t && t->kind == TypeKind::Array && t->array.size > 0;
+                };
                 auto own_capture_value =
                     [&](IrNodePtr v, const Node& src) -> IrNodePtr {
-                    return own_aggregate_element(
-                        std::move(v),
-                        own_field_type_at(out->children.size()), src);
+                    TypePtr ft = own_field_type_at(out->children.size());
+                    if (v && v->kind == IrKind::VarRef && v->var_ref
+                        && array_needs_elements(ft) && v->type == ft) {
+                        Variable* outer = v->var_ref;
+                        auto place = [&]() -> IrNodePtr {
+                            auto vr = make_node(IrKind::VarRef, n);
+                            vr->var_ref = outer;
+                            vr->type = outer->type;
+                            return vr;
+                        };
+                        return own_array_elements(place, ft, src);
+                    }
+                    return own_aggregate_element(std::move(v), ft, src);
                 };
                 // #1283 C2 (b) — the closure `Field` declaration route.
                 // A by-ref capture has no `ReferenceType` node of its

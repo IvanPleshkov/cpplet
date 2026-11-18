@@ -1,0 +1,31 @@
+// #2300 T7d-2b review r2 — `shared_ptr<T>` from `unique_ptr<Y>&&`
+// ([util.smartptr.shared.const]/32): ownership moves over, the pointer is
+// converted (a non-primary base is adjusted), the unique_ptr is left empty,
+// and the object is destroyed once, as the type it was allocated as. It was
+// missing, and the unique_ptr's bits were stored in the shared_ptr.
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <memory>
+int dd = 0;
+struct X { long long pad = 1; virtual ~X() {} };
+struct B { virtual int f() const { return 1; } virtual ~B() {} int b = 1; };
+struct M : X, B { int f() const override { return 9; } ~M() override { ++dd; } };
+int main() {
+    {
+        std::unique_ptr<M> u(new M);
+        std::shared_ptr<B> s = std::move(u);
+        if (u || s->f() != 9 || s->b != 1 || s.use_count() != 1) return 50;
+        std::shared_ptr<B> s2 = s;
+        if (s.use_count() != 2) return 51;
+    }
+    if (dd != 1) return 52;
+    {
+        std::shared_ptr<B> t;
+        t = std::unique_ptr<M>(new M);
+        if (t->f() != 9) return 53;
+        std::unique_ptr<M> none;
+        std::shared_ptr<B> e = std::move(none);
+        if (e || e.use_count() != 0) return 54;
+    }
+    if (dd != 2) return 55;
+    return 42;
+}

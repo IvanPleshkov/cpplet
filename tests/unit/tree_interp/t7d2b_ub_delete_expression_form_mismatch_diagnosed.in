@@ -1,0 +1,13 @@
+// #2300 T7d-2b review r2 — the pairing of an allocation and a deallocation
+// function is checked: an object placed into `::operator new[]` storage and
+// ended by `delete p` releases ARRAY storage through the scalar `operator
+// delete` ([expr.delete]/10, [new.delete.single]/10) — undefined. It traps.
+// (The same with `::operator new` storage is valid:
+// t7d2b_allocation_function_pairing.)
+#include <new>
+struct N { int v; explicit N(int x) : v(x) {} };
+int main() {
+    N* p = ::new (::operator new[](sizeof(N))) N(1);
+    delete p;
+    return 42;
+}

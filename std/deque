@@ -291,6 +291,17 @@ private:
         if (!_map[_front_node].p) _map[_front_node].p = _new_chunk();
         return _map[_front_node].p + _front_off;
     }
+    // #2300 T7d-2b review r2 — the inverse of `_front_cell`'s step, for a
+    // construction there that threw: the front is where it was
+    // ([deque.modifiers]/2: an exception at either end has no effect).
+    // A chunk or a map growth it made stays (storage only, no element).
+    void _undo_front_cell() {
+        ++_front_off;
+        if (_front_off == CHUNK) {
+            _front_off = 0;
+            ++_front_node;
+        }
+    }
     void _reverse_range(size_t lo, size_t hi) {
         while (lo + 1 < hi) {
             --hi;
@@ -387,6 +398,16 @@ public:
         : _map(nullptr), _map_cap(0), _front_node(0), _front_off(0), _size(0), _alloc(a) {
         _init();
         for (size_type i = 0; i < n; ++i) push_back(value);
+    }
+    // [deque.cons]/9 (#2300 T7d-2b review r2) — absent, `deque(first, last)`
+    // fell to a parenthesised AGGREGATE initialisation of the members
+    // (`_map = first`, …, #882) and the next push read garbage.
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    deque(InputIt first, InputIt last, const Allocator& a = Allocator())
+        : _map(nullptr), _map_cap(0), _front_node(0), _front_off(0), _size(0), _alloc(a) {
+        _init();
+        for (; first != last; ++first) emplace_back(*first);
     }
     deque(const deque& other)
         : _map(nullptr), _map_cap(0), _front_node(0), _front_off(0), _size(0), _alloc(other._alloc) {
@@ -500,17 +521,21 @@ public:
         ++_size;
     }
     void push_front(const T& v) {
-        _construct_cell(_front_cell(), v);
+        T* p = _front_cell();
+        try { _construct_cell(p, v); } catch (...) { _undo_front_cell(); throw; }
         ++_size;
     }
     void push_front(T&& v) {
-        _construct_cell(_front_cell(), static_cast<T&&>(v));
+        T* p = _front_cell();
+        try { _construct_cell(p, static_cast<T&&>(v)); } catch (...) { _undo_front_cell(); throw; }
         ++_size;
     }
     // Constructed IN PLACE ([sequence.reqmts]: EmplaceConstructible
     // only — not the MoveInsertable a `push_*(T(args...))` detour needs).
     template<class... Args> reference emplace_front(Args&&... args) {
-        _construct_cell(_front_cell(), static_cast<Args&&>(args)...);
+        T* p = _front_cell();
+        try { _construct_cell(p, static_cast<Args&&>(args)...); }
+        catch (...) { _undo_front_cell(); throw; }
         ++_size;
         return front();
     }

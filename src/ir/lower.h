@@ -80,5 +80,9 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
 // (`find_function_by_ast`), and a body dropped before them would
 // silently stop folding.
 void drop_unreferenced_instance_bodies(Module& m);
+// #2300 T7d-2a/2b — CPPLET_DBG_DYNIMAGE=1: the census of whole-object image
+// stores of vptr-carrying classes (lower_byval.cpp), over the bodies that
+// survive `drop_unreferenced_instance_bodies`. Measurement only.
+void report_dynamic_constructions(const Module& m);
 
 }  // namespace ir

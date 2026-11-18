@@ -1,0 +1,67 @@
+// #2300 T7d-2b review r2 — the std/vector and std/deque storage code of the
+// raw-storage allocator (#1144):
+//  - a reallocation whose element copy throws destroys the elements it
+//    built and frees the new storage; the vector is unchanged;
+//  - a deque `emplace_front` / `emplace_back` that throws leaves the deque
+//    unchanged ([deque.modifiers]/2);
+//  - `deque(first, last)` exists (it fell to an aggregate initialisation of
+//    the members, and the next `push_front` read garbage);
+//  - `emplace` / `emplace_back` with an argument naming an element of the
+//    vector build the element before the shift or the reallocation (#332).
+// 42 = ran to the end; 50+ = the numbered check failed.
+#include <deque>
+#include <string>
+#include <vector>
+int live = 0, bomb = -1000;
+struct E {
+    int v;
+    E(int x) : v(x) { if (x == bomb) throw 1; ++live; }
+    E(const E& o) : v(o.v) { if (bomb == o.v) throw 2; ++live; }
+    E& operator=(const E&) = default;
+    ~E() { --live; }
+};
+int main() {
+    {
+        std::vector<E> v;
+        v.reserve(4);
+        for (int i = 0; i < 4; ++i) v.push_back(E(i));
+        const int base = live;
+        bomb = 2;
+        try { v.reserve(64); return 50; } catch (int) {}
+        if (v.size() != 4 || v.capacity() != 4 || v[3].v != 3) return 51;
+        if (live != base) return 52;
+        try { v.emplace_back(9); v.emplace_back(10); return 53; } catch (int) {}
+        if (v.size() != 4 || live != base) return 54;
+        bomb = -1000;
+    }
+    if (live != 0) return 55;
+    {
+        std::deque<E> d;
+        for (int i = 0; i < 20; ++i) { d.emplace_back(i); d.emplace_front(-i - 1); }
+        bomb = 500;
+        try { d.emplace_front(500); return 56; } catch (int) {}
+        try { d.emplace_back(500); return 57; } catch (int) {}
+        if (d.size() != 40 || live != 40 || d.front().v != -20 || d.back().v != 19) return 58;
+        d.emplace_front(-21);
+        if (d.front().v != -21 || d[1].v != -20) return 59;
+        bomb = -1000;
+    }
+    if (live != 0) return 60;
+    std::vector<std::string> vs{"c", "a", "b"};
+    std::deque<std::string> ds(vs.begin(), vs.end());
+    ds.push_front("z");
+    if (ds.size() != 4 || ds.front() != "z" || ds[1] != "c" || ds.back() != "b") return 61;
+    std::vector<std::string> w{"a", "b", "c", "d"};
+    w.reserve(10);
+    w.emplace(w.begin() + 1, w.back());
+    if (w[1] != "d" || w.size() != 5 || w[4] != "d") return 62;
+    std::vector<std::string> x{"a", "b", "c", "d"};
+    x.shrink_to_fit();
+    x.emplace(x.begin() + 1, x.back());
+    if (x[1] != "d" || x[4] != "d") return 63;
+    std::vector<std::string> y{"p"};
+    y.shrink_to_fit();
+    y.emplace_back(y[0]);
+    if (y.size() != 2 || y[1] != "p") return 64;
+    return 42;
+}
