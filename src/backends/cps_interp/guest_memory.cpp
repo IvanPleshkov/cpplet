@@ -1045,6 +1045,9 @@ bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
 bool GuestMemory::flatten(Value* cell, TypePtr t, std::int64_t off,
                           std::vector<CellLeaf>& out,
                           bool trivially_copyable) const {
+    throw std::runtime_error("cps-interp: internal: flatten (a byte image of a host cell of type "
+                             + type_text(t ? t : (cell ? cell->type : nullptr)) + ")"
+                             " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
     if (!cell) return false;
     if (!t) t = cell->type;
     if (!t) return false;
@@ -1404,6 +1407,12 @@ bool GuestMemory::member_function_ptr(const Function* f, MemberPtr& out) {
 }
 
 std::uint64_t GuestMemory::cell_proxy(const Value& cell_ptr) {
+    Value* const* cp = std::get_if<Value*>(&cell_ptr.payload);
+    throw std::runtime_error(
+        "cps-interp: internal: cell_proxy (a pointer to a host cell of type "
+        + type_text(cp && *cp ? (*cp)->type : nullptr)
+        + " stored into bytes) reached: no class object is a host cell since"
+          " #2300 T7d-4 (stage 1 armed this bridge; report the program)");
     Value rec = cell_ptr;
     rec.type = nullptr;
     rec.set_indeterminate(false);
@@ -1534,6 +1543,8 @@ Value* GuestMemory::overlay_containing(GuestAddr at, std::uint64_t& inner) {
 
 Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
                                     const FailFn& fail) {
+    fail("internal: overlay_install (a " + type_text(t) + " placed as a host cell)"
+         " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
     // #2300 T7c-2c — the bridge is NARROWED to the classes still held as
     // cells (polymorphic, or holding one): an object of a byte class
     // placed into byte storage IS its bytes, never an overlay.

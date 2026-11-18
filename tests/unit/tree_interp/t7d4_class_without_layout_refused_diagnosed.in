@@ -1,0 +1,16 @@
+// #2300 T7d-4 (Q9 a) — an object of a class with no valid byte layout is
+// refused LOUDLY where it is created, never held as host cells. `int
+// a[0]` is no valid declaration in ISO C++ ([dcl.array]/1: the bound is
+// greater than zero; g++ and clang accept it as an extension), so `F` —
+// and `H`, which holds one — has no layout here. Before T7d-4 such an
+// object silently became a host cell and the program ran on (a character
+// view of it trapped, memcpy took a separate path, a pointer to it stored
+// into bytes became a cell proxy). The refusal names the class.
+struct F { int n; int a[0]; };
+struct H { int k; F f; };
+
+int main() {
+    H h;
+    h.k = 42;
+    return h.k;
+}

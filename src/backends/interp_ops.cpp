@@ -471,9 +471,8 @@ void refuse_char_view_of_cell(const Value& carrier, const Value* p,
         && k != ::target::IntKind::UChar && k != ::target::IntKind::Char8)
         return;
     if (!p->type || p->type->kind != TypeKind::Struct) return;
-    fail("a character view of a class object the executor still holds as "
-         "host cells (a class with no valid byte layout, which #2300 T7d-4 "
-         "refuses where it is created) is not observable");
+    fail("internal: a character view of a class object held as host cells"
+         " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
 }
 
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,

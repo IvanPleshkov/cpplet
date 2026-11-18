@@ -1778,6 +1778,8 @@ private:
             if (!*p || !(*p)->type || (*p)->type->kind != TypeKind::Struct
                 || !(*p)->type->class_def || !holds_list((*p)->payload))
                 return false;
+            boom("internal: a coroutine frame held as a host cell ("
+                 + render_type_or_unknown((*p)->type) + ")" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
             f.cell = *p;
             f.cls = (*p)->type->class_def;
             return true;
@@ -2497,6 +2499,15 @@ private:
         return scalar_default(t);
     }
 
+    // #2300 T7d-4 (Q9 a) — the one refusal of an object of a class with no
+    // valid byte layout, where the object would be created.
+    [[noreturn]] static void refuse_no_layout(const Class* c) {
+        boom("an object of class `" + std::string(c ? c->name : std::string_view("?"))
+             + "`, which has no valid byte layout (an array member with no"
+               " or a zero bound, a base or member with none, a floating"
+               " format with no implementation, or a template instance"
+               " cpplet did not form): refused (#2300 T7d-4, Q9)");
+    }
     ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr,
                                   bool ctor_follows = false) {
         return build_struct_fields_m(c, self_t,
@@ -2516,6 +2527,13 @@ private:
         Value self; self.type = self_t; self.payload = ValueList{};
         ValueList& fields = *get_list_if(&self.payload);
         if (!c) return std::move(fields);
+        // #2300 T7d-4 (Q9 a) — an object of a class with no valid byte
+        // layout is refused where it is created, never built as host
+        // cells: a member array with no or a zero bound, a base or member
+        // with no layout, a floating format with no implementation, a
+        // template instance cpplet failed to form (#2452: a `sizeof` /
+        // `alignof` of a class as its argument names the primary's).
+        if (!GuestMemory::class_repr(module_->target, c)) refuse_no_layout(c);
         fields.reserve(c->fields.size());
         for (std::size_t i = 0; i < c->fields.size(); ++i) {
             const bool own = (i < c->field_origin.size()
@@ -2940,6 +2958,7 @@ private:
                                    const Value& ptr, const Value* cell,
                                    const std::string& what) {
         if (dyn == want) return 0;
+        boom("internal: resolve_subobject (" + what + " through a host-cell pointer)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
         std::vector<SubobjectAt> cands;
         std::vector<std::int64_t> path;
         bool ok = true;
@@ -2973,6 +2992,7 @@ private:
     void virtual_step_anchor(Value& v, const Class* from, const Class* to) {
         Value* const* cp = std::get_if<Value*>(&v.payload);
         if (!cp || !*cp || !v.obj_root()) return;
+        boom("internal: virtual_step_anchor (a virtual-base conversion of a host-cell pointer)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
         Value* root = v.obj_root();
         Value* cell = *cp;   // the whole object (a host-cell pointer names it)
         const Class* complete = cell->type && cell->type->kind == TypeKind::Struct
@@ -5092,6 +5112,8 @@ private:
     // Field layout follows the guest class's own field list by NAME so
     // std/typeinfo can reorder fields freely.
     Value* typeinfo_cell(std::string_view name, const IrNode& dn) {
+        boom("internal: typeinfo_cell (a std::type_info object as a host cell, `"
+             + std::string(name) + "`)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
         std::string key(name);
         auto it = shared_->typeinfo_cells.find(key);
         if (it != shared_->typeinfo_cells.end()) return it->second;
@@ -5319,6 +5341,7 @@ private:
             cur = &(*f)[step];
         }
         if (cur != n) return;   // the caller's path names another cell
+        boom("internal: whole_object_this (a base-subobject `this` of a host cell)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
         TypePtr ty = this_val.type;
         this_val = caller.this_ptr;
         this_val.type = ty;
@@ -5337,6 +5360,8 @@ private:
     Class* dynamic_class_of(Value* obj) const {
         if (!obj || !obj->type || obj->type->kind != TypeKind::Struct)
             return nullptr;
+        throw std::runtime_error("cps-interp: internal: dynamic_class_of a host cell of type "
+                                 + render_type_or_unknown(obj->type) + " " " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
         for (auto it = envs_.rbegin(); it != envs_.rend(); ++it)
             if (it->this_obj == obj && it->this_cls)
                 return const_cast<Class*>(it->this_cls);
@@ -6826,6 +6851,8 @@ private:
         if (auto* p = std::get_if<Value*>(&ptr.payload)) return *p;
         if (auto* g = std::get_if<GuestAddr>(&ptr.payload)) {
             if (!pointee) pointee = pointee_of(ptr.type);
+            boom("internal: cell_target (a host-cell view of a "
+                 + render_type_or_unknown(pointee) + " in byte storage)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
             // #2300 T7c — an object of a byte class IS its bytes: there is
             // no cell to view it as, and installing one would hide it.
             if (byte_repr(pointee))
@@ -6849,6 +6876,8 @@ private:
             std::uint64_t in = 0;
             if (!gmem().overlay_containing(std::get<GuestAddr>(tv.payload), in)) return;
         }
+        boom("internal: cellify_this (a `this` of " + render_type_or_unknown(pe)
+             + " at a byte address made a host cell)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
         std::int64_t in = 0;
         Value* cell = overlay_cell(std::get<GuestAddr>(tv.payload), pe, &in);
         Value out;
@@ -7895,7 +7924,11 @@ private:
             store_object(dyn_t, o->at, narrow_arith(std::move(sv), dyn_t));
             return o;
         }
-        // #2300 T7c — the exception object stays a host cell until T7d.
+        if (dyn_t && dyn_t->kind == TypeKind::Struct && !byte_repr(dyn_t))
+            refuse_no_layout(dyn_t->class_def);
+        if (v.type || v.payload.index() != 0)
+            boom("internal: an exception object of type " + render_type_or_unknown(dyn_t)
+                 + " held as a host cell" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
         o->value = cells_of(v);
         return o;
     }
