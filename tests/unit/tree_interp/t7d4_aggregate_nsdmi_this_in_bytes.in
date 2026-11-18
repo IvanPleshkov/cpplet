@@ -6,7 +6,7 @@
 // `this` to the host register list the aggregate was assembled in — a
 // host cell, so a `this` kept in the object named no byte address (a cell
 // proxy) and compared unequal to the object's own address.
-// Checks 50-58; 42 = all passed.
+// Checks 50-59; 42 = all passed.
 #include <cstddef>
 #include <cstring>
 
@@ -22,6 +22,10 @@ struct Outer {
     int k = 1;
     Agg in{7};
     int last = in.b + k;          // a member's member, through `this`
+};
+struct Plain {                    // no call: a lend only for `this`
+    int a = 3;
+    const Plain* self = this;
 };
 struct Bits {
     unsigned lo : 4 = 5;
@@ -53,5 +57,8 @@ int main() {
                              + offsetof(Agg, self), sizeof copied);
     if (copied != &x) return 57;
     if (g_calls < 6) return 58;   // (exactly 6: #2431)
+    Plain* pl = new Plain[2]{{1}, {2}};
+    if (pl[0].self != &pl[0] || pl[1].self != &pl[1] || pl[1].a != 2) return 59;
+    delete[] pl;
     return 42;
 }
