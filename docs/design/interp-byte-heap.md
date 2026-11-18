@@ -3900,6 +3900,120 @@ tests, stage 3 these notes. Details and deviations:
   `ostringstream` loop 28.063 G -> 27.322 G (−2.64 %). Nothing needed a
   record cache.
 
+**T7d-3 review round 1 (2026-11-18).** Landable, with three findings
+the UB rule does not allow (no silent wrong answer, no false trap on
+valid code), all fixed in this landing.
+
+- *B0: a false trap in the construction window.* `struct A2 : X, virtual
+  V { A2() : X(get(this)) {} };` with a helper `get` that converts the
+  `A2*` to `V*` while X is initialised — valid by [class.cdtor]/3 — trapped
+  "vptr is uninitialised" (base 42, clang 42, g++ crashes). As landed, the
+  window was answered from the INNERMOST activation's context, which the
+  helper's activation does not have. Now the window is keyed by the
+  OBJECT: a complete object with virtual bases registers its address
+  range and class while its most-derived constructor runs
+  (`Shared::under_construction`; registered at that activation's entry,
+  removed when it ends, normally or by an exception — `pop_activation`).
+  `vbase_address` looks the address up there — a lookup by address, not
+  a stack scan, so Q4 (a) holds — and the complete class's layout places
+  the virtual base. Outside every object under construction an
+  uninitialised vptr still traps, now worded "no object under
+  construction … never constructed, or its lifetime has ended".
+  Test: `t7d3_vbase_conversion_in_helper_during_construction` (a helper
+  from the class's own constructor, from a larger object's, and one that
+  throws, then a new object at the same address).
+- *F1: an explicit destructor call never destroyed the virtual bases.*
+  cpplet destroyed a complete object's virtual bases by separate calls
+  at the complete-destruction sites (scope exit, `delete`,
+  `destroy_bytes`), not inside the destructor; so `p->~A()`, a virtual
+  destructor through the base (`vr->~V()`) and every library
+  `p->~T()` / `allocator_traits::destroy` (vector's `pop_back`, `erase`,
+  `clear`, smart pointers) left V undestroyed (pre-existing, 51 / 50 on
+  the base). As landed T7d-3 made the consequences silent: the end of
+  lifetime covered only the non-virtual part, so a virtual call after
+  `p->~A()` dispatched to A::f and a V member still read 5 (the base had
+  refused both). Fixed by the Itanium split:
+  - a destructor entered for a COMPLETE object — every call that is not
+    a base-subobject call (`ctor_subobject_call`, which every base
+    destructor call is since T7d-3) — destroys the virtual bases after
+    the non-virtual part, in reverse order, under the constructors'
+    runtime guard (`if (__most_derived)` at the end of the destructor,
+    `append_member_destruction_to_dtors`), and its end of lifetime covers
+    the whole object; entered for a base subobject it does neither;
+  - the complete-destruction sites (`build_complete_destruction`),
+    `destroy_bytes` and the cell path's `run_complete_destruction` call
+    the destructor only: one place, not two (`Call ~V in D` is gone);
+  - a destructor of a class with virtual bases called for a complete
+    object on a `C` that the vtable shows is a base subobject of
+    something larger (`cp->~C()` on the C of a D) would destroy that
+    object's bytes at a complete C's virtual-base offsets: refused before
+    it runs (g++ / clang run ~V on D's members).
+  Tests: `t7d3_vbase_explicit_destructor` (explicit, through the virtual
+  base, scope, `unique_ptr<V>`, an array, `delete` through V, storage
+  reused by a placement new; base 50), `t7d3_vbase_destroy_in_containers`
+  (vector `pop_back` / `erase` / `clear`, `make_shared`, `unique_ptr<A>`
+  `reset`, `unique_ptr<V>`; base 50), and `_diagnosed`: a virtual call
+  and a V member read after `p->~A()`, the complete destructor on a base
+  subobject. Not covered, for reasons outside virtual bases:
+  `std::optional::reset` (std/optional keeps a disengaged T alive, filed
+  as #2482), a re-assigned `std::variant` (#2455), and the qualified
+  explicit call `q->A::~A()` (not lowered at all, filed as #2480).
+- *S1: the `complete` mark's check was vacuous.* It compared the static
+  offset with the vtable's only when the vtable said the object IS a
+  complete X. Inverted: whenever the vptr names a vtable serving X, the
+  object must be a complete X (`true_complete == X`, offset 0), else an
+  internal trap. Mutant S4 (every virtual-base access marked complete)
+  is killed by that trap.
+- *Filed.* #2479 (the streams' move constructors, move assignments and
+  `swap` are `throw 0` stubs: moving a class with an `ostringstream`
+  member terminates), #2480 (a qualified explicit destructor call is not
+  lowered), #2481 (a pointer-to-member conversion through a virtual base
+  is accepted, ill-formed by [conv.mem]/2), #2482 (std/optional's
+  disengaged storage). `any_cast<T&>` is #2441.
+- *Mutants* (`run/local/2300-t7d3/muts.py`, the round's code, 32 run
+  over the t7d3 tests and the older virtual-base ones): 29 KILLED, three
+  survive, none a missing test.
+  - New for the round: L2 the destructor's end of lifetime always the
+    whole object (killed by 1), F1 no virtual-base tail in the destructor
+    (7), F2 the complete destructor on a base subobject not refused (1),
+    B0a the under-construction lookup off (17), B0b an entry never removed
+    (1), S4 every virtual-base access marked complete — killed by 10,
+    each by the S1 check's own trap ("reached at the static offset of a
+    COMPLETE `A` in a `A` that is a base subobject of a `E`").
+  - The earlier ones still apply and are killed (V1, V2, C1, C2, U1, R1,
+    T1–T4, Z1, Z2, S1–S3, D1, H1, P1, B1, N1, N2, A1, A2); U2 and C3
+    named code this round replaced (B0a, the destructor split).
+  - Survivors: R2 (`check_relabel`'s virtual arm removed) and S5 (the S1
+    check removed) are the nets under the lowering, which a healthy build
+    never reaches — R1 and S4 show each net firing. L1 (the complete
+    destructor's end of lifetime only `nvsize`) is equivalent: every
+    class has a destructor Function, so each virtual base's own
+    destructor ends its bytes inside the complete one;
+    `t7d3_ub_trivial_vbase_after_explicit_destructor_diagnosed` pins the
+    observable part (5 on the pre-round binary).
+- *Gates* (the round's binary, 4cd7deed, md5 0a5a3e59…; the base as in
+  "T7d-3 as landed"): self-test ok; unit 4282 / 0 / 11 through
+  `cpplet-test` plain and STRICT and `run-unit.sh` plain, 4283 / 0 / 11
+  through `run-unit.sh` STRICT (it ran after the trivial-vbase test was
+  added; that test passes in the other three modes alone); std STRICT
+  1053 / 0 / 4; the DYNIMAGE census 0 on own-src and std, unit 0 but the
+  rejected `t7d2b_new_array_no_default_ctor_diagnosed`; the ownership
+  census's `bad` counts as the base's; the ladder 6 / 1, `ladder-judge`
+  nothing gaining, no new sites; target-oracle ok; the sweep 213 clean
+  and `named_character_table_data.cpp` clean alone (62 s); the ratchet 0;
+  every rung 42 — p1–p7, parser 335 s, tparser 347 s, scopes 603 s,
+  resolve 589 s, instantiate 613 s, lower 866 s / 3462 MB, execute
+  965 s / 4036 MB (base 992 s / 3970 MB), driver 1330 s / 4513 MB (base 1388 s /
+  4429 MB). Callgrind against the base: the virtual-call bench +0.75 %,
+  member-heavy −1.26 %, container-heavy −0.11 %, the virtual-base loop
+  −7.58 %, the `ostringstream` loop −2.71 %.
+- *The review's probes* (run/local/2300-t7d3-review/p, head / base /
+  native g++ -m64): c06 42 / 42 / 139 (clang 42); k01 1 (refused) / 51 /
+  51; l13 1 / 1 / 7 (clang 40); l14 1 / 1 / 5; l15 1 (#2480, the
+  qualified call; without it 42) / 51 / 42; l16 52 (#2482) / 50 / 42;
+  pm01 50 (#2481) / 50 / CE; every other probe as the reviewer recorded
+  for head, or now right (`run/local/2300-t7d3/r1-probetable.txt`).
+
 **T7d-4 — the bridges deleted.** After T7d-3 no class object should be
 created as a cell; a census (a probe build counting `default_value` /
 `build_struct_fields` of a class type, as T7b's census counted scalar
