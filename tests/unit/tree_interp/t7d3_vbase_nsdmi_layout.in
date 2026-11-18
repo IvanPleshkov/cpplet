@@ -1,0 +1,29 @@
+// #2300 T7d-3 — default member initialisers of a class with virtual bases
+// in bytes. A BASE subobject `A` of `D` holds no virtual base of its own:
+// the complete-object layout of `A` would put `V` right after A's members,
+// where `D` puts another virtual base `W`. The storage build walked A's
+// slots as a complete `A`'s and wrote V's initialiser over W (w read 7
+// instead of 9) — a silent wrong value; the walk now skips a base
+// subobject's virtual-base slots (the complete object's own slots cover
+// them, each once).
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+struct V { int v = 7; };
+struct W { int w = 9; };
+struct A : virtual V { int a = 1; };
+struct D : virtual W, A {};
+struct E : virtual W, A { int e = 5; };
+struct F { int f0 = 2; D d; int f1 = 3; };
+int main() {
+    D d;
+    if (d.w != 9 || d.v != 7 || d.a != 1) return 50;
+    E e;
+    if (e.w != 9 || e.v != 7 || e.a != 1 || e.e != 5) return 51;
+    F f;
+    if (f.f0 != 2 || f.d.w != 9 || f.d.v != 7 || f.f1 != 3) return 52;
+    D* h = new D;
+    if (h->w != 9 || h->v != 7) return 53;
+    delete h;
+    static D s;
+    if (s.w != 9 || s.v != 7) return 54;
+    return 42;
+}

@@ -1,0 +1,37 @@
+// #2300 T7d-3 — a nearly empty VIRTUAL base as a primary base (Itanium
+// 2.4): it shares the vptr of the subobject whose primary base it is, so
+// the vtable at that address serves it too. `NE` is G's primary base (and
+// so H's), and K's primary base although it is no direct base of K (all
+// its nearly empty virtual bases are some base's primary — "just the first
+// one"). Virtual calls, a call through a member pointer, `typeid` and
+// `dynamic_cast` through an `NE&` read the vptr the subobject shares; the
+// vtable record must say it serves `NE` (else #2453's check would refuse
+// the access as storage of another type).
+// Returns 42; a failing check its number (50 upward). g++ / clang agree.
+#include <typeinfo>
+struct W { virtual int w() { return 2; } long y = 2; };
+struct NE { virtual int ne() { return 0; } virtual int ne2() { return 0; } virtual ~NE() {} };
+struct G : virtual NE { virtual int g() { return 1; } int ne() override { return 8; } long gx = 1; };
+struct H : G, virtual W { int ne2() override { return 3; } long hx = 2; };
+struct K : virtual H { int ne2() override { return 4; } };
+int call(NE& n) { return n.ne() * 10 + n.ne2(); }
+int main() {
+    H h;
+    if (call(h) != 83) return 50;
+    NE& rh = h;
+    int (NE::*pm)() = &NE::ne2;
+    if ((rh.*pm)() != 3) return 51;
+    if (typeid(rh) != typeid(H)) return 52;
+    if (dynamic_cast<H*>(&rh) != &h) return 53;
+    if (dynamic_cast<W*>(&rh) != static_cast<W*>(&h)) return 54;
+    K k;
+    if (call(k) != 84) return 55;
+    NE& rk = k;
+    if ((rk.*pm)() != 4) return 56;
+    if (typeid(rk) != typeid(K)) return 57;
+    if (dynamic_cast<K*>(&rk) != &k) return 58;
+    if (dynamic_cast<G*>(&rk) != static_cast<G*>(&k)) return 59;
+    NE* heap = new K;
+    delete heap;
+    return 42;
+}

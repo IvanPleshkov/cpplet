@@ -2643,7 +2643,12 @@ private:
     // value-initialised one): the default member initialisers
     // `build_struct_fields_m` evaluates, in the same modes (#704, #787,
     // #1012), stored at the members' offsets. Nothing else is written.
-    void init_bytes_nsdmi(GuestAddr g, TypePtr t, NsdmiMode mode) {
+    // #2300 T7d-3 — `as_base`: the object is a BASE subobject (every base
+    // slot is walked as one): its virtual-base slots — its first
+    // `virtual_subobjects.size()` fields, at its own class's complete-object
+    // offsets, which in a more derived object are other subobjects' bytes —
+    // are the complete object's to initialise, not its own.
+    void init_bytes_nsdmi(GuestAddr g, TypePtr t, NsdmiMode mode, bool as_base = false) {
         if (!t || mode == NsdmiMode::None) return;
         if (t->kind == TypeKind::Array) {
             TypePtr el = t->array.elem;
@@ -2660,7 +2665,8 @@ private:
         }
         if (t->kind != TypeKind::Struct || !t->class_def) return;
         Class* c = t->class_def;
-        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; i < c->fields.size();
+             ++i) {
             const bool own = (i < c->field_origin.size() && c->field_origin[i] == c);
             const std::int64_t fo = field_byte_offset(module_->target, c, i);
             if (fo < 0) continue;
@@ -2719,7 +2725,7 @@ private:
                 }
                 init_bytes_nsdmi(fg, ft, sub);
             } else {
-                init_bytes_nsdmi(fg, f.type, mode);   // a base subobject
+                init_bytes_nsdmi(fg, f.type, mode, true);   // a base subobject
             }
         }
     }
@@ -3340,11 +3346,14 @@ private:
         subobjects_in(cc, t, 0, true, vbo, out);
     }
     // The subobjects of class `t` in the most-derived object of record `r`
-    // (`r.complete` at offset-to-top from `r`'s subobject): its virtual
-    // bases where the vbase offsets of its own vtable place them — during
-    // construction, the construction group's ([class.cdtor]/6).
+    // (`r.complete` at offset-to-top from `r`'s subobject) — or, with `in`,
+    // in its `in` subobject at `at` — offsets from the most-derived object:
+    // its virtual bases where the vbase offsets of its own vtable place
+    // them — during construction, the construction group's
+    // ([class.cdtor]/6).
     void subobjects_dynamic(const GuestMemory::VTableRecord& r, const Class* t,
-                            std::vector<SubObj>& out, const std::string& what) {
+                            std::vector<SubObj>& out, const std::string& what,
+                            const Class* in = nullptr, std::int64_t at = 0) {
         const Class* m = r.complete;
         const GuestMemory::VTableRecord* top =
             r.group && !r.group->empty() ? gmem().vtable_at((*r.group)[0]) : nullptr;
@@ -3357,7 +3366,7 @@ private:
             boom("internal: " + what + ": `" + std::string(vb->name)
                  + "` is no virtual base of `" + std::string(m->name) + "`");
         };
-        subobjects_in(m, t, 0, true, vbo, out);
+        subobjects_in(in ? in : m, t, at, true, vbo, out);
     }
 
     // #2300 T7d-2b — a pointer the byte arms of the dynamic type serve: a
@@ -8164,19 +8173,7 @@ private:
                                 // `T` at `t.off`: its own non-virtual tree,
                                 // and the virtual bases it shares.
                                 std::vector<SubObj> ss;
-                                const Class* m = r.complete;
-                                const GuestMemory::VTableRecord* top =
-                                    r.group && !r.group->empty()
-                                        ? gmem().vtable_at((*r.group)[0]) : nullptr;
-                                auto vbo = [&](const Class* vb) -> std::int64_t {
-                                    for (const ::target::VBaseOffsetPosition& p :
-                                         m->abi_vtables.vbase_offsets)
-                                        if (p.vbase == &vb->layout.shape && top)
-                                            return vtable_component(*top, p.position,
-                                                                    "dynamic_cast");
-                                    return kNoVBase;
-                                };
-                                subobjects_in(tgt, src, t.off, true, vbo, ss);
+                                subobjects_dynamic(r, src, ss, "dynamic_cast", tgt, t.off);
                                 for (const SubObj& s : ss)
                                     if (s.pub && s.off == r.offset) { ++down; down_at = t.off; break; }
                             }

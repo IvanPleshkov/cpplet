@@ -1,0 +1,19 @@
+// #2300 T7d-3 — `D() : A()` value-initialises the BASE subobject A: its
+// zero step reaches A's non-virtual part only ([dcl.init]/6.2). A's
+// complete-object layout is longer (its virtual base `V` follows it) and,
+// inside a D, those bytes are D's own member `d` — which `D()` leaves
+// uninitialised. Reading it is undefined ([basic.indet]/2); zeroing A's
+// complete layout would have answered 0 silently. g++ / clang return the
+// indeterminate value (here usually 42 with -O0: the stack slot's).
+// cpplet: an interpreter trap naming the read (exit 1).
+struct V { int v = 7; };
+struct A : virtual V { int a; };
+struct D : A {
+    int d;
+    D() : A() {}
+};
+int main() {
+    D x;
+    if (x.a != 0 || x.v != 7) return 50;
+    return x.d == 0 ? 51 : 42;
+}

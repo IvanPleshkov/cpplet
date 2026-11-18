@@ -101,7 +101,9 @@ public:
     // keeps its state, uninitialised ([dcl.init.aggr]/5 value-initialises
     // the members the list does not reach; nothing zero-initialises the
     // padding — only zero-initialisation, [dcl.init]/6, does that).
-    void zero_members(GuestAddr at, TypePtr t, const FailFn& fail);
+    // (#2300 T7d-3 — `as_base`: a base subobject's virtual-base slots are
+    // the complete object's, skipped; every base slot is walked as one.)
+    void zero_members(GuestAddr at, TypePtr t, const FailFn& fail, bool as_base = false);
     // The data size of an object of type `t`: a class's `dsize`, any other
     // type's `sizeof`.
     std::uint64_t data_size(TypePtr t) const;

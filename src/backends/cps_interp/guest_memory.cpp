@@ -1737,7 +1737,7 @@ void GuestMemory::zero_uninit_block(mem::Block& b, std::uint64_t off, std::uint6
     }
 }
 
-void GuestMemory::zero_members(GuestAddr at, TypePtr t, const FailFn& fail) {
+void GuestMemory::zero_members(GuestAddr at, TypePtr t, const FailFn& fail, bool as_base) {
     if (!t) fail("internal: zero of an untyped object");
     if (t->kind == TypeKind::Array) {
         const std::uint64_t es =
@@ -1763,7 +1763,8 @@ void GuestMemory::zero_members(GuestAddr at, TypePtr t, const FailFn& fail) {
                 && !detail::callable_select::is_explicitly_defaulted(m))
                 return;
         }
-        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        for (std::size_t i = as_base ? c->virtual_subobjects.size() : 0; i < c->fields.size();
+             ++i) {
             // A union's first member is the one initialised; its other
             // members are shadow slots of the same storage.
             if (c->is_union_shadow_slot(i)) continue;
@@ -1781,7 +1782,10 @@ void GuestMemory::zero_members(GuestAddr at, TypePtr t, const FailFn& fail) {
                            static_cast<unsigned>(f.bit_width), z, fail);
                 continue;
             }
-            zero_members(fa, f.type, fail);
+            const bool base_slot = i < c->field_origin.size() && c->field_origin[i] != c
+                                   && f.type && f.type->kind == TypeKind::Struct
+                                   && f.type->class_def == c->field_origin[i];
+            zero_members(fa, f.type, fail, base_slot);
         }
         return;
     }
