@@ -4122,6 +4122,97 @@ and the work that makes it 0 before the bridges go.
   (five producers, one std/ header); stages 1–2 are the −1.5–2.5 K
   deletion as planned.
 
+**T7d-4 stage 0 as landed (2026-11-18, commits 6f9ac3f3 and 95cbf471 on
+81d44c3d).** The census was re-run alone and widened twice: v1's proxy
+key now names what the proxied cell IS (its type kind / class), and v2
+counts every bridge entry point that serves a cell — `overlay_cell`,
+`cellify_this`'s cell arm, `dynamic_class_of` on a cell, `typeinfo_cell`,
+a cell `CoroFrame`, a cell `ExcObject`, the character view of a cell, and
+`cells_of` (`run/local/2300-t7d4/census_patch.py`, never landed: stage 1
+turns the same points into internal errors, which is the permanent
+check). It found MORE producers than the refresh's five, and fewer roots:
+
+- *One root behind four of the five* (#2485). `resolve_class_bases` runs
+  again for every late batch of class trees (a converting-constructor
+  template instantiated at lowering time, #2124's route) over EVERY class,
+  and `resolve_one_base` appends: `struct D : B` had `bases == {B, B}`
+  with one base slot — no layout, a cell. The <ranges> CPOs,
+  `std::__fn_holder`, `std::__ordered_node` and `basic_ostringstream` /
+  `basic_stringbuf` were all classes with a base in a TU with such an
+  instance; `class_repr` was never asked "too early". Fixed: each class
+  is linked once (`Lowerer::bases_resolved_`).
+- *`std::array<T, 0>`*: a partial specialisation ([array.zero]), an empty
+  aggregate as libstdc++'s (sizeof 1; `begin() == end() == data() ==
+  nullptr`; `front()` / `back()` / `[]` dereference that null pointer and
+  trap; `T` need not be default-constructible).
+- *`std::aligned_storage<…>::type`* (#2452's parser half): `size_t Len,
+  size_t Align = alignof(max_align_t)` sat flat until the header folded
+  and `multi-decl` split it as `size_t Len, size_t;`; the template
+  vanished and every use named the PRIMARY's nested class (`data[Len]`,
+  no bound). A post-comma name followed by a name is no multi-declarator.
+  Still open (#2452): `sizeof` / `alignof` OF A CLASS as a template
+  argument or default files no instance (the resolve-time folder cannot
+  size a class); such a use names the uninstantiated nested class, which
+  stage 1 refuses (Q9 a) — loud, as the plan's "unknown-bound array
+  member" example says.
+- *Cell proxies to things that are not class objects* (the refresh's
+  "cells the probe does not name"): a string literal cast to another
+  pointer type (`(void*)"A"` restamped the literal, which then had no
+  character type — now a `Convert`); a reference to FUNCTION bound to a
+  materialised temporary of function type (now it binds the function: its
+  bytes are the code address, `is_fn_pointer` covers `F&`, and a function
+  lvalue's place is the code address — `function_place`, a load is the
+  decay, `&` the address, any data access traps); the contract handler's
+  `comment` / `file` (untyped cells — now typed static character blocks);
+  an aggregate's default member initializer naming `this` (bound to the
+  register list — now the aggregate is built in bytes, at its lent
+  destination or in a temporary heap object, its members stored as they
+  are initialised); and the exception object of a SCALAR type and the
+  converted pointer a `catch (B* const&)` binds (cells — now `Exception`
+  blocks; the temporary is released with the object, so
+  `t7c_ub_catch_cref_temporary_after_handler_diagnosed` traps as a use
+  after free).
+- *One the rungs alone found* (stage 0c, 4f28b136): `this` bound to a
+  reference. `std::make_unique<Machine>(module_, &shared_, this)` in
+  `Scheduler::spawn` bound the `Scheduler*&&` forwarding parameter to the
+  hidden `this` PARAMETER (`bind_ref` took its `VarRef` for an lvalue) —
+  a pointer cell dereferenced through a reference, and a write through
+  such a reference changed `this` (`bump(this)`, silently). `this` is a
+  prvalue: the reference binds a materialised temporary.
+- *Census after stage 0* (`run/local/2300-t7d4/census3-*.txt`): unit 4 of
+  4296 tests, std 0 of 1058 — 0 cell objects, 0 overlays, 0 proxies, 0
+  cell exception objects / frames / dynamic types / character views. The
+  four unit hits are `cells_of` decoding a by-value `std::meta::info` /
+  class argument for the reflection dispatcher (`try_dispatch_meta`), a
+  REGISTER value with no address, which T7e's register model removes.
+  The execute and driver rungs (`run/local/2300-t7d4/rungcensus3-*`,
+  after stage 0c): `total-non-register 0` on both (stage 0b left ONE
+  hit on each, the `this` reference of stage 0c). The other rungs
+  (p1–p7, parser … lower) were not run under the probe: each is a
+  prefix of the execute rung's pipeline on a subset of its TUs.
+- Filed while minimising: #2485 (the root above), #2486 (function
+  lvalues: a call through a reference-to-function data member, `(**p)(1)`
+  traps "null pointer deref", `F&` through an alias). Seen and already
+  filed: #2431 (a declared aggregate runs a scalar member's default
+  initializer twice), #1366 (`auto* q = ::new (buf) S` untyped).
+
+**T7d-4 stage 1 as landed (4def388f).** Every entry point that serves a
+class object held as host cells is an internal error naming the bridge
+(`overlay_install`, `cell_proxy`, `flatten`, `cell_target`'s byte-address
+arm, `cellify_this`'s cell arm, the character view of a cell,
+`dynamic_class_of` on a cell, `whole_object_this`'s rewrite,
+`resolve_subobject`, `virtual_step_anchor` on a cell pointer,
+`typeinfo_cell`, a cell `CoroFrame`, a cell `ExcObject`), and Q9 (a)'s
+refusal sits where an object of a class with no valid layout would be
+created (`build_struct_fields_m`, a thrown object):
+`t7d4_class_without_layout_refused_diagnosed`. Deviation from the
+refresh's list: `encode_cells` / `decode_cells` / `cells_of` are NOT
+armed — besides cells they encode and decode REGISTER values (an
+aggregate `Construct`'s `ValueList`, the reflection dispatcher's
+by-value class argument), which T7e's register model removes; their
+cell uses sit behind the armed entries. The unit suite passes with every
+arm in place (gates: `run/local/2300-t7d4/gates-s1/summary.txt`).
+
 *Gates*, every sub-step: the full list at the head of §3, plus callgrind
 (a virtual-dispatch loop, the T7c-2 member-heavy and container-heavy
 guests) and the execute / driver rungs' wall time and RSS side by side
