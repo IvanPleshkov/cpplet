@@ -1,0 +1,9 @@
+// #2300 T7d-4 review r1 B2 (Q9 a) — a VALUE-initialised object of a class
+// with no valid byte layout (`F()`; `int a[0]` has no valid ISO
+// declaration, [dcl.array]/1) is refused where it is created. It was
+// built as host cells and ran on silently.
+struct F { int n; int a[0]; };
+int main() {
+    F f = F();
+    return f.n == 0 ? 42 : 50;
+}

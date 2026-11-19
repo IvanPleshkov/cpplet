@@ -2508,6 +2508,15 @@ private:
                " format with no implementation, or a template instance"
                " cpplet did not form): refused (#2300 T7d-4, Q9)");
     }
+    // The same refusal for an object of type `t` — a class, or an array of
+    // them — wherever it is created from values (an aggregate, a value-
+    // initialisation, a closure's captures, a thrown object).
+    void refuse_if_no_layout(TypePtr t) const {
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        if (t && t->kind == TypeKind::Struct && t->class_def
+            && !GuestMemory::class_repr(module_->target, t->class_def))
+            refuse_no_layout(t->class_def);
+    }
     ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr,
                                   bool ctor_follows = false) {
         return build_struct_fields_m(c, self_t,
@@ -2566,12 +2575,24 @@ private:
             }
             if (own && mode != NsdmiMode::None
                 && i < c->field_init_ir.size() && c->field_init_ir[i]) {
+                // #2300 T7d-4 review r1 B1 — an initializer naming `this`
+                // runs on the object's bytes, at its destination: every
+                // creation of such an object default-initialises it there
+                // (`init_bytes_nsdmi`; an aggregate member left to its
+                // default, `assemble_construct`'s `default_in_bytes`). It
+                // is never bound to this register list (that was a host
+                // cell, #2300 T7d-4).
+                if (c->field_init_this)
+                    boom("internal: the default member initializers of `"
+                         + std::string(c->name) + "` name `this`, but its object"
+                         " is being built with no address (#2300 T7d-4 review"
+                         " r1 B1; report the program)");
                 Machine sub(*this, Nested{});
-                Value fv = sub.eval_standalone(
-                    *c->field_init_ir[i], c->field_init_this,
-                    c->field_init_this ? &self : nullptr);
+                Value fv = sub.eval_standalone(*c->field_init_ir[i]);
                 if (c->fields[i].type) fv.type = c->fields[i].type;
-                fields.push_back(cells_of(std::move(fv)));
+                // (A byte class's register list holds a class member as it
+                // came, an image or a list: its store encodes it whole.)
+                fields.push_back(std::move(fv));
             } else if (own) {
                 // #787 — an ARRAY member used to be the one subobject
                 // the prologue chain did NOT reach: both emitters that
@@ -5425,7 +5446,7 @@ private:
                 // argument (`std::meta::info`) in its cell form.
                 std::vector<Value> cargs;
                 cargs.reserve(args.size());
-                for (const Value& a : args) cargs.push_back(cells_of(a));
+                for (const Value& a : args) cargs.push_back(register_list_of(a));
                 if (try_dispatch_meta(fn, cargs, *symbols_, out)) { reg_ = out; return; }
             }
             boom("function '" + std::string(fn.name) + "' has no body");
@@ -5973,7 +5994,9 @@ private:
         if (!byte_repr(dt)) return;
         // Recorded for the members the list leaves to their default
         // member initializers (`assemble_construct`, `aggregate_lend_of`).
-        if (agg.class_ref) result_lends_.push_back(ResultLend{&agg, envs_.size(), dst});
+        // (#2300 T7d-4 review r1 B1: an array's too — its elements left
+        // to a default initialisation naming `this`, `assemble_construct`.)
+        result_lends_.push_back(ResultLend{&agg, envs_.size(), dst});
         const std::vector<int> slots = aggregate_child_slots(agg);
         for (std::size_t k = 0; k < slots.size(); ++k) {
             if (slots[k] < 0) continue;
@@ -6227,6 +6250,10 @@ private:
     Value assemble_construct(const IrNode& n, std::vector<Value>& childVals) {
         Value v; v.type = n.type;
         Class* cls = n.class_ref;
+        // #2300 T7d-4 review r1 B2 (Q9 a) — an aggregate (or an array of
+        // them) of a class with no valid byte layout is refused here, where
+        // the object is created, like every other creation of one.
+        refuse_if_no_layout(n.type);
         if (!cls) {
             // Array brace-init.
             if (n.type && n.type->kind == TypeKind::Array) {
@@ -6234,15 +6261,42 @@ private:
                 const std::size_t extent =
                     static_cast<std::size_t>(n.type->array.size);
                 elems.reserve(extent);
+                // #2300 T7d-4 review r1 B1 — elements left to a default
+                // initialisation that names `this` are initialised in the
+                // array's bytes: its lent destination, or a temporary.
+                TypePtr et = n.type->array.elem;
+                if (childVals.size() < extent && byte_repr(n.type)
+                    && ir::result_lend::default_init_names_this(et)) {
+                    const FailFn& fail = boom_fail();
+                    const GuestAddr* lent = aggregate_lend_of(n);
+                    const GuestAddr at = lent ? *lent
+                        : gmem().allocate(
+                              static_cast<std::uint64_t>(type_byte_size(module_->target, n.type)),
+                              static_cast<std::uint64_t>(type_byte_align(module_->target, n.type)),
+                              mem::BlockKind::Heap, n.type);
+                    const std::uint64_t es =
+                        static_cast<std::uint64_t>(type_byte_size(module_->target, et));
+                    for (std::size_t i = 0; i < extent; ++i) {
+                        GuestAddr e = at;
+                        e.addr += es * i;
+                        if (i < childVals.size()) store_object(et, e, childVals[i]);
+                        else default_init_bytes(e, et, NsdmiMode::Eager, /*value_init=*/true);
+                    }
+                    Value out = load_object(n.type, at);
+                    // (An array loads as its elements' images: each was
+                    // built where it lies.)
+                    if (ValueList* l = get_list_if(&out.payload); lent && l)
+                        for (std::size_t i = 0; i < l->size(); ++i)
+                            if (ObjectImage* img = get_image_if(&(*l)[i].payload))
+                                img->built_at = at.addr + es * i;
+                    if (!lent) gmem().release(at);
+                    return out;
+                }
                 for (std::size_t i = 0; i < extent; ++i) {
                     if (i < childVals.size())
                         elems.push_back(std::move(childVals[i]));  // w61
-                    else elems.push_back(default_value(n.type->array.elem));
+                    else elems.push_back(default_value(et));
                 }
-                // #2300 T7c — a cell array's elements are cells.
-                if (!byte_repr(n.type))
-                    for (Value& e : elems)
-                        if (needs_cells(e)) e = cells_of(std::move(e));
                 v.payload = std::move(elems); return v;
             }
             boom("Construct missing class_ref");
@@ -6304,6 +6358,7 @@ private:
         bool self_bytes = false, self_temp = false;
         const GuestAddr* self_lent = nullptr;
         const FailFn& afail = boom_fail();
+        std::vector<bool> in_bytes(cls->fields.size(), false);   // review r1 B1
         auto spill_field = [&](std::size_t i) {
             if (!self_bytes || i >= fields.size()) return;
             const Field& fd = cls->fields[i];
@@ -6311,6 +6366,7 @@ private:
             if (fo < 0) boom("internal: an aggregate member with no offset (#2300 T7d-4)");
             GuestAddr fa = self_at;
             fa.addr += static_cast<std::uint64_t>(fo);
+            if (i < in_bytes.size() && in_bytes[i]) return;   // built there
             const Value& fv = fields[i];
             if (fv.is_indeterminate() && !get_image_if(&fv.payload)
                 && !holds_list(fv.payload))
@@ -6338,6 +6394,34 @@ private:
             }
             self_bytes = true;
             for (std::size_t j = 0; j < fields.size(); ++j) spill_field(j);
+        };
+        // #2300 T7d-4 review r1 B1 — a member (or base subobject) left to
+        // its DEFAULT initialisation whose class has a default member
+        // initializer naming `this` (`default_init_names_this`) is
+        // initialised in the aggregate's bytes, at its own offset — never
+        // built as a register list with `this` bound to that list (a host
+        // cell, #2300 T7d-4). Its slot in `fields` is then only a marker.
+        auto default_in_bytes = [&](std::size_t i, bool as_base) {
+            TypePtr ft = cls->fields[i].type;
+            if (!ir::result_lend::default_init_names_this(ft)) return false;
+            begin_self_bytes();
+            const std::int64_t fo = field_byte_offset(module_->target, cls, i);
+            if (!self_bytes || fo < 0 || cls->fields[i].bit_width >= 0) return false;
+            GuestAddr fa = self_at;
+            fa.addr += static_cast<std::uint64_t>(fo);
+            // [dcl.init.aggr]/5.2: copy-initialised from `{}` — value-
+            // initialisation (zero, then the default member initializers);
+            // a base the list leaves out the same ([dcl.init.aggr]/5).
+            if (as_base) {
+                gmem().zero(ft, fa, afail);
+                init_bytes_nsdmi(fa, ft, NsdmiMode::Eager, /*as_base=*/true);
+            } else {
+                default_init_bytes(fa, ft, NsdmiMode::Eager, /*value_init=*/true);
+            }
+            in_bytes[i] = true;
+            Value mark; mark.type = ft;
+            fields.push_back(std::move(mark));
+            return true;
         };
         std::size_t own_pos = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
@@ -6405,16 +6489,16 @@ private:
                         res_at, cls->fields[i].type);
                     // A byte class's list is encoded whole by its store
                     // (below), which checks a producer's object lands
-                    // where it was built; only a cell's members are cells.
-                    if (byte_repr(n.type)) fields.push_back(std::move(fv));
-                    else fields.push_back(cells_of(std::move(fv)));
-                } else {
+                    // where it was built. (No class is held as cells:
+                    // `refuse_if_no_layout` above.)
+                    fields.push_back(std::move(fv));
+                } else if (!default_in_bytes(i, /*as_base=*/false)) {
                     fields.push_back(default_value(cls->fields[i].type));
                 }
                 ++own_pos;
             } else if (supplied) {
                 fields.push_back(std::move(*supplied));
-            } else {
+            } else if (!default_in_bytes(i, /*as_base=*/true)) {
                 Class* base = (i < cls->field_origin.size())
                                   ? cls->field_origin[i] : nullptr;
                 Value sv; sv.type = cls->fields[i].type;
@@ -6436,12 +6520,8 @@ private:
             if (self_temp) gmem().release(self_at);
             return out;
         }
-        // #2300 T7c — a class still held as cells holds its members as
-        // cells: a member value read from bytes (an image) is decoded. (A
-        // byte class's list is encoded whole by the store that takes it.)
-        if (!byte_repr(n.type))
-            for (Value& f : fields)
-                if (needs_cells(f)) f = cells_of(std::move(f));
+        // (A byte class's list is encoded whole by the store that takes
+        // it; no class is held as cells, `refuse_if_no_layout` above.)
         // `T()` of a class without a user-provided default constructor
         // (`bool_value`) is value-initialisation, i.e. ZERO-initialisation
         // ([dcl.init]/9 → /6): its padding is zero too, so the object is
@@ -7224,14 +7304,27 @@ private:
     // cannot become a cell: no pointer into the object would follow it.
     // Every such destination is bytes (the exception object, a coroutine
     // frame of byte locals) or lent, so reaching one is loud.
+    //
+    // #2300 T7d-4 review r1 B2 — ARMED: no class object is a host cell (an
+    // object of a class with no byte layout is refused where it is created,
+    // Q9; every other class object is bytes), so a class image reaching a
+    // cell destination is an internal error. The one decoding left is a
+    // REGISTER value's — `register_list_of`, the reflection dispatcher's
+    // by-value class argument — which T7e's register model removes.
     Value cells_of(Value v, bool in_place = true) {
         ObjectImage* img = get_image_if(&v.payload);
         if (!img) return v;
-        if (in_place && img->built_at && v.type && v.type->kind == TypeKind::Struct
-            && v.type->class_def && v.type->class_def->passed_by_address == 1)
-            boom("internal: a `" + render_type_or_unknown(v.type)
-                 + "` object built by its producer in bytes reached a host cell, "
-                   "which no copy or move constructor initialises (#2300 T7c-2c)");
+        (void)in_place;
+        boom("internal: a " + render_type_or_unknown(v.type)
+             + " value stored into a host cell: no class object is a host cell"
+               " since #2300 T7d-4 (report the program)");
+    }
+    // The register-list form of a class value read from bytes (an image),
+    // for a consumer that walks a class value's members as a list and
+    // keeps no object: the reflection dispatcher's by-value argument.
+    Value register_list_of(Value v) {
+        ObjectImage* img = get_image_if(&v.payload);
+        if (!img) return v;
         mem::Block sb = gmem().image_to_block(*img);
         Value out = gmem().decode_cells(sb, 0, v.type, boom_fail());
         gmem().drop_scratch(sb);

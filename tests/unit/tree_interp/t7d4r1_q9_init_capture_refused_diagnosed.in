@@ -1,0 +1,9 @@
+// #2300 T7d-4 review r1 B2 (Q9 a) — an init-capture of a class with no
+// valid byte layout (`int a[0]` has no valid ISO declaration,
+// [dcl.array]/1) is refused where the object is created. The closure
+// held it as host cells and ran on silently.
+struct F { int n; int a[0]; };
+int main() {
+    auto l = [f = F{9}] { return f.n; };
+    return l() == 9 ? 42 : 50;
+}

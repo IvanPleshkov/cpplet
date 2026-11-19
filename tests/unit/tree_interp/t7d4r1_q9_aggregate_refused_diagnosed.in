@@ -1,0 +1,14 @@
+// #2300 T7d-4 review r1 B2 (Q9 a) — an AGGREGATE of a class with no valid
+// byte layout (`int a[0]`: no valid ISO declaration, [dcl.array]/1 — g++
+// and clang accept it as an extension) is refused where it is created,
+// like a default-initialised one (t7d4_class_without_layout_refused_
+// diagnosed). The aggregate path (`return F{3}`) built it as host cells
+// and the program ran on silently; a pointer to it then reached an
+// "internal" bridge error instead of this refusal.
+struct F { int n; int a[0]; };
+F mk() { return F{3}; }
+int main() {
+    F g = mk();
+    F* p = &g;
+    return p->n == 3 ? 42 : 50;
+}

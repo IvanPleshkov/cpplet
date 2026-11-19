@@ -42,6 +42,19 @@ std::vector<int> aggregate_child_slots(const IrNode& n);
 // executor lends the destination to?
 bool has_producer(const IrNode* e, TypePtr dt);
 
+// #2300 T7d-4 review r1 B1 — does DEFAULT initialisation of an object of
+// type `t` (a class, or an array of them: its own default member
+// initializers, then — recursively — each member without one and each base
+// subobject) evaluate a default member initializer that names `this`
+// (`Class::field_init_this`)? Such an initializer reads or stores the
+// address of the object under construction, so it runs on that object's
+// BYTES, at its destination ([class.base.init]/9, [dcl.init.aggr]/5): an
+// aggregate leaving such a member to its default is built in bytes
+// (`assemble_construct`), and its initializer has a producer
+// (`has_producer`), so it is lent its destination.
+bool default_init_names_this(TypePtr t);
+bool default_init_names_this(const Class* c);
+
 // A place expression with no side effect: evaluating it before the
 // initializer is unobservable.
 bool pure_place(const IrNode& n);

@@ -1,0 +1,49 @@
+// #2300 T7d-4 review r1 B1 — a member (an element, a base) that an
+// aggregate initializer leaves to its DEFAULT initialisation, whose class
+// has a default member initializer naming `this`, is initialised on its
+// real bytes: [dcl.init.aggr]/5 copy-initialises it from `{}`, so `this`
+// in its initializer is the member's own address inside the aggregate's
+// result object ([class.base.init]/9; C++17 elision: the prvalue
+// initialises its destination directly). The executor built such a member
+// as a host register list with `this` bound to that list — a host cell:
+// before T7d-4 the kept pointer named no byte address and compared unequal
+// (silent wrong answers, 50-58 here), and T7d-4's stage 1 turned it into
+// an "internal: cell_proxy" error. Checks 50-61; 42 = all passed.
+struct In { int x = 1; const In* self = this; };
+struct Out { int a; In in; };            // `in` left to its default
+struct Deep { int k; Out o; };           // two levels down
+struct Sub : In { int z; };              // a base left to its default
+
+Out mk(int v) { return Out{v}; }
+const In* g_seen = nullptr;
+int via(const Out& o) { g_seen = &o.in; return o.in.self == &o.in; }
+
+In g_arr[3] = {In{}};                    // static elements left to default
+int main() {
+    Out o = Out{6};
+    if (o.in.self != &o.in || o.in.x != 1 || o.a != 6) return 50;
+    Out r = mk(7);                       // the return object, elided
+    if (r.in.self != &r.in || r.a != 7) return 51;
+    if (!via(Out{8})) return 52;         // a materialised temporary
+    Out* p = new Out{9};
+    if (p->in.self != &p->in) return 53;
+    delete p;
+    Out* q = new Out(10);                // parenthesised aggregate init
+    if (q->in.self != &q->in || q->a != 10) return 54;
+    delete q;
+    Out a[3]{{6}};                       // elements, and their members
+    if (a[0].in.self != &a[0].in || a[2].in.self != &a[2].in) return 55;
+    In b[3] = {In{}};
+    if (b[0].self != &b[0] || b[2].self != &b[2]) return 56;
+    Deep d = Deep{1};
+    if (d.o.in.self != &d.o.in) return 57;
+    Sub s{};
+    if (s.self != static_cast<In*>(&s) || s.x != 1) return 58;
+    Out* pa = new Out[2]{{6}};
+    if (pa[1].in.self != &pa[1].in) return 59;
+    delete[] pa;
+    if (g_arr[2].self != &g_arr[2] || g_arr[0].self != &g_arr[0]) return 60;
+    static Out so{4};
+    if (so.in.self != &so.in) return 61;
+    return 42;
+}

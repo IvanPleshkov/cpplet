@@ -1666,6 +1666,9 @@ struct Class {
     // init]/13.4 lets an initializer read. Null when no initializer
     // of this class needed it.
     Variable* field_init_this = nullptr;
+    // #2300 T7d-4 review r1 B1 — memo of `result_lend::default_init_
+    // names_this` (-1 not asked yet, 0 no, 1 yes); a cache, never input.
+    mutable std::int8_t default_init_names_this_memo = -1;
     // #787 — TRUE when every constructor of this class that a run can
     // reach initialises the class's own default member initializers
     // itself: a user-written ctor through the `IrKind::NsdmiInit`

@@ -62,6 +62,12 @@ bool has_producer(const IrNode* e, TypePtr dt) {
                     ft = e->class_ref->fields[static_cast<std::size_t>(slots[k])].type;
                 if (ft && has_producer(construct_arg(*e, k), ft)) return true;
             }
+            // #2300 T7d-4 review r1 B1 — elements an array list leaves to a
+            // default initialisation naming `this` are built in its bytes.
+            if (dt->kind == TypeKind::Array
+                && slots.size() < static_cast<std::size_t>(dt->array.size)
+                && default_init_names_this(dt->array.elem))
+                return true;
             // A member the list leaves to its default member initializer
             // (`assemble_construct`'s own_init) is a producer's result
             // object too.
@@ -71,6 +77,15 @@ bool has_producer(const IrNode* e, TypePtr dt) {
                     if (sl >= 0 && static_cast<std::size_t>(sl) < taken.size())
                         taken[static_cast<std::size_t>(sl)] = true;
                 for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                    // #2300 T7d-4 review r1 B1 — a member (or base) the list
+                    // leaves to its DEFAULT initialisation, whose class has a
+                    // default member initializer naming `this`: built in
+                    // bytes at the aggregate's destination
+                    // (`assemble_construct`).
+                    if (!taken[i] && !c->is_union_shadow_slot(i)
+                        && (i >= c->field_init_ir.size() || !c->field_init_ir[i])
+                        && default_init_names_this(c->fields[i].type))
+                        return true;
                     if (taken[i] || i >= c->field_init_ir.size() || !c->field_init_ir[i]
                         || i >= c->field_origin.size() || c->field_origin[i] != c)
                         continue;
@@ -99,6 +114,29 @@ bool has_producer(const IrNode* e, TypePtr dt) {
                && e->var_ref->relocated_by_read && e->var_ref->type == dt;
     }
     return false;
+}
+
+bool default_init_names_this(TypePtr t) {
+    while (t && t->kind == TypeKind::Array) t = t->array.elem;
+    return t && t->kind == TypeKind::Struct && t->class_def
+           && default_init_names_this(t->class_def);
+}
+
+bool default_init_names_this(const Class* c) {
+    if (!c) return false;
+    if (c->default_init_names_this_memo >= 0) return c->default_init_names_this_memo == 1;
+    c->default_init_names_this_memo = 0;   // a class does not contain itself
+    bool yes = c->field_init_this != nullptr;
+    for (std::size_t i = 0; !yes && i < c->fields.size(); ++i) {
+        const bool own = i >= c->field_origin.size() || c->field_origin[i] == c;
+        // An own member with a default member initializer is initialised
+        // by it (asked above through `field_init_this`), not by its type's
+        // default initialisation.
+        if (own && i < c->field_init_ir.size() && c->field_init_ir[i]) continue;
+        yes = default_init_names_this(c->fields[i].type);
+    }
+    c->default_init_names_this_memo = yes ? 1 : 0;
+    return yes;
 }
 
 bool pure_place(const IrNode& n) {
