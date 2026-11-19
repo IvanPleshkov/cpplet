@@ -4337,6 +4337,32 @@ three cell producers and one half-measure; all are fixed at their root:
 - Filed: #2487 (`(***f)(1)` is not parsed); commented
   on #2393 (`D d{{}, 3}` with a `this` NSDMI in the base).
 
+**T7d-4 review round 2 (2026-11-19).** One blocker, in B3: the lambda's
+`+this->__this` (and `[*this]`'s `&this->__this`) were synthesized
+OPERATOR expressions, and the resolver handed them to a user `operator+` /
+`operator&` template — the capture's type is the `auto` member's, not yet
+seen to be a pointer when the operator is picked, so [over.match.oper]/1's
+built-in-only rule did not apply (`template<class T> T operator+(T)`: the
+next object, 7 for 42, silently). A lambda's `this` is now a `ThisExpr`
+whose one child is the capture it reads (`int_value` 1 for `[*this]`):
+a prvalue to every predicate, and lowering emits the read or the built-in
+address itself — no lookup sees it; `this->m` reaches the capture
+directly. Its readers take the child (infer_type, the decltype scope,
+expr_object_cv, the lowering's const probes), and resolve_auto's decltype
+category rule no longer calls `this` an lvalue (`decltype(this)` was
+`S*&`): `t7d4r2_lambda_this_no_operator_lookup`. `this = nullptr` (and
+`++` / `--` / built-in `&` of `this`) is a lowering-time diagnostic in a
+member function and a lambda (`t7d4r2_this_is_not_an_lvalue_diagnosed`;
+it reached the executor as "lvalue kind not yet supported"). Mutants R14
+(the child), R15 (the read), R16 (the diagnostic), R17 (the decltype
+category): all killed (`run/local/2300-t7d4/r1/mutants.txt`). Filed #2488
+(a union member's `m()` mem-initializer runs no NSDMI — pre-existing, the
+review's nd/c17). Gates on ee9e0f1a (`run/local/2300-t7d4/gates-r2/
+summary.txt`): self-test green; unit 4306 / 0 / 11 in all four modes; std
+STRICT 1054 / 0 / 4; execute rung 42 (1253 s, 4.0 GB); driver rung 42
+(1783 s, 4.5 GB). The ladder was not re-run: round 2's own ladder of
+01dd9776 judged clean against the base, and this change moves no key.
+
 *Still to do* (`run/local/2300-t7d4/NOTES.md` has the inventory): stage 2,
 the deletion of everything stage 1 armed (overlays and `OverlayAccess`,
 cell proxies and their provenance record kind, `flatten`, `cell_target`'s
