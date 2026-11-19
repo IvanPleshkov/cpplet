@@ -5259,6 +5259,16 @@ NodePtr infer_type(const Node& expr,
                 // enum keeps the null (its unary arithmetic is
                 // ill-formed); a user `operator-(E)` pinned on this
                 // node was answered above.
+                // [expr.unary.op]/7 — unary `+` of a POINTER is the
+                // pointer's value, a prvalue of its type (no promotion).
+                // (#2300 T7d-4 review r1 B3: a lambda's `this` is
+                // `+this->__this`, bind_capture_types.)
+                if (expr.punct_id == PunctuatorId::Plus) {
+                    const Node* pt = ast_helpers::peel_cv(o.get());
+                    if (pt && pt->kind == NodeKind::ReferenceType && !pt->children.empty())
+                        pt = ast_helpers::peel_cv(pt->children[0].get());
+                    if (pt && pt->kind == NodeKind::PointerType) return deep_copy(*pt);
+                }
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Minus
                     || expr.punct_id == PunctuatorId::Tilde) {

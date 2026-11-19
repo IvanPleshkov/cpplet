@@ -7453,9 +7453,15 @@ void Lowerer::stamp_complete_vbase_slots(IrNode& n, const Class* cls) {
         || !n.children[0])
         return;
     const IrNode& obj = *n.children[0];
-    if (obj.kind == IrKind::UnaryOp && obj.un_op == UnOp::Deref && obj.children.size() == 1
-        && obj.children[0] && obj.children[0]->kind == IrKind::VarRef
-        && obj.children[0]->var_ref && obj.children[0]->var_ref->name == "this")
+    if (obj.kind != IrKind::UnaryOp || obj.un_op != UnOp::Deref || obj.children.size() != 1
+        || !obj.children[0])
+        return;
+    // `*this`: a read of the hidden parameter (a user-written `this`,
+    // #2300 T7d-4 review r1 B3) or the parameter itself (emitted code).
+    const IrNode* p = obj.children[0].get();
+    if (p->kind == IrKind::LValueToRValue && p->children.size() == 1 && p->children[0])
+        p = p->children[0].get();
+    if (p->kind == IrKind::VarRef && p->var_ref && p->var_ref->name == "this")
         n.bool_value = true;
 }
 

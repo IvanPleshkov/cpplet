@@ -546,7 +546,18 @@ struct BodyRewriter {
                 addr->children.push_back(std::move(inner));
                 node = std::move(addr);
             } else {
-                node = std::move(inner);
+                // #2300 T7d-4 review r1 B3 — `this` is a PRVALUE
+                // ([expr.prim.this]/2): the captured pointer's VALUE, never
+                // the closure's `__this` member (an lvalue a `S*&&` would
+                // bind, and a write through it would change). Unary `+` on
+                // a pointer is exactly its value ([expr.unary.op]/7).
+                auto plus = std::make_unique<Node>();
+                plus->kind = NodeKind::UnaryOp;
+                plus->punct_id = PunctuatorId::Plus;
+                plus->start_loc = node->start_loc;
+                plus->end_loc = node->end_loc;
+                plus->children.push_back(std::move(inner));
+                node = std::move(plus);
             }
             return;
         }

@@ -4502,17 +4502,11 @@ private:
             expr->type = ref_type;
             return expr;
         }
-        // #2300 T7d-4 — `this` is a PRVALUE ([expr.prim.this]/2), though it
-        // lowers to a read of the hidden parameter: a reference binds a
-        // materialised temporary holding the pointer, never the parameter
-        // itself (`make_unique<M>(this)`'s `S*&&` bound the parameter, so
-        // a write through it would have changed `this`).
-        const bool is_this = expr->kind == IrKind::VarRef && expr->var_ref
-                             && expr->var_ref->name == "this";
-        const bool is_lv = !is_this
-                           && (is_lvalue_kind(expr->kind)
-                               || (expr->kind == IrKind::UnaryOp
-                                   && expr->un_op == UnOp::Deref));
+        // (`this` is a prvalue: it lowers to a READ of the hidden
+        // parameter, `lower_expr`'s ThisExpr arm — #2300 T7d-4 review r1 B3.)
+        const bool is_lv = is_lvalue_kind(expr->kind)
+                           || (expr->kind == IrKind::UnaryOp
+                               && expr->un_op == UnOp::Deref);
         // #2300 T7c — a REFERENCE-returning call is an lvalue too
         // ([expr.call]/14): `const long& = conv()` with `conv` returning
         // `const int&` binds a converted temporary ([dcl.init.ref]/5.4),

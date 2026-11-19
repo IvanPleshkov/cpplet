@@ -1,0 +1,63 @@
+// #2300 T7d-4 review r1 B3 — `this` is a PRVALUE ([expr.prim.this]/2)
+// wherever it is written: in a member function, in a lambda that captured
+// it (`[this]`, `[=]`, `[&]`: the captured pointer's VALUE), and in a
+// default member initializer. A reference binds a materialised temporary
+// holding the pointer ([dcl.init.ref]/5.3), so a write through it can
+// never change `this`. Stage 0c matched the hidden parameter's NAME in
+// the reference binder, so a lambda's `this` (a read of the closure's
+// captured member) still bound that member itself: `redirect(this)`
+// silently changed the captured pointer (base and stage 0c: 7 for 42),
+// and `bump(this)` nulled it, a false null-dereference trap. Checks 50-57;
+// 42 = all passed.
+struct S;
+S* other = nullptr;
+void redirect(S*&& p) { p = other; }
+void clear(S*&& p) { p = nullptr; }
+template <class P> void bump(P&& p) { p = nullptr; }   // P = S*: a temporary
+template <class P> struct is_lref { static constexpr bool value = false; };
+template <class P> struct is_lref<P&> { static constexpr bool value = true; };
+template <class P> bool is_rvalue(P&&) { return !is_lref<P>::value; }
+
+struct S {
+    int v;
+    int in_method() { redirect(this); clear(this); bump(this); return this->v; }
+    int in_lambda() {
+        auto lam = [this] { redirect(this); clear(this); bump(this); return this->v; };
+        return lam();
+    }
+    int in_lambda_copy_default() {
+        auto lam = [=] { redirect(this); return v; };
+        return lam();
+    }
+    int in_lambda_ref_default() {
+        auto lam = [&] { bump(this); return this->v; };
+        return lam();
+    }
+    int nested() {
+        auto outer = [this] { auto inner = [this] { clear(this); return v; }; return inner(); };
+        return outer();
+    }
+    bool prvalue_in_lambda() { return [this] { return is_rvalue(this); }(); }
+};
+
+struct N {                        // a default member initializer's `this`
+    int a = 5;
+    const N* self = this;
+    int c = (bump(this), self->a + 1);   // `this` still names the object
+};
+
+int main() {
+    S o{7};
+    other = &o;
+    S s{42};
+    if (s.in_method() != 42) return 50;
+    if (s.in_lambda() != 42) return 51;
+    if (s.in_lambda_copy_default() != 42) return 52;
+    if (s.in_lambda_ref_default() != 42) return 53;
+    if (s.nested() != 42) return 54;
+    if (!s.prvalue_in_lambda()) return 55;
+    N n;
+    if (n.self != &n || n.c != 6) return 56;
+    if (o.v != 7) return 57;
+    return 42;
+}

@@ -1232,7 +1232,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             auto out = make_node(IrKind::VarRef, n);
             out->var_ref = this_var_;
             out->type = this_var_->type;
-            return out;
+            // #2300 T7d-4 review r1 B3 — `this` is a PRVALUE ([expr.prim.
+            // this]/2): the VALUE of the hidden parameter, never the
+            // parameter object. A reference binds a materialised temporary
+            // holding the pointer ([dcl.init.ref]/5.3) — `make_unique<M>(
+            // this)`'s `S*&&` bound the parameter itself, and a write
+            // through it (`p = nullptr`) changed `this` for the rest of the
+            // member function. The same in an NSDMI (`this` = the object
+            // under construction) and a member coroutine's body; a lambda's
+            // `this` is the captured pointer's value (bind_capture_types).
+            return to_rvalue(std::move(out));
         }
         case NodeKind::BinaryOp:
             return lower_binary_op(n);
