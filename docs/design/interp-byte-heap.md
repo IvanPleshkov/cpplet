@@ -4211,7 +4211,47 @@ armed — besides cells they encode and decode REGISTER values (an
 aggregate `Construct`'s `ValueList`, the reflection dispatcher's
 by-value class argument), which T7e's register model removes; their
 cell uses sit behind the armed entries. The unit suite passes with every
-arm in place (gates: `run/local/2300-t7d4/gates-s1/summary.txt`).
+arm in place. Full gates on 87b72f7e (stage 0a–0d + 1;
+`run/local/2300-t7d4/gates-s1c/summary.txt`): self-test green; unit
+4293 / 0 / 11 in all four modes; std STRICT 1054 / 0 / 4; execute rung 42
+(1233 s, 4.0 GB); driver rung 42 (1754 s, 4.5 GB). The first run on
+4def388f (`gates-s1`) failed std STRICT on two tests, fixed by stage 0d.
+
+*Stage 0d (87b72f7e), found by the stage-1 std gate.* Two regressions of
+stage 0a's reference-to-function binding: a `const P&` (P a pointer to
+function) bound to a function lvalue took the function for the pointer
+object (`std::make_tuple(f)`), and `*&f` of a reference-to-function
+dereferenced a `Function*` value as data (`vector<thread>::emplace_back(
+work, n)`). The function-to-pointer conversion binds a materialised
+temporary; a dereferenced function pointer is the function lvalue (its
+code-address place), read as a value it decays back — which also fixes
+`(**p)(1)` (#2486 item 2).
+
+*Mutants* (`run/local/2300-t7d4/mutants.py`, each reverting one new check
+in a copy of the tree): M1 bases linked once — t7d4_late_class_batch_
+keeps_bases; M2 the multi-decl two-names guard — t7d4_alias_typed_nttp_
+default_call; M3 the string-literal Convert — t7d4_string_literal_cast_
+is_bytes; M4 `F&` binds the function, M5 `is_fn_pointer` covers `F&`, M6
+the `F&`-return place — t7d4_function_reference_binds_function; M7 NSDMI
+`this` in bytes, M8 the `this`-NSDMI lend — t7d4_aggregate_nsdmi_this_in_
+bytes (M8 survived its first run: every NSDMI of the test was a call, a
+producer already; the `Plain` case was added); M9 typed contract strings —
+t7d4_contract_handler_strings_in_bytes; M10 scalar exception objects in
+bytes, M11 the handler's pointer conversion — t7d4_scalar_exception_
+object_in_bytes; M12 the catch temporary released — t7c_ub_catch_cref_
+temporary_after_handler_diagnosed; M13 `array<T, 0>` — std/array/zero_
+size; M14 `this` a prvalue — t7d4_this_binds_a_temporary; M15 Q9's
+refusal — t7d4_class_without_layout_refused_diagnosed. All killed.
+
+*Still to do* (`run/local/2300-t7d4/NOTES.md` has the inventory): stage 2,
+the deletion of everything stage 1 armed (overlays and `OverlayAccess`,
+cell proxies and their provenance record kind, `flatten`, `cell_target`'s
+overlay arm, `cellify_this`, `typeinfo_cell`, the cell dynamic type and
+its subobject helpers, `CoroFrame::cell`, `ExcObject::value` /
+`converted`, the non-byte `KThrow` arm, `assemble_construct`'s non-byte
+arms, `refuse_char_view_of_cell`, `__cpplet_debug_cell_proxies`), the
+bridge-named tests re-commented as the byte tests they now are; stage 3,
+§1.11 shrunk to the register model, gates and mutants of the deletion.
 
 *Gates*, every sub-step: the full list at the head of §3, plus callgrind
 (a virtual-dispatch loop, the T7c-2 member-heavy and container-heavy
