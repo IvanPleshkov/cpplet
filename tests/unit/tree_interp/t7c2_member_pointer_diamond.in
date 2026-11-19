@@ -1,3 +1,6 @@
+// #2300 T7d-4 — renamed from `t7c2_member_pointer_diamond_cell`: what it pins (a member pointer through a diamond) is plain
+// C++ behaviour, and since T7d-4 every object involved is bytes (the
+// host-cell bridge its history below names is deleted).
 // #2300 T7c-2a review r2 (R2-2) — a member pointer cast down to a REPEATED
 // base (`A` in a non-virtual diamond) and applied to the `R::A` subobject
 // of an object held as cells: valid ([expr.mptr.oper]/4, the dynamic type

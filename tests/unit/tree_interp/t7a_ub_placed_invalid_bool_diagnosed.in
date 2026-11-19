@@ -1,3 +1,6 @@
+// #2300 T7d-4 — renamed from `t7a_ub_overlay_invalid_bool_diagnosed`: what it pins (a class object placed into byte storage) is plain
+// C++ behaviour, and since T7d-4 every object involved is bytes (the
+// host-cell bridge its history below names is deleted).
 // #2300 T7a review round 3 — a byte write that leaves an invalid `bool` in a
 // live object's member: decoding the object back reports the invalid
 // representation as such (round 2 called it "indeterminate"). Since T7c

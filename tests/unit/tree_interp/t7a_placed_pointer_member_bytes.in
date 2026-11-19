@@ -1,3 +1,6 @@
+// #2300 T7d-4 — renamed from `t7a_overlay_pointer_member_bytes`: what it pins (a class object placed into byte storage) is plain
+// C++ behaviour, and since T7d-4 every object involved is bytes (the
+// host-cell bridge its history below names is deleted).
 // #2300 T7a review round 4 — the bytes of a live placed object's POINTER
 // member, read twice. Each access spills the object into its storage and
 // undoes the spill afterwards; the undo must also clear the pointer's

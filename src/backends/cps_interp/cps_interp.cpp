@@ -6585,30 +6585,21 @@ private:
         gmem().drop_scratch(sb);
         return out;
     }
-    // The CELL form of a class (or array) value — an image decoded leaf by
-    // leaf, for a destination still held as cells (a member of a cell
-    // class, the exception object, a coroutine frame). Any other value is
-    // returned as it is.
-    // `in_place` (#2300 T7c-2c review r1 F2): the value initialises the
-    // cell (not an assignment). An image read from the object its producer
-    // built (`ObjectImage::built_at`) of a class that must stay in place
-    // cannot become a cell: no pointer into the object would follow it.
-    // Every such destination is bytes (the exception object, a coroutine
-    // frame of byte locals) or lent, so reaching one is loud.
-    //
-    // #2300 T7d-4 review r1 B2 — ARMED: no class object is a host cell (an
-    // object of a class with no byte layout is refused where it is created,
-    // Q9; every other class object is bytes), so a class image reaching a
-    // cell destination is an internal error. The one decoding left is a
-    // REGISTER value's — `register_list_of`, the reflection dispatcher's
-    // by-value class argument — which T7e's register model removes.
-    Value cells_of(Value v, bool in_place = true) {
+    // #2300 T7d-4 — the guard of a value stored into a REGISTER slot (a
+    // host-side `Value` of the register model T7e removes: an untyped or
+    // reference variable, an element of the cell heap a non-byte `new`
+    // still allocates, a register list's member). Such a slot can hold any
+    // value but a class IMAGE: no class object is a host cell (an object of
+    // a class with no byte layout is refused where it is created, Q9; every
+    // other class object is bytes), so an image reaching one is an internal
+    // error. Any other value is returned as it is. (The one DECODING of an
+    // image into a register list is `register_list_of`, below.)
+    Value cells_of(Value v, bool /*in_place*/ = true) {
         ObjectImage* img = get_image_if(&v.payload);
         if (!img) return v;
-        (void)in_place;
         boom("internal: a " + render_type_or_unknown(v.type)
-             + " value stored into a host cell: no class object is a host cell"
-               " since #2300 T7d-4 (report the program)");
+             + " value stored into a register slot: no class object is a host"
+               " cell since #2300 T7d-4 (report the program)");
     }
     // The register-list form of a class value read from bytes (an image),
     // for a consumer that walks a class value's members as a list and
@@ -9365,83 +9356,12 @@ private:
                         ++uncaught_count_;
                         break;
                     }
-                    // #2300 T7c — the exception object is a host cell
-                    // until T7d: a class value read from bytes is decoded.
-                    if (needs_cells(reg_)) reg_ = cells_of(std::move(reg_));
-                    // [except.throw]/3 — the exception object is copy-
-                    // initialised from the operand with its STATIC type:
-                    // `throw r` on an `A&` bound to an `E` (or `throw
-                    // *this` in A's ctor, whose `this` is the whole
-                    // object) throws an A, never the E image the glvalue
-                    // read produced. It is a COPY-INITIALISATION, so it
-                    // runs the static class's copy constructor on the
-                    // operand (whose virtual bases live in the complete
-                    // object, not in the subobject's dead per-path
-                    // copy). Only a class with no copy-ctor body — a
-                    // trivially copyable one, never one with a virtual
-                    // base (`synthesize_implicit_constructors` always
-                    // gives that one a body) — is copied as its bits.
-                    if (c.type && c.type->kind == TypeKind::Struct
-                        && c.type->class_def && reg_.type
-                        && reg_.type->kind == TypeKind::Struct
-                        && reg_.type->class_def != c.type->class_def) {
-                        Class* sc = c.type->class_def;
-                        const Function* cc = nullptr;
-                        for (const Function* m : sc->methods) {
-                            if (!m || m->owning_class != sc
-                                || !m->is_constructor || !m->body
-                                || m->params.size() != 2 || !m->params[1])
-                                continue;
-                            TypePtr pt = m->params[1]->type;
-                            if (pt && pt->kind == TypeKind::Reference
-                                && !pt->ref_is_rvalue && pt->pointee
-                                && pt->pointee->kind == TypeKind::Struct
-                                && pt->pointee->class_def == sc) {
-                                cc = m;
-                                break;
-                            }
-                        }
-                        if (cc) {
-                            Value src = std::move(reg_);
-                            Value obj = default_value(c.type);
-                            std::vector<Value> args;
-                            args.push_back(ptr_val(cc->params[0]->type, &obj));
-                            args.push_back(ptr_val(cc->params[1]->type, &src));
-                            Machine sub(*this, Nested{});
-                            sub.run_entry(*cc, std::move(args));
-                            reg_ = std::move(obj);
-                        } else if (Value* sub = subobject_slot(&reg_, sc)) {
-                            // No copy-ctor body: every subobject copies
-                            // trivially ([class.copy.ctor]/14 memberwise),
-                            // so build the object from where each part
-                            // REALLY lives — the class's own subobject,
-                            // and each virtual base from the operand's
-                            // complete object (the subobject only carries
-                            // a dead per-path copy of it).
-                            Value obj = *sub;
-                            Class* srcc = reg_.type->class_def;
-                            for (Class* vb : sc->virtual_subobjects) {
-                                std::vector<std::size_t> dp, sp;
-                                if (!vb || !find_subobject_path(sc, vb, dp)
-                                    || !find_subobject_path(srcc, vb, sp))
-                                    continue;
-                                Value* d = &obj;
-                                Value* s = &reg_;
-                                for (std::size_t i : dp) {
-                                    auto* f = get_list_if(&d->payload);
-                                    d = (f && i < f->size()) ? &(*f)[i] : nullptr;
-                                    if (!d) break;
-                                }
-                                for (std::size_t i : sp) {
-                                    auto* f = s ? get_list_if(&s->payload) : nullptr;
-                                    s = (f && i < f->size()) ? &(*f)[i] : nullptr;
-                                    if (!s) break;
-                                }
-                                if (d && s) *d = *s;
-                            }
-                            reg_ = std::move(obj);
-                        }
-                    }
+                    // #2300 T7d-4 — a scalar operand: `new_exception_object`
+                    // stores it into an `Exception` block. A class operand
+                    // was built in its lent block (above); one reaching here
+                    // has no byte layout and is refused there (Q9 a) — the
+                    // host-cell copy-initialisation of a class exception
+                    // object went with the cells.
                     uw_ = Unwind{Unwind::Throw, reg_, {}, c.type};
                     unwinding_ = true;
                     ++uncaught_count_;
@@ -10938,39 +10858,10 @@ private:
                     store_place(fpl, std::move(fv));
                     break;
                 }
-                auto* objp = thisv ? std::get_if<Value*>(&thisv->payload)
-                                   : nullptr;
-                if (!objp || !*objp) boom("NsdmiInit: null object");
-                // A ctor of a class with virtual bases may run on the
-                // WHOLE object (`whole_object_this`); `field_index` is
-                // `c`'s own layout, so index `c`'s subobject — the same
-                // static-class narrowing every class store does (#642).
-                Value* objc = subobject_slot(*objp, c);
-                Value& obj = objc ? *objc : **objp;
-                auto* slots = get_list_if(&obj.payload);
-                if (!slots || fi >= slots->size()) {
-                    boom("NsdmiInit: object is not a struct value");
-                }
-                Machine sub(*this, Nested{});
-                Value fv = sub.eval_standalone(
-                    *c->field_init_ir[fi], c->field_init_this,
-                    c->field_init_this ? &obj : nullptr);
-                if (fi < c->fields.size() && c->fields[fi].type) {
-                    fv.type = c->fields[fi].type;
-                }
-                // A union member's initializer initialises the shared
-                // storage, so it lands in the group's representative
-                // slot — the same remap `build_struct_fields` applies
-                // after its eager pass (#685).
-                std::size_t target = fi;
-                if (fi < c->field_union_rep.size()
-                    && c->field_union_rep[fi] >= 0) {
-                    const std::size_t rep =
-                        static_cast<std::size_t>(c->field_union_rep[fi]);
-                    if (rep < slots->size()) target = rep;
-                }
-                (*slots)[target] = cells_of(std::move(fv));
-                break;
+                // #2300 T7d-4 — `this` is a byte address (above) or null:
+                // no class object is a host cell.
+                if (thisv) refuse_host_cell(*thisv, "a default member initializer");
+                boom("NsdmiInit: null object");
             }
             case IrKind::ContractCheck: {
                 const int sem = module_ ? module_->contracts_semantic : 2;

@@ -1,3 +1,6 @@
+// #2300 T7d-4 — renamed from `t7a_ub_overlay_after_dtor_read_diagnosed`: what it pins (a class object placed into byte storage) is plain
+// C++ behaviour, and since T7d-4 every object involved is bytes (the
+// host-cell bridge its history below names is deleted).
 // #2300 T7a review round 2 — a read of the storage of an object whose destructor
 // ran through `p->~N()` — `this` arrives as the object's own pointer, not
 // as the storage's address (R2-2 / mutant M11). The object is gone, so

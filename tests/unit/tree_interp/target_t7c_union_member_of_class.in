@@ -1,3 +1,6 @@
+// #2300 T7d-4 — renamed from `target_t7c_union_into_cell_class`: what it pins (a union member of a class) is plain
+// C++ behaviour, and since T7d-4 every object involved is bytes (the
+// host-cell bridge its history below names is deleted).
 // #2300 T7c review r1 (item 7, X3): a union value read from BYTES and stored
 // into a member of a class still held as host cells (here: not trivially
 // copyable, a user-provided destructor) is decoded as the member that covers

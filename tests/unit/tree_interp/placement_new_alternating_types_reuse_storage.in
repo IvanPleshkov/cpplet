@@ -1,3 +1,6 @@
+// #2300 T7d-4 — renamed from `placement_new_alternating_types_reuse_cells`: what it pins (placement new reusing storage) is plain
+// C++ behaviour, and since T7d-4 every object involved is bytes (the
+// host-cell bridge its history below names is deleted).
 // #2097 / #2264 — storage reused by objects of DIFFERENT types
 // (the `std::variant` / `any` pattern). A placement of another shape
 // cannot fill the old cells, and freeing them would turn a stale guest

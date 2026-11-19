@@ -1,3 +1,6 @@
+// #2300 T7d-4 — renamed from `t7a_overlay_live_bytes`: what it pins (a class object placed into byte storage) is plain
+// C++ behaviour, and since T7d-4 every object involved is bytes (the
+// host-cell bridge its history below names is deleted).
 // #2300 T7a review round 2 (R2-1, R2-2) — the bytes of a LIVE trivially
 // copyable class object placed into byte storage are its object
 // representation ([basic.types.general]/2-3): memcpy into it, memset over
