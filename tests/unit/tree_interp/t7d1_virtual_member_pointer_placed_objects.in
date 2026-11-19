@@ -85,11 +85,9 @@ int main() {
     DX* bx = new (bb) DX;
     if (both<B2x>(bx) != 57) return 61;
     bx->~DX();
-    // The arguments go through constants: a `sizeof` / `alignof` argument
-    // to `aligned_storage` leaves its type untyped (#2452; spell it
-    // `std::aligned_storage_t<sizeof(DD), alignof(DD)>` when that closes).
-    constexpr std::size_t kSize = sizeof(DD), kAlign = alignof(DD);
-    std::aligned_storage<kSize, kAlign>::type st;
+    // (`sizeof` / `alignof` of a class as the arguments: #2452, folded
+    // since #2300 T7d-4 review r1.)
+    std::aligned_storage_t<sizeof(DD), alignof(DD)> st;
     DD* sd = new (&st) DD;
     if (both<B2>(sd) != 51) return 62;
     sd->~DD();

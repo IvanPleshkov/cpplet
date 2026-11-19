@@ -1,0 +1,40 @@
+// #2452 (#2300 T7d-4 review r1 B2) — `sizeof` / `alignof` OF A CLASS as a
+// non-type template argument, or as a parameter's default, folds through
+// the AST layout authority (`ast_sizeof` / `ast_alignof`: the one record
+// engine, as the lowering lays the class out). Before, the resolve-time
+// folder answered nothing for a class operand: no instance was filed, the
+// use named the primary's member class (no bound, no layout), and the
+// program was refused — `std::aligned_storage<16>::type` (its `Align`
+// defaults to `alignof(max_align_t)`) as an untyped variable in STRICT
+// mode and an "internal: cell_proxy" error in a plain run; `Buf<sizeof(P)>`
+// as an untyped member. g++ / clang: 42. Checks 50-56; 42 = all passed.
+#include <cstddef>
+#include <new>
+#include <type_traits>
+
+struct P { double d; int i; };
+template <std::size_t N> struct Buf { unsigned char b[N]; };
+template <std::size_t A> struct alignas(A) Al { unsigned char b[4]; };
+template <std::size_t N = sizeof(P)> struct Def { unsigned char b[N]; };
+
+int main() {
+    Buf<sizeof(P)> b;
+    b.b[15] = 3;
+    if (sizeof(b) != 16 || b.b[15] != 3) return 50;
+    Al<alignof(P)> a;
+    if (alignof(decltype(a)) != 8 || sizeof(a) != 8) return 51;
+    Def<> d;
+    if (sizeof(d) != 16) return 52;
+    std::aligned_storage<16>::type buf;     // Align = alignof(max_align_t)
+    if (alignof(decltype(buf)) != alignof(std::max_align_t)) return 53;
+    void* vp = &buf;
+    P* p = ::new (vp) P{1.5, 7};
+    if (p->i != 7 || static_cast<void*>(p) != vp) return 54;
+    std::aligned_storage_t<sizeof(P), alignof(P)> st;
+    P* q = ::new (static_cast<void*>(&st)) P{2.5, 9};
+    if (q->i != 9 || sizeof(st) != 16) return 55;
+    p->~P();
+    q->~P();
+    if (sizeof(Buf<sizeof(P) + 1>) != 17) return 56;
+    return 42;
+}

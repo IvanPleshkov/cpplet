@@ -630,6 +630,26 @@ SizeAlign layout_of(const Node& type, SymbolTable& st, const Scope* scope, AstLa
 
 }  // namespace
 
+std::optional<std::int64_t> ast_sizeof_query(const Node& query, SymbolTable& st,
+                                             const Scope* scope) {
+    if ((query.kind != NodeKind::SizeofType && query.kind != NodeKind::SizeofExpr)
+        || query.children.size() != 1 || !query.children[0])
+        return std::nullopt;
+    const Node* operand = query.children[0].get();
+    NodePtr inferred;
+    if (operand->kind == NodeKind::NameRef && operand->resolved_decl
+        && operand->resolved_decl->kind == DeclKind::Variable) {
+        inferred = infer_type(*operand, st, scope);
+        if (!inferred) return std::nullopt;
+        operand = inferred.get();
+    }
+    const std::int64_t value = query.keyword_id == KeywordId::Alignof
+        ? ast_alignof(*operand, st, scope)
+        : ast_sizeof(*operand, st, scope);
+    if (value < 0) return std::nullopt;
+    return value;
+}
+
 std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope, AstLayoutRefusal* refusal) {
     return layout_of(type, st, scope, refusal).size;
 }

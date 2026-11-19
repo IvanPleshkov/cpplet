@@ -910,7 +910,7 @@ void reduce_type_operand_slot(NodePtr& slot, SymbolTable& st) {
         && slot->kind != NodeKind::QualifiedName) {
         return;
     }
-    semantics::fold_template_arg_constants(*slot, st.target_info());
+    semantics::fold_template_arg_constants(*slot, st);
     if (!value_args_all_literal(*slot)) return;
     NodePtr rep;
     if (slot->kind == NodeKind::TemplateId && args_are_concrete(*slot)) {
@@ -1984,7 +1984,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             // reduction, then fold what the reduction substituted.
             folded_arg_list = deep_copy(*arg_list);
             reduce_typename_member_aliases(*folded_arg_list, st);
-            semantics::fold_template_arg_constants(*folded_arg_list, st.target_info());
+            semantics::fold_template_arg_constants(*folded_arg_list, st);
             arg_list = folded_arg_list.get();
         }
         for (const auto& c : arg_list->children) {
@@ -3548,7 +3548,7 @@ NodePtr fold_substituted_default(NodePtr arg, SymbolTable& st,
     // is the VALUE under the argument, not the argument's spelling.
     semantics::fold_intrinsics(*arg, st);
     semantics::fold_variable_templates_in(*arg, sources, &st);
-    semantics::fold_template_arg_constants(*arg, st.target_info());
+    semantics::fold_template_arg_constants(*arg, st);
     if (spell_with_st(*arg, probe, st)) return arg;
     // Still nothing — the argument's own TOP-LEVEL node is what needs
     // replacing (a bare var-template reference standing as the whole
@@ -3566,7 +3566,7 @@ NodePtr fold_substituted_default(NodePtr arg, SymbolTable& st,
     wrapper.children.push_back(deep_copy(*arg));
     semantics::fold_intrinsics(wrapper, st);
     semantics::fold_variable_templates_in(wrapper, sources, &st);
-    semantics::fold_template_arg_constants(wrapper, st.target_info());
+    semantics::fold_template_arg_constants(wrapper, st);
     if (!wrapper.children.empty()
         && spell_with_st(*wrapper.children[0], probe, st)) {
         return std::move(wrapper.children[0]);
@@ -3711,7 +3711,7 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
         for (;;) {
             semantics::fold_intrinsics(wrapper, st);
             semantics::fold_variable_templates_in(wrapper, sources, &st);
-            semantics::fold_template_arg_constants(wrapper, st.target_info());
+            semantics::fold_template_arg_constants(wrapper, st);
             if (wrapper.children.size() != 1 || !wrapper.children[0]
                 || semantics::is_template_arg_literal(
                        *wrapper.children[0])) {
@@ -9025,7 +9025,7 @@ Instance* materialize_one(const Node& template_decl,
     // silently runs the first's body. [temp.type]/1: the identity of
     // a non-type argument is its VALUE, and the name is only a
     // stand-in for it. ONE folder serves both sides.
-    semantics::fold_template_arg_constants(*inst->tree, st.target_info());
+    semantics::fold_template_arg_constants(*inst->tree, st);
 
     // C++20 pack-capture lambdas — per-instance closure synthesis.
     // The original closure class lives at root with no fields (we

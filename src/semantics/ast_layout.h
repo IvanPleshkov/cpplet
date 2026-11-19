@@ -43,6 +43,11 @@ struct AstLayoutRefusal {
     enum Kind { None, Unsupported, Incomplete } kind = None;
     std::string reason;
 };
+// #2452 — a `sizeof` / `alignof` node (SizeofType / SizeofExpr) answered
+// through `ast_sizeof` / `ast_alignof` — of a type-id, or of a variable's
+// type — for the constant folder's `SizeofQuery`; nullopt when unknown.
+std::optional<std::int64_t> ast_sizeof_query(const Node& query, SymbolTable& st,
+                                             const Scope* scope);
 std::int64_t ast_sizeof(const Node& type, SymbolTable& st, const Scope* scope,
                         AstLayoutRefusal* refusal = nullptr);
 std::int64_t ast_alignof(const Node& type, SymbolTable& st, const Scope* scope,

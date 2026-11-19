@@ -1380,7 +1380,7 @@ int Compiler::run_pipeline(Stage stop) {
         STEP("mark_dependent_names#tfor", mark_dependent_names(st, *root));
         STEP("apply_ctad", semantics::apply_ctad(st, *root));
         STEP("fold_intrinsics#tfor", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
-        STEP("fold_template_arg_constants", semantics::fold_template_arg_constants(*root, st.target_info()));
+        STEP("fold_template_arg_constants", semantics::fold_template_arg_constants(*root, st));
         STEP("instantiate_all", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
         if (full_pipeline) {
             // Re-fold intrinsics on the instance bodies — pre-instantiate

@@ -218,6 +218,15 @@ std::int64_t sizeof_of_type_ast(const Node& t, const target::TargetInfo& ti);
 // `Buf<3+4>` as `Buf<7>` and the template machinery binds
 // concrete-int values to NTTPs.
 void fold_template_arg_constants(Node& root, const target::TargetInfo& ti);
+// #2452 — the same fold with the AST layout authority answering a
+// `sizeof` / `alignof` OF A CLASS, which the builtin width table cannot
+// (`ast_sizeof_query`: the one record engine, as the IR's lowering lays
+// the class out): `Buf<sizeof(P)>`, and `aligned_storage<16>`'s default
+// `alignof(max_align_t)`. Without it such an argument folded to nothing,
+// no instance was filed, and the use named the primary's member class.
+// A still-dependent operand (a template parameter, a member written in
+// one) answers unknown, so a pattern never folds.
+void fold_template_arg_constants(Node& root, SymbolTable& st);
 
 // Diagnose proven volatile reads in concrete value template arguments before
 // variable-template folding can replace the enclosing expression.

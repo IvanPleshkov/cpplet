@@ -8,7 +8,8 @@
 // no bound — no layout, a host cell (its memcpy refused), and untyped
 // under CPPLET_UNTYPED_STRICT. (A `sizeof` / `alignof` OF A CLASS as the
 // argument or default — `aligned_storage_t<16>`, whose default is
-// `alignof(max_align_t)` — is #2452's remaining half: no instance.)
+// `alignof(max_align_t)` — is #2452's other half, folded through the AST
+// layout authority since review r1: t7d4r1_sizeof_class_template_argument.)
 // Checks 50-56; 42 = all passed.
 #include <cstring>
 #include <new>

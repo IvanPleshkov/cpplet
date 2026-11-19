@@ -4,6 +4,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 #include "semantics/aggregate.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/constraint.h"
@@ -1470,9 +1471,20 @@ bool is_template_arg_literal(const Node& arg) {
         || arg.kind == NodeKind::FloatLit;
 }
 
-NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti) {
+namespace {
+NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
+                            const SizeofQuery* sizeof_query) {
     if (is_template_arg_literal(arg)) return nullptr;
-    NodePtr folded = try_fold_constant(arg, ti);
+    NodePtr folded;
+    if (sizeof_query) {
+        EvalCtx ctx(ti);
+        ctx.sizeof_query = sizeof_query;
+        const FoldedValue v = eval(arg, 0, ctx);
+        if (v.kind == FoldedValue::Int) folded = make_int_lit(ti, v.int_val, arg, v.ity);
+        else if (v.kind == FoldedValue::Bool) folded = make_bool_lit(v.bool_val, arg);
+    } else {
+        folded = try_fold_constant(arg, ti);
+    }
     // #2266: folding a short/character cast must preserve its actual
     // type, not the promoted evaluation type. Placeholder NTTPs keep
     // this type in both their key and their substituted expression.
@@ -1482,6 +1494,11 @@ NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti) {
         }
     }
     return folded;
+}
+}  // namespace
+
+NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti) {
+    return fold_template_arg_q(arg, ti, nullptr);
 }
 
 // w11-r2 — [temp.arg.nontype]/2: a non-type template argument is a
@@ -2039,6 +2056,43 @@ void normalize_fixed_nttp_args_in(Node& n, const target::TargetInfo& ti) {
     for (auto& c : n.children) {
         if (c) normalize_fixed_nttp_args_in(*c, ti);
     }
+}
+
+namespace {
+void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
+                                   const SizeofQuery* q) {
+    if (n.kind == NodeKind::TemplateArgList) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            Node& arg = *n.children[i];
+            if (auto folded = fold_template_arg_q(arg, ti, q)) {
+                n.children[i] = std::move(folded);
+            }
+        }
+    }
+    // #2452 — a non-type parameter's DEFAULT that only the layout
+    // authority can fold (`size_t Align = alignof(max_align_t)`, `N =
+    // sizeof(P)` of a class) is folded where it is declared, so every
+    // default filler (request, fold, partial-specialisation, the key
+    // speller's `Defaults::Fill`) copies one literal. A default the builtin
+    // folder already answers, or a dependent one, stays as written.
+    if (q && n.kind == NodeKind::TemplateNonTypeParam && n.children.size() > 2
+        && n.children[2] && !is_template_arg_literal(*n.children[2])
+        && !try_fold_constant(*n.children[2], ti)) {
+        if (auto folded = fold_template_arg_q(*n.children[2], ti, q))
+            n.children[2] = std::move(folded);
+    }
+    for (auto& c : n.children) {
+        if (c) fold_template_arg_constants_q(*c, ti, q);
+    }
+    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(ti, n);
+}
+}  // namespace
+
+void fold_template_arg_constants(Node& n, SymbolTable& st) {
+    const SizeofQuery q = [&st](const Node& query) {
+        return ast_sizeof_query(query, st, nullptr);
+    };
+    fold_template_arg_constants_q(n, st.target_info(), &q);
 }
 
 void fold_template_arg_constants(Node& n, const target::TargetInfo& ti) {

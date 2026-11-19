@@ -1185,7 +1185,8 @@ void evaluate_arg_copies(
         rewrite(holder, maps, depth + 1, std::string());
         maps.cur_inline_depth = depth;
         fold_intrinsics(holder, *maps.st);
-        fold_template_arg_constants(holder, *maps.ti);
+        if (maps.st) fold_template_arg_constants(holder, *maps.st);
+        else fold_template_arg_constants(holder, *maps.ti);
         --maps.evaluating_pick_args;
         if (!outermost || round + 1 >= kMaxEvalRounds
             || maps.bound_cuts == round_cuts
