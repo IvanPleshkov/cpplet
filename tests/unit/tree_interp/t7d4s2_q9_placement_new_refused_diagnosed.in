@@ -1,0 +1,16 @@
+// #2300 T7d-4 stage 2 (Q9 a) — a placement new of a class with no valid
+// byte layout (`int a[0]`: no valid declaration in ISO C++,
+// [dcl.array]/1; g++ and clang accept it as an extension) into byte
+// storage is refused where the object would be created. Before stage 2
+// the object became a host cell placed over the storage (an overlay,
+// `overlay_install`), which stage 1 armed as an internal error; with the
+// overlays deleted, the refusal is `refuse_unless_bytes`, naming the class.
+#include <new>
+struct F { int n; int a[0]; };
+
+int main() {
+    alignas(8) unsigned char buf[16];
+    F* p = new (buf) F;
+    p->n = 42;
+    return p->n;
+}
