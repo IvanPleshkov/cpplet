@@ -4295,8 +4295,46 @@ three cell producers and one half-measure; all are fixed at their root:
   throw has no single golden across plain and STRICT, which rejects it
   earlier). S4: the handler's strings are cached per text
   (`t7d4r1_contract_violation_texts_reused`).
-- *Census, gates, mutants:* `run/local/2300-t7d4/r1/` (CENSUS-R1, GATES-R1,
-  MUTANTS-R1 below). Filed: #2487 (`(***f)(1)` is not parsed); commented
+- *Census* (`census_patch.py` v3, built from 455709e7: v2 plus two counters
+  of UNTYPED values held as host cells — a declaration with no type
+  default-initialised (`untyped-slot`) or bound (`untyped-bind`); anchors
+  stage 1 turned into internal errors are skipped, the error being the
+  check): unit, std (a 5 GB cap per test: two std runs uncapped were killed
+  by the kernel at 13 GB), and the execute and driver rungs (`total-non-
+  register 0`, no untyped value, both rc 42). 0 cell objects, overlays,
+  proxies, cells_of hits. Unit: the one `cell-object` count is
+  `t7d4_class_without_layout_refused_diagnosed`'s refused object (counted
+  before the refusal); the untyped values are three programs no cell of
+  which is ever addressed — two rejected programs pinned by their tests
+  (`program/alias_conflicting_types_two_tu`, #1194;
+  `c4_ownerless_member_template_alias_diagnosed`, C-4 rule a), and the
+  parser test `reflection_expr_basic` run under `--execute` by the census
+  only (`auto r = ^^x;` with no `<meta>`: untyped, never used). They are
+  STRICT's to reject (C6), not refused at run time: an unused untyped
+  local of a valid program is no layout question.
+- *Mutants* (`run/local/2300-t7d4/r1/mutants_r1.py`, results
+  `r1/mutants.txt`, every test run STRICT): R1 `default_in_bytes`, R2
+  `has_producer`'s default member, R3 the array arm —
+  t7d4r1_nsdmi_this_member_left_to_default; R4 Q9 in `assemble_construct`
+  — the four t7d4r1_q9_* tests; R6 ThisExpr a read, R7 the lambda's `+`,
+  R8 `infer_type` of `+ptr` — t7d4r1_this_is_a_prvalue_everywhere; R9 the
+  layout query, R10 the default folded where declared —
+  t7d4r1_sizeof_class_template_argument; R11 the handler temporary
+  released — t7d4r1_ub_catch_cref_temporary_outlives_handler_diagnosed and
+  t7c_ub_catch_cref_temporary_after_handler_diagnosed; R12 the handler
+  shape refusal — t7d4r1_contract_handler_wrong_shape_diagnosed; R13b the
+  text cache — t7d4r1_contract_violation_texts_reused. All killed (R13, a
+  first spelling that left the cache's `emplace` in place, was no mutant).
+  No mutant for the two internal errors (`cells_of` on a class image, the
+  `KDeref` `Function*` arm): unreachable by construction.
+- *Not run:* the ladder and `ladder-judge.py` (#2452 and B3 move keys and
+  the shape of every `this`), the sweep, the ratchet and the rungs other
+  than execute and driver.
+- *Gates* on fb6a14ad (the code of 455709e7;
+  `run/local/2300-t7d4/gates-r1/summary.txt`): self-test green; unit
+  4304 / 0 / 11 in all four modes; std STRICT 1054 / 0 / 4; execute rung
+  42 (1205 s, 4.0 GB); driver rung 42 (1756 s, 4.5 GB).
+- Filed: #2487 (`(***f)(1)` is not parsed); commented
   on #2393 (`D d{{}, 3}` with a `this` NSDMI in the base).
 
 *Still to do* (`run/local/2300-t7d4/NOTES.md` has the inventory): stage 2,
