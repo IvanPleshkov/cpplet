@@ -455,29 +455,8 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
     return true;
 }
 
-// #2300 T7c — a CHARACTER view of an object the executor still holds as
-// host cells (a class that is not trivially copyable, T7c-2; a polymorphic
-// one, T7d) has no bytes to show: the cell model stepped CELLS, so
-// `((unsigned char*)&s)[i]` read the next member — or walked off the host
-// buffer (#2064's class half, exit 139). Refused loudly instead. A class
-// object in bytes (T7c-1) never reaches here: its pointer is an address.
-void refuse_char_view_of_cell(const Value& carrier, const Value* p,
-                              const FailFn& fail) {
-    if (!p || !carrier.type || carrier.type->kind != TypeKind::Pointer) return;
-    TypePtr pe = carrier.type->pointee;
-    if (!pe || pe->kind != TypeKind::Int || pe->member_of) return;
-    const ::target::IntKind k = pe->int_.kind;
-    if (k != ::target::IntKind::Char && k != ::target::IntKind::SChar
-        && k != ::target::IntKind::UChar && k != ::target::IntKind::Char8)
-        return;
-    if (!p->type || p->type->kind != TypeKind::Struct) return;
-    fail("internal: a character view of a class object held as host cells"
-         " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-}
-
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
                       const char* what, const FailFn& fail) {
-    refuse_char_view_of_cell(carrier, p, fail);   // #2300 T7c
     if (carrier.ptr_meta_id() == 0 || !p) return;   // #2048 fast path
     const PtrMeta meta = ptr_meta_at(carrier.ptr_meta_id());
     Value* base = meta.prov_base;
@@ -542,10 +521,8 @@ static void carry_ptr(const ::target::Target& tg, Value& out,
         out.set_ptr_meta(meta.prov_base, meta.prov_count, nullptr, 0);
         return;
     }
-    // #2300 T7d-1 review r4 — `p + 0` is `p`: it keeps the class the
-    // anchor proves; any other step names another object.
     out.set_ptr_meta(meta.prov_base, meta.prov_count, meta.obj_root,
-                     from.obj_off() + k * elem, k == 0 ? meta.obj_cls : nullptr);
+                     from.obj_off() + k * elem);
 }
 
 // Issue #645 — `p - q` in units of the pointee type.

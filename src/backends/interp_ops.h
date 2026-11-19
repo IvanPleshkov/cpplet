@@ -192,10 +192,6 @@ Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
 // variable / returned from a function survives as a bodyless `Call`).
 // Returns true + fills `out` when handled; false to fall through to the
 // caller's "no body" error.
-// #2300 T7c — trap a `char*` / `unsigned char*` view of a class object
-// still held as host cells (it has no bytes to show before T7c-2 / T7d).
-void refuse_char_view_of_cell(const Value& carrier, const Value* p,
-                              const FailFn& fail);
 
 bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
                        const ::SymbolTable& symbols, Value& out);

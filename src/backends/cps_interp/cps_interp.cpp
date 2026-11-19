@@ -99,11 +99,6 @@ struct Place {
     Value* slot = nullptr;
     Value* root = nullptr;
     std::int64_t off = 0;
-    // #2300 T7d-1 review r3 — the class the #645 anchor proves at `off`
-    // (`PtrMeta::obj_cls`), carried from a pointer to the place it
-    // designates and back (`place_at`, `addr_of`); null when unknown. Any
-    // producer that moves `off` or `slot` builds a fresh Place (null).
-    const Class* cls = nullptr;
     // #685 — a union member's place: the slot is the union's shared
     // storage, `view` is the type the ACCESSED member reads it as.
     // Null for every ordinary place, where the slot's own type is
@@ -168,9 +163,7 @@ inline std::int64_t anchor_off(const Place& p) { return p.root ? p.off : 0; }
 // The place a pointer/reference VALUE designates, inheriting the
 // anchor the pointer carries (#645).
 inline Place place_at(Value* target, const Value& ptr) {
-    Place p{target, ptr.obj_root(), ptr.obj_off()};
-    p.cls = ptr.obj_cls();
-    return p;
+    return Place{target, ptr.obj_root(), ptr.obj_off()};
 }
 
 // #2300 T5 — a character cell built from a code unit's BITS: a value of
@@ -552,32 +545,6 @@ void construct_in_place(Value& dst, Value&& src, PlacementPark& park,
               });
     relocate_into_place(dst, moved);
 }
-bool find_field_path(Class* cls, std::string_view name,
-                     std::vector<std::size_t>& out) {
-    out.clear();
-    if (!cls) return false;
-    std::vector<std::vector<std::size_t>> hits;
-    auto walk = [&](auto& self, Class* c, bool sub,
-                    std::vector<std::size_t> p) -> void {
-        if (!c) return;
-        const std::size_t before = hits.size();
-        for (std::size_t i = 0; i < c->fields.size(); ++i)
-            if (c->field_origin[i] == c && c->fields[i].name == name) {
-                auto pp = p; pp.push_back(i); hits.push_back(std::move(pp));
-            }
-        if (hits.size() > before) return;
-        for (std::size_t i = 0; i < c->fields.size(); ++i) {
-            if (c->field_origin[i] == c) continue;
-            if (sub && is_vbase_slot(c, i)) continue;
-            auto pp = p; pp.push_back(i);
-            self(self, c->field_origin[i], true, std::move(pp));
-        }
-    };
-    walk(walk, cls, false, {});
-    if (hits.size() != 1) return false;
-    out = std::move(hits.front());
-    return true;
-}
 
 // catch-handler match: `catch(...)` (null type) always; exact canonical
 // type; or base-of-derived (incl. pointer-to-base).
@@ -627,16 +594,6 @@ struct Env {
     // progress; a Block clears its own cleanup's slots on entry so a
     // loop starts each iteration from "nothing constructed".
     std::set<std::pair<const Variable*, int>> constructed;
-    // A CONSTRUCTOR or DESTRUCTOR (of any class since #2101; of a class
-    // with virtual bases before it): the `this` argument it runs on (after the whole-object rewrite in
-    // `enter_function`) and the class it constructs/destroys. Null for
-    // every other activation. Read by the next base-subobject ctor/dtor
-    // call (its caller's `this`) and by virtual dispatch
-    // ([class.cdtor]/4 — while this frame runs, `this_cls` IS the
-    // dynamic type of `*this_ptr`).
-    Value this_ptr;
-    Value* this_obj = nullptr;
-    const Class* this_cls = nullptr;
     // #2300 T7d-3 — the CONSTRUCTION CONTEXT (Q4 a) of a constructor or
     // destructor running on a byte object: the class and address of the
     // complete object under construction / destruction. Its own class and
@@ -693,27 +650,19 @@ struct Env {
 // destroys the object is the one place the slot goes back to the free
 // list, whichever holder was last (#1156).
 struct ExcObject {
-    Value value;                // the exception object itself (a cell)
-    // #2300 T7c-2c review r1 F2 — or, for a class in bytes, the object
-    // itself: an `Exception` block the throw operand's producer built its
-    // result object in ([except.throw]/3 copy-initialises it, and a
-    // prvalue initialises it directly: [dcl.init]/17.6.1). `value` is then
-    // empty. Released with the record.
+    // #2300 T7c-2c review r1 F2 / T7d-4 — the exception object itself: an
+    // `Exception` block (a class's built there by the throw operand's
+    // producer, [except.throw]/3 copy-initialises it and a prvalue
+    // initialises it directly, [dcl.init]/17.6.1; a scalar's stored from
+    // the operand). Null only for a `throw` of nothing the program can
+    // name. Released with the record. (No exception object is a host cell
+    // since #2300 T7d-4.)
     GuestAddr at;
     TypePtr type = nullptr;     // its dynamic type
     long refs = 0;              // holders: activations + unwind + exception_ptrs
     long handle = 0;            // 1-based `captured_exceptions_` slot, 0 = none
-    // #2300 T7c review r2 — the temporaries a `const T&` handler of a
-    // POINTER type binds when the thrown pointer is converted to it
-    // ([except.handle]/3.3: `catch (B* const& e)` of a thrown `C*` refers
-    // to a `B*`, never into the `C*` object). They live as long as the
-    // object, and are then RETIRED, never freed (`exc_release`): a guest
-    // pointer that kept `&e` past the handler is a guest-level use after
-    // the end of the temporary's lifetime, not host UB in the interpreter
-    // (the #451 rule `Shared::heap` follows).
-    std::vector<std::unique_ptr<Value>> converted;
-    // (For an object in bytes the temporary is the HANDLER's, not the
-    // object's: #2300 T7d-4 review r1 S2, `KPopException`.)
+    // (The temporary a `catch (B* const& e)` binds is the HANDLER's, not
+    // the object's: #2300 T7d-4 review r1 S2, `KPopException`.)
 };
 
 // One entry on the unified control stack: either a continuation to run, or
@@ -875,19 +824,10 @@ struct Shared {
     // string literal): the literal's array OBJECT, one per node.
     std::vector<std::unique_ptr<Value>> string_array_pool;
     std::unordered_map<const IrNode*, Value*> string_array_index;
-    // #626 — interned per-type `std::type_info` cells, keyed by the
-    // type's identity spelling (IrNode::text for the static form, the
-    // dynamic class's name for the runtime form). Pointer identity of
-    // the cell IS type identity — that's what type_info::operator==
-    // compares. Name char blocks live in `string_pool` alongside the
-    // literal blocks.
-    std::unordered_map<std::string, Value*> typeinfo_cells;
     // #2300 T5 — a soft-format literal's value, parsed from its spelling
     // ONCE per run (the decimal conversion is an arbitrary-precision
     // division; a literal in a loop must not repeat it).
     std::unordered_map<const IrNode*, SoftFloat> soft_literals;
-    std::vector<std::unique_ptr<Value>> typeinfo_pool;
-    std::int64_t typeinfo_next_id = 1;
     // #2300 T7d-2b — the RTTI objects in bytes, one per type spelling.
     std::unordered_map<std::string, GuestAddr> rtti_objects;
     bool rtti_shape_checked = false;
@@ -1687,21 +1627,12 @@ private:
     // a host cell (a frame class that is not byte-representable: a local
     // of a polymorphic class) or bytes (`Shared::coro_frames`).
     struct CoroFrame {
-        Value* cell = nullptr;
         GuestAddr at;
         Class* cls = nullptr;
     };
     bool coro_frame_of(const Value& a, CoroFrame& f) {
-        if (Value* const* p = std::get_if<Value*>(&a.payload)) {
-            if (!*p || !(*p)->type || (*p)->type->kind != TypeKind::Struct
-                || !(*p)->type->class_def || !holds_list((*p)->payload))
-                return false;
-            boom("internal: a coroutine frame held as a host cell ("
-                 + render_type_or_unknown((*p)->type) + ")" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-            f.cell = *p;
-            f.cls = (*p)->type->class_def;
-            return true;
-        }
+        // #2300 T7d-4 — a frame is bytes (no class object is a host cell).
+        refuse_host_cell(a, "a coroutine frame");
         if (const GuestAddr* g = std::get_if<GuestAddr>(&a.payload)) {
             auto it = shared_->coro_frames.find(g->addr);
             if (it == shared_->coro_frames.end() || !it->second) return false;
@@ -1712,9 +1643,6 @@ private:
         return false;
     }
     static bool same_coro_frame(const Value& a, const Value& b) {
-        if (Value* const* p = std::get_if<Value*>(&a.payload))
-            return std::holds_alternative<Value*>(b.payload)
-                   && std::get<Value*>(b.payload) == *p;
         if (const GuestAddr* g = std::get_if<GuestAddr>(&a.payload))
             return std::holds_alternative<GuestAddr>(b.payload)
                    && std::get<GuestAddr>(b.payload).addr == g->addr;
@@ -1726,11 +1654,7 @@ private:
     std::size_t coro_field(const CoroFrame& f, std::size_t i) const {
         return i < f.cls->fields.size() ? i : static_cast<std::size_t>(-1);
     }
-    // The frame's field `i`: its cell, or its bytes.
-    Value* coro_field_cell(const CoroFrame& f, std::size_t i) {
-        auto& l = get_list(f.cell->payload);
-        return i < l.size() ? &l[i] : nullptr;
-    }
+    // The frame's field `i`: its bytes.
     GuestAddr coro_field_at(const CoroFrame& f, std::size_t i) {
         GuestAddr g = f.at;
         g.addr += static_cast<std::uint64_t>(field_byte_offset(module_->target, f.cls, i));
@@ -1738,33 +1662,17 @@ private:
     }
     // The resume state; -1 = done (lower_coroutines.cpp).
     std::int64_t coro_state(const CoroFrame& f) {
-        if (f.cell) {
-            Value* s = coro_field_cell(f, coroutine_frame::kState);
-            return s && std::holds_alternative<Wide>(s->payload)
-                       ? std::get<Wide>(s->payload).low_i64() : 0;
-        }
         return to_int(gmem().load(f.cls->fields[coroutine_frame::kState].type,
                                   coro_field_at(f, coroutine_frame::kState),
                                   boom_fail()));
     }
     void set_coro_done(const CoroFrame& f) {
-        if (f.cell) {
-            if (Value* s = coro_field_cell(f, coroutine_frame::kState))
-                s->payload = Wide::from_i64(static_cast<std::int64_t>(-1));
-            return;
-        }
         TypePtr st = f.cls->fields[coroutine_frame::kState].type;
         gmem().store(st, coro_field_at(f, coroutine_frame::kState),
                      make_int_value(tinfo(), st, Wide::from_i64(-1)), boom_fail());
     }
     // A pointer to the frame's field `i` (`this` of its promise).
     Value coro_field_ptr(const CoroFrame& f, std::size_t i) {
-        Value v;
-        if (f.cell) {
-            Value* slot = coro_field_cell(f, i);   // #2395: a typed `Value*`
-            v.payload = slot;
-            return v;
-        }
         return gptr_val(nullptr, coro_field_at(f, i));
     }
     // #1149/#1155 — the exception objects this Machine has alive; the
@@ -1782,9 +1690,6 @@ private:
     // `catch (S& r)` still valid after an inner `catch` for the same
     // object exits (#1155).
     std::vector<ExcObject*> active_exceptions_;
-    // Retired `catch (B* const&)` temporaries (see ExcObject::converted);
-    // never recycled, so they grow with the program (#2399).
-    std::vector<std::unique_ptr<Value>> dead_catch_temps_;
     // [except.uncaught]/1 — an exception is UNCAUGHT from the moment
     // its object is initialised until a handler for it is activated;
     // a rethrown exception is uncaught again. This counts exactly
@@ -2785,182 +2690,6 @@ private:
             boom("internal: virtual member function `" + std::string(f->name)
                  + "` has no slot in its class's vtable layout (#2300 T7d-1)");
         return m;
-    }
-    // #2300 T7d-1 review r1 — the subobjects of class `want` in an object
-    // of class `dyn` (the dynamic class of a host cell, whose pointer names
-    // the whole object), with their offsets in `dyn`'s layout; `path`
-    // collects, per subobject, the offsets of the subobjects on every path
-    // from the complete object down to it. A virtual base is ONE subobject
-    // at its offset in `dyn` (`RecordLayout::vbases`), however reached.
-    struct SubobjectAt {
-        const Class* cls = nullptr;
-        std::int64_t off = 0;
-        std::vector<std::int64_t> path;
-    };
-    void collect_subobjects(const Class* cls, std::int64_t off, const Class* dyn,
-                            const Class* want, std::vector<std::int64_t>& path,
-                            std::vector<SubobjectAt>& out, bool& ok) const {
-        path.push_back(off);
-        if (cls == want) {
-            SubobjectAt* hit = nullptr;
-            for (SubobjectAt& s : out)
-                if (s.off == off) hit = &s;
-            if (!hit) {
-                out.push_back(SubobjectAt{cls, off, {}});
-                hit = &out.back();
-            }
-            hit->path.insert(hit->path.end(), path.begin(), path.end());
-            path.pop_back();
-            return;
-        }
-        const ::target::RecordLayout& rl = cls->layout.record;
-        std::size_t k = 0;   // index into RecordShape::bases (no null bases)
-        for (std::size_t i = 0; ok && i < cls->bases.size(); ++i) {
-            const Class* b = cls->bases[i];
-            if (!b) continue;
-            const bool virt = i < cls->base_is_virtual.size() && cls->base_is_virtual[i];
-            std::int64_t boff = -1;
-            if (virt) {
-                for (const ::target::VirtualBaseOffset& v : dyn->layout.record.vbases)
-                    if (v.record == &b->layout.shape) boff = v.offset;
-            } else if (k < rl.base_offsets.size() && rl.base_offsets[k] >= 0) {
-                boff = off + rl.base_offsets[k];
-            }
-            ++k;
-            if (boff < 0) { ok = false; break; }
-            collect_subobjects(b, boff, dyn, want, path, out, ok);
-        }
-        path.pop_back();
-    }
-    // Is class `to` reached from class `cls` through non-virtual bases at
-    // offset 0 only (`cls` itself included) — the conversions that move no
-    // address, which base_adjust leaves as relabels?
-    static bool zero_chain(const Class* cls, const Class* to) {
-        if (!cls) return false;
-        if (cls == to) return true;
-        const ::target::RecordLayout& rl = cls->layout.record;
-        std::size_t k = 0;
-        for (std::size_t i = 0; i < cls->bases.size(); ++i) {
-            const Class* b = cls->bases[i];
-            if (!b) continue;
-            const bool virt = i < cls->base_is_virtual.size() && cls->base_is_virtual[i];
-            const bool zero = !virt && k < rl.base_offsets.size() && rl.base_offsets[k] == 0;
-            ++k;
-            if (zero && zero_chain(b, to)) return true;
-        }
-        return false;
-    }
-    // The offset of the `want` subobject a host-cell pointer's #645 anchor
-    // PROVES, -1 when it proves none. The anchor is `{offset a, class K}`:
-    // every explicit derived <-> base `Convert` — a static offset (2 / 3) or
-    // a step through a virtual base (6) — moves it and records the class it
-    // reached (`PtrMeta::obj_cls`). A MOST-DERIVED object's own position
-    // proves its class too: the place of a named class object
-    // (`named_object_class`), of a member or an array element
-    // (`prove_complete`), and a pointer or dereference whose static type is
-    // the class of the complete object its anchor stands at
-    // (`located_class`, review r4). Any other anchor (one rebuilt from a
-    // place, which cannot tell the whole cell from a base subobject the
-    // cell pointer designates) carries no class and proves nothing. What the executor does not see is a zero-offset
-    // relabel, which moves neither the address nor the subobject's offset:
-    // so the answer is the `want` subobject AT offset `a` that a chain of
-    // offset-0 non-virtual bases joins to K (up or down). Only for the
-    // complete object `cell` — the anchor's own object, or one inside it
-    // (a member, an array element: the anchor keeps the enclosing object's
-    // byte position, #645), whose offset there `locate_cell` finds by
-    // descending to it.
-    std::int64_t anchored_offset(const Class* complete, const Class* want,
-                                 const Value& ptr, const Value* cell) {
-        Value* const root = ptr.obj_root();
-        const Class* k = ptr.obj_cls();
-        if (!complete || !root || !cell || !k) return -1;   // no class proves nothing
-        std::int64_t a = ptr.obj_off();
-        if (root != cell) {
-            std::int64_t at = -1;
-            bool whole = false;
-            if (!locate_in(root, a, cell, at, whole) || !whole) return -1;
-            a -= at;
-        }
-        std::vector<SubobjectAt> cands;
-        std::vector<std::int64_t> path;
-        bool ok = true;
-        collect_subobjects(complete, 0, complete, want, path, cands, ok);
-        if (!ok) return -1;
-        std::int64_t hit = -1;
-        int n = 0;
-        for (const SubobjectAt& c : cands)
-            if (c.off == a && (zero_chain(k, want) || zero_chain(want, k))) {
-                hit = c.off;
-                ++n;
-            }
-        return n == 1 ? hit : -1;
-    }
-    // The offset in `dyn` of the `want` subobject a host-cell pointer
-    // designates (`ptr`, the whole object `cell`). A unique one is the
-    // answer; with several (a repeated base), only what the anchor proves
-    // (`anchored_offset`). An anchor of another object (taken during
-    // construction, when the dynamic class is not the complete one),
-    // several candidates, or no anchor: never guessed — it traps.
-    std::int64_t resolve_subobject(const Class* dyn, const Class* want,
-                                   const Value& ptr, const Value* cell,
-                                   const std::string& what) {
-        if (dyn == want) return 0;
-        boom("internal: resolve_subobject (" + what + " through a host-cell pointer)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-        std::vector<SubobjectAt> cands;
-        std::vector<std::int64_t> path;
-        bool ok = true;
-        collect_subobjects(dyn, 0, dyn, want, path, cands, ok);
-        if (!ok)
-            boom("internal: " + what + ": the layout of `" + std::string(dyn->name)
-                 + "` does not place its bases (#2300 T7d-1)");
-        if (cands.empty())
-            boom(what + ": a `" + std::string(dyn->name) + "` object has no `"
-                 + std::string(want->name) + "` subobject");
-        if (cands.size() == 1) return cands[0].off;
-        const Class* complete = cell && cell->type && cell->type->kind == TypeKind::Struct
-                                    ? cell->type->class_def : nullptr;
-        if (dyn == complete) {
-            const std::int64_t at = anchored_offset(complete, want, ptr, cell);
-            if (at >= 0) return at;
-        }
-        boom(what + " on a `" + std::string(dyn->name) + "` object, which has "
-             + std::to_string(cands.size()) + " `" + std::string(want->name)
-             + "` subobjects: this host-cell pointer does not say which one it "
-             "designates (it records a subobject only through its explicit base "
-             "conversions)");
-        return 0;
-    }
-    // #2300 T7d-1 review r3 — `Convert` 6, a derived -> base conversion
-    // through a virtual base, on a host-cell pointer: the anchor moves to
-    // the base's ONE subobject below the source subobject the anchor proves
-    // (the virtual base's offset in the complete object's layout), with its
-    // class. When the source subobject is not proven the anchor is dropped,
-    // never kept stale.
-    void virtual_step_anchor(Value& v, const Class* from, const Class* to) {
-        Value* const* cp = std::get_if<Value*>(&v.payload);
-        if (!cp || !*cp || !v.obj_root()) return;
-        boom("internal: virtual_step_anchor (a virtual-base conversion of a host-cell pointer)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-        Value* root = v.obj_root();
-        Value* cell = *cp;   // the whole object (a host-cell pointer names it)
-        const Class* complete = cell->type && cell->type->kind == TypeKind::Struct
-                                    ? cell->type->class_def : nullptr;
-        std::int64_t at = 0;
-        bool whole = true;
-        if (root != cell && !locate_in(root, v.obj_off(), cell, at, whole))
-            whole = false;
-        const std::int64_t fo = whole && complete && from
-                                    ? anchored_offset(complete, from, v, cell) : -1;
-        if (fo >= 0) {
-            std::vector<SubobjectAt> below;
-            std::vector<std::int64_t> path;
-            bool ok = true;
-            collect_subobjects(from, fo, complete, to, path, below, ok);
-            if (ok && below.size() == 1) {
-                v.set_anchor(root, at + below[0].off, to);
-                return;
-            }
-        }
-        v.set_anchor(nullptr, 0);
     }
     // #2300 T7d-1 — the function a call through the Virtual form of a
     // pointer to member function of class `pm_class` calls on the object
@@ -4105,7 +3834,7 @@ private:
             out = Value{};
             ExcObject* e = captured_object(args.empty() ? 0 : to_int(args[0]));
             if (!e) boom("rethrow_exception on a null exception_ptr");
-            uw_ = Unwind{Unwind::Throw, e->value, {}, e->type};
+            uw_ = Unwind{Unwind::Throw, Value{}, {}, e->type};
             unwinding_ = true;
             // #1149/#1155 — the handler this reaches gets the very
             // object `p` refers to (rather than one built from its
@@ -4311,13 +4040,8 @@ private:
                 for (auto& f : module_->functions)
                     if (f && f->name == rn) { rf = f.get(); break; }
             if (!rf || !rf->body) return true;
-            Value arg;
-            if (fr.cell) {
-                arg.payload = fr.cell;
-            } else {
-                TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
-                arg = gptr_val(pt, fr.at);
-            }
+            TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
+            Value arg = gptr_val(pt, fr.at);
             std::vector<Value> rargs;
             // A member coroutine's resume fn is a non-static method of
             // the same class, so it takes `this` ahead of `__frame`.
@@ -4326,16 +4050,11 @@ private:
             if (rf->owning_class && !rf->is_static) {
                 const std::size_t tf = coro_field(fr, coroutine_frame::kThis);
                 if (tf == static_cast<std::size_t>(-1)) return true;
-                if (fr.cell) {
-                    rargs.push_back(*coro_field_cell(fr, tf));
-                } else {
-                    rargs.push_back(gmem().load(fr.cls->fields[tf].type,
-                                                coro_field_at(fr, tf), boom_fail()));
-                }
+                rargs.push_back(gmem().load(fr.cls->fields[tf].type,
+                                            coro_field_at(fr, tf), boom_fail()));
             }
             Value fp;   // this frame, as `__cpplet_current_frame` answers it
-            if (fr.cell) fp.payload = fr.cell;
-            else fp.payload = fr.at;
+            fp.payload = fr.at;
             rargs.push_back(std::move(arg));
             Machine sub(*this, Nested{});
             sub.coro_current_frame_ = coro_current_frame_;
@@ -4372,7 +4091,7 @@ private:
                                 && m->owning_class == pft->class_def) { ueh = m; break; }
                     if (ueh && ueh->body) {
                         Value ta = coro_field_ptr(fr, pf);
-                        if (!fr.cell && !ueh->params.empty())
+                        if (!ueh->params.empty())
                             ta.type = ueh->params.front()->type;
                         Machine s2(*this, Nested{});
                         s2.run_entry(*ueh, {std::move(ta)});
@@ -4984,78 +4703,6 @@ private:
     }
 
 
-    // #626 — build/find the interned `std::type_info` cell for a type
-    // identity. `ti_cls` is the lowered std::type_info class from the
-    // TypeId node (null when <typeinfo> wasn't included — the cell is
-    // then typeless, which still supports pointer-identity compares).
-    // Field layout follows the guest class's own field list by NAME so
-    // std/typeinfo can reorder fields freely.
-    Value* typeinfo_cell(std::string_view name, const IrNode& dn) {
-        boom("internal: typeinfo_cell (a std::type_info object as a host cell, `"
-             + std::string(name) + "`)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-        std::string key(name);
-        auto it = shared_->typeinfo_cells.find(key);
-        if (it != shared_->typeinfo_cells.end()) return it->second;
-        Class* ti_cls = dn.class_ref;
-        auto cell = std::make_unique<Value>();
-        if (ti_cls) {
-            cell->type = (dn.type && dn.type->pointee)
-                             ? dn.type->pointee : nullptr;
-            // Name char block (Int8 cells + NUL), interned alongside
-            // string literals.
-            TypePtr n_field_t = nullptr;
-            for (std::size_t i = 0; i < ti_cls->fields.size(); ++i) {
-                if (ti_cls->fields[i].name == "__n") {
-                    n_field_t = ti_cls->fields[i].type;
-                    break;
-                }
-            }
-            TypePtr char_t = (n_field_t && n_field_t->kind == TypeKind::Pointer)
-                                 ? n_field_t->pointee : nullptr;
-            // #2300 T7a — the name is a static block of bytes.
-            const bool in_bytes = char_t && byte_repr(char_t);
-            GuestAddr name_at;
-            if (in_bytes) {
-                std::vector<std::uint64_t> units;
-                for (char ch : key) units.push_back(static_cast<std::uint8_t>(ch));
-                name_at = static_chars(char_t, units);
-                gmem().seal(name_at);
-            }
-            auto chars = std::make_unique<std::vector<Value>>();
-            chars->reserve(key.size() + 1);
-            for (char ch : key) {
-                chars->push_back(char_cell(tinfo(), char_t,
-                                           static_cast<std::uint8_t>(ch)));
-            }
-            Value term; term.type = char_t; term.payload = Wide::from_i64(0);
-            chars->push_back(std::move(term));
-            Value* chars_base = chars->data();
-            shared_->block_extent[chars_base] = key.size() + 1;
-            shared_->string_pool.push_back(std::move(chars));
-            ValueList fields;
-            fields.reserve(ti_cls->fields.size());
-            for (const auto& f : ti_cls->fields) {
-                Value fv; fv.type = f.type;
-                if (f.name == "__n") {
-                    if (in_bytes) fv.payload = name_at;
-                    else fv.payload = chars_base;
-                } else if (f.name == "__id") {
-                    fv.payload = Wide::from_i64(shared_->typeinfo_next_id++);
-                } else {
-                    fv.payload = Wide::from_i64(0);
-                }
-                fields.push_back(std::move(fv));
-            }
-            cell->payload = std::move(fields);
-        } else {
-            cell->payload = ValueList{};
-        }
-        Value* raw = cell.get();
-        shared_->typeinfo_pool.push_back(std::move(cell));
-        shared_->typeinfo_cells.emplace(std::move(key), raw);
-        return raw;
-    }
-
     // #2300 T7a — a string literal's array object in bytes: one static
     // block per literal node, its code units plus the NUL, each a value
     // of the element type. Interned on first use.
@@ -5154,97 +4801,6 @@ private:
         }
         Value term; term.type = char_t; term.payload = Wide::from_i64(0);
         out.push_back(std::move(term));
-    }
-
-    // [class.mi]/4 — a class with virtual bases has ONE shared copy of
-    // each, owned by the complete object; a base SUBOBJECT cell only
-    // carries a dead per-path copy. Everywhere else a pointer to such a
-    // base is the WHOLE object with the static class on the access
-    // (`Os& r = m` is `&m`), and `enter_field_slot` remaps by that pair.
-    // A base-subobject ctor/dtor used to be the exception: its prologue
-    // passes `&this->Base`, the narrowed cell, so every virtual-base
-    // access in it — and through any `this` it handed out, for the
-    // object's whole lifetime — reached the dead copy
-    // (`struct S : std::ostringstream {}` lost every insertion).
-    //
-    // #2101 — the same holds for an ordinary base: everywhere else a
-    // pointer to a base subobject (`B* pb = d`, the `this` of
-    // `d->bmethod()`) is the whole object with the static class on the
-    // access, so a base ctor/dtor that ran on the narrowed cell made
-    // a SECOND representation of one subobject — the `this` it stored
-    // compared unequal to `d`, kept B's dynamic type for good, and a
-    // base dtor could not find the `this` its ctor had registered.
-    //
-    // So a ctor/dtor entered on a base
-    // subobject of its CALLER's object runs on the caller's `this`
-    // instead, exactly when the caller's class reaches that subobject
-    // by a UNIQUE base path that lands on that very cell: the static
-    // class (`fn.owning_class`) then selects it as it does for any
-    // other base pointer. The caller is the derived ctor/dtor (its
-    // frame is live by construction); the pointer the callee gets — and
-    // any copy of it that escapes — is the ordinary whole-object
-    // pointer, valid as long as the object is. A non-virtual diamond
-    // (`D : L, R` with both `: Os`) is ambiguous by name from `D`, so
-    // there the narrowed cell is kept, as before.
-    void whole_object_this(const Class* cls, Value& this_val) const {
-        if (envs_.empty()) return;
-        const Env& caller = envs_.back();
-        Value* t = caller.this_obj;
-        auto* np = std::get_if<Value*>(&this_val.payload);
-        Value* n = np ? *np : nullptr;
-        if (!t || !n || t == n || !n->type
-            || n->type->kind != TypeKind::Struct
-            || n->type->class_def != cls || !t->type
-            || t->type->kind != TypeKind::Struct)
-            return;
-        // Cheap reject first: a ctor/dtor of a MEMBER or a local of a
-        // ctor/dtor (by far the common call) is not on a base of the
-        // caller's class, and the field walk below allocates.
-        const auto reaches_base = [cls](const auto& self,
-                                        const Class* c) -> bool {
-            if (!c) return false;
-            for (const Class* b : c->bases)
-                if (b == cls || self(self, b)) return true;
-            return false;
-        };
-        if (!reaches_base(reaches_base, t->type->class_def)) return;
-        std::vector<std::size_t> path;
-        if (!find_subobject_path(t->type->class_def,
-                                 const_cast<Class*>(cls), path)
-            || path.empty())
-            return;
-        Value* cur = t;
-        for (std::size_t step : path) {
-            auto* f = get_list_if(&cur->payload);
-            if (!f || step >= f->size()) return;
-            cur = &(*f)[step];
-        }
-        if (cur != n) return;   // the caller's path names another cell
-        boom("internal: whole_object_this (a base-subobject `this` of a host cell)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-        TypePtr ty = this_val.type;
-        this_val = caller.this_ptr;
-        this_val.type = ty;
-    }
-    // [class.cdtor]/4 — while a constructor or destructor of class C runs
-    // on an object, a virtual call on that object resolves as if C were
-    // its most-derived class. With the whole-object `this` above the
-    // cell's own type names the complete class, so the innermost live
-    // ctor/dtor frame on the same object decides.
-    //
-    // THE one answer to "what is the dynamic class of this object" —
-    // virtual dispatch, the member-pointer call's re-resolve,
-    // `typeid` ([class.cdtor]/5) and `dynamic_cast` ([class.cdtor]/6)
-    // all ask it (#1052: one predicate per question). Null when `obj`
-    // is not a class object.
-    Class* dynamic_class_of(Value* obj) const {
-        if (!obj || !obj->type || obj->type->kind != TypeKind::Struct)
-            return nullptr;
-        throw std::runtime_error("cps-interp: internal: dynamic_class_of a host cell of type "
-                                 + render_type_or_unknown(obj->type) + " " " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-        for (auto it = envs_.rbegin(); it != envs_.rend(); ++it)
-            if (it->this_obj == obj && it->this_cls)
-                return const_cast<Class*>(it->this_cls);
-        return obj->type->class_def;
     }
 
     // `most_derived` mirrors the callsite's `IrNode::ctor_subobject_call`
@@ -5358,22 +4914,9 @@ private:
             else
                 e.vars[fn.most_derived_local] = std::move(md);
         }
-        // #2101 — EVERY class's ctor/dtor, not only a vbase-bearing
-        // one's: a base-subobject ctor that ran on the narrowed cell
-        // handed out a second representation of "pointer to the B
-        // subobject" (`B() : self_b(this)` != `d` converted to `B*`,
-        // and a virtual call through it ran `B::vf` for the object's
-        // whole life). The frame must record its `this` for the same
-        // reason: it is the CALLER the next base ctor/dtor rewrites by.
         if ((fn.is_constructor || fn.is_destructor) && fn.owning_class
             && !fn.params.empty() && fn.params[0]) {
             Value& tv = e.vars[fn.params[0].get()];
-            whole_object_this(fn.owning_class, tv);
-            if (auto* t = std::get_if<Value*>(&tv.payload); t && *t) {
-                e.this_ptr = tv;
-                e.this_obj = *t;
-                e.this_cls = fn.owning_class;
-            }
             // #2300 T7d-3 review r1 — the COMPLETE-object destructor of a
             // class with virtual bases (any call but a base-subobject one)
             // destroys the virtual bases where a complete object of its
@@ -7158,7 +6701,7 @@ private:
         Value v;
         v.type = t;
         v.payload = p.slot;
-        v.set_anchor(anchor_root(p), anchor_off(p), p.cls);
+        v.set_anchor(anchor_root(p), anchor_off(p));
         return v;
     }
     // Element `k` of the array a pointer points into, as a value of
@@ -7640,8 +7183,8 @@ private:
                    " implementation): refused (#2300 T7d-4, Q9)");
         if (v.type || v.payload.index() != 0)
             boom("internal: an exception object of type " + render_type_or_unknown(dyn_t)
-                 + " held as a host cell" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-        o->value = cells_of(v);
+                 + " with no bytes (no exception object is a host cell since #2300 T7d-4;"
+                   " report the program)");
         return o;
     }
     static void exc_addref(ExcObject* o) { if (o) ++o->refs; }
@@ -7654,16 +7197,7 @@ private:
             destroy_bytes(o->at, o->type);
             gmem().release(o->at);
             o->at = GuestAddr{};
-        } else {
-            run_complete_destruction(&o->value, o->type);
         }
-        // #2300 T7c review r3 — the handler temporaries' lifetime ended
-        // with the object's: indeterminate (a read traps), kept alive.
-        for (auto& t : o->converted) {
-            t->set_indeterminate(true);
-            dead_catch_temps_.push_back(std::move(t));
-        }
-        o->converted.clear();
         // #1156 — and the `exception_ptr` handle slot, if the object
         // ever had one, goes back to the free list HERE: this is the
         // one moment at which nothing can name the object any more.
@@ -8012,11 +7546,6 @@ private:
                 case Ctrl::ExecStmt: exec_stmt(*c.node); break;
 
                 case Ctrl::KConvert:
-                    // #2300 T7d-1 review r4 — a cell pointer whose static
-                    // type names the complete object it stands at proves
-                    // that object's class before any conversion (a
-                    // relabel included) leaves the type behind.
-                    if (c.aux) prove_pointer(reg_, c.aux->type);
                     if (c.idx == 6) {
                         const auto cls_of = [](TypePtr t) -> const Class* {
                             while (t && (t->kind == TypeKind::Pointer
@@ -8035,11 +7564,7 @@ private:
                             reg_.type = c.type;
                             break;
                         }
-                        // #2300 T7d-1 review r3 — a host cell's pointer keeps
-                        // naming the whole object; its anchor follows
-                        // (`virtual_step_anchor`).
-                        virtual_step_anchor(reg_, cls_of(c.aux ? c.aux->type : nullptr),
-                                            cls_of(c.type));
+                        refuse_host_cell(reg_, "a conversion to a virtual base");
                         reg_.type = c.type;
                         break;
                     }
@@ -8049,8 +7574,7 @@ private:
                         // subobject's offset (checked against its
                         // allocation: a base -> derived cast of a pointer
                         // that names no such base leaves it); a null
-                        // pointer stays null; a host-cell pointer is
-                        // relabelled (cells keep the lazy remap).
+                        // pointer stays null.
                         const std::int64_t d = c.idx == 2
                             ? static_cast<std::int64_t>(c.base_idx)
                             : -static_cast<std::int64_t>(c.base_idx);
@@ -8069,26 +7593,8 @@ private:
                             gmem().check_arith(a, d, 1, "derived-to-base conversion", fail);
                             a.addr = wrap_addr(a.addr + static_cast<std::uint64_t>(d));
                             reg_.payload = a;
-                        } else if (Value* const* cp = std::get_if<Value*>(&reg_.payload);
-                                   cp && *cp && reg_.obj_root()) {
-                            // #2300 T7d-1 review r1 — a host-cell pointer
-                            // keeps naming the whole object; its #645 anchor
-                            // records WHICH subobject it reached, so the
-                            // subobject of a repeated base it designates
-                            // stays known (`resolve_subobject`).
-                            TypePtr to = c.type;
-                            while (to && (to->kind == TypeKind::Pointer
-                                          || to->kind == TypeKind::Reference))
-                                to = to->pointee;
-                            // The class is proven only if the source's was:
-                            // an anchor rebuilt from a place (no class) may
-                            // name the whole cell where the pointer named a
-                            // base subobject, and `off + d` from it is no
-                            // position at all.
-                            reg_.set_anchor(reg_.obj_root(), reg_.obj_off() + d,
-                                            reg_.obj_cls() && to
-                                                    && to->kind == TypeKind::Struct
-                                                ? to->class_def : nullptr);
+                        } else {
+                            refuse_host_cell(reg_, "a derived <-> base conversion");
                         }
                         reg_.type = c.type;
                         break;
@@ -8348,7 +7854,6 @@ private:
                              " data value (#2300 T7d-4; report the program)");
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
-                    refuse_char_view_of_cell(reg_, *p, fail);   // #2300 T7c
                     reg_ = **p; break;
                 }
                 case Ctrl::KFieldBase:
@@ -8491,11 +7996,6 @@ private:
                             reg_place_.root = anchor_root(base_pl);
                             reg_place_.off = anchor_off(base_pl) + idx * es;
                         }
-                        // #2300 T7d-1 review r4 — an element is a
-                        // most-derived object: of a dynamic class type,
-                        // the anchor proves its class (`prove_complete`).
-                        if (!past_end && at && at->kind == TypeKind::Array)
-                            prove_complete(reg_place_, at->array.elem);
                     } else {
                         auto* tgt = std::get_if<Value*>(&reg_.payload);
                         if (!tgt || !*tgt) boom("Subscript on null pointer");
@@ -8504,11 +8004,9 @@ private:
                         // buffer into unrelated interpreter state.
                         check_ptr_bounds(reg_, *tgt, idx, "Subscript", fail);
                         reg_place_ = place_at(*tgt + idx, reg_);
-                        if (idx != 0) reg_place_.cls = nullptr;   // another element
                         const std::int64_t es = ptr_elem_bytes(module_->target, reg_.type);
                         if (reg_place_.root && es > 0) reg_place_.off += idx * es;
                         else reg_place_ = Place{*tgt + idx, nullptr, 0};
-                        prove_deref_place(reg_place_, pointee_of(reg_.type));
                     }
                     break;
                 }
@@ -8578,7 +8076,6 @@ private:
                     }
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
-                    refuse_char_view_of_cell(reg_, *p, fail);   // #2300 T7c
                     // An array and its first element have the same
                     // address, but distinct interpreter cells. Casting
                     // the decayed element pointer back to that array
@@ -8593,7 +8090,6 @@ private:
                         }
                     }
                     reg_place_ = place_at(*p, reg_);
-                    prove_deref_place(reg_place_, c.type);
                     break;
                 }
                 case Ctrl::KReadPlace:
@@ -10225,7 +9721,6 @@ private:
                     if (!exc_rec) exc_rec = new_exception_object(
                             uw_.value, uw_.thrown_type);
                     uw_.exc = nullptr;
-                    Value* exc_obj = &exc_rec->value;
                     if (cc->var_ref && exc_rec->at.addr != 0) {
                         // #2300 T7c-2c review r1 F2 — the object is in
                         // bytes: a reference handler binds it (its base
@@ -10301,69 +9796,9 @@ private:
                         if (!by_ref && hb && hc && hc->kind == TypeKind::Struct)
                             handler_object = bp;
                     } else if (cc->var_ref) {
-                        if (by_ref) {
-                            Value* bound = exc_obj;
-                            // `catch (B* const& e)` of a thrown `C*`: the
-                            // reference binds a converted `B*`.
-                            TypePtr hp = pointee_of(cc->var_ref->type);
-                            const Class* tc = pointee_class_of(uw_.thrown_type);
-                            const Class* hc = hp && hp->kind == TypeKind::Pointer
-                                                  ? pointee_class_of(hp) : nullptr;
-                            if (tc && hc && tc != hc && up_path(tc, hc).found) {
-                                Value conv = *exc_obj;
-                                if (auto* g = std::get_if<GuestAddr>(&conv.payload)) {
-                                    GuestAddr a = *g;
-                                    handler_upcast(a, tc, hc);
-                                    conv.payload = a;
-                                }
-                                conv.type = hp;
-                                exc_rec->converted.push_back(
-                                    std::make_unique<Value>(std::move(conv)));
-                                bound = exc_rec->converted.back().get();
-                            }
-                            Value rv; rv.type = cc->var_ref->type;
-                            rv.payload = bound;
-                            envs_.back().vars[cc->var_ref] = std::move(rv);
-                        } else {
-                            Value sliced = *exc_obj;
-                            Class* derived = (uw_.thrown_type
-                                && uw_.thrown_type->kind == TypeKind::Struct)
-                                    ? uw_.thrown_type->class_def : nullptr;
-                            Class* base = cc->class_ref;
-                            if (derived && base && derived != base) {
-                                std::vector<std::size_t> path;
-                                if (find_subobject_path(derived, base, path)) {
-                                    Value* cur = &sliced; bool ok = true;
-                                    for (auto idx : path) {
-                                        auto* f = get_list_if(&cur->payload);
-                                        if (!f || idx >= f->size()) { ok = false; break; }
-                                        cur = &(*f)[idx];
-                                    }
-                                    if (ok) { Value sc = *cur; sliced = std::move(sc); }
-                                }
-                            }
-                            // #2300 T7c — [except.handle]/3: a handler of
-                            // type `B*` catches a thrown `D*` through the
-                            // derived-to-base POINTER conversion, which
-                            // moves the address by the base's offset (a
-                            // run-time conversion: no IR site to adjust).
-                            {
-                                const Class* tc = pointee_class_of(uw_.thrown_type);
-                                const Class* hc = pointee_class_of(cc->var_ref->type);
-                                if (tc && hc && tc != hc && up_path(tc, hc).found) {
-                                    if (auto* g = std::get_if<GuestAddr>(&sliced.payload)) {
-                                        GuestAddr a = *g;
-                                        handler_upcast(a, tc, hc);
-                                        sliced.payload = a;
-                                    }
-                                    sliced.type = cc->var_ref->type;
-                                }
-                            }
-                            if (Place bp; var_bytes(cc->var_ref, bp))   // #2300 T7b
-                                store_var_bytes(bp, std::move(sliced));
-                            else
-                                envs_.back().vars[cc->var_ref] = std::move(sliced);
-                        }
+                        boom("internal: a handler binding an exception object with no"
+                             " bytes (no exception object is a host cell since #2300"
+                             " T7d-4; report the program)");
                     }
                     active_exceptions_.push_back(exc_rec);
                     unwinding_ = false;
@@ -10869,10 +10304,7 @@ private:
         if (!parent) boom("FieldAccess on null place" + loc_suffix(fn));
         // #645 — the subobject's byte position is the
         // parent's plus the field's offset in the parent's
-        // layout. `sub_place` walks it one step at a time
-        // so the runtime-remap path below (which may
-        // descend several base subobjects) accumulates the
-        // same way the direct path does.
+        // layout.
         const Place parent_pl = reg_place_;
         auto sub_place = [this](const Place& base, std::size_t idx,
                                 Value* cell) {
@@ -10899,81 +10331,18 @@ private:
                  + loc_suffix(fn));
         }
         
+        // #2300 T7d-4 — a host-side class value is a REGISTER list of its
+        // own class (T7e's): the runtime remap of a member reached through
+        // a base of a host-cell object (#632's shared virtual base, the
+        // whole-object `this`) went with the cells.
         Class* stat = fn.class_ref;
         Class* dyn = (parent->type
                       && parent->type->kind == TypeKind::Struct)
                          ? parent->type->class_def : nullptr;
-        if (stat && dyn && stat != dyn
-            && index < stat->fields.size()) {
-            Class* origin = (index < stat->field_origin.size())
-                                ? stat->field_origin[index]
-                                : nullptr;
-            std::vector<std::size_t> path; bool ok = false;
-            // A virtual base subobject is SHARED: however
-            // many paths reach it, the complete object owns
-            // exactly ONE ([class.mi]/1). Every class along
-            // a path still carries its own vbase slot, so
-            // routing `stat`'s slot through `stat`'s own
-            // subobject would land on a per-path copy —
-            // `L::setx` and `R::getx` in a `D : L, R` with
-            // `virtual V` would then touch different `V`s.
-            // Go straight to the vbase slot the most-derived
-            // class owns instead; `find_subobject_path`
-            // already skips nested vbase slots, so it finds
-            // exactly that one (#632).
-            const bool shared_vbase =
-                origin && is_vbase_slot(stat, index)
-                && has_vbase(dyn, origin);
-            if (shared_vbase) {
-                ok = find_subobject_path(dyn, origin, path);
-            } else {
-                // Preferred route: walk down to the static
-                // class's own subobject and index THERE —
-                // `field_index` indexes `stat`'s flattened
-                // layout, and a derived class may shadow the
-                // field name, so a name lookup starting at
-                // `dyn` would pick the derived member.
-                ok = find_subobject_path(dyn, stat, path);
-                if (ok) path.push_back(index);
-                else if (origin == stat)
-                    ok = find_field_path(
-                        dyn, stat->fields[index].name,
-                        path);
-                else if (origin)
-                    ok = find_subobject_path(dyn, origin, path);
-            }
-            if (ok) {
-                Place cur_pl = parent_pl;
-                for (std::size_t step : path) {
-                    auto* f = get_list_if(
-                        &cur_pl.slot->payload);
-                    if (!f || step >= f->size())
-                        // `step` indexes a SUBOBJECT PATH, not
-                        // `stat`'s flattened field list, so it gets no
-                        // field name — only the shape it landed on.
-                        boom("FieldAccess: runtime path out of range"
-                             " at step #" + std::to_string(step)
-                             + value_shape(f ? f->size() : 0,
-                                           cur_pl.slot)
-                             + loc_suffix(fn));
-                    cur_pl = sub_place(cur_pl, step, &(*f)[step]);
-                }
-                Value* cur = cur_pl.slot;
-                if (fn.type && fn.type->kind == TypeKind::Reference) {
-                    auto* t = std::get_if<Value*>(&cur->payload);
-                    // Bound ref → deref; unbound (first
-                    // write at mem-init) → slot itself.
-                    if (t && *t) reg_place_ = place_at(*t, *cur);
-                    else if (is_gptr(*cur))   // #2300 T7a
-                        place_of_ptr(*cur, pointee_of(fn.type), reg_place_);
-                    else reg_place_ = cur_pl;
-                } else {
-                    reg_place_ = cur_pl;
-                    root_member_object(fn, index);
-                }
-                return;
-            }
-        }
+        if (stat && dyn && stat != dyn)
+            boom("internal: a member of `" + std::string(stat->name)
+                 + "` read from a register value of class `" + std::string(dyn->name)
+                 + "` (no class object is a host cell since #2300 T7d-4)" + loc_suffix(fn));
         if (index >= fields->size())
             boom("FieldAccess index out of range"
                  + field_ident(fn, index)
@@ -10994,22 +10363,8 @@ private:
             else reg_place_ = slot_pl;
         } else {
             reg_place_ = slot_pl;
-            root_member_object(fn, index);
         }
         return;
-    }
-    // #2300 T7d-1 review r4 — a MEMBER (not a base subobject) is a
-    // most-derived object of its declared type: of a dynamic class type,
-    // the anchor proves its class (`prove_complete`).
-    void root_member_object(const IrNode& fn, std::size_t index) {
-        const Class* stat = fn.class_ref;
-        if (!stat || index >= stat->fields.size()) return;
-        TypePtr ft = stat->fields[index].type;
-        if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) return;
-        const Class* origin = index < stat->field_origin.size() ? stat->field_origin[index]
-                                                               : nullptr;
-        if (origin && origin != stat && ft->class_def == origin) return;   // a base slot
-        prove_complete(reg_place_, ft);
     }
 
     // #2300 T7d-3 — a constructor / destructor entered on a BASE subobject
@@ -11130,7 +10485,7 @@ private:
             if (active_exceptions_.empty())
                 boom("`throw;` outside an active exception handler");
             ExcObject* o = active_exceptions_.back();
-            uw_ = Unwind{Unwind::Throw, o ? o->value : Value{}, {},
+            uw_ = Unwind{Unwind::Throw, Value{}, {},
                          o ? o->type : nullptr};
             // #1155 — [except.throw]/8: `throw;` re-raises THE
             // exception object, not a copy of its bits, so the whole
@@ -12073,131 +11428,6 @@ private:
         }
     }
 
-    // #2300 T7d-1 review r4 — the place of a NAMED object of class type (a
-    // variable or a global, not a reference) is its complete object: the
-    // class its #645 anchor proves (`Place::cls`), whatever expression then
-    // takes its address — `&v`, a reference binding, a cast's synthetic
-    // `AddrOf`, `*&v`, a member call's object. Null for any other type.
-    static const Class* named_object_class(const Value* slot, TypePtr declared) {
-        if (!slot || !declared || declared->kind != TypeKind::Struct || !declared->class_def
-            || !slot->type || slot->type->kind != TypeKind::Struct
-            || slot->type->class_def != declared->class_def)
-            return nullptr;
-        return declared->class_def;
-    }
-    // #2300 T7d-1 review r4 — the place `pl` designates a MOST-DERIVED
-    // object of type `declared` (a named object, a member, an array
-    // element): when that is a class with a vtable and the place's anchor
-    // stands at the object's own position, the anchor proves its class
-    // (`Place::cls`, what `anchored_offset` requires). An unanchored place
-    // anchors at its own cell (it had no byte position to keep). Only
-    // dynamic classes: the proof serves only `resolve_subobject`.
-    void prove_complete(Place& pl, TypePtr declared) const {
-        if (pl.bytes || pl.one_past || !declared || declared->kind != TypeKind::Struct)
-            return;
-        const Class* c = declared->class_def;
-        if (!c || !c->layout.record.valid || c->layout.record.vptr_offset < 0) return;
-        if (!named_object_class(pl.slot, declared)) return;
-        if (!pl.root) {
-            pl.root = pl.slot;
-            pl.off = 0;
-        }
-        pl.cls = c;
-    }
-    // #2300 T7d-1 review r4 — the byte offset (`at`) of the host cell `x`
-    // in the complete object `root`, found by descending root's cells
-    // along those that contain root's byte `off` (an array's element by
-    // index, a class's fields by their target-layout ranges; a virtual
-    // base slot, which has no static offset, is not entered). `complete`:
-    // x is a most-derived object there — root itself, an array element,
-    // or a member that is not a base subobject. False when the descent
-    // does not reach x.
-    // The descent from an anchor's root: an allocation's base cell
-    // (`new T[n]`, `ptr_val`) anchors the whole block, a run of `n`
-    // elements of its type, so a byte offset past the first element
-    // names a later one.
-    bool locate_in(const Value* root, std::int64_t off, const Value* x,
-                   std::int64_t& at, bool& complete) const {
-        auto it = shared_->block_extent.find(const_cast<Value*>(root));
-        if (it != shared_->block_extent.end() && it->second > 1 && root->type
-            && off >= 0) {
-            const std::int64_t es = type_byte_size(module_->target, root->type);
-            if (es <= 0) return false;
-            const std::int64_t i = off / es;
-            if (static_cast<std::size_t>(i) >= it->second) return false;
-            return locate_cell(root + i, i * es, off, x, true, at, complete);
-        }
-        return locate_cell(root, 0, off, x, true, at, complete);
-    }
-    bool locate_cell(const Value* v, std::int64_t base, std::int64_t off,
-                     const Value* x, bool complete_here, std::int64_t& at,
-                     bool& complete, int depth = 0) const {
-        if (v == x) {
-            at = base;
-            complete = complete_here;
-            return true;
-        }
-        const ValueList* l = get_list_if(&v->payload);
-        if (!l || !v->type || depth > 64 || off < base) return false;
-        const ::target::Target& tg = module_->target;
-        if (v->type->kind == TypeKind::Array) {
-            const std::int64_t es = type_byte_size(tg, v->type->array.elem);
-            if (es <= 0) return false;
-            const std::int64_t i = (off - base) / es;
-            if (i < 0 || static_cast<std::size_t>(i) >= l->size()) return false;
-            return locate_cell(&(*l)[static_cast<std::size_t>(i)], base + i * es, off, x,
-                               true, at, complete, depth + 1);
-        }
-        const Class* cls = v->type->kind == TypeKind::Struct ? v->type->class_def : nullptr;
-        if (!cls) return false;
-        for (std::size_t i = 0; i < l->size() && i < cls->fields.size(); ++i) {
-            const std::int64_t fo = field_byte_offset(tg, cls, i);
-            if (fo < 0) continue;
-            TypePtr ft = cls->fields[i].type;
-            const std::int64_t sz = type_byte_size(tg, ft);
-            const Value* f = &(*l)[i];
-            if (f != x && (sz <= 0 || off >= base + fo + sz || off < base + fo)) continue;
-            const Class* origin = i < cls->field_origin.size() ? cls->field_origin[i] : nullptr;
-            const bool member = !(origin && origin != cls && ft && ft->kind == TypeKind::Struct
-                                  && ft->class_def == origin);
-            if (locate_cell(f, base + fo, off, x, member, at, complete, depth + 1)) return true;
-        }
-        return false;
-    }
-    // #2300 T7d-1 review r4 — the class an anchor `{root, off}` proves for
-    // the host cell `cell` reached through a static type `t` (a class, or
-    // a pointer / reference to one): when the cell is a dynamic-class
-    // object of exactly that class and the anchor stands at its position
-    // as a most-derived object (`locate_cell`). The static type decides
-    // it: a `C` lvalue of a complete `C` object is that object, never one
-    // of its bases. Null otherwise.
-    const Class* located_class(Value* root, std::int64_t off, const Value* cell,
-                               TypePtr t) const {
-        while (t && (t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference))
-            t = t->pointee;
-        if (!root || !cell || !t || t->kind != TypeKind::Struct) return nullptr;
-        const Class* c = t->class_def;
-        if (!c || !c->layout.record.valid || c->layout.record.vptr_offset < 0) return nullptr;
-        if (!named_object_class(cell, t)) return nullptr;
-        std::int64_t at = -1;
-        bool complete = false;
-        if (locate_in(root, off, cell, at, complete) && complete && at == off)
-            return c;
-        return nullptr;
-    }
-    // The place of a dereference (`*p`, `p->`, `p[i]`) with pointee `t`.
-    void prove_deref_place(Place& pl, TypePtr t) const {
-        if (pl.cls || pl.bytes || pl.one_past) return;
-        pl.cls = located_class(pl.root, pl.off, pl.slot, t);
-    }
-    // A cell pointer VALUE of static type `t`, before an explicit
-    // derived <-> base `Convert` moves its anchor.
-    void prove_pointer(Value& v, TypePtr t) const {
-        Value* const* cp = std::get_if<Value*>(&v.payload);
-        if (!cp || !*cp || v.obj_cls() || !v.obj_root()) return;
-        if (const Class* c = located_class(v.obj_root(), v.obj_off(), *cp, t))
-            v.set_anchor(v.obj_root(), v.obj_off(), c);
-    }
     void eval_place(const IrNode& n) {
         switch (n.kind) {
             case IrKind::VarRef: {
@@ -12235,7 +11465,6 @@ private:
                     }
                 }
                 reg_place_ = Place{slot, slot, 0};
-                reg_place_.cls = named_object_class(slot, n.var_ref->type);
                 return;
             }
             case IrKind::GlobalRef: {
@@ -12253,7 +11482,6 @@ private:
                     reg_place_ = place_at(*tgt, *g); return;
                 }
                 reg_place_ = Place{g, g, 0};
-                reg_place_.cls = named_object_class(g, n.global_ref->type);
                 return;
             }
             case IrKind::StringConst: {
