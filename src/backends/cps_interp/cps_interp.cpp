@@ -8659,6 +8659,15 @@ private:
                         reg_ = load_from(pl, nullptr);
                         break;
                     }
+                    // #2300 T7d-4 — `*fp` read as a value: the function
+                    // lvalue decays back to the function (`load_from`).
+                    if (auto* f = std::get_if<Function*>(&reg_.payload)) {
+                        Place fpl;
+                        if (!*f || !place_of_ptr(reg_, pointee_of(reg_.type), fpl))
+                            boom("null pointer deref");
+                        reg_ = load_from(fpl, nullptr);
+                        break;
+                    }
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
                     refuse_char_view_of_cell(reg_, *p, fail);   // #2300 T7c
@@ -8880,6 +8889,13 @@ private:
                 case Ctrl::KDerefPlace: {
                     if (is_gptr(reg_)) {   // #2300 T7a
                         place_of_ptr(reg_, c.type, reg_place_);
+                        break;
+                    }
+                    // #2300 T7d-4 — `*fp`: the function lvalue (its place
+                    // is its code address, `function_place`).
+                    if (auto* f = std::get_if<Function*>(&reg_.payload)) {
+                        if (!*f || !place_of_ptr(reg_, pointee_of(reg_.type), reg_place_))
+                            boom("null pointer deref");
                         break;
                     }
                     auto* p = std::get_if<Value*>(&reg_.payload);

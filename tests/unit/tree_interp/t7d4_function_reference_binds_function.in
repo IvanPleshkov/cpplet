@@ -5,7 +5,7 @@
 // one) built as a host cell, bind `pred` to that cell, and store a cell
 // proxy where the closure captured `&pred`; the bytes of a reference
 // member were that cell's host address, not the function's.
-// Checks 50-57; 42 = all passed.
+// Checks 50-59; 42 = all passed.
 #include <cstring>
 
 bool is_one_f(int x) { return x == 1; }
@@ -19,6 +19,13 @@ int fwd(int (&f)(int, int, int)) { return h(f); }
 bool (&pick())(int) { return is_one_f; }
 bool (&gr)(int) = is_one_f;
 struct Holder { bool (&f)(int); };
+using P = bool (*)(int);
+struct PtrBox {                          // `const P&` from a function lvalue
+    P p;
+    PtrBox(const P& a) : p(a) {}
+};
+template<class F> PtrBox box(F&& fn) { return PtrBox(fn); }
+template<class F> bool call_fwd(F&& fn) { return (*static_cast<F&&>(fn))(1); }
 
 int main() {
     if (!g(is_one_f)) return 50;
@@ -37,5 +44,9 @@ int main() {
     if (q != &is_one_f || !q(1)) return 56;
     bool (&back)(int) = *q;
     if (&back != &is_one_f) return 57;
+    // The function-to-pointer conversion binds a temporary pointer; a
+    // dereferenced function pointer is the function again ([expr.unary.op]/1).
+    if (box(is_one_f).p != &is_one_f || !call_fwd(is_one_f)) return 58;
+    if (!(**q)(1)) return 59;
     return 42;
 }

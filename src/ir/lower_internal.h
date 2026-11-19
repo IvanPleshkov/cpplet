@@ -4469,6 +4469,27 @@ private:
             return bind_ref(decay_array_to_pointer(std::move(expr)),
                             ref_type, src, how);
         }
+        // #2300 T7d-4 — a reference to a POINTER to function from a
+        // function lvalue (`const P& a = fn` with `F& fn`): the function-
+        // to-pointer conversion ([conv.func]) yields a prvalue, so the
+        // reference binds a materialised temporary holding the code
+        // address ([dcl.init.ref]/5.4.2) — never the function itself,
+        // which is no pointer object.
+        if (how == RefBind::Initialise && ref_type
+            && ref_type->kind == TypeKind::Reference && ref_type->pointee
+            && ref_type->pointee->kind == TypeKind::Pointer
+            && ref_type->pointee->pointee
+            && ref_type->pointee->pointee->kind == TypeKind::Function
+            && source_type && source_type->kind == TypeKind::Function) {
+            IrNodePtr rv = to_rvalue(std::move(expr));
+            if (rv) rv->type = ref_type->pointee;
+            auto mat = make_materialize(std::move(rv), ref_type->pointee, src);
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ref_type;
+            addr->children.push_back(std::move(mat));
+            return addr;
+        }
         // #2300 T7d-4 — a reference to FUNCTION binds the function itself
         // ([dcl.init.ref]/5.1: a function lvalue): its value is the
         // function's code address, as a pointer to it is. The prvalue
