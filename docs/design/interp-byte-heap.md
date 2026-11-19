@@ -4243,6 +4243,62 @@ temporary_after_handler_diagnosed; M13 `array<T, 0>` — std/array/zero_
 size; M14 `this` a prvalue — t7d4_this_binds_a_temporary; M15 Q9's
 refusal — t7d4_class_without_layout_refused_diagnosed. All killed.
 
+**T7d-4 review round 1 (2026-11-19).** The review
+(`run/local/2300-t7d4-review/notes.md`) found the stage-0 census blind to
+three cell producers and one half-measure; all are fixed at their root:
+
+- *B1 — a `this` NSDMI of a member left to its default.* `Out{6}`, whose
+  member `In in` has `const In* self = this`, built `in` through
+  `build_struct_fields_m` with `this` bound to its register list — the
+  host cell stage 0d removed only for the aggregate's OWN initializers.
+  `result_lend::default_init_names_this` (transitive over members without
+  an initializer and bases) now sends such a member, base or array element
+  to the aggregate's bytes: `assemble_construct` default-initialises it
+  there (`default_in_bytes`, the array arm likewise), and `has_producer`
+  counts it, so `new Out{6}` / `new Out(6)` / an array list are lent their
+  destination. `build_struct_fields_m` never binds `this` any more; a class
+  that needs it reaching there is an internal error, unreachable by
+  construction (`t7d4r1_nsdmi_this_member_left_to_default`).
+- *B2 — Q9 at every creation.* An aggregate, a value-initialisation and a
+  closure's captures of a class with no layout (`int a[0]`, a `__float128`
+  member) were assembled as host cells by `assemble_construct`; it now
+  refuses them first (`refuse_if_no_layout`; four `t7d4r1_q9_*_refused_
+  diagnosed` tests). With every creation site refusing, no class object can
+  be a host cell, so `cells_of` is ARMED for class images (an internal
+  error) and its non-byte callers in `assemble_construct` are gone; the
+  one decoding left is a register value's, `register_list_of` (the
+  reflection dispatcher's by-value argument, T7e's). `decode_cells` is
+  reached only from those two; `encode_cells` encodes REGISTER lists into
+  bytes (an aggregate's `ValueList`, the value-initialisation image) and
+  stays until T7e. The untyped-value producer the class census did not see
+  — `std::aligned_storage<16>::type` — was #2452's remaining half, a valid
+  program, so it is fixed rather than refused: `sizeof` / `alignof` of a
+  class as a template argument or a parameter's default folds through the
+  AST layout authority (`ast_sizeof_query`, the one record engine;
+  `fold_template_arg_constants(Node&, SymbolTable&)`; a non-dependent
+  default only that authority folds is folded where it is declared):
+  `t7d4r1_sizeof_class_template_argument`.
+- *B3 — `this` a prvalue in all forms.* Stage 0c matched the parameter's
+  name in `bind_ref`; a lambda's `this` (`this->__this`) still bound the
+  captured member. `this` is now a prvalue where it is produced: a READ of
+  the hidden parameter (`lower_expr`; methods, NSDMIs, coroutines) and
+  `+this->__this` in a lambda (`[expr.unary.op]/7`, typed by `infer_type`):
+  `t7d4r1_this_is_a_prvalue_everywhere`.
+- *Should-fix.* S1: the stage-0d `KDeref` `Function*` arm is reached by no
+  shape (`t7d4r1_deref_function_pointer_shapes` pins the candidates) — an
+  internal error now. S2: a `catch (B* const& e)` temporary dies with the
+  handler, not the exception object (`KPopException`;
+  `t7d4r1_ub_catch_cref_temporary_outlives_handler_diagnosed`). S3: a
+  program's `__cpp_contracts_invoke` of another shape, an untyped thrown
+  operand and a thrown scalar with no byte form are refusals, not
+  "internal" (`t7d4r1_contract_handler_wrong_shape_diagnosed`; the untyped
+  throw has no single golden across plain and STRICT, which rejects it
+  earlier). S4: the handler's strings are cached per text
+  (`t7d4r1_contract_violation_texts_reused`).
+- *Census, gates, mutants:* `run/local/2300-t7d4/r1/` (CENSUS-R1, GATES-R1,
+  MUTANTS-R1 below). Filed: #2487 (`(***f)(1)` is not parsed); commented
+  on #2393 (`D d{{}, 3}` with a `this` NSDMI in the base).
+
 *Still to do* (`run/local/2300-t7d4/NOTES.md` has the inventory): stage 2,
 the deletion of everything stage 1 armed (overlays and `OverlayAccess`,
 cell proxies and their provenance record kind, `flatten`, `cell_target`'s
