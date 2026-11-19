@@ -1,17 +1,12 @@
-// #2300 T7d-2b — the byte twin of heap_delete_recycles_block,
-// heap_free_size_class_reuse and t7b_cell_proxy_release (which now pin the
-// CELL heap and cell proxies with a virtual-base class): a polymorphic
-// object is bytes in the byte heap. Deleting through a base with a virtual
+// #2300 T7d-2b — a polymorphic object is bytes in the byte heap. Deleting through a base with a virtual
 // destructor runs every destructor once and releases the allocation (the
 // most-derived address, at offset-to-top from the operand); `delete[]` of a
 // polymorphic array reads its cookie and destroys every element in reverse;
-// a pointer to a polymorphic object stored into bytes is an address that
-// owns NO cell-proxy entry (the proxy census does not move).
-// cpplet-only (the census intrinsic). 42 = ran to the end and passed;
-// 50+ numbers the failing check.
+// a pointer to a polymorphic object stored into bytes and memcpy'd is the
+// object's address (#2300 T7d-4: the cell-proxy census this test once read
+// is gone with the cell proxies). 42 = ran to the end and passed; 50+
+// numbers the failing check.
 #include <cstring>
-
-extern "C" unsigned long __cpplet_debug_cell_proxies();
 
 static int order[8], n_order = 0, dtors = 0;
 struct B { virtual ~B() { ++dtors; } int v = 0; };
@@ -31,13 +26,12 @@ int main() {
     delete[] arr;                             // the cookie: three, in reverse
     if (dtors != 3 * 111) return 51;
     if (n_order != 3 || order[0] != 3 || order[1] != 2 || order[2] != 1) return 52;
-    const unsigned long before = __cpplet_debug_cell_proxies();
     D d(7);
     B* keep[4];
     for (int i = 0; i < 4; ++i) keep[i] = &d;   // pointers to a byte object, in bytes
     B** heap = new B*[2];
     std::memcpy(heap, keep, 2 * sizeof(B*));
-    if (__cpplet_debug_cell_proxies() != before) return 53;   // no proxy entries
+    if (heap[0] != &d || heap[1] != keep[3]) return 53;      // the address itself
     int t = static_cast<D*>(heap[1])->tag;
     delete[] heap;
     return t == 7 ? 42 : 54;

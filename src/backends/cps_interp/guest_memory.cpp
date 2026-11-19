@@ -190,7 +190,8 @@ bool GuestMemory::byte_repr(const ::target::Target& tg, TypePtr t) {
     if (t && t->kind == TypeKind::Struct) return class_repr(tg, t->class_def);
     if (!scalar_repr(t)) return false;
     // A floating format the executor does not implement has no bytes to
-    // speak of; it stays a loud refusal on the cell path.
+    // speak of: a class holding one has no layout (Q9, refused where its
+    // object would be created).
     if (t->kind == TypeKind::Float
         && float_carrier(tg.info.float_format(t->float_.kind))
                == FloatCarrier::None)
@@ -240,113 +241,6 @@ mem::Resolved GuestMemory::resolve(GuestAddr at, std::uint64_t len,
     }
     return mem::Resolved{};
 }
-
-// #2300 T7a review round 2 — an access to bytes some class objects
-// (overlays: host cells until T7c) occupy. For the duration of the access
-// every LIVE overlay in the range is SPILLED: its leaves are encoded into
-// the block's bytes through the target layout, so the access sees (and a
-// write changes) the object's real representation; at the end a WRITE is
-// decoded back into the cell (memcpy / memset / a char store into a live
-// trivially copyable object are valid C++ and change its members), and the
-// range is uninitialised again (the cell stays the authority). An ENDED
-// overlay (its destructor started) is no object: its bytes read as
-// uninitialised, and a write reuses the storage and retires it. A live
-// object that is not trivially copyable has no byte form the program may
-// rely on: the access traps.
-class OverlayAccess {
-public:
-    OverlayAccess(GuestMemory& gm, mem::Block& b, std::uint64_t off,
-                  std::uint64_t len, bool write, const FailFn& fail)
-        : gm_(gm), b_(b), write_(write) {
-        if (!b.overlays) return;
-        if (write) {
-            // Ended objects first: their storage is simply reused.
-            std::vector<std::uint64_t> ended;
-            auto it = gm.overlays_.lower_bound(std::make_pair(b.id, std::uint64_t{0}));
-            for (; it != gm.overlays_.end() && it->first.first == b.id; ++it) {
-                const std::uint64_t o = it->first.second;
-                if (it->second.ended && o < off + len && off < o + it->second.size)
-                    ended.push_back(o);
-            }
-            for (std::uint64_t o : ended) gm.retire_overlays(b, o, 1);
-        }
-        auto it = gm.overlays_.lower_bound(std::make_pair(b.id, std::uint64_t{0}));
-        for (; it != gm.overlays_.end() && it->first.first == b.id; ++it) {
-            const std::uint64_t o = it->first.second;
-            GuestMemory::Overlay& ov = it->second;
-            if (ov.ended || !(o < off + len && off < o + ov.size)) continue;
-            Spill sp;
-            sp.off = o;
-            sp.size = ov.size;
-            if (!gm.flatten(ov.cell.get(), ov.cell->type, 0, sp.leaves, true)) {
-                undo();
-                fail("the bytes of a class object placed in byte storage are "
-                     "not observable: the executor holds it as a host cell (a "
-                     "class with no valid byte layout, which #2300 T7d-4 "
-                     "refuses where it is created)");
-            }
-            for (const GuestMemory::CellLeaf& l : sp.leaves) {
-                const std::uint64_t lo = o + static_cast<std::uint64_t>(l.off);
-                // Invariant: between accesses the object's member bytes
-                // hold neither a value nor a pointer's provenance (the
-                // install cleared both, every undo() clears both again).
-                if (l.type->kind == TypeKind::Pointer && b.prov_at(lo) != 0)
-                    fail("internal: stale provenance under a live placed "
-                         "object's pointer member (an access did not undo "
-                         "its spill)");
-                if (l.cell->is_indeterminate()) continue;
-                gm.encode(b, lo, l.type, *l.cell, fail);
-            }
-            spills_.push_back(sp);
-        }
-    }
-    // The access is done: undo the spill (the cells stay the authority).
-    ~OverlayAccess() { undo(); }
-    // A WRITE completed: decode every spilled object's leaves back into
-    // its cells. A leaf without all its VALUE bytes initialised becomes
-    // indeterminate (copied from uninitialised bytes); any other decode
-    // failure — an invalid `bool` representation — is the program's error
-    // and is reported as such.
-    void commit(const FailFn& fail) {
-        if (!write_) return;
-        for (const Spill& sp : spills_) {
-            for (const GuestMemory::CellLeaf& l : sp.leaves) {
-                const std::uint64_t lo = sp.off + static_cast<std::uint64_t>(l.off);
-                if (b_.range_init(lo, gm_.value_bytes(l.type))) {
-                    Value v = gm_.decode(b_, lo, l.type, fail);
-                    v.type = l.type;
-                    *l.cell = std::move(v);
-                } else {
-                    l.cell->set_indeterminate(true);
-                }
-            }
-        }
-    }
-
-private:
-    struct Spill {
-        std::uint64_t off = 0, size = 0;
-        std::vector<GuestMemory::CellLeaf> leaves;
-    };
-    // Only the LEAVES' value bytes go back to uninitialised: padding the
-    // program wrote while the object lived keeps its bytes, as memory does
-    // (a padding byte is no part of the value, [basic.types.general]/4).
-    void undo() {
-        for (const Spill& sp : spills_) {
-            for (const GuestMemory::CellLeaf& l : sp.leaves) {
-                const std::uint64_t lo = sp.off + static_cast<std::uint64_t>(l.off);
-                const std::uint64_t vb = gm_.value_bytes(l.type);
-                b_.set_init(lo, vb, false);
-                gm_.drop_prov(b_, lo, vb);
-            }
-        }
-        spills_.clear();
-    }
-    GuestMemory& gm_;
-    mem::Block& b_;
-    bool write_;
-    std::vector<Spill> spills_;
-};
 
 std::uint64_t GuestMemory::ptr_size(TypePtr t) const {
     return tg_.info.pointer_rep(is_fn_pointer(t) ? ::target::AddressSpace::Code
@@ -406,9 +300,8 @@ const GuestMemory::ScalarDesc& GuestMemory::desc(TypePtr t) {
 }
 
 // #2300 T7b — the hot path of every integer / bool variable: a valid,
-// initialised access through provenance to a block with no placed class
-// object. Anything else (a fault to diagnose, an overlay to spill, an
-// invalid bool) answers false and takes the general path.
+// initialised access through provenance. Anything else (a fault to
+// diagnose, an invalid bool) answers false and takes the general path.
 bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
     if (!t || (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
                && t->kind != TypeKind::Pointer)
@@ -416,7 +309,7 @@ bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
         return false;
     const ScalarDesc& d = desc(t);
     mem::Block* b = space_.live_block_of(at.prov);
-    if (!b || b->overlays || !mem::holds_data(b->kind)
+    if (!b || !mem::holds_data(b->kind)
         || at.addr < b->base || at.addr - b->base > b->size
         || d.size > b->size - (at.addr - b->base)
         || (d.align > 1 && (at.addr & (d.align - 1)) != 0))
@@ -433,10 +326,8 @@ bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
         return true;
     }
     if (t->kind == TypeKind::Pointer) {
-        // A data pointer: its address and the provenance stored with it
-        // (a cell proxy's restore is the general path's).
+        // A data pointer: its address and the provenance stored with it.
         const std::uint64_t rec = b->prov_at(off);
-        if (rec & mem::kCellProxyTag) return false;
         out.type = t;
         out.clear_meta();
         if (lo == 0) {
@@ -461,8 +352,8 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
                && t->kind != TypeKind::Pointer)
         || t->member_of || is_fn_pointer(t))
         return false;
-    // A data pointer: a byte address or null only (a cell pointer needs
-    // its proxy, an integer payload its wrap — the general path's).
+    // A data pointer: a byte address or null only (an integer payload
+    // needs its wrap — the general path's).
     const GuestAddr* pg = nullptr;
     if (t->kind == TypeKind::Pointer) {
         pg = std::get_if<GuestAddr>(&v.payload);
@@ -473,7 +364,7 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
     }
     const ScalarDesc& d = desc(t);
     mem::Block* b = space_.live_block_of(at.prov);
-    if (!b || b->overlays || b->read_only || !mem::holds_data(b->kind)
+    if (!b || b->read_only || !mem::holds_data(b->kind)
         || at.addr < b->base || at.addr - b->base > b->size
         || d.size > b->size - (at.addr - b->base)
         || (d.align > 1 && (at.addr & (d.align - 1)) != 0))
@@ -501,8 +392,6 @@ Value GuestMemory::load(TypePtr t, GuestAddr at, const FailFn& fail) {
     if (!codec_scalar(t)) fail("byte load of a non-scalar type");
     const ScalarDesc& d = desc(t);
     const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Read, fail);
-    if (!r.block->overlays) return decode(*r.block, r.off, t, fail);
-    OverlayAccess oa(*this, *r.block, r.off, d.size, false, fail);
     return decode(*r.block, r.off, t, fail);
 }
 
@@ -595,22 +484,13 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
                 }
                 return v;
             }
-            if (rec & mem::kCellProxyTag) {
-                const Value* pv = cell_proxy_value(rec);
-                if (pv) {
-                    Value out = *pv;
-                    out.type = t;
-                    out.set_indeterminate(false);
-                    return out;
-                }
-            }
             if (lo == 0) {
                 v.payload = static_cast<Value*>(nullptr);
                 return v;
             }
             GuestAddr g;
             g.addr = lo;
-            g.prov = (rec & mem::kCellProxyTag) ? 0 : rec;
+            g.prov = rec;
             v.payload = g;
             return v;
         }
@@ -626,13 +506,7 @@ void GuestMemory::store(TypePtr t, GuestAddr at, const Value& v,
     if (!codec_scalar(t)) fail("byte store of a non-scalar type");
     const ScalarDesc& d = desc(t);
     const mem::Resolved r = resolve(at, d.size, d.align, mem::Access::Write, fail);
-    if (!r.block->overlays) {
-        encode(*r.block, r.off, t, v, fail);
-        return;
-    }
-    OverlayAccess oa(*this, *r.block, r.off, d.size, true, fail);
     encode(*r.block, r.off, t, v, fail);
-    oa.commit(fail);
 }
 
 void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
@@ -726,11 +600,11 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
             } else if (Function* const* fp = std::get_if<Function*>(&v.payload)) {
                 addr = *fp ? code_address(*fp) : 0;
             } else if (Value* const* cp = std::get_if<Value*>(&v.payload)) {
-                if (*cp) {
-                    rec = cell_proxy(v);
-                    addr = static_cast<std::uint64_t>(
-                        reinterpret_cast<std::uintptr_t>(*cp));
-                }
+                // A `Value*` payload is the null pointer only: no object is a
+                // host cell since #2300 T7d-4.
+                if (*cp)
+                    fail("internal: a pointer to a host cell stored into bytes"
+                         " (no object is a host cell since #2300 T7d-4)");
             } else if (const Wide* w = std::get_if<Wide>(&v.payload)) {
                 addr = w->lo;
             }
@@ -824,9 +698,7 @@ void GuestMemory::null_member_ptrs(GuestAddr at, TypePtr t, bool only_uninit,
         n = static_cast<std::uint64_t>(t->class_def->layout.record.nvsize);
     const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
     mem::Block& b = *r.block;
-    OverlayAccess oa(*this, b, r.off, n, true, fail);
     null_member_ptrs(b, r.off, t, only_uninit, fail, as_base);
-    oa.commit(fail);
 }
 
 void GuestMemory::fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
@@ -834,18 +706,15 @@ void GuestMemory::fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
     if (n == 0) return;
     const mem::Resolved r = resolve(dst, n, 1, mem::Access::Write, fail);
     mem::Block& b = *r.block;
-    OverlayAccess oa(*this, b, r.off, n, true, fail);
     for (std::uint64_t i = 0; i < n; ++i) b.bytes[r.off + i] = byte;
     b.set_init(r.off, n, true);
     drop_prov(b, r.off, n);
-    oa.commit(fail);
 }
 
 void GuestMemory::uninit(GuestAddr at, std::uint64_t n, const FailFn& fail) {
     if (n == 0) return;
     const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
     mem::Block& b = *r.block;
-    if (b.overlays) retire_overlays(b, r.off, n);
     b.set_init(r.off, n, false);
     drop_prov(b, r.off, n);
 }
@@ -861,10 +730,7 @@ void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
     if (n == 0) return;
     const mem::Resolved s = resolve(src, n, 1, mem::Access::Read, fail);
     const mem::Resolved d = resolve(dst, n, 1, mem::Access::Write, fail);
-    OverlayAccess src_access(*this, *s.block, s.off, n, false, fail);
-    OverlayAccess dst_access(*this, *d.block, d.off, n, true, fail);
     copy_blocks(*d.block, d.off, *s.block, s.off, n);
-    dst_access.commit(fail);
 }
 
 void GuestMemory::copy_in(GuestAddr dst, const mem::Block& sb,
@@ -872,16 +738,13 @@ void GuestMemory::copy_in(GuestAddr dst, const mem::Block& sb,
                           const FailFn& fail) {
     if (n == 0) return;
     const mem::Resolved d = resolve(dst, n, 1, mem::Access::Write, fail);
-    OverlayAccess dst_access(*this, *d.block, d.off, n, true, fail);
     copy_blocks(*d.block, d.off, sb, soff, n);
-    dst_access.commit(fail);
 }
 
 void GuestMemory::copy_out(mem::Block& db, std::uint64_t doff, GuestAddr src,
                            std::uint64_t n, const FailFn& fail) {
     if (n == 0) return;
     const mem::Resolved s = resolve(src, n, 1, mem::Access::Read, fail);
-    OverlayAccess src_access(*this, *s.block, s.off, n, false, fail);
     copy_blocks(db, doff, *s.block, s.off, n);
 }
 
@@ -896,25 +759,14 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
                                     sb.bytes.begin() + static_cast<std::ptrdiff_t>(s.off + n));
     std::vector<std::uint8_t> init(n);
     for (std::uint64_t i = 0; i < n; ++i) init[i] = sb.byte_init(s.off + i) ? 1 : 0;
-    // The pointers wholly inside the source range, at their offsets. A
-    // cell pointer's proxy entry is owned by its slot, so the copy gets an
-    // entry of its own (taken before the destination's are dropped: the
-    // ranges may overlap).
+    // The pointers wholly inside the source range, at their offsets (taken
+    // before the destination's are dropped: the ranges may overlap).
     std::vector<std::pair<std::uint64_t, std::uint64_t>> provs;
-    std::vector<Value> proxied;
     if (!sb.prov.empty()) {
         const std::uint64_t st = sb.prov_stride;
         for (std::uint64_t o = ((s.off + st - 1) / st) * st; o + st <= s.off + n; o += st) {
             const std::uint64_t p = sb.prov_at(o);
-            if (p == 0) continue;
-            if (p & mem::kCellProxyTag) {
-                const Value* pv = cell_proxy_value(p);
-                if (!pv) continue;
-                provs.push_back(std::make_pair(o - s.off, mem::kCellProxyTag));
-                proxied.push_back(*pv);
-            } else {
-                provs.push_back(std::make_pair(o - s.off, p));
-            }
+            if (p != 0) provs.push_back(std::make_pair(o - s.off, p));
         }
     }
     for (std::uint64_t i = 0; i < n; ++i) db.bytes[d.off + i] = bytes[i];
@@ -926,15 +778,11 @@ void GuestMemory::copy_blocks(mem::Block& db, std::uint64_t doff,
             partial.push_back(std::make_pair(it->first - s.off, it->second));
     for (std::uint64_t i = 0; i < n; ++i) db.set_init(d.off + i, 1, init[i] != 0);
     for (const auto& q : partial) db.partial[d.off + q.first] = q.second;
-    std::size_t next_proxied = 0;
     for (const auto& pr : provs) {
         const std::uint64_t o = d.off + pr.first;
-        const bool cell = pr.second == mem::kCellProxyTag;
-        const Value* pv = cell ? &proxied[next_proxied++] : nullptr;
         // A pointer copied to a misaligned place can never be loaded as
         // one (the load traps); its provenance has nowhere to live.
-        if (o % db.prov_stride != 0) continue;
-        db.set_prov(o, cell ? cell_proxy(*pv) : pr.second);
+        if (o % db.prov_stride == 0) db.set_prov(o, pr.second);
     }
 }
 
@@ -1010,12 +858,11 @@ bool GuestMemory::class_trivially_copyable(const Class* c) {
 // T7c): a complete class with a valid layout whose every base and member
 // is byte-representable (a reference member and a pointer to member are).
 // Closed under subobjects. A dynamic class since T7d-2b (one with a
-// virtual base since T7d-3) needs a valid vtable group as well. A coroutine frame
-// is no exception since T7c-2c review r1: its intrinsics read either form
-// (`Machine::CoroFrame`), so a local of a class in bytes is built in the
-// frame itself rather than relocated into a cell. A class whose layout is
-// not known yet (asked while lowering still runs, by a constant
-// evaluation) is answered "no" without caching the verdict.
+// virtual base since T7d-3) needs a valid vtable group as well. A class
+// whose layout is not known yet (asked while lowering still runs, by a
+// constant evaluation) is answered "no" without caching the verdict. Since
+// #2300 T7d-4 "no" for a complete class means it has NO VALID LAYOUT: its
+// object is refused where it would be created (Q9 a), never a host cell.
 bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     if (!c) return false;
     if (c->byte_repr_verdict >= 0) return c->byte_repr_verdict == 1;
@@ -1028,7 +875,7 @@ bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     bool ok = true;
     if (c->layout.record.vptr_offset >= 0 && !c->abi_vtables.valid) ok = false;
     // Guard a (malformed) self-containing class: asked again while being
-    // decided, it answers "cell".
+    // decided, it answers "no layout".
     c->byte_repr_verdict = 0;
     for (std::size_t i = 0; ok && i < c->fields.size(); ++i) {
         TypePtr ft = c->fields[i].type;
@@ -1040,84 +887,6 @@ bool GuestMemory::class_repr(const ::target::Target& tg, const Class* c) {
     }
     c->byte_repr_verdict = ok ? 1 : 0;
     return ok;
-}
-
-bool GuestMemory::flatten(Value* cell, TypePtr t, std::int64_t off,
-                          std::vector<CellLeaf>& out,
-                          bool trivially_copyable) const {
-    throw std::runtime_error("cps-interp: internal: flatten (a byte image of a host cell of type "
-                             + type_text(t ? t : (cell ? cell->type : nullptr)) + ")"
-                             " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-    if (!cell) return false;
-    if (!t) t = cell->type;
-    if (!t) return false;
-    if (t->kind == TypeKind::Array) {
-        ValueList* elems = get_list_if(&cell->payload);
-        const std::int64_t es = type_byte_size(tg_, t->array.elem);
-        if (!elems || es <= 0 || elems->size() != t->array.size) return false;
-        for (std::size_t i = 0; i < elems->size(); ++i)
-            if (!flatten(&(*elems)[i], t->array.elem,
-                         off + static_cast<std::int64_t>(i) * es, out,
-                         trivially_copyable))
-                return false;
-        return true;
-    }
-    if (t->kind == TypeKind::Struct) {
-        const Class* c = t->class_def;
-        ValueList* fields = get_list_if(&cell->payload);
-        if (!c || !fields || !c->vtable.empty() || !c->virtual_subobjects.empty())
-            return false;
-        if (fields->size() != c->fields.size()) return false;
-        if (trivially_copyable) {
-            // [class.prop]/1: no user-provided copy / move constructor,
-            // copy / move assignment or destructor (a base or member's
-            // own are checked as the walk reaches them).
-            for (const Function* m : c->methods) {
-                // Not user-provided: minted by the synthesis (an
-                // implicit member carries the class's own AST node, or
-                // the `implicitly_declared` stamp), or defaulted.
-                // A DELETED member is not eligible ([special]/6,
-                // [class.prop]/1): `M(const M&) = delete` beside a
-                // defaulted move leaves M trivially copyable.
-                if (!m || m->owning_class != c || m->implicitly_declared
-                    || (m->ast_back && m->ast_back == c->ast_back)
-                    || detail::callable_select::is_explicitly_defaulted(m)
-                    || detail::callable_select::is_deleted_function(m))
-                    continue;
-                if (m->is_destructor) return false;
-                const bool ctor = m->is_constructor;
-                const bool assign = m->name == "operator=";
-                if ((ctor || assign) && m->params.size() == 2 && m->params[1]) {
-                    TypePtr pt = m->params[1]->type;
-                    if (pt && pt->kind == TypeKind::Reference && pt->pointee
-                        && pt->pointee->kind == TypeKind::Struct
-                        && pt->pointee->class_def == c)
-                        return false;
-                }
-            }
-        }
-        for (std::size_t i = 0; i < c->fields.size(); ++i) {
-            if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0)
-                return false;
-            // A bit-field shares its allocation unit with its neighbours:
-            // a byte image of it is T7c's (a leaf per field would overlap
-            // them at full width).
-            if (c->fields[i].bit_width >= 0) return false;
-            const std::int64_t fo = field_byte_offset(tg_, c, i);
-            TypePtr ft = c->fields[i].type;
-            if (fo < 0 || !ft || ft->kind == TypeKind::Reference) return false;
-            if (!flatten(&(*fields)[i], ft, off + fo, out, trivially_copyable))
-                return false;
-        }
-        return true;
-    }
-    if (!byte_repr(tg_, t)) return false;
-    CellLeaf l;
-    l.cell = cell;
-    l.type = t;
-    l.off = off;
-    out.push_back(l);
-    return true;
 }
 
 std::uint64_t GuestMemory::value_bytes(TypePtr t) const {
@@ -1152,7 +921,6 @@ void GuestMemory::check_access(GuestAddr at, std::uint64_t len,
 
 std::uint8_t GuestMemory::read_byte(GuestAddr at, const FailFn& fail) {
     const mem::Resolved r = resolve(at, 1, 1, mem::Access::Read, fail);
-    OverlayAccess oa(*this, *r.block, r.off, 1, false, fail);
     if (!r.block->byte_init(r.off))
         fail("read of uninitialised memory: the byte at offset "
              + std::to_string(r.off) + " of " + mem::sized(r.block->size) + " "
@@ -1163,11 +931,9 @@ std::uint8_t GuestMemory::read_byte(GuestAddr at, const FailFn& fail) {
 void GuestMemory::write_byte(GuestAddr at, std::uint8_t byte,
                              const FailFn& fail) {
     const mem::Resolved r = resolve(at, 1, 1, mem::Access::Write, fail);
-    OverlayAccess oa(*this, *r.block, r.off, 1, true, fail);
     r.block->bytes[r.off] = byte;
     r.block->set_init(r.off, 1, true);
     drop_prov(*r.block, r.off, 1);
-    oa.commit(fail);
 }
 
 mem::Block* GuestMemory::block_for(GuestAddr at) const {
@@ -1406,190 +1172,18 @@ bool GuestMemory::member_function_ptr(const Function* f, MemberPtr& out) {
     return true;
 }
 
-std::uint64_t GuestMemory::cell_proxy(const Value& cell_ptr) {
-    Value* const* cp = std::get_if<Value*>(&cell_ptr.payload);
-    throw std::runtime_error(
-        "cps-interp: internal: cell_proxy (a pointer to a host cell of type "
-        + type_text(cp && *cp ? (*cp)->type : nullptr)
-        + " stored into bytes) reached: no class object is a host cell since"
-          " #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-    Value rec = cell_ptr;
-    rec.type = nullptr;
-    rec.set_indeterminate(false);
-    std::uint64_t idx;
-    if (!proxy_free_.empty()) {
-        idx = proxy_free_.back();
-        proxy_free_.pop_back();
-        proxy_values_[idx] = std::move(rec);
-    } else {
-        idx = proxy_values_.size();
-        proxy_values_.push_back(std::move(rec));
-    }
-    return mem::kCellProxyTag | idx;
-}
-
-const Value* GuestMemory::cell_proxy_value(std::uint64_t rec) const {
-    if (!(rec & mem::kCellProxyTag)) return nullptr;
-    const std::uint64_t idx = rec & ~mem::kCellProxyTag;
-    return idx < proxy_values_.size() ? &proxy_values_[idx] : nullptr;
-}
-
 void GuestMemory::drop_prov_slow(mem::Block& b, std::uint64_t off, std::uint64_t len) {
     if (b.prov.empty() || len == 0) return;
     const std::uint64_t st = b.prov_stride;
     std::uint64_t first = off / st;
     std::uint64_t last = (off + len - 1) / st;
     if (last >= b.prov.size()) last = b.prov.size() - 1;
-    for (std::uint64_t k = first; k <= last && k < b.prov.size(); ++k) {
-        const std::uint64_t rec = b.prov[k];
-        if (rec & mem::kCellProxyTag) {
-            const std::uint64_t idx = rec & ~mem::kCellProxyTag;
-            if (idx < proxy_values_.size()) {
-                proxy_values_[idx] = Value{};
-                proxy_free_.push_back(idx);
-            }
-        }
-        b.prov[k] = 0;
-    }
+    for (std::uint64_t k = first; k <= last && k < b.prov.size(); ++k) b.prov[k] = 0;
 }
 
 void GuestMemory::release(GuestAddr base) {
-    mem::Block* b = space_.block_at(base.addr);
-    if (b && b->overlays) {
-        auto it = overlays_.lower_bound(std::make_pair(b->id, std::uint64_t{0}));
-        while (it != overlays_.end() && it->first.first == b->id) {
-            overlay_of_cell_.erase(it->second.cell.get());
-            overlay_graveyard_.push_back(std::move(it->second.cell));
-            // By key, then re-seek (#2395: cpplet's own std::map resolves
-            // `erase(it)` to `erase(const Key&)` with the iterator as the
-            // key, so its self-interpretation refused this line).
-            const auto dead_key = it->first;
-            overlays_.erase(dead_key);
-            it = overlays_.upper_bound(dead_key);
-        }
-        b->overlays = 0;
-    }
-    // The cell pointers the block holds own proxy entries: free them.
-    if (b) drop_prov(*b, 0, b->size);
     space_.release(base.addr);
 }
-
-void GuestMemory::retire_overlays(mem::Block& b, std::uint64_t off,
-                                  std::uint64_t len) {
-    // The storage of a class object is reused: the object's lifetime ends
-    // ([basic.life]/1.5) and its cell is retired (never freed — a stale
-    // cell pointer stays a guest-level bug).
-    auto it = overlays_.lower_bound(std::make_pair(b.id, std::uint64_t{0}));
-    while (it != overlays_.end() && it->first.first == b.id) {
-        const std::uint64_t o = it->first.second;
-        if (o < off + len && off < o + it->second.size) {
-            overlay_of_cell_.erase(it->second.cell.get());
-            overlay_graveyard_.push_back(std::move(it->second.cell));
-            // By key, then re-seek (#2395: cpplet's own std::map resolves
-            // `erase(it)` to `erase(const Key&)` with the iterator as the
-            // key, so its self-interpretation refused this line).
-            const auto dead_key = it->first;
-            overlays_.erase(dead_key);
-            it = overlays_.upper_bound(dead_key);
-            --b.overlays;
-        } else {
-            ++it;
-        }
-    }
-}
-
-void GuestMemory::end_overlay(GuestAddr at) {
-    mem::Block* b = block_for(at);
-    if (!b || !b->overlays) return;
-    auto it = overlays_.find(std::make_pair(b->id, at.addr - b->base));
-    if (it != overlays_.end()) it->second.ended = true;
-}
-
-void GuestMemory::end_overlay_cell(const Value* cell) {
-    auto c = overlay_of_cell_.find(cell);
-    if (c == overlay_of_cell_.end()) return;
-    auto it = overlays_.find(c->second);
-    if (it != overlays_.end()) it->second.ended = true;
-}
-
-void GuestMemory::retire_overlays_at(GuestAddr at, std::uint64_t len,
-                                     const FailFn& fail) {
-    mem::Block* b = block_for(at);
-    if (!b || !b->overlays) return;
-    (void)fail;
-    retire_overlays(*b, at.addr - b->base, len);
-}
-
-Value* GuestMemory::overlay_find(GuestAddr at, const FailFn& fail) {
-    mem::Block* b = block_for(at);
-    if (!b || !b->overlays) return nullptr;
-    (void)fail;
-    auto it = overlays_.find(std::make_pair(b->id, at.addr - b->base));
-    return it == overlays_.end() ? nullptr : it->second.cell.get();
-}
-
-Value* GuestMemory::overlay_containing(GuestAddr at, std::uint64_t& inner) {
-    mem::Block* b = block_for(at);
-    if (!b || !b->overlays) return nullptr;
-    const std::uint64_t off = at.addr - b->base;
-    auto it = overlays_.upper_bound(std::make_pair(b->id, off));
-    if (it == overlays_.begin()) return nullptr;
-    --it;
-    if (it->first.first != b->id || off >= it->first.second + it->second.size)
-        return nullptr;
-    inner = off - it->first.second;
-    return it->second.cell.get();
-}
-
-Value* GuestMemory::overlay_install(GuestAddr at, TypePtr t, Value v,
-                                    const FailFn& fail) {
-    fail("internal: overlay_install (a " + type_text(t) + " placed as a host cell)"
-         " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-    // #2300 T7c-2c — the bridge is NARROWED to the classes still held as
-    // cells (polymorphic, or holding one): an object of a byte class
-    // placed into byte storage IS its bytes, never an overlay.
-    if (byte_repr(tg_, t))
-        fail("internal: an overlay cell for a " + type_text(t)
-             + " object, whose class is bytes (#2300 T7c-2c)");
-    const std::uint64_t size = static_cast<std::uint64_t>(type_byte_size(tg_, t));
-    const std::uint64_t align = static_cast<std::uint64_t>(type_byte_align(tg_, t));
-    const mem::Resolved r =
-        resolve(at, size, align, mem::Access::Write, fail);
-    mem::Block& b = *r.block;
-    const auto key = std::make_pair(b.id, r.off);
-    // Whatever overlapped is gone ([basic.life]/1.5: reusing the storage
-    // ends its objects' lifetime); its cells are retired, not freed.
-    auto it = overlays_.lower_bound(std::make_pair(b.id, std::uint64_t{0}));
-    while (it != overlays_.end() && it->first.first == b.id) {
-        const std::uint64_t o = it->first.second;
-        if (o < r.off + size && r.off < o + it->second.size) {
-            overlay_of_cell_.erase(it->second.cell.get());
-            overlay_graveyard_.push_back(std::move(it->second.cell));
-            // By key, then re-seek (#2395: cpplet's own std::map resolves
-            // `erase(it)` to `erase(const Key&)` with the iterator as the
-            // key, so its self-interpretation refused this line).
-            const auto dead_key = it->first;
-            overlays_.erase(dead_key);
-            it = overlays_.upper_bound(dead_key);
-            --b.overlays;
-        } else {
-            ++it;
-        }
-    }
-    Overlay ov;
-    ov.size = size;
-    ov.cell.reset(new Value(std::move(v)));
-    ov.cell->type = t;
-    Value* cell = ov.cell.get();
-    overlays_[key] = std::move(ov);
-    overlay_of_cell_[cell] = key;
-    ++b.overlays;
-    // The bytes underneath hold no value of their own now.
-    b.set_init(r.off, size, false);
-    drop_prov(b, r.off, size);
-    return cell;
-}
-
 
 // ---- #2300 T7c — class objects in bytes ---------------------------------
 
@@ -1618,8 +1212,6 @@ mem::Block GuestMemory::image_to_block(const ObjectImage& img) {
     b.init.resize((b.size + 63) / 64, 0);
     for (const auto& p : img.prov)
         if (p.first % b.prov_stride == 0) b.set_prov(p.first, p.second);
-    for (const auto& c : img.cells)
-        if (c.first % b.prov_stride == 0) b.set_prov(c.first, cell_proxy(c.second));
     for (const auto& q : img.partial) b.partial[q.first] = q.second;
     return b;
 }
@@ -1638,7 +1230,6 @@ void GuestMemory::block_to_image(const mem::Block& b, std::uint64_t off,
             if (b.byte_init(off + i)) img.init[i >> 6] |= std::uint64_t{1} << (i & 63);
     }
     img.prov.clear();
-    img.cells.clear();
     img.partial.clear();
     if (!b.partial.empty())
         for (auto it = b.partial.lower_bound(off);
@@ -1648,13 +1239,7 @@ void GuestMemory::block_to_image(const mem::Block& b, std::uint64_t off,
     const std::uint64_t st = b.prov_stride;
     for (std::uint64_t o = ((off + st - 1) / st) * st; o + st <= off + n; o += st) {
         const std::uint64_t p = b.prov_at(o);
-        if (p == 0) continue;
-        if (p & mem::kCellProxyTag) {
-            if (const Value* pv = cell_proxy_value(p))
-                img.cells.push_back(std::make_pair(o - off, *pv));
-        } else {
-            img.prov.push_back(std::make_pair(o - off, p));
-        }
+        if (p != 0) img.prov.push_back(std::make_pair(o - off, p));
     }
 }
 
@@ -1666,14 +1251,7 @@ void GuestMemory::read_image(TypePtr t, GuestAddr at, ObjectImage& img,
     const std::uint64_t n = static_cast<std::uint64_t>(s);
     const mem::Resolved r = resolve(at, n, a > 0 ? static_cast<std::uint64_t>(a) : 1,
                                     mem::Access::Read, fail);
-    if (!r.block->overlays) {
-        block_to_image(*r.block, r.off, n, img);
-    } else {
-        mem::Block sb = scratch(n);
-        copy_out(sb, 0, at, n, fail);
-        block_to_image(sb, 0, n, img);
-        drop_scratch(sb);
-    }
+    block_to_image(*r.block, r.off, n, img);
     // The tail padding a derived member may occupy is no part of the
     // object's value.
     const std::uint64_t ds = data_size(t);
@@ -1686,9 +1264,6 @@ void GuestMemory::read_image(TypePtr t, GuestAddr at, ObjectImage& img,
         std::vector<std::pair<std::uint64_t, std::uint64_t>> pv;
         for (const auto& p : img.prov) if (p.first < ds) pv.push_back(p);
         img.prov.swap(pv);
-        std::vector<std::pair<std::uint64_t, Value>> cv;
-        for (auto& c : img.cells) if (c.first < ds) cv.push_back(c);
-        img.cells.swap(cv);
     }
 }
 
@@ -1699,45 +1274,33 @@ void GuestMemory::write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
     if (len == 0) return;
     const mem::Resolved r = resolve(at, len, a > 0 ? static_cast<std::uint64_t>(a) : 1,
                                     mem::Access::Write, fail);
-    if (!r.block->overlays && img.cells.empty()) {
-        // The common case, straight into the block: the bytes, their init
-        // bits, the provenance (the image holds allocation ids only).
-        mem::Block& b = *r.block;
-        std::memcpy(&b.bytes[r.off], img.bytes.data(), len);
-        drop_prov(b, r.off, len);
-        if (r.off % 64 == 0) {
-            const std::uint64_t words = len / 64;
-            for (std::uint64_t w = 0; w < words; ++w) b.init[r.off / 64 + w] = img.init[w];
-            for (std::uint64_t i = words * 64; i < len; ++i)
-                b.set_init(r.off + i, 1, (img.init[i >> 6] >> (i & 63)) & 1u);
-        } else {
-            for (std::uint64_t i = 0; i < len; ++i)
-                b.set_init(r.off + i, 1, (img.init[i >> 6] >> (i & 63)) & 1u);
-        }
-        for (const auto& p : img.prov)
-            if (p.first < len && (r.off + p.first) % b.prov_stride == 0)
-                b.set_prov(r.off + p.first, p.second);
-        b.drop_partial(r.off, len);
-        for (const auto& q : img.partial)
-            if (q.first < len) b.partial[r.off + q.first] = q.second;
-        return;
-    }
-    mem::Block sb = image_to_block(img);
-    if (!r.block->overlays) {
-        copy_blocks(*r.block, r.off, sb, 0, len);
+    // Straight into the block: the bytes, their init bits, the
+    // provenance (allocation ids).
+    mem::Block& b = *r.block;
+    std::memcpy(&b.bytes[r.off], img.bytes.data(), len);
+    drop_prov(b, r.off, len);
+    if (r.off % 64 == 0) {
+        const std::uint64_t words = len / 64;
+        for (std::uint64_t w = 0; w < words; ++w) b.init[r.off / 64 + w] = img.init[w];
+        for (std::uint64_t i = words * 64; i < len; ++i)
+            b.set_init(r.off + i, 1, (img.init[i >> 6] >> (i & 63)) & 1u);
     } else {
-        copy_in(at, sb, 0, len, fail);
+        for (std::uint64_t i = 0; i < len; ++i)
+            b.set_init(r.off + i, 1, (img.init[i >> 6] >> (i & 63)) & 1u);
     }
-    drop_scratch(sb);
+    for (const auto& p : img.prov)
+        if (p.first < len && (r.off + p.first) % b.prov_stride == 0)
+            b.set_prov(r.off + p.first, p.second);
+    b.drop_partial(r.off, len);
+    for (const auto& q : img.partial)
+        if (q.first < len) b.partial[r.off + q.first] = q.second;
 }
 
 void GuestMemory::zero_uninit(GuestAddr at, std::uint64_t n, const FailFn& fail) {
     if (n == 0) return;
     const mem::Resolved r = resolve(at, n, 1, mem::Access::Write, fail);
     mem::Block& b = *r.block;
-    OverlayAccess oa(*this, b, r.off, n, true, fail);
     zero_uninit_block(b, r.off, n);
-    oa.commit(fail);
 }
 
 void GuestMemory::zero_uninit_block(mem::Block& b, std::uint64_t off, std::uint64_t n) {
@@ -1813,13 +1376,12 @@ void GuestMemory::write_block(TypePtr t, GuestAddr at, const mem::Block& sb,
     if (len == 0) return;
     const mem::Resolved r = resolve(at, len, a > 0 ? static_cast<std::uint64_t>(a) : 1,
                                     mem::Access::Write, fail);
-    if (!r.block->overlays) copy_blocks(*r.block, r.off, sb, 0, len);
-    else copy_in(at, sb, 0, len, fail);
+    copy_blocks(*r.block, r.off, sb, 0, len);
 }
 
 namespace {
-// An indeterminate cell of scalar type `t` (its value bytes were not all
-// initialised): the cell model's "read traps" leaf.
+// An indeterminate leaf of scalar type `t` in a register list (its value
+// bytes were not all initialised): the register model's "read traps" leaf.
 Value indeterminate_cell(const ::target::TargetInfo& ti, TypePtr t,
                          const FailFn& fail) {
     Value v;
@@ -1924,7 +1486,6 @@ Value GuestMemory::load_bits(TypePtr t, GuestAddr at, unsigned shift,
              "implemented (its bit order is the ABI's, #2300 T7e)");
     const std::uint64_t nbytes = (shift + width + 7) / 8;
     const mem::Resolved r = resolve(at, nbytes, 1, mem::Access::Read, fail);
-    OverlayAccess oa(*this, *r.block, r.off, nbytes, false, fail);
     return decode_bits(*r.block, r.off, t, shift, width, fail);
 }
 
@@ -1935,9 +1496,7 @@ void GuestMemory::store_bits(TypePtr t, GuestAddr at, unsigned shift,
              "implemented (its bit order is the ABI's, #2300 T7e)");
     const std::uint64_t nbytes = (shift + width + 7) / 8;
     const mem::Resolved r = resolve(at, nbytes, 1, mem::Access::Write, fail);
-    OverlayAccess oa(*this, *r.block, r.off, nbytes, true, fail);
     encode_bits(*r.block, r.off, t, shift, width, v);
-    oa.commit(fail);
 }
 
 void GuestMemory::encode_cells(mem::Block& b, std::uint64_t off, TypePtr t,
@@ -2072,8 +1631,7 @@ Value GuestMemory::decode_cells(const mem::Block& b, std::uint64_t off,
                 for (std::uint64_t k = lo; k < hi; ++k) {
                     if ((k < bo || k >= bo + best_size) && b.byte_init(off + k))
                         fail("a union value whose bytes no single member covers "
-                             "cannot move into a host cell (a member of a class "
-                             "still held as cells: #2300 T7c-2)");
+                             "cannot move into a register list (#2300 T7e)");
                 }
                 fields.push_back(decode_cells(b, off + bo, c->fields[best].type, fail));
                 continue;

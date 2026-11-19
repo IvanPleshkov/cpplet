@@ -648,14 +648,11 @@ inline const ValueList& ValueListBox::get() const {
 
 // #2300 T7c — the image's storage (see `ImageBox`). `bytes` is the
 // object's `sizeof`; `init` one bit per byte; `prov` the provenance of the
-// pointer stored at each offset (allocation ids, never a proxy record);
-// `cells` a pointer to a host cell stored at an offset (restored whole on
-// a store into bytes, the T7a cell-proxy rule).
+// pointer stored at each offset (allocation ids).
 struct ObjectImage {
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint64_t> init;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> prov;
-    std::vector<std::pair<std::uint64_t, Value>> cells;
     // The bytes a bit-field store initialised only partly: offset -> the
     // initialised bits (`mem::Block::partial`).
     std::vector<std::pair<std::uint64_t, std::uint8_t>> partial;

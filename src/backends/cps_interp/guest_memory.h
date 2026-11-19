@@ -6,8 +6,9 @@
 // (backends/address_space.h), plus the two tables an address needs to
 // mean something beyond data: the CODE region (one allocation per
 // function, so a function pointer is an address whose provenance is the
-// function) and, for the migration only, the CELL-PROXY table (a pointer
-// to an object still held as a host cell, stored into bytes).
+// function) and the vtable records (#2300 T7d-2b). No object is a host
+// cell since #2300 T7d-4; the one host-side form left is a REGISTER value
+// (`encode_cells` / `decode_cells` below), which T7e removes.
 //
 // Every width, size, alignment, byte order and encoding comes from the
 // module's target (decision 2: the executor has no ABI of its own):
@@ -73,8 +74,7 @@ public:
     // ---- #2300 T7c — class objects in bytes ----------------------------
     // A whole object of byte-representable type `t` (a class, or an array)
     // as an IMAGE (`ObjectImage`: its object representation, padding and
-    // indeterminate bytes uninitialised, provenance and host-cell pointers
-    // carried). `read_image` reads its `sizeof` bytes; the bytes past the
+    // indeterminate bytes uninitialised, provenance carried). `read_image` reads its `sizeof` bytes; the bytes past the
     // class's data size (`class_data_size`: tail padding a derived member
     // may occupy) are marked uninitialised in the image.
     void read_image(TypePtr t, GuestAddr at, ObjectImage& img,
@@ -85,7 +85,7 @@ public:
     void write_image(TypePtr t, GuestAddr at, const ObjectImage& img,
                      std::uint64_t len, const FailFn& fail);
     // The same from a scratch block holding the object's representation
-    // at offset 0 (an encoded cell value).
+    // at offset 0 (an encoded register value).
     void write_block(TypePtr t, GuestAddr at, const mem::Block& sb,
                      std::uint64_t len, const FailFn& fail);
     // #2300 T7c — value-initialisation's zero step: each of the `n` bytes
@@ -109,26 +109,31 @@ public:
     std::uint64_t data_size(TypePtr t) const;
     // An image of `sizeof(t)` uninitialised bytes.
     ObjectImage blank_image(TypePtr t) const;
-    // The scratch block an image's contents become (its cell pointers get
-    // proxy entries the block owns: `drop_scratch` it when done), and back.
+    // The scratch block an image's contents become, and back.
     mem::Block image_to_block(const ObjectImage& img);
     void block_to_image(const mem::Block& b, std::uint64_t off, std::uint64_t n,
                         ObjectImage& img) const;
-    // The mixed period (until T7e): a CELL value of byte-representable
-    // type `t` — a class's `ValueList` of its fields (a member of a class
-    // still held as cells), an array's of its elements, a scalar —
-    // encoded into `b` at `off` through the target layout, every leaf at
-    // its offset: a union's active member (the representative slot's
-    // value, read in its own type), a bit-field into its bit range, an
-    // indeterminate leaf left uninitialised. An image value is copied.
+    // #2300 T7d-4 — the REGISTER codec, until T7e removes the register
+    // lists. No object is a host cell (every class object, array and
+    // scalar object lives in bytes); what is still a host-side list is a
+    // VALUE that has no address yet: an aggregate `Construct`'s
+    // `ValueList` of member values, a value-initialisation's image, the
+    // reflection dispatcher's by-value class argument. `encode_cells`
+    // writes such a value of byte-representable type `t` (a class's list
+    // of its fields, an array's of its elements, a scalar) into `b` at
+    // `off` through the target layout, every leaf at its offset: a union's
+    // active member (the representative slot's value, read in its own
+    // type), a bit-field into its bit range, an indeterminate leaf left
+    // uninitialised. An image value is copied.
     void encode_cells(mem::Block& b, std::uint64_t off, TypePtr t,
                       const Value& v, const FailFn& fail);
-    // ...and back: the cell value of an object of type `t` whose bytes are
-    // `b` at `off`. A leaf whose value bytes are not all initialised is an
-    // indeterminate cell. A union decodes into its representative slot as
-    // the member whose value bytes cover every initialised byte of the
-    // union (a union no single member covers traps: its cell form cannot
-    // hold it).
+    // ...and back (the reflection dispatcher's by-value argument only,
+    // `register_list_of`): the register list of an object of type `t`
+    // whose bytes are `b` at `off`. A leaf whose value bytes are not all
+    // initialised is an indeterminate leaf. A union decodes into its
+    // representative slot as the member whose value bytes cover every
+    // initialised byte of the union (a union no single member covers
+    // traps: a register list cannot hold it).
     Value decode_cells(const mem::Block& b, std::uint64_t off, TypePtr t,
                        const FailFn& fail);
     // #2300 T7c-2b — [bit.cast]/2: the result of a bit cast whose bytes
@@ -162,7 +167,7 @@ public:
     // valid `bool`). `fail` throws.
     Value load(TypePtr t, GuestAddr at, const FailFn& fail);
     // The hot path of `load` / `store` for an integer or `bool` (a valid,
-    // initialised, overlay-free access through provenance; `store_*`
+    // initialised access through provenance; `store_*`
     // takes a value already of type `t`). False: take the general path,
     // which checks and diagnoses everything.
     bool load_scalar_fast(TypePtr t, GuestAddr at, Value& out);
@@ -315,45 +320,14 @@ public:
     // address no integer the program makes up can name by accident.
     std::uint64_t host_handle_address();
 
-    // ---- the cell proxies (deleted with the cell path, T7e) -----------
-    // A pointer to a host cell — since T7b only a class object or one of
-    // its members: every scalar object is bytes — stored into bytes: its
-    // bytes are the host address (what `(uintptr_t)p` has always answered
-    // for a cell) and its provenance record names a proxy entry, which
-    // restores the whole pointer — cell, #452 provenance, #645 anchor — on
-    // a load. The entry is OWNED by the pointer slot that holds it: a new
-    // one per store, copied with the slot by memcpy, freed when the slot is
-    // overwritten (`drop_prov`) or its block released, so the table holds
-    // exactly the cell pointers live bytes hold (a frame's `Node* p` dies
-    // with the frame). Only the record restores a pointer: bytes copied
-    // without it (a character loop) or an integer converted back name no
-    // allocation and trap (a host address alone cannot say whether the
-    // cell is alive).
-    std::uint64_t cell_proxy(const Value& cell_ptr);
-    const Value* cell_proxy_value(std::uint64_t rec) const;
-    // Clear the provenance of `[off, off + len)` of `b`, freeing the
-    // proxy entries it owned. Every provenance overwrite goes through it.
+    // Clear the provenance of `[off, off + len)` of `b`. Every provenance
+    // overwrite goes through it.
     void drop_prov(mem::Block& b, std::uint64_t off, std::uint64_t len) {
         if (!b.prov.empty() && len != 0) drop_prov_slow(b, off, len);
     }
     void drop_prov_slow(mem::Block& b, std::uint64_t off, std::uint64_t len);
-    // A scratch block is done with: its proxy entries are freed.
+    // A scratch block is done with.
     void drop_scratch(mem::Block& b) { drop_prov(b, 0, b.size); }
-    // ---- byte images of host-cell objects ------------------------------
-    // The scalar leaves of a cell object at their target-layout offsets
-    // (arrays, and classes with no virtual function, virtual base, union
-    // or reference member, and no bit-field: a bit-field's byte form is
-    // T7c's). `trivially_copyable`: also refuse a class
-    // with a user-provided destructor, copy / move constructor or
-    // assignment ([class.prop]/1) — what a byte write into a LIVE object
-    // requires.
-    struct CellLeaf {
-        Value* cell;
-        TypePtr type;
-        std::int64_t off;
-    };
-    bool flatten(Value* cell, TypePtr t, std::int64_t off,
-                 std::vector<CellLeaf>& out, bool trivially_copyable) const;
     // The VALUE bytes of a scalar of type `t`: its size, except a floating
     // format's padding (x87's 10 bytes of a 16- or 12-byte object).
     std::uint64_t value_bytes(TypePtr t) const;
@@ -364,7 +338,7 @@ public:
     Value decode_member_ptr(const mem::Block& b, std::uint64_t off, TypePtr t,
                             const FailFn& fail);
     // A host-side scratch block (not in the address space) of `size`
-    // bytes, every byte uninitialised: the byte image of a cell object.
+    // bytes, every byte uninitialised: the byte form of a register value.
     mem::Block scratch(std::uint64_t size) const;
     // The codec on a block at an offset (no address checks: the caller
     // owns the range). `decode` requires initialised value bytes and a
@@ -377,47 +351,19 @@ public:
     void copy_blocks(mem::Block& db, std::uint64_t doff, const mem::Block& sb,
                      std::uint64_t soff, std::uint64_t n);
     // memmove of `n` bytes from a (scratch) block into guest memory, with
-    // the destination's checks (bounds, overlays) applied.
+    // the destination's checks (bounds) applied.
     void copy_in(GuestAddr dst, const mem::Block& sb, std::uint64_t soff,
                  std::uint64_t n, const FailFn& fail);
     // memmove of `n` bytes from guest memory into a (scratch) block, with
-    // the source's checks (bounds, overlays) applied.
+    // the source's checks (bounds) applied.
     void copy_out(mem::Block& db, std::uint64_t doff, GuestAddr src,
                   std::uint64_t n, const FailFn& fail);
     // A guest range as (block, offset) for a whole-range access.
     mem::Resolved range(GuestAddr at, std::uint64_t len, mem::Access acc,
                         const FailFn& fail);
 
-    // Release a heap block at its base (its overlays are retired, never
-    // freed: a stale cell pointer into one stays a guest-level bug).
+    // Release a heap block at its base.
     void release(GuestAddr base);
-
-    // ---- the T7a overlays (deleted with the cell path, T7c/T7e) -------
-    // A CLASS object placed into byte storage (`new (buf) T`, or an
-    // implicit-lifetime object a cast names, [intro.object]/10) is still
-    // a host cell until classes are bytes: it lives here, keyed by its
-    // address, and the bytes it covers trap when accessed as bytes.
-    Value* overlay_find(GuestAddr at, const FailFn& fail);
-    // #2300 T7d-1 review r5 — the class object whose storage CONTAINS
-    // `at` (a base subobject's address inside it), with `at`'s offset in
-    // it (`inner`); null when no overlay covers `at`.
-    Value* overlay_containing(GuestAddr at, std::uint64_t& inner);
-    // The class object at `at` / held in `cell` ends its lifetime: its
-    // destructor starts ([basic.life]/1.4), however `this` arrived (a
-    // byte address, or already the overlay cell's pointer: `p->~T()`,
-    // destroy_at, a virtual destructor). Its bytes then read as
-    // uninitialised and the next write over them retires it.
-    void end_overlay(GuestAddr at);
-    void end_overlay_cell(const Value* cell);
-    // Storage reuse ([basic.life]/1.5): every class object overlapping
-    // [at, at + len) ends and is retired — a placement new over it.
-    void retire_overlays_at(GuestAddr at, std::uint64_t len, const FailFn& fail);
-    Value* overlay_install(GuestAddr at, TypePtr t, Value v,
-                           const FailFn& fail);
-
-    // Census.
-    std::uint64_t proxies() const { return proxy_values_.size() - proxy_free_.size(); }
-    std::uint64_t overlay_count() const { return overlays_.size(); }
 
 private:
     std::uint64_t ptr_size(TypePtr t) const;
@@ -457,21 +403,6 @@ private:
                     std::vector<std::uint64_t>& aps);
     std::unordered_map<std::uint64_t, VTableRecord> vtable_at_;
     std::unordered_map<std::uint64_t, ThunkRecord> thunk_at_;
-    void retire_overlays(mem::Block& b, std::uint64_t off, std::uint64_t len);
-    friend class OverlayAccess;
-
-    std::vector<Value> proxy_values_;
-    std::vector<std::uint64_t> proxy_free_;   // freed entries, reused first
-    struct Overlay {
-        std::uint64_t size = 0;
-        bool ended = false;   // its destructor has started
-        std::unique_ptr<Value> cell;
-    };
-    // overlay cell -> its key, to end an overlay from its `this`.
-    std::unordered_map<const Value*, std::pair<std::uint64_t, std::uint64_t>> overlay_of_cell_;
-    // (block id, offset) -> the cell placed there.
-    std::map<std::pair<std::uint64_t, std::uint64_t>, Overlay> overlays_;
-    std::vector<std::unique_ptr<Value>> overlay_graveyard_;
 };
 
 }  // namespace ir

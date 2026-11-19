@@ -552,88 +552,6 @@ void construct_in_place(Value& dst, Value&& src, PlacementPark& park,
               });
     relocate_into_place(dst, moved);
 }
-// Rank a candidate override against the statically-resolved
-// call target: 3 = same signature, 2 = same arity, 1 = name
-// only, 0 = not a candidate. `params[0]` is the implicit `this`
-// on both sides and is skipped by the signature compare — the
-// receiver class differs by construction. Param types are
-// TypeArena-canonical, so pointer equality is type equality.
-int override_match_rank(const Function* m, const Function* want) {
-    if (!m || !want) return 0;
-    if (m->is_destructor || want->is_destructor) {
-        if (m->is_destructor != want->is_destructor) return 0;
-    } else if (m->name != want->name
-               || m->is_const_method != want->is_const_method
-               || m->ref_qualifier != want->ref_qualifier) {
-        return 0;
-    }
-    if (m->params.size() != want->params.size()) return 1;
-    for (std::size_t i = 1; i < m->params.size(); ++i) {
-        const Variable* a = m->params[i].get();
-        const Variable* b = want->params[i].get();
-        if (!a || !b || a->type != b->type) return 2;
-    }
-    return 3;
-}
-// Is `maybe_base` a proper ancestor of `derived` in the class DAG?
-// The runtime twin of callable_select.cpp's `owner_is_ancestor_of`
-// — same graph question, and deliberately NOT `is_public_base_of`
-// above: accessibility decides what a NAME may reach, while the
-// final overrider of a virtual is chosen by [class.virtual]/2
-// regardless of how the base was inherited.
-bool owner_is_ancestor_of(const Class* maybe_base, const Class* derived) {
-    if (!maybe_base || !derived || maybe_base == derived) return false;
-    std::vector<const Class*> work{derived};
-    std::vector<const Class*> seen{derived};
-    for (std::size_t i = 0; i < work.size(); ++i) {
-        auto push = [&](const Class* b) {
-            if (!b) return;
-            if (std::find(seen.begin(), seen.end(), b) != seen.end()) return;
-            seen.push_back(b);
-            work.push_back(b);
-        };
-        for (const Class* b : work[i]->bases) {
-            if (b == maybe_base) return true;
-            push(b);
-        }
-        for (const Class* vb : work[i]->virtual_subobjects) {
-            if (vb == maybe_base) return true;
-            push(vb);
-        }
-        if (seen.size() > 256) break;   // malformed-graph backstop
-    }
-    return false;
-}
-// A same-signature member in an unrelated base is not an override.
-// In particular B<char>::f cannot serve a call to B<long>::f.
-bool overrides_target(const Function* candidate, const Function* want) {
-    if (!candidate || !want) return false;
-    if (candidate == want) return true;
-    return candidate->is_virtual && override_match_rank(candidate, want) == 3
-        && owner_is_ancestor_of(want->owning_class, candidate->owning_class);
-}
-
-// A slot is only a hint across multiple inheritance. On a miss,
-// search for the same signature in the target owner's descendant
-// classes and prefer the most-derived owner. An unrelated base with
-// the same method spelling is a different virtual function (#2259).
-Function* dynamic_method_lookup(Class* cls, const Function* want) {
-    if (!cls || !want) return nullptr;
-    Function* best = nullptr;
-    int best_score = 0;
-    for (Function* m : cls->methods) {
-        if (!overrides_target(m, want)) continue;
-        const int rank = override_match_rank(m, want);
-        if (rank == 0) continue;
-        const int score = rank * 2 + (m->owning_class == cls ? 1 : 0);
-        if (score > best_score) { best_score = score; best = m; continue; }
-        if (score == best_score && best
-            && owner_is_ancestor_of(best->owning_class, m->owning_class)) {
-            best = m;
-        }
-    }
-    return best;
-}
 bool find_field_path(Class* cls, std::string_view name,
                      std::vector<std::size_t>& out) {
     out.clear();
@@ -1199,15 +1117,12 @@ void print_heap_census(const Shared& sh) {
         GuestMemory& gm = *sh.memory;
         std::fprintf(stderr,
             "[heap-stat] bytes: live_blocks=%llu live_bytes=%llu "
-            "peak_bytes=%llu allocations=%llu heap_byte_blocks=%llu "
-            "cell_proxies=%llu overlays=%llu\n",
+            "peak_bytes=%llu allocations=%llu heap_byte_blocks=%llu\n",
             (unsigned long long)gm.space().live_blocks(),
             (unsigned long long)gm.space().live_bytes(),
             (unsigned long long)gm.space().peak_bytes(),
             (unsigned long long)gm.space().total_allocations(),
-            (unsigned long long)sh.stat_byte_blocks,
-            (unsigned long long)gm.proxies(),
-            (unsigned long long)gm.overlay_count());
+            (unsigned long long)sh.stat_byte_blocks);
     }
     // Top-10 by pointee type (the type of the block's last allocation):
     // first the LIVE blocks (cells = registered extent), then the FREED
@@ -2520,6 +2435,14 @@ private:
             && !GuestMemory::class_repr(module_->target, t->class_def))
             refuse_no_layout(t->class_def);
     }
+    // ...and of any object type with no byte form, where one would be
+    // created in byte storage (a placement new).
+    void refuse_unless_bytes(TypePtr t, const char* what) {
+        if (byte_repr(t)) return;
+        if (t && t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
+        boom(std::string(what) + " of a " + render_type_or_unknown(t)
+             + ", which has no object representation (#2300 T7d-4)");
+    }
     ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr,
                                   bool ctor_follows = false) {
         return build_struct_fields_m(c, self_t,
@@ -3473,27 +3396,14 @@ private:
         subobjects_in(in ? in : m, t, at, true, vbo, out);
     }
 
-    // #2300 T7d-2b — a pointer the byte arms of the dynamic type serve: a
-    // byte address that is not inside a host cell placed in byte storage
-    // (an overlay: since #2300 T7d-3 only an object of a class with no
-    // valid byte layout is a cell — T7d-4 refuses those and deletes this).
-    bool byte_object(const Value& v) {
-        if (!is_gptr(v)) return false;
-        std::uint64_t in = 0;
-        return gmem().overlay_containing(std::get<GuestAddr>(v.payload), in) == nullptr;
-    }
-
-    // #2300 T7d-2b — the host cell a CELL-path receiver of the dynamic type
-    // designates: its own `Value*`, or the cell placed over a byte address
-    // (`cellify_this`: a byte-class base of a placed virtual-base object
-    // included). Null for anything else.
-    Value* cell_of_receiver(const Value& v) {
-        if (auto* p = std::get_if<Value*>(&v.payload)) return *p;
-        if (!is_gptr(v)) return nullptr;
-        Value t = v;
-        cellify_this(t);
-        auto* q = std::get_if<Value*>(&t.payload);
-        return q ? *q : nullptr;
+    // #2300 T7d-4 — no object is a host cell: a non-null `Value*` payload
+    // (the null pointer's form) naming one is an internal error wherever a
+    // pointer to an object is served.
+    void refuse_host_cell(const Value& v, const char* what) {
+        Value* const* p = std::get_if<Value*>(&v.payload);
+        if (p && *p)
+            boom(std::string("internal: ") + what + " of a host cell (no object is a"
+                 " host cell since #2300 T7d-4; report the program)");
     }
 
     // Does `c` have a virtual destructor (its own, or overriding a base's)?
@@ -3539,7 +3449,7 @@ private:
         // pointer's vtable offset — the function or thunk the vtable holds
         // (its `this` adjustment applied on top of `adj`, which the caller
         // adds; a covariant return adjusted when it returns).
-        if (byte_object(recv)) {
+        if (is_gptr(recv)) {
             if (!pm_class)
                 boom("call through a virtual member function pointer on an object "
                      "that is not of a class type");
@@ -3589,53 +3499,8 @@ private:
             push_return_adjustment(e, call_type);
             return e.fn;
         }
-        cellify_this(recv);   // #2300 T7a — an overlay receiver
-        Value* const* pp = std::get_if<Value*>(&recv.payload);
-        if (!pp || !*pp) {
-            if (is_gptr(recv))
-                boom("internal: a call through a virtual member function pointer "
-                     "on a byte address that names no host cell (#2300 T7d-2b: "
-                     "only a class with a virtual base is a cell)");
-            boom("call through a pointer to member function on a null object pointer");
-        }
-        Class* dyn = dynamic_class_of(*pp);
-        if (!dyn || !pm_class)
-            boom("call through a virtual member function pointer on an object "
-                 "that is not of a class type");
-        std::int64_t at = resolve_subobject(dyn, pm_class, recv, *pp,
-                                            "a call through a virtual member "
-                                            "function pointer");
-        at += pm.delta;
-        const ::target::VTableLayout& vt = dyn->abi_vtables;
-        if (!vt.valid || vt.entry_size <= 0)
-            boom("internal: class `" + std::string(dyn->name)
-                 + "` has no vtable layout (#2300 T7d-1)");
-        const ::target::VTable* table = nullptr;
-        for (const ::target::VTable& t : vt.vtables)
-            if (t.offset == at) table = &t;
-        const std::uint64_t off = pm.word >> 1;
-        const std::uint64_t es = static_cast<std::uint64_t>(vt.entry_size);
-        if (!table)
-            boom("call through an invalid pointer to member function: the `"
-                 + std::string(dyn->name) + "` object has no vtable at offset "
-                 + std::to_string(at) + " (its adjustment names no polymorphic "
-                 "subobject)");
-        if (off % es != 0 || off / es >= table->functions.size())
-            boom("call through an invalid pointer to member function: vtable "
-                 "offset " + std::to_string(off) + " names no slot of the "
-                 "vtable of the `" + std::string(dyn->name) + "` object at offset "
-                 + std::to_string(at) + " (" + std::to_string(table->functions.size())
-                 + " slots of " + std::to_string(es) + " bytes)");
-        const ::target::VTableEntry& e = table->functions[off / es];
-        if (e.kind != ::target::VTableEntry::Kind::Function)
-            boom("call through an invalid pointer to member function: vtable "
-                 "offset " + std::to_string(off) + " names a destructor's slot");
-        const Function* f = abi_virtual_function(e.overrider);
-        if (!f)
-            boom("call through a pointer to member function: `"
-                 + std::string(dyn->name) + "` has no unique final overrider "
-                 "for the virtual function it names");
-        return f;
+        refuse_host_cell(recv, "a call through a virtual member function pointer");
+        boom("call through a pointer to member function on a null object pointer");
     }
     MemberPtr member_ptr_value(const Value& v, TypePtr t) {
         if (const MemberPtr* m = std::get_if<MemberPtr>(&v.payload)) return *m;
@@ -4319,16 +4184,6 @@ private:
         // Each std::mutex carries a single `int __state_` cell; 0=free, 1=held.
         // The pointer the std header passes is `&__state_` — a `Value*` in
         // cps's payload, pointing at the cell that stores the int.
-        // #2300 T7b review — the live cell-proxy entries (slot-owned:
-        // freed with the slot that holds them). A census probe the unit
-        // corpus uses to pin that release (t7b_cell_proxy_release); it
-        // reads interpreter state and changes none.
-        if (nm == "__cpplet_debug_cell_proxies") {
-            out = Value{};
-            out.type = fn.return_type;
-            out.payload = Wide::from_u64(shared_->memory ? gmem().proxies() : 0);
-            return true;
-        }
         if (nm == "__cpplet_mutex_lock") {
             out = Value{};
             if (args.empty()) return true;
@@ -4529,8 +4384,7 @@ private:
             return true;
         }
         // #2300 T7a — memmove / memset over guest memory: bytes, init bits
-        // and provenance (std/cstring). False = not both in bytes: the
-        // header's character loop copies cells.
+        // and provenance (std/cstring).
         if (nm == "__cpplet_memmove" || nm == "__cpplet_memset") {
             out = Value{};
             out.type = fn.return_type;
@@ -4544,11 +4398,12 @@ private:
                 boom(std::string(mv ? "memcpy / memmove" : "memset")
                      + " through a null pointer");
             if (!dst_b || !src_b) {
-                // A host-cell object on either side: through its image.
-                cell_memmove(args[0], mv ? &args[1] : nullptr,
-                             static_cast<std::uint8_t>(to_int(args[1]) & 0xff), n);
-                out.payload = true;
-                return true;
+                // #2300 T7d-4 — every object is bytes (#2298's host-cell
+                // image of a memcpy operand is gone with the cells).
+                refuse_host_cell(args[0], "memcpy / memset");
+                if (mv) refuse_host_cell(args[1], "memcpy / memmove");
+                boom(std::string(mv ? "memcpy / memmove" : "memset")
+                     + " through a pointer that names no object");
             }
             if (mv)
                 gmem().copy(std::get<GuestAddr>(args[0].payload),
@@ -5489,21 +5344,10 @@ private:
                 store_var_bytes(pl, std::move(val), p->type != nullptr);
                 continue;
             }
-            // #2300 T7a — a member function runs on cells: `this` at a
-            // byte address (a class object placed into byte storage) is
-            // its overlay cell.
-            if (i == 0 && fn.owning_class && p->name == "this") {
-                // A destructor starting on an object in byte storage ends
-                // its lifetime ([basic.life]/1.4): the overlay is then
-                // retired by the next write over its bytes.
-                if (fn.is_destructor && shared_->memory) {
-                    if (is_gptr(val))
-                        gmem().end_overlay(std::get<GuestAddr>(val.payload));
-                    else if (auto* c = std::get_if<Value*>(&val.payload); c && *c)
-                        gmem().end_overlay_cell(*c);
-                }
-                cellify_this(val);
-            }
+            // #2300 T7d-4 — `this` is a byte address (or null): no class
+            // object is a host cell.
+            if (i == 0 && fn.owning_class && p->name == "this")
+                refuse_host_cell(val, "a member function's `this`");
             e.vars[p] = std::move(val);
         }
         if (fn.most_derived_local) {
@@ -6818,56 +6662,6 @@ private:
                  + " without its virtual-base step (an unadjusted conversion "
                    "through a virtual base, #2300 T7d-3)");
     }
-    // A class object at a byte address: the host cell placed there (T7a
-    // overlay — a class is not bytes until T7c). An address with none
-    // gets inert storage of the class: the implicit-lifetime object
-    // [intro.object]/10 lets an access through a cast pointer name.
-    // #2300 T7d-1 review r5 — `inner`, when asked: the offset of `g` in
-    // the returned cell's object. A `t` object at `g` that is a BASE
-    // subobject of the class object whose storage contains `g` (a placed
-    // `D`'s `B2` at `new (buf) D` + 16) is that object's cell at that
-    // offset — installing a fresh `t` overlay there would end the
-    // complete object ([basic.life]/1.5 is storage REUSE, not a view).
-    Value* overlay_cell(GuestAddr g, TypePtr t, std::int64_t* inner = nullptr) {
-        const FailFn& fail = boom_fail();
-        if (inner) *inner = 0;
-        if (Value* c = gmem().overlay_find(g, fail)) return c;
-        std::uint64_t in = 0;
-        if (Value* c = gmem().overlay_containing(g, in)) {
-            const Class* oc = c->type && c->type->kind == TypeKind::Struct
-                                  ? c->type->class_def : nullptr;
-            const Class* tc = t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
-            if (oc && tc) {
-                std::vector<SubobjectAt> cands;
-                std::vector<std::int64_t> path;
-                bool ok = true;
-                collect_subobjects(oc, 0, oc, tc, path, cands, ok);
-                for (const SubobjectAt& sa : cands)
-                    if (ok && sa.off == static_cast<std::int64_t>(in)) {
-                        if (inner) *inner = static_cast<std::int64_t>(in);
-                        return c;
-                    }
-            }
-            // #2300 T7d-1 review r6 — inside a placed object, no `t`
-            // subobject at this offset: the pointer does not point to a
-            // `t` ([basic.lval]/11, [expr.static.cast]/11 — a `void*` or
-            // reinterpret_cast round trip to the wrong base). Installing
-            // a `t` there would end the object it is inside (or, once that
-            // one's destructor ran, invent a polymorphic object no
-            // constructor made, #2453): it traps.
-            boom("access through a `" + render_type_or_unknown(t)
-                     + "` pointer to byte offset " + std::to_string(in)
-                     + " inside a `" + render_type_or_unknown(c->type)
-                     + "` object placed in byte storage, which has no `"
-                     + render_type_or_unknown(t)
-                     + "` subobject there: the pointer does not point to a `"
-                     + render_type_or_unknown(t) + "` (undefined behaviour)");
-        }
-        if (!t || t->kind == TypeKind::Void || t->kind == TypeKind::Function)
-            boom("access through a byte address with no object type");
-        return gmem().overlay_install(g, t, default_value_m(t, NsdmiMode::None),
-                                     fail);
-    }
     // The place a pointer / reference VALUE designates, for an object of
     // static type `t` (null: the pointer type's pointee). False for a
     // null or non-pointer value.
@@ -6921,63 +6715,14 @@ private:
                 boom("a " + render_type_or_unknown(t)
                      + " in byte storage is not supported before T7c");
             }
-            std::int64_t in = 0;
-            Value* cell = overlay_cell(*g, t, &in);
-            out = Place{cell, cell, in};
-            out.cls = address_class(t);
-            return true;
+            // #2300 T7d-4 — no object at a byte address is a host cell:
+            // a class with no valid layout (Q9 a) or a type with no object
+            // representation names nothing the program can access.
+            if (t && t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
+            boom("access through a byte address with no object type ("
+                 + render_type_or_unknown(t) + ")");
         }
         return false;
-    }
-    // The cell a CLASS pointer designates (a byte address: its overlay).
-    Value* cell_target(const Value& ptr, TypePtr pointee) {
-        if (auto* p = std::get_if<Value*>(&ptr.payload)) return *p;
-        if (auto* g = std::get_if<GuestAddr>(&ptr.payload)) {
-            if (!pointee) pointee = pointee_of(ptr.type);
-            boom("internal: cell_target (a host-cell view of a "
-                 + render_type_or_unknown(pointee) + " in byte storage)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-            // #2300 T7c — an object of a byte class IS its bytes: there is
-            // no cell to view it as, and installing one would hide it.
-            if (byte_repr(pointee))
-                boom("internal: a host-cell view of a " + render_type_or_unknown(pointee)
-                     + " object in byte storage");
-            return overlay_cell(*g, pointee);
-        }
-        return nullptr;
-    }
-    // A `this` argument at a byte address becomes its overlay cell's
-    // pointer (T7a: member functions run on cells) — unless its class is
-    // a byte class (#2300 T7c): then `this` is the address.
-    void cellify_this(Value& tv) {
-        if (!is_gptr(tv)) return;
-        TypePtr pe = pointee_of(tv.type);
-        // #2300 T7d-2b — a byte class's pointer is a byte object's, unless
-        // it points INTO a host cell placed in byte storage (a base of a
-        // class still held as a cell — since T7d-3, one with no valid byte
-        // layout — reached through it).
-        if (byte_repr(pe)) {
-            std::uint64_t in = 0;
-            if (!gmem().overlay_containing(std::get<GuestAddr>(tv.payload), in)) return;
-        }
-        boom("internal: cellify_this (a `this` of " + render_type_or_unknown(pe)
-             + " at a byte address made a host cell)" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
-        std::int64_t in = 0;
-        Value* cell = overlay_cell(std::get<GuestAddr>(tv.payload), pe, &in);
-        Value out;
-        out.type = tv.type;
-        out.payload = cell;
-        out.set_ptr_meta(nullptr, 0, cell, in, address_class(pe));
-        tv = out;
-    }
-    // #2300 T7d-1 review r5 — the class a byte ADDRESS of static type `t`
-    // proves: an address is exact, and two subobjects of one non-empty
-    // class never share one, so a `t` object there is the `t` subobject
-    // at that offset (`anchored_offset`). Dynamic classes only.
-    static const Class* address_class(TypePtr t) {
-        while (t && t->kind == TypeKind::Reference) t = t->pointee;
-        if (!t || t->kind != TypeKind::Struct || !t->class_def) return nullptr;
-        const Class* c = t->class_def;
-        return c->layout.record.valid && c->layout.record.vptr_offset >= 0 ? c : nullptr;
     }
     // A whole object of byte-representable type `t` (a scalar or an
     // array of scalars) read from / written to guest memory. An array
@@ -7380,12 +7125,9 @@ private:
             // may use (interp_ops.h); any other load of uninitialised bytes
             // traps in the codec. Not under constant evaluation
             // ([expr.const]/5: such a read is not a constant expression).
-            // (A block holding a placed cell object reads through its
-            // overlay, whose own rules apply: the general load.)
             if (!const_eval_ && indeterminate_copyable(tinfo(), p.btype())) {
                 const mem::Block* ib = gmem().block_for(p.gaddr());
-                if (ib && ib->overlays == 0
-                    && !gmem().initialised(p.gaddr(), 1, boom_fail()))
+                if (ib && !gmem().initialised(p.gaddr(), 1, boom_fail()))
                     return indeterminate_value(p.btype());
             }
             if (!src || src->kind != IrKind::VarRef || !src->var_ref)
@@ -7448,143 +7190,6 @@ private:
             return;
         }
         boom("element store through a null pointer");
-    }
-    // ---- #2300 T7a — byte images of host-cell objects (memcpy / memset)
-    //
-    // An object the executor still holds as cells (a local, a global, a
-    // class) has no bytes, so a memcpy that touches one used to fall back
-    // to std/cstring's character loop, which steps CELLS: `memcpy(b, a,
-    // sizeof a)` over an `int[2]` walked 8 cells of a 2-cell buffer — host
-    // memory (#2298). Instead the object is FLATTENED into its scalar
-    // leaves at their target-layout offsets (arrays, and classes with no
-    // virtual function, virtual base or union), encoded into a scratch
-    // block of its `sizeof` (uninitialised: padding, indeterminate
-    // cells), the bytes are moved there, and a destination's leaves are
-    // decoded back (a leaf left without all its bytes initialised becomes
-    // indeterminate). An object that cannot be flattened is refused
-    // loudly — never a walk off a host buffer.
-    // A cell pointer as (complete object, byte offset into it).
-    static bool cell_object(const Value& p, Value*& root, std::int64_t& off) {
-        Value* const* c = std::get_if<Value*>(&p.payload);
-        if (!c || !*c) return false;
-        if (Value* r = p.obj_root()) {
-            root = r;
-            off = p.obj_off();
-        } else {
-            root = *c;
-            off = 0;
-        }
-        return true;
-    }
-    // The byte image of the cell object `root` in a HOST scratch block
-    // (not in the guest address space: an image allocates no guest
-    // memory and so moves no later guest address).
-    // The scratch block's cell pointers own proxy entries (#2300 T7b):
-    // the image frees them when it goes.
-    struct CellImage {
-        mem::Block block;
-        std::vector<GuestMemory::CellLeaf> leaves;
-        std::int64_t size = 0;
-        GuestMemory* gm = nullptr;
-        CellImage() = default;
-        CellImage(const CellImage&) = delete;
-        CellImage& operator=(const CellImage&) = delete;
-        ~CellImage() {
-            if (gm) gm->drop_scratch(block);
-        }
-    };
-    void cell_image(Value* root, CellImage& img) {
-        TypePtr t = root->type;
-        img.size = t ? type_byte_size(module_->target, t) : -1;
-        if (img.size <= 0 || !gmem().flatten(root, t, 0, img.leaves, false))
-            boom("memcpy / memset over an object the executor cannot view as "
-                 "bytes yet (a polymorphic class, a union, a bit-field, a "
-                 "virtual base or a reference member: #2300 T7c)");
-        img.block = gmem().scratch(static_cast<std::uint64_t>(img.size));
-        img.gm = &gmem();
-        const FailFn& fail = boom_fail();
-        for (const GuestMemory::CellLeaf& l : img.leaves) {
-            if (l.cell->is_indeterminate()) continue;
-            gmem().encode(img.block, static_cast<std::uint64_t>(l.off), l.type,
-                          *l.cell, fail);
-        }
-    }
-    // Decode the leaves of `[lo, hi)` back from the image into the cells
-    // (a leaf without all its bytes initialised becomes indeterminate).
-    void cell_writeback(CellImage& img, std::int64_t lo, std::int64_t hi) {
-        const FailFn& fail = boom_fail();
-        for (const GuestMemory::CellLeaf& l : img.leaves) {
-            const std::int64_t ls = type_byte_size(module_->target, l.type);
-            if (l.off + ls <= lo || l.off >= hi) continue;
-            // Its VALUE bytes (an x87 long double's padding is none).
-            if (img.block.range_init(static_cast<std::uint64_t>(l.off),
-                                     gmem().value_bytes(l.type))) {
-                Value v = gmem().decode(img.block, static_cast<std::uint64_t>(l.off),
-                                        l.type, fail);
-                v.type = l.type;
-                *l.cell = std::move(v);
-            } else {
-                l.cell->set_indeterminate(true);
-            }
-        }
-    }
-    // memmove / memset where at least one side is a host-cell object
-    // (#2298: the character loop stepped cells off the host buffer).
-    void cell_memmove(const Value& dst, const Value* src, std::uint8_t fill,
-                      std::int64_t n) {
-        const FailFn& fail = boom_fail();
-        auto range = [&](std::int64_t off, std::int64_t size) {
-            if (off < 0 || n > size - off)
-                boom("memcpy / memset of " + std::to_string(n)
-                     + " bytes at offset " + std::to_string(off) + " of a "
-                     + std::to_string(size) + "-byte object leaves it");
-        };
-        const std::uint64_t un = static_cast<std::uint64_t>(n);
-        // The source as a (block, offset): its image, or guest bytes.
-        CellImage src_img;
-        mem::Block* sb = nullptr;
-        std::uint64_t soff = 0;
-        if (src && is_gptr(*src) && !is_gptr(dst)) {
-            // guest bytes into a cell object: through a scratch copy, so
-            // the source's overlay rules apply
-            src_img.block = gmem().scratch(un);
-            src_img.gm = &gmem();
-            gmem().copy_out(src_img.block, 0, std::get<GuestAddr>(src->payload), un, fail);
-            sb = &src_img.block;
-            soff = 0;
-        } else if (src && !is_gptr(*src)) {
-            Value* root;
-            std::int64_t off;
-            if (!cell_object(*src, root, off)) boom("memcpy from a null pointer");
-            cell_image(root, src_img);
-            range(off, src_img.size);
-            sb = &src_img.block;
-            soff = static_cast<std::uint64_t>(off);
-        }
-        if (is_gptr(dst)) {
-            // Into guest bytes (the source is an image here).
-            if (src) {
-                gmem().copy_in(std::get<GuestAddr>(dst.payload), *sb, soff, un, fail);
-            } else {
-                gmem().fill(std::get<GuestAddr>(dst.payload), fill, un, fail);
-            }
-            return;
-        }
-        Value* root;
-        std::int64_t off;
-        if (!cell_object(dst, root, off)) boom("memcpy to a null pointer");
-        CellImage dst_img;
-        cell_image(root, dst_img);
-        range(off, dst_img.size);
-        const std::uint64_t doff = static_cast<std::uint64_t>(off);
-        if (src) {
-            gmem().copy_blocks(dst_img.block, doff, *sb, soff, un);
-        } else {
-            for (std::uint64_t i = 0; i < un; ++i) dst_img.block.bytes[doff + i] = fill;
-            dst_img.block.set_init(doff, un, true);
-            gmem().drop_prov(dst_img.block, doff, un);
-        }
-        cell_writeback(dst_img, off, off + n);
     }
     // A binary operation with a byte-address operand ([expr.add],
     // [expr.rel], [expr.eq]): `p ± n` steps whole elements of the static
@@ -8523,7 +8128,7 @@ private:
                     // downcast), else the unique public T of the complete
                     // object when the source is a public base of it (a
                     // cross cast).
-                    if (byte_object(reg_)) {
+                    if (is_gptr(reg_)) {
                         const Class* src = dn.children.empty() || !dn.children[0]
                                                ? nullptr
                                                : pointee_class_of(dn.children[0]->type);
@@ -8587,75 +8192,30 @@ private:
                         reg_ = gptr_val(dn.type, out);
                         break;
                     }
-                    const Value operand = reg_;
-                    Value* ptr = cell_of_receiver(reg_);
-                    bool ok = false;
-                    if (ptr) {
-                        Class* dyn = dynamic_class_of(ptr);
-                        Class* tgt = dn.class_ref;
-                        ok = dyn && (!tgt || tgt == dyn
-                                      || is_public_base_of(tgt, dyn));
-                    }
-                    if (dn.int_value == 1 && !ok) {
-                        // #808 — the reference form has no null to
-                        // return: [expr.dynamic.cast]/9 requires a
-                        // THROWN std::bad_cast, which must unwind and
-                        // be catchable by `catch (std::bad_cast&)`,
-                        // `catch (std::exception&)` (the base walk in
-                        // `catch_matches`) and `catch (...)` alike.
-                        //
-                        // The lowerer attached the failure path as a
-                        // second child — a `Throw` whose `type` is the
-                        // interned Struct(std::bad_cast). Raise it the
-                        // way `__cpplet_rethrow_exception` does: seed
-                        // the unwind register with a real object of
-                        // that type, and the existing machinery
-                        // (unwind_one / FTry / catch_matches) handles
-                        // matching, binding and destructors unchanged.
-                        // `bad_cast` has no data members and a trivial
-                        // ctor, so `default_value` IS a complete,
-                        // correct object; its dynamic type — what
-                        // handler matching reads — is `Value::type`.
+                    // #2300 T7d-4 — anything but a byte address names no
+                    // object: the null pointer (null in → null out; the
+                    // reference form throws).
+                    refuse_host_cell(reg_, "dynamic_cast");
+                    if (dn.int_value == 1) {
+                        // #808 — the reference form has no null to return:
+                        // [expr.dynamic.cast]/9 requires a THROWN
+                        // std::bad_cast — the constructed `throw bad_cast()`
+                        // the lowerer attached as a second child (#2300
+                        // T7d-2b); <typeinfo> absent, no bad_cast class
+                        // exists to throw, so abort loudly.
                         const IrNode* thr = dn.children.size() >= 2
                                                 ? dn.children[1].get()
                                                 : nullptr;
-                        // #2300 T7d-2b — the constructed `throw bad_cast()`.
                         if (thr) {
                             push(ev(thr));
                             break;
                         }
-                        // <typeinfo> absent: no bad_cast class exists
-                        // to throw. Abort loudly rather than hand back
-                        // a wrong object.
                         boom("dynamic_cast to reference failed "
                              "(std::bad_cast)");
                     }
-                    // #2300 T7d-2b — an operand that is a BYTE address into a
-                    // placed cell (a byte-class base of a placed virtual-base
-                    // object) answers a byte address: the placed object's
-                    // start plus the target's offset in the dynamic class.
-                    if (ok && is_gptr(operand)) {
-                        GuestAddr g = std::get<GuestAddr>(operand.payload);
-                        std::uint64_t in = 0;
-                        if (gmem().overlay_containing(g, in)) {
-                            Class* dyn = dynamic_class_of(ptr);
-                            const Class* tgt = dn.class_ref;
-                            std::int64_t off = 0;
-                            if (tgt && tgt != dyn
-                                && !base_subobject_offset(module_->target, dyn, tgt, off))
-                                boom("internal: a dynamic_cast of a placed host-cell `"
-                                     + std::string(dyn ? dyn->name : "?") + "` object to `"
-                                     + std::string(tgt->name) + "`, reached through a "
-                                     "virtual base (a class with a virtual base is bytes "
-                                     "since #2300 T7d-3)");
-                            g.addr = wrap_addr(g.addr - in + static_cast<std::uint64_t>(off));
-                            reg_ = gptr_val(dn.type, g);
-                            break;
-                        }
-                    }
                     Value out_v;
                     out_v.type = dn.type;
-                    out_v.payload = ok ? ptr : static_cast<Value*>(nullptr);
+                    out_v.payload = static_cast<Value*>(nullptr);
                     reg_ = out_v;
                     break;
                 }
@@ -8677,17 +8237,12 @@ private:
                         }
                         boom("typeid of null glvalue (std::bad_typeid)");
                     }
-                    const Class* dyn = nullptr;
-                    if (byte_object(reg_)) {
-                        const Class* sc = dn.children.empty() || !dn.children[0]
-                                              ? nullptr
-                                              : pointee_class_of(dn.children[0]->type);
-                        dyn = dynamic_of(std::get<GuestAddr>(reg_.payload), sc,
-                                         "typeid").complete;
-                    } else {
-                        dyn = dynamic_class_of(cell_of_receiver(reg_));
-                    }
-                    if (!dyn) boom("typeid: receiver isn't a class object");
+                    if (!is_gptr(reg_)) boom("typeid: receiver isn't a class object");
+                    const Class* sc = dn.children.empty() || !dn.children[0]
+                                          ? nullptr
+                                          : pointee_class_of(dn.children[0]->type);
+                    const Class* dyn = dynamic_of(std::get<GuestAddr>(reg_.payload), sc,
+                                                  "typeid").complete;
                     reg_ = gptr_val(dn.type, rtti_object(dyn->name, dn.class_ref));
                     break;
                 }
@@ -9180,11 +8735,12 @@ private:
                             // storage: a scalar element is default-
                             // initialised in place (its bytes stay as they
                             // are: indeterminate unless the initializer
-                            // writes them); a class element is a T7a
-                            // overlay cell at its address.
+                            // writes them). An element type with no byte
+                            // layout is refused (#2300 T7d-4, Q9 a).
                             const GuestAddr g = std::get<GuestAddr>(c.held.payload);
                             const std::int64_t es = type_byte_size(module_->target, pe);
                             if (es <= 0) boom("placement new[]: incomplete element type");
+                            refuse_unless_bytes(pe, "placement new[]");
                             const bool scalar = byte_repr(pe)
                                                 && pe->kind != TypeKind::Struct;
                             // #2300 T7c — a byte class element is a new
@@ -9199,22 +8755,16 @@ private:
                                     gmem().check_access(e, static_cast<std::uint64_t>(es),
                                         static_cast<std::uint64_t>(type_byte_align(module_->target, pe)),
                                         fail);
-                                    gmem().retire_overlays_at(
-                                        e, static_cast<std::uint64_t>(es), fail);
                                     default_init_bytes(
                                         e, pe,
                                         j < skip ? NsdmiMode::None
                                         : (nn.callee && nn.callee->body)
                                             ? NsdmiMode::CtorOwned : NsdmiMode::Eager,
                                         nn.bool_value);
-                                } else if (scalar) {
+                                } else {
                                     if (nn.bool_value) gmem().zero(pe, e, fail);
                                     else gmem().check_access(e, static_cast<std::uint64_t>(es),
                                         static_cast<std::uint64_t>(type_byte_align(module_->target, pe)),
-                                        fail);
-                                } else {
-                                    gmem().overlay_install(e, pe,
-                                        default_value(pe, j < skip || (nn.callee && nn.callee->body)),
                                         fail);
                                 }
                             }
@@ -9331,7 +8881,7 @@ private:
                     // until base_idx (= count) is reached, then yield
                     // the base pointer.
                     const IrNode& nn = *c.node;
-                    if (is_gptr(c.held)) {   // #2300 T7a — overlay elements
+                    if (is_gptr(c.held)) {   // #2300 T7a — elements in bytes
                         const GuestAddr g = std::get<GuestAddr>(c.held.payload);
                         if (c.idx >= c.base_idx) {
                             reg_ = gptr_val(nn.type, g);
@@ -9346,14 +8896,9 @@ private:
                         e.addr += static_cast<std::uint64_t>(
                             type_byte_size(module_->target, nn.type->pointee))
                             * c.idx;
+                        // #2300 T7c — the element IS its bytes.
                         std::vector<Value> args;
-                        if (byte_repr(nn.type->pointee)) {
-                            // #2300 T7c — the element IS its bytes.
-                            args.push_back(gptr_val(nn.type, e));
-                        } else {
-                            Value* cell = overlay_cell(e, nn.type->pointee);
-                            args.push_back(ptr_val(nn.type, cell));
-                        }
+                        args.push_back(gptr_val(nn.type, e));
                         enter_function(*nn.callee, args);
                         break;
                     }
@@ -9379,19 +8924,15 @@ private:
                     if (is_gptr(reg_)) {
                         // #2300 T7a — placement new into byte storage. A
                         // scalar is default-initialised there (nothing to
-                        // write); a class becomes an overlay cell at the
-                        // address ([basic.life]/1.5 ends whatever lived
-                        // there), constructed in place, and the
-                        // new-expression yields the storage's address.
+                        // write); a class object is a new object in the
+                        // storage ([basic.life]/1.5), constructed in place,
+                        // and the new-expression yields the storage's
+                        // address. A type with no byte layout is refused
+                        // (#2300 T7d-4, Q9 a).
                         const GuestAddr g = std::get<GuestAddr>(reg_.payload);
                         TypePtr pe = nn.type->pointee;
-                        if (byte_repr(pe)) {
-                            // Storage reuse ends whatever class object
-                            // lived there ([basic.life]/1.5).
-                            gmem().retire_overlays_at(
-                                g, static_cast<std::uint64_t>(
-                                       type_byte_size(module_->target, pe)),
-                                fail);
+                        refuse_unless_bytes(pe, "placement new");
+                        {
                             gmem().check_access(g, static_cast<std::uint64_t>(
                                        type_byte_size(module_->target, pe)),
                                 static_cast<std::uint64_t>(
@@ -9413,12 +8954,6 @@ private:
                             reg_ = gptr_val(nn.type, g);
                             break;
                         }
-                        Value* cell = gmem().overlay_install(
-                            g, pe,
-                            default_value(pe, nn.callee && nn.callee->body),
-                            fail);
-                        start_new_ctor(nn, cell, cell, 1, &g);
-                        break;
                     }
                     auto* tgt = std::get_if<Value*>(&reg_.payload);
                     if (!tgt || !*tgt) boom("placement-new: null place pointer");
@@ -9484,7 +9019,7 @@ private:
                         // as a delete of the dynamic class at its own address.
                         if (!c.flag && pe && pe->kind == TypeKind::Struct && pe->class_def
                             && byte_repr(pe) && has_virtual_destructor(pe->class_def)
-                            && byte_object(reg_)) {
+                            && is_gptr(reg_)) {
                             const GuestMemory::VTableRecord& r =
                                 dynamic_of(g, pe->class_def, "delete");
                             if (r.complete != pe->class_def || r.offset != 0) {
@@ -9520,43 +9055,11 @@ private:
                                 reg_ = voidv;
                                 break;
                             }
-                        } else if (!c.flag && pe && pe->kind == TypeKind::Struct) {
-                            // #689 / #709 — a class object whose class-scope
-                            // `operator new` placed it in byte storage (an
-                            // arena, a static or local buffer): destroyed,
-                            // then its storage handed to the class's
-                            // `operator delete` (looked up from the dynamic
-                            // class, [class.free]/4) — never released here:
-                            // the storage is the program's.
-                            Value* cell = cell_target(reg_, pe);
-                            Function* dealloc = c.node ? c.node->callee : nullptr;
-                            if (cell && cell->type && cell->type->kind == TypeKind::Struct)
-                                if (Function* dyn = find_class_alloc_fn(
-                                        cell->type->class_def, "operator delete"))
-                                    dealloc = dyn;
-                            if (cell && (!dealloc || !dealloc->body)) {
-                                // #2300 T7d-2b review r2 — placed in storage
-                                // the global `operator new` returned, deleted
-                                // through the global `operator delete`.
-                                mem::Block* rb = gmem().block_for(g);
-                                if (rb && rb->kind == mem::BlockKind::OperatorNew
-                                    && rb->base == g.addr) {
-                                    run_complete_destruction(cell);
-                                    gmem().release(g);
-                                    reg_ = voidv;
-                                    break;
-                                }
-                            }
-                            if (!cell || !dealloc || !dealloc->body)
-                                boom("delete of a class object placed in byte storage "
-                                     "(no new-expression of that type returned it)");
-                            run_complete_destruction(cell);
-                            std::vector<Value> args;
-                            args.push_back(gptr_val(pt, g));
-                            Machine sub(*this, Nested{});
-                            sub.run_entry(*dealloc, std::move(args));
-                            reg_ = voidv;
-                            break;
+                        } else if (pe && pe->kind == TypeKind::Struct) {
+                            // #2300 T7d-4 — a class with no valid byte layout
+                            // has no object to delete (Q9 a: refused where it
+                            // would have been created).
+                            refuse_no_layout(pe->class_def);
                         }
                         mem::Block* b = gmem().block_for(g);
                         if (!b) {
@@ -9912,14 +9415,6 @@ private:
                         if (c.flag)
                             if (ObjectImage* img = get_image_if(&v.payload))
                                 img->built_at = 0;
-                        // A placement new's store (`c.idx == 1`) reuses
-                        // the storage: whatever class object lived there
-                        // ends ([basic.life]/1.5), live or not.
-                        if (c.idx == 1)
-                            gmem().retire_overlays_at(
-                                c.place.gaddr(),
-                                static_cast<std::uint64_t>(type_byte_size(module_->target, dt)),
-                                fail);
                         if (c.place.bit_width) {   // #2300 T7c — a bit-field
                             store_place(c.place, v);
                             reg_ = load_from(c.place, nullptr);
@@ -10083,7 +9578,7 @@ private:
                     // ABI slot of the vtable the receiver's vptr names
                     // (Q2 a). base_adjust converted the receiver to the
                     // callee's class (its `this` parameter).
-                    if (byte_object(reg_) && vn.callee && vn.callee->owning_class) {
+                    if (is_gptr(reg_) && vn.callee && vn.callee->owning_class) {
                         const Function* callee = vn.callee;
                         const std::string what = "a virtual call" + vcall_target(vn);
                         GuestAddr at = std::get<GuestAddr>(reg_.payload);
@@ -10110,48 +9605,9 @@ private:
                         }
                         break;
                     }
-                    cellify_this(reg_);   // #2300 T7a — an overlay receiver
-                    auto* pp = std::get_if<Value*>(&reg_.payload);
-                    Value* recv = pp ? *pp : nullptr;
-                    if (!recv) boom("virtual-call: null receiver");
-                    // #963 — same argument as #962: these three traps
-                    // fire exactly when the receiver is not the object
-                    // the call thinks it is, and the runtime class is
-                    // the one fact that says which object it IS.
-                    if (!recv->type || recv->type->kind != TypeKind::Struct)
-                        boom("virtual-call: receiver isn't a struct, it is "
-                             + render_type_or_unknown(recv->type)
-                             + vcall_target(vn));
-                    Class* dyn = dynamic_class_of(recv);
-                    Function* actual = nullptr;
-                    const std::uint32_t slot = vn.field_index;
-                    if (dyn && slot < dyn->vtable.size() && dyn->vtable[slot]
-                        && overrides_target(dyn->vtable[slot], vn.callee))
-                        actual = dyn->vtable[slot];
-                    if (!actual && vn.callee)
-                        actual = dynamic_method_lookup(dyn, vn.callee);
-                    if (!actual)
-                        boom("virtual-call: method not found"
-                             + vcall_target(vn)
-                             + " on runtime class "
-                             + std::string(dyn ? dyn->name : "<none>")
-                             + " [vtable "
-                             + std::to_string(dyn ? dyn->vtable.size() : 0)
-                             + " slots]");
-                    if (!actual->body)
-                        boom("pure virtual function called");
-                    // collect children[1..] args, this=recv pointer first.
-                    Value this_v = reg_;
-                    if (construct_arg_count(vn) <= 1) {
-                        if (!result_lends_.empty()) arm_result_lend(vn);   // #2300 T7c-2c
-                        enter_function(*actual, {this_v});
-                    } else {
-                        Ctrl k = mk(Ctrl::KVCallArg); k.node = &vn;
-                        k.callee = actual; k.idx = 1; k.held = this_v;
-                        push(std::move(k));
-                        push(ev(construct_arg(vn, 1)));
-                    }
-                    break;
+                    // #2300 T7d-4 — no receiver is a host cell.
+                    refuse_host_cell(reg_, "a virtual call");
+                    boom("virtual-call: null receiver");
                 }
                 case Ctrl::KVCallArg: {
                     c.args.push_back(reg_);
@@ -10528,7 +9984,7 @@ private:
                     // dynamic type in `Value::type` / `this_cls` (since
                     // #2300 T7d-3 only a class with no valid byte layout, and
                     // a polymorphic base subobject of one): nothing to write.
-                    if (byte_object(reg_))
+                    if (is_gptr(reg_))
                         init_vptrs(std::get<GuestAddr>(reg_.payload), c.node->class_ref);
                     break;
                 case Ctrl::KRetAdjust:

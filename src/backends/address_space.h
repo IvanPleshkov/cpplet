@@ -71,14 +71,6 @@ const char* block_kind_name(BlockKind k);
 // "a 4-byte" / "an 8-byte": an allocation's size in a message.
 std::string sized(std::uint64_t n);
 
-// The tag bit of a provenance record that is not an allocation id: a
-// pointer to an object the executor still holds as a host cell (a class
-// object or one of its members — the mixed period, deleted with the cell
-// path in T7e). The low bits index the interpreter's cell-proxy table;
-// the record is OWNED by the pointer slot holding it (T7b: freed when
-// the slot is overwritten or its block released, copied by memcpy).
-constexpr std::uint64_t kCellProxyTag = std::uint64_t{1} << 63;
-
 struct Block {
     Address base = 0;
     std::uint64_t size = 0;
@@ -88,10 +80,6 @@ struct Block {
     BlockKind kind = BlockKind::Heap;
     bool live = true;
     const Type* alloc_type = nullptr;   // diagnostics only
-    // T7a mixed period: how many class objects (still host cells) were
-    // placed into this block (`GuestMemory::overlay_install`). Their
-    // bytes are not observable until classes are bytes (T7c).
-    std::uint32_t overlays = 0;
     // A string literal's or a typeinfo name's storage: writing it is
     // undefined ([lex.string]/9 — "the effect of attempting to modify a
     // string literal object is undefined") and traps.
@@ -211,7 +199,7 @@ public:
     Block* block_of(ProvId p) const;
     // `block_of` inline, for the access fast path.
     Block* live_block_of(ProvId p) const {
-        if (p == 0 || (p & kCellProxyTag)) return nullptr;
+        if (p == 0) return nullptr;
         const std::uint64_t slot = (p & 0xffffffffull) - 1;
         if (slot >= slots_.size()) return nullptr;
         Block* b = slots_[slot].get();

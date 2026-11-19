@@ -198,7 +198,6 @@ Block* VirtualAddressSpace::take_block(std::uint32_t slot) {
         block_pool_.pop_back();
         b->live = true;
         b->alloc_type = nullptr;
-        b->overlays = 0;
         b->read_only = false;
         b->prov.clear();
         b->partial.clear();
@@ -319,7 +318,7 @@ void VirtualAddressSpace::retire_quarantine(std::uint64_t keep_bytes) {
 }
 
 Block* VirtualAddressSpace::block_of(ProvId p) const {
-    if (p == 0 || (p & kCellProxyTag)) return nullptr;
+    if (p == 0) return nullptr;
     const std::uint64_t slot = (p & 0xffffffffull) - 1;
     if (slot >= slots_.size()) return nullptr;
     Block* b = slots_[slot].get();
@@ -328,7 +327,7 @@ Block* VirtualAddressSpace::block_of(ProvId p) const {
 }
 
 bool VirtualAddressSpace::issued(ProvId p) const {
-    if (p == 0 || (p & kCellProxyTag)) return false;
+    if (p == 0) return false;
     const std::uint64_t slot = (p & 0xffffffffull) - 1;
     if (slot >= generation_.size()) return false;
     return (p >> 32) <= generation_[slot];
