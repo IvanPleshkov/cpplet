@@ -177,8 +177,11 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
     }
     switch (e.kind) {
         case NodeKind::NameRef:
-        case NodeKind::ThisExpr:
             return true;
+        case NodeKind::ThisExpr:
+            // `this` is a PRVALUE ([expr.prim.this]/2): `decltype(this)` is
+            // `S*`, never `S*&` (#2300 T7d-4 review r2).
+            return false;
         case NodeKind::SubscriptExpr:
             // The built-in subscript is an lvalue; an `operator[]` call
             // has its return type's category (w118 r5).

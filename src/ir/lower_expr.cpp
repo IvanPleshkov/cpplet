@@ -1228,6 +1228,23 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::ThisExpr: {    // `this` inside a method body resolves to the
             // synthetic `this` parameter (a `Pointer(Struct(C))`
             // local set up by `collect_one_function`).
+            // #2300 T7d-4 review r2 — a lambda's `this`: the capture it
+            // reads (bind_capture_types) — its value (`[this]`), or the
+            // captured copy's address (`[*this]`), built here, never
+            // through an operator lookup.
+            if (!n.children.empty() && n.children[0]) {
+                IrNodePtr cap = lower_expr(*n.children[0]);
+                if (!cap || cap->kind == IrKind::Placeholder) return cap;
+                if (n.int_value == 1) {
+                    if (!cap->type) return placeholder(n, "this: [*this] capture untyped");
+                    auto addr = make_node(IrKind::UnaryOp, n);
+                    addr->un_op = UnOp::AddrOf;
+                    addr->type = module_->types.pointer_to(cap->type);
+                    addr->children.push_back(std::move(cap));
+                    return addr;
+                }
+                return to_rvalue(std::move(cap));
+            }
             if (!this_var_) return placeholder(n, "this outside a method");
             auto out = make_node(IrKind::VarRef, n);
             out->var_ref = this_var_;

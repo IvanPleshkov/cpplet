@@ -1,0 +1,20 @@
+// #2300 T7d-4 review r2 — `this` is a prvalue ([expr.prim.this]/2), so
+// assigning it is ill-formed, in a member function and in a lambda that
+// captured it alike. Review round 1 made `this` a read of the hidden
+// parameter (or of the closure's capture); the assignment then reached
+// the executor as a store into that read ("lvalue kind not yet
+// supported: LValueToRValue" at run time). Before, the member form ran
+// silently and the lambda form was refused as a store into a const
+// member. Both are lowering-time diagnostics now, and the program never
+// runs.
+struct S {
+    int v = 0;
+    void member() { this = nullptr; }
+    void in_lambda() { auto l = [this] { this = nullptr; }; l(); }
+};
+int main() {
+    S s;
+    s.member();
+    s.in_lambda();
+    return 0;
+}

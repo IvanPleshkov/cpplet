@@ -3055,7 +3055,10 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
         && !scope_inside_template(decltype_expr.decltype_definition_scope)
         && (inner->kind == NodeKind::UnaryOp || inner->kind == NodeKind::BinaryOp
             || inner->kind == NodeKind::PostfixUnaryOp
-            || inner->kind == NodeKind::SubscriptExpr))
+            || inner->kind == NodeKind::SubscriptExpr
+            // a lambda's `this` reads its capture `this->__this`, whose
+            // own `this` is the closure's (#2300 T7d-4 review r2)
+            || (inner->kind == NodeKind::ThisExpr && !inner->children.empty())))
         scope = decltype_expr.decltype_definition_scope;
     // w118 (#2136) — the operand is unevaluated: an unpinned call in
     // it answers through the one unevaluated ranker (see
@@ -3596,6 +3599,39 @@ NodePtr infer_type(const Node& expr,
     }
     switch (expr.kind) {
         case NodeKind::ThisExpr:
+            // #2300 T7d-4 review r2 — a lambda's `this` reads its capture
+            // (bind_capture_types): the captured pointer, or the address
+            // of the captured copy (`[*this]`, `int_value` 1).
+            if (!expr.children.empty() && expr.children[0]) {
+                NodePtr ct = infer_type(*expr.children[0], st, scope, registry);
+                // Scope-less (a `decltype` keyed outside its body): the
+                // capture member's declared type, through its pin.
+                if (!ct) {
+                    const Node& ma = *expr.children[0];
+                    const Declaration* fd = ma.children.size() == 2 && ma.children[1]
+                                                ? ma.children[1]->resolved_decl : nullptr;
+                    const Node* dn = fd ? fd->ast_node : nullptr;
+                    if (dn && (dn->kind == NodeKind::VarDecl || dn->kind == NodeKind::FieldDecl)
+                        && !dn->children.empty() && dn->children[0])
+                        ct = deep_copy(*dn->children[0]);
+                }
+                if (!ct) return nullptr;
+                if (expr.int_value != 1) {
+                    // A prvalue pointer: the member read through the
+                    // (const) closure is `S* const`; `this` is `S*`
+                    // ([expr.type]/2 drops a prvalue's top-level cv).
+                    const Node* pt = ast_helpers::peel_cv(ct.get());
+                    if (pt && pt->kind == NodeKind::ReferenceType && !pt->children.empty())
+                        pt = ast_helpers::peel_cv(pt->children[0].get());
+                    return pt ? deep_copy(*pt) : nullptr;
+                }
+                auto p = std::make_unique<Node>();
+                p->kind = NodeKind::PointerType;
+                p->start_loc = expr.start_loc;
+                p->end_loc = expr.end_loc;
+                p->children.push_back(std::move(ct));
+                return p;
+            }
             return infer_this_type(expr, scope);
         case NodeKind::IntegerLit: {
             // [lex.icon]/3 — the ONE literal-typing rule
@@ -5259,16 +5295,6 @@ NodePtr infer_type(const Node& expr,
                 // enum keeps the null (its unary arithmetic is
                 // ill-formed); a user `operator-(E)` pinned on this
                 // node was answered above.
-                // [expr.unary.op]/7 — unary `+` of a POINTER is the
-                // pointer's value, a prvalue of its type (no promotion).
-                // (#2300 T7d-4 review r1 B3: a lambda's `this` is
-                // `+this->__this`, bind_capture_types.)
-                if (expr.punct_id == PunctuatorId::Plus) {
-                    const Node* pt = ast_helpers::peel_cv(o.get());
-                    if (pt && pt->kind == NodeKind::ReferenceType && !pt->children.empty())
-                        pt = ast_helpers::peel_cv(pt->children[0].get());
-                    if (pt && pt->kind == NodeKind::PointerType) return deep_copy(*pt);
-                }
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Minus
                     || expr.punct_id == PunctuatorId::Tilde) {

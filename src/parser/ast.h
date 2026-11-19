@@ -78,7 +78,10 @@ enum class NodeKind {
     UnaryOp,       // prefix `*`, `&`, `!`, `-`, `+`, `++`, `--` — single Expr child; punct_id = op
     PostfixUnaryOp, // postfix `++`, `--` — single Expr child; punct_id = op
     MemberAccess,  // <Expr> `.`/`->` <NameRef>; punct_id = Dot or Arrow
-    ThisExpr,      // the `this` keyword used as an expression
+    ThisExpr,      // the `this` keyword used as an expression; in a lambda
+                   // body (bind_capture_types) it has ONE child, the
+                   // capture it reads (`this->__this`), and `int_value` 1
+                   // for `[*this]` (its address) — #2300 T7d-4 review r2
     ParamDecl,
     ParamList,     // comma-separated ParamDecls (children of a function head). Optional trailing VariadicEllipsis child marks `, ...`.
     VariadicEllipsis, // trailing `...` in a function parameter list. Empty node.

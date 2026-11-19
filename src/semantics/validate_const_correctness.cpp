@@ -215,7 +215,7 @@ struct Checker {
             && target->punct_id == PunctuatorId::Arrow) {
             const Node* obj = child_at(*target, 0);
             const Node* member = child_at(*target, 1);
-            if (obj && obj->kind == NodeKind::ThisExpr && member
+            if (obj && obj->kind == NodeKind::ThisExpr && obj->children.empty() && member
                 && member->kind == NodeKind::NameRef) {
                 return member;
             }

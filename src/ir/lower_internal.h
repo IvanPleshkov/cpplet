@@ -3107,6 +3107,10 @@ private:
     Function* prefer_definition_over_declaration(Function* target);
 
     IrNodePtr lower_binary_op(const Node& n);
+    // #2300 T7d-4 review r2 — `this` is a prvalue ([expr.prim.this]/2):
+    // an operator that needs an lvalue operand (an assignment, `++` /
+    // `--`, built-in `&`) on it is ill-formed; reported at lowering.
+    IrNodePtr refuse_this_as_lvalue(const Node& op, const Node& operand);
 
     // Pointer-to-member support (#611), shared with `lower_call_expr`
     // for the `(obj.*pf)(args)` shape. See lower_operators.cpp.

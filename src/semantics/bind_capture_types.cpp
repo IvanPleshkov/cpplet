@@ -535,30 +535,26 @@ struct BodyRewriter {
         // to a pointer to the captured object copy — semantically
         // `&(this->__this)`. We synthesize that explicitly for
         // `[*this]` and just the bare outer access for `[this]`.
+        // #2300 T7d-4 review r1 B3 / r2 — the lambda's `this` stays a
+        // `ThisExpr` — a PRVALUE ([expr.prim.this]/2) to every semantic
+        // predicate — whose one child is the closure's capture
+        // `this->__this` it reads (`[this]`: the captured pointer's
+        // VALUE, never the member a `S*&&` would bind) or, for `[*this]`
+        // (`int_value` 1), whose ADDRESS it is. Lowering emits that read
+        // / address itself (lower_expr's ThisExpr arm), so no operator
+        // lookup ever sees it: a synthesized `+this->__this` /
+        // `&this->__this` was captured by a user `operator+` / `operator&`
+        // template ([over.match.oper]/1 allows none for a pointer).
+        // Already rewritten (a child): left alone.
         if (node->kind == NodeKind::ThisExpr) {
-            NodePtr inner = make_outer_obj(*node);
-            if (star_this) {
-                auto addr = std::make_unique<Node>();
-                addr->kind = NodeKind::UnaryOp;
-                addr->punct_id = PunctuatorId::Amp;
-                addr->start_loc = node->start_loc;
-                addr->end_loc = node->end_loc;
-                addr->children.push_back(std::move(inner));
-                node = std::move(addr);
-            } else {
-                // #2300 T7d-4 review r1 B3 — `this` is a PRVALUE
-                // ([expr.prim.this]/2): the captured pointer's VALUE, never
-                // the closure's `__this` member (an lvalue a `S*&&` would
-                // bind, and a write through it would change). Unary `+` on
-                // a pointer is exactly its value ([expr.unary.op]/7).
-                auto plus = std::make_unique<Node>();
-                plus->kind = NodeKind::UnaryOp;
-                plus->punct_id = PunctuatorId::Plus;
-                plus->start_loc = node->start_loc;
-                plus->end_loc = node->end_loc;
-                plus->children.push_back(std::move(inner));
-                node = std::move(plus);
-            }
+            if (!node->children.empty()) return;
+            auto t = std::make_unique<Node>();
+            t->kind = NodeKind::ThisExpr;
+            t->start_loc = node->start_loc;
+            t->end_loc = node->end_loc;
+            t->int_value = star_this ? 1 : 0;
+            t->children.push_back(make_outer_obj(*node));
+            node = std::move(t);
             return;
         }
         // NameRef matching an outer-class member → `outer-obj.name`
@@ -608,7 +604,17 @@ struct BodyRewriter {
         // `(this->__this)->v` via receiver-only rewrite.
         if (node->kind == NodeKind::MemberAccess) {
             if (!node->children.empty()) {
-                rewrite(node->children[0]);
+                // `this->m` reaches the outer object directly:
+                // `this->__this->m` (`[this]`) or `this->__this.m`
+                // (`[*this]`), no prvalue wrapper on the receiver.
+                Node* r = node->children[0].get();
+                if (r && r->kind == NodeKind::ThisExpr && r->children.empty()
+                    && node->punct_id == PunctuatorId::Arrow) {
+                    node->children[0] = make_outer_obj(*r);
+                    if (star_this) node->punct_id = PunctuatorId::Dot;
+                } else {
+                    rewrite(node->children[0]);
+                }
             }
             return;
         }

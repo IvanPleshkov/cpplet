@@ -1,5 +1,6 @@
 #include "semantics/validate_member_access.h"
 #include "ir/lower_internal.h"
+#include "parser/rule_helpers.h"
 #include "semantics/validate_const_correctness.h"
 
 #include "ir/arith_conv.h"
@@ -1365,7 +1366,22 @@ bool Lowerer::diagnose_class_comparison_without_candidate(
 
 
 
+IrNodePtr Lowerer::refuse_this_as_lvalue(const Node& op, const Node& operand) {
+    const Node* o = &operand;
+    while (o->kind == NodeKind::ParenExpr && o->children.size() == 1 && o->children[0])
+        o = o->children[0].get();
+    if (o->kind != NodeKind::ThisExpr) return nullptr;
+    const std::string message =
+        "`this` is a prvalue, not an lvalue ([expr.prim.this]/2): it cannot be"
+        " assigned, incremented or decremented, or have its address taken";
+    if (constexpr_if_depth_ == 0 && deleted_call_reported_.insert(NodeKey{&op}).second)
+        report_lowering_error(diag_loc(op), message);
+    return placeholder(op, message);
+}
+
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
+    if (rules::is_assign_punct(n.punct_id) && !n.children.empty() && n.children[0])
+        if (IrNodePtr r = refuse_this_as_lvalue(n, *n.children[0])) return r;
     if (n.call_proven_unviable && constexpr_if_depth_ == 0) {
         const std::string message = "no eligible operator for these operands";
         if (deleted_call_reported_.insert(NodeKey{&n}).second)
@@ -2828,6 +2844,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
 
 IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (n.children.empty()) return placeholder(n, "unary-op missing operand");
+    if ((n.punct_id == PunctuatorId::PlusPlus || n.punct_id == PunctuatorId::MinusMinus
+         || (n.punct_id == PunctuatorId::Amp && n.kind == NodeKind::UnaryOp
+             && !n.resolved_decl))
+        && n.children[0])
+        if (IrNodePtr r = refuse_this_as_lvalue(n, *n.children[0])) return r;
     // `&C::m` where `m` is a non-static DATA member — a pointer-to-data
     // -member literal, not an address ([expr.unary.op]/4). This has to run
     // BEFORE the operand is lowered: `C::m` on its own is not an
@@ -3704,7 +3725,8 @@ const Field* Lowerer::ast_member_field(const Node& e) {
     // `this->m` (r2): the class `this` points at is the current member
     // function's own — the same Field lookup as the unqualified `m`.
     Class* cls = nullptr;
-    if (e.children[0]->kind == NodeKind::ThisExpr) {
+    if (e.children[0]->kind == NodeKind::ThisExpr
+        && e.children[0]->children.empty()) {   // (a lambda's `this` has its capture)
         if (e.punct_id == PunctuatorId::Arrow && current_fn_) {
             cls = current_fn_->owning_class;
         }
@@ -3980,6 +4002,13 @@ int Lowerer::ast_pointer_deref_const(const Node& ptr_expr) {
         return ast_pointer_deref_const(*ptr_expr.children[0]);
     }
     if (ptr_expr.kind == NodeKind::ThisExpr) {
+        // A lambda's `this` (bind_capture_types): the captured pointer's
+        // pointee — or the captured copy, const in a non-mutable lambda.
+        if (!ptr_expr.children.empty() && ptr_expr.children[0]) {
+            if (ptr_expr.int_value == 1)
+                return current_fn_ && current_fn_->is_const_method ? 1 : 0;
+            return ast_pointer_deref_const(*ptr_expr.children[0]);
+        }
         // `this` is `const T*` in a const member function.
         return current_fn_ && current_fn_->is_const_method ? 1 : 0;
     }
@@ -4015,6 +4044,8 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                 && expr.children[0]
                 && ast_receiver_is_const(*expr.children[0]);
         case NodeKind::ThisExpr:
+            if (!expr.children.empty() && expr.children[0])   // a lambda's
+                return ast_pointer_deref_const(expr) == 1;
             return current_fn_ && current_fn_->is_const_method;
         case NodeKind::NameRef:
             // #1239 — an UNQUALIFIED name that resolves to a non-static

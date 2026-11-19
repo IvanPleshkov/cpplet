@@ -1,0 +1,45 @@
+// #2300 T7d-4 review r2 — a lambda's `this` reads its capture with no
+// operator lookup. Review round 1 rewrote it to `+this->__this` (and a
+// `[*this]` lambda's to `&this->__this`): synthesized operator
+// expressions, which a user `operator+` / `operator&` template then
+// captured — [over.match.oper]/1 admits only the built-in operator when
+// no operand has class or enumeration type, and `this` is no operator
+// expression at all. The `+` reading returned `this->__this + 1` (the
+// NEXT object: 7 for 42, silently), and a `[*this]` class with its own
+// `operator&` handed back that operator's answer. Now the `this` keeps
+// its kind with the capture as its child, and lowering reads the value /
+// takes the built-in address itself; `decltype(this)` is `S*`, never the
+// `S*&` resolve_auto's category rule answered for a `this`. Checks 50-56;
+// 42 = all passed.
+template <class T> T operator+(T t) { return t + 1; }
+template <class T> T* operator&(T&) { return nullptr; }
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+struct S {
+    int v = 42;
+    int lam() { return [this] { return this->v; }(); }
+    S* self() { return [this] { return this; }(); }
+    int lam_copy() { return [*this] { return this->v; }(); }
+    bool copy_addr() { return [*this] { return this != nullptr; }(); }
+    bool decl() { return [this] { using T = decltype(this); return same<T, S*>::value; }(); }
+};
+struct P {                       // a class operator& of its own
+    int v = 9;
+    P* operator&() { return nullptr; }
+    bool copy_addr() { return [*this] { return this != nullptr && this->v == 9; }(); }
+};
+
+int main() {
+    S s[2];
+    s[1].v = 7;
+    if (s[0].lam() != 42) return 50;
+    if (s[0].self() != s + 0) return 51;   // (`&s[0]` is the template's)
+    if (s[0].self() == nullptr) return 52;
+    if (s[0].lam_copy() != 42) return 53;
+    if (!s[0].copy_addr()) return 54;
+    P p;
+    if (!p.copy_addr()) return 55;
+    if (!s[0].decl()) return 56;
+    return 42;
+}

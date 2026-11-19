@@ -12086,6 +12086,12 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         return expr_object_cv(*e.children[0], scope, pointee, st);
     }
     if (e.kind == NodeKind::ThisExpr) {
+        // A lambda's `this` (bind_capture_types): the captured pointer's
+        // pointee, or the captured copy itself (`[*this]`).
+        if (!e.children.empty() && e.children[0]) {
+            if (!pointee) return RecvCv::Unknown;
+            return expr_object_cv(*e.children[0], scope, e.int_value != 1, st);
+        }
         return pointee ? this_pointee_cv(scope) : RecvCv::Unknown;
     }
     // Read compound/call result types through the same producer as every
