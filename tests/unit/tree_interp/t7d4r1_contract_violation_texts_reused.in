@@ -1,0 +1,27 @@
+// #2300 T7d-4 review r1 S4 — the contract-violation handler's `comment`
+// and `file` arguments are sealed static character blocks (#2300 T7d-4);
+// one per text, reused by every violation that reports it, never a new
+// block per violation (a violation observed in a loop allocated two per
+// iteration). The same text is the same object each time. Checks 50-53;
+// 42 = all passed.
+namespace std::contracts {
+const char* g_comment[2] = {nullptr, nullptr};
+const char* g_file[2] = {nullptr, nullptr};
+int g_calls = 0;
+inline void __cpp_contracts_invoke(int, int, int, const char* comment,
+                                    const char* file, int) {
+    if (g_calls < 2) { g_comment[g_calls] = comment; g_file[g_calls] = file; }
+    ++g_calls;
+}
+}
+int half(int x) pre(x % 2 == 0) { return x / 2; }
+int main() {
+    int s = 0;
+    for (int i = 1; i < 2000; i += 2) s += half(i);   // 1000 violations
+    using namespace std::contracts;
+    if (g_calls != 1000) return 50;
+    if (!g_comment[0] || g_comment[0] != g_comment[1]) return 51;
+    if (!g_file[0] || g_file[0] != g_file[1]) return 52;
+    if (g_comment[0][0] != 'x') return 53;
+    return 42;
+}

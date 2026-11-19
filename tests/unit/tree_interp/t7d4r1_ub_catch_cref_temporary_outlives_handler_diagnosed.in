@@ -1,0 +1,19 @@
+// #2300 T7d-4 review r1 S2 — the temporary a `catch (B* const& e)` handler
+// binds for a thrown `C*` ([except.handle]/3.3, [dcl.init.ref]/5.4.2) lives
+// as long as the reference `e` ([class.temporary]/6), i.e. until the
+// handler exits — even when the EXCEPTION OBJECT lives on, kept by the
+// `exception_ptr` `current_exception()` returned ([except.throw]/4). The
+// temporary was released with the exception object, so the read after the
+// handler went undiagnosed (and returned 2); it is released when the
+// handler exits, so the read is a use after free and traps.
+#include <exception>
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+C gc;
+int main() {
+    B* const* pp = nullptr;
+    std::exception_ptr ep;
+    try { throw &gc; } catch (B* const& e) { pp = &e; ep = std::current_exception(); }
+    return (*pp)->b;
+}

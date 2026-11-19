@@ -1,10 +1,13 @@
 // #2300 T7c review r3 (c03): `catch (B* const& e)` of a thrown `C*` binds a
 // TEMPORARY `B*` holding the converted pointer ([except.handle]/3.3,
-// [dcl.init.ref]/5.4.2), owned by the exception object. Its lifetime ends
-// with the object's when the handler exits, so `*pp` afterwards reads a
-// dead object — undefined. The temporary is an allocation of its own,
-// released with the exception object (#2300 T7d-4: in bytes, no longer a
-// retired host cell), so the read is a use after free and traps.
+// [dcl.init.ref]/5.4.2). A temporary bound to a reference lives as long as
+// the reference ([class.temporary]/6) — here the handler's parameter — so
+// it dies when the handler exits, and `*pp` afterwards reads a dead object:
+// undefined. The temporary is an allocation of its own (#2300 T7d-4: in
+// bytes), released when the handler exits (#2300 T7d-4 review r1 S2: not
+// with the exception object, which may outlive the handler — see
+// t7d4r1_ub_catch_cref_temporary_outlives_handler_diagnosed), so the read
+// is a use after free and traps.
 struct A { int a = 1; };
 struct B { int b = 2; };
 struct C : A, B { int c = 3; };

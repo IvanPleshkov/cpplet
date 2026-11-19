@@ -1,0 +1,41 @@
+// #2300 T7d-4 review r1 S1 — every value use of a dereferenced function
+// pointer (`*fp`, `**fp`, `**&fp`, `*h.fp`, `*f` of a function name,
+// through a reference to function, a ternary, a return, a call or template
+// argument) reaches the function lvalue as a PLACE (`KDerefPlace`) and
+// decays there. None reaches the VALUE dereference, whose stage-0d
+// `Function*` arm no test or probe reached; that arm is an internal error
+// now, and this test pins the shapes that could. Checks 50-68; 42 = all
+// passed.
+int f(int x) { return x + 1; }
+int g(int x) { return x + 2; }
+int call(int (*p)(int), int v) { return p(v); }
+template <class T> int tcall(T t, int v) { return t(v); }
+struct H { int (*fp)(int); };
+int (*ret(int (*p)(int)))(int) { return *p; }
+
+int main(int argc, char**) {
+    int (*fp)(int) = f;
+    int (*q)(int) = *fp;               if (q(1) != 2) return 50;
+    if (call(*fp, 2) != 3) return 51;
+    if ((**fp)(3) != 4) return 52;
+    if (*fp != f) return 53;
+    int (*arr[2])(int) = {f, g};
+    if ((*arr[1])(1) != 3) return 54;
+    if (call(*arr[1], 1) != 3) return 55;
+    int (*r)(int) = true ? *fp : *arr[1];
+    if (r(0) != 1) return 56;
+    if (tcall(*fp, 4) != 5) return 57;
+    auto a = *fp;                      if (a(6) != 7) return 58;
+    int (**pp)(int) = &fp;             if ((**pp)(7) != 8) return 59;
+    if (call(**pp, 8) != 9) return 60;
+    int (&fr)(int) = *fp;              if (fr(1) != 2) return 61;
+    auto& fr2 = *fp;                   if (fr2(1) != 2) return 62;
+    H h{g};
+    if ((*h.fp)(1) != 3) return 63;
+    int (*hq)(int) = *h.fp;            if (hq(1) != 3) return 64;
+    if ((argc > 5 ? *fp : *h.fp)(1) != 3) return 65;
+    if (ret(fp)(1) != 2) return 66;
+    int (*s)(int) = *f;                if (s(1) != 2) return 67;
+    int (*t)(int) = **&fp;             if (t(1) != 2) return 68;
+    return 42;
+}

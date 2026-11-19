@@ -794,10 +794,8 @@ struct ExcObject {
     // the end of the temporary's lifetime, not host UB in the interpreter
     // (the #451 rule `Shared::heap` follows).
     std::vector<std::unique_ptr<Value>> converted;
-    // #2300 T7d-4 — the same temporaries for an object in bytes: one
-    // `Exception` block each, RELEASED with the object, so a pointer that
-    // kept `&e` past the handler names a dead allocation and traps.
-    std::vector<GuestAddr> converted_at;
+    // (For an object in bytes the temporary is the HANDLER's, not the
+    // object's: #2300 T7d-4 review r1 S2, `KPopException`.)
 };
 
 // One entry on the unified control stack: either a continuation to run, or
@@ -914,6 +912,11 @@ struct Shared {
     std::unordered_map<const GlobalVar*, std::uint64_t> global_off;
     std::unordered_set<const GlobalVar*> global_done;
     std::unordered_map<const Variable*, GuestAddr> static_bytes;
+    // #2300 T7d-4 review r1 S4 — the sealed static character blocks the
+    // contract-violation handler's `comment` / `file` arguments name, one
+    // per (character type, text): a violation re-raised in a loop reuses
+    // its strings instead of allocating new ones each time.
+    std::map<std::pair<TypePtr, std::string>, GuestAddr> contract_texts;
     std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> globals;
     // Function references designate functions, not frame-local binding
     // temporaries. One stable carrier per function survives every call.
@@ -8019,6 +8022,17 @@ private:
         }
         if (dyn_t && dyn_t->kind == TypeKind::Struct && !byte_repr(dyn_t))
             refuse_no_layout(dyn_t->class_def);
+        // #2300 T7d-4 review r1 S3 — user-reachable, so refusals, not
+        // "internal": an operand cpplet could not type, and a scalar type
+        // with no byte representation (a floating format with no
+        // implementation, `__float128`).
+        if (!dyn_t && (v.type || v.payload.index() != 0))
+            boom("a thrown operand whose type cpplet could not determine"
+                 " (an untyped expression): refused (#2300 T7d-4)");
+        if (dyn_t && dyn_t->kind != TypeKind::Struct && !byte_repr(dyn_t))
+            boom("an exception object of type " + render_type_or_unknown(dyn_t)
+                 + ", which has no byte representation (a floating format with no"
+                   " implementation): refused (#2300 T7d-4, Q9)");
         if (v.type || v.payload.index() != 0)
             boom("internal: an exception object of type " + render_type_or_unknown(dyn_t)
                  + " held as a host cell" " reached: no class object is a host cell since #2300 T7d-4 (stage 1 armed this bridge; report the program)");
@@ -8045,8 +8059,6 @@ private:
             dead_catch_temps_.push_back(std::move(t));
         }
         o->converted.clear();
-        for (const GuestAddr& t : o->converted_at) gmem().release(t);
-        o->converted_at.clear();
         // #1156 — and the `exception_ptr` handle slot, if the object
         // ever had one, goes back to the free list HERE: this is the
         // one moment at which nothing can name the object any more.
@@ -8069,6 +8081,11 @@ private:
     }
 
     // #1149 — a handler is leaving, normally or by unwinding past its
+    // #2300 T7d-4 review r1 S2 — a `catch (B* const& e)` handler's
+    // temporary (the converted pointer) dies with the handler.
+    void release_handler_temp(const Value& t) {
+        if (is_gptr(t)) gmem().release(std::get<GuestAddr>(t.payload));
+    }
     // `KPopException`: it drops the reference it took when it was
     // activated. Its `exception_ptr` handle, if `current_exception()`
     // made one, is NOT dropped here — that handle belongs to the
@@ -8132,10 +8149,17 @@ private:
                 // each argument a value of its parameter's type, the two
                 // strings static character blocks in bytes, as literals
                 // are (#2300 T7d-4 — they were untyped host cells).
+                // A program may declare its own `__cpp_contracts_invoke`:
+                // one of another shape is refused, never served (#2300
+                // T7d-4 review r1 S3: it was labelled internal).
+                const std::string proto =
+                    "the contract-violation handler protocol of std/contracts is"
+                    " `void __cpp_contracts_invoke(int, int, int, const char*,"
+                    " const char*, int)`";
                 if (invoke->params.size() != 6)
-                    boom("internal: __cpp_contracts_invoke takes "
+                    boom("`__cpp_contracts_invoke` takes "
                          + std::to_string(invoke->params.size())
-                         + " parameters, not 6");
+                         + " parameters: " + proto + " (refused)");
                 auto param_t = [&](std::size_t i) -> TypePtr {
                     return invoke->params[i] ? invoke->params[i]->type : nullptr;
                 };
@@ -8146,14 +8170,21 @@ private:
                 auto mk_cstr = [&](std::size_t i, const std::string& s) {
                     TypePtr pt = param_t(i);
                     TypePtr ct = pointee_of(pt);
-                    if (!ct || !byte_repr(ct))
-                        boom("internal: __cpp_contracts_invoke's parameter "
-                             + std::to_string(i + 1) + " is no `const char*`");
-                    std::vector<std::uint64_t> units;
-                    for (unsigned char ch : s) units.push_back(ch);
-                    GuestAddr g = static_chars(ct, units);
-                    gmem().seal(g);
-                    return gptr_val(pt, g);
+                    if (!ct || ct->kind != TypeKind::Int || !byte_repr(ct)
+                        || type_byte_size(module_->target, ct) != 1)
+                        boom("`__cpp_contracts_invoke`'s parameter "
+                             + std::to_string(i + 1) + " is no `const char*`: "
+                             + proto + " (refused)");
+                    auto key = std::make_pair(ct, s);
+                    auto it = shared_->contract_texts.find(key);
+                    if (it == shared_->contract_texts.end()) {
+                        std::vector<std::uint64_t> units;
+                        for (unsigned char ch : s) units.push_back(ch);
+                        GuestAddr g = static_chars(ct, units);
+                        gmem().seal(g);
+                        it = shared_->contract_texts.emplace(std::move(key), g).first;
+                    }
+                    return gptr_val(pt, it->second);
                 };
                 const int sem_tag = (sem == 1) ? 2 : (sem == 2) ? 3 : 4;
                 std::vector<Value> args;
@@ -8752,15 +8783,14 @@ private:
                         reg_ = load_from(pl, nullptr);
                         break;
                     }
-                    // #2300 T7d-4 — `*fp` read as a value: the function
-                    // lvalue decays back to the function (`load_from`).
-                    if (auto* f = std::get_if<Function*>(&reg_.payload)) {
-                        Place fpl;
-                        if (!*f || !place_of_ptr(reg_, pointee_of(reg_.type), fpl))
-                            boom("null pointer deref");
-                        reg_ = load_from(fpl, nullptr);
-                        break;
-                    }
+                    // #2300 T7d-4 review r1 S1 — a function pointer never
+                    // reaches the VALUE dereference: the lowering yields
+                    // `*fp` as a place (the function lvalue, `KDerefPlace`),
+                    // and every value use of it decays back there. (Stage
+                    // 0d's arm here survived every test and probe.)
+                    if (std::holds_alternative<Function*>(reg_.payload))
+                        boom("internal: a function pointer dereferenced as a"
+                             " data value (#2300 T7d-4; report the program)");
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
                     refuse_char_view_of_cell(reg_, *p, fail);   // #2300 T7c
@@ -10532,6 +10562,7 @@ private:
                     // #1149 — the handler completed; the exception
                     // object dies with it ([except.throw]/4).
                     if (c.place.bytes) destroy_bytes(c.place.gaddr(), c.place.btype());
+                    release_handler_temp(c.held);
                     pop_handler_exception();
                     break;
                 case Ctrl::KCtorProgress:
@@ -10734,6 +10765,7 @@ private:
                     // activation's ([except.throw]/4, #1155).
                     ExcObject* exc_rec = uw_.exc;
                     Place handler_object;   // a by-value handler's, in bytes
+                    Value handler_temp;     // a `B* const&` handler's temporary
                     if (!exc_rec) exc_rec = new_exception_object(
                             uw_.value, uw_.thrown_type);
                     uw_.exc = nullptr;
@@ -10757,8 +10789,12 @@ private:
                         // as a pointer to a base ([except.handle]/3.3): the
                         // handler's pointer is the converted one. By value
                         // it is initialised with it; a `B* const&` binds a
-                        // TEMPORARY holding it ([dcl.init.ref]/5.4.2),
-                        // which lives as long as the exception object.
+                        // TEMPORARY holding it ([dcl.init.ref]/5.4.2).
+                        // #2300 T7d-4 review r1 S2 — its lifetime is the
+                        // REFERENCE's ([class.temporary]/6): it dies when
+                        // the handler exits (`KPopException` releases it),
+                        // however long the exception object lives on (an
+                        // `exception_ptr` from `current_exception()`).
                         TypePtr hp = hc && hc->kind == TypeKind::Pointer ? hc : nullptr;
                         const Class* tpc = pointee_class_of(exc_rec->type);
                         const Class* hpc = hp ? pointee_class_of(hp) : nullptr;
@@ -10780,7 +10816,7 @@ private:
                                 static_cast<std::uint64_t>(type_byte_align(module_->target, hp)),
                                 mem::BlockKind::Exception, hp);
                             store_object(hp, t, conv);
-                            exc_rec->converted_at.push_back(t);
+                            handler_temp = gptr_val(hp, t);
                             hv.type = ht;
                             hv.payload = t;
                         } else if (ptr_conv) {
@@ -10881,6 +10917,7 @@ private:
                     {
                         Ctrl pop = mk(Ctrl::KPopException);
                         if (handler_object.bytes) pop.place = handler_object;
+                        pop.held = std::move(handler_temp);
                         push(std::move(pop));
                     }
                     if (!cc->children.empty() && cc->children[0])
@@ -10951,6 +10988,7 @@ private:
                 // handler by `return` or by a throw is still the last
                 // handler for it exiting.
                 if (c.place.bytes) destroy_bytes(c.place.gaddr(), c.place.btype());
+                release_handler_temp(c.held);
                 pop_handler_exception();
                 break;
             default:
