@@ -17,6 +17,7 @@
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -3624,6 +3625,22 @@ NodePtr infer_type(const Node& expr,
                     if (pt && pt->kind == NodeKind::ReferenceType && !pt->children.empty())
                         pt = ast_helpers::peel_cv(pt->children[0].get());
                     return pt ? deep_copy(*pt) : nullptr;
+                }
+                // #2300 T7d-4 — `[*this]`: the address of the captured
+                // copy, a member of the closure's own object, so `const T*`
+                // in a non-mutable lambda ([expr.prim.lambda.closure]/12).
+                const Node* cc = ast_helpers::peel_cv(ct.get());
+                const bool already_const =
+                    ct->kind == NodeKind::QualifiedType && ct->keyword_id == KeywordId::Const;
+                if (cc && cc->kind != NodeKind::ReferenceType && !already_const
+                    && closure_object_is_const(scope)) {
+                    auto q = std::make_unique<Node>();
+                    q->kind = NodeKind::QualifiedType;
+                    q->keyword_id = KeywordId::Const;
+                    q->start_loc = expr.start_loc;
+                    q->end_loc = expr.end_loc;
+                    q->children.push_back(std::move(ct));
+                    ct = std::move(q);
                 }
                 auto p = std::make_unique<Node>();
                 p->kind = NodeKind::PointerType;

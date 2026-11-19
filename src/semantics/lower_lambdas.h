@@ -65,3 +65,12 @@ LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda);
 
 // Shared cv rule for primary and per-instance call operators.
 bool lambda_call_operator_is_const(const Node& lambda);
+
+// The closure's OWN object, as seen from `scope` inside a lambda body:
+// is the call operator `const` there? The innermost function scope is the
+// lambda's (its `LambdaExpr`, before the body is hoisted) or the closure's
+// `operator()` (`FuncDef`, after). False when `scope` is in neither.
+// (#2300 T7d-4 — a `[*this]` lambda's `this` is `const T*` exactly when
+// this answers true, [expr.prim.lambda.closure]/12 + [expr.prim.this]/2.)
+struct Scope;
+bool closure_object_is_const(const Scope* scope);

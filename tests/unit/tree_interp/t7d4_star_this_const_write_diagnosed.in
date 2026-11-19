@@ -1,0 +1,18 @@
+// #2300 T7d-4 — a non-mutable lambda that captures `*this` may not
+// modify the captured copy: `this` is `const W*` there
+// ([expr.prim.lambda.closure]/12), so `this->v = 1` assigns to a member
+// of a const object ([expr.assign]/1). g++ / clang reject it; cpplet
+// accepted it and ran it (exit 41). The member-call half is
+// t7d4_star_this_const_call_diagnosed.
+struct W {
+    int v = 7;
+    int run() {
+        auto f = [*this] { this->v = 1; return v + 40; };
+        return f();
+    }
+};
+
+int main() {
+    W w;
+    return w.run();
+}

@@ -20,6 +20,17 @@ bool lambda_call_operator_is_const(const Node& lambda) {
     return true;
 }
 
+bool closure_object_is_const(const Scope* scope) {
+    for (const Scope* s = scope; s; s = s->parent) {
+        if (s->kind != ScopeKind::Function) continue;
+        const Node* fn = s->ast_node;
+        if (!fn) return false;
+        if (fn->kind == NodeKind::LambdaExpr) return lambda_call_operator_is_const(*fn);
+        return fn->kind == NodeKind::FuncDef && fn->keyword_id == KeywordId::Const;
+    }
+    return false;
+}
+
 LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda) {
     using Result = LambdaPointerConversion;
     if (lambda.kind != NodeKind::LambdaExpr || lambda.children.empty()

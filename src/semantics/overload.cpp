@@ -18,6 +18,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/key_id.h"
 #include "semantics/lookup.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/object_class.h"
 #include "semantics/ref_binding.h"
 #include "semantics/scope.h"
@@ -12092,6 +12093,10 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
             if (!pointee) return RecvCv::Unknown;
             return expr_object_cv(*e.children[0], scope, e.int_value != 1, st);
         }
+        // #2300 T7d-4 — the closure's own object bind_capture_types reaches
+        // a capture through (`int_value` 2): the call operator's cv.
+        if (e.int_value == 2 && pointee)
+            return closure_object_is_const(scope) ? RecvCv::Const : RecvCv::NonConst;
         return pointee ? this_pointee_cv(scope) : RecvCv::Unknown;
     }
     // Read compound/call result types through the same producer as every

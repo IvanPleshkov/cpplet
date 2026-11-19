@@ -1,0 +1,40 @@
+// #2300 T7d-4 — in a lambda that captures `*this` and is NOT mutable,
+// `this` is `const W*` ([expr.prim.lambda.closure]/12: the call operator
+// is const, and `this` points to the captured copy, a member of the
+// closure object). cpplet typed it `W*` — overload resolution picked
+// `pick(W*)` (a silent wrong answer: 111 instead of 211) and
+// `decltype(this)` was `W*`. A mutable `[*this]` lambda's `this` is `W*`
+// and may write the copy; a `[this]` lambda's is the enclosing `W*`.
+// g++ / clang: 42. 42 = ran to the end and passed; 50+ numbers the check.
+template <class A, class B> inline constexpr bool same_v = false;
+template <class A> inline constexpr bool same_v<A, A> = true;
+
+struct W {
+    int v = 7;
+    static int pick(W*) { return 1; }
+    static int pick(const W*) { return 2; }
+    int run() {
+        auto f = [*this] {
+            static_assert(same_v<decltype(this), const W*>);
+            return pick(this);                          // const W*
+        };
+        auto g = [*this]() mutable {
+            static_assert(same_v<decltype(this), W*>);
+            this->v = 9;                                // the copy
+            return pick(this) * 10 + v;                 // W*, 9
+        };
+        auto h = [this] { return pick(this); };        // W*
+        auto k = [*this] { return v + this->v; };       // reads are fine
+        if (f() != 2) return 50;
+        if (g() != 19) return 51;
+        if (h() != 1) return 52;
+        if (k() != 14) return 53;
+        if (v != 7) return 54;                          // g wrote its copy
+        return 42;
+    }
+};
+
+int main() {
+    W w;
+    return w.run();
+}

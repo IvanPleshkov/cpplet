@@ -1,0 +1,19 @@
+// #2300 T7d-4 — a non-mutable lambda that captures `*this` may not
+// call a non-const member function on the captured copy: `this` is
+// `const W*` there ([expr.prim.lambda.closure]/12), and `bump()` names a
+// non-const member function for a const object ([over.match.funcs]/5).
+// g++ / clang reject it; cpplet accepted it and ran it (exit 8). The
+// assignment half is t7d4_star_this_const_write_diagnosed.
+struct W {
+    int v = 7;
+    void bump() { ++v; }
+    int run() {
+        auto g = [*this] { bump(); return v; };
+        return g();
+    }
+};
+
+int main() {
+    W w;
+    return w.run();
+}

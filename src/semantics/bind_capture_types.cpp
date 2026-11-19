@@ -501,6 +501,11 @@ struct BodyRewriter {
     NodePtr make_outer_obj(const Node& loc_src) {
         auto this_expr = std::make_unique<Node>();
         this_expr->kind = NodeKind::ThisExpr;
+        // #2300 T7d-4 — the CLOSURE's own object (`int_value` 2), not the
+        // enclosing one a user-written `this` in a lambda denotes: its cv
+        // is the call operator's (`closure_object_is_const`), so a member
+        // of a `[*this]` copy is const in a non-mutable lambda.
+        this_expr->int_value = 2;
         this_expr->start_loc = loc_src.start_loc;
         this_expr->end_loc = loc_src.end_loc;
         auto field = std::make_unique<Node>();
