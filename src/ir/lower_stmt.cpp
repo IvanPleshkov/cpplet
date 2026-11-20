@@ -211,8 +211,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // as `static`, but the cell lives on the Machine
                 // (per-thread) rather than Shared (per-process). At
                 // function scope, plain `thread_local` is implicitly
-                // static-storage too; the interp's `var_slot` checks
-                // `is_thread_local` first so the per-thread cell wins
+                // static-storage too; the interp's `var_storage` checks
+                // `is_thread_local` first so the per-thread block wins
                 // over the per-process one.
                 //
                 // A scalar declaration lowers to a single `VarDecl`,

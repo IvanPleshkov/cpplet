@@ -1913,7 +1913,7 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
 // `pending_globals` — the caller flushes after its loop, since
 // pushing into `module_->globals` mid-iteration would invalidate
 // the loop) and yield `Construct il_cls {&__il_garr[0], N}`. The
-// interp's lazy global_slot orders the two automatically: reading
+// interp's lazy global_place orders the two automatically: reading
 // the IL global's init dereferences GlobalRef(__il_garr), which
 // initialises the array on first touch.
 IrNodePtr Lowerer::build_global_il_init(

@@ -583,7 +583,17 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
 }
 
 struct Env {
-    std::unordered_map<const Variable*, Value> vars;
+    // #2300 T7e — the variables of this activation that are BOUND: a class
+    // object whose declaration (or construction) was reached, a local
+    // reference once it holds its address (a parameter is bound for the
+    // whole activation, `Variable::frame_param`). A scope-exit destructor
+    // runs only for a target that is (`cleanup_live` — the target of a
+    // member's destruction in a destructor is `this`), a temporary's binding is dropped at its
+    // full-expression's end (`KUnbindTemps`), and a result object not
+    // built yet is lent its destination (`collect_lends`). Every variable
+    // is BYTES since T7e (its frame slot, `Variable::frame_offset`): this
+    // set is what is left of the old `vars` map of host cells (its keys).
+    std::unordered_set<const Variable*> live;
     // [except.ctor]/2 (#696) — slots (local, flat element index) whose
     // constructor call ran to completion in THIS activation. A
     // scope-exit destructor statement stamped with a slot
@@ -608,10 +618,10 @@ struct Env {
     // `Shared::under_construction` (removed by `pop_activation`).
     bool registered_construction = false;
     // #2300 T7b — the activation's frame block (docs/design/interp-byte-
-    // heap.md §1.6): its byte-representable parameters and locals live
-    // there at `Variable::frame_offset`; `vars` holds the rest (class
-    // objects until T7c, references, `this`). `frame.addr` 0: no block
-    // (a frame with no such variable, or an evaluation outside any
+    // heap.md §1.6): its parameters and locals live there at
+    // `Variable::frame_offset` (since T7e every one: a reference, `this`
+    // and a by-address parameter as the address they hold). `frame.addr`
+    // 0: no block (a frame with no variable, or an evaluation outside any
     // function). Released when the activation ends.
     GuestAddr frame;
     const Function* fn = nullptr;
@@ -784,10 +794,6 @@ struct Shared {
     // per (character type, text): a violation re-raised in a loop reuses
     // its strings instead of allocating new ones each time.
     std::map<std::pair<TypePtr, std::string>, GuestAddr> contract_texts;
-    std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> globals;
-    // Function references designate functions, not frame-local binding
-    // temporaries. One stable carrier per function survives every call.
-    std::unordered_map<const Function*, std::unique_ptr<Value>> function_designators;
     // [basic.start.dynamic]/2 — the startup loop's state
     // (`init_globals_eagerly`): while it runs, `init_turn` is the global
     // whose turn it is, and a LATER `ordered_dynamic_init` global an
@@ -865,14 +871,13 @@ struct Shared {
     // mis-attributed pointers into unregistered storage according to
     // the host allocator's layout and trapped legal programs at random.
     std::unordered_map<Value*, std::size_t> block_extent;
-    // CB-145 — `static T x;` inside a function body. The slot lives in
-    // a stable cell on Shared instead of the call-frame env so `&x`
-    // stays the same across calls, and the initializer runs exactly
-    // once (gated by `static_inited`). Critical for the per-template-
-    // instance tag idiom: `tag<int>()` and `tag<double>()` get
-    // distinct Variables (their `&x` differ — distinct per T), while
-    // repeated `tag<int>()` calls return the same address.
-    std::unordered_map<const Variable*, std::unique_ptr<Value>> static_locals;
+    // CB-145 — `static T x;` inside a function body: its storage is a
+    // static block of its own (`static_bytes`), so `&x` stays the same
+    // across calls, and the initializer runs exactly once (gated by
+    // `static_inited`). Critical for the per-template-instance tag idiom:
+    // `tag<int>()` and `tag<double>()` get distinct Variables (their `&x`
+    // differ — distinct per T), while repeated `tag<int>()` calls return
+    // the same address.
     std::unordered_set<const Variable*> static_inited;
     // [basic.start.term]/1 (#640) — the function-local statics whose
     // declaration was actually reached, in the order it happened.
@@ -1224,22 +1229,34 @@ bool Shared::note_alloc(std::size_t idx, TypePtr pointee, std::size_t n,
 class Scheduler;   // forward decl — Machine carries a back-pointer
 
 // #2300 T7b — the frame records (docs/design/interp-byte-heap.md §1.6).
-// A variable lives in a frame when it is an automatic object of byte-
-// representable type: not a reference (a register), not `this` (a
-// prvalue), not a class object (cells until T7c), not static or
-// thread_local (blocks of their own).
-bool frame_var(const Module& m, const Variable* v) {
-    return v && v->type && !v->is_static && !v->is_thread_local
-           && GuestMemory::byte_repr(m.target, v->type);
+// #2300 T7e — EVERY automatic variable lives in its activation's frame: an
+// object of byte-representable type as its bytes, and a BINDING — a
+// reference ([dcl.ref]/4 leaves its storage unspecified; it holds the
+// address it bound), `this` (a pointer parameter), a by-value parameter
+// of a class passed by address (D2': the caller's `&temp`) — as the
+// address it holds, encoded as a data (or, for a reference to function,
+// code) pointer of the target. Statics and thread_locals have blocks of
+// their own. What answers "no slot": an untyped variable, or an object
+// of a type with no byte form (refused where it is created, Q9 a).
+TypePtr frame_slot_type(const Module& m, const Variable* v, bool param) {
+    if (!v || !v->type || v->is_static || v->is_thread_local) return nullptr;
+    if (v->type->kind == TypeKind::Reference) return v->type;
+    if (param && v->type->kind == TypeKind::Struct && v->type->class_def
+        && v->type->class_def->passed_by_address == 1)
+        return const_cast<TypeArena&>(m.types).reference_to(v->type, RefKind::LValue);
+    return GuestMemory::byte_repr(m.target, v->type) ? v->type : nullptr;
 }
-// Append `v` to a record being laid out: at its type's target alignment.
-void frame_add(const Module& m, const Variable* v, const Function* owner,
-               std::uint64_t& off, std::uint64_t& al) {
-    const std::uint64_t a = static_cast<std::uint64_t>(type_byte_align(m.target, v->type));
-    const std::uint64_t sz = static_cast<std::uint64_t>(type_byte_size(m.target, v->type));
+// Append `v` to a record being laid out: at its slot type's target
+// alignment.
+void frame_add(const Module& m, const Variable* v, TypePtr st,
+               const Function* owner, std::uint64_t& off, std::uint64_t& al) {
+    const std::uint64_t a = static_cast<std::uint64_t>(type_byte_align(m.target, st));
+    const std::uint64_t sz = static_cast<std::uint64_t>(type_byte_size(m.target, st));
     if (a > 1) off = (off + a - 1) / a * a;
     v->frame_offset = static_cast<std::int64_t>(off);
     v->frame_owner = owner;
+    v->frame_type = st;
+    v->frame_binding = st != v->type;
     off += sz;
     if (a > al) al = a;
 }
@@ -1247,19 +1264,14 @@ void frame_add(const Module& m, const Variable* v, const Function* owner,
 // (temporaries included) in declaration order.
 void layout_frame_record(const Module& m, const Function& fn) {
     std::uint64_t off = 0, al = 1;
-    for (std::size_t i = 0; i < fn.params.size(); ++i) {
-        const Variable* p = fn.params[i].get();
-        if (i == 0 && fn.owning_class && p && p->name == "this") continue;
-        // #2300 T7c-2c — a by-value parameter of a class passed by address
-        // (D2') is no object of this frame: its register holds the
-        // caller's `&temp`, as a reference's holds its referent.
-        if (p && p->type && p->type->kind == TypeKind::Struct && p->type->class_def
-            && p->type->class_def->passed_by_address == 1)
-            continue;
-        if (frame_var(m, p)) frame_add(m, p, &fn, off, al);
+    for (const auto& pp : fn.params) {
+        if (pp) pp->frame_param = true;
+        if (TypePtr st = frame_slot_type(m, pp.get(), true))
+            frame_add(m, pp.get(), st, &fn, off, al);
     }
     for (const auto& l : fn.locals)
-        if (frame_var(m, l.get())) frame_add(m, l.get(), &fn, off, al);
+        if (TypePtr st = frame_slot_type(m, l.get(), false))
+            frame_add(m, l.get(), st, &fn, off, al);
     fn.frame.size = off;
     fn.frame.align = al;
     fn.frame.valid = true;
@@ -1269,7 +1281,8 @@ void layout_frame_record(const Module& m, const Function& fn) {
 void layout_init_temps_record(const Module& m) {
     std::uint64_t off = 0, al = 1;
     for (const auto& t : m.init_temps)
-        if (frame_var(m, t.get())) frame_add(m, t.get(), nullptr, off, al);
+        if (TypePtr st = frame_slot_type(m, t.get(), false))
+            frame_add(m, t.get(), st, nullptr, off, al);
     m.init_temps_frame.size = off;
     m.init_temps_frame.align = al;
     m.init_temps_frame.valid = true;
@@ -1402,34 +1415,29 @@ public:
 
     // [basic.start.dynamic] (#483) — materialise every namespace-scope
     // global once, in declaration order, before the entry point runs.
-    // `global_slot` alone is lazy-on-first-READ, which diverges twice
+    // `global_place` alone is lazy-on-first-READ, which diverges twice
     // from C++: a global nobody reads never runs its ctor at all (the
     // registrar pattern `Reg r;` whose whole point is the side effect),
     // and cross-global init order becomes access order. Touching each
     // slot here fixes both; the lazy path stays as-is and simply finds
-    // the cell already present. `thread_local` globals are deliberately
+    // the global already initialised. `thread_local` globals are deliberately
     // skipped — their dynamic init is per-thread on first use.
     //
     // [basic.start.static]/2 — zero-initialisation precedes every
     // dynamic one: an initialiser that reads a LATER global whose own
     // initialiser is dynamic (`GlobalVar::ordered_dynamic_init`) sees
-    // its zero-initialised cell, and that global is initialised over
-    // the SAME cell when its turn comes (`global_slot`).
+    // its zero-initialised bytes, and that global is initialised over
+    // the SAME bytes when its turn comes (`global_place`).
     void init_globals_eagerly() {
         if (!module_) return;
         shared_->ordered_init_active = true;
         for (const auto& g : module_->globals) {
             if (!g || g->is_thread_local || g->definition_on_use) continue;
             shared_->init_turn = g.get();
-            const bool bytes = global_in_bytes(g.get());
             if (shared_->deferred_dynamic.erase(g.get())) {
-                run_global_init(g.get(), bytes ? nullptr
-                                               : shared_->globals.at(g.get()).get());
-            } else if (bytes) {
-                Place pl;
-                global_place(g.get(), pl);
-            } else {
-                global_slot(g.get());
+                run_global_init(g.get());
+            } else if (Place pl; !global_place(g.get(), pl)) {
+                refuse_global(g.get());
             }
         }
         shared_->ordered_init_active = false;
@@ -1445,9 +1453,7 @@ public:
             if (b == shared_->static_bytes.end()) return false;
             return to_bool(gmem().load(g->type, b->second, boom_fail()));
         }
-        auto it = shared_->static_locals.find(g);
-        if (it == shared_->static_locals.end() || !it->second) return false;
-        return to_bool(*it->second);
+        refuse_variable(g);
     }
 
     // [basic.start.term]/1 (#640) — destroy every function-local
@@ -1457,8 +1463,8 @@ public:
     // static in a never-called function is never destroyed); the
     // Module side only supplies the per-object dtor statement.
     // Runs on the main thread's Machine — its `Shared` owns the static
-    // cells — with a fresh env: the objects live in
-    // `Shared::static_locals`, not in any call frame.
+    // blocks — with a fresh env: the objects live in
+    // `Shared::static_bytes`, not in any call frame.
     void run_static_local_dtors() {
         if (!module_ || module_->static_local_dtors.empty()) return;
         const auto& order = shared_->static_init_order;
@@ -1523,7 +1529,8 @@ public:
             if (Place bp; var_bytes(self_var, bp))
                 store_var_bytes(bp, std::move(tv));
             else
-                envs_.back().vars[self_var] = std::move(tv);
+                refuse_variable(self_var);
+            envs_.back().live.insert(self_var);
         }
         push(ev(&expr));
         trampoline();
@@ -1537,8 +1544,11 @@ private:
     std::vector<Ctrl> ctrl_;
     // #2097 / #2264 — the storage a pending placement new lends to the
     // callee temp its by-value call initializer is constructed as
-    // (`KPlaceInit`, armed by `arm_call_lend`, consumed by
-    // `construct_slot`, which builds the object in `dst` itself).
+    // (`KPlaceInit`, armed by `arm_call_lend`). Its consumer, the cell
+    // temporary `construct_slot` built in `dst`, went with the variable
+    // cells in #2300 T7e stage 1; a placement into a cell is unreachable
+    // (no object is a cell), and the lend goes with the cell places in
+    // stage 3.
     struct PlaceLend {
         Value* dst = nullptr;              // the placement's storage cell
         const Variable* var = nullptr;     // the callee temp the prvalue is
@@ -1600,18 +1610,16 @@ private:
     bool const_eval_ = false;
     int  wait_tid_ = -1;                     // joined tid (or -1)
     int  self_tid_ = -1;                     // own tid in the Scheduler (or -1)
-    // `thread_local` storage — one cell per Variable / GlobalVar*
+    // `thread_local` storage — one block per Variable / GlobalVar*
     // per guest THREAD. Each thread initialises its own copy on first
     // access (gated by `*_inited` sets). Mirrors `Shared::static_
-    // locals` but lives here so worker threads can't see main's
+    // bytes` but lives here so worker threads can't see main's
     // value (or each other's). Required for any std code that uses
     // `thread_local` for per-thread caches / TLS-style state.
     // Only ever touched through `tls_host()`: sub-Machines share the
     // thread that spawned them, so their own maps stay empty (#450).
     Machine* tls_host_ = nullptr;            // owning thread's Machine (or self)
-    std::unordered_map<const Variable*, std::unique_ptr<Value>> thread_local_locals_;
     std::unordered_set<const Variable*> thread_local_inited_;
-    std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> thread_local_globals_;
     std::unordered_set<const GlobalVar*> thread_local_global_inited_;
     // #2300 T7b — the byte-representable `thread_local`s of this thread:
     // one block each, zero-initialised on the thread's first access.
@@ -1724,30 +1732,56 @@ private:
     // ---- #2300 T7b — every scalar object in bytes (docs/design/interp-
     // byte-heap.md §1.6) ------------------------------------------------
     //
-    // A variable of byte-representable type (a scalar or an array of
-    // scalars; `GuestMemory::byte_repr`) lives in guest memory wherever
-    // its storage duration puts it: an automatic one in its activation's
-    // FRAME block, a function-local `static` in a static block of its own,
-    // a `thread_local` in a block of its own per thread, a namespace-scope
-    // one in the module's ONE static block. A reference is no object (its
-    // slot holds the pointer it bound, a register), and `this` is a
-    // prvalue: both stay `Env::vars` entries, as does every class object
-    // until T7c.
+    // A variable of byte-representable type (a scalar, a class with a
+    // layout, an array of them; `GuestMemory::byte_repr`) lives in guest
+    // memory wherever its storage duration puts it: an automatic one in its
+    // activation's FRAME block, a function-local `static` in a static block
+    // of its own, a `thread_local` in a block of its own per thread, a
+    // namespace-scope one in the module's ONE static block.
+    // #2300 T7e — and so does a BINDING (`is_binding`): a reference, or a
+    // by-value parameter of a class passed by address, is no object, but
+    // its slot in the same storage holds the address it bound (`bind_var`
+    // stores it, `var_referent` reads it back as the referent's place).
+    // No variable is a host cell: one with no byte form (an untyped one,
+    // or an object of a type without a layout) is refused where it would
+    // be created (`refuse_variable`).
     bool var_in_bytes(const Variable* v) const {
         return v && v->type && byte_repr(v->type);
     }
+    static bool is_binding(const Variable* v) {
+        return v && v->type
+            && (v->type->kind == TypeKind::Reference || v->frame_binding);
+    }
+    // The type a variable's storage is encoded as: its own (an object or a
+    // reference), or the parameter's reference type (a by-address one).
+    static TypePtr storage_type(const Variable* v) {
+        return v->frame_type ? v->frame_type : v->type;
+    }
+    // #2300 T7e — a variable that has no storage at all: no host cell
+    // stands in for it.
+    [[noreturn]] void refuse_variable(const Variable* v) const {
+        if (!v || !v->type)
+            boom("internal: the untyped variable `"
+                 + std::string(v ? v->name : std::string_view("?"))
+                 + "` reached the executor, which has no storage for it"
+                   " (#2300 T7e; report the program)");
+        TypePtr t = v->type;
+        while (t->kind == TypeKind::Array && t->array.elem) t = t->array.elem;
+        if (t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
+        boom("variable `" + std::string(v->name) + "` of type "
+             + render_type_or_unknown(v->type)
+             + ", which has no object representation (#2300 T7e)");
+    }
     // #2300 T7c-2c — a class object (or an array of them) in bytes whose
-    // declaration or construction this activation reached: its binding
-    // in `Env::vars` is a monostate MARKER (the object is its bytes), so
-    // the presence test of `cleanup_live` / `KUnbindTemps` — which runs a
-    // scope-exit destructor only for a variable actually reached — reads
-    // the same for a byte object as for a cell.
+    // declaration or construction this activation reached (`Env::live`):
+    // the presence test of `cleanup_live` / `KUnbindTemps` runs a
+    // scope-exit destructor only for a variable actually reached.
     void note_byte_live(const Variable* v) {
         if (!v || !v->type || v->is_static || v->is_thread_local) return;
         TypePtr t = v->type;
         while (t->kind == TypeKind::Array && t->array.elem) t = t->array.elem;
         if (t->kind != TypeKind::Struct) return;
-        envs_.back().vars.try_emplace(v);
+        envs_.back().live.insert(v);
     }
     // The frame record of `fn`, laid out once: parameters first, then the
     // locals (temporaries included) in declaration order, each at its
@@ -1770,7 +1804,7 @@ private:
         GuestAddr g = (e.fn == v->frame_owner && e.frame.addr != 0)
                           ? e.frame : aux_frame(e, v->frame_owner);
         g.addr += static_cast<std::uint64_t>(v->frame_offset);
-        out = byte_place(g, v->type);
+        out = byte_place(g, storage_type(v));
         return true;
     }
     // A variable of ANOTHER frame record reached from this activation —
@@ -1829,7 +1863,7 @@ private:
     // A function-local `static` in bytes: its own static block, zeroed on
     // first use (its initialiser runs at the declaration, `static_inited`).
     bool static_place(const Variable* v, Place& out) {
-        if (!var_in_bytes(v)) return false;
+        if (!var_in_bytes(v) && !is_binding(v)) return false;
         auto it = shared_->static_bytes.find(v);
         if (it == shared_->static_bytes.end())
             it = shared_->static_bytes.emplace(
@@ -1839,7 +1873,7 @@ private:
     }
     // A `thread_local` local in bytes: a block per variable per thread.
     bool thread_local_place(const Variable* v, Place& out) {
-        if (!var_in_bytes(v)) return false;
+        if (!var_in_bytes(v) && !is_binding(v)) return false;
         Machine& h = tls_host();
         auto it = h.thread_local_bytes_.find(v);
         if (it == h.thread_local_bytes_.end())
@@ -1848,15 +1882,62 @@ private:
         out = byte_place(it->second, v->type);
         return true;
     }
-    // THE place of a byte-representable variable, by storage duration
-    // (the order `var_slot` uses: per thread first, then per process).
-    bool var_bytes(const Variable* v, Place& out) {
+    // THE storage of a variable — its object's bytes, or a binding's
+    // address — by storage duration: per thread first, then per process
+    // (at function scope `thread_local` implies static storage too, and the
+    // per-thread copy wins).
+    bool var_storage(const Variable* v, Place& out) {
         if (!v) return false;
-        // An automatic object (the common case): only those have a slot.
+        // An automatic variable (the common case): only those have a slot.
         if (v->frame_offset >= 0) return frame_place(v, out);
         if (v->is_thread_local) return thread_local_place(v, out);
         if (v->is_static) return static_place(v, out);
         return frame_place(v, out);
+    }
+    // THE place of a variable's OBJECT in bytes (false for a binding, whose
+    // object is its referent: `var_referent`).
+    bool var_bytes(const Variable* v, Place& out) {
+        if (!v || is_binding(v)) return false;
+        return var_storage(v, out);
+    }
+    // #2300 T7e — bind a reference (or a by-address parameter) to the
+    // address `ptr` holds: its slot stores the address, in the target's
+    // pointer encoding (a reference to function: a code address).
+    void store_binding(const Place& sp, const Value& ptr, const Variable* v) {
+        const bool addr = is_gptr(ptr) || std::holds_alternative<Function*>(ptr.payload)
+            || (std::holds_alternative<Value*>(ptr.payload) && !std::get<Value*>(ptr.payload));
+        if (addr && gmem().store_scalar_fast(sp.btype(), sp.gaddr(), ptr)) return;
+        if (!addr)
+            boom("internal: `" + std::string(v ? v->name : std::string_view("?"))
+                 + "` (a " + std::string(v && v->frame_binding ? "by-address parameter"
+                                                                 : "reference")
+                 + ") bound to a value that is no address (#2300 T7e; report the"
+                   " program)");
+        gmem().store(sp.btype(), sp.gaddr(), ptr, boom_fail());
+    }
+    void bind_var(const Variable* v, const Value& ptr) {
+        Place sp;
+        if (!var_storage(v, sp)) refuse_variable(v);
+        store_binding(sp, ptr, v);
+    }
+    // The address a binding holds (a value of its storage type).
+    Value binding_value(const Variable* v) {
+        Place sp;
+        if (!var_storage(v, sp)) refuse_variable(v);
+        if (Value fast; gmem().load_scalar_fast(sp.btype(), sp.gaddr(), fast)) return fast;
+        const std::uint64_t n = static_cast<std::uint64_t>(
+            type_byte_size(module_->target, sp.btype()));
+        if (!gmem().initialised(sp.gaddr(), n, boom_fail()))
+            boom("use of uninitialised reference");
+        return gmem().load(sp.btype(), sp.gaddr(), boom_fail());
+    }
+    // The place of the object a binding names (false: `v` is no binding).
+    bool var_referent(const Variable* v, Place& out) {
+        if (!is_binding(v)) return false;
+        const Value p = binding_value(v);
+        TypePtr ot = v->frame_binding ? v->type : pointee_of(v->type);
+        if (!place_of_ptr(p, ot, out)) boom("use of uninitialised reference");
+        return true;
     }
     // Initialise a byte variable's object from `val` (a binding point).
     // `narrowed`: `val` already went through the binding point's
@@ -1919,9 +2000,17 @@ private:
         throw std::runtime_error(msg);
     }
     // The namespace-scope variables in bytes: the module's ONE static
-    // block, laid out in declaration order and zeroed as a whole.
+    // block, laid out in declaration order and zeroed as a whole. Since
+    // #2300 T7e a namespace-scope REFERENCE has its slot there too (#2175:
+    // it holds the address its initialiser bound).
+    static bool global_is_reference(const GlobalVar* g) {
+        return g && g->type && g->type->kind == TypeKind::Reference;
+    }
+    bool global_has_storage(const GlobalVar* g) const {
+        return g && g->type && (byte_repr(g->type) || global_is_reference(g));
+    }
     bool global_in_bytes(const GlobalVar* g) const {
-        return g && g->type && !g->is_thread_local && byte_repr(g->type);
+        return g && !g->is_thread_local && global_has_storage(g);
     }
     void layout_globals() {
         if (shared_->global_laid_out) return;
@@ -1945,13 +2034,14 @@ private:
         gmem().fill(shared_->global_block, 0, off, boom_fail());
         // #2300 T7c-2a — zero-initialisation's null member pointers.
         for (const auto& [g, goff] : shared_->global_off) {
+            if (global_is_reference(g)) continue;
             GuestAddr ga = shared_->global_block;
             ga.addr += goff;
             gmem().null_member_ptrs(ga, g->type, false, boom_fail());
         }
     }
-    // The place of a namespace-scope variable in bytes, initialised on
-    // first use exactly as `global_slot` does a cell.
+    // The storage of a namespace-scope variable (its object, or a
+    // reference's address), initialised on first use.
     bool global_place(const GlobalVar* g, Place& out) {
         if (!global_in_bytes(g)) return false;
         layout_globals();
@@ -1971,12 +2061,12 @@ private:
             shared_->deferred_dynamic.insert(g);
             return true;
         }
-        run_global_init(g, nullptr);
+        run_global_init(g);
         return true;
     }
     // A `thread_local` namespace-scope variable in bytes: per thread.
     bool thread_local_global_place(const GlobalVar* g, Place& out) {
-        if (!g || !g->type || !byte_repr(g->type)) return false;
+        if (!global_has_storage(g)) return false;
         Machine& h = tls_host();
         auto it = h.thread_local_global_bytes_.find(g);
         bool fresh = false;
@@ -1986,17 +2076,23 @@ private:
             fresh = true;
         }
         out = byte_place(it->second, g->type);
-        if (fresh && !g->init)   // #2300 T7c — default member initialisers
+        if (fresh && !g->init && !global_is_reference(g))   // #2300 T7c
             init_bytes_nsdmi(out.gaddr(), g->type, NsdmiMode::Eager);
         if (g->init && h.thread_local_global_inited_.insert(g).second) {
             Machine sub(*this, Nested{});
             if (g->is_constinit) sub.set_constant_evaluation(true);
             const GuestAddr at = out.gaddr();
+            const bool ref = global_is_reference(g);
             Value v = narrow_arith(sub.eval_standalone(*g->init, nullptr, nullptr,
-                                                       nullptr, &at, g->type),
+                                                       nullptr, ref ? nullptr : &at,
+                                                       g->type),
                                    g->type);
-            store_var_bytes(out, std::move(v));
-            keep_static_zero(out);   // #2408
+            if (ref) {
+                store_binding(out, v, nullptr);
+            } else {
+                store_var_bytes(out, std::move(v));
+                keep_static_zero(out);   // #2408
+            }
         }
         return true;
     }
@@ -2009,26 +2105,37 @@ private:
         thread_local_bytes_.clear();
         thread_local_global_bytes_.clear();
     }
-    // Either form of a namespace-scope variable, for its references.
-    bool global_bytes(const GlobalVar* g, Place& out) {
+    // The storage of a namespace-scope variable, either form.
+    bool global_storage(const GlobalVar* g, Place& out) {
         if (g && g->is_thread_local) return thread_local_global_place(g, out);
         return global_place(g, out);
     }
-    Value* var_slot(const Variable* v) {
-        // `thread_local T x;` — per-thread stable cell on this
-        // Machine. Checked BEFORE `is_static` because at function
-        // scope `thread_local` implies static storage too, but the
-        // cell needs to be PER THREAD (Shared::static_locals is
-        // per process). The two flags are independent at the AST
-        // level; for slot lookup the thread-local route wins.
-        if (v && v->is_thread_local) return thread_local_slot(v);
-        // CB-145 — `static T x;` slot lives in Shared, not the
-        // per-call env, so `&x` is stable across calls and across
-        // template instances (each instance has its own Variable*).
-        if (v && v->is_static) return static_slot(v);
-        auto it = envs_.back().vars.find(v);
-        if (it == envs_.back().vars.end()) boom("use of unbound variable");
-        return &it->second;
+    // The place of a namespace-scope variable's OBJECT: its own bytes, or
+    // a reference's referent (#2175).
+    bool global_bytes(const GlobalVar* g, Place& out) {
+        if (!global_storage(g, out)) return false;
+        if (!global_is_reference(g)) return true;
+        const std::uint64_t n = static_cast<std::uint64_t>(
+            type_byte_size(module_->target, out.btype()));
+        if (!gmem().initialised(out.gaddr(), n, boom_fail()))
+            boom("use of uninitialised reference");
+        const Value p = gmem().load(out.btype(), out.gaddr(), boom_fail());
+        if (!place_of_ptr(p, pointee_of(g->type), out))
+            boom("use of uninitialised reference");
+        return true;
+    }
+    // A namespace-scope variable with no storage: refused, as a local is.
+    [[noreturn]] void refuse_global(const GlobalVar* g) const {
+        if (!g || !g->type)
+            boom("internal: the untyped namespace-scope variable `"
+                 + std::string(g ? g->name : std::string_view("?"))
+                 + "` reached the executor (#2300 T7e; report the program)");
+        TypePtr t = g->type;
+        while (t->kind == TypeKind::Array && t->array.elem) t = t->array.elem;
+        if (t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
+        boom("namespace-scope variable `" + std::string(g->name) + "` of type "
+             + render_type_or_unknown(g->type)
+             + ", which has no object representation (#2300 T7e)");
     }
 
     // The Machine that owns the `thread_local` cells this Machine
@@ -2037,83 +2144,10 @@ private:
     // the top of the chain, so this never walks.
     Machine& tls_host() { return tls_host_ ? *tls_host_ : *this; }
 
-    // Per-thread stable cell for a `thread_local` local. Mirrors
-    // `static_slot` but the map lives on the owning thread's Machine
-    // instead of Shared, so each thread gets its own copy.
-    Value* thread_local_slot(const Variable* v, bool ctor_follows = false) {
-        Machine& h = tls_host();
-        auto it = h.thread_local_locals_.find(v);
-        if (it != h.thread_local_locals_.end()) return it->second.get();
-        auto [pos, _] = h.thread_local_locals_.emplace(
-            v, std::make_unique<Value>(
-                   default_value(v ? v->type : nullptr, ctor_follows)));
-        return pos->second.get();
-    }
-
-    // CB-145 — stable cell for a function-scope `static` local. The
-    // first call to `static_slot(v)` allocates a default-initialised
-    // Value; subsequent calls return the same address. The
-    // initializer (if any) runs at VarDecl time, gated by
-    // `static_inited`.
-    // #704 — `ctor_follows` comes from the declaring VarDecl's
-    // `ctor_init_storage`; the lazy VarRef route materialises the cell
-    // with the eager NSDMI evaluation as before.
-    Value* static_slot(const Variable* v, bool ctor_follows = false) {
-        auto it = shared_->static_locals.find(v);
-        if (it != shared_->static_locals.end()) return it->second.get();
-        auto [pos, _] = shared_->static_locals.emplace(
-            v, std::make_unique<Value>(
-                   default_value(v ? v->type : nullptr, ctor_follows)));
-        return pos->second.get();
-    }
-
-    // #2175 — a namespace-scope reference: its cell holds the address
-    // its initialiser bound (`lower_global_initializers`), never an
-    // object of its own.
-    static bool global_is_reference(const GlobalVar* g) {
-        return g && g->type && g->type->kind == TypeKind::Reference;
-    }
-
-    // Globals: stable-address cells, lazily initialised. The init value is
-    // computed by a NESTED machine (globals settle before any thread runs,
-    // so a non-suspendable sub-run is fine); the cell lives here so `&g`
-    // stays stable for the whole program.
-    Value* global_slot(const GlobalVar* g) {
-        // `thread_local T g;` — route to the per-Machine map so each
-        // thread sees its own copy. First access in each thread runs
-        // the initializer against this Machine's view of state.
-        if (g && g->is_thread_local) return thread_local_global_slot(g);
-        auto it = shared_->globals.find(g);
-        if (it != shared_->globals.end()) return it->second.get();
-        // [basic.start.dynamic]/2 — read before its turn by an earlier
-        // global's initialiser: zero-initialised storage only
-        // (`NsdmiMode::None` evaluates no member initialiser), the
-        // dynamic initialisation waits for `init_globals_eagerly`.
-        if (g && g->init && g->ordered_dynamic_init
-            && shared_->ordered_init_active && g != shared_->init_turn) {
-            auto [pos, _] = shared_->globals.emplace(
-                g, std::make_unique<Value>(
-                       default_value_m(g->type, NsdmiMode::None)));
-            shared_->deferred_dynamic.insert(g);
-            return pos->second.get();
-        }
-        // #704 — an initialised global's payload is replaced wholesale
-        // below, so the fresh cell's sibling-reading NSDMI evaluations
-        // are dead — skip them or their side effects fire on top of
-        // the initializer's own (`S g(4);` called `f` twice).
-        auto [pos, _] = shared_->globals.emplace(
-            g, std::make_unique<Value>(
-                   default_value(g ? g->type : nullptr,
-                                 g && g->init != nullptr)));
-        Value* cell = pos->second.get();
-        run_global_init(g, cell);
-        return cell;
-    }
-
     // The initialiser of a namespace-scope global, stored into its
-    // (already materialised) cell.
-    void run_global_init(const GlobalVar* g, Value* cell) {
-        if (g && !g->init && !cell) {
+    // (already zero-initialised) storage.
+    void run_global_init(const GlobalVar* g) {
+        if (g && !g->init && !global_is_reference(g)) {
             // #2300 T7c — a class object in the static block without an
             // initializer: zero-initialised, then its default member
             // initialisers ([dcl.init]/7 over [basic.start.static]/2).
@@ -2143,7 +2177,7 @@ private:
             Place gpl;
             GuestAddr gat;
             const GuestAddr* res_at = nullptr;
-            if (!cell && global_place(g, gpl) && !gpl.bit_width) {
+            if (!global_is_reference(g) && global_place(g, gpl) && !gpl.bit_width) {
                 gat = gpl.gaddr();
                 res_at = &gat;
             }
@@ -2173,53 +2207,16 @@ private:
                                                      nullptr, res_at, g->type),
                                  g->type);
             }
-            if (!cell) {
-                // #2300 T7b — a global in the module's static block.
-                Place pl;
-                if (!global_place(g, pl)) boom("global has no byte place");
-                store_var_bytes(pl, std::move(v));
-                keep_static_zero(pl);
+            // #2300 T7b — a global in the module's static block.
+            Place pl;
+            if (!global_place(g, pl)) refuse_global(g);
+            if (global_is_reference(g)) {   // #2175 — its address
+                store_binding(pl, v, nullptr);
                 return;
             }
-            if (v.type) cell->type = v.type;
-            // #452 — the cell is freshly default-constructed, so this
-            // payload-only store is the initialiser value arriving; carry
-            // its provenance too or a heap pointer in a global loses it.
-            cell->copy_ptr_meta_from(v);      // #645 — same reason
-            cell->payload = cells_of(std::move(v)).payload;
+            store_var_bytes(pl, std::move(v));
+            keep_static_zero(pl);
         }
-    }
-
-    // Per-thread slot for a `thread_local` global. Each thread runs
-    // the initializer exactly once on first access, gated by
-    // `thread_local_global_inited_`. The initialiser is computed by
-    // a nested Machine that borrows the owning thread's thread-local
-    // view (so a write to another `thread_local` from inside the
-    // initialiser is not lost, #450) — but the cells live on that
-    // Machine, so other threads can't see the value.
-    Value* thread_local_global_slot(const GlobalVar* g) {
-        Machine& h = tls_host();
-        auto it = h.thread_local_globals_.find(g);
-        if (it != h.thread_local_globals_.end()) return it->second.get();
-        // #704 — same dead-evaluation skip as `global_slot`.
-        auto [pos, _] = h.thread_local_globals_.emplace(
-            g, std::make_unique<Value>(
-                   default_value(g ? g->type : nullptr,
-                                 g && g->init != nullptr)));
-        Value* cell = pos->second.get();
-        if (g && g->init
-            && h.thread_local_global_inited_.insert(g).second) {
-            Machine sub(*this, Nested{});
-            if (g->is_constinit) sub.set_constant_evaluation(true);
-            Value v = narrow_arith(sub.eval_standalone(*g->init), g->type);
-            if (v.type) cell->type = v.type;
-            // #452 — the cell is freshly default-constructed, so this
-            // payload-only store is the initialiser value arriving; carry
-            // its provenance too or a heap pointer in a global loses it.
-            cell->copy_ptr_meta_from(v);      // #645 — same reason
-            cell->payload = cells_of(std::move(v)).payload;
-        }
-        return cell;
     }
 
     // C10 / P2795 — trap a read of an `[[indeterminate]]` slot.
@@ -4818,11 +4815,6 @@ private:
     // trusting it would print a bogus "called from". Every other
     // caller IS mid-step in an already-running trampoline, where
     // `g_step_node` is exactly the call being made.
-    // The `this` an activation being entered binds (null Value: none).
-    static Value e_this_for_lifetime(const Function& fn, Env& e) {
-        auto it = e.vars.find(fn.params[0].get());
-        return it == e.vars.end() ? Value{} : it->second;
-    }
     void enter_function(const Function& fn, const std::vector<Value>& args,
                         bool most_derived = true, bool is_entry = false) {
         // Debug aid (paired with CPPLET_HEAP_POISON): print every
@@ -4883,9 +4875,11 @@ private:
             if (!v || v->frame_offset < 0 || v->frame_owner != &fn) return false;
             GuestAddr g = e.frame;
             g.addr += static_cast<std::uint64_t>(v->frame_offset);
-            pl = byte_place(g, v->type);
+            pl = byte_place(g, storage_type(v));
             return true;
         };
+        // The `this` this activation binds (null Value: none).
+        Value this_val;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             const Variable* p = fn.params[i].get();
             Value val = (i < args.size()) ? args[i] : default_value(p->type);
@@ -4894,29 +4888,39 @@ private:
                 val = narrow_arith(std::move(val), p->type);
                 if (!keeps_class_type(val, p->type)) val.type = p->type;
             }
-            // A by-value scalar parameter is a frame slot (a reference
-            // stays a register pointer, `this` a prvalue).
-            if (Place pl; in_frame(p, pl)) {
-                store_var_bytes(pl, std::move(val), p->type != nullptr);
-                continue;
-            }
             // #2300 T7d-4 — `this` is a byte address (or null): no class
             // object is a host cell.
-            if (i == 0 && fn.owning_class && p->name == "this")
+            if (i == 0 && fn.owning_class && p->name == "this") {
                 refuse_host_cell(val, "a member function's `this`");
-            e.vars[p] = std::move(val);
+                this_val = val;
+            }
+            // #2300 T7e — every parameter is a frame slot: a by-value
+            // object its bytes, a reference (or a by-address class
+            // parameter) the address it bound.
+            Place pl;
+            if (!in_frame(p, pl)) {
+                // An UNTYPED parameter (the uninstantiated primary of an
+                // abbreviated template's `auto`, #1912) has no storage:
+                // its argument is dropped, and a use of it is refused
+                // (`refuse_variable` in the VarRef arms) — never a value
+                // the program could observe.
+                if (!p->type) continue;
+                refuse_variable(p);
+            }
+            if (is_binding(p)) store_binding(pl, val, p);
+            else store_var_bytes(pl, std::move(val), p->type != nullptr);
         }
         if (fn.most_derived_local) {
             Value md; md.type = fn.most_derived_local->type;
             md.payload = most_derived;
-            if (Place pl; in_frame(fn.most_derived_local, pl))
-                store_var_bytes(pl, std::move(md));
-            else
-                e.vars[fn.most_derived_local] = std::move(md);
+            Place pl;
+            if (!in_frame(fn.most_derived_local, pl))
+                refuse_variable(fn.most_derived_local);
+            store_var_bytes(pl, std::move(md));
         }
         if ((fn.is_constructor || fn.is_destructor) && fn.owning_class
             && !fn.params.empty() && fn.params[0]) {
-            Value& tv = e.vars[fn.params[0].get()];
+            const Value& tv = this_val;
             // #2300 T7d-3 review r1 — the COMPLETE-object destructor of a
             // class with virtual bases (any call but a base-subobject one)
             // destroys the virtual bases where a complete object of its
@@ -4968,10 +4972,10 @@ private:
         // uninitialised from then on (`KEndLifetime`, which runs after the
         // activation returns normally).
         if (fn.is_destructor && fn.owning_class && !fn.params.empty()
-            && fn.params[0] && is_gptr(e_this_for_lifetime(fn, e))
+            && fn.params[0] && is_gptr(this_val)
             && byte_repr(pointee_of(fn.params[0]->type))) {
             Ctrl end = mk(Ctrl::KEndLifetime);
-            end.held = e_this_for_lifetime(fn, e);
+            end.held = this_val;
             end.type = pointee_of(fn.params[0]->type);
             // #2300 T7d-3 review r1 F1 — the complete-object destructor
             // ends the whole object (its virtual bases destroyed inside
@@ -5071,7 +5075,9 @@ private:
     // env? (A `return`/goto past a never-run VarDecl leaves it unbound.)
     bool cleanup_live(const IrNode* c) {
         Variable* v = cleanup_target(c);
-        if (v) return envs_.back().vars.find(v) != envs_.back().vars.end();
+        // A parameter is bound for the whole activation (`this`: a
+        // destructor's member destruction targets it).
+        if (v) return v->frame_param || envs_.back().live.count(v) != 0;
         return true;
     }
     // `skip` (#460): the NRVO-returned local — its dtor is elided on
@@ -5137,8 +5143,8 @@ private:
     // `::new (p) T(make(7))` builds its object in the callee's frame, as
     // the temp its `return T(x);` constructs (#1941's `Return::var_ref`),
     // so the placement LENDS that temp its storage (`KPlaceInit`):
-    // `construct_slot` reshapes the storage in place and hands IT to the
-    // constructor as `this` — the temp's frame slot is never created, so
+    // `construct_slot` (until #2300 T7e stage 1) reshaped the storage in
+    // place and handed IT to the constructor as `this` — the temp's frame slot is never created, so
     // the return relocation has nothing to move — and the store, seeing
     // the lend taken, leaves the storage as the constructor left it
     // (`KAssignStore`).
@@ -5320,7 +5326,7 @@ private:
                 if (c && c->kind == IrKind::VarRef && c->var_ref
                     && (c->var_ref->relocated_by_read
                         || (owned && c->var_ref == owned && !envs_.empty()
-                            && !envs_.back().vars.count(owned)))) {   // not built yet
+                            && !envs_.back().live.count(owned)))) {   // not built yet
                     lend_slot(c->var_ref, dst, dt);
                     return;
                 }
@@ -5339,7 +5345,7 @@ private:
             // slot.T(args); slot }` yields its slot as a glvalue: when that
             // slot is the return object, it is built at `dst`.
             if (e->kind == IrKind::VarRef && owned && e->var_ref == owned
-                && !envs_.empty() && !envs_.back().vars.count(owned)) {
+                && !envs_.empty() && !envs_.back().live.count(owned)) {
                 lend_slot(owned, dst, dt);
                 return;
             }
@@ -5474,38 +5480,6 @@ private:
             return;
         }
     }
-    PlaceLend* take_lend(const Variable* var) {
-        for (auto it = lends_.rbegin(); it != lends_.rend(); ++it) {
-            if (it->var == var && !it->taken && it->depth == envs_.size()
-                && lend_live(*it))
-                return &*it;
-        }
-        return nullptr;
-    }
-    // `*lent` — the object is built in a placement's storage, not in the
-    // frame (`KConstructFinish` reads it back from there).
-    Value* construct_slot(const IrNode& n, bool* lent = nullptr) {
-        if (n.var_ref->is_thread_local) {
-            return thread_local_slot(n.var_ref, n.callee->body != nullptr);
-        }
-        if (n.var_ref->is_static) {
-            return static_slot(n.var_ref, n.callee->body != nullptr);
-        }
-        Value fresh = default_value(n.type, n.callee->body != nullptr);  // #704
-        if (PlaceLend* l = lends_.empty() ? nullptr : take_lend(n.var_ref)) {
-            // #2097 — the temp IS the placed object: reshape the storage
-            // in place (a pointer into the object that lived there keeps
-            // naming its cell) and construct there, `this` = the storage.
-            construct_in_place(*l->dst, std::move(fresh),
-                               shared_->placement_park);
-            l->taken = true;
-            if (lent) *lent = true;
-            return l->dst;
-        }
-        Value& slot = envs_.back().vars[n.var_ref];
-        slot = std::move(fresh);
-        return &slot;
-    }
     // #1050 B5 — does this initializer build the object IN the declared
     // variable itself? A `Construct` / `Materialize` whose `var_ref` is
     // the variable (the funnel's copy / move / retargeted-prvalue form,
@@ -5545,18 +5519,6 @@ private:
         if (img) img->built_at = bp.gaddr().addr;
         rv = std::move(v);
         return true;
-    }
-    void relocate_return_object(const Variable& var, Value& rv) {
-        if (var.is_static || var.is_thread_local) return;
-        if (!holds_list(rv.payload)) return;
-        auto& vars = envs_.back().vars;
-        auto it = vars.find(&var);
-        if (it == vars.end()) return;
-        if (!holds_list(it->second.payload)) return;
-        TypePtr t = rv.type;
-        rv = std::move(it->second);
-        it->second.payload = ValueList{};
-        if (t) rv.type = t;
     }
     static const Variable* in_place_init_var(const IrNode& init) {
         const IrNode* c = &init;
@@ -5623,17 +5585,9 @@ private:
                 enter_function(*n.callee, args);
                 return;
             }
-            bool lent = false;
-            Value* slot = construct_slot(n, &lent);
-            std::vector<Value> args; args.reserve(1 + childVals.size());
-            Value this_v; this_v.type = n.type; this_v.payload = slot;
-            args.push_back(std::move(this_v));
-            for (auto& v : childVals) args.push_back(v);
-            Ctrl fin = mk(Ctrl::KConstructFinish); fin.node = &n;
-            if (lent) fin.place.slot = slot;   // #2097 — a placement's storage
-            push(std::move(fin));
-            enter_function(*n.callee, args);
-            return;
+            // #2300 T7e — no object is a host cell: a constructed
+            // variable is its bytes, or has no storage at all.
+            refuse_variable(n.var_ref);
         }
         reg_ = assemble_construct(n, childVals);
     }
@@ -6015,13 +5969,10 @@ private:
         }
         ms.ctrl_vals += nn.cells;
         ms.envs = envs_.size();
-        HeapNested en;
         for (const Env& e : envs_) {
-            ms.env_vars += e.vars.size();
+            ms.env_vars += e.live.size();   // #2300 T7e — the variables are bytes
             ms.constructed += e.constructed.size();
-            for (const auto& kv : e.vars) heap_count_nested(kv.second, en);
         }
-        ms.env_nested = en.cells;
         for (const auto& eo : exception_objects_)
             if (eo) ++ms.exc_objects;
         return ms;
@@ -8009,12 +7960,12 @@ private:
                     if (mn.type) v.type = mn.type;
                     // #2175 — a temporary a namespace-scope REFERENCE's
                     // initialiser binds has static storage
-                    // ([class.temporary]/6): its slot is the stable
-                    // Shared cell `construct_slot` / `var_slot` use for
-                    // the same flag, not the nested evaluation's env.
-                    // So has one a function-scope static / thread_local
-                    // reference binds (`wrap_static_local_once`), and
-                    // `var_slot`'s order decides the cell: per thread
+                    // ([class.temporary]/6): its storage is the static
+                    // block `var_storage` gives the same flag, not the
+                    // nested evaluation's frame. So has one a
+                    // function-scope static / thread_local reference
+                    // binds (`wrap_static_local_once`), and
+                    // `var_storage`'s order decides the block: per thread
                     // first, then per process.
                     // #2300 T7b — a temporary of byte-representable type is
                     // a local of the frame (or of its static / thread-local
@@ -8028,30 +7979,18 @@ private:
                         reg_place_ = bp;
                         break;
                     }
-                    Value* cell = nullptr;
+                    // #2300 T7e — a FUNCTION "temporary" is no object: the
+                    // reference binds the function itself (its place is
+                    // its code address, `function_place`).
                     if (mn.type && mn.type->kind == TypeKind::Function) {
                         auto* fn = std::get_if<Function*>(&v.payload);
                         if (!fn || !*fn) boom("binding a null function reference");
-                        auto& stable = shared_->function_designators[*fn];
-                        if (!stable) stable = std::make_unique<Value>(std::move(v));
-                        cell = stable.get();
-                    } else if (mn.var_ref && (mn.var_ref->is_static
-                                              || mn.var_ref->is_thread_local)) {
-                        cell = var_slot(mn.var_ref);
-                        *cell = std::move(v);
-                    } else {
-                        auto [it, _] = envs_.back().vars.insert_or_assign(
-                            mn.var_ref, std::move(v));
-                        cell = &it->second;
+                        reg_place_ = function_place(*fn, mn.type);
+                        break;
                     }
-                    // #1184 — the store COMPLETES the temporary, so it
-                    // arms the slot exactly as a returning ctor does:
-                    // a `Materialize` is the other route that fills a
-                    // full-expression slot, and a mixed conditional
-                    // (#1000) reaches ONE slot through both.
-                    arm_ctor_progress(mn);
-                    reg_place_ = Place{cell, cell, 0};
-                    break;
+                    // No object is a host cell: a temporary of a type with
+                    // no byte form has no storage.
+                    refuse_variable(mn.var_ref);
                 }
                 case Ctrl::KDerefPlace: {
                     if (is_gptr(reg_)) {   // #2300 T7a
@@ -8115,12 +8054,11 @@ private:
                     // lowerer stamped is tracked, so an untracked
                     // temporary costs nothing here.
                     arm_ctor_progress(*c.node);
-                    // #2175 — the temp lives where `construct_slot`
-                    // built it: a static / thread_local one (a
-                    // function-static reference's temporary) in its
-                    // stable cell, never in the call frame's env; a
-                    // placement's lent temp (#2097) in the storage.
-                    if (Place bp; !c.place.slot && var_bytes(c.node->var_ref, bp)) {
+                    // #2175 — the temp lives where `construct_enter`
+                    // built it: its frame slot, or the static /
+                    // thread_local block of a function-static
+                    // reference's temporary.
+                    if (Place bp; var_bytes(c.node->var_ref, bp)) {
                         reg_ = load_from(bp, nullptr);   // #2300 T7c
                         // #2300 T7d-2b — the image names the object the
                         // constructor built (`ObjectImage::built_at`): an
@@ -8130,13 +8068,8 @@ private:
                             if (reg_.type && reg_.type->kind == TypeKind::Struct
                                 && carries_vptr(reg_.type->class_def))
                                 img->built_at = bp.gaddr().addr;
-                    } else if (c.place.slot) {
-                        reg_ = *c.place.slot;
-                    } else if (c.node->var_ref->is_thread_local
-                        || c.node->var_ref->is_static) {
-                        reg_ = *var_slot(c.node->var_ref);
                     } else {
-                        reg_ = envs_.back().vars[c.node->var_ref];
+                        refuse_variable(c.node->var_ref);
                     }
                     break;
                 case Ctrl::KNewArrayPlace: {
@@ -9238,21 +9171,20 @@ private:
                         note_byte_live(v);   // #2300 T7c-2c
                         break;
                     }
-                    if (needs_cells(val)) val = cells_of(std::move(val));   // #2300 T7c
-                    // `thread_local` locals' init writes to the per-
-                    // Machine cell (allocated by `thread_local_slot`
-                    // at the VarDecl gate above). Checked before
-                    // `is_static` for the same reason as `var_slot`.
-                    if (v && v->is_thread_local) {
-                        *thread_local_slot(v) = std::move(val);
-                    } else if (v && v->is_static) {
-                        // CB-145 — static locals' init writes to the
-                        // stable Shared cell, not the call-frame env.
-                        *static_slot(v) = std::move(val);
-                    } else {
-                        envs_.back().vars[v] = std::move(val);
+                    // #2300 T7e — a reference binds its referent's address
+                    // (in its frame slot, or its static / thread_local
+                    // block, `var_storage`).
+                    if (is_binding(v)) {
+                        bind_var(v, val);
+                        if (!v->is_static && !v->is_thread_local)
+                            envs_.back().live.insert(v);
+                        break;
                     }
-                    break;
+                    // An untyped variable has no storage: its value is
+                    // dropped, a use of it refused (as an untyped
+                    // parameter's, `enter_function`).
+                    if (v && !v->type) break;
+                    refuse_variable(v);
                 }
                 case Ctrl::KRet:
                     drop_result_lends(c.lend_mark);   // #2300 T7c-2c
@@ -9452,7 +9384,7 @@ private:
                     // this frame starts from "unbound".
                     for (const auto& cl : c.node->cleanup) {
                         Variable* v = cleanup_target(cl.get());
-                        if (v && v->is_temp) envs_.back().vars.erase(v);
+                        if (v && v->is_temp) envs_.back().live.erase(v);
                     }
                     break;
                 case Ctrl::FLoop:
@@ -9707,7 +9639,12 @@ private:
                         }
                         if (hv.type || hv.payload.index() != 0) {
                             if (hb) store_var_bytes(bp, std::move(hv));
-                            else envs_.back().vars[cc->var_ref] = std::move(hv);
+                            else if (is_binding(cc->var_ref)) {
+                                bind_var(cc->var_ref, hv);
+                                envs_.back().live.insert(cc->var_ref);
+                            } else {
+                                refuse_variable(cc->var_ref);
+                            }
                         }
                         // The handler's own object dies when the handler
                         // exits, before the exception object ([except.
@@ -9752,9 +9689,8 @@ private:
             case Ctrl::FActivation:
                 // #1941 — before the frame dies: the returned object is
                 // the stamped slot itself, not the image read earlier.
-                if (uw_.kind == Unwind::Return && uw_.nrvo
-                    && !reread_return_object(*uw_.nrvo, uw_.value))
-                    relocate_return_object(*uw_.nrvo, uw_.value);
+                if (uw_.kind == Unwind::Return && uw_.nrvo)
+                    (void)reread_return_object(*uw_.nrvo, uw_.value);
                 pop_activation();
                 if (uw_.kind == Unwind::Return) {
                     // The returned value lands in the function's declared
@@ -10602,10 +10538,11 @@ private:
                              .insert(n.var_ref).second) {
                         break;
                     }
-                    if (Place bp; !var_bytes(n.var_ref, bp))   // #2300 T7b
-                        (void)thread_local_slot(n.var_ref,
-                                                n.ctor_init_storage);  // #704
-                    else if (n.children.empty() || !n.children[0])
+                    if (Place bp; !var_bytes(n.var_ref, bp)) {   // #2300 T7b
+                        // #2300 T7e — a reference's block is bound by its
+                        // initializer (`KVarBind`); nothing else lacks bytes.
+                        if (!is_binding(n.var_ref)) refuse_variable(n.var_ref);
+                    } else if (n.children.empty() || !n.children[0])
                         init_bytes_nsdmi(bp.gaddr(), bp.btype(),   // #2300 T7c
                                          n.ctor_init_storage ? NsdmiMode::CtorOwned
                                                              : NsdmiMode::Eager);
@@ -10634,9 +10571,9 @@ private:
                     shared_->static_inited.insert(n.var_ref);
                     shared_->static_init_order.push_back(n.var_ref);
                     // Touch the slot so it exists before the init runs.
-                    if (Place bp; !var_bytes(n.var_ref, bp))   // #2300 T7b
-                        (void)static_slot(n.var_ref, n.ctor_init_storage);  // #704
-                    else if (n.children.empty() || !n.children[0])
+                    if (Place bp; !var_bytes(n.var_ref, bp)) {   // #2300 T7b
+                        if (!is_binding(n.var_ref)) refuse_variable(n.var_ref);
+                    } else if (n.children.empty() || !n.children[0])
                         init_bytes_nsdmi(bp.gaddr(), bp.btype(),   // #2300 T7c
                                          n.ctor_init_storage ? NsdmiMode::CtorOwned
                                                              : NsdmiMode::Eager);
@@ -10740,13 +10677,18 @@ private:
                     init_bytes_nsdmi(bp.gaddr(), bp.btype(),
                                      n.ctor_init_storage ? NsdmiMode::CtorOwned
                                                          : NsdmiMode::Eager);
+                } else if (n.var_ref && !n.var_ref->type) {
+                    // An untyped declaration has no storage (see KVarBind).
+                } else if (Place sp; is_binding(n.var_ref)
+                                     && var_storage(n.var_ref, sp)) {
+                    // #2300 T7e — a binding declared before it is bound:
+                    // its slot reads as unbound until it is.
+                    gmem().uninit(sp.gaddr(),
+                                  static_cast<std::uint64_t>(
+                                      type_byte_size(module_->target, sp.btype())),
+                                  boom_fail());
                 } else {
-                    Value val = default_value(n.var_ref ? n.var_ref->type
-                                                        : nullptr,
-                                              n.ctor_init_storage);  // #704
-                    if (n.var_ref && n.var_ref->is_indeterminate)
-                        val.set_indeterminate(true);
-                    envs_.back().vars[n.var_ref] = std::move(val);
+                    refuse_variable(n.var_ref);
                 }
                 break;
             }
@@ -10833,16 +10775,15 @@ private:
                 if (fi >= c->field_init_ir.size() || !c->field_init_ir[fi]) {
                     break;
                 }
-                // #2300 T7b — the object pointer may be a frame slot.
+                // #2300 T7b — the object pointer is a frame slot (since
+                // T7e always: `this` is a pointer parameter).
                 Value this_val;
-                Value* thisv = nullptr;
-                if (Place bp; var_bytes(n.var_ref, bp)) {
+                Value* thisv = &this_val;
+                if (Place bp; var_bytes(n.var_ref, bp))
                     this_val = load_from(bp, nullptr);
-                    thisv = &this_val;
-                } else {
-                    thisv = var_slot(n.var_ref);
-                }
-                if (thisv && is_gptr(*thisv)) {
+                else
+                    refuse_variable(n.var_ref);
+                if (is_gptr(*thisv)) {
                     // #2300 T7c — the object is in bytes: the member's
                     // own place (a union member's storage is the union's).
                     const GuestAddr g = std::get<GuestAddr>(thisv->payload);
@@ -10950,7 +10891,9 @@ private:
             case IrKind::VarRef: {
                 // #2300 T7b — a scalar local of this activation (the hot
                 // case): straight from its frame block.
-                if (const Variable* v = n.var_ref; v && v->frame_offset >= 0) {
+                if (const Variable* v = n.var_ref; v && v->frame_offset >= 0
+                                                   && v->frame_type == v->type
+                                                   && v->type->kind != TypeKind::Reference) {
                     const Env& e = envs_.back();
                     if (e.fn == v->frame_owner && e.frame.addr != 0) {
                         GuestAddr g = e.frame;
@@ -10962,41 +10905,23 @@ private:
                     reg_ = load_from(bp, &n);
                     return;
                 }
-                Value* slot = var_slot(n.var_ref);
-                if (n.var_ref && n.var_ref->type
-                    && (n.var_ref->type->kind == TypeKind::Reference
-                        || var_bound_by_address(*n.var_ref))) {
-                    auto* tgt = std::get_if<Value*>(&slot->payload);
-                    if (tgt && *tgt) { reg_ = **tgt; return; }
-                    if (is_gptr(*slot)) {   // #2300 T7a
-                        Place pl;
-                        place_of_ptr(*slot, pointee_of(n.var_ref->type), pl);
-                        reg_ = load_from(pl, &n);
-                        return;
-                    }
+                // #2300 T7e — a reference (or a by-address parameter): its
+                // referent.
+                if (Place rp; var_referent(n.var_ref, rp)) {
+                    reg_ = load_from(rp, &n);
+                    return;
                 }
-                reg_ = *slot; return;
+                refuse_variable(n.var_ref);
             }
             case IrKind::GlobalRef: {
-                if (Place bp; global_bytes(n.global_ref, bp)) {   // #2300 T7b
+                // #2300 T7b — its bytes; #2175 — a namespace-scope
+                // REFERENCE's referent (`global_bytes` reads the address
+                // its slot holds).
+                if (Place bp; global_bytes(n.global_ref, bp)) {
                     reg_ = load_from(bp, &n);
                     return;
                 }
-                // #2175 — a namespace-scope REFERENCE's cell holds the
-                // referent's address, exactly like a reference local's
-                // slot (the `VarRef` arm above): read the referent.
-                Value* g = global_slot(n.global_ref);
-                if (global_is_reference(n.global_ref)) {
-                    auto* tgt = std::get_if<Value*>(&g->payload);
-                    if (tgt && *tgt) { reg_ = **tgt; return; }
-                    if (is_gptr(*g)) {   // #2300 T7a
-                        Place pl;
-                        place_of_ptr(*g, pointee_of(n.global_ref->type), pl);
-                        reg_ = load_from(pl, &n);
-                        return;
-                    }
-                }
-                reg_ = *g; return;
+                refuse_global(n.global_ref);
             }
             case IrKind::FieldAccess:
             case IrKind::MemberPtrAccess:
@@ -11323,57 +11248,17 @@ private:
         switch (n.kind) {
             case IrKind::VarRef: {
                 if (var_bytes(n.var_ref, reg_place_)) return;   // #2300 T7b
-                Value* slot = var_slot(n.var_ref);
-                if (n.var_ref && n.var_ref->type
-                    && n.var_ref->type->kind == TypeKind::Reference) {
-                    if (is_gptr(*slot) || std::holds_alternative<Function*>(slot->payload)) {   // #2300 T7a, T7d-4 (a function)
-                        if (!place_of_ptr(*slot, pointee_of(n.var_ref->type), reg_place_)) boom("use of uninitialised reference");
-                        return;
-                    }
-                    auto* tgt = std::get_if<Value*>(&slot->payload);
-                    if (!tgt || !*tgt) boom("use of uninitialised reference");
-                    // The reference cell holds the pointer Value that
-                    // bound it, anchor and all — a reference to `s.b`
-                    // keeps naming its position inside `s` (#645).
-                    reg_place_ = place_at(*tgt, *slot); return;
-                }
-                // A by-value class PARAMETER of a class passed by
-                // address (`Class::passed_by_address`, D2): the slot
-                // holds the caller's temporary's address, so the place
-                // is that object. A local of the same class — or a
-                // parameter an old-style site still passed as a value
-                // — holds a `ValueList` and stays a place of its own.
-                if (var_bound_by_address(*n.var_ref)) {
-                    if (auto* tgt = std::get_if<Value*>(&slot->payload);
-                        tgt && *tgt) {
-                        reg_place_ = place_at(*tgt, *slot); return;
-                    }
-                    // #2300 T7c-2c — the caller's temporary is a byte
-                    // object: the register holds its frame address.
-                    if (is_gptr(*slot)) {
-                        place_of_ptr(*slot, n.var_ref->type, reg_place_);
-                        return;
-                    }
-                }
-                reg_place_ = Place{slot, slot, 0};
-                return;
+                // #2300 T7e — a reference names its referent; a by-value
+                // class PARAMETER of a class passed by address (D2') the
+                // caller's temporary: each slot holds that object's
+                // address (a reference to function: the function's).
+                if (var_referent(n.var_ref, reg_place_)) return;
+                refuse_variable(n.var_ref);
             }
             case IrKind::GlobalRef: {
-                if (global_bytes(n.global_ref, reg_place_)) return;   // #2300 T7b
-                Value* g = global_slot(n.global_ref);
-                // #2175 — the referent IS the place, as for a
-                // reference local (`VarRef` above).
-                if (global_is_reference(n.global_ref)) {
-                    if (is_gptr(*g) || std::holds_alternative<Function*>(g->payload)) {   // #2300 T7a, T7d-4 (a function)
-                        if (!place_of_ptr(*g, pointee_of(n.global_ref->type), reg_place_)) boom("use of uninitialised reference");
-                        return;
-                    }
-                    auto* tgt = std::get_if<Value*>(&g->payload);
-                    if (!tgt || !*tgt) boom("use of uninitialised reference");
-                    reg_place_ = place_at(*tgt, *g); return;
-                }
-                reg_place_ = Place{g, g, 0};
-                return;
+                // #2300 T7b — its bytes; #2175 — a reference's referent.
+                if (global_bytes(n.global_ref, reg_place_)) return;
+                refuse_global(n.global_ref);
             }
             case IrKind::StringConst: {
                 // #1696 — a string literal is an lvalue array; only its

@@ -303,8 +303,10 @@ const GuestMemory::ScalarDesc& GuestMemory::desc(TypePtr t) {
 // initialised access through provenance. Anything else (a fault to
 // diagnose, an invalid bool) answers false and takes the general path.
 bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
+    // #2300 T7e — a reference's slot (the address it bound) reads as a data
+    // pointer does.
     if (!t || (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
-               && t->kind != TypeKind::Pointer)
+               && t->kind != TypeKind::Pointer && t->kind != TypeKind::Reference)
         || t->member_of || is_fn_pointer(t))
         return false;
     const ScalarDesc& d = desc(t);
@@ -325,7 +327,7 @@ bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
         out.payload = lo != 0;
         return true;
     }
-    if (t->kind == TypeKind::Pointer) {
+    if (t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference) {
         // A data pointer: its address and the provenance stored with it.
         const std::uint64_t rec = b->prov_at(off);
         out.type = t;
@@ -348,14 +350,16 @@ bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
 }
 
 bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
+    // #2300 T7e — a data reference's slot (the address it binds) too.
+    const bool addr = t && (t->kind == TypeKind::Pointer || t->kind == TypeKind::Reference);
     if (!t || v.is_indeterminate() || (t->kind != TypeKind::Int && t->kind != TypeKind::Bool
-               && t->kind != TypeKind::Pointer)
+               && !addr)
         || t->member_of || is_fn_pointer(t))
         return false;
     // A data pointer: a byte address or null only (an integer payload
     // needs its wrap — the general path's).
     const GuestAddr* pg = nullptr;
-    if (t->kind == TypeKind::Pointer) {
+    if (addr) {
         pg = std::get_if<GuestAddr>(&v.payload);
         if (!pg) {
             Value* const* cp = std::get_if<Value*>(&v.payload);
@@ -372,7 +376,7 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
     std::uint64_t lo = 0, hi = 0;
     if (t->kind == TypeKind::Bool) {
         lo = to_bool(v) ? 1 : 0;
-    } else if (t->kind == TypeKind::Pointer) {
+    } else if (addr) {
         lo = pg ? pg->addr : 0;
     } else {
         const Wide* w = std::get_if<Wide>(&v.payload);

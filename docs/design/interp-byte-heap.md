@@ -227,7 +227,11 @@ a local of the frame. A by-value scalar parameter is a frame slot, stored
 at entry through the binding point's conversion. `this` is a prvalue and a
 reference is not an object: both stay `Env::vars` registers, as does
 every class object until T7c — `passed_by_address`'s `&temp` (a class
-temporary) therefore stays a cell pointer until T7c.
+temporary) therefore stays a cell pointer until T7c. (Since T7e stage 1
+every one has a frame slot: `this` as the pointer parameter it is, a
+reference and a by-address parameter as the address they bound, encoded
+by `Variable::frame_type` — the reference type, `T&` for the parameter;
+`Env::vars` is gone.)
 
 A variable reached from an activation that is not its own — a default
 argument's temporaries (lowered in the callee, evaluated at the call
@@ -559,22 +563,27 @@ REGISTER model, which T7e removes:
   `decode_cells` (the one decoding, `register_list_of`) — and a class
   image is never decoded into a register slot (`cells_of`, now the guard
   of a value stored into one: an internal error for an image).
-- **Register slots.** `Env::vars` still holds the variables that have no
-  frame slot (a reference, `this`, an untyped declaration), and the cell
+- **Register slots.** (Since T7e stage 1 no VARIABLE is one: a reference,
+  `this` and a by-address class parameter have a frame slot holding the
+  address they bound — `Variable::frame_type` — a static / thread_local /
+  namespace-scope reference a slot in its block, and `Env::vars` is gone;
+  a variable with no byte form is refused, `refuse_variable`.) The cell
   heap (`alloc_block`, `heap_*`, `block_extent`) still backs a `new` of a
-  type that is not byte-representable and the string pools. A pointer
-  INTO such a slot is a `Value*` — never stored into bytes (the codec's
-  internal error), never a class object (`refuse_host_cell` wherever an
-  object is served: a member function's `this`, a virtual call, a
-  dynamic_cast, a derived <-> base conversion, memcpy, a coroutine frame,
-  a default member initializer).
+  type that is not byte-representable and the string pools — neither
+  reached by the unit or std corpus (T7e census). A pointer INTO such a
+  slot is a `Value*` — never stored into bytes (the codec's internal
+  error), never a class object (`refuse_host_cell` wherever an object is
+  served: a member function's `this`, a virtual call, a dynamic_cast, a
+  derived <-> base conversion, memcpy, a coroutine frame, a default member
+  initializer).
 - **What T7e deletes.** `Value*` from `ValuePayload` (the null pointer
   becomes a null `GuestAddr`), `ValueList` / `ValueListBox` (an aggregate
   is assembled in its destination's bytes, as the `this`-naming ones are
   since T7d-4 review r1), `PtrMeta` / `prov_*` / `obj_*` (the #452 / #645
   bounds of a `Value*`), the cell heap and string pools,
   `encode_cells` / `decode_cells` / `cells_of` / `register_list_of`,
-  `refuse_host_cell`, `CPPLET_HEAP_POISON`.
+  `refuse_host_cell`, `CPPLET_HEAP_POISON` (§3 "T7e stage plan"; the
+  variables' cells went in stage 1).
 
 ## 2. Performance and memory
 
@@ -5150,6 +5159,85 @@ class's layout) gives way to the vptr of the object at `this + adj`.
   about 2 K of the cell code; the estimate stands for the register model,
   which is the larger half.)
 - **Red → green.** the whole unit corpus under i386; `sizeof(Value)` ≤ 24.
+
+**T7e stage plan (2026-11-20, at 1ba0bc50, before any change).** As T7d-4
+did, a census first (`run/local/2300-t7e/census_patch.py`, a probe build
+never landed: `CPPLET_DBG_CELLS=1` counts every use of a register-model
+path — an `Env::vars` slot by what the variable is, a static /
+thread_local / namespace-scope cell, a cell `new`, a string pool, a
+`Value*` minted by `&` of a cell place or `ptr_val`, a function
+designator cell, every `ValueList` built and every codec call; results
+`census-unit.txt`, `census-std.txt`). Tests with a hit, over the 3498 unit
+behavioural tests (tree_interp, multi_input, program) and the 1058 std
+tests (923 of them hit something):
+
+| path | unit tests | std tests |
+|---|---|---|
+| `Env::vars`: `this` | 1687 | 916 |
+| `Env::vars`: a reference | 1042 | 681 |
+| `Env::vars`: a by-address class parameter | 89 | 30 |
+| `Env::vars`: a `void` variable (`std::visit`'s `__R out{}` for a `void` visitor — ill-formed C++ the std/ header declared) | 1 | 0 |
+| a static / thread_local reference cell | 3 / 1 | 0 |
+| a namespace-scope reference cell (#2175) | 13 | 0 |
+| a function designator cell (a `Materialize` of function type), and the `Value*` to it | 6 | 0 |
+| an aggregate `Construct` assembled as a `ValueList`, then `encode_cells` | 889 (+102 arrays) | 894 (+31 arrays) |
+| a `default_value` list (struct / array) | 7 / 3 | 0 |
+| `register_list_of` (the reflection dispatcher) | 4 | 0 |
+| a cell `new` (`alloc_block`), a string pool, any other `Value*` | 0 | 0 |
+
+(One std census process was OOM-killed while a build ran beside it; the
+untyped variables the census did not see — an uninstantiated primary's
+`auto` parameter, #1912, and the untyped locals of two `_diagnosed`
+tests — surfaced in stage 1's own gate.)
+
+So no object is a host cell (T7d-4), and what is left is (a) the
+VARIABLES that have no byte slot — every one a binding (`this`, a
+reference, a by-address parameter: an address) — and (b) the REGISTER
+LISTS an aggregate is assembled in. The cell heap, the string pools and
+every `Value*` other than null are already unreachable on the corpus;
+they go once nothing can produce them. Four stages, each a full gate:
+
+1. **Every variable is bytes** (`Env::vars` deleted). A reference, `this`
+   and a by-value parameter of a class passed by address get a FRAME
+   slot holding the address they bound (`Variable::frame_type`: the
+   reference type, `T&` for the parameter — the codec writes the target's
+   data or code pointer); a static / thread_local reference its own
+   block, a namespace-scope reference a slot in the module's static block.
+   `Env::vars`'s presence test (the cleanups' "was it reached") becomes
+   `Env::live`. The variable cells (`var_slot`, `static_slot`,
+   `thread_local_slot`, `global_slot`, `thread_local_global_slot`, their
+   maps, `construct_slot`, `relocate_return_object`), the function
+   designator cells (a function "temporary" binds the function's place)
+   and their `Value*` arms go; a variable with no byte form is refused
+   where it is created (`refuse_variable`: untyped — an internal error —
+   or a type with no layout, Q9). std/variant's `visit` stops declaring
+   `void out{}` for a `void` visitor (a std/ bug, not a compiler one: the
+   header was ill-formed for such a visitor; cpplet accepted it).
+2. **Registers without lists.** An aggregate `Construct` (class or
+   array), a value-initialisation and `default_value` are assembled in
+   their destination's bytes — the lent result object, else a temporary
+   block — and yield an `ObjectImage`, as the `this`-naming aggregates do
+   since T7d-4 review r1 B1; the reflection dispatcher reads a by-value
+   class argument from its image. Deleted: `ValueList` / `ValueListBox`,
+   `encode_cells` / `decode_cells` / `cells_of` / `register_list_of`,
+   every list arm (a subscript or member of a list, `assign_in_place`,
+   `place_cells` / `construct_in_place` / `PlacementPark`).
+3. **No `Value*`.** The null pointer is a null `GuestAddr` (address 0, no
+   provenance); `Value*` leaves `ValuePayload`; `Place` loses its cell
+   form (`slot`, `root`, `one_past`); the cell heap (`alloc_block`,
+   `free_block`, `heap_*`, `block_extent`, `heap_array_count`) and a `new`
+   of a type with no byte form (refused, Q9), the string pools,
+   `PtrMeta` / `prov_*` / `obj_*`, `refuse_host_cell`,
+   `CPPLET_HEAP_POISON`; `static_assert(sizeof(Value) <= 24)`. std/memory's
+   `allocate` becomes `::operator new(n * sizeof(T))`, std/cstring loses
+   its character-loop fallbacks.
+4. **i386 execution.** `compilation_supports` accepts `--execute` for
+   i386; `cpplet-test --target=`, `TARGET=` on the bash runners,
+   `<name>.<triple>.expected` overrides (a stale one FAILs); CI's i386 unit
+   step per push and std nightly. Red -> green: the unit corpus under i386.
+
+Stages 1 and 2 are independent (either order); 3 needs both, 4 needs 3
+(an i386 run must never see a host pointer's width).
 
 ## 4. As landed: T7a (and T7b, §4.1)
 

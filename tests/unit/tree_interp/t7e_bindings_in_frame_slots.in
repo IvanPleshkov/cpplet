@@ -1,0 +1,95 @@
+// #2300 T7e stage 1 — every variable is bytes: a reference (local,
+// parameter, static, thread_local, namespace-scope), `this` and a by-value
+// parameter of a class passed by address each live in their storage as the
+// address they hold. Each activation has its own slots (recursion), a
+// loop's reference rebinds on every pass, a static reference binds once,
+// a thread_local one once per thread.
+#include <thread>
+
+struct Node {
+    int v;
+    Node* next;
+    int sum() const { return v + (next ? next->sum() : 0); }   // `this` per frame
+};
+
+// A class passed by address (a user-provided copy constructor and
+// destructor): the parameter's slot holds the caller's temporary's address.
+struct Track {
+    static int live;
+    int v;
+    explicit Track(int x) : v(x) { ++live; }
+    Track(const Track& o) : v(o.v) { ++live; }
+    ~Track() { --live; }
+};
+int Track::live = 0;
+
+int depth_sum(Track t, int n) {           // one slot per activation
+    if (n == 0) return t.v;
+    Track inner(t.v + 1);
+    return t.v + depth_sum(inner, n - 1);
+}
+
+int& pick(int& a, int& b, bool first) { return first ? a : b; }
+
+int counter(int& r, int n) {              // a reference parameter, recursive
+    if (n == 0) return r;
+    ++r;
+    return counter(r, n - 1);
+}
+
+int g1 = 5, g2 = 7;
+int& gref = g2;                           // namespace-scope reference
+
+int& static_ref(int& init) {
+    static int& s = init;                 // bound once
+    return s;
+}
+
+thread_local int tl_a = 10;
+int& tl_ref() {
+    thread_local int& r = tl_a;           // bound once per thread
+    return r;
+}
+
+int main() {
+    Node c{3, nullptr}, b{2, &c}, a{1, &b};
+    if (a.sum() != 6) return 50;
+
+    if (depth_sum(Track(1), 3) != 1 + 2 + 3 + 4) return 51;
+    if (Track::live != 0) return 52;
+
+    int x = 1, y = 2;
+    pick(x, y, false) = 20;
+    if (x != 1 || y != 20) return 53;
+
+    int r = 0;
+    if (counter(r, 5) != 5 || r != 5) return 54;
+
+    int arr[3] = {1, 2, 3};
+    int total = 0;
+    for (int i = 0; i < 3; ++i) {
+        int& e = arr[i];                  // rebinds every pass
+        e *= 10;
+        total += e;
+    }
+    if (total != 60 || arr[2] != 30) return 55;
+
+    gref = 70;
+    if (g2 != 70 || g1 != 5) return 56;
+
+    int s1 = 11, s2 = 22;
+    if (&static_ref(s1) != &s1) return 57;
+    if (&static_ref(s2) != &s1) return 58;   // still the first binding
+
+    int main_tl = 0, thr_tl = 0;
+    tl_ref() = 1;
+    std::thread t([&thr_tl] { thr_tl = tl_ref(); tl_ref() = 99; });
+    t.join();
+    main_tl = tl_ref();
+    if (thr_tl != 10 || main_tl != 1) return 59;
+
+    auto inc = [&r] { ++r; };             // a by-reference capture of a local
+    inc();
+    if (r != 6) return 60;
+    return 42;
+}

@@ -1467,12 +1467,23 @@ struct Variable {
     // #2300 T7b — the executor's frame slot (docs/design/interp-byte-heap.md
     // §1.6): the byte offset of this automatic object in the frame block
     // of an activation of `frame_owner` (`Function::frame`). -1: not in a
-    // frame (a reference, a class object until T7c, a static or
-    // thread_local, a variable of no function). Computed by the backend
+    // frame (a static or thread_local, a variable of no function, an
+    // untyped one). Computed by the backend
     // from the module's target on the owner's first activation, like
     // `Class::layout`.
     mutable std::int64_t frame_offset = -1;
     mutable const Function* frame_owner = nullptr;
+    // #2300 T7e — what the frame slot's bytes ARE: the variable's own type
+    // for an object, and for a BINDING — a reference, or a by-value
+    // parameter of a class passed by address (D2': the caller's `&temp`) —
+    // the address it holds, encoded as the reference type (`T&` for the
+    // parameter). Every variable of an activation has a slot since T7e;
+    // `frame_binding` marks the parameter form (a reference is one by its
+    // type).
+    mutable TypePtr frame_type = nullptr;
+    mutable bool frame_binding = false;
+    // A parameter of its frame record: bound for the whole activation.
+    mutable bool frame_param = false;
     // NOTE: there is deliberately no `is_rvalue_ref_param` here any
     // more (it existed for #466). A parameter's `T&` vs `T&&` form
     // lives in its TYPE — `Type::ref_is_rvalue` — which synthesized

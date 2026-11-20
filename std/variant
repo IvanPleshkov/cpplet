@@ -144,6 +144,24 @@ constexpr void vrun(V& vis, storage<Head, Tail...>& s, size_t k, R& out) {
     if (k == 0) { out = vis(s.head_); return; }
     vrun(vis, s.tail_, k - 1, out);
 }
+// A visitor whose arms return `void` has no result to carry: there is no
+// object of type `void` ([basic.types.general]/9), so the out-parameter
+// shape above cannot serve it (#2300 T7e: cpplet stopped accepting the
+// `void out{};` the visit below used to declare).
+template<class V>
+constexpr void vrun_void(V& vis, storage<>& s, size_t) {}
+template<class V, class Head, class... Tail>
+constexpr void vrun_void(V& vis, storage<Head, Tail...>& s, size_t k) {
+    if (k == 0) { vis(s.head_); return; }
+    vrun_void(vis, s.tail_, k - 1);
+}
+template<class V>
+constexpr void vcrun_void(V& vis, const storage<>& s, size_t) {}
+template<class V, class Head, class... Tail>
+constexpr void vcrun_void(V& vis, const storage<Head, Tail...>& s, size_t k) {
+    if (k == 0) { vis(s.head_); return; }
+    vcrun_void(vis, s.tail_, k - 1);
+}
 template<class V, class R>
 constexpr void vcrun(V& vis, const storage<>& s, size_t, R& out) {}
 template<class V, class R, class Head, class... Tail>
@@ -400,16 +418,24 @@ constexpr const T* get_if(const V* pv) noexcept {
 template<class Visitor, class... Types>
 constexpr auto visit(Visitor&& vis, variant<Types...>& v) {
     using __R = decltype(vis(v.__store_.head_));
-    __R out{};
-    __variant_detail::vrun(vis, v.__store_, v.index(), out);
-    return out;
+    if constexpr (is_void_v<__R>) {
+        __variant_detail::vrun_void(vis, v.__store_, v.index());
+    } else {
+        __R out{};
+        __variant_detail::vrun(vis, v.__store_, v.index(), out);
+        return out;
+    }
 }
 template<class Visitor, class... Types>
 constexpr auto visit(Visitor&& vis, const variant<Types...>& v) {
     using __R = decltype(vis(v.__store_.head_));
-    __R out{};
-    __variant_detail::vcrun(vis, v.__store_, v.index(), out);
-    return out;
+    if constexpr (is_void_v<__R>) {
+        __variant_detail::vcrun_void(vis, v.__store_, v.index());
+    } else {
+        __R out{};
+        __variant_detail::vcrun(vis, v.__store_, v.index(), out);
+        return out;
+    }
 }
 template<class R, class Visitor, class... Variants>
 constexpr R visit(Visitor&& vis, Variants&&... vars) { throw 0; }
