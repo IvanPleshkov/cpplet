@@ -227,7 +227,11 @@ struct Checker {
     void check_mutation(const Node& op, Scope* s, bool in_const_method,
                         const char* verb) const {
         if (deduced_mutations_only) {
-            if (const Node* name = const_builtin_mutation_target(op, st, s)) {
+            // The tree still holds a lambda's ORIGINAL body next to its
+            // hoisted closure `operator()` (both are walked), so a `[*this]`
+            // write is seen twice — once per copy; report it once.
+            if (const Node* name = const_builtin_mutation_target(op, st, s);
+                name && !diag.has_error_at(loc_of(*name))) {
                 diag.error(loc_of(*name), "cannot " + std::string(verb)
                     + " const variable '" + std::string(name->text) + "'");
             }

@@ -55,6 +55,17 @@ NodePtr infer_type(const Node& expr,
 // Also used to type a lambda's captured `this` before body rewriting.
 NodePtr infer_this_type(const Node& source, const Scope* scope);
 
+// The type of a `[*this]` capture's closure member ([expr.prim.lambda.
+// capture]/10: the type of `*this`): `object` (the class, as the caller
+// spells it) made `const` when `infer_this_type(source, scope)` — the
+// enclosing member function's `this` — points to const. A copy taken in
+// a const member function is a `const T`, mutable lambda or not; every
+// reader of the copy's cv (infer_type's `[*this]` arm, expr_object_cv,
+// the lowering's receiver-const probe) reads it from this one type.
+// The two builders of the field — bind_capture_types (the primary
+// closure) and instantiate.cpp (a per-instance closure) — both call it.
+NodePtr star_this_capture_type(NodePtr object, const Node& source, const Scope* scope);
+
 // #2076 — the DATA MEMBER a member access `a.m` / `p->m` names: its
 // pin when the resolver set one, otherwise the declaration the class
 // lookup of `infer_type`'s MemberAccess arm finds (the ONE lookup the

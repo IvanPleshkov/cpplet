@@ -4003,10 +4003,13 @@ int Lowerer::ast_pointer_deref_const(const Node& ptr_expr) {
     }
     if (ptr_expr.kind == NodeKind::ThisExpr) {
         // A lambda's `this` (bind_capture_types): the captured pointer's
-        // pointee — or the captured copy, const in a non-mutable lambda.
+        // pointee — or the captured copy (`[*this]`), whose cv is the
+        // member access `this->__this`'s: const in a non-mutable lambda,
+        // and in any lambda when the copy was taken in a const member
+        // function (the field is `const T`, star_this_capture_type).
         if (!ptr_expr.children.empty() && ptr_expr.children[0]) {
             if (ptr_expr.int_value == 1)
-                return current_fn_ && current_fn_->is_const_method ? 1 : 0;
+                return ast_receiver_is_const(*ptr_expr.children[0]) ? 1 : 0;
             return ast_pointer_deref_const(*ptr_expr.children[0]);
         }
         // `this` is `const T*` in a const member function.

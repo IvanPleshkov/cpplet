@@ -1594,7 +1594,9 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             name->start_loc = field.start_loc;
             name->end_loc = field.end_loc;
             if (cap.is_pack) {
-                // `[*this]` — store the object by value.
+                // `[*this]` — store the object by value: a `const T` in a
+                // const member function (`star_this_capture_type`).
+                name = star_this_capture_type(std::move(name), cap, enclosing);
                 field.children[0] = std::move(name);
             } else {
                 // #2195: the captured pointer retains the enclosing

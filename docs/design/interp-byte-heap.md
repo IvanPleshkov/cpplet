@@ -4355,9 +4355,11 @@ only the register model T7e removes). The deletion, by commit:
   default-initialised in bytes it has no layout for). Survived: S4, the
   predicate's `LambdaExpr` arm (a scope inside a lambda body before it is
   hoisted): every shape tried asks after hoisting — a trailing return
-  type or `noexcept` names the ENCLOSING `this` (g++ agrees) — kept for
-  the pre-hoist scope, where `false` would call a non-mutable lambda's
-  copy writable; S7 `refuse_host_cell`'s check: unreachable by
+  type or `noexcept` names the ENCLOSING `this` (g++ agrees). It was
+  first kept "for the pre-hoist scope", but there is no such scope: the
+  nodes the predicate is asked about are synthesized by bind_capture_types
+  in the hoisted `operator()` only, so the follow-up below made the arm an
+  internal error; S7 `refuse_host_cell`'s check: unreachable by
   construction (no producer of a host-cell object is left), as the
   internal errors of review r1. A first run of the mutants was void (it
   ran the main tree's binary: `tests/run-one.sh` takes the repository
@@ -4377,6 +4379,55 @@ only the register model T7e removes). The deletion, by commit:
   was refused by this session's permission classifier; the commits are
   local only.
 - *Left for T7e*: §1.11 and §3 T7e (refreshed).
+- *Follow-up (review s2 should-fix).* A `[*this]` copy taken in a CONST
+  member function is a `const W` ([expr.prim.lambda.capture]/10: the
+  member has the type of `*this`), mutable lambda or not; cpplet typed the
+  member `W`, so in `[*this]() mutable` of a const member `pick(this)`
+  chose `pick(W*)` (silent, g++ 2), and the per-instance closure of a
+  class template's member was wrong the same way (also non-mutable).
+  `star_this_capture_type` (deduce.cpp) now types the field `const W`
+  there, called by both field builders (bind_capture_types for the
+  primary closure, instantiate.cpp for a per-instance one), and every
+  reader takes the cv from the field: infer_type's `[*this]` arm (the
+  `already_const` path), `expr_object_cv` through `this->__this`, and the
+  lowering's `ast_pointer_deref_const` `[*this]` arm, which read only the
+  call operator's cv and now reads the field access
+  (`ast_receiver_is_const`). The deduced-mutation pass walks a lambda's
+  original body AND its hoisted `operator()`, so a write to the copy was
+  reported twice (pre-existing for a non-mutable `[*this]` in a const
+  member; the const field would have doubled the mutable case too): it
+  now reports once per position (`has_error_at`).
+  `closure_object_is_const`'s `LambdaExpr` arm is an internal error (see
+  S4 above). Not done: p/bad/b7 (`S* p = this` in a `[*this]` lambda) —
+  cpplet accepts every const-dropping pointer conversion, filed as #2498.
+  Mutants (`run/local/2300-t7d4-fu/mutants.py`, `mutants.txt`; each in
+  its own copy of the tree): M1 `star_this_capture_type` never adds const,
+  M2 its primary-closure call, M3 its per-instance call (the class-template
+  half of the first test), M4 the duplicate guard — all killed. M5 the
+  internal error back to the old answer, and M6 the lowering arm back to
+  the call operator's cv, survive the whole tree_interp kind (3399 / 0 /
+  10): M5 by construction (no valid program reaches it); M6 because every
+  shape tried (`this->f()`, `(*this)[0]`, `(*this)(0)`, `this->m.g()`,
+  `self.f()` through `auto&`, generic and class-template lambdas) is
+  already pinned by the semantic pick, which reads the field — the arm is
+  kept agreeing with it, not as a tested decision.
+  Gates (`run/local/2300-t7d4-fu/gates/summary.txt`): self-test green;
+  unit 4313 / 0 / 11 in all four modes; std STRICT 1054 / 0 / 4 (708 s,
+  0.5 GB); execute rung 42 (1038 s, 4.1 GB, alone).
+  Tests: `t7d4_star_this_copy_const_in_const_member` (static_assert
+  failure -> 42), `t7d4_star_this_copy_const_call_diagnosed` (ran, 8 ->
+  rejected), `t7d4_star_this_copy_write_once_diagnosed` (4 lines -> 3).
+  Filed while writing them: #2495 (a class with a user destructor: its
+  name in a member lambda is rewritten as a member), #2496 (`[*this]` runs
+  no copy constructor), #2497 (an implicit move ctor moves a `const`
+  member). Review s2 items filed: #2493 (`unhandled_exception` runs with
+  no active exception), #2494 (init-capture over an `auto` local from a
+  function template); the rest were duplicates and got comments: #2095
+  (coroutine local polymorphic / `explicit`), #1005 (coroutine
+  polymorphic by-value parameter), #2386 (`alignas` local; the placement
+  array-new trap), #1566 (`is_same_v<remove_reference_t<decltype(x)>, …>`
+  in a template is false — the `std::visit` wrong arm; raised to high),
+  #2490 (a coroutine reference local bound to a local).
 
 *Gates*, every sub-step: the full list at the head of §3, plus callgrind
 (a virtual-dispatch loop, the T7c-2 member-heavy and container-heavy

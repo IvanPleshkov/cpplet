@@ -4,6 +4,8 @@
 #include "semantics/ast_helpers.h"
 #include "semantics/symbol_table.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,7 +27,18 @@ bool closure_object_is_const(const Scope* scope) {
         if (s->kind != ScopeKind::Function) continue;
         const Node* fn = s->ast_node;
         if (!fn) return false;
-        if (fn->kind == NodeKind::LambdaExpr) return lambda_call_operator_is_const(*fn);
+        if (fn->kind == NodeKind::LambdaExpr) {
+            // See the header: a synthesized closure `this` lives only in
+            // a hoisted `operator()`, never in the original lambda body.
+            std::fprintf(stderr,
+                         "cpplet: internal error: a closure's own object asked "
+                         "for from a lambda's original body at %u:%u (#2300 "
+                         "T7d-4: bind_capture_types rewrites only the hoisted "
+                         "operator())\n",
+                         static_cast<unsigned>(fn->start_loc.line),
+                         static_cast<unsigned>(fn->start_loc.column));
+            std::abort();
+        }
         return fn->kind == NodeKind::FuncDef && fn->keyword_id == KeywordId::Const;
     }
     return false;

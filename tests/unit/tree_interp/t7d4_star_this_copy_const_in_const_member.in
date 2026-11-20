@@ -1,0 +1,78 @@
+// #2300 T7d-4 follow-up — a lambda that captures `*this` in a CONST member
+// function copies a `const W`: the closure member's type is the type of
+// `*this` ([expr.prim.lambda.capture]/10), and `mutable` makes the call
+// operator non-const, never the copy. So `this` is `const W*` there even
+// in a mutable lambda, and the copy's members are const. cpplet typed the
+// member `W` and `this` `W*`: `pick(this)` chose `pick(W*)` (a silent
+// wrong answer, g++: 2, cpplet: 1), `decltype(this)` was `W*`, and
+// `this->f()` / `(*this)[0]` / `f()` picked the non-const overload. The
+// per-instance closure of a class template's member built its own `W<T>`
+// field and was wrong the same way. In a NON-const member the mutable
+// copy stays writable; the call half is
+// t7d4_star_this_copy_const_call_diagnosed.
+// g++ / clang: 42. 42 = ran to the end and passed; 50+ numbers the check.
+template <class A, class B> inline constexpr bool same_v = false;
+template <class A> inline constexpr bool same_v<A, A> = true;
+
+struct W {
+    int v = 7;
+    static int pick(W*) { return 1; }
+    static int pick(const W*) { return 2; }
+    int f() { return 1; }
+    int f() const { return 2; }
+    int operator[](int) { return 1; }
+    int operator[](int) const { return 2; }
+    int run() const {
+        auto f1 = [*this]() mutable {
+            static_assert(same_v<decltype(this), const W*>);
+            return pick(this);                          // const W*
+        };
+        auto f2 = [*this]() mutable {
+            return this->f() * 100 + (*this)[0] * 10 + f();
+        };
+        auto g = [*this] { return pick(this); };        // const W*
+        auto h = [this] { return pick(this); };         // the enclosing const W*
+        auto k = [*this](auto x) mutable { return pick(this) + x; };
+        if (f1() != 2) return 50;
+        if (f2() != 222) return 51;
+        if (g() != 2) return 52;
+        if (h() != 2) return 53;
+        if (k(0) != 2) return 54;
+        return 42;
+    }
+    int run_mut() {
+        auto f1 = [*this]() mutable {
+            static_assert(same_v<decltype(this), W*>);
+            v = 9;                                      // the copy is writable
+            return pick(this) * 10 + v;                 // W*, 9
+        };
+        return f1();
+    }
+};
+
+template <class T>
+struct TW {
+    T v{};
+    static int pick(TW*) { return 1; }
+    static int pick(const TW*) { return 2; }
+    int f() { return 1; }
+    int f() const { return 2; }
+    int run() const {
+        return [*this]() mutable { return this->f() * 100 + pick(this) * 10 + f(); }();
+    }
+    int run_mut() {
+        return [*this]() mutable { return this->f() * 100 + pick(this) * 10 + f(); }();
+    }
+};
+
+int main() {
+    W w;
+    int r = w.run();
+    if (r != 42) return r;
+    if (w.run_mut() != 19) return 55;
+    if (w.v != 7) return 56;                            // f1 wrote its copy
+    TW<int> tw;
+    if (tw.run() != 222) return 57;
+    if (tw.run_mut() != 111) return 58;
+    return 42;
+}

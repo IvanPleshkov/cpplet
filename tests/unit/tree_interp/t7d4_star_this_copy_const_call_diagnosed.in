@@ -1,0 +1,19 @@
+// #2300 T7d-4 follow-up — a mutable lambda that captures `*this` in a
+// const member function may not call a non-const member function on the
+// copy: the copy is a `const W` ([expr.prim.lambda.capture]/10), and
+// `mutable` changes only the call operator. g++ / clang reject it;
+// cpplet accepted it and ran it (exit 8). The typing half is
+// t7d4_star_this_copy_const_in_const_member.
+struct W {
+    int v = 7;
+    void bump() { ++v; }
+    int run() const {
+        auto g = [*this]() mutable { bump(); return v; };
+        return g();
+    }
+};
+
+int main() {
+    W w;
+    return w.run();
+}

@@ -1,0 +1,18 @@
+// #2300 T7d-4 follow-up — a write to the `[*this]` copy through `(*this).v`
+// in a non-mutable lambda (the copy is const there) and in a mutable one
+// of a const member function (the copy is a `const W`) is ill-formed, and
+// each site is reported ONCE. The tree holds a lambda's original body next
+// to its hoisted closure `operator()`, and the deduced-mutation pass walks
+// both: `c` was reported twice, and with the copy now a `const W` field,
+// `b` would be too. g++ / clang reject all three.
+struct W {
+    int v = 7;
+    int a() { return [*this] { (*this).v = 3; return v; }(); }
+    int b() const { return [*this]() mutable { (*this).v = 4; return v; }(); }
+    int c() const { return [*this] { (*this).v = 5; return v; }(); }
+};
+
+int main() {
+    W w;
+    return w.a() + w.b() + w.c();
+}

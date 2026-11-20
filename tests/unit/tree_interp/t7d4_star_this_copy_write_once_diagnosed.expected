@@ -1,0 +1,3 @@
+<unknown>:10:40: error: cannot assign to const variable 'v'
+<unknown>:11:56: error: cannot assign to const variable 'v'
+<unknown>:12:46: error: cannot assign to const variable 'v'

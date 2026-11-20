@@ -3565,6 +3565,25 @@ NodePtr infer_this_type(const Node& source, const Scope* scope) {
     return nullptr;
 }
 
+NodePtr star_this_capture_type(NodePtr object, const Node& source, const Scope* scope) {
+    if (!object) return object;
+    NodePtr ptr = infer_this_type(source, scope);
+    bool is_const = false;
+    for (const Node* q = ptr && !ptr->children.empty() ? ptr->children[0].get() : nullptr;
+         q && q->kind == NodeKind::QualifiedType;
+         q = q->children.empty() ? nullptr : q->children[0].get()) {
+        if (q->keyword_id == KeywordId::Const) is_const = true;
+    }
+    if (!is_const) return object;
+    auto q = std::make_unique<Node>();
+    q->kind = NodeKind::QualifiedType;
+    q->keyword_id = KeywordId::Const;
+    q->start_loc = object->start_loc;
+    q->end_loc = object->end_loc;
+    q->children.push_back(std::move(object));
+    return q;
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,

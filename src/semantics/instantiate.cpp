@@ -6567,7 +6567,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             name->end_loc = le.end_loc;
             NodePtr ftype;
             if (e.star_this) {
-                ftype = std::move(name);
+                // A `const T` copy in a const member function, as the
+                // primary closure's field (bind_capture_types).
+                ftype = star_this_capture_type(std::move(name), le,
+                                               class_scope->lambda_enclosing);
             } else {
                 // #2195: preserve the instance member's cv exactly as
                 // the primary capture and ordinary `this` inference do.
