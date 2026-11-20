@@ -1759,17 +1759,26 @@ private:
     }
     // #2300 T7e — a variable that has no storage at all: no host cell
     // stands in for it.
-    [[noreturn]] void refuse_variable(const Variable* v) const {
+    [[noreturn]] void refuse_variable(const Variable* v) {
         if (!v || !v->type)
-            boom("internal: the untyped variable `"
+            boom("the untyped variable `"
                  + std::string(v ? v->name : std::string_view("?"))
-                 + "` reached the executor, which has no storage for it"
-                   " (#2300 T7e; report the program)");
-        TypePtr t = v->type;
-        while (t->kind == TypeKind::Array && t->array.elem) t = t->array.elem;
-        if (t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
-        boom("variable `" + std::string(v->name) + "` of type "
-             + render_type_or_unknown(v->type)
+                 + "` (a declaration cpplet could not type, e.g. #1912) has no"
+                   " storage: its value is refused (#2300 T7e)");
+        refuse_no_repr(v->type, "variable `" + std::string(v->name) + "`");
+    }
+    // THE refusal of an object of type `t` with no byte form, naming WHY
+    // it has none: a class with no layout (Q9 a), a floating format with
+    // no implementation (its own message, which names the issue that
+    // implements it — binary128 is #2294), or else a type with no object
+    // representation at all.
+    [[noreturn]] void refuse_no_repr(TypePtr t, const std::string& what) {
+        TypePtr b = t;
+        while (b && b->kind == TypeKind::Array && b->array.elem) b = b->array.elem;
+        if (b && b->kind == TypeKind::Struct) refuse_no_layout(b->class_def);
+        if (b && b->kind == TypeKind::Float)
+            (void)make_float_value(tinfo(), b, 0.0, boom_fail());
+        boom(what + " of type " + render_type_or_unknown(t)
              + ", which has no object representation (#2300 T7e)");
     }
     // #2300 T7c-2c — a class object (or an array of them) in bytes whose
@@ -2125,17 +2134,13 @@ private:
         return true;
     }
     // A namespace-scope variable with no storage: refused, as a local is.
-    [[noreturn]] void refuse_global(const GlobalVar* g) const {
+    [[noreturn]] void refuse_global(const GlobalVar* g) {
         if (!g || !g->type)
-            boom("internal: the untyped namespace-scope variable `"
+            boom("the untyped namespace-scope variable `"
                  + std::string(g ? g->name : std::string_view("?"))
-                 + "` reached the executor (#2300 T7e; report the program)");
-        TypePtr t = g->type;
-        while (t->kind == TypeKind::Array && t->array.elem) t = t->array.elem;
-        if (t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
-        boom("namespace-scope variable `" + std::string(g->name) + "` of type "
-             + render_type_or_unknown(g->type)
-             + ", which has no object representation (#2300 T7e)");
+                 + "` (a declaration cpplet could not type) has no storage: its"
+                   " value is refused (#2300 T7e)");
+        refuse_no_repr(g->type, "namespace-scope variable `" + std::string(g->name) + "`");
     }
 
     // The Machine that owns the `thread_local` cells this Machine
@@ -2324,10 +2329,7 @@ private:
         // (`default_init_bytes`), and one with no byte form is refused
         // where it is created (Q9 a).
         if (t->kind == TypeKind::Struct || t->kind == TypeKind::Array) {
-            refuse_if_no_layout(t);
-            if (!byte_repr(t))
-                boom("an object of type " + render_type_or_unknown(t)
-                     + ", which has no object representation (#2300 T7e)");
+            if (!byte_repr(t)) refuse_no_repr(t, "an object");
             boom("internal: a " + render_type_or_unknown(t)
                  + " default value asked of the register model, which holds no"
                    " class or array value since #2300 T7e stage 2 (report the program)");
@@ -2357,9 +2359,7 @@ private:
     // created in byte storage (a placement new).
     void refuse_unless_bytes(TypePtr t, const char* what) {
         if (byte_repr(t)) return;
-        if (t && t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
-        boom(std::string(what) + " of a " + render_type_or_unknown(t)
-             + ", which has no object representation (#2300 T7d-4)");
+        refuse_no_repr(t, what);
     }
 
     // #2300 T7c-2c — the mode a class-typed MEMBER's storage build takes
@@ -5456,6 +5456,18 @@ private:
         }
         reg_ = assemble_construct(n, childVals);
     }
+    // #2300 T7e review r1 N5 — the temporary block a non-lent aggregate is
+    // assembled in, released however the assembly ends (a member's
+    // initializer that does not return included).
+    struct AssemblyBlock {
+        GuestMemory& mem;
+        GuestAddr at;
+        bool owned;
+        AssemblyBlock(GuestMemory& m, GuestAddr a, bool o) : mem(m), at(a), owned(o) {}
+        AssemblyBlock(const AssemblyBlock&) = delete;
+        AssemblyBlock& operator=(const AssemblyBlock&) = delete;
+        ~AssemblyBlock() { if (owned) mem.release(at); }
+    };
     Value assemble_construct(const IrNode& n, std::vector<Value>& childVals) {
         Value v; v.type = n.type;
         Class* cls = n.class_ref;
@@ -5475,15 +5487,14 @@ private:
                 const std::size_t extent =
                     static_cast<std::size_t>(n.type->array.size);
                 TypePtr et = n.type->array.elem;
-                if (!byte_repr(n.type))
-                    boom("an array of type " + render_type_or_unknown(n.type)
-                         + ", which has no object representation (#2300 T7e)");
+                if (!byte_repr(n.type)) refuse_no_repr(n.type, "an array");
                 const GuestAddr* lent = aggregate_lend_of(n);
                 const GuestAddr at = lent ? *lent
                     : gmem().allocate(
                           static_cast<std::uint64_t>(type_byte_size(module_->target, n.type)),
                           static_cast<std::uint64_t>(type_byte_align(module_->target, n.type)),
                           mem::BlockKind::Heap, n.type);
+                const AssemblyBlock block(gmem(), at, lent == nullptr);
                 const std::uint64_t es =
                     static_cast<std::uint64_t>(type_byte_size(module_->target, et));
                 for (std::size_t i = 0; i < extent; ++i) {
@@ -5495,7 +5506,6 @@ private:
                 Value out = load_object(n.type, at);
                 // A lent destination IS the array: its image names it.
                 if (lent) get_image_if(&out.payload)->built_at = at.addr;
-                else gmem().release(at);
                 return out;
             }
             boom("Construct missing class_ref");
@@ -5560,6 +5570,7 @@ private:
             : gmem().allocate(asz,
                               static_cast<std::uint64_t>(type_byte_align(module_->target, agg_t)),
                               mem::BlockKind::Heap, agg_t);
+        const AssemblyBlock block(gmem(), self_at, self_lent == nullptr);
         auto member_at = [&](std::size_t i) {
             const std::int64_t fo = field_byte_offset(module_->target, cls, i);
             if (fo < 0) boom("internal: an aggregate member with no offset (#2300 T7d-4)");
@@ -5679,7 +5690,6 @@ private:
         Value out = load_object(agg_t, self_at);
         // A lent destination IS the result object: its image names it.
         if (self_lent) get_image_if(&out.payload)->built_at = self_at.addr;
-        else gmem().release(self_at);
         return out;
     }
     // The bytes of a class object at `g` that no member or base subobject
@@ -10270,6 +10280,12 @@ private:
                 if (!n.children.empty() && n.children[0]) {
                     if (n.ctor_progress_var && !n.ctor_progress_guard)
                         push(mk_node(Ctrl::KCtorProgress, &n));
+                    // #2300 T7e review r1 — a discarded id-expression
+                    // (`x;`) reads nothing ([expr.context]/2): the census
+                    // exempts exactly this operand (`discarded_value_operand`).
+                    if (discarded_value_operand(n, 0)
+                        && discarded_id_expression(*n.children[0]))
+                        break;
                     push(ev(n.children[0].get()));
                 }
                 break;
@@ -10706,6 +10722,14 @@ private:
                 return;
             }
             case IrKind::Convert: {
+                // #2300 T7e review r1 — `(void)x`: no lvalue-to-rvalue
+                // conversion, no effect (see `ExprStmt`).
+                if (discarded_value_operand(n, 0) && n.children[0]
+                    && discarded_id_expression(*n.children[0])) {
+                    reg_ = Value{};
+                    reg_.type = n.type;
+                    return;
+                }
                 Ctrl k = mk(Ctrl::KConvert); k.type = n.type;
                 k.flag = (n.int_value == 1);
                 k.aux = n.children[0].get();

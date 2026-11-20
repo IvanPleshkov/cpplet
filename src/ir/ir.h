@@ -1381,6 +1381,25 @@ inline bool construct_calls_ctor(const IrNode& n) {
            && n.var_ref != nullptr;
 }
 
+// #2300 T7e review r1 — THE predicate for "child `i` of `n` is a
+// DISCARDED-VALUE operand" ([expr]/11, [expr.context]/2): an expression
+// statement's expression, or the operand of a cast to `void`. Shared by
+// the untyped-operand census (lower_byval.cpp: such an operand's own type
+// decides nothing, `Exempt::Discarded`) and the executor, which must agree
+// with it: a discarded operand that is a bare id-expression
+// (`discarded_id_expression`) applies no lvalue-to-rvalue conversion — no
+// volatile is modelled — so evaluating it has no effect at all, whatever
+// the variable is (an untyped one included: the census lets it through,
+// and nothing may trap on it).
+inline bool discarded_value_operand(const IrNode& n, std::size_t i) {
+    if (i != 0) return false;
+    if (n.kind == IrKind::ExprStmt) return true;
+    return n.kind == IrKind::Convert && n.type && n.type->kind == TypeKind::Void;
+}
+inline bool discarded_id_expression(const IrNode& e) {
+    return e.kind == IrKind::VarRef || e.kind == IrKind::GlobalRef;
+}
+
 // #477 — THE IrNode payload copy: every scalar field, by one implicit
 // base assignment, so a new payload field can never be silently
 // dropped by a copier. Callers that clone into a NEW source context

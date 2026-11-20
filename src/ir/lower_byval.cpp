@@ -3467,7 +3467,7 @@ struct TypedVerifier {
                 break;
             case IrKind::Convert:
                 // `(void)e` — [expr]/11 again, one node lower.
-                if (n.type && n.type->kind == TypeKind::Void) {
+                if (discarded_value_operand(n, 0)) {
                     at(n, 0, TypePos::DiscardedValue, Exempt::Discarded);
                 } else {
                     at(n, 0, TypePos::ConvertOperand, why);
@@ -3483,6 +3483,7 @@ struct TypedVerifier {
                 // statement inside a dependent-key body lands in the
                 // `discarded` bucket. Only the split between two exempt
                 // reasons moves; the exempt/non-exempt totals do not.)
+                // (`discarded_value_operand`, ir.h — the executor's too.)
                 at(n, 0, TypePos::DiscardedValue, Exempt::Discarded);
                 break;
             case IrKind::LValueToRValue:
