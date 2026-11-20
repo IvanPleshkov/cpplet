@@ -5239,6 +5239,95 @@ they go once nothing can produce them. Four stages, each a full gate:
 Stages 1 and 2 are independent (either order); 3 needs both, 4 needs 3
 (an i386 run must never see a host pointer's width).
 
+**T7e stage 1 as landed (2026-11-20, 875e9e07 on 1ba0bc50).** Every
+variable is bytes; `Env::vars` is gone.
+
+- *Bindings.* `frame_slot_type` gives every parameter and local a frame
+  slot: an object its type, a reference its reference type, a by-value
+  parameter of a class passed by address `T&` (`Variable::frame_type`,
+  `frame_binding`), `this` its pointer type — the codec writes the
+  target's data pointer (a reference to function: the code address).
+  A static / thread_local reference has its own block (`static_place` /
+  `thread_local_place`), a namespace-scope one a slot in the module's
+  static block (`layout_globals`). `bind_var` / `store_binding` store the
+  address (anything but an address is an internal error), `var_referent`
+  / `global_bytes` read it back as the referent's place (an unbound slot:
+  "use of uninitialised reference"), `var_storage` / `global_storage` name
+  the slot; `var_bytes` stays "the variable's OBJECT", false for a
+  binding, so no store path can write through a binding by mistake.
+- *Liveness.* `Env::live` replaces `vars`' presence test: a class object
+  once reached (`note_byte_live`, as before), a local reference once
+  bound; a parameter is bound for its whole activation
+  (`Variable::frame_param`). Found by the gate: a destructor's member
+  destruction is a `Cleanup` whose target is `this`
+  (`dtor_early_return_destroys_members_releases_per_iteration`, 50).
+- *Untyped variables* (an uninstantiated primary's `auto` parameter —
+  `paren_init_lambda_first_argument` check 68, #1912 commented with the
+  shape; the untyped locals of `c4_ownerless_member_template_alias_diagnosed`
+  and `alias_conflicting_types_two_tu`): no storage — the value is
+  dropped, a USE is `refuse_variable`'s loud trap; the two goldens keep
+  their Placeholder trap, which comes first. A first version refused the
+  declaration itself, a false refusal of the valid check 68.
+- *Deleted* (src +387 / −487, −100 net: the binding helpers replace the cell slots): `var_slot`, `static_slot`,
+  `thread_local_slot`, `global_slot`, `thread_local_global_slot`, the four
+  cell maps, `construct_slot` (and `take_lend`, its lend consumer: a
+  placement into a cell is unreachable, the lend goes with the cell places
+  in stage 3), `relocate_return_object`, `e_this_for_lifetime`, the
+  function designator cells (`Shared::function_designators`; a function
+  "temporary" binds `function_place`).
+- *std/variant.* `visit` declared `__R out{}` for a `void` visitor (no
+  object has type `void`, [basic.types.general]/9; g++ rejects it); a
+  `void` visitor runs through `vrun_void` / `vcrun_void`
+  (`visit_after_param_type_reduction`).
+- *Test.* `t7e_bindings_in_frame_slots` (a pin — the base passes it too:
+  stage 1 changes where bindings live, not an answer): references local /
+  parameter / recursive / loop-rebound / static / thread_local /
+  namespace-scope, `this` per frame, a by-address parameter per
+  activation; g++ and clang -m64 42, g++ ASan+UBSan 42 (no -m32 toolchain
+  in this container).
+- *Performance* (callgrind Ir, base 1ba0bc50 → head; `run/local/2300-t7e/
+  cg/`): a reference / `this` / by-address-parameter loop (`bench_refs`:
+  100 k iterations of a member call, a reference parameter, a
+  by-address parameter) 9.659 G → 10.023 G (+3.8 %; a first cut was +7.8 %:
+  a binding's store and load went through the general codec, and every
+  parameter was inserted into `Env::live` — fixed by the reference arms of
+  `load_scalar_fast` / `store_scalar_fast` and `frame_param`; what is
+  left is a frame block per call of a member function whose only
+  variable is `this`, which had none); `fib(20)` 346.8 M → 348.6 M
+  (+0.5 %); `vector<int>` growth + iteration 22.788 G → 22.883 G (+0.4 %).
+  Execute rung (alone, `prlimit --as=10e9`, peak RSS sampled each second):
+  rc 42, 1004 s, 3.96 GB on the final head (925 s / 3.97 GB on the first
+  cut; the base was not re-run back to back — T7d-4's follow-up recorded
+  1038 s / 4.1 GB for it on this container, whose wall times vary ±16 %).
+- *Mutants* (`run/local/2300-t7e/mutants_s1.py`, `mutants_s1.txt`; each in
+  a copy of the tree, ten tests STRICT): killed — M1 references get no
+  frame slot (7 tests), M2 a by-address parameter laid out as an object
+  (`t7e_bindings_in_frame_slots`), M4 `note_byte_live` never marks
+  (`t7e_bindings…`, `dtor_early_return…`), M7 a thread_local reference
+  shares one block (`t7e_bindings…`), M8 a namespace-scope reference read
+  as its slot (`t7e_bindings…`, `global_reference_aliases_its_referent`),
+  M10 the function temporary refused (`function_designator_deref_reference`,
+  `lambda_pointer_unary_conversion`), M11 a parameter not bound for its
+  activation (`dtor_early_return…`). Survived the targeted set: M3
+  (`var_referent` asks `place_of_ptr` for the reference type — equivalent:
+  `place_of_ptr` peels references), M6 (the `VarRef` value fast path
+  without its reference exclusion — the lowering never evaluates a
+  reference-typed `VarRef` as an rvalue, it always takes the place), M5 /
+  M12 (`KUnbindTemps` / a local reference's liveness — no cleanup targets a
+  temporary that is unbound twice or a reference), M9 (a binding declared
+  without an initializer — no lowering emits one for a reference), M13
+  (`store_binding`'s address check — an internal error no valid program
+  reaches). They were not re-run over the whole kind.
+- *Gates* (`run/local/2300-t7e/`): harness self-test green; unit through
+  `cpplet-test` 4314 / 0 / 11 plain (298 s at -j 2) and STRICT; `run-unit.sh`
+  4314 / 0 / 11 plain (182 s) and STRICT (181 s); std STRICT 1054 / 0 / 4
+  (526 s at -j 3); execute rung 42. Not run: the ladder (no key, lookup or
+  IR lowering moves — the lowering files changed in comments only), the
+  sweep, the untyped ratchet, the other rungs, `tools/target-oracle.sh`
+  (no target or std numeric header changes).
+- *Issues.* #1912 commented (the abbreviated `X(auto)` direct-init shape
+  calling the uninstantiated primary).
+
 ## 4. As landed: T7a (and T7b, §4.1)
 
 See the T7a commit message for the gate table. Moved / kept: §3 T7a.
