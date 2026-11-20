@@ -1,0 +1,31 @@
+// #2300 T7e stage 2 — an array of polymorphic objects inside an aggregate:
+// each element is built in place by its constructor (its vptr written
+// there), the array is assembled at the member it initialises, and the
+// enclosing aggregate's store keeps that same object — a vptr is only
+// ever written by a constructor ([class.cdtor]; #2300 T7d-2b Q8 a).
+struct V {
+    int k;
+    V(int x) : k(x) {}
+    virtual int f() const { return k; }
+    virtual ~V() {}
+};
+struct W : V {
+    W(int x) : V(x) {}
+    int f() const override { return k * 10; }
+};
+struct H {
+    V vs[2];
+    int n;
+};
+struct G {
+    H h;
+    W w[1];
+};
+int main() {
+    H h{{V(1), V(2)}, 3};
+    if (h.vs[0].f() != 1 || h.vs[1].f() != 2 || h.n != 3) return 50;
+    G g{{{V(4), V(5)}, 6}, {W(7)}};
+    const V& wv = g.w[0];
+    if (g.h.vs[1].f() != 5 || wv.f() != 70) return 51;
+    return 42;
+}

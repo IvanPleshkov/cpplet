@@ -1,0 +1,12 @@
+// #2300 T7e stage 2 — an aggregate member initialised from an
+// indeterminate `unsigned char` (a copy [basic.indet]/2 allows) holds an
+// indeterminate value: its bytes stay uninitialised in the object the
+// aggregate is assembled in, so a later USE of the member is undefined —
+// cpplet traps at the comparison; g++ / clang read whatever was there.
+struct S { unsigned char c; int n; };
+int main() {
+    unsigned char u;          // indeterminate
+    S s{u, 4};                // copying it is fine
+    if (s.c == 0) return 50;  // using it is not
+    return 51;
+}

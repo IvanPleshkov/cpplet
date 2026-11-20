@@ -2298,6 +2298,19 @@ private:
     //               would be a pure duplicated side effect.
     enum class NsdmiMode { Eager, CtorOwned, None };
 
+    // #2300 T7e stage 2 — the value of no initialisation at all (a
+    // parameter with no argument, a function that falls off its end): a
+    // scalar's default, a class's or array's indeterminate image (its bytes
+    // uninitialised — never a register list).
+    Value unset_value(TypePtr t) {
+        if (t && (t->kind == TypeKind::Struct || t->kind == TypeKind::Array)) {
+            Value v;
+            v.type = t;
+            v.payload = ImageBox(new ObjectImage(gmem().blank_image(t)));
+            return v;
+        }
+        return default_value(t);
+    }
     Value default_value(TypePtr t, bool ctor_follows = false) {
         return default_value_m(t, ctor_follows ? NsdmiMode::CtorOwned
                                                : NsdmiMode::Eager);
@@ -2305,16 +2318,19 @@ private:
 
     Value default_value_m(TypePtr t, NsdmiMode mode) {
         if (!t) return scalar_default(t);
-        if (t->kind == TypeKind::Struct) {
-            Value v; v.type = t;
-            v.payload = build_struct_fields_m(t->class_def, t, mode);
-            return v;
-        }
-        if (t->kind == TypeKind::Array) {
-            ValueList elems; elems.reserve(t->array.size);
-            for (std::uint32_t i = 0; i < t->array.size; ++i)
-                elems.push_back(default_value_m(t->array.elem, mode));
-            Value v; v.type = t; v.payload = std::move(elems); return v;
+        (void)mode;
+        // #2300 T7e stage 2 — no class or array value is a register list:
+        // an object of such a type is default-initialised in its bytes
+        // (`default_init_bytes`), and one with no byte form is refused
+        // where it is created (Q9 a).
+        if (t->kind == TypeKind::Struct || t->kind == TypeKind::Array) {
+            refuse_if_no_layout(t);
+            if (!byte_repr(t))
+                boom("an object of type " + render_type_or_unknown(t)
+                     + ", which has no object representation (#2300 T7e)");
+            boom("internal: a " + render_type_or_unknown(t)
+                 + " default value asked of the register model, which holds no"
+                   " class or array value since #2300 T7e stage 2 (report the program)");
         }
         return scalar_default(t);
     }
@@ -2344,158 +2360,6 @@ private:
         if (t && t->kind == TypeKind::Struct) refuse_no_layout(t->class_def);
         boom(std::string(what) + " of a " + render_type_or_unknown(t)
              + ", which has no object representation (#2300 T7d-4)");
-    }
-    ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr,
-                                  bool ctor_follows = false) {
-        return build_struct_fields_m(c, self_t,
-                                     ctor_follows ? NsdmiMode::CtorOwned
-                                                  : NsdmiMode::Eager);
-    }
-
-    ValueList build_struct_fields_m(Class* c, TypePtr self_t,
-                                    NsdmiMode mode) {
-        // #680 — the fields are built INSIDE a Value so a default
-        // member initializer that names a sibling (`int b = a * 2;`)
-        // has an object to read it from. Slots 0..i-1 are complete
-        // when slot i's initializer runs, which is exactly what
-        // [class.base.init]/13.4 permits it to observe; a read past
-        // that lands on the "FieldAccess index out of range" trap
-        // rather than on an uninitialised value.
-        Value self; self.type = self_t; self.payload = ValueList{};
-        ValueList& fields = *get_list_if(&self.payload);
-        if (!c) return std::move(fields);
-        // #2300 T7d-4 (Q9 a) — an object of a class with no valid byte
-        // layout is refused where it is created, never built as host
-        // cells: a member array with no or a zero bound, a base or member
-        // with no layout, a floating format with no implementation, a
-        // template instance cpplet failed to form (#2452: a `sizeof` /
-        // `alignof` of a class as its argument names the primary's).
-        if (!GuestMemory::class_repr(module_->target, c)) refuse_no_layout(c);
-        fields.reserve(c->fields.size());
-        for (std::size_t i = 0; i < c->fields.size(); ++i) {
-            const bool own = (i < c->field_origin.size()
-                              && c->field_origin[i] == c);
-            // #704 — the constructor about to run re-evaluates this
-            // sibling-reading initializer in place (with the REAL
-            // sibling values); the eager value is dead, and its side
-            // effects must not fire a second time.
-            if (own && mode == NsdmiMode::CtorOwned
-                && i < c->field_init_sibling.size()
-                && c->field_init_sibling[i]) {
-                fields.push_back(scalar_default(c->fields[i].type));
-                continue;
-            }
-            // #787 — the constructor about to run owns every one of
-            // this class's own initialisers: it emits an `NsdmiInit`
-            // for each member the mem-initializer list leaves out, at
-            // that member's declaration-order position and after the
-            // base ctors. The slot gets inert storage here (mode
-            // `None` all the way down: the `NsdmiInit` replaces this
-            // value wholesale, so a nested initializer evaluated now
-            // would be a duplicated side effect).
-            const bool ctor_owned_slot =
-                own && mode == NsdmiMode::CtorOwned && c->nsdmi_ctor_owned
-                && i < c->field_init_ir.size() && c->field_init_ir[i];
-            if (ctor_owned_slot) {
-                fields.push_back(
-                    default_value_m(c->fields[i].type, NsdmiMode::None));
-                continue;
-            }
-            if (own && mode != NsdmiMode::None
-                && i < c->field_init_ir.size() && c->field_init_ir[i]) {
-                // #2300 T7d-4 review r1 B1 — an initializer naming `this`
-                // runs on the object's bytes, at its destination: every
-                // creation of such an object default-initialises it there
-                // (`init_bytes_nsdmi`; an aggregate member left to its
-                // default, `assemble_construct`'s `default_in_bytes`). It
-                // is never bound to this register list (that was a host
-                // cell, #2300 T7d-4).
-                if (c->field_init_this)
-                    boom("internal: the default member initializers of `"
-                         + std::string(c->name) + "` name `this`, but its object"
-                         " is being built with no address (#2300 T7d-4 review"
-                         " r1 B1; report the program)");
-                Machine sub(*this, Nested{});
-                Value fv = sub.eval_standalone(*c->field_init_ir[i]);
-                if (c->fields[i].type) fv.type = c->fields[i].type;
-                // (A byte class's register list holds a class member as it
-                // came, an image or a list: its store encodes it whole.)
-                fields.push_back(std::move(fv));
-            } else if (own) {
-                // #787 — an ARRAY member used to be the one subobject
-                // the prologue chain did NOT reach: both emitters that
-                // would call an element's ctor (`emit_implicit_field
-                // _default` and the kind-0 loop in
-                // `synthesize_implicit_constructors`) bailed on a
-                // field whose type is not a Struct, so `S arr[2];`
-                // inside a class got no per-element ctor call at all.
-                // Handing `CtorOwned` down would then suppress the
-                // elements' own initialisers with nothing left to
-                // apply them — 0 ctors, 0 dtors, a zeroed member.
-                //
-                // #1012 — the kind-0 loop DOES reach a class-typed
-                // array member now, and the element ctor it calls
-                // applies the element's own initialisers itself. The
-                // element class's `nsdmi_ctor_owned` is that promise
-                // (it is set exactly when every reachable ctor of that
-                // class emits an `NsdmiInit` for each own member), so
-                // the eager fallback narrows to the element types that
-                // still have no ctor to own them — otherwise every
-                // initialiser fired TWICE. (`None` still means "this
-                // whole slot is about to be overwritten", which is
-                // true whatever the field's type is.)
-                TypePtr ft = c->fields[i].type;
-                NsdmiMode sub = member_nsdmi_mode(ft, mode);
-                if (sub == NsdmiMode::CtorOwned && ft
-                    && ft->kind == TypeKind::Array) {
-                    TypePtr el = ft;
-                    while (el && el->kind == TypeKind::Array) {
-                        el = el->array.elem;
-                    }
-                    // #1012 round 2 — TWO conditions, and the first
-                    // one is the lowerer's own verdict. `c->array_
-                    // fields_ctor_owned` is stamped by `Lowerer::mark_
-                    // array_fields_ctor_owned` from the single
-                    // predicate every unrolling emitter also asks, so
-                    // "the prologue constructs these elements" is one
-                    // answer rather than two that can drift: when an
-                    // emitter declined (too many elements to unroll,
-                    // no callable element ctor or dtor) the stamp is
-                    // false and the elements stay eager, which is the
-                    // pre-#1012 behaviour and never a gap.
-                    const bool elem_ctor_owns =
-                        c->array_fields_ctor_owned
-                        && el && el->kind == TypeKind::Struct
-                        && el->class_def
-                        && el->class_def->nsdmi_ctor_owned;
-                    if (!elem_ctor_owns) sub = NsdmiMode::Eager;
-                }
-                fields.push_back(default_value_m(ft, sub));
-            } else {
-                Class* base = (i < c->field_origin.size())
-                                  ? c->field_origin[i] : nullptr;
-                Value sv; sv.type = c->fields[i].type;
-                sv.payload = build_struct_fields_m(base, c->fields[i].type,
-                                                   mode);
-                fields.push_back(std::move(sv));
-            }
-        }
-        // #685 — a default member initializer on a union member
-        // initialises the union's SHARED storage, whoever carries it:
-        // `union V { int i; unsigned u = 7; };` starts life with `u`
-        // active, so the value belongs in the representative slot,
-        // not in the member's own (never-read) one. [class.union]/8
-        // allows at most one such member, so there is nothing to
-        // arbitrate between.
-        for (std::size_t i = 0; i < c->fields.size()
-                                && i < c->field_union_rep.size(); ++i) {
-            const int rep = c->field_union_rep[i];
-            if (rep < 0 || static_cast<std::size_t>(rep) == i) continue;
-            if (i < c->field_init_ir.size() && c->field_init_ir[i]
-                && static_cast<std::size_t>(rep) < fields.size())
-                fields[static_cast<std::size_t>(rep)] = fields[i];
-        }
-        return std::move(fields);
     }
 
     // #2300 T7c-2c — the mode a class-typed MEMBER's storage build takes
@@ -2542,9 +2406,9 @@ private:
     // at `g`, whose bytes the caller has already set (uninitialised for an
     // automatic or dynamic object, [dcl.init]/7.3 — so a member no
     // initialiser reaches reads as indeterminate; zero for a static or a
-    // value-initialised one): the default member initialisers
-    // `build_struct_fields_m` evaluates, in the same modes (#704, #787,
-    // #1012), stored at the members' offsets. Nothing else is written.
+    // value-initialised one): the default member initialisers, in the
+    // modes of #704, #787 and #1012, stored at the members' offsets.
+    // Nothing else is written.
     // #2300 T7d-3 — `as_base`: the object is a BASE subobject (every base
     // slot is walked as one): its virtual-base slots — its first
     // `virtual_subobjects.size()` fields, at its own class's complete-object
@@ -4849,10 +4713,11 @@ private:
             if (symbols_) {
                 Value out;
                 // #2300 T7c — the shared dispatcher reads a class
-                // argument (`std::meta::info`) in its cell form.
+                // argument (`std::meta::info`) as the id its one member
+                // holds (#2300 T7e stage 2: read from its image).
                 std::vector<Value> cargs;
                 cargs.reserve(args.size());
-                for (const Value& a : args) cargs.push_back(register_list_of(a));
+                for (const Value& a : args) cargs.push_back(meta_arg(a));
                 if (try_dispatch_meta(fn, cargs, *symbols_, out)) { reg_ = out; return; }
             }
             boom("function '" + std::string(fn.name) + "' has no body");
@@ -4882,7 +4747,7 @@ private:
         Value this_val;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             const Variable* p = fn.params[i].get();
-            Value val = (i < args.size()) ? args[i] : default_value(p->type);
+            Value val = (i < args.size()) ? args[i] : unset_value(p->type);
             if (p->type) {
                 check_relabel(val, p->type);   // #2065
                 val = narrow_arith(std::move(val), p->type);
@@ -5601,47 +5466,37 @@ private:
         if (!cls) {
             // Array brace-init.
             if (n.type && n.type->kind == TypeKind::Array) {
-                ValueList elems;
+                // #2300 T7e stage 2 — an array is assembled in its bytes:
+                // its lent destination, or a temporary block read back as
+                // the array's image (no register is a list of elements).
+                // Each element is stored as it is initialised; one the
+                // list does not reach is copy-initialised from `{}`
+                // ([dcl.init.aggr]/5.2): value-initialised.
                 const std::size_t extent =
                     static_cast<std::size_t>(n.type->array.size);
-                elems.reserve(extent);
-                // #2300 T7d-4 review r1 B1 — elements left to a default
-                // initialisation that names `this` are initialised in the
-                // array's bytes: its lent destination, or a temporary.
                 TypePtr et = n.type->array.elem;
-                if (childVals.size() < extent && byte_repr(n.type)
-                    && ir::result_lend::default_init_names_this(et)) {
-                    const FailFn& fail = boom_fail();
-                    const GuestAddr* lent = aggregate_lend_of(n);
-                    const GuestAddr at = lent ? *lent
-                        : gmem().allocate(
-                              static_cast<std::uint64_t>(type_byte_size(module_->target, n.type)),
-                              static_cast<std::uint64_t>(type_byte_align(module_->target, n.type)),
-                              mem::BlockKind::Heap, n.type);
-                    const std::uint64_t es =
-                        static_cast<std::uint64_t>(type_byte_size(module_->target, et));
-                    for (std::size_t i = 0; i < extent; ++i) {
-                        GuestAddr e = at;
-                        e.addr += es * i;
-                        if (i < childVals.size()) store_object(et, e, childVals[i]);
-                        else default_init_bytes(e, et, NsdmiMode::Eager, /*value_init=*/true);
-                    }
-                    Value out = load_object(n.type, at);
-                    // (An array loads as its elements' images: each was
-                    // built where it lies.)
-                    if (ValueList* l = get_list_if(&out.payload); lent && l)
-                        for (std::size_t i = 0; i < l->size(); ++i)
-                            if (ObjectImage* img = get_image_if(&(*l)[i].payload))
-                                img->built_at = at.addr + es * i;
-                    if (!lent) gmem().release(at);
-                    return out;
-                }
+                if (!byte_repr(n.type))
+                    boom("an array of type " + render_type_or_unknown(n.type)
+                         + ", which has no object representation (#2300 T7e)");
+                const GuestAddr* lent = aggregate_lend_of(n);
+                const GuestAddr at = lent ? *lent
+                    : gmem().allocate(
+                          static_cast<std::uint64_t>(type_byte_size(module_->target, n.type)),
+                          static_cast<std::uint64_t>(type_byte_align(module_->target, n.type)),
+                          mem::BlockKind::Heap, n.type);
+                const std::uint64_t es =
+                    static_cast<std::uint64_t>(type_byte_size(module_->target, et));
                 for (std::size_t i = 0; i < extent; ++i) {
-                    if (i < childVals.size())
-                        elems.push_back(std::move(childVals[i]));  // w61
-                    else elems.push_back(default_value(et));
+                    GuestAddr e = at;
+                    e.addr += es * i;
+                    if (i < childVals.size()) store_object(et, e, childVals[i]);
+                    else default_init_bytes(e, et, NsdmiMode::Eager, /*value_init=*/true);
                 }
-                v.payload = std::move(elems); return v;
+                Value out = load_object(n.type, at);
+                // A lent destination IS the array: its image names it.
+                if (lent) get_image_if(&out.payload)->built_at = at.addr;
+                else gmem().release(at);
+                return out;
             }
             boom("Construct missing class_ref");
         }
@@ -5683,38 +5538,40 @@ private:
         }
         // Aggregate brace-init: own fields from children, base subobjects
         // default, field-init fallback for missing trailing own fields.
-        // #680 — the list is built INSIDE `v` so a trailing member's
-        // default initializer that names an EARLIER member reads the
-        // value this very aggregate-init supplied for it.
-        v.payload = ValueList{};
-        ValueList& fields = *get_list_if(&v.payload);
-        fields.reserve(cls->fields.size());
-        // #2300 T7d-4 — the object a default member initializer's `this`
-        // names ([class.base.init]/9 via [dcl.init.aggr]/5: it reads the
-        // members initialised before it) is in BYTES: the aggregate's lent
-        // destination, or else a temporary heap object the aggregate is
-        // built in and read back from. Set up at the first initializer
-        // that needs `this`; from then on every member is stored there as
-        // it is initialised, and the result is that object's image. (It
-        // used to be `&v`, a pointer to this register list — a host cell
-        // that a `this` stored into bytes turned into a cell proxy.)
-        GuestAddr self_at;
-        bool self_bytes = false, self_temp = false;
-        const GuestAddr* self_lent = nullptr;
+        // #2300 T7e stage 2 — assembled in BYTES, never as a register list:
+        // at the aggregate's lent destination (the result object, where its
+        // members' producers already built theirs), or else in a temporary
+        // heap object read back as the aggregate's image. Each member is
+        // stored as it is initialised, in declaration order, so a later
+        // default member initializer reads what this very init supplied
+        // for an earlier one (#680) and one naming `this` names the object
+        // being built ([class.base.init]/9 via [dcl.init.aggr]/5, #2300
+        // T7d-4 review r1 B1).
         const FailFn& afail = boom_fail();
-        std::vector<bool> in_bytes(cls->fields.size(), false);   // review r1 B1
-        auto spill_field = [&](std::size_t i) {
-            if (!self_bytes || i >= fields.size()) return;
-            const Field& fd = cls->fields[i];
+        // The object's type is its class's (a discarded `(void)T{}` stamps
+        // the node itself `void`).
+        TypePtr agg_t = n.type && n.type->kind == TypeKind::Struct ? n.type
+                                                                   : struct_type_of(cls);
+        refuse_if_no_layout(agg_t);
+        const std::uint64_t asz =
+            static_cast<std::uint64_t>(type_byte_size(module_->target, agg_t));
+        const GuestAddr* self_lent = aggregate_lend_of(n);
+        const GuestAddr self_at = self_lent ? *self_lent
+            : gmem().allocate(asz,
+                              static_cast<std::uint64_t>(type_byte_align(module_->target, agg_t)),
+                              mem::BlockKind::Heap, agg_t);
+        auto member_at = [&](std::size_t i) {
             const std::int64_t fo = field_byte_offset(module_->target, cls, i);
             if (fo < 0) boom("internal: an aggregate member with no offset (#2300 T7d-4)");
             GuestAddr fa = self_at;
             fa.addr += static_cast<std::uint64_t>(fo);
-            if (i < in_bytes.size() && in_bytes[i]) return;   // built there
-            const Value& fv = fields[i];
-            if (fv.is_indeterminate() && !get_image_if(&fv.payload)
-                && !holds_list(fv.payload))
-                return;   // a member left default-initialised: no bytes yet
+            return fa;
+        };
+        // A member initialised from the value `fv` (a supplied element, a
+        // default member initializer's result).
+        auto store_member = [&](std::size_t i, Value fv) {
+            const Field& fd = cls->fields[i];
+            const GuestAddr fa = member_at(i);
             if (fd.bit_width >= 0) {
                 const std::int64_t sh = field_bit_shift(module_->target, cls, i);
                 gmem().store_bits(fd.type, fa, static_cast<unsigned>(sh < 0 ? 0 : sh),
@@ -5722,68 +5579,47 @@ private:
                                   narrow_arith(fv, fd.type), afail);
                 return;
             }
+            // A REFERENCE member (a by-reference capture, a `T&` member)
+            // holds the address it binds, never its referent's value.
+            if (fd.type && fd.type->kind == TypeKind::Reference) {
+                gmem().store(fd.type, fa, fv, afail);
+                return;
+            }
             store_object(fd.type, fa, fv);
         };
-        auto begin_self_bytes = [&]() {
-            if (self_bytes || !byte_repr(n.type) || n.type->kind != TypeKind::Struct) return;
-            self_lent = aggregate_lend_of(n);
-            if (self_lent) {
-                self_at = *self_lent;
-            } else {
-                self_at = gmem().allocate(
-                    static_cast<std::uint64_t>(type_byte_size(module_->target, n.type)),
-                    static_cast<std::uint64_t>(type_byte_align(module_->target, n.type)),
-                    mem::BlockKind::Heap, n.type);
-                self_temp = true;
-            }
-            self_bytes = true;
-            for (std::size_t j = 0; j < fields.size(); ++j) spill_field(j);
-        };
-        // #2300 T7d-4 review r1 B1 — a member (or base subobject) left to
-        // its DEFAULT initialisation whose class has a default member
-        // initializer naming `this` (`default_init_names_this`) is
-        // initialised in the aggregate's bytes, at its own offset — never
-        // built as a register list with `this` bound to that list (a host
-        // cell, #2300 T7d-4). Its slot in `fields` is then only a marker.
-        auto default_in_bytes = [&](std::size_t i, bool as_base) {
+        // A member (or base subobject) the list does not reach and that has
+        // no default member initializer: copy-initialised from `{}`
+        // ([dcl.init.aggr]/5.2) — value-initialised (zero, then its own
+        // default member initializers); a base the same ([dcl.init.aggr]/5).
+        auto value_init_member = [&](std::size_t i, bool as_base) {
             TypePtr ft = cls->fields[i].type;
-            if (!ir::result_lend::default_init_names_this(ft)) return false;
-            begin_self_bytes();
-            const std::int64_t fo = field_byte_offset(module_->target, cls, i);
-            if (!self_bytes || fo < 0 || cls->fields[i].bit_width >= 0) return false;
-            GuestAddr fa = self_at;
-            fa.addr += static_cast<std::uint64_t>(fo);
-            // [dcl.init.aggr]/5.2: copy-initialised from `{}` — value-
-            // initialisation (zero, then the default member initializers);
-            // a base the list leaves out the same ([dcl.init.aggr]/5).
+            if (cls->fields[i].bit_width >= 0) {
+                Value z = scalar_default(ft);
+                store_member(i, std::move(z));
+                return;
+            }
+            const GuestAddr fa = member_at(i);
             if (as_base) {
-                gmem().zero(ft, fa, afail);
+                // Its MEMBERS only: an empty base shares its address with a
+                // sibling, and a base's tail padding may hold a derived
+                // member — neither is the base's to write.
+                gmem().zero_members(fa, ft, afail, /*as_base=*/true);
                 init_bytes_nsdmi(fa, ft, NsdmiMode::Eager, /*as_base=*/true);
             } else {
                 default_init_bytes(fa, ft, NsdmiMode::Eager, /*value_init=*/true);
             }
-            in_bytes[i] = true;
-            Value mark; mark.type = ft;
-            fields.push_back(std::move(mark));
-            return true;
         };
         std::size_t own_pos = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-            spill_field(i == 0 ? static_cast<std::size_t>(-1) : i - 1);
             const bool is_own = (i < cls->field_origin.size())
                                 && cls->field_origin[i] == cls;
             Value* supplied = by_slot.empty() ? nullptr : by_slot[i];
             // A member that shares a union's storage without owning
             // its representative slot never consumes an element and
-            // is never read — a member access routes to the
-            // representative. Its own default member initializer,
-            // if any, belongs to the shared slot; the representative
-            // arm below picks it up, exactly as `build_struct_fields`
-            // does for a default-constructed object (#675).
-            if (is_own && cls->is_union_shadow_slot(i)) {
-                fields.push_back(default_value(cls->fields[i].type));
-                continue;
-            }
+            // is never written — its storage is the representative's,
+            // whose arm below picks up the group's default member
+            // initializer, if any (#675).
+            if (is_own && cls->is_union_shadow_slot(i)) continue;
             if (is_own) {
                 // The initializer of ANY member of this union group
                 // initialises the shared slot ([class.union]/8 allows
@@ -5806,95 +5642,81 @@ private:
                     }
                 }
                 if (supplied) {
-                    fields.push_back(std::move(*supplied));
+                    store_member(i, std::move(*supplied));   // w61
                 } else if (by_slot.empty() && own_pos < childVals.size()) {
-                    fields.push_back(std::move(childVals[own_pos]));
+                    store_member(i, std::move(childVals[own_pos]));
                 } else if (own_init) {
-                    // #2300 T7c-2c review r1 F2 — an aggregate built at a
-                    // lent destination (`collect_aggregate_lends`): the
-                    // member's default initializer builds its result
-                    // object at the member.
-                    GuestAddr fat;
-                    const GuestAddr* res_at = nullptr;
-                    if (const GuestAddr* agg = aggregate_lend_of(n)) {
-                        const std::int64_t fo = field_byte_offset(module_->target, cls, i);
-                        if (fo >= 0 && cls->fields[i].bit_width < 0) {
-                            fat = *agg;
-                            fat.addr += static_cast<std::uint64_t>(fo);
-                            res_at = &fat;
-                        }
-                    }
-                    if (cls->field_init_this) begin_self_bytes();
+                    // #2300 T7c-2c review r1 F2 — the member is the result
+                    // object of its default initializer's producers.
+                    const GuestAddr fat = member_at(i);
+                    const bool bit = cls->fields[i].bit_width >= 0;
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
-                        *own_init, cls->field_init_this,
-                        cls->field_init_this && !self_bytes ? &v : nullptr,
-                        self_bytes ? &self_at : nullptr,
-                        res_at, cls->fields[i].type);
-                    // A byte class's list is encoded whole by its store
-                    // (below), which checks a producer's object lands
-                    // where it was built. (No class is held as cells:
-                    // `refuse_if_no_layout` above.)
-                    fields.push_back(std::move(fv));
-                } else if (!default_in_bytes(i, /*as_base=*/false)) {
-                    fields.push_back(default_value(cls->fields[i].type));
+                        *own_init, cls->field_init_this, nullptr, &self_at,
+                        bit ? nullptr : &fat, cls->fields[i].type);
+                    store_member(i, std::move(fv));
+                } else {
+                    value_init_member(i, /*as_base=*/false);
                 }
                 ++own_pos;
             } else if (supplied) {
-                fields.push_back(std::move(*supplied));
-            } else if (!default_in_bytes(i, /*as_base=*/true)) {
-                Class* base = (i < cls->field_origin.size())
-                                  ? cls->field_origin[i] : nullptr;
-                Value sv; sv.type = cls->fields[i].type;
-                sv.payload = build_struct_fields(base, cls->fields[i].type);
-                fields.push_back(std::move(sv));
+                store_member(i, std::move(*supplied));
+            } else {
+                value_init_member(i, /*as_base=*/true);
             }
         }
-        // #2300 T7d-4 — built in bytes: the object there is the value (a
-        // default member initializer may have written an earlier member
-        // through `this`). A lent destination IS the result object; a
-        // temporary is read back and released.
-        if (self_bytes) {
-            spill_field(fields.size() - 1);
-            const std::uint64_t sz =
-                static_cast<std::uint64_t>(type_byte_size(module_->target, n.type));
-            if (n.bool_value) gmem().zero_uninit(self_at, sz, afail);
-            Value out = load_object(n.type, self_at);
-            if (self_lent) get_image_if(&out.payload)->built_at = self_at.addr;
-            if (self_temp) gmem().release(self_at);
-            return out;
-        }
-        // (A byte class's list is encoded whole by the store that takes
-        // it; no class is held as cells, `refuse_if_no_layout` above.)
         // `T()` of a class without a user-provided default constructor
         // (`bool_value`) is value-initialisation, i.e. ZERO-initialisation
-        // ([dcl.init]/9 → /6): its padding is zero too, so the object is
-        // an image with every byte initialised. (`T{}` is aggregate
-        // initialisation: its padding stays indeterminate.)
-        if (n.bool_value && byte_repr(n.type)) {
-            const FailFn& fail = boom_fail();
-            // #2300 T7d-2b review r1 B1 — an aggregate built at its lent
-            // destination whose polymorphic parts were built there: the
-            // zero-filled image IS that object (`vptr_parts_in_place`).
-            const GuestAddr* agg = aggregate_lend_of(n);
-            const bool in_place = agg && n.type->kind == TypeKind::Struct
-                                  && carries_vptr(n.type->class_def)
-                                  && vptr_parts_in_place(v, n.type, *agg);
-            const std::uint64_t sz =
-                static_cast<std::uint64_t>(type_byte_size(module_->target, n.type));
-            mem::Block sb = gmem().scratch(sz);
-            gmem().encode_cells(sb, 0, n.type, v, fail);
-            gmem().null_member_ptrs(sb, 0, n.type, true, fail);   // #2300 T7c-2a
-            gmem().zero_uninit_block(sb, 0, sz);
-            Value out;
-            out.type = n.type;
-            out.payload = ImageBox(new ObjectImage());
-            gmem().block_to_image(sb, 0, sz, *get_image_if(&out.payload));
-            gmem().drop_scratch(sb);
-            if (in_place) get_image_if(&out.payload)->built_at = agg->addr;
-            return out;
+        // ([dcl.init]/9 → /6): its padding is zero too, so every byte of
+        // the object is initialised. (`T{}` is aggregate initialisation:
+        // its padding stays indeterminate — a temporary's never written; a
+        // lent destination's cleared below.)
+        if (self_lent) uninit_padding(self_at, cls);
+        if (n.bool_value) {
+            gmem().null_member_ptrs(self_at, agg_t, true, afail);   // #2300 T7c-2a
+            gmem().zero_uninit(self_at, asz, afail);
         }
-        return v;
+        Value out = load_object(agg_t, self_at);
+        // A lent destination IS the result object: its image names it.
+        if (self_lent) get_image_if(&out.payload)->built_at = self_at.addr;
+        else gmem().release(self_at);
+        return out;
+    }
+    // The bytes of a class object at `g` that no member or base subobject
+    // occupies — its padding — are uninitialised ([basic.indet]/1): an
+    // aggregate assembled at a destination that held an object before (a
+    // loop's previous pass) must not leave that object's bytes there.
+    void uninit_padding(GuestAddr g, const Class* c) {
+        const std::uint64_t n = static_cast<std::uint64_t>(
+            type_byte_size(module_->target, struct_type_of(const_cast<Class*>(c))));
+        std::vector<bool> used(n, false);
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            const std::int64_t fo = field_byte_offset(module_->target, c, i);
+            if (fo < 0) continue;
+            const Field& f = c->fields[i];
+            std::uint64_t fs = 0;
+            if (f.bit_width >= 0) {
+                const std::int64_t sh = field_bit_shift(module_->target, c, i);
+                fs = (static_cast<std::uint64_t>(sh < 0 ? 0 : sh)
+                      + static_cast<std::uint64_t>(f.bit_width) + 7) / 8;
+            } else {
+                fs = gmem().data_size(f.type);
+            }
+            for (std::uint64_t k = 0; k < fs && static_cast<std::uint64_t>(fo) + k < n; ++k)
+                used[static_cast<std::size_t>(fo) + k] = true;
+        }
+        // The vptr slot (a polymorphic base's) is that base's bytes: its
+        // field already covers it.
+        const FailFn& fail = boom_fail();
+        for (std::uint64_t k = 0; k < n; ) {
+            if (used[k]) { ++k; continue; }
+            std::uint64_t e = k;
+            while (e < n && !used[e]) ++e;
+            GuestAddr p = g;
+            p.addr += k;
+            gmem().uninit(p, e - k, fail);
+            k = e;
+        }
     }
 
     // --- New / Delete (heap) ---
@@ -6218,31 +6040,16 @@ private:
         }
         return false;
     }
-    // A whole object of byte-representable type `t` (a scalar or an
-    // array of scalars) read from / written to guest memory. An array
-    // becomes the cell form's `ValueList` of its elements.
+    // A whole object of byte-representable type `t` read from / written
+    // to guest memory. A class object or an array is its IMAGE (#2300 T7c;
+    // an array since T7e stage 2: no register is a list of elements).
     Value load_object(TypePtr t, GuestAddr g) {
-        if (t && t->kind == TypeKind::Struct) {
-            // #2300 T7c — a class object: its image (the object
-            // representation, init bits and provenance included).
+        if (t && (t->kind == TypeKind::Struct || t->kind == TypeKind::Array)) {
+            // The object representation, init bits and provenance included.
             Value v;
             v.type = t;
             v.payload = ImageBox(new ObjectImage());
             gmem().read_image(t, g, *get_image_if(&v.payload), boom_fail());
-            return v;
-        }
-        if (t && t->kind == TypeKind::Array) {
-            const std::int64_t es = type_byte_size(module_->target, t->array.elem);
-            ValueList elems;
-            elems.reserve(t->array.size);
-            for (std::uint32_t i = 0; i < t->array.size; ++i) {
-                GuestAddr e = g;
-                e.addr += static_cast<std::uint64_t>(es) * i;
-                elems.push_back(load_object(t->array.elem, e));
-            }
-            Value v;
-            v.type = t;
-            v.payload = std::move(elems);
             return v;
         }
         Value out;
@@ -6256,23 +6063,31 @@ private:
             return;
         }
         if (t && t->kind == TypeKind::Array) {
-            const std::int64_t es = type_byte_size(module_->target, t->array.elem);
-            const ValueList* elems = get_list_if(&v.payload);
-            // An array object takes an array value (its elements, a
-            // prefix of them for a partial initializer): anything else is
-            // a lowering that put a clause in the wrong element — never a
-            // silent no-op (#2300 T7b review: brace elision).
-            if (!elems)
+            // An array object takes an array value (its image): anything
+            // else is a lowering that put a clause in the wrong element —
+            // never a silent no-op (#2300 T7b review: brace elision).
+            const ObjectImage* img = get_image_if(&v.payload);
+            if (!img || !v.type || v.type->kind != TypeKind::Array
+                || type_byte_size(module_->target, v.type)
+                       != type_byte_size(module_->target, t))
                 boom("internal: a " + render_type_or_unknown(v.type)
                      + " value stored into an array object of type "
                      + render_type_or_unknown(t)
                      + " (an initializer clause reached the wrong element)");
-            for (std::uint32_t i = 0; i < t->array.size; ++i) {
-                GuestAddr e = g;
-                e.addr += static_cast<std::uint64_t>(es) * i;
-                if (elems && i < elems->size())
-                    store_object(t->array.elem, e, (*elems)[i]);
-            }
+            // An element that carries a vptr is written only by its
+            // constructor: the array must be built where it is stored.
+            TypePtr base = t;
+            while (base && base->kind == TypeKind::Array) base = base->array.elem;
+            if (base && base->kind == TypeKind::Struct && carries_vptr(base->class_def)
+                && !(img->built_at && img->built_at == g.addr))
+                boom("internal: an array store of `" + render_type_or_unknown(t)
+                     + "`, whose elements carry a vptr: only their constructors "
+                       "(InitVPtrs) and memcpy / memmove write one (#2300 T7d-2b, "
+                       "Q8 a)");
+            gmem().write_image(t, g, *img,
+                               static_cast<std::uint64_t>(type_byte_size(module_->target, t)),
+                               boom_fail());
+            check_in_place(t, g, v);
             return;
         }
         if (v.type && v.type->kind == TypeKind::Reference) {
@@ -6294,12 +6109,9 @@ private:
     // ---- #2300 T7c — class objects in bytes (docs/design/interp-byte-
     // heap.md §1.7, §3 T7c-1) --------------------------------------------
     //
-    // A class value in a register is EITHER form during the mixed period:
-    // an image (`ObjectImage`, read from bytes) or a `ValueList` (read
-    // from a cell — a member of a class still held as cells — or built by
-    // an aggregate `Construct`). Every STORE converts to its destination's
-    // form: `store_class` encodes a list into bytes, `cells_of` decodes an
-    // image for a cell.
+    // A class value in a register is its IMAGE (`ObjectImage`: read from
+    // bytes, or an aggregate `Construct` assembled in bytes — #2300 T7e
+    // stage 2; no class value is a register list).
     //
     // Store the class value `v` into the object of class type `t` at `g`:
     // its first `len` bytes (`data_size`: a base subobject's tail padding
@@ -6319,50 +6131,21 @@ private:
     }
     // #2300 T7d-2b review r1 B1 — is every part of the class value `v`
     // that carries a vptr the object built IN PLACE at its own destination
-    // (`g`, plus the part's offset)? An aggregate's assembled value (a
-    // `ValueList`: a closure, an aggregate holding a polymorphic member, an
-    // array of them) is a CONSTRUCTION when it is: each polymorphic element
-    // was built at its slot by its constructor (`collect_aggregate_lends`),
-    // and storing its image there writes its own bytes back. An image that
-    // names another object (`built_at`) is a relocation; a value with no
-    // record of where it was built is not provably in place.
-    bool vptr_parts_in_place(const Value& v, TypePtr t, GuestAddr g, int depth = 0) {
-        if (!t || depth > 64) return false;
-        if (t->kind == TypeKind::Struct) {
-            if (!carries_vptr(t->class_def)) return true;
-            if (const ObjectImage* img = get_image_if(&v.payload))
-                return img->built_at && img->built_at == g.addr;
-            const ValueList* fl = get_list_if(&v.payload);
-            const Class* c = t->class_def;
-            if (!fl || !c || c->layout.record.vptr_offset >= 0 || fl->size() != c->fields.size())
-                return false;
-            for (std::size_t i = 0; i < c->fields.size(); ++i) {
-                TypePtr ft = c->fields[i].type;
-                const std::int64_t fo = field_byte_offset(module_->target, c, i);
-                if (fo < 0) return false;
-                GuestAddr fg = g;
-                fg.addr += static_cast<std::uint64_t>(fo);
-                if (!vptr_parts_in_place((*fl)[i], ft, fg, depth + 1)) return false;
-            }
+    // `g`? An aggregate (a closure, an aggregate holding a polymorphic
+    // member, an array of them) is assembled at its lent destination, where
+    // each polymorphic element was built by its constructor
+    // (`collect_aggregate_lends`), and its image names that object
+    // (`built_at`, #2300 T7e stage 2: no aggregate is a register list). An
+    // image that names another object is a relocation; one with no record
+    // of where it was built is not provably in place.
+    bool vptr_parts_in_place(const Value& v, TypePtr t, GuestAddr g) {
+        if (!t) return false;
+        TypePtr base = t;
+        while (base && base->kind == TypeKind::Array) base = base->array.elem;
+        if (!base || base->kind != TypeKind::Struct || !carries_vptr(base->class_def))
             return true;
-        }
-        if (t->kind == TypeKind::Array) {
-            TypePtr et = t->array.elem;
-            TypePtr base = et;
-            while (base && base->kind == TypeKind::Array) base = base->array.elem;
-            if (!base || base->kind != TypeKind::Struct || !carries_vptr(base->class_def))
-                return true;
-            const ValueList* el = get_list_if(&v.payload);
-            if (!el) return false;
-            const std::uint64_t es = static_cast<std::uint64_t>(type_byte_size(module_->target, et));
-            for (std::size_t i = 0; i < el->size(); ++i) {
-                GuestAddr eg = g;
-                eg.addr += es * i;
-                if (!vptr_parts_in_place((*el)[i], et, eg, depth + 1)) return false;
-            }
-            return true;
-        }
-        return true;
+        const ObjectImage* img = get_image_if(&v.payload);
+        return img && img->built_at && img->built_at == g.addr;
     }
     void store_class(TypePtr t, GuestAddr g, const Value& v, std::uint64_t len) {
         const FailFn& fail = boom_fail();
@@ -6430,18 +6213,10 @@ private:
             check_in_place(t, g, v);
             return;
         }
-        if (!holds_list(v.payload))
-            boom("internal: a " + render_type_or_unknown(v.type)
-                 + " value (not an object) stored into an object of type "
-                 + render_type_or_unknown(t));
-        // A cell value: encoded leaf by leaf into its object representation.
-        const std::uint64_t n =
-            static_cast<std::uint64_t>(type_byte_size(module_->target, t));
-        mem::Block sb = gmem().scratch(n);
-        gmem().encode_cells(sb, 0, t, v, fail);
-        gmem().write_block(t, g, sb, len, fail);
-        gmem().drop_scratch(sb);
-        check_in_place(t, g, v);   // #2300 T7c-2c review r1 F2
+        // (No class value is a register list since #2300 T7e stage 2.)
+        boom("internal: a " + render_type_or_unknown(v.type)
+             + " value (not an object) stored into an object of type "
+             + render_type_or_unknown(t));
     }
     // #2300 T7c-2c review r1 F2 — the one rule for a class object built
     // by a producer (a call's return object, an elided temporary): it is
@@ -6455,36 +6230,17 @@ private:
     void check_in_place(TypePtr t, GuestAddr g, const Value& v) {
         if (!t) return;
         if (const ObjectImage* img = get_image_if(&v.payload)) {
+            // An array of such objects (its image names the array, #2300
+            // T7e stage 2) the same.
+            TypePtr base = t;
+            while (base && base->kind == TypeKind::Array) base = base->array.elem;
             if (img->built_at && img->built_at != g.addr && v.type == t
-                && t->kind == TypeKind::Struct && t->class_def
-                && t->class_def->passed_by_address == 1)
+                && base && base->kind == TypeKind::Struct && base->class_def
+                && base->class_def->passed_by_address == 1)
                 boom("internal: a `" + render_type_or_unknown(t)
                      + "` object built by its producer in a slot of its own reached "
                        "another object, which no copy or move constructor initialises "
                        "(a result object no lend reached, #2300 T7c-2c)");
-            return;
-        }
-        const ValueList* l = get_list_if(&v.payload);
-        if (!l) return;
-        if (t->kind == TypeKind::Array) {
-            const std::uint64_t es = static_cast<std::uint64_t>(
-                type_byte_size(module_->target, t->array.elem));
-            for (std::size_t i = 0; i < l->size() && i < t->array.size; ++i) {
-                GuestAddr e = g;
-                e.addr += es * i;
-                check_in_place(t->array.elem, e, (*l)[i]);
-            }
-            return;
-        }
-        if (t->kind != TypeKind::Struct || !t->class_def) return;
-        const Class* c = t->class_def;
-        for (std::size_t i = 0; i < l->size() && i < c->fields.size(); ++i) {
-            if (c->fields[i].bit_width >= 0) continue;
-            const std::int64_t fo = field_byte_offset(module_->target, c, i);
-            if (fo < 0) continue;
-            GuestAddr e = g;
-            e.addr += static_cast<std::uint64_t>(fo);
-            check_in_place(c->fields[i].type, e, (*l)[i]);
         }
     }
     // #2300 T7c — `__builtin_bit_cast<To>(v)` where either side is a class
@@ -6505,11 +6261,18 @@ private:
         const std::int64_t n = type_byte_size(module_->target, to);
         if (n <= 0 || type_byte_size(module_->target, from) != n)
             boom("__builtin_bit_cast between types of different sizes");
-        mem::Block sb = gmem().scratch(static_cast<std::uint64_t>(n));
-        if (from->kind == TypeKind::Struct || from->kind == TypeKind::Array)
-            gmem().encode_cells(sb, 0, from, src, fail);
-        else
+        mem::Block sb;
+        if (from->kind == TypeKind::Struct || from->kind == TypeKind::Array) {
+            // A class or array value is its image (#2300 T7e stage 2).
+            const ObjectImage* img = get_image_if(&src.payload);
+            if (!img || img->bytes.size() != static_cast<std::uint64_t>(n))
+                boom("internal: a bit cast from a " + render_type_or_unknown(from)
+                     + " that is no object image (#2300 T7e)");
+            sb = gmem().image_to_block(*img);
+        } else {
+            sb = gmem().scratch(static_cast<std::uint64_t>(n));
             gmem().encode(sb, 0, from, narrow_arith(src, from), fail);
+        }
         // #2300 T7c-2b — [bit.cast]/2: an indeterminate bit of the result
         // is undefined unless the smallest object holding it is of
         // unsigned ordinary character type or std::byte; that one stays
@@ -6524,7 +6287,7 @@ private:
         if (to->kind != TypeKind::Struct && to->kind != TypeKind::Array
             && !sb.range_init(0, gmem().value_bytes(to))) {
             out = indeterminate_value(to);   // tolerated: see above
-        } else if (to->kind == TypeKind::Struct) {
+        } else if (to->kind == TypeKind::Struct || to->kind == TypeKind::Array) {
             out.type = to;
             out.payload = ImageBox(new ObjectImage());
             gmem().block_to_image(sb, 0, static_cast<std::uint64_t>(n),
@@ -6536,15 +6299,13 @@ private:
         gmem().drop_scratch(sb);
         return out;
     }
-    // #2300 T7d-4 — the guard of a value stored into a REGISTER slot (a
-    // host-side `Value` of the register model T7e removes: an untyped or
-    // reference variable, an element of the cell heap a non-byte `new`
-    // still allocates, a register list's member). Such a slot can hold any
+    // #2300 T7d-4 — the guard of a value stored into a host CELL (an
+    // element of the cell heap a non-byte `new` still allocates, until
+    // #2300 T7e stage 3; no variable is one since stage 1). Such a slot can hold any
     // value but a class IMAGE: no class object is a host cell (an object of
     // a class with no byte layout is refused where it is created, Q9; every
     // other class object is bytes), so an image reaching one is an internal
-    // error. Any other value is returned as it is. (The one DECODING of an
-    // image into a register list is `register_list_of`, below.)
+    // error. Any other value is returned as it is.
     Value cells_of(Value v, bool /*in_place*/ = true) {
         ObjectImage* img = get_image_if(&v.payload);
         if (!img) return v;
@@ -6552,16 +6313,23 @@ private:
              + " value stored into a register slot: no class object is a host"
                " cell since #2300 T7d-4 (report the program)");
     }
-    // The register-list form of a class value read from bytes (an image),
-    // for a consumer that walks a class value's members as a list and
-    // keeps no object: the reflection dispatcher's by-value argument.
-    Value register_list_of(Value v) {
-        ObjectImage* img = get_image_if(&v.payload);
-        if (!img) return v;
+    // The reflection dispatcher's by-value `std::meta::info` argument: a
+    // class whose first member is the reflected entity's id — that member,
+    // decoded from the class value's image (any other value as it is).
+    Value meta_arg(const Value& v) {
+        const ObjectImage* img = get_image_if(&v.payload);
+        if (!img || !v.type || v.type->kind != TypeKind::Struct || !v.type->class_def)
+            return v;
+        const Class* c = v.type->class_def;
+        if (c->fields.empty() || !c->fields[0].type
+            || c->fields[0].type->kind != TypeKind::Int || c->fields[0].bit_width >= 0)
+            return v;
+        const std::int64_t fo = field_byte_offset(module_->target, c, 0);
+        if (fo < 0) return v;
         mem::Block sb = gmem().image_to_block(*img);
-        Value out = gmem().decode_cells(sb, 0, v.type, boom_fail());
+        Value out = gmem().decode(sb, static_cast<std::uint64_t>(fo),
+                                  c->fields[0].type, boom_fail());
         gmem().drop_scratch(sb);
-        out.type = v.type;
         return out;
     }
     // #2300 T7c — a class value bound to a variable of a byte class keeps
@@ -9243,7 +9011,7 @@ private:
                 case Ctrl::FActivation:
                     // Body fell off the end with no `return`.
                     pop_activation();
-                    reg_ = default_value(c.type);
+                    reg_ = unset_value(c.type);
                     if (ctrl_.empty()) result_ = reg_;
                     break;
                 case Ctrl::FScope:

@@ -1,0 +1,22 @@
+// #2300 T7e stage 2 — an aggregate assembled at its destination begins a
+// new object there: its padding is indeterminate again ([basic.indet]/1),
+// whatever the storage held before. Here the destination is a placement
+// new's storage, zero-filled first (the aggregate is built there in
+// place: its member `M` has a user-provided copy constructor). Reading the
+// padding byte is fine (an `unsigned char` copy, [basic.indet]/2);
+// comparing it is not — cpplet traps at the comparison (g++ / clang see
+// the old zero).
+#include <cstring>
+#include <new>
+struct M { int v; M(int x) : v(x) {} M(const M& o) : v(o.v) {} };
+struct S { char c; M m; };   // padding at bytes 1..3 on every target here
+int main() {
+    alignas(S) unsigned char buf[sizeof(S)];
+    std::memset(buf, 0, sizeof buf);
+    S* p = ::new (static_cast<void*>(buf)) S{'a', M(7)};
+    unsigned char b;
+    std::memcpy(&b, reinterpret_cast<unsigned char*>(p) + 1, 1);
+    int r = b == 0 ? 51 : 52;   // the use of an indeterminate value
+    p->~S();
+    return r;
+}

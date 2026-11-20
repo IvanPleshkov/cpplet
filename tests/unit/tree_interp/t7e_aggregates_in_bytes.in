@@ -1,0 +1,66 @@
+// #2300 T7e stage 2 — an aggregate is assembled in its destination's bytes
+// (or a temporary's), never as a register list: members in declaration
+// order, a default member initializer reading an earlier member and naming
+// `this`, bit-fields, a union, a reference member, an empty base sharing
+// its address with a sibling base, arrays (of classes, nested, partly
+// initialised), a discarded `(void)T{}`, a `T()` value-initialisation.
+struct Empty {};
+struct Pb { int a = 1; int b = a + 1; };
+struct Agg : Pb, Empty {                  // bases first ([dcl.init.aggr]/2)
+    int x;
+    int y = x * 2;                        // reads the member just stored
+    const int* self = &x;                 // names `this`
+};
+struct Bits { unsigned lo : 3; unsigned hi : 5; int z; };
+union U { int i; float f; };
+struct WithU { char tag; U u; };
+struct Ref { int& r; int v; };
+struct Pt { int px; int py = px + 10; };
+struct Row { Pt pts[3]; int n; };
+
+int calls = 0;
+struct Side { int v = ++calls; };
+
+int main() {
+    Agg g{{5}, {}, 7};
+    if (g.a != 5 || g.b != 6) return 50;            // the base from the list
+    if (g.x != 7 || g.y != 14) return 51;
+    if (g.self != &g.x) return 52;                   // `this` is g itself
+
+    Bits bt{5, 17, -3};
+    if (bt.lo != 5 || bt.hi != 17 || bt.z != -3) return 53;
+
+    WithU w{'q', {42}};
+    if (w.tag != 'q' || w.u.i != 42) return 54;
+
+    int target = 1;
+    Ref rf{target, 2};
+    rf.r = 9;
+    if (target != 9 || rf.v != 2) return 55;
+
+    Row row{{{1}, {2, 3}}, 4};                       // pts[2] value-initialised
+    if (row.pts[0].py != 11 || row.pts[1].py != 3 || row.pts[2].px != 0
+        || row.pts[2].py != 10 || row.n != 4) return 56;
+
+    int grid[2][3] = {{1, 2}, {4}};
+    if (grid[0][1] != 2 || grid[0][2] != 0 || grid[1][0] != 4 || grid[1][2] != 0)
+        return 57;
+
+    for (int i = 0; i < 3; ++i) {                    // one destination, rebuilt
+        Agg h{{i}, {}, i + 1};
+        if (h.b != i + 1 || h.y != 2 * (i + 1) || h.self != &h.x) return 58;
+    }
+
+    calls = 0;   // (`(void)S{};` right after a `}` is #2499's misparse)
+    (void)Side{};                                    // discarded, still evaluated
+    Side s2{};
+    if (calls != 2 || s2.v != 2) return 59;
+
+    Pt p = Pt();                                     // value-initialisation
+    if (p.px != 0 || p.py != 10) return 60;
+
+    Pt arr[2] = {{3}};
+    Pt copy[2] = {arr[0], arr[1]};
+    if (copy[0].py != 13 || copy[1].px != 0 || copy[1].py != 10) return 61;
+    return 42;
+}

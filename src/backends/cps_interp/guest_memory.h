@@ -7,8 +7,8 @@
 // mean something beyond data: the CODE region (one allocation per
 // function, so a function pointer is an address whose provenance is the
 // function) and the vtable records (#2300 T7d-2b). No object is a host
-// cell since #2300 T7d-4; the one host-side form left is a REGISTER value
-// (`encode_cells` / `decode_cells` below), which T7e removes.
+// cell since #2300 T7d-4, and no register value is a host-side list of
+// members since T7e stage 2 (a class or array value is an `ObjectImage`).
 //
 // Every width, size, alignment, byte order and encoding comes from the
 // module's target (decision 2: the executor has no ABI of its own):
@@ -113,29 +113,6 @@ public:
     mem::Block image_to_block(const ObjectImage& img);
     void block_to_image(const mem::Block& b, std::uint64_t off, std::uint64_t n,
                         ObjectImage& img) const;
-    // #2300 T7d-4 — the REGISTER codec, until T7e removes the register
-    // lists. No object is a host cell (every class object, array and
-    // scalar object lives in bytes); what is still a host-side list is a
-    // VALUE that has no address yet: an aggregate `Construct`'s
-    // `ValueList` of member values, a value-initialisation's image, the
-    // reflection dispatcher's by-value class argument. `encode_cells`
-    // writes such a value of byte-representable type `t` (a class's list
-    // of its fields, an array's of its elements, a scalar) into `b` at
-    // `off` through the target layout, every leaf at its offset: a union's
-    // active member (the representative slot's value, read in its own
-    // type), a bit-field into its bit range, an indeterminate leaf left
-    // uninitialised. An image value is copied.
-    void encode_cells(mem::Block& b, std::uint64_t off, TypePtr t,
-                      const Value& v, const FailFn& fail);
-    // ...and back (the reflection dispatcher's by-value argument only,
-    // `register_list_of`): the register list of an object of type `t`
-    // whose bytes are `b` at `off`. A leaf whose value bytes are not all
-    // initialised is an indeterminate leaf. A union decodes into its
-    // representative slot as the member whose value bytes cover every
-    // initialised byte of the union (a union no single member covers
-    // traps: a register list cannot hold it).
-    Value decode_cells(const mem::Block& b, std::uint64_t off, TypePtr t,
-                       const FailFn& fail);
     // #2300 T7c-2b — [bit.cast]/2: the result of a bit cast whose bytes
     // are `b` at `off`, read as a `t`, may hold an indeterminate bit only
     // in a subobject of unsigned ordinary character type (or std::byte);

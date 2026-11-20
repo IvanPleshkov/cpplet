@@ -1295,17 +1295,12 @@ Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
 bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
                        const ::SymbolTable& symbols, Value& out) {
     if (!fn.is_consteval || args.empty()) return false;
-    // `info` lowers as a raw int64 id (the single-field wrapper is
-    // dropped on var-decl init); also accept the ValueList-wrapped shape.
+    // `info` arrives as its raw int64 id: the executor reads a by-value
+    // `info` class's one member out of its image (#2300 T7e stage 2).
     std::int64_t id = -1;
     bool have_id = false;
     if (auto* i = std::get_if<Wide>(&args[0].payload)) {
         id = i->low_i64(); have_id = true;
-    } else if (auto* vl = get_list_if(&args[0].payload)) {
-        if (!vl->empty())
-            if (auto* i2 = std::get_if<Wide>(&(*vl)[0].payload)) {
-                id = i2->low_i64(); have_id = true;
-            }
     }
     if (!have_id || id < 0) return false;
     const Declaration* d =
