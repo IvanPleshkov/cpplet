@@ -5218,10 +5218,13 @@ they go once nothing can produce them. Four stages, each a full gate:
    their destination's bytes — the lent result object, else a temporary
    block — and yield an `ObjectImage`, as the `this`-naming aggregates do
    since T7d-4 review r1 B1; the reflection dispatcher reads a by-value
-   class argument from its image. Deleted: `ValueList` / `ValueListBox`,
-   `encode_cells` / `decode_cells` / `cells_of` / `register_list_of`,
-   every list arm (a subscript or member of a list, `assign_in_place`,
-   `place_cells` / `construct_in_place` / `PlacementPark`).
+   class argument from its image. Deleted: `encode_cells` /
+   `decode_cells` / `register_list_of`, the register-list arms of the
+   stores and in-place checks. (As landed, the `ValueList` type itself, the
+   list arms of CELL storage — a subscript or member of a list,
+   `assign_in_place`, `place_cells` / `construct_in_place` /
+   `PlacementPark`, `cells_of` — and the cell heap's lists stay until
+   stage 3: they are the storage side, reached only through `Value*`.)
 3. **No `Value*`.** The null pointer is a null `GuestAddr` (address 0, no
    provenance); `Value*` leaves `ValuePayload`; `Place` loses its cell
    form (`slot`, `root`, `one_past`); the cell heap (`alloc_block`,
@@ -5327,6 +5330,84 @@ variable is bytes; `Env::vars` is gone.
   (no target or std numeric header changes).
 - *Issues.* #1912 commented (the abbreviated `X(auto)` direct-init shape
   calling the uninstantiated primary).
+
+**T7e stage 2 as landed (2026-11-20, 5b38ae48).** No register value is a
+host-side list of members: a class or array value is an `ObjectImage`.
+
+- *Aggregates in bytes.* `assemble_construct` builds every aggregate — a
+  class or an array — in BYTES: at its lent destination (the result object,
+  where its members' producers already built theirs), else in a temporary
+  heap block read back as its image. Members are stored as they are
+  initialised, in declaration order; one the list does not reach is
+  value-initialised in place (`default_init_bytes`), a base through
+  `zero_members` only; a reference member stores its address; a discarded
+  `(void)T{}` (the node typed `void`) takes its class from `class_ref`; a
+  lent destination's padding is uninitialised again (`uninit_padding`),
+  and `T()` zero-fills it. Found by the gate: an empty base zeroed whole
+  (sizeof 1) overwrote the sibling base sharing its address
+  (`functor_dependent_base_temp_dep`, 65); the discarded aggregate's
+  `void` type (`cast_expr_statement`, "allocation size overflows"); a
+  by-reference capture stored its referent's value
+  (`visit_after_param_type_reduction`).
+- *Arrays.* `load_object` / `store_object` read and write an array as one
+  image; the in-place checks (`vptr_parts_in_place`, `check_in_place`) are
+  the image's `built_at`, so they lost their list walks.
+- *No default lists.* `unset_value` (a missing argument, a function falling
+  off its end) is a class's or array's indeterminate image;
+  `default_value` of a class or array is an internal error after Q9's
+  refusal; `build_struct_fields(_m)` deleted. The reflection dispatcher's
+  `info` argument is read from its image (`meta_arg`); `__builtin_bit_cast`
+  starts from the image. Deleted from GuestMemory: `encode_cells`,
+  `decode_cells`, `indeterminate_cell`; `register_list_of`.
+- *Left for stage 3* (the storage side): the `ValueList` type and every
+  list arm of CELL storage (the cell heap's lists, the string pools,
+  `assign_in_place`, `place_cells` / `construct_in_place` /
+  `PlacementPark`, `cells_of`), all reached only through a `Value*`.
+- *Size*: src +266 / −696, −430 net.
+- *Tests.* `t7e_aggregates_in_bytes` and
+  `t7e_polymorphic_array_member_aggregate` (pins; g++ and clang -m64 42),
+  `t7e_aggregate_padding_reset_diagnosed` and
+  `t7e_aggregate_indeterminate_member_diagnosed` (cpplet traps the use of
+  an indeterminate value; g++ / clang answer 51, and 50 / 51 — the base
+  traps too: pins of the byte assembly's indeterminacy). Filed
+  while writing it: #2499 (`(void)S{};` right after a statement ending in
+  `}` stays unfolded — the test sidesteps it with a `;` statement).
+- *Performance* (callgrind Ir, base 1ba0bc50 → stage 2 head, both measured
+  in the same pass): an aggregate loop (`bench_agg`: 20 k nested brace-
+  initialised structs and a partly initialised array) 2.603 G → 2.652 G
+  (+1.9 %: a temporary block per non-lent aggregate instead of a list);
+  `bench_refs` 9.614 G → 10.022 G (+4.2 %, stage 1's); `fib(20)` +0.4 %;
+  `vector<int>` +0.4 %. Execute rung alone: rc 42, 1014 s, 3.96 GB.
+- *Gates*: self-test green; unit `cpplet-test` 4315 / 0 / 11 plain and
+  STRICT; `run-unit.sh` 4315 / 0 / 11 plain and STRICT; std STRICT
+  1054 / 0 / 4 (591 s); execute rung 42 — on the first cut (59c2b2bb). The final head
+  (the mutant-driven tests, S2-M9's redundant arm removed): unit
+  `cpplet-test` 4318 / 0 / 11 plain and STRICT, `run-unit.sh` plain
+  4318 / 0 / 11, std STRICT 1054 / 0 / 4; not re-run on it: the rung,
+  `run-unit.sh` STRICT, the self-test. Not run at all: as stage 1.
+- *Mutants* (`run/local/2300-t7e/mutants_s2.py`, `mutants_s2.txt`; a copy
+  of the tree, eleven tests STRICT, then the three new tests): killed —
+  S2-M1 a reference member stores its referent's value
+  (`t7e_bindings…`, `visit_after_param_type_reduction`), S2-M2 a defaulted
+  base zeroed whole (`functor_dependent_base_temp_dep`), S2-M3 a discarded
+  aggregate sized by its `void` node (`t7e_aggregates_in_bytes`,
+  `cast_expr_statement`), S2-M5 a lent class aggregate's image naming no
+  object (`visit_after…`, `functor_dependent…`), S2-M8 the reflection
+  argument passed as its image (`reflection_class_key_shapes`,
+  `reflection_runtime_info_predicates`), S2-M4 a lent destination keeping
+  its stale padding (`t7e_aggregate_padding_reset_diagnosed`, written for
+  it: a placement new into zero-filled storage — a `VarDecl`'s slot is
+  made indeterminate at its declaration anyway, so the first shape tried,
+  a loop's local, did not kill it). Survived: S2-M6 a lent ARRAY image
+  naming no object (the lowering builds a polymorphic array member element
+  by element in place — `t7e_polymorphic_array_member_aggregate` passes
+  with it; no array prvalue of such elements reaches a store), S2-M7
+  `check_in_place`'s array arm (an internal error no valid program
+  reaches: an element relocated after its producer built it). S2-M9 (an
+  indeterminate member stored as a value) was equivalent — `store_object`
+  keeps an indeterminate value's bytes uninitialised itself — so the arm
+  it mutated was removed; `t7e_aggregate_indeterminate_member_diagnosed`
+  pins the behaviour.
 
 ## 4. As landed: T7a (and T7b, §4.1)
 
