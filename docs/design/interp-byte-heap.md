@@ -5396,18 +5396,90 @@ host-side list of members: a class or array value is an `ObjectImage`.
   argument passed as its image (`reflection_class_key_shapes`,
   `reflection_runtime_info_predicates`), S2-M4 a lent destination keeping
   its stale padding (`t7e_aggregate_padding_reset_diagnosed`, written for
-  it: a placement new into zero-filled storage — a `VarDecl`'s slot is
-  made indeterminate at its declaration anyway, so the first shape tried,
-  a loop's local, did not kill it). Survived: S2-M6 a lent ARRAY image
-  naming no object (the lowering builds a polymorphic array member element
-  by element in place — `t7e_polymorphic_array_member_aggregate` passes
-  with it; no array prvalue of such elements reaches a store), S2-M7
+  it after `mutants_s2.txt`'s runs: a placement new into zero-filled
+  storage — a `VarDecl`'s slot is made indeterminate at its declaration
+  anyway, so the first shape tried, a loop's local, did not kill it; the
+  kill was checked by hand on the mutant binary, 51 instead of the trap),
+  S2-M6 a lent ARRAY image naming no object (review r1: 31 tree_interp
+  tests, e.g. `array_direct_list_init`, `range_for_raw_array`,
+  `t7d2b_lambda_array_capture` — every lent array's store depends on
+  `built_at`; the targeted set above did not include one, and the first
+  version of this record said "survived"). Survived: S2-M7
   `check_in_place`'s array arm (an internal error no valid program
   reaches: an element relocated after its producer built it). S2-M9 (an
   indeterminate member stored as a value) was equivalent — `store_object`
   keeps an indeterminate value's bytes uninitialised itself — so the arm
   it mutated was removed; `t7e_aggregate_indeterminate_member_diagnosed`
   pins the behaviour.
+
+**T7e review round 1 (2026-11-20, on 820463fc; fixes 762973ad).** Landable apart from:
+
+- *A discarded untyped variable trapped* (a regression on valid code):
+  `TB(auto f) : k(3) { f; }` (#1912's primary, `f` untyped) — the census
+  exempts a discarded-value operand, so STRICT let it through, then
+  stage 1's use refusal fired. Decision: [expr.context]/2 — a discarded
+  glvalue undergoes no lvalue-to-rvalue conversion (cpplet models no
+  volatile), so a discarded id-expression has NO effect, whatever the
+  variable. One predicate, `ir::discarded_value_operand` (ir.h: an
+  expression statement's expression, a cast to `void`'s operand), now
+  drives both the census's `Exempt::Discarded` and the executor, which
+  skips a discarded `VarRef` / `GlobalRef` (`discarded_id_expression`)
+  instead of evaluating it. It also fixes a false trap on the base: a
+  discarded uninitialised local (`int x; x;`) trapped "read of
+  uninitialised variable". `(void)f` lowers with an lvalue-to-rvalue
+  conversion (a value read), and `auto g = f;` / `&f` read the value: those
+  stay loud refusals in plain mode, rejected by STRICT
+  (`t7e_discarded_untyped_parameter`; the shapes are on #1912).
+- *The no-layout refusal lost its reason*: a `_Float128` variable said
+  "no object representation" instead of "floating format not implemented
+  … binary128 is #2294". `refuse_no_repr` is now the one refusal of an
+  object with no byte form (`refuse_variable`, `refuse_global`,
+  `refuse_unless_bytes`, the array assembly, `default_value`): a class
+  with no layout (Q9 a), a floating format's own message, else the
+  generic one (`t7e_unimplemented_float_variable_diagnosed`). The
+  untyped-variable message no longer says "internal" (it is #1912's
+  compiler gap, not an executor invariant).
+- *M5* (`KUnbindTemps`' `live.erase`). Three shapes aimed at it — a
+  conditional temporary in a loop body, a throw before a loop's
+  temporary, a short-circuited temporary in a `for` / `while` condition —
+  all pass with the mutant: the #1184 constructed-guard
+  (`ctor_progress_guard`) decides those temporaries' destructors first.
+  The erase is reachable only for a temporary the lowering leaves
+  unguarded (`note_ctor_built_temps` refuses the guard when a fill route is
+  unstampable: a `VarDecl` of the temporary, a direct constructor call on
+  `&temp`), and no source shape reaching one was found. It is kept, not
+  turned into an internal error: an unguarded temporary is a valid lowering
+  state, and dropping its binding is what keeps `Env::live` true for the
+  next round. Recorded as untested.
+- *N5*: a non-lent aggregate's temporary block is released however the
+  assembly ends (`AssemblyBlock`). While probing it: a throw out of a
+  default member initializer evaluated by a nested Machine during
+  aggregate initialization is DROPPED — `(void)A{1}` with `int y =
+  thrower();` does not throw (cpplet 50, g++ 42; the base too) — #2508.
+- *Issues filed from the reviewer's notes* (each repro rebuilt and checked
+  against g++ / clang and the base): #2500 (`int& r = ++x;` binds a copy;
+  `++x = 20` traps), #2501 (`__builtin_bit_cast` of an array lvalue casts
+  the decayed pointer), #2502 (a backward goto does not destroy a
+  lifetime-extended temporary; a label before a declaration reached
+  backward is "undeclared"), #2503 (an aggregate gives an unnamed
+  zero-width bit-field an element), #2504 (an aggregate's reference member
+  bound to a temporary does not extend it), #2505 (a coroutine's reference
+  parameters), #2506 (a designated initializer of an anonymous-union
+  member), #2507 (namespace-scope thread_locals initialised per variable,
+  not per TU); comments on #2470 (a reference NSDMI in an aggregate),
+  #1902 (block-scope `extern int& gr;` / `extern int gv;`), #2490 already
+  covers the coroutine reference local bound to a temporary. Not
+  reproduced from their one-line descriptions: a designated initializer
+  plus a sibling-reading NSDMI failing a static_assert, aggregate init with
+  an implicit int -> R conversion (an internal error), tuple-like
+  structured bindings (each shape tried returned 42 on both cpplets).
+- *Gates* (762973ad; `run/local/2300-t7e/r1/`): self-test green; unit
+  `cpplet-test` 4320 / 0 / 11 plain and STRICT; `run-unit.sh` STRICT
+  4320 / 0 / 11; std STRICT 1054 / 0 / 4 (635 s); execute rung alone 42,
+  965 s, 3.96 GB. The census change in lower_byval.cpp only routes the
+  same condition through the shared predicate (no Placeholder can move),
+  so the ladder was not run.
+
 
 ## 4. As landed: T7a (and T7b, §4.1)
 
