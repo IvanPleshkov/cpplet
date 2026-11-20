@@ -3306,8 +3306,15 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
             out->type = module_->types.pointer_to(operand->type);
         } else if (deref_ty) {
             out->type = deref_ty;
+        } else if (op == UnOp::LogicalNot) {
+            // #2509 — [expr.unary.op]/9: the operand is contextually
+            // converted to `bool` and the result is a `bool` prvalue,
+            // whatever the operand was (an `int`, a pointer, an array,
+            // an enumerator, a class through its conversion function).
+            // Typed as the operand, `sizeof(!i)` read 4 and `-!p` was
+            // "an invalid operand to built-in unary '-'".
+            out->type = module_->types.bool_t();
         } else if (op == UnOp::Neg || op == UnOp::BitNot
-                   || op == UnOp::LogicalNot
                    || op == UnOp::PostInc || op == UnOp::PostDec) {
             out->type = operand_t;          // a prvalue (#2103)
         } else {

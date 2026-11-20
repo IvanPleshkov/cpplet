@@ -1116,6 +1116,123 @@ ConstraintResult eval_requires_expr(const Node& re,
         // comparisons have rewritten candidates and assignment is
         // always available for a class; shifts are left out with them
         // (`os << x` streams are the classic ADL case).
+        // #2509 — `!e` / `-e` / `~e` / `+e` over a SCOPED enumeration:
+        // it has no contextual conversion to `bool` ([conv.bool]) and no
+        // integral promotion ([conv.prom]/4 covers unscoped ones only), so
+        // no built-in `!` / `-` / `~` / `+` takes it ([expr.unary.op]/7-10)
+        // and the expression is ill-formed unless a user `operator<op>`
+        // could take it. One-sided: a function of that name on the scope
+        // chain (through using-directives) or in the enumeration's own
+        // scope chain (ADL's namespace) keeps the permissive default unless
+        // its first parameter provably cannot bind the enumeration (a
+        // builtin, a pointer, ANOTHER enumeration).
+        if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
+            && e.children[0]
+            && (e.punct_id == PunctuatorId::LogicalNot
+                || e.punct_id == PunctuatorId::Minus
+                || e.punct_id == PunctuatorId::Tilde
+                || e.punct_id == PunctuatorId::Plus)) {
+            NodePtr ot = infer_type(*e.children[0], st, eval_scope);
+            const Node* b = ot ? peel_ref_cv(ot.get()) : nullptr;
+            if (b && (b->kind == NodeKind::NameRef
+                      || b->kind == NodeKind::QualifiedName)) {
+                b = peel_ref_cv(peel_type_alias_chain(b, st, eval_scope,
+                                                      nullptr));
+            }
+            const Declaration* ed = b ? b->resolved_decl : nullptr;
+            if (!ed && b && b->kind == NodeKind::QualifiedName
+                && !b->children.empty() && b->children.back())
+                ed = b->children.back()->resolved_decl;
+            if (ed && ed->ast_node && ed->ast_node->kind == NodeKind::EnumDecl
+                && (ed->ast_node->keyword_id == KeywordId::Class
+                    || ed->ast_node->keyword_id == KeywordId::Struct)) {
+                const std::string key =
+                    "operator" + std::string(punct_spelling(e.punct_id));
+                // The first parameter type of function `d`'s AST (null:
+                // none this can read).
+                auto first_param_type = [](const Declaration* d) -> const Node* {
+                    if (!d || !d->ast_node) return nullptr;
+                    const Node* pl = nullptr;
+                    for (const auto& ch : d->ast_node->children)
+                        if (ch && ch->kind == NodeKind::ParamList) {
+                            pl = ch.get();
+                            break;
+                        }
+                    if (!pl) return nullptr;
+                    for (const auto& c : pl->children)
+                        if (c && c->kind == NodeKind::ParamDecl)
+                            return c->children.empty() ? nullptr
+                                                       : c->children[0].get();
+                    return nullptr;
+                };
+                auto decl_of = [](const Node* pt) -> const Declaration* {
+                    const Declaration* pd = pt->resolved_decl;
+                    if (!pd && pt->kind == NodeKind::QualifiedName
+                        && !pt->children.empty() && pt->children.back())
+                        pd = pt->children.back()->resolved_decl;
+                    return pd;
+                };
+                // Can a parameter of type `pt` bind the scoped enumeration?
+                // Not a builtin, a pointer or another enumeration; a class
+                // only through a converting constructor whose first
+                // parameter could (an enumeration has no conversion
+                // function), one level deep.
+                std::function<bool(const Node*, int)> param_may_take =
+                    [&](const Node* raw, int depth) -> bool {
+                    const Node* pt = peel_ref_cv(raw);
+                    if (!pt) return true;
+                    if (pt->kind == NodeKind::BuiltinType
+                        || pt->kind == NodeKind::PointerType)
+                        return false;
+                    const Declaration* pd = decl_of(pt);
+                    if (!pd) return true;
+                    if (pd == ed) return true;
+                    if (pd->ast_node && pd->ast_node->kind == NodeKind::EnumDecl)
+                        return false;
+                    if (depth > 0 || pd->kind != DeclKind::Type
+                        || pd->is_template || !pd->introduced_scope
+                        || pd->introduced_scope->kind != ScopeKind::Class)
+                        return true;
+                    const auto* ctors = pd->introduced_scope->find_direct(pd->name);
+                    if (!ctors) return false;    // only the copy / move
+                    for (const Declaration* c : *ctors) {
+                        if (!c || c->is_template) return true;
+                        const Node* ft = first_param_type(c);
+                        if (!ft) continue;       // the default constructor
+                        if (param_may_take(ft, depth + 1)) return true;
+                    }
+                    return false;
+                };
+                auto may_take = [&](const Declaration* d) -> bool {
+                    if (!d || !d->ast_node || d->is_template) return true;
+                    const Node* ft = first_param_type(d);
+                    if (!ft) return true;
+                    return param_may_take(ft, 0);
+                };
+                std::vector<const Scope*> seen;
+                std::function<bool(const Scope*, int)> declares =
+                    [&](const Scope* u, int depth) -> bool {
+                    if (!u || depth > 16) return false;
+                    for (const Scope* x : seen) if (x == u) return false;
+                    seen.push_back(u);
+                    if (const auto* hit = u->find_direct(key)) {
+                        for (const Declaration* d : *hit)
+                            if (may_take(d)) return true;
+                    }
+                    for (const Scope* v : u->using_directives)
+                        if (declares(v, depth + 1)) return true;
+                    return false;
+                };
+                bool candidate = false;
+                for (const Scope* sc = eval_scope; sc && !candidate;
+                     sc = sc->parent)
+                    candidate = declares(sc, 0);
+                for (const Scope* sc = ed->owning_scope; sc && !candidate;
+                     sc = sc->parent)
+                    candidate = declares(sc, 0);
+                if (!candidate) return false;
+            }
+        }
         if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
             && e.children[0] && e.children[1]) {
             static const PunctuatorId kProbed[] = {

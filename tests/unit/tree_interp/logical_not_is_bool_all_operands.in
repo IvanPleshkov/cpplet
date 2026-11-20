@@ -1,0 +1,86 @@
+// #2509 — [expr.unary.op]/9: the built-in `!` contextually converts its
+// operand to `bool` and yields a `bool` prvalue, for EVERY operand it
+// takes: arithmetic (incl. `__int128` and floating), pointer, array,
+// unscoped enumeration, and a class through its conversion function.
+// cpplet's IR typed `!x` as `x`'s type (sizeof(!i) == 4, `-!p` rejected)
+// and its type inference left `!e` / `!q` untyped or promoted, so
+// overload resolution picked `f(int)` or the first `operator=`. A user
+// `operator!` keeps its own return type, and a SCOPED enumeration (no
+// contextual conversion) makes `!e` ill-formed, so SFINAE removes the
+// candidate. Returns 42; 50+ names the failing check.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+enum E { e0, e1 };
+enum class SE : int { a, b };
+struct Q { operator int() const { return 0; } };
+struct Z { explicit operator bool() const { return false; } };
+struct Y { int operator!() const { return 5; } };
+struct W { long long lo, hi; };
+struct P {
+    int k = 0;
+    P& operator=(const W&) { k = 1; return *this; }
+    P& operator=(bool) { k = 3; return *this; }
+    P& operator=(float) { k = 5; return *this; }
+};
+
+enum E2 { x0 };
+int operator!(E2) { return 7; }          // a user `!` keeps its own type
+struct R { operator int() const { return 1; } };
+int operator!(const R&) { return 9; }
+
+int f(bool) { return 1; }
+int f(int) { return 2; }
+template <class T> int t1(T x) { return f(!x); }
+template <class T, class = decltype(!T{})> int k(int) { return 1; }
+template <class T> int k(long) { return 2; }
+
+int main() {
+    int i = 4;
+    int* p = &i;
+    int arr[3] = {1, 2, 3};
+    E e = e1;
+    double d = 1.0;
+    Q q;
+    Z z;
+    if (sizeof(!i) != 1) return 50;
+    if (sizeof(!p) != 1) return 51;
+    if (sizeof(!arr) != 1) return 52;
+    if (sizeof(!e) != 1) return 53;
+    if (sizeof(!1.0) != 1 || sizeof(!d) != 1) return 54;
+    if (-!p != 0 || ~!p != -1) return 55;
+    if (-!i != 0 || ~!i != -1) return 56;
+    static_assert(same<decltype(-!p), int>::v);
+    if (f(!e) != 1) return 57;
+    if (t1(e) != 1) return 58;
+    auto a = !e;
+    static_assert(same<decltype(a), bool>::v);
+    static_assert(same<decltype(!e), bool>::v);
+    if (a) return 59;
+    if (f(!static_cast<__int128>(0)) != 1) return 60;
+    if (f(!q) != 1) return 61;
+    static_assert(same<decltype(!q), bool>::v);
+    if (f(!z) != 1) return 62;
+    if (!q != true || !z != true) return 63;
+    P r;
+    r = !e;
+    if (r.k != 3) return 64;
+    r.k = 0;
+    r = !q;
+    if (r.k != 3) return 65;
+    r.k = 0;
+    r = !arr;
+    if (r.k != 3) return 66;
+    static_assert(same<decltype(!Y{}), int>::v);
+    if (f(!Y{}) != 2) return 67;
+    if (k<int>(0) != 1) return 68;
+    if (k<SE>(0) != 2) return 69;
+    if (k<Q>(0) != 1) return 70;
+    bool b = !1.5;
+    if (b) return 71;
+    E2 e2 = x0;
+    if (!e2 != 7 || f(!e2) != 2) return 72;
+    R rr;
+    if (!rr != 9 || f(!rr) != 2) return 73;
+    return 42;
+}

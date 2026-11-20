@@ -3507,6 +3507,185 @@ static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
     return false;
 }
 
+// #2509 — is `!x` provably the BUILT-IN `!` ([expr.unary.op]/9: the
+// operand contextually converted to `bool`), so its type is `bool`?
+//   - an arithmetic (incl. `bool`, `__int128`, floating), pointer, pointer
+//     to member, array or function operand: yes (no `operator!` can take
+//     one, [over.match.oper]/1);
+//   - an UNSCOPED enumeration: yes, unless a non-member `operator!` that
+//     could take it is visible; a SCOPED one has no contextual conversion
+//     ([conv.bool]), so `!e` is ill-formed and stays untyped (SFINAE
+//     prunes `decltype(!T{})`);
+//   - a class: yes when neither it nor a base declares `operator!`, no
+//     visible non-member `operator!` could take it, and it (or a base)
+//     has a conversion function — the one the contextual conversion uses.
+//     A class with no conversion function is ill-formed under `!`.
+// `t` is the operand's inferred type; anything this cannot prove answers
+// false (undecided), never a guess.
+static bool bang_is_builtin(const NodePtr& t, const Node& operand,
+                            const Node& loc_src, SymbolTable& st,
+                            const Scope* scope,
+                            const InstanceRegistry* registry) {
+    if (!t) return false;
+    const target::TargetInfo& ti = st.target_info();
+    NodePtr a = deep_copy(*t);
+    peel_arith_operand_type(a, loc_src, ti);
+    if (a && arith_operand_kind(*a, ti)) return true;
+    const Node* v = t.get();
+    while (v && (v->kind == NodeKind::ReferenceType
+                 || v->kind == NodeKind::QualifiedType)) {
+        if (v->children.empty() || !v->children[0]) return false;
+        v = v->children[0].get();
+    }
+    if (!v) return false;
+    if (v->kind == NodeKind::PointerType
+        || v->kind == NodeKind::MemberPointerType
+        || v->kind == NodeKind::ArrayType
+        || v->kind == NodeKind::FunctionType)
+        return true;
+    // Could a visible non-member `operator!` take an operand of `target`?
+    // One whose first parameter names no type this can resolve (a template
+    // parameter, an unresolved name) might take anything: yes.
+    auto free_bang_could_take = [&](const Declaration* target) -> bool {
+        LookupRequest req;
+        req.path = {std::string_view("operator!")};
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any()) return false;
+        for (const Declaration* d : res.candidates) {
+            if (!d || d->kind != DeclKind::Function) continue;
+            if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)
+                continue;   // a member: the class walk answers it
+            const Node* fn = d->ast_node;
+            if (!fn || fn->children.size() < 3 || !fn->children[2]) return true;
+            const Node* first = nullptr;
+            for (const auto& c : fn->children[2]->children) {
+                if (c && c->kind == NodeKind::ParamDecl) { first = c.get(); break; }
+            }
+            if (!first || first->children.empty() || !first->children[0])
+                return true;
+            const Node* pt = first->children[0].get();
+            while (pt && (pt->kind == NodeKind::ReferenceType
+                          || pt->kind == NodeKind::QualifiedType)
+                   && !pt->children.empty())
+                pt = pt->children[0].get();
+            if (!pt) return true;
+            if (pt->kind == NodeKind::BuiltinType
+                || pt->kind == NodeKind::PointerType)
+                continue;   // takes no class or enumeration
+            const Declaration* pd = pt->resolved_decl;
+            if (!pd) return true;
+            if (pd == target) return true;
+            if (pd->ast_node && pd->ast_node->kind == NodeKind::EnumDecl)
+                continue;   // another enumeration
+            const Declaration* pc =
+                resolve_class_decl_for_type(pt, st, scope, registry);
+            if (!pc || pc == target) return true;
+            // Another class: reachable only through one of ITS converting
+            // constructors ([over.best.ics]/4: one user-defined conversion).
+            // Any constructor whose first parameter is not provably a
+            // builtin, a pointer or an unrelated enumeration could be it.
+            if (pc->is_template || !pc->introduced_scope) return true;
+            const bool target_is_enum = target && target->ast_node
+                && target->ast_node->kind == NodeKind::EnumDecl;
+            if (const auto* ctors = pc->introduced_scope->find_direct(pc->name)) {
+                for (const Declaration* c : *ctors) {
+                    if (!c || c->is_template || !c->ast_node) return true;
+                    const Node& cn = *c->ast_node;
+                    const Node* cpl = nullptr;
+                    for (const auto& ch : cn.children)
+                        if (ch && ch->kind == NodeKind::ParamList) {
+                            cpl = ch.get();
+                            break;
+                        }
+                    if (!cpl) return true;
+                    const Node* cf = nullptr;
+                    for (const auto& ch : cpl->children)
+                        if (ch && ch->kind == NodeKind::ParamDecl) {
+                            cf = ch.get();
+                            break;
+                        }
+                    if (!cf) continue;   // the default constructor
+                    if (cf->children.empty() || !cf->children[0]) return true;
+                    const Node* ct = cf->children[0].get();
+                    while (ct && (ct->kind == NodeKind::ReferenceType
+                                  || ct->kind == NodeKind::QualifiedType)
+                           && !ct->children.empty())
+                        ct = ct->children[0].get();
+                    if (!ct) return true;
+                    // A builtin parameter takes an ENUMERATION (a standard
+                    // conversion before the constructor) but not a class (a
+                    // conversion function first would be a second
+                    // user-defined conversion).
+                    if (ct->kind == NodeKind::PointerType) continue;
+                    if (ct->kind == NodeKind::BuiltinType) {
+                        if (target_is_enum) return true;
+                        continue;
+                    }
+                    const Declaration* cd = ct->resolved_decl;
+                    if (cd && cd != target && cd != pc && cd->ast_node
+                        && cd->ast_node->kind == NodeKind::EnumDecl)
+                        continue;
+                    const Declaration* cc =
+                        resolve_class_decl_for_type(ct, st, scope, registry);
+                    if (cc == pc) continue;   // pc's own copy / move
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    // An enumeration (the type, or the enumerator the operand names).
+    const Declaration* ed = v->resolved_decl;
+    if (!ed && v->kind == NodeKind::QualifiedName && !v->children.empty()
+        && v->children.back())
+        ed = v->children.back()->resolved_decl;
+    const Node* enum_node =
+        ed && ed->ast_node && ed->ast_node->kind == NodeKind::EnumDecl
+            ? ed->ast_node : nullptr;
+    if (!enum_node && operand.resolved_decl
+        && operand.resolved_decl->kind == DeclKind::Enumerator
+        && operand.resolved_decl->enum_decl_node
+        && operand.resolved_decl->enum_decl_node->kind == NodeKind::EnumDecl)
+        enum_node = operand.resolved_decl->enum_decl_node;
+    if (enum_node) {
+        if (enum_node->keyword_id == KeywordId::Class
+            || enum_node->keyword_id == KeywordId::Struct)
+            return false;
+        return !free_bang_could_take(ed);
+    }
+    const Declaration* cls = resolve_class_decl_for_type(v, st, scope, registry);
+    if (!cls) return false;
+    bool has_conversion = false;
+    std::vector<const Declaration*> work{cls};
+    std::vector<const Declaration*> seen;
+    while (!work.empty()) {
+        const Declaration* c = work.back();
+        work.pop_back();
+        if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+        seen.push_back(c);
+        if (seen.size() > 64) return false;
+        if (!c->introduced_scope) return false;   // an incomplete base
+        for (const auto& [name, decls] : c->introduced_scope->by_name) {
+            (void)decls;
+            if (name == "operator!") return false;
+            if (name.size() > 9 && name.substr(0, 9) == "operator "
+                && name.substr(9, 3) != "new" && name.substr(9, 6) != "delete"
+                && name[9] != '"')
+                has_conversion = true;
+        }
+        for (const Declaration* f : c->hidden_friends)
+            if (f && f->name == "operator!") return false;
+        for (const Declaration* b : c->bases) {
+            if (!b || !b->introduced_scope) return false;
+            work.push_back(b);
+        }
+    }
+    if (!has_conversion) return false;
+    return !free_bang_could_take(cls);
+}
+
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
     const Node* member = nullptr;
     for (const Scope* s = scope; s; s = s->parent) {
@@ -5331,28 +5510,26 @@ NodePtr infer_type(const Node& expr,
                 // enum keeps the null (its unary arithmetic is
                 // ill-formed); a user `operator-(E)` pinned on this
                 // node was answered above.
+                // #2509 — [expr.unary.op]/9: the built-in `!` contextually
+                // converts its operand to `bool` and yields a `bool`, never
+                // the promoted operand type (the ladder below answered `int`
+                // for `!b`, so `f(bool)` / `f(float)` tied and the first
+                // candidate won). A user `operator!` pinned on this node was
+                // answered above; `bang_is_builtin` answers whether the
+                // built-in is provably the one, and otherwise `!` stays
+                // undecided — never typed as its operand.
+                if (expr.punct_id == PunctuatorId::LogicalNot) {
+                    if (bang_is_builtin(o, *expr.children[0], expr, st, scope,
+                                        registry))
+                        return make_builtin(KeywordId::Bool, expr);
+                    return nullptr;
+                }
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Minus
                     || expr.punct_id == PunctuatorId::Tilde) {
                     promote_unscoped_enum_operand(o, *expr.children[0], expr, st.target_info());
                 }
                 peel_arith_operand_type(o, expr, st.target_info());
-                // #2509 — [expr.unary.op]/9: the built-in `!` converts its
-                // operand to `bool` and yields a `bool` — no promotion. The
-                // ladder below answered the PROMOTED operand type (`int`
-                // for `!b`), so a call or member operator with a `bool`
-                // and a `float` overload (`out.payload = !eq_;`) found two
-                // equally ranked conversions and took the first candidate.
-                // An arithmetic or pointer operand proves the built-in (a
-                // user `operator!` pinned on this node was answered
-                // above); any other operand keeps the old answer.
-                if (expr.punct_id == PunctuatorId::LogicalNot) {
-                    if (arith_operand_kind(*o, st.target_info())
-                        || o->kind == NodeKind::PointerType
-                        || o->kind == NodeKind::MemberPointerType) {
-                        return make_builtin(KeywordId::Bool, expr);
-                    }
-                }
                 promote_bit_field_operand(o, *expr.children[0], st, scope,
                                           registry);
                 // [expr.unary.op]/7-/10: the promoted operand's type.
