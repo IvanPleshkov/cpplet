@@ -1,6 +1,6 @@
 # Interpreter memory: guest objects as bytes in target layout (#2048, #2300 T7)
 
-**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2. T7c-2a (member pointers) 2026-11-07, §4.3. T7c-2b + 2c + 2d (the indeterminate register value; every non-polymorphic class in bytes; the array cookie) as one step 2026-11-08: §1.7, §1.9, §1.11, §3, §4.4; its review round 1 (2026-11-09: no relocation — every result object is built in place, the exception object and the coroutine frame in bytes) §3, §4.4. T7d planned 2026-11-15 (four sub-landings, §3 T7d; T7d-2 split into 2a / 2b 2026-11-16); T7d-1 (the C++ ABI's vtable layout, the Virtual member-pointer form, the P2741 message and the coroutine frame read without member names) 2026-11-15, §3 "T7d-1 as landed".
+**Status: ACCEPTED as T7 of docs/design/target-abi.md (§6 "Memory", §8 T7). T7c-1 (trivially copyable class objects in bytes) landed 2026-11-06: §1.7, §1.11, §3 T7c, §4.2. T7c-2a (member pointers) 2026-11-07, §4.3. T7c-2b + 2c + 2d (the indeterminate register value; every non-polymorphic class in bytes; the array cookie) as one step 2026-11-08: §1.7, §1.9, §1.11, §3, §4.4; its review round 1 (2026-11-09: no relocation — every result object is built in place, the exception object and the coroutine frame in bytes) §3, §4.4. T7d planned 2026-11-15 (four sub-landings, §3 T7d; T7d-2 split into 2a / 2b 2026-11-16); T7d-1 (the C++ ABI's vtable layout, the Virtual member-pointer form, the P2741 message and the coroutine frame read without member names) 2026-11-15, §3 "T7d-1 as landed". T7d-4 (every host-cell bridge deleted: no object is a host cell; what is left is the register model T7e removes) 2026-11-19, §1.11, §3 "T7d-4 stage 2 / T7d-4 as landed".
 This revision (2026-11-04) re-specifies the 2026-10-01 proposal against
 target-abi.md, which supersedes it wherever they conflict.** Progress:
 T7a landed (5e885fcc); T7b — every scalar object in bytes, the host
@@ -528,163 +528,53 @@ cells (classes). T7e deletes the cell heap, and with it the knob; its
 tests (tests/unit/tree_interp/*ownership*, std/string/*ownership*, … — ten
 files set it) keep their assertions, which then hold without it.
 
-### 1.11 The mixed period (T7a, narrowed by T7b, T7c-1 and T7c-2c)
+### 1.11 What is left of the cell model: registers (until T7e)
 
-**T7d-3 (2026-11-18).** Every class with a valid layout is bytes —
-polymorphic ones since T7d-2b, those with a virtual base (the iostreams
-among them) since T7d-3. The bridges below now serve only a class with no
-valid byte layout, which T7d-4's census makes a loud refusal before it
-deletes them; the tests that pinned their behaviour on a class with a
-virtual base are retired (§3 "T7d-3 as landed").
+**Since T7d-4 (stage 2, 2026-11-19) no object is a host cell.** Every
+scalar object is bytes since T7b, every class object with a valid layout
+since T7d-3, and an object of a class with NO valid layout (an array
+member with no or a zero bound, a floating format with no implementation,
+a template instance cpplet did not form) is refused where it would be
+created (Q9 a: `refuse_no_layout`, `refuse_if_no_layout`,
+`refuse_unless_bytes`). The mixed-period bridges this section used to
+describe — overlays (a class object placed into byte storage held as a
+host cell), cell proxies (a pointer to a cell stored into bytes, its
+provenance tag `kCellProxyTag`), byte images of host cells for memcpy
+(`flatten`), the character view of a cell, the cell dynamic type
+(`dynamic_class_of`, `whole_object_this`, the #645 anchor's class proof,
+`resolve_subobject`), `cell_target` / `cellify_this`, typeinfo cells, and
+the cell arms of the coroutine frame and the exception object — are
+deleted (§3 "T7d-4 stage 2 as landed"; their history is in this
+document's git history and in §3's T7a–T7d records). What remains is the
+REGISTER model, which T7e removes:
 
-**T7c-2c (the user's decision 2 of 2026-11-08).** Every class that is not
-polymorphic, holds no polymorphic subobject and has no virtual base is
-bytes, so the two bridges below — overlays and cell proxies — are
-NARROWED to the classes still held as cells: polymorphic ones and the
-classes holding one (an exception object or a coroutine frame of such a
-class included; since review round 1 the exception object of a byte class
-and a frame of byte locals are bytes themselves). They are not
-deleted (T7d / T7e do that with the cells). `overlay_install` refuses a
-byte class with an internal error, so a byte class can never come back
-through it. The boundary stays loud: a polymorphic class placed into byte
-storage is an overlay (its bytes not observable:
-`t7a_ub_overlay_nontrivial_{read,write}_diagnosed`, re-pinned on a
-polymorphic class), a character view of one traps
-(`t7c_ub_char_view_cell_class_diagnosed`), a byte address reaching a
-cell-only consumer traps (`cell_target`), and a byte class that is a
-subobject of a cell is a cell (the T7c-1 rule below) — and an image READ
-FROM the object a producer built (a call's return object, an elided
-temporary) can never become one: no pointer into the object would follow
-it, so `cells_of` traps (review round 1; the coroutine frame that used to
-be the one such destination is bytes now). The tests that pinned the bridges on a
-merely non-trivially-copyable class (`t7b_cell_proxy_release`,
-`heap_delete_recycles_block`, `heap_free_size_class_reuse`) pin them on a
-polymorphic class now.
-
-**T7c-1.** Every class object of a byte class (§1.7) is bytes, so the
-bridges below now serve only the classes still held as cells: the
-non-trivially-copyable ones (T7c-2), the polymorphic ones and the
-exception object and coroutine frame (T7d). A trivially copyable class
-placed into byte storage is real bytes, no overlay; a pointer to a byte
-class object is an address, no cell proxy. Three new mixed-period rules:
-
-- **A byte class inside a cell.** An object of a byte class that is a
-  SUBOBJECT of a cell object (a member of a non-trivially-copyable class,
-  the exception object, a coroutine frame's local) is itself a cell, so a
-  byte class's member functions run on either `this`, and a class value
-  crosses between the forms at the store: an image stored into a cell is
-  decoded leaf by leaf (`cells_of` / `GuestMemory::decode_cells`), a cell
-  value stored into bytes encoded (`encode_cells`), unions and bit-fields
-  included. A union decodes into its representative cell as the member
-  whose value bytes cover every initialised byte; a union no single member
-  covers traps ("cannot move into a host cell"), never a silent cut.
-- **The coroutine convention.** The coroutine lowering passes the frame
-  pointer where a `std::coroutine_handle` is taken (pass_arg's note); a
-  store of a pointer into a byte object of a class whose one member is a
-  pointer stores it in that member (`store_class`).
-- **The character view of a cell** (#2064's class half) is refused loudly
-  (`refuse_char_view_of_cell`): the cell model stepped cells and walked
-  off the host buffer (exit 139).
-
-What stays cells after T7b — class objects (locals, globals, members,
-heap, temporaries), the exception object, coroutine frames — and the two
-bridges that exist only until T7c / T7e:
-
-- **Cell proxies.** A pointer to a cell — since T7b only a class object or
-  one of its members: every scalar object is bytes — stored into bytes
-  writes the cell's host address (what `(uintptr_t)p` has always answered
-  for a cell) and records a proxy entry as its provenance, which restores
-  the whole pointer — cell, #452 provenance, #645 anchor — on the next
-  load; memcpy carries it (`t7a_cell_pointer_in_bytes`,
-  `t7b_class_pointer_slots`). T7b made the entry OWNED by the pointer
-  slot holding it (`GuestMemory::cell_proxy` / `drop_prov`): a new entry
-  per store, a fresh copy per memcpy'd slot, freed when the slot is
-  overwritten, its block released (a frame's `Node* p` dies with the
-  frame) or a scratch image dropped — T7a's table was a deduplicated
-  registry that only grew, and with every class pointer local now in a
-  frame it would have grown with every distinct pointer a program ever
-  held in a local. Bytes that arrive WITHOUT the record — copied through a
-  character loop or an integer converted back — name no allocation and
-  trap ("an address no allocation contains"): a host address alone cannot
-  say whether its cell is still alive. For a pointer to a SCALAR this
-  limit is gone with T7b (b05: a pointer to a local copied through a
-  local `unsigned char[]` is the local's real address now,
-  `target_t7b_local_byte_views` check 62); for a class it ends in T7c.
-  Integer arithmetic on those bytes reads the host address: the existing
-  cell-model leak, confined to class cells and deleted with them.
-- **Overlays.** A CLASS object placed into byte storage (`new (buf) T`,
-  `new (buf) T[n]`, or an implicit-lifetime object a cast names,
-  [intro.object]/10) is still a host cell: it lives in an overlay map keyed
-  by (block, offset), its member functions run on the cell (a `this` at a
-  byte address is translated at entry), and the bytes it covers trap when
-  accessed as bytes. The new-expression yields the storage's address, so
-  `new (buf) T == (T*)buf`. Every OTHER address of the object is still the
-  cell's: `this` inside a member function, and `&p->m` for any member,
-  the first one included. So the bridge stops at the object's own
-  address. `(void*)&p->a == (void*)buf` is false (review round 3, c15:
-  51 where g++ says 42). A member function comparing `this` with an
-  outside byte pointer sees them differ. Pointer arithmetic from a member
-  address back into the buffer (`(unsigned char*)&p->in.i - buf`, c01)
-  traps "invalid pointer arithmetic" instead of yielding the offset.
-  Both are the cell model's and end in T7c, when the object's members
-  are bytes at their offsets. The overlay ends with the object's
-  lifetime: when its destructor starts ([basic.life]/1.4) — however
-  `this` arrives (the storage's address, or the cell's own pointer:
-  `p->~T()`, `std::destroy_at`, a virtual destructor) — its bytes read as
-  uninitialised and the next write over them retires it; a placement new
-  over it reuses the storage ([basic.life]/1.5) and retires it at once.
-  While it LIVES, an access to its bytes sees its object representation.
-  For a trivially copyable class ([class.prop]/1; a deleted copy or move
-  member is not eligible and does not count against it), the cell is
-  encoded into the bytes for the access. A write is decoded back, so
-  memcpy into the object, memset and a character store change its
-  members (`t7a_overlay_live_bytes`). A member whose VALUE bytes are all
-  initialised decodes: for x87 `long double` that is 10 bytes of its 16
-  (i386: 12), and its padding is not consulted. Any other member becomes
-  indeterminate. An invalid representation (a `bool` byte of 2) traps at
-  the write with the codec's own diagnostic
-  (`t7a_ub_overlay_invalid_bool_diagnosed`). After the access, only the
-  members' value bytes go back to uninitialised: a byte the program wrote
-  into the object's padding keeps its value, as memory does
-  (`t7a_overlay_long_double_padding`). This does not hold for padding
-  INSIDE a member (x87 bytes 10–15 of a `long double`): the next spill
-  re-encodes the whole member and wipes such a byte, so it then reads
-  as uninitialised (#2377; g++ 42, cpplet traps). The undo also clears
-  a pointer member's provenance. The next spill checks that it did,
-  which kills mutant M24 (`t7a_overlay_pointer_member_bytes`). A member
-  the program never initialised (`new (buf) S`) is a zero cell, not
-  uninitialised bytes (§1.9). Any other class traps "not
-  observable yet", and so does one with a bit-field, a union or a
-  reference member: its byte form waits for T7c
-  (`t7a_ub_overlay_nontrivial_*`, `t7a_ub_bitfield_overlay_bytes_diagnosed`).
-  Review round 2 decoded a bit-field at full width over its neighbours,
-  a silent wrong value. Round 1
-  retired a live object on a write, so the next member access read a
-  fresh inert cell — the silent wrong value review round 2 found
-  (`t7a_placement_storage_reuse`). Releasing the block retires its
-  overlays too. A retired overlay's cell is never freed: a stale cell
-  pointer stays a guest-level bug. Since T7b a local, global or static
-  character buffer is byte storage too, so `alignas(T) unsigned char
-  buf[N]; new (buf) T` and a class-scope `operator new` serving an arena
-  (#689) make overlays; `delete p` of such an object runs its destructor
-  and hands the storage to the class's `operator delete` (from the dynamic
-  class, [class.free]/4), never releasing it (`KDelete`).
-- **Byte images of host cells.** memcpy / memset over a local or member
-  class object (a cell, not bytes) runs through a byte IMAGE of it: the
-  same leaf walk as the overlays, the same value-bytes rule on the way
-  back (`t7a_memcpy_host_cells`, `t7a_overlay_long_double_padding`). A
-  class the walk refuses (polymorphic, a union, a bit-field, a virtual
-  base, a reference member) traps "memcpy / memset over an object the
-  executor cannot view as bytes yet"
-  (`t7a_ub_bitfield_cell_memcpy_diagnosed`).
-- **Not bridged: a character VIEW of a host cell.** `((char*)&s)[i]`
-  over a CLASS object stepped cells (#2064's class half): reading past
-  the first cell walked the host buffer (exit 139 on the T7a review's
-  probes p03h / q01b / q01c). memcpy does not (above). For every scalar
-  object the view is bytes since T7b (#2064's probe,
-  `target_t7b_local_byte_views`), for every byte class since T7c-1
-  (`target_t7c_class_bytes`); over a class still held as cells it traps
-  since T7c-1 (above).
+- **Register values.** `ir::Value` stays the executor's register: a scalar
+  (`Wide`, `SoftFloat`, `MemberPtr`, a `Function*`, a `GuestAddr` or the
+  null pointer — a null `Value*` payload), a class value read from bytes
+  (an `ObjectImage`), or a LIST: an aggregate `Construct`'s member values
+  before they are stored, a value-initialisation's image, the reflection
+  dispatcher's by-value class argument. Lists cross into bytes through
+  the REGISTER codec — `GuestMemory::encode_cells` (a list into a block,
+  unions by their representative slot, bit-fields into their bits) and
+  `decode_cells` (the one decoding, `register_list_of`) — and a class
+  image is never decoded into a register slot (`cells_of`, now the guard
+  of a value stored into one: an internal error for an image).
+- **Register slots.** `Env::vars` still holds the variables that have no
+  frame slot (a reference, `this`, an untyped declaration), and the cell
+  heap (`alloc_block`, `heap_*`, `block_extent`) still backs a `new` of a
+  type that is not byte-representable and the string pools. A pointer
+  INTO such a slot is a `Value*` — never stored into bytes (the codec's
+  internal error), never a class object (`refuse_host_cell` wherever an
+  object is served: a member function's `this`, a virtual call, a
+  dynamic_cast, a derived <-> base conversion, memcpy, a coroutine frame,
+  a default member initializer).
+- **What T7e deletes.** `Value*` from `ValuePayload` (the null pointer
+  becomes a null `GuestAddr`), `ValueList` / `ValueListBox` (an aggregate
+  is assembled in its destination's bytes, as the `this`-naming ones are
+  since T7d-4 review r1), `PtrMeta` / `prov_*` / `obj_*` (the #452 / #645
+  bounds of a `Value*`), the cell heap and string pools,
+  `encode_cells` / `decode_cells` / `cells_of` / `register_list_of`,
+  `refuse_host_cell`, `CPPLET_HEAP_POISON`.
 
 ## 2. Performance and memory
 
@@ -4363,15 +4253,130 @@ STRICT 1054 / 0 / 4; execute rung 42 (1253 s, 4.0 GB); driver rung 42
 (1783 s, 4.5 GB). The ladder was not re-run: round 2's own ladder of
 01dd9776 judged clean against the base, and this change moves no key.
 
-*Still to do* (`run/local/2300-t7d4/NOTES.md` has the inventory): stage 2,
-the deletion of everything stage 1 armed (overlays and `OverlayAccess`,
-cell proxies and their provenance record kind, `flatten`, `cell_target`'s
-overlay arm, `cellify_this`, `typeinfo_cell`, the cell dynamic type and
-its subobject helpers, `CoroFrame::cell`, `ExcObject::value` /
-`converted`, the non-byte `KThrow` arm, `assemble_construct`'s non-byte
-arms, `refuse_char_view_of_cell`, `__cpplet_debug_cell_proxies`), the
-bridge-named tests re-commented as the byte tests they now are; stage 3,
-§1.11 shrunk to the register model, gates and mutants of the deletion.
+**T7d-4 stage 2 / T7d-4 as landed (2026-11-19, commits 046d531,
+fe118f2, 26a7c74, f3ff435 on 771b14e; the `[*this]` fix cdcc7da rides
+along).** Everything stage 1 armed is deleted, and nothing that served a
+host-cell object is left: no object is a host cell (§1.11 now describes
+only the register model T7e removes). The deletion, by commit:
+
+- *2a* — the overlays (`OverlayAccess`, `overlay_install` / `_find` /
+  `_containing`, `end_overlay*`, `retire_overlays*`, `Block::overlays`,
+  `overlay_cell`); the cell proxies (`cell_proxy` / `cell_proxy_value`,
+  `kCellProxyTag`, the proxy table, `ObjectImage::cells`,
+  `__cpplet_debug_cell_proxies`); `flatten` / `CellLeaf` and the #2298
+  memcpy images (`cell_image`, `cell_writeback`, `cell_memmove`);
+  `cell_target`, `cellify_this`, `byte_object` (now `is_gptr`),
+  `cell_of_receiver`, `address_class`, the cell arms of `dynamic_cast`,
+  `typeid`, a virtual call and a call through a virtual member function
+  pointer, and the `dynamic_method_lookup` family only they used.
+- *2b* — the cell dynamic type (`dynamic_class_of`, `whole_object_this`
+  and `Env::this_ptr` / `this_obj` / `this_cls`, `resolve_subobject`,
+  `virtual_step_anchor`, `anchored_offset`, `collect_subobjects`,
+  `zero_chain`) with the #645 anchor's class proof that served only it
+  (`PtrMeta::obj_cls`, `Place::cls`, `named_object_class`,
+  `prove_complete` / `prove_deref_place` / `prove_pointer`,
+  `located_class`, `locate_in` / `locate_cell`, `root_member_object`);
+  `enter_field_slot`'s runtime remap and `find_field_path`;
+  `typeinfo_cell` and its pools; `CoroFrame::cell` and every cell arm of
+  the coroutine intrinsics; `ExcObject::value` / `converted`,
+  `dead_catch_temps_`, the cell handler bindings and the cell
+  `exc_release`; `refuse_char_view_of_cell`.
+- *2c* — the cell `this` of an `NsdmiInit`, `KThrow`'s host-cell
+  copy-initialisation of a class exception object; `cells_of` narrowed
+  and documented at the site as the guard of a value stored into a
+  REGISTER slot (an image there is an internal error), `encode_cells` /
+  `decode_cells` documented in guest_memory.h as the register codec
+  (`register_list_of` the one decoding) — all three until T7e.
+- *Size*: src −2239 / +242 lines, **−1997 net** (2a −1071, 2b −817, 2c
+  −109), inside the −1.5–2.5 K estimate.
+- *What replaced the arms.* A non-null `Value*` where an object is served
+  (a member function's `this`, a virtual call, `dynamic_cast`, a
+  derived <-> base or virtual-base conversion, memcpy / memset, a
+  coroutine frame, a default member initializer) is `refuse_host_cell`'s
+  internal error; a `Value*` stored into bytes is the codec's. A
+  placement new of a type with no byte layout is `refuse_unless_bytes`
+  (Q9 a; `t7d4s2_q9_placement_new_refused_diagnosed`, a pin: before stage
+  2 the overlay path's `default_value` refused it with the same message),
+  a `delete` of such a class `refuse_no_layout`.
+- *Tests.* Eleven tests named for a bridge pin plain C++ behaviour and
+  are renamed with a note of the old name (`t7a_overlay_*` ->
+  `t7a_placed_*`, `t7a_ub_overlay_*` -> `t7a_ub_placed_*`,
+  `t7a_cell_pointer_in_bytes` -> `t7a_local_pointer_in_bytes`,
+  `t7a_memcpy_host_cells` -> `t7a_memcpy_locals_and_members`,
+  `t7c2_member_pointer_diamond_cell` -> `t7c2_member_pointer_diamond`,
+  `target_t7c_union_into_cell_class` -> `target_t7c_union_member_of_class`,
+  `placement_new_alternating_types_reuse_cells` -> `…_reuse_storage`);
+  the three diagnosed goldens moved by the note's three lines only.
+  `t7d2b_polymorphic_heap_bytes` read the proxy census; it now checks the
+  memcpy'd pointer is the object's address (g++ 42). None tested the
+  bridge itself, so none was deleted. (Comments of other tests that
+  narrate the bridges' history are left as history.)
+- *The `[*this]` fix (cdcc7da, a separate commit, pre-existing).* In a
+  non-mutable `[*this]` lambda `this` is `const W*`
+  ([expr.prim.lambda.closure]/12); cpplet typed it `W*` — `pick(this)`
+  chose `pick(W*)` silently, `decltype(this)` was `W*`, and `this->v = 1`
+  / `bump()` on the copy were accepted (g++ / clang reject). The closure's
+  own `this` that bind_capture_types synthesizes to reach a capture is
+  stamped (`int_value` 2) and answered with the call operator's cv
+  (`closure_object_is_const`); infer_type's `[*this]` arm makes the
+  pointee const there. `t7d4_star_this_const_in_nonmutable_lambda`
+  (static_assert failure -> 42), `t7d4_star_this_const_write_diagnosed`
+  (ran, 41 -> rejected), `t7d4_star_this_const_call_diagnosed` (ran, 8 ->
+  rejected).
+- *Issues.* The four pre-existing traps this round was asked to file were
+  already filed by review round 3: #2489 (`[this]` lambda in a member
+  coroutine, "null pointer deref"), #2490 (a coroutine's `const&` local
+  bound to a temporary, "before it is bound"), #2491 (a generic lambda
+  returning a lambda capturing its `auto` parameter, the misleading Q9
+  message — commented with a smaller shape: an init-capture
+  `[y = x]` of the parameter is what it needs), #2492 (`[*this]` with an
+  inner `[this]`, "read of uninitialised memory"). Each re-checked on
+  g++ 13 (42) and on this head (unchanged).
+- *Performance* (callgrind Ir of the whole process, base 771b14e vs this
+  head; `run/local/2300-t7d4/perf/`): a virtual-dispatch loop (200 k
+  calls through a base pointer) 7.689 G -> 7.522 G (−2.2 %); a
+  member-heavy loop (100 k copies / assignments of a nested class) 11.349 G
+  -> 10.676 G (−5.9 %); `placement_new_alternating_types_reuse_storage`
+  −1.3 %, `array_member_copy_over_unroll_limit` −1.8 %,
+  `t7d2b_polymorphic_heap_bytes` −0.4 %, `t7d2b_deque_raw_storage`
+  (compile-dominated) −0.01 %. The saving is the byte paths' overlay
+  checks (`b->overlays`, `OverlayAccess` around every byte access) and the
+  proxy tag tests. Wall times were taken while the gates ran beside them
+  and are noise (best of three: vloop 0.66 / 0.72 s, mloop 0.85 / 0.95 s).
+- *Mutants* (`run/local/2300-t7d4/mutants_s2.py`, results
+  `mutants_s2.txt`; each reverts one new check in a copy of the tree, the
+  named tests run STRICT): S1 the closure `this` stamp (`int_value` 2),
+  S2 `expr_object_cv`'s closure-this arm — killed by
+  t7d4_star_this_const_{write,call}_diagnosed; S3 infer_type's const
+  pointee — t7d4_star_this_const_in_nonmutable_lambda; S5
+  `closure_object_is_const`'s `operator()` arm — all three; S6
+  `refuse_unless_bytes` in a placement new —
+  t7d4s2_q9_placement_new_refused_diagnosed (without it the object is
+  default-initialised in bytes it has no layout for). Survived: S4, the
+  predicate's `LambdaExpr` arm (a scope inside a lambda body before it is
+  hoisted): every shape tried asks after hoisting — a trailing return
+  type or `noexcept` names the ENCLOSING `this` (g++ agrees) — kept for
+  the pre-hoist scope, where `false` would call a non-mutable lambda's
+  copy writable; S7 `refuse_host_cell`'s check: unreachable by
+  construction (no producer of a host-cell object is left), as the
+  internal errors of review r1. A first run of the mutants was void (it
+  ran the main tree's binary: `tests/run-one.sh` takes the repository
+  root of the copy, which is inside the worktree; `CPPLET=` fixes it).
+- *Gates* on the final head (code of cdcc7da; f3ff435 adds one test and
+  the docs commit none; `run/local/2300-t7d4/gates-s2/summary.txt`, rc /
+  seconds / peak RSS): self-test green; unit 4310 / 0 / 11 in all four
+  modes (`cpplet-test` plain re-run on the final head after the test was
+  added; STRICT 345 s, bash 251 s / STRICT 215 s, ≈ 0.3 GB); std STRICT
+  1054 / 0 / 4 (682 s, 0.5 GB); `untyped-ratchet.sh -j 3` NON-EXEMPT 0,
+  OK (664 s, 1.0 GB); execute rung 42 (1172 s, 3.98 GB — base 1253 s,
+  4.0 GB); driver rung 42 (1648 s, 4.45 GB — base 1783 s, 4.5 GB). Not
+  run: the ladder (no key or lookup moves; the `[*this]` fix stamps an
+  `int_value` on a synthesized node and answers a cv), the sweep, the
+  other rungs.
+- *Not pushed.* The backup push to `wip/t7d4` the coordinator asked for
+  was refused by this session's permission classifier; the commits are
+  local only.
+- *Left for T7e*: §1.11 and §3 T7e (refreshed).
 
 *Gates*, every sub-step: the full list at the head of §3, plus callgrind
 (a virtual-dispatch loop, the T7c-2 member-heavy and container-heavy
@@ -5061,10 +5066,22 @@ class's layout) gives way to the vptr of the object at `this + adj`.
 
 ### T7e — delete the cell path; i386 execution; CI
 
-- **Content.** Delete `Value*` from `ValuePayload`, `ValueList` /
-  `ValueListBox`, `PtrMeta` / `prov_*` / `obj_*`, the cell heap
-  (`alloc_block`, `free_block`, `heap_*`, `block_extent`,
-  `heap_array_count`, the string pools), the proxies and overlays,
+- **Content.** (Refreshed after T7d-4: the proxies, overlays, `flatten`,
+  the cell dynamic type and the cell arms of the frame and the exception
+  object are gone already; what is left is the register model of §1.11.)
+  Delete `Value*` from `ValuePayload` (the null pointer becomes a null
+  `GuestAddr`), `ValueList` / `ValueListBox` (an aggregate `Construct` is
+  assembled in its destination's bytes — the path the `this`-naming
+  aggregates take since T7d-4 review r1 B1 — and the reflection
+  dispatcher reads a by-value class argument from its image),
+  `PtrMeta` / `prov_*` / `obj_*`, the cell heap (`alloc_block`,
+  `free_block`, `heap_*`, `block_extent`, `heap_array_count`, the string
+  pools), the register codec (`encode_cells` / `decode_cells` /
+  `cells_of` / `register_list_of`), `refuse_host_cell` and the remaining
+  `Value*` arms it guards (`place_at`, the #642 class-assignment walk,
+  `subobject_slot` / `find_subobject_path`, `construct_in_place` and the
+  placement park), the variables `Env::vars` still holds (a reference,
+  `this`, an untyped declaration — each a frame slot),
   `CPPLET_HEAP_POISON`. std/memory's `allocate` becomes
   `::operator new(n * sizeof(T))` raw storage (no over-construction);
   std/cstring loses its character-loop fallbacks. `compilation_supports`
@@ -5078,7 +5095,9 @@ class's layout) gives way to the vptr of the object at `this + adj`.
   the harness prefers under that target and counts in its summary (a
   stale override — identical to the default golden — is a FAIL). CI: a
   second unit step under i386 on every push, std under i386 nightly.
-- **LOC.** −3 to −4 K net (deletion), +0.3 K harness.
+- **LOC.** −3 to −4 K net (deletion), +0.3 K harness. (T7d-4 took
+  about 2 K of the cell code; the estimate stands for the register model,
+  which is the larger half.)
 - **Red → green.** the whole unit corpus under i386; `sizeof(Value)` ≤ 24.
 
 ## 4. As landed: T7a (and T7b, §4.1)
