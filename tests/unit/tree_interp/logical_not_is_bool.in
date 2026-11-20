@@ -1,0 +1,48 @@
+// #2509 — [expr.unary.op]/9: the built-in `!` yields `bool`, not the
+// promoted operand type. cpplet typed `!b` as `int`, so `decltype(!b)` was
+// wrong, a function template beat an exact `f(bool)`, and a member
+// `operator=` with `bool` and `float` overloads took its first candidate.
+// Returns 42; 50+ names the failing check.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+
+int f(bool) { return 1; }
+template <class T> int f(T) { return 2; }
+int h(bool) { return 1; }
+int h(float) { return 2; }
+
+struct W { long long lo, hi; };
+struct P {
+    int k = 0;
+    P& operator=(const W&) { k = 1; return *this; }
+    P& operator=(bool) { k = 3; return *this; }
+    P& operator=(float) { k = 5; return *this; }
+    int g(bool) { return 1; }
+    template <class T> int g(T) { return 2; }
+};
+bool lt(int a, int b) { return a < b; }
+
+int main() {
+    bool b = false;
+    int i = 3;
+    int* p = &i;
+    double d = 0.5;
+    static_assert(same<decltype(!b), bool>::v);
+    static_assert(same<decltype(!i), bool>::v);
+    static_assert(same<decltype(!p), bool>::v);
+    static_assert(same<decltype(!d), bool>::v);
+    if (f(!b) != 1) return 50;
+    if (f(!i) != 1) return 51;
+    if (f(!p) != 1) return 52;
+    if (h(!d) != 1) return 53;
+    P q;
+    q = !b;
+    if (q.k != 3) return 54;
+    q = !lt(1, 2);
+    if (q.k != 3) return 55;
+    if (q.g(!b) != 1) return 56;
+    auto a = !i;
+    if (!same<decltype(a), bool>::v) return 57;
+    if (a) return 58;
+    return 42;
+}

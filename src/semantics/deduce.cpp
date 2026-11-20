@@ -5337,6 +5337,22 @@ NodePtr infer_type(const Node& expr,
                     promote_unscoped_enum_operand(o, *expr.children[0], expr, st.target_info());
                 }
                 peel_arith_operand_type(o, expr, st.target_info());
+                // #2509 — [expr.unary.op]/9: the built-in `!` converts its
+                // operand to `bool` and yields a `bool` — no promotion. The
+                // ladder below answered the PROMOTED operand type (`int`
+                // for `!b`), so a call or member operator with a `bool`
+                // and a `float` overload (`out.payload = !eq_;`) found two
+                // equally ranked conversions and took the first candidate.
+                // An arithmetic or pointer operand proves the built-in (a
+                // user `operator!` pinned on this node was answered
+                // above); any other operand keeps the old answer.
+                if (expr.punct_id == PunctuatorId::LogicalNot) {
+                    if (arith_operand_kind(*o, st.target_info())
+                        || o->kind == NodeKind::PointerType
+                        || o->kind == NodeKind::MemberPointerType) {
+                        return make_builtin(KeywordId::Bool, expr);
+                    }
+                }
                 promote_bit_field_operand(o, *expr.children[0], st, scope,
                                           registry);
                 // [expr.unary.op]/7-/10: the promoted operand's type.
