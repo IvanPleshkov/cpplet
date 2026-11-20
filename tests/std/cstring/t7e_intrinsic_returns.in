@@ -1,0 +1,25 @@
+// #2300 T7e stage 3 — memcpy / memmove / memset are the executor's byte
+// copy and fill with no character-loop fallback: each returns `dest`
+// ([cstring.syn] / C 7.24.2.1, 7.24.2.2, 7.24.6.1), a backward overlapping
+// memmove keeps its source's bytes, and a zero count changes nothing.
+// Returns 42; 50+ names the failing check.
+#include <cstring>
+
+int main() {
+    char a[6] = {'a', 'b', 'c', 'd', 'e', 'f'};
+    char b[6] = {};
+    if (std::memcpy(b, a, 3) != b) return 50;
+    if (b[0] != 'a' || b[2] != 'c' || b[3] != 0) return 51;
+    if (std::memmove(a, a + 2, 4) != a) return 52;      // overlap, backward
+    if (a[0] != 'c' || a[1] != 'd' || a[2] != 'e' || a[3] != 'f') return 53;
+    if (a[4] != 'e' || a[5] != 'f') return 54;
+    if (std::memset(b + 1, 'z', 2) != b + 1) return 55;
+    if (b[0] != 'a' || b[1] != 'z' || b[2] != 'z' || b[3] != 0) return 56;
+    if (std::memcpy(b, a, 0) != b || b[0] != 'a') return 57;
+    if (std::memset(b, 'q', 0) != b || b[0] != 'a') return 58;
+    int n[3] = {1, 2, 3};
+    int m[3] = {};
+    if (std::memcpy(m, n, sizeof n) != m) return 59;
+    if (m[0] != 1 || m[2] != 3) return 60;
+    return 42;
+}

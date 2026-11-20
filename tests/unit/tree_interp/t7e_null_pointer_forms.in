@@ -1,0 +1,51 @@
+// #2300 T7e stage 3 — the null data pointer is a null guest address (no
+// host-cell pointer exists any more). Every form a valid program can make
+// and use: the literal, a value-initialised / zero-filled pointer read back
+// from bytes, a null derived pointer converted to its base (stays null —
+// [conv.ptr]/3), dynamic_cast of null, comparisons, the truth value, a
+// null function pointer and a null member pointer compared with nullptr,
+// and delete of null. Returns 42; 50+ names the check.
+
+struct B { int b = 1; virtual ~B() {} };
+struct X { int x = 2; };
+struct D : X, B { int d = 3; };
+struct S { int* p; void (*f)(); int D::*pm; };
+
+int g;
+void fn() { g = 7; }
+
+int main() {
+    int* p = nullptr;
+    if (p) return 50;
+    if (p != nullptr) return 51;
+    if (!(p == 0)) return 52;
+    S s{};                       // value-initialised: every member null
+    if (s.p || s.f || s.pm) return 53;
+    if (s.p != p) return 54;
+    S z;
+    unsigned char* zb = reinterpret_cast<unsigned char*>(&z);
+    for (unsigned i = 0; i < sizeof z; ++i) zb[i] = 0;   // all-zero bytes: null here
+    if (z.p != nullptr) return 55;
+    D* dn = nullptr;
+    B* bn = dn;                  // null stays null across the base offset
+    if (bn != nullptr) return 56;
+    X* xn = dn;
+    if (xn) return 57;
+    if (dynamic_cast<D*>(bn) != nullptr) return 58;
+    void (*f)() = nullptr;
+    if (f) return 59;
+    f = fn;
+    f();
+    if (g != 7 || !f) return 60;
+    int D::*pm = nullptr;
+    if (pm != nullptr) return 61;
+    pm = &D::d;
+    if (pm == nullptr) return 62;
+    delete p;                    // no-op
+    delete[] p;
+    int* q = &g;
+    if (!(q != p) || q == nullptr) return 63;
+    const char* c = nullptr;
+    if (c) return 64;
+    return 42;
+}

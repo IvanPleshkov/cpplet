@@ -8,6 +8,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <new>
+#include <type_traits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -90,7 +93,10 @@ inline constexpr std::uint8_t kFnQualNoexcept = 8;
 // Single canonical Type record. Built and owned by `TypeArena`.
 // Per-kind payload lives in the union plus the two trailing vectors
 // (used by Function only).
-struct Type {
+// #2300 T7e — 32-byte aligned on every host: the five low bits of a
+// `TypePtr` are zero, and `Value::type` keeps its payload's discriminant
+// and indeterminate flag there (so a register value is 24 bytes).
+struct alignas(32) Type {
     TypeKind kind = TypeKind::Void;
 
     // Meaningful only when `kind == TypeKind::Reference`: false spells
@@ -273,54 +279,15 @@ private:
 
 struct Value;
 struct Function;
-using ValueList = std::vector<Value>;
-
-// Issue #2048 — a `ValueList` held BEHIND a pointer inside `Value::payload`,
-// so the variant's widest alternative is 8 bytes instead of a 24-byte
-// vector header and every scalar cell stops paying for the aggregates'
-// header. It behaves as the `ValueList` it replaces, operation for
-// operation, because cells' HOST ADDRESSES are guest-observable
-// (a guest pointer is a `Value*` into a list's buffer):
-//   - a copy is a deep copy (a new vector copied from the source);
-//   - copy-assign from a box / a `ValueList` is the VECTOR's copy-assign
-//     into the existing vector, so the destination's cells are
-//     assigned in place exactly as before (`s = t` keeps `&s.x`);
-//   - a move steals the vector (its buffer, hence its cells, moves with
-//     it — the "a ValueList move keeps its element cells" rule the
-//     interpreter relies on); move-assign from a `ValueList` is the
-//     vector's move-assign;
-//   - a moved-from box is empty and reads as an empty list (as a
-//     moved-from vector does); the mutable accessor re-creates it.
-// Read and write it ONLY through `get_list` / `get_list_if` /
-// `holds_list` below — `std::get<ValueList>` no longer compiles.
-class ValueListBox {
-public:
-    ValueListBox(const ValueList& l);
-    ValueListBox(ValueList&& l);
-    ValueListBox(const ValueListBox& o);
-    ValueListBox(ValueListBox&& o) noexcept : p_(o.p_) { o.p_ = nullptr; }
-    ValueListBox& operator=(const ValueListBox& o);
-    ValueListBox& operator=(ValueListBox&& o) noexcept;
-    ValueListBox& operator=(const ValueList& l);
-    ValueListBox& operator=(ValueList&& l);
-    ~ValueListBox();
-    ValueList& get();
-    const ValueList& get() const;
-
-private:
-    ValueList* p_ = nullptr;
-};
 
 // #2300 T7c — a class PRVALUE of a class whose objects live in bytes
 // (docs/design/interp-byte-heap.md §1.7 "Class prvalues"): the object
 // representation itself — `sizeof` bytes in the target's layout, one init
 // bit per byte (padding and indeterminate members are uninitialised), the
-// provenance of every pointer stored in it, and, for the mixed period
-// (deleted with the cell path in T7e), the host-cell pointers it holds —
-// never a decoded copy of its members, so a union, a bit-field, padding a
-// program wrote and a partly initialised member all survive a copy. Held
-// behind a pointer like `ValueListBox` (a copy is a deep copy, a move
-// steals), so `sizeof(Value)` does not grow. Self-contained: it names no
+// provenance of every pointer stored in it — never a decoded copy of its
+// members, so a union, a bit-field, padding a program wrote and a partly
+// initialised member all survive a copy. Held behind a pointer (a copy is
+// a deep copy, a move steals), so `sizeof(Value)` does not grow. Self-contained: it names no
 // executor state, so a value that outlives its run stays an inert image.
 struct ObjectImage;
 class ImageBox {
@@ -357,13 +324,13 @@ private:
 // (backends/address_space.h) — and `prov` the allocation it was derived
 // from (0: none, the "exposed" provenance of an integer cast to a
 // pointer). Provenance is side metadata: it never takes address bits, so
-// a 4-byte pointer carries exactly what an 8-byte one does. During the
-// T7 migration an object is either bytes (reached through a GuestAddr)
-// or a host cell (reached through a `Value*`); a null pointer is always
-// the `Value*` nullptr, never a GuestAddr.
+// a 4-byte pointer carries exactly what an 8-byte one does. Every object
+// is bytes since #2300 T7e: the null data pointer is the GuestAddr at
+// address 0 (no allocation contains it), `GuestAddr::is_null`.
 struct GuestAddr {
     std::uint64_t addr = 0;
     std::uint64_t prov = 0;
+    bool is_null() const { return addr == 0; }
 };
 inline bool operator==(const GuestAddr& a, const GuestAddr& b) {
     return a.addr == b.addr && a.prov == b.prov;
@@ -395,43 +362,101 @@ inline bool operator==(const MemberPtr& a, const MemberPtr& b) {
     return a.delta == b.delta && a.word == b.word;
 }
 
-using ValuePayload = std::variant<
-    std::monostate,
-    Wide,
-    double,
-    bool,
-    ValueListBox,
-    Value*,
-    Function*,
-    float,
-    SoftFloat,
-    GuestAddr,
-    ImageBox,
-    MemberPtr
->;
+// #2300 T7e — the payload of a register value: ONE of these alternatives
+// (the order is the `index()`; 0 is "no value": void, or a value not set
+// yet), in 16 bytes of storage. Its discriminant is not stored here but in
+// the alignment bits of the owning `Value`'s type word (`Value::type`), so
+// a `Payload` exists only as `Value::payload` — it reaches its owner by
+// its fixed offset. The interface is `std::variant`'s, as the executor
+// used it: `ir::get_if<T>(&v.payload)`, `ir::get<T>(v.payload)`,
+// `ir::holds_alternative<T>(v.payload)`, `v.payload = x`,
+// `v.payload.index()`.
+struct NoValue {};
+template <class T> struct payload_index;
+template <> struct payload_index<NoValue> { static constexpr unsigned value = 0; };
+template <> struct payload_index<std::monostate> { static constexpr unsigned value = 0; };
+template <> struct payload_index<Wide> { static constexpr unsigned value = 1; };
+template <> struct payload_index<double> { static constexpr unsigned value = 2; };
+template <> struct payload_index<bool> { static constexpr unsigned value = 3; };
+template <> struct payload_index<Function*> { static constexpr unsigned value = 4; };
+template <> struct payload_index<float> { static constexpr unsigned value = 5; };
+template <> struct payload_index<SoftFloat> { static constexpr unsigned value = 6; };
+template <> struct payload_index<GuestAddr> { static constexpr unsigned value = 7; };
+template <> struct payload_index<ImageBox> { static constexpr unsigned value = 8; };
+template <> struct payload_index<MemberPtr> { static constexpr unsigned value = 9; };
+inline constexpr unsigned kPayloadAlternatives = 10;
 
-// Issue #2048 — the pointer-only metadata a `Value` carries (#452
-// provenance + #645 subobject anchor ROOT), interned in ONE process-wide
-// side table so a non-pointer cell no longer pays 32 bytes for it. A
-// record is immutable once interned and is never freed: id 0 is the
-// all-null record ("no provenance, no anchor"), and every other id names
-// one distinct `{prov_base, prov_count, obj_root}` triple. The table is
-// what `Value::ptr_meta_id()` indexes; the byte OFFSET of the anchor is
-// NOT in it (it changes on every `p + n` / `++p`) and stays in the Value.
-struct PtrMeta {
-    Value* prov_base = nullptr;
-    std::size_t prov_count = 0;
-    Value* obj_root = nullptr;
+class Payload {
+public:
+    Payload() = default;
+    Payload(const Payload&) = delete;   // lives in a Value only
+    Payload& operator=(const Payload& o);
+    Payload& operator=(Payload&& o) noexcept;
+    // One assignment per alternative, and nothing converts: an arithmetic
+    // value of another type (an `int`) is ambiguous among `double` / `float`
+    // / `bool`, and an object pointer (a `const Function*`, which would
+    // become a `bool`) picks the deleted `const void*` overload — a pointer
+    // conversion beats a boolean one ([over.ics.rank]/4.1). Plain overloads,
+    // not a constrained template: the executor assigns a payload at hundreds
+    // of sites, and cpplet's own compilation (the self-interp rungs)
+    // materialises a member template per call site.
+    Payload& operator=(std::monostate) { reset(); return *this; }
+    Payload& operator=(const Wide& x) { return put(x); }
+    Payload& operator=(double x) { return put(x); }
+    Payload& operator=(bool x) { return put(x); }
+    Payload& operator=(Function* x) { return put(x); }
+    Payload& operator=(float x) { return put(x); }
+    Payload& operator=(const SoftFloat& x) { return put(x); }
+    Payload& operator=(const GuestAddr& x) { return put(x); }
+    Payload& operator=(const ImageBox& x) { return put(x); }
+    Payload& operator=(ImageBox&& x) { return put(std::move(x)); }
+    Payload& operator=(const MemberPtr& x) { return put(x); }
+    Payload& operator=(const void*) = delete;
+    std::size_t index() const;
+    template <class T> T* get_if_() {
+        return index() == payload_index<T>::value
+                   ? std::launder(reinterpret_cast<T*>(raw_)) : nullptr;
+    }
+    template <class T> const T* get_if_() const {
+        return index() == payload_index<T>::value
+                   ? std::launder(reinterpret_cast<const T*>(raw_)) : nullptr;
+    }
+
+private:
+    friend struct Value;
+    template <class T> Payload& put(T&& x) {
+        using D = std::decay_t<T>;
+        reset();
+        new (raw_) D(std::forward<T>(x));
+        set_index(payload_index<D>::value);
+        return *this;
+    }
+    void reset();
+    void destroy_image();               // the one non-trivial alternative
+    void set_index(unsigned i);
+    void copy_from(const Payload& o);   // `*this` empty
+    void move_from(Payload& o);         // `*this` empty
+    Value& owner();
+    const Value& owner() const;
+    alignas(8) unsigned char raw_[16] = {};
 };
-// Intern a record; returns its id (0 for the all-null record).
-std::uint32_t intern_ptr_meta(Value* prov_base, std::size_t prov_count,
-                              Value* obj_root);
-// The record an id names (by value: the table may grow under a caller).
-PtrMeta ptr_meta_at(std::uint32_t id);
-// Number of records interned so far (id 0 included) — the growth measure.
-std::size_t ptr_meta_table_size();
+template <class T> T* get_if(Payload* p) { return p ? p->template get_if_<T>() : nullptr; }
+template <class T> const T* get_if(const Payload* p) {
+    return p ? p->template get_if_<T>() : nullptr;
+}
+template <class T> bool holds_alternative(const Payload& p) {
+    return p.index() == payload_index<T>::value;
+}
+[[noreturn]] void bad_payload_access(std::size_t held, unsigned wanted);
+template <class T> T& get(Payload& p) {
+    if (T* x = p.template get_if_<T>()) return *x;
+    bad_payload_access(p.index(), payload_index<T>::value);
+}
+template <class T> const T& get(const Payload& p) {
+    if (const T* x = p.template get_if_<T>()) return *x;
+    bad_payload_access(p.index(), payload_index<T>::value);
+}
 
-struct Value;
 // #2300 T7c-2a review r2 — THE truth value of a register value
 // ([conv.bool]): an arithmetic zero, a null pointer (data, function or
 // member) and `false` are false; everything else is true. One rule for the
@@ -441,194 +466,126 @@ struct Value;
 bool value_truth(const Value& v);
 
 struct Value {
-    TypePtr type = nullptr;
-
-    // Layered representation:
-    //   - monostate: void or "no value yet"
-    //   - Wide:      any Int (up to 128 bits), its kind's value
-    //                extended per the kind's signedness (ir/wide.h)
-    //   - float:     a Float of format IEEE binary32
-    //   - double:    a Float of format IEEE binary64
-    //   - SoftFloat: a Float of a soft format (x87, binary16, bfloat16)
-    //   - bool:      Bool
-    //   - ValueList: Struct (fields by declaration index) or Array
-    //                (elements by index)
-    //   - Value*:    data Pointer / Reference — points to a Value
-    //                owned by the backend's value pool (not by this
-    //                Value)
-    //   - Function*: function pointer. Carried when `type` is
-    //                `Pointer(Function(...))`. Lets `&f` and indirect
-    //                calls through `int(*fp)(int)` round-trip without
-    //                heap-allocating wrapper cells.
-    //
-    // #2048 — the ValueList alternative is stored as a `ValueListBox`
-    // (see above); `get_list` & co. are its accessors.
-    ValuePayload payload;
-
-    // C10 / P2795 — `is_indeterminate()` (bit 31 of `meta_bits_`, #2048)
-    // is set on the storage slot of a `[[indeterminate]] T x;` local that
-    // hasn't been written to yet. The slot exists in the env (so lvalue
-    // Assigns can target it) but reads through it trip a diagnostic.
-    // Cleared on assignment because `*slot = newValue;` copies the whole
-    // Value, and any non-VarDecl `Value` carries the default `false`.
-    //
-    // Issue #452 — pointer PROVENANCE, the input to the guest bounds
-    // check. Set only on a pointer the interpreter itself materialised
-    // for a contiguous block it owns (a `new`/`new[]` allocation, a
-    // string-literal cell block): `prov_base` is that block's first
-    // cell and `prov_count` its element count, so `p` is in bounds iff
-    // `prov_base <= p <= prov_base + prov_count`.
-    //
-    // Provenance travels with the pointer, not with the address: the
-    // ordinary whole-Value copy every assignment / argument pass /
-    // field store performs carries it for free, and the three paths
-    // that build a fresh Value around a pointer payload (`p ± n` in
-    // `apply_bin_op`, `++p` in `inc_dec`, and an IR `Convert` — the
-    // placement-new `void* -> T*` adjust, #525) copy it explicitly, so
-    // an interior or retyped pointer still names the block it came
-    // from. A pointer with a null
-    // `prov_base` carries NO provenance and is never bounds-checked —
-    // the permissive default for stack slots, struct fields, globals
-    // and anything a cast rebuilt, none of which the interpreter has
-    // an extent for.
-    //
-    // Deliberately NOT an address-range registry: the first attempt at
-    // #452 attributed a pointer to "the nearest registered block below
-    // it in host address order", which made the verdict depend on the
-    // HOST allocator's layout and produced flaky false traps on legal
-    // std code. It was reverted for that. Attribution must come from
-    // the value, never from address proximity.
-    // Issue #645 — SUBOBJECT ANCHOR: where this pointer sits inside a
-    // complete object, in BYTES. The interpreter's storage model is one
-    // `Value` cell per scalar/subobject, so the host distance between
-    // two cells says nothing about the C++ byte distance between the
-    // objects they hold: `&s.c - &s.a` is 2 cells but 8 bytes, and `&s`
-    // is not even in the same host buffer as `&s.a`. `obj_root` names
-    // the cell of the complete object the pointer was derived from and
-    // `obj_off` the byte offset reached inside it, so a pointer
-    // difference (and any `(char*)` view of it) can be answered in the
-    // same units `sizeof` reports.
-    //
-    // Like `prov_base`, the anchor travels with the VALUE: an ordinary
-    // whole-`Value` copy carries it, and the paths that build a fresh
-    // pointer (`p ± n`, `++p`, an IR `Convert`) shift/copy it
-    // explicitly. `obj_root` is only ever COMPARED, never dereferenced,
-    // so a dangling root is harmless.
-    //
-    // A null `obj_root` means "unknown position" — pointer difference
-    // then falls back to the raw cell distance, which is still right
-    // for the homogeneous-element case it has always handled.
-    //
-    // Issue #2048 — how the three fields above are STORED. `prov_base`,
-    // `prov_count` and `obj_root` live in the interned `PtrMeta` table
-    // (the id in bits 0..30 of `meta_bits_`); `obj_off` is an int32 here.
-    // The fields stay OUTSIDE the variant, so every rule above holds
-    // unchanged: a whole-Value copy carries them, a payload-only store
-    // (`v.payload = q`) keeps them, and only the explicit setters below
-    // change them. Every reader and writer goes through these accessors.
-    //
-    // `obj_off` in int32: it is a byte offset INSIDE one complete object
-    // the interpreter holds, one cell of >= 32 host bytes per scalar of
-    // <= 16 guest bytes, so an offset past 2 GiB needs an object of
-    // >= 2^27 cells (>= 4 GiB of host cells) — and even then the setter
-    // does not wrap: an offset that does not fit DROPS the anchor, which
-    // is the documented "unknown position" fallback (raw cell distance,
-    // still right for the homogeneous-element case).
-    bool is_indeterminate() const { return (meta_bits_ & kIndetBit) != 0; }
-    void set_indeterminate(bool b) {
-        meta_bits_ = b ? (meta_bits_ | kIndetBit) : (meta_bits_ & kIdMask);
-    }
-    std::uint32_t ptr_meta_id() const { return meta_bits_ & kIdMask; }
-    Value* prov_base() const {
-        return ptr_meta_id() == 0 ? nullptr
-                                  : ptr_meta_at(ptr_meta_id()).prov_base;
-    }
-    std::size_t prov_count() const {
-        return ptr_meta_id() == 0 ? 0 : ptr_meta_at(ptr_meta_id()).prov_count;
-    }
-    Value* obj_root() const {
-        return ptr_meta_id() == 0 ? nullptr
-                                  : ptr_meta_at(ptr_meta_id()).obj_root;
-    }
-    std::int64_t obj_off() const { return obj_off_; }
-    // Replace provenance AND anchor in one step (one intern).
-    void set_ptr_meta(Value* base, std::size_t count, Value* root,
-                      std::int64_t off) {
-        if (!root || off < kOffMin || off > kOffMax) {
-            root = nullptr;
-            off = 0;
+    // The static type the value has, in a word whose low bits (free because
+    // every `Type` is 32-byte aligned, `Type`'s `alignas`) hold the
+    // payload's discriminant (bits 0..3) and the indeterminate flag
+    // (bit 4). It reads and assigns as a `TypePtr`; assigning a type keeps
+    // the payload's bits.
+    class TypeField {
+    public:
+        static constexpr std::uintptr_t kIndexMask = 0xf;
+        static constexpr std::uintptr_t kIndetBit = 0x10;
+        static constexpr std::uintptr_t kBits = 0x1f;
+        TypeField() = default;
+        TypeField(const TypeField&) = default;
+        TypeField& operator=(const TypeField& o) { return *this = o.get(); }
+        TypeField& operator=(TypePtr t) {
+            const std::uintptr_t a = reinterpret_cast<std::uintptr_t>(t);
+            if (a & kBits) misaligned_type();
+            w_ = (w_ & kBits) | a;
+            return *this;
         }
-        const std::uint32_t id = intern_ptr_meta(base, count, root);
-        meta_bits_ = (meta_bits_ & kIndetBit) | id;
-        obj_off_ = static_cast<std::int32_t>(off);
-    }
-    void set_prov(Value* base, std::size_t count) {
-        set_ptr_meta(base, count, obj_root(), obj_off());
-    }
-    void set_anchor(Value* root, std::int64_t off) {
-        set_ptr_meta(prov_base(), prov_count(), root, off);
-    }
-    // Copy `from`'s provenance + anchor (NOT its indeterminate bit —
-    // that belongs to the storage slot, not to the pointer value).
-    void copy_ptr_meta_from(const Value& from) {
-        meta_bits_ = (meta_bits_ & kIndetBit) | from.ptr_meta_id();
-        obj_off_ = from.obj_off_;
-    }
-    // #2300 T7b — no pointer metadata, not indeterminate: a register
-    // about to receive a scalar loaded from bytes (the payload is set by
-    // the caller), without rebuilding the whole Value.
-    void clear_meta() {
-        meta_bits_ = 0;
-        obj_off_ = 0;
-    }
+        TypePtr get() const { return reinterpret_cast<TypePtr>(w_ & ~kBits); }
+        operator TypePtr() const { return get(); }
+        TypePtr operator->() const { return get(); }
 
-private:
-    static constexpr std::uint32_t kIndetBit = 0x80000000u;
-    static constexpr std::uint32_t kIdMask = 0x7fffffffu;
-    static constexpr std::int64_t kOffMax = 2147483647;
-    static constexpr std::int64_t kOffMin = -2147483647 - 1;
-    std::uint32_t meta_bits_ = 0;   // bit 31 indeterminate, 0..30 PtrMeta id
-    std::int32_t obj_off_ = 0;      // #645 anchor byte offset
+    private:
+        friend struct Value;
+        friend class Payload;
+        [[noreturn]] static void misaligned_type();
+        std::uintptr_t w_ = 0;
+    };
+
+    TypeField type;
+    // C10 / P2795 — `is_indeterminate()` is set on the value of an object
+    // whose bytes were not initialised (a `[[indeterminate]]` local read
+    // before a store, an indeterminate `unsigned char` copied; [basic.indet]
+    // / T7c-2b): a use of it traps, a copy keeps the flag.
+    Payload payload;
+
+    Value() = default;
+    Value(const Value& o) : type(o.type) { payload.copy_from(o.payload); }
+    Value(Value&& o) noexcept : type(o.type) { payload.move_from(o.payload); }
+    Value& operator=(const Value& o) {
+        if (this != &o) {
+            payload.reset();
+            type.w_ = o.type.w_ & ~TypeField::kIndexMask;
+            payload.copy_from(o.payload);
+        }
+        return *this;
+    }
+    Value& operator=(Value&& o) noexcept {
+        if (this != &o) {
+            payload.reset();
+            type.w_ = o.type.w_ & ~TypeField::kIndexMask;
+            payload.move_from(o.payload);
+        }
+        return *this;
+    }
+    ~Value() { payload.reset(); }
+
+    bool is_indeterminate() const { return (type.w_ & TypeField::kIndetBit) != 0; }
+    void set_indeterminate(bool b) {
+        type.w_ = b ? (type.w_ | TypeField::kIndetBit) : (type.w_ & ~TypeField::kIndetBit);
+    }
+    // A register about to receive a scalar loaded from bytes: not
+    // indeterminate (the payload is set by the caller).
+    void clear_meta() { set_indeterminate(false); }
 };
 
-// #2048 — `ValueListBox` needs `Value` complete (a vector of them is
-// created and destroyed here), so its members are defined after it.
-inline ValueListBox::ValueListBox(const ValueList& l) : p_(new ValueList(l)) {}
-inline ValueListBox::ValueListBox(ValueList&& l)
-    : p_(new ValueList(std::move(l))) {}
-inline ValueListBox::ValueListBox(const ValueListBox& o)
-    : p_(new ValueList(o.get())) {}
-inline ValueListBox& ValueListBox::operator=(const ValueListBox& o) {
-    if (this != &o) get() = o.get();
-    return *this;
+// #2300 T7e — the payload reaches its discriminant through its owner.
+inline Value& Payload::owner() {
+    return *reinterpret_cast<Value*>(reinterpret_cast<unsigned char*>(this)
+                                     - offsetof(Value, payload));
 }
-inline ValueListBox& ValueListBox::operator=(ValueListBox&& o) noexcept {
+inline const Value& Payload::owner() const {
+    return *reinterpret_cast<const Value*>(reinterpret_cast<const unsigned char*>(this)
+                                           - offsetof(Value, payload));
+}
+inline std::size_t Payload::index() const {
+    return owner().type.w_ & Value::TypeField::kIndexMask;
+}
+inline void Payload::set_index(unsigned i) {
+    Value::TypeField& f = owner().type;
+    f.w_ = (f.w_ & ~Value::TypeField::kIndexMask) | i;
+}
+// Every alternative but `ImageBox` is trivially destructible, and no
+// reader looks at the storage without the discriminant naming what is in
+// it, so ending the held alternative is clearing the index (the bytes stay:
+// this is the register's hot path, called by every `Value` destructor).
+inline void Payload::reset() {
+    if (index() == payload_index<ImageBox>::value) destroy_image();
+    set_index(0);
+}
+inline void Payload::copy_from(const Payload& o) {
+    const std::size_t i = o.index();
+    if (i == payload_index<ImageBox>::value)
+        new (raw_) ImageBox(*std::launder(reinterpret_cast<const ImageBox*>(o.raw_)));
+    else
+        std::memcpy(raw_, o.raw_, sizeof raw_);   // every other one is trivial
+    set_index(static_cast<unsigned>(i));
+}
+inline void Payload::move_from(Payload& o) {
+    const std::size_t i = o.index();
+    if (i == payload_index<ImageBox>::value)
+        new (raw_) ImageBox(std::move(*std::launder(reinterpret_cast<ImageBox*>(o.raw_))));
+    else
+        std::memcpy(raw_, o.raw_, sizeof raw_);
+    set_index(static_cast<unsigned>(i));
+}
+inline Payload& Payload::operator=(const Payload& o) {
     if (this != &o) {
-        // Detach the source first: it may live inside the list this box
-        // is about to destroy.
-        ValueList* taken = o.p_;
-        o.p_ = nullptr;
-        delete p_;
-        p_ = taken;
+        reset();
+        copy_from(o);
     }
     return *this;
 }
-inline ValueListBox& ValueListBox::operator=(const ValueList& l) {
-    get() = l;
+inline Payload& Payload::operator=(Payload&& o) noexcept {
+    if (this != &o) {
+        reset();
+        move_from(o);
+    }
     return *this;
-}
-inline ValueListBox& ValueListBox::operator=(ValueList&& l) {
-    get() = std::move(l);
-    return *this;
-}
-inline ValueListBox::~ValueListBox() { delete p_; }
-inline ValueList& ValueListBox::get() {
-    if (!p_) p_ = new ValueList();
-    return *p_;
-}
-inline const ValueList& ValueListBox::get() const {
-    static const ValueList empty;
-    return p_ ? *p_ : empty;
 }
 
 // #2300 T7c — the image's storage (see `ImageBox`). `bytes` is the
@@ -673,53 +630,37 @@ inline const ObjectImage& ImageBox::get() const {
     static const ObjectImage empty;
     return p_ ? *p_ : empty;
 }
-inline bool holds_image(const ValuePayload& p) {
-    return std::holds_alternative<ImageBox>(p);
+inline bool holds_image(const Payload& p) {
+    return holds_alternative<ImageBox>(p);
 }
-inline ObjectImage* get_image_if(ValuePayload* p) {
-    ImageBox* b = std::get_if<ImageBox>(p);
+inline ObjectImage* get_image_if(Payload* p) {
+    ImageBox* b = get_if<ImageBox>(p);
     return b ? &b->get() : nullptr;
 }
-inline const ObjectImage* get_image_if(const ValuePayload* p) {
-    const ImageBox* b = std::get_if<ImageBox>(p);
-    return b ? &b->get() : nullptr;
-}
-
-// The ONE accessor set for a payload's list alternative (#2048).
-inline bool holds_list(const ValuePayload& p) {
-    return std::holds_alternative<ValueListBox>(p);
-}
-inline ValueList& get_list(ValuePayload& p) {
-    return std::get<ValueListBox>(p).get();
-}
-inline const ValueList& get_list(const ValuePayload& p) {
-    return std::get<ValueListBox>(p).get();
-}
-inline ValueList* get_list_if(ValuePayload* p) {
-    ValueListBox* b = std::get_if<ValueListBox>(p);
-    return b ? &b->get() : nullptr;
-}
-inline const ValueList* get_list_if(const ValuePayload* p) {
-    const ValueListBox* b = std::get_if<ValueListBox>(p);
+inline const ObjectImage* get_image_if(const Payload* p) {
+    const ImageBox* b = get_if<ImageBox>(p);
     return b ? &b->get() : nullptr;
 }
 
-// #2048 — the layout this issue bought (80 bytes before; 32 until
-// #2300 T5, whose 16-byte `Wide` integer register made the variant 24
-// bytes — the price of a target integer that is not capped at the
-// host's 64 bits; measured in the T5 landing). Host-toolchain
-// only, as in `remap_declaration_links`: cpplet compiling its own src/
-// lays `Value` out over its own std/, so the number means nothing there.
-#if defined(__clang__) || defined(__GNUC__)
-static_assert(sizeof(void*) != 8 || sizeof(Value) <= 40,
-              "ir::Value grew past 40 bytes (#2048, #2300 T5): every "
-              "guest scalar pays for it");
-// A `ValueList` reallocation MOVES its cells only when this holds; else
-// it copies them, a nested list gets a new buffer, and every guest
-// pointer into it dangles.
+// #2300 T7e — the layout of a register value: one word (the type, with
+// the payload's discriminant and the indeterminate flag in its alignment
+// bits) and 16 bytes of payload — the widest alternatives are 16 bytes by
+// their nature, not by any ABI: a 128-bit integer (`Wide`), a guest
+// address with its provenance (`GuestAddr`), a member pointer's two words.
+// So 24 bytes whatever the host's pointer width (4 + 4 alignment padding +
+// 16 on an ILP32 host). Was 40 (#2048, #2300 T5) while a `Value*` cell
+// pointer, a register list and the #452 / #645 pointer metadata lived here.
+static_assert(sizeof(Value) <= 24,
+              "ir::Value grew past 24 bytes: one type word + a 16-byte payload "
+              "(#2300 T7e)");
+static_assert(alignof(Type) >= 32,
+              "ir::Type must stay 32-byte aligned: Value::type keeps five bits "
+              "in its alignment (#2300 T7e)");
+static_assert(std::is_standard_layout<Value>::value,
+              "ir::Value must stay standard-layout: its payload reaches its "
+              "discriminant by offset (#2300 T7e)");
 static_assert(std::is_nothrow_move_constructible<Value>::value,
-              "ir::Value must stay nothrow-movable (#2048 ValueListBox)");
-#endif
+              "ir::Value must stay nothrow-movable");
 
 // THE layout model (#785, Itanium-style for the 64-bit host): byte
 // size and alignment of an IR type, and the byte offset of
@@ -849,11 +790,12 @@ enum class IrKind {
     NullPtrConst,    // `nullptr` / `0` pointer literal. `type` carries
                      // the destination pointer type (filled by the
                      // surrounding context — var-decl, return, …).
-                     // Evaluates to `Value{type, Value*=nullptr}`.
+                     // Evaluates to the null `GuestAddr` (a data
+                     // pointer) or a null `Function*`.
     StringConst,     // string literal — `text` holds the decoded bytes.
                      // `type` = `Pointer(QualifiedType(const, char))`.
-                     // First evaluation materialises a heap block of
-                     // `Int8` cells (one per byte + null terminator) and
+                     // First evaluation materialises the bytes (+ null
+                     // terminator) in the read-only literal region and
                      // returns a pointer to element 0; subsequent evals
                      // of the same node return the cached pointer.
                      // #1696 — a literal is an LVALUE of array type
@@ -868,11 +810,9 @@ enum class IrKind {
     GlobalRef,       // payload: global_ref (lvalue)
     FieldAccess,     // children: [object], payload: field_index (lvalue)
     Subscript,       // children: [base, index]; lvalue. `base` is
-                     // either an Array lvalue (then `base.payload`
-                     // holds the flat ValueList we index into) or a
+                     // either an Array lvalue (indexed in place) or a
                      // Pointer rvalue (then we index `*(base + idx)`
-                     // through the contiguous Value cells the
-                     // pointer points into). Element type lives in
+                     // in the allocation the pointer points into). Element type lives in
                      // `type`.
     MemberPtrAccess, // `obj .* mp` / `ptr ->* mp` for a POINTER-TO-DATA
                      // -MEMBER (#611). children: [object, member
@@ -1284,11 +1224,10 @@ struct IrNodePayload {
     // `CPPLET_DBG_OWNERSHIP` census, which re-asks the SAME predicate
     // before it exempts the node, and (#2070) by the interpreter's
     // `is_assignment_store` (cps_interp.cpp): 1 / 2 / 4 / 5 mark an
-    // ASSIGNMENT to a live object, stored cell by cell in place so
-    // pointers into the object stay valid; 0 a CONSTRUCTING store,
-    // which adopts its source object's cells (w61); 3 the placement-new
-    // store, which constructs INTO the storage's existing cells
-    // (`construct_in_place`, #2097: [basic.life]/8).
+    // ASSIGNMENT to a live object, stored in place so pointers into the
+    // object stay valid; 0 a CONSTRUCTING store, which adopts its source
+    // object (w61); 3 the placement-new store, which constructs INTO the
+    // storage (#2097: [basic.life]/8).
     std::uint8_t trivial_bitwise = 0;
     // #1047 — on an array `New` carrying a braced initializer
     // (`new T[3]{x}`): how many LEADING elements the brace list
@@ -1730,14 +1669,13 @@ struct Class {
     // semantics); 1 = "non-trivial for the purposes of calls": the
     // CALLER constructs the parameter object as a temporary of the
     // full-expression and passes its ADDRESS, the callee's parameter
-    // slot holds that `Value*`, and the caller destroys the object at
+    // slot holds that address, and the caller destroys the object at
     // the end of the full-expression. Stamped once by
     // `Lowerer::class_passed_by_address` — the only writer, asked by
     // every argument site the lowerer emits, so the call side and the
     // callee's own reads agree by construction. The interpreter only
     // READS it (the two `VarRef` arms): a Struct-typed slot whose
-    // payload is a `Value*` is dereferenced exactly like a reference
-    // cell. It decides nothing about who constructs or destroys.
+    // payload is an address is dereferenced exactly like a reference. It decides nothing about who constructs or destroys.
     signed char passed_by_address = -1;
     // #2300 T7c — the executor's verdict "does an object of this class
     // live in bytes?" (`GuestMemory::class_repr`), computed once per run's

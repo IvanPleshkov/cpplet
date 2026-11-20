@@ -1881,7 +1881,7 @@ int Compiler::run_pipeline(Stage stop) {
             for (const std::string& a : guest_args_) guest_argv.push_back(a);
             result = backend.evaluate_main(*module->entry, guest_argv);
         }
-        if (auto* i = std::get_if<ir::Wide>(&result.payload)) {
+        if (auto* i = ir::get_if<ir::Wide>(&result.payload)) {
             diagnostics_.emit_to(std::cerr);
             return static_cast<int>(i->lo & 0xff);
         }

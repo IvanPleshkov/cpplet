@@ -57,14 +57,14 @@ std::string ub_in_constant(EvalMode mode) {
 }
 
 bool holds_float(const Value& v) {
-    return std::holds_alternative<float>(v.payload)
-           || std::holds_alternative<double>(v.payload)
-           || std::holds_alternative<SoftFloat>(v.payload);
+    return ir::holds_alternative<float>(v.payload)
+           || ir::holds_alternative<double>(v.payload)
+           || ir::holds_alternative<SoftFloat>(v.payload);
 }
 
 bool holds_int_or_bool(const Value& v) {
-    return std::holds_alternative<Wide>(v.payload)
-           || std::holds_alternative<bool>(v.payload);
+    return ir::holds_alternative<Wide>(v.payload)
+           || ir::holds_alternative<bool>(v.payload);
 }
 
 // The static type an operand is computed in: the operand node's own
@@ -102,17 +102,17 @@ float float_of_bits(std::uint32_t b) {
 // binary32, CORRECTLY ROUNDED from a soft format (the engine rounds; the
 // host only receives the bits).
 double float_as_double(const Value& v) {
-    if (auto* d = std::get_if<double>(&v.payload)) return *d;
-    if (auto* f = std::get_if<float>(&v.payload)) return *f;
-    if (auto* x = std::get_if<SoftFloat>(&v.payload))
+    if (auto* d = ir::get_if<double>(&v.payload)) return *d;
+    if (auto* f = ir::get_if<float>(&v.payload)) return *f;
+    if (auto* x = ir::get_if<SoftFloat>(&v.payload))
         return double_of_bits(soft_to_ieee(*x, ::target::FloatFormat::IEEEDouble));
     return 0.0;
 }
 // The same as a host binary32, rounded once.
 float float_as_float(const Value& v) {
-    if (auto* f = std::get_if<float>(&v.payload)) return *f;
-    if (auto* d = std::get_if<double>(&v.payload)) return static_cast<float>(*d);
-    if (auto* x = std::get_if<SoftFloat>(&v.payload))
+    if (auto* f = ir::get_if<float>(&v.payload)) return *f;
+    if (auto* d = ir::get_if<double>(&v.payload)) return static_cast<float>(*d);
+    if (auto* x = ir::get_if<SoftFloat>(&v.payload))
         return float_of_bits(static_cast<std::uint32_t>(
             soft_to_ieee(*x, ::target::FloatFormat::IEEESingle)));
     return 0.0f;
@@ -120,11 +120,11 @@ float float_as_float(const Value& v) {
 // A floating payload in soft format `f`: exact when `f` is wider,
 // correctly rounded otherwise.
 SoftFloat float_as_soft(const Value& v, ::target::FloatFormat f) {
-    if (auto* x = std::get_if<SoftFloat>(&v.payload)) return soft_convert(*x, f);
-    if (auto* d = std::get_if<double>(&v.payload))
+    if (auto* x = ir::get_if<SoftFloat>(&v.payload)) return soft_convert(*x, f);
+    if (auto* d = ir::get_if<double>(&v.payload))
         return soft_from_ieee(f, double_bits(*d), soft_binary64_params(),
                               ::target::FloatFormat::IEEEDouble);
-    if (auto* fl = std::get_if<float>(&v.payload))
+    if (auto* fl = ir::get_if<float>(&v.payload))
         return soft_from_ieee(f, float_bits(*fl), soft_binary32_params(),
                               ::target::FloatFormat::IEEESingle);
     return soft_zero(f, false);
@@ -132,7 +132,7 @@ SoftFloat float_as_soft(const Value& v, ::target::FloatFormat f) {
 // [conv.fpint]/1 of a floating payload: truncated toward zero; false for
 // NaN / infinity / a truncation outside 128 bits of that signedness.
 bool float_trunc(const Value& v, bool sgn, Wide& out) {
-    if (auto* x = std::get_if<SoftFloat>(&v.payload))
+    if (auto* x = ir::get_if<SoftFloat>(&v.payload))
         return soft_to_wide(*x, sgn, out);
     return wide_from_double(float_as_double(v), sgn, out);
 }
@@ -184,9 +184,9 @@ bool to_bool(const Value& v) {
 
 Wide to_wide(const Value& v) {
     if (v.is_indeterminate()) indeterminate_use("its integer value");
-    if (auto* i = std::get_if<Wide>(&v.payload)) return *i;
-    if (auto* g = std::get_if<GuestAddr>(&v.payload)) return Wide::from_u64(g->addr);
-    if (auto* b = std::get_if<bool>(&v.payload)) return Wide::from_u64(*b ? 1 : 0);
+    if (auto* i = ir::get_if<Wide>(&v.payload)) return *i;
+    if (auto* g = ir::get_if<GuestAddr>(&v.payload)) return Wide::from_u64(g->addr);
+    if (auto* b = ir::get_if<bool>(&v.payload)) return Wide::from_u64(*b ? 1 : 0);
     if (holds_float(v)) {
         Wide w;
         if (float_trunc(v, /*sgn=*/true, w)) return w;
@@ -196,10 +196,10 @@ Wide to_wide(const Value& v) {
 
 std::int64_t to_int(const Value& v) {
     if (v.is_indeterminate()) indeterminate_use("its integer value");
-    if (auto* i = std::get_if<Wide>(&v.payload)) return i->low_i64();
-    if (auto* g = std::get_if<GuestAddr>(&v.payload))
+    if (auto* i = ir::get_if<Wide>(&v.payload)) return i->low_i64();
+    if (auto* g = ir::get_if<GuestAddr>(&v.payload))
         return static_cast<std::int64_t>(g->addr);
-    if (auto* b = std::get_if<bool>(&v.payload)) return *b ? 1 : 0;
+    if (auto* b = ir::get_if<bool>(&v.payload)) return *b ? 1 : 0;
     if (holds_float(v)) {
         Wide w;
         if (float_trunc(v, /*sgn=*/true, w) && w.fits_i64())
@@ -234,15 +234,15 @@ Value make_int_value(const ::target::TargetInfo& ti, TypePtr t, Wide v) {
 }
 
 bool float_payload_format(const Value& v, ::target::FloatFormat& fmt) {
-    if (std::holds_alternative<float>(v.payload)) {
+    if (ir::holds_alternative<float>(v.payload)) {
         fmt = ::target::FloatFormat::IEEESingle;
         return true;
     }
-    if (std::holds_alternative<double>(v.payload)) {
+    if (ir::holds_alternative<double>(v.payload)) {
         fmt = ::target::FloatFormat::IEEEDouble;
         return true;
     }
-    if (auto* x = std::get_if<SoftFloat>(&v.payload)) {
+    if (auto* x = ir::get_if<SoftFloat>(&v.payload)) {
         fmt = x->fmt;
         return true;
     }
@@ -351,14 +351,13 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
     if (!is_arith(to)) return false;
     const bool src_float = holds_float(v);
     const bool src_int = holds_int_or_bool(v);
-    Value* const* src_ptr = std::get_if<Value*>(&v.payload);
     out = Value{};
     out.type = to;
-    const GuestAddr* src_addr = std::get_if<GuestAddr>(&v.payload);
+    const GuestAddr* src_addr = ir::get_if<GuestAddr>(&v.payload);
     if (to->kind == TypeKind::Bool) {           // [conv.bool]
-        if (!src_float && !src_int && !src_ptr && !src_addr
-            && !std::holds_alternative<Function*>(v.payload)
-            && !std::holds_alternative<MemberPtr>(v.payload))
+        if (!src_float && !src_int && !src_addr
+            && !ir::holds_alternative<Function*>(v.payload)
+            && !ir::holds_alternative<MemberPtr>(v.payload))
             return false;
         out.payload = to_bool(v);
         return true;
@@ -431,17 +430,6 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
         out.payload = wide_wrap(src_w, dst.bits, dst.sgn);
         return true;
     }
-    if (src_ptr) {
-        // #724 — a pointer converted to an integer answers with its
-        // ADDRESS (the host `Value*` cell until #2048 / T7 gives the
-        // guest a target address space), so `(size_t)p == (size_t)q`
-        // exactly when `p == q`.
-        out.payload = wide_wrap(
-            Wide::from_u64(static_cast<std::uint64_t>(
-                reinterpret_cast<std::uintptr_t>(*src_ptr))),
-            dst.bits, dst.sgn);
-        return true;
-    }
     if (src_addr) {
         // #2300 T7a — a pointer into guest memory IS its target address
         // (design §6): deterministic, and of the target's width.
@@ -453,32 +441,6 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
     // reading; it converts to 0, as it always did.
     out.payload = Wide{};
     return true;
-}
-
-void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
-                      const char* what, const FailFn& fail) {
-    if (carrier.ptr_meta_id() == 0 || !p) return;   // #2048 fast path
-    const PtrMeta meta = ptr_meta_at(carrier.ptr_meta_id());
-    Value* base = meta.prov_base;
-    if (!base) return;
-    const std::size_t n = meta.prov_count;
-    // `std::less` rather than raw `<`: `p` is derived from `base` in
-    // every shape we stamp, but a cast could have moved it elsewhere
-    // and only `std::less` is a total order over unrelated pointers.
-    if (std::less<Value*>{}(p, base) || std::less<Value*>{}(base + n, p))
-        return;                                  // not inside its own block
-    const std::int64_t off = static_cast<std::int64_t>(p - base);
-    // Bound `idx` against the block instead of forming `off + idx`:
-    // the guest may hand us any int64 and the sum would overflow
-    // before the comparison could reject it.
-    if (idx < -off || idx > static_cast<std::int64_t>(n) - off) {
-        // Wraps on a hostile index; it only ever reaches the message.
-        const std::int64_t target = static_cast<std::int64_t>(
-            static_cast<std::uint64_t>(off) + static_cast<std::uint64_t>(idx));
-        fail(std::string(what) + ": index " + std::to_string(target)
-             + " is out of bounds for a block of " + std::to_string(n)
-             + " element" + (n == 1 ? "" : "s"));
-    }
 }
 
 // Byte size of what a pointer/reference type points at; -1 when it
@@ -497,57 +459,6 @@ std::int64_t ptr_elem_bytes(const ::target::Target& tg, TypePtr t) {
     if (pointee && pointee->kind == TypeKind::Reference)
         pointee = pointee->pointee;
     return type_byte_size(tg, pointee);
-}
-
-// `q = p ± k` — what the fresh `q` inherits from `p`.
-//
-// Issue #452 — `q` keeps `p`'s provenance, so the block stays
-// attributable however far the pointer is carried through the program.
-//
-// Issue #645 — `q` moves `k * sizeof(*p)` BYTES along the same complete
-// object, so the anchor shifts by that much. Without a known element
-// size we cannot say where `q` landed, and leaving the old offset in
-// place would be worse than saying nothing: `q` would claim to be at
-// `p`'s position and a later difference would report 0.
-//
-// #2048 — both in ONE `set_ptr_meta` (one intern: no intermediate
-// `{base, count, null}` record enters the never-freed table).
-static void carry_ptr(const ::target::Target& tg, Value& out,
-                      const Value& from, std::int64_t k) {
-    if (from.ptr_meta_id() == 0) return;   // nothing to carry
-    const PtrMeta meta = ptr_meta_at(from.ptr_meta_id());
-    const std::int64_t elem = ptr_elem_bytes(tg, from.type);
-    if (!meta.obj_root || elem <= 0) {     // stays unanchored
-        out.set_ptr_meta(meta.prov_base, meta.prov_count, nullptr, 0);
-        return;
-    }
-    out.set_ptr_meta(meta.prov_base, meta.prov_count, meta.obj_root,
-                     from.obj_off() + k * elem);
-}
-
-// Issue #645 — `p - q` in units of the pointee type.
-//
-// The raw host distance `(*lp) - (*rp)` counts interpreter CELLS, and
-// a cell is one scalar or one subobject whatever its width. That is
-// the right answer only when both pointers walk the same homogeneous
-// run of cells with a pointee type that is exactly one cell wide —
-// true for `&a[i] - &a[j]`, false the moment a `(char*)` (or any other
-// retyping) cast is involved, and meaningless across the members of a
-// struct. When both sides carry a byte anchor into the SAME complete
-// object we can answer in bytes and divide by the real element size,
-// which is what makes `(char*)&s.c - (char*)&s` equal 8 and agree with
-// `sizeof(S)`. Otherwise the cell distance stays as the fallback.
-static std::int64_t ptr_diff(const ::target::Target& tg, const Value& l,
-                             const Value& r) {
-    Value* const lp = *std::get_if<Value*>(&l.payload);
-    Value* const rp = *std::get_if<Value*>(&r.payload);
-    Value* const lroot = l.obj_root();
-    if (lroot && lroot == r.obj_root()) {
-        std::int64_t elem = ptr_elem_bytes(tg, l.type);
-        if (elem <= 0) elem = ptr_elem_bytes(tg, r.type);
-        if (elem > 0) return (l.obj_off() - r.obj_off()) / elem;
-    }
-    return lp - rp;
 }
 
 
@@ -726,8 +637,8 @@ bool fast_int_bin_op(const ::target::TargetInfo& ti, BinOp op, const Value& l,
     const TypePtr lt = peel_reference(lt_in);
     const TypePtr rt = peel_reference(rt_in);
     if (!plain_int(lt) || !plain_int(rt)) return false;
-    const Wide* lw = std::get_if<Wide>(&l.payload);
-    const Wide* rw = std::get_if<Wide>(&r.payload);
+    const Wide* lw = ir::get_if<Wide>(&l.payload);
+    const Wide* rw = ir::get_if<Wide>(&r.payload);
     if (!lw || !rw) return false;
     const ::target::IntKind lk = lt->int_.kind, rk = rt->int_.kind;
     const unsigned lbits = ti.int_rep(lk).width_bits, rbits = ti.int_rep(rk).width_bits;
@@ -947,13 +858,13 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
     // lowering converted them). The other operand of a mixed pair is the
     // null pointer constant.
     {
-        auto* lm = std::get_if<MemberPtr>(&l.payload);
-        auto* rm = std::get_if<MemberPtr>(&r.payload);
+        auto* lm = ir::get_if<MemberPtr>(&l.payload);
+        auto* rm = ir::get_if<MemberPtr>(&r.payload);
         if ((lm || rm) && (op == BinOp::Eq || op == BinOp::Ne)) {
             auto null_constant = [](const Value& v) {
-                if (std::holds_alternative<std::monostate>(v.payload)) return true;
-                auto* p = std::get_if<Value*>(&v.payload);
-                return p && !*p;
+                if (ir::holds_alternative<std::monostate>(v.payload)) return true;
+                auto* g = ir::get_if<GuestAddr>(&v.payload);
+                return g && g->is_null();
             };
             if ((!lm && !null_constant(l)) || (!rm && !null_constant(r)))
                 fail("internal: a member pointer compared with a value that is "
@@ -969,12 +880,12 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
     }
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
     {
-        auto* lfp = std::get_if<Function*>(&l.payload);
-        auto* rfp = std::get_if<Function*>(&r.payload);
-        auto* lvp = std::get_if<Value*>(&l.payload);
-        auto* rvp = std::get_if<Value*>(&r.payload);
-        const bool l_fp_or_null = lfp != nullptr || (lvp && *lvp == nullptr);
-        const bool r_fp_or_null = rfp != nullptr || (rvp && *rvp == nullptr);
+        auto* lfp = ir::get_if<Function*>(&l.payload);
+        auto* rfp = ir::get_if<Function*>(&r.payload);
+        auto* lvp = ir::get_if<GuestAddr>(&l.payload);
+        auto* rvp = ir::get_if<GuestAddr>(&r.payload);
+        const bool l_fp_or_null = lfp != nullptr || (lvp && lvp->is_null());
+        const bool r_fp_or_null = rfp != nullptr || (rvp && rvp->is_null());
         if ((lfp || rfp) && l_fp_or_null && r_fp_or_null
             && (op == BinOp::Eq || op == BinOp::Ne)) {
             Function* L = lfp ? *lfp : nullptr;
@@ -984,70 +895,13 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
             return out;
         }
     }
-    // Data-pointer arithmetic / comparison.
-    auto* lp = std::get_if<Value*>(&l.payload);
-    auto* rp = std::get_if<Value*>(&r.payload);
-    if (lp || rp) {
-        Value out; out.type = result_type;
-        // Issue #452 — the pointer ± integer forms are where a wild
-        // pointer is BORN, and the only place it can still be blamed on
-        // a block: once `p + 100` exists, the dereference site can no
-        // longer tell where it came from, and [expr.add]/4 makes the
-        // addition itself the undefined step. Pointer difference and the
-        // comparisons below are left alone — they produce no pointer.
-        if (op == BinOp::Add) {
-            if (lp && !rp) {
-                const std::int64_t k = to_int(r);
-                check_ptr_bounds(l, *lp, k, "pointer arithmetic", fail);
-                out.payload = *lp + k; carry_ptr(tg, out, l, k); return out;
-            }
-            if (rp && !lp) {
-                const std::int64_t k = to_int(l);
-                check_ptr_bounds(r, *rp, k, "pointer arithmetic", fail);
-                out.payload = *rp + k; carry_ptr(tg, out, r, k); return out;
-            }
-            fail("cannot add two pointers"); return out;
-        }
-        if (op == BinOp::Sub) {
-            if (lp && rp) {
-                // The difference is a `ptrdiff_t` ([expr.add]/5), the
-                // result type lowering stamped.
-                const Wide d = Wide::from_i64(ptr_diff(tg, l, r));
-                if (result_type && result_type->kind == TypeKind::Int)
-                    return make_int_value(ti, result_type, d);
-                out.payload = d; return out;
-            }
-            if (lp && !rp) {
-                const std::int64_t k = to_int(r);
-                // Negate through uint64: `p - INT64_MIN` would overflow
-                // the negation itself.
-                const std::int64_t step = static_cast<std::int64_t>(
-                    0u - static_cast<std::uint64_t>(k));
-                check_ptr_bounds(l, *lp, step, "pointer arithmetic", fail);
-                out.payload = *lp - k; carry_ptr(tg, out, l, step); return out;
-            }
-            fail("invalid pointer subtraction"); return out;
-        }
-        if (lp && rp) {
-            Value* L = *lp; Value* R = *rp;
-            switch (op) {
-                case BinOp::Eq: out.payload = (L == R); return out;
-                case BinOp::Ne: out.payload = (L != R); return out;
-                case BinOp::Lt: out.payload = std::less<Value*>{}(L, R); return out;
-                case BinOp::Le: out.payload = !std::less<Value*>{}(R, L); return out;
-                case BinOp::Gt: out.payload = std::less<Value*>{}(R, L); return out;
-                case BinOp::Ge: out.payload = !std::less<Value*>{}(L, R); return out;
-                default: break;
-            }
-        }
-        if ((lp && !rp) || (!lp && rp)) {
-            Value* L = lp ? *lp : nullptr;
-            Value* R = rp ? *rp : nullptr;
-            if (op == BinOp::Eq) { out.payload = (L == R); return out; }
-            if (op == BinOp::Ne) { out.payload = (L != R); return out; }
-        }
-        fail("unsupported pointer binary op"); return out;
-    }
+    // A data pointer is an address in guest memory: its arithmetic and
+    // comparisons are the executor's (`gptr_bin_op`, which owns the
+    // allocation the address belongs to).
+    if (ir::holds_alternative<GuestAddr>(l.payload)
+        || ir::holds_alternative<GuestAddr>(r.payload))
+        fail("internal: a data-pointer operand reached the arithmetic core"
+             " (#2300 T7e)");
     Value out; out.type = result_type;
     // The operands' static types (#2325): the operand NODES' types, the
     // values' own only where the caller had no node.
@@ -1220,7 +1074,7 @@ Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
             // A soft payload is negated in its own format — exact, and
             // it keeps any excess precision an evaluation method left
             // in a `double` (#2300 T5).
-            if (auto* x = std::get_if<SoftFloat>(&operand.payload)) {
+            if (auto* x = ir::get_if<SoftFloat>(&operand.payload)) {
                 v.payload = soft_neg(*x);
                 return v;
             }
@@ -1245,10 +1099,10 @@ Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
                     v.payload = -operand_as_double(ti, operand, nullptr);
                     return v;
                 }
-                if (auto* f = std::get_if<float>(&operand.payload)) {
+                if (auto* f = ir::get_if<float>(&operand.payload)) {
                     v.payload = -*f; return v;
                 }
-                if (auto* x = std::get_if<SoftFloat>(&operand.payload)) {
+                if (auto* x = ir::get_if<SoftFloat>(&operand.payload)) {
                     v.payload = soft_neg(*x); return v;
                 }
                 v.payload = -float_as_double(operand);
@@ -1299,7 +1153,7 @@ bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
     // `info` class's one member out of its image (#2300 T7e stage 2).
     std::int64_t id = -1;
     bool have_id = false;
-    if (auto* i = std::get_if<Wide>(&args[0].payload)) {
+    if (auto* i = ir::get_if<Wide>(&args[0].payload)) {
         id = i->low_i64(); have_id = true;
     }
     if (!have_id || id < 0) return false;

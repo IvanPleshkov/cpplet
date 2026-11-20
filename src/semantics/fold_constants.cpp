@@ -2663,10 +2663,10 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
 NodePtr value_to_literal(const ir::Value& v, const Node& src, const target::TargetInfo& ti) {
     // #2300 T5 — an integer register value is a `Wide`; a literal
     // carries the low 64 bits, the widest a literal's `int_value` holds.
-    if (auto* i = std::get_if<ir::Wide>(&v.payload)) {
+    if (auto* i = ir::get_if<ir::Wide>(&v.payload)) {
         return make_int_lit(ti, i->low_i64(), src);
     }
-    if (auto* b = std::get_if<bool>(&v.payload)) {
+    if (auto* b = ir::get_if<bool>(&v.payload)) {
         return make_bool_lit(*b, src);
     }
     return nullptr;

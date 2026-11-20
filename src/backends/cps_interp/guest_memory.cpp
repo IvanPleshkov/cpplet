@@ -105,19 +105,19 @@ void GuestMemory::encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
                                     const Value& v, const FailFn& fail) {
     const ::target::MemberKind kind = member_kind_of(t);
     MemberPtr m;
-    if (const MemberPtr* pm = std::get_if<MemberPtr>(&v.payload)) {
+    if (const MemberPtr* pm = ir::get_if<MemberPtr>(&v.payload)) {
         m = *pm;
-    } else if (Function* const* f = std::get_if<Function*>(&v.payload);
+    } else if (Function* const* f = ir::get_if<Function*>(&v.payload);
                f && kind == ::target::MemberKind::Function) {
         if (*f && !member_function_ptr(*f, m))
             fail("internal: virtual member function `" + std::string((*f)->name)
                  + "` has no slot in its class's vtable layout (#2300 T7d-1)");
-    } else if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload);
+    } else if (const GuestAddr* g = ir::get_if<GuestAddr>(&v.payload);
                g && kind == ::target::MemberKind::Function) {
         m = MemberPtr{0, g->addr};
-    } else if (std::holds_alternative<std::monostate>(v.payload)
-               || (std::holds_alternative<Value*>(v.payload)
-                   && !std::get<Value*>(v.payload))) {
+    } else if (ir::holds_alternative<std::monostate>(v.payload)
+               || (ir::holds_alternative<GuestAddr>(v.payload)
+                   && ir::get<GuestAddr>(v.payload).is_null())) {
         // the null pointer constant
     } else {
         fail("internal: a store of pointer-to-member type holds no member "
@@ -333,7 +333,7 @@ bool GuestMemory::load_scalar_fast(TypePtr t, GuestAddr at, Value& out) {
         out.type = t;
         out.clear_meta();
         if (lo == 0) {
-            out.payload = static_cast<Value*>(nullptr);
+            out.payload = GuestAddr{};
         } else {
             GuestAddr g;
             g.addr = lo;
@@ -360,11 +360,8 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
     // needs its wrap — the general path's).
     const GuestAddr* pg = nullptr;
     if (addr) {
-        pg = std::get_if<GuestAddr>(&v.payload);
-        if (!pg) {
-            Value* const* cp = std::get_if<Value*>(&v.payload);
-            if (!cp || *cp) return false;
-        }
+        pg = ir::get_if<GuestAddr>(&v.payload);
+        if (!pg) return false;
     }
     const ScalarDesc& d = desc(t);
     mem::Block* b = space_.live_block_of(at.prov);
@@ -379,7 +376,7 @@ bool GuestMemory::store_scalar_fast(TypePtr t, GuestAddr at, const Value& v) {
     } else if (addr) {
         lo = pg ? pg->addr : 0;
     } else {
-        const Wide* w = std::get_if<Wide>(&v.payload);
+        const Wide* w = ir::get_if<Wide>(&v.payload);
         if (!w) return false;
         lo = w->lo;
         hi = w->hi;
@@ -489,7 +486,7 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
                 return v;
             }
             if (lo == 0) {
-                v.payload = static_cast<Value*>(nullptr);
+                v.payload = GuestAddr{};
                 return v;
             }
             GuestAddr g;
@@ -539,7 +536,7 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
             return;
         case TypeKind::Int: {
             Wide w;
-            if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload))
+            if (const GuestAddr* g = ir::get_if<GuestAddr>(&v.payload))
                 w = Wide::from_u64(g->addr);
             else
                 w = to_wide(v);
@@ -561,27 +558,27 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
             }
             switch (f) {
                 case ::target::FloatFormat::IEEESingle: {
-                    const float x = std::get<float>(cv.payload);
+                    const float x = ir::get<float>(cv.payload);
                     std::uint32_t bits = 0;
                     std::memcpy(&bits, &x, sizeof bits);
                     write_uint(b, off, vb, bits, 0);
                     break;
                 }
                 case ::target::FloatFormat::IEEEDouble: {
-                    const double x = std::get<double>(cv.payload);
+                    const double x = ir::get<double>(cv.payload);
                     std::uint64_t bits = 0;
                     std::memcpy(&bits, &x, sizeof bits);
                     write_uint(b, off, vb, bits, 0);
                     break;
                 }
                 case ::target::FloatFormat::X87DoubleExtended: {
-                    const SoftFloat x = std::get<SoftFloat>(cv.payload);
+                    const SoftFloat x = ir::get<SoftFloat>(cv.payload);
                     write_uint(b, off, vb, x.sig, x.se);
                     break;
                 }
                 case ::target::FloatFormat::IEEEHalf:
                 case ::target::FloatFormat::BFloat16: {
-                    const SoftFloat x = std::get<SoftFloat>(cv.payload);
+                    const SoftFloat x = ir::get<SoftFloat>(cv.payload);
                     write_uint(b, off, vb, soft_ieee_bits(x, soft_params(f)), 0);
                     break;
                 }
@@ -598,18 +595,12 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
         case TypeKind::Reference:   // #2300 T7c-2c — a reference member
         case TypeKind::Pointer: {
             std::uint64_t addr = 0, rec = 0;
-            if (const GuestAddr* g = std::get_if<GuestAddr>(&v.payload)) {
+            if (const GuestAddr* g = ir::get_if<GuestAddr>(&v.payload)) {
                 addr = g->addr;
                 rec = g->prov;
-            } else if (Function* const* fp = std::get_if<Function*>(&v.payload)) {
+            } else if (Function* const* fp = ir::get_if<Function*>(&v.payload)) {
                 addr = *fp ? code_address(*fp) : 0;
-            } else if (Value* const* cp = std::get_if<Value*>(&v.payload)) {
-                // A `Value*` payload is the null pointer only: no object is a
-                // host cell since #2300 T7d-4.
-                if (*cp)
-                    fail("internal: a pointer to a host cell stored into bytes"
-                         " (no object is a host cell since #2300 T7d-4)");
-            } else if (const Wide* w = std::get_if<Wide>(&v.payload)) {
+            } else if (const Wide* w = ir::get_if<Wide>(&v.payload)) {
                 addr = w->lo;
             }
             // The address in the pointer's own width (an exposed integer

@@ -6,36 +6,24 @@
 
 // #2300 T7a — the executor's own byte copy (docs/design/interp-byte-heap.md
 // §1.2): it copies the bytes together with their init bits and pointer
-// provenance (memmove semantics, so an overlap is fine) — an object it
-// still holds as host cells through that object's byte image — and
-// returns true. The character loops below run only where no executor
-// intercepts the call (a host compiler's syntax check of these headers).
-// Likewise `__cpplet_memset`.
-extern "C" bool __cpplet_memmove(void* dest, const void* src, decltype(sizeof 0) count);
-extern "C" bool __cpplet_memset(void* dest, int ch, decltype(sizeof 0) count);
+// provenance (memmove semantics, so an overlap is fine), and traps a
+// null or dangling operand or a range leaving its allocation. Likewise
+// `__cpplet_memset`. Every object is bytes (#2300 T7e), so there is no
+// other path: the character-loop fallbacks are gone.
+extern "C" void __cpplet_memmove(void* dest, const void* src, decltype(sizeof 0) count);
+extern "C" void __cpplet_memset(void* dest, int ch, decltype(sizeof 0) count);
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/string/byte/memcpy
 inline void* memcpy(void* dest, const void* src, size_t count) {
-    if (__cpplet_memmove(dest, src, count)) return dest;
-    char* d = (char*)dest;
-    const char* s = (const char*)src;
-    for (size_t i = 0; i < count; ++i) d[i] = s[i];
+    __cpplet_memmove(dest, src, count);
     return dest;
 }
 // https://en.cppreference.com/w/cpp/string/byte/memmove
-// Standard guarantees correctness when ranges overlap; choose direction
-// based on relative pointer ordering, like the canonical libc impl.
+// The executor's copy handles overlapping ranges.
 inline void* memmove(void* dest, const void* src, size_t count) {
-    if (__cpplet_memmove(dest, src, count)) return dest;
-    char* d = (char*)dest;
-    const char* s = (const char*)src;
-    if (d < s) {
-        for (size_t i = 0; i < count; ++i) d[i] = s[i];
-    } else if (s < d) {
-        for (size_t i = count; i > 0; --i) d[i - 1] = s[i - 1];
-    }
+    __cpplet_memmove(dest, src, count);
     return dest;
 }
 // https://en.cppreference.com/w/cpp/string/byte/strcpy
@@ -293,10 +281,7 @@ inline int memcmp(const void* lhs, const void* rhs, size_t count) {
 }
 // https://en.cppreference.com/w/cpp/string/byte/memset
 inline void* memset(void* dest, int ch, size_t count) {
-    if (__cpplet_memset(dest, ch, count)) return dest;
-    char* d = (char*)dest;
-    char v = (char)ch;
-    for (size_t i = 0; i < count; ++i) d[i] = v;
+    __cpplet_memset(dest, ch, count);
     return dest;
 }
 
