@@ -1,0 +1,2 @@
+--execute
+tests/unit/driver/null_object_member_fn_ptr_call_traps.in

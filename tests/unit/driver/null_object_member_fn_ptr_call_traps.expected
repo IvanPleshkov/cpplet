@@ -1,0 +1,2 @@
+cpplet: cps-interp: null pointer deref (a call through a pointer to member function on a null object pointer) (near 13:12)
+  #0 main called from <entry>

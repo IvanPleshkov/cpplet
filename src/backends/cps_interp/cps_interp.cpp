@@ -8324,10 +8324,14 @@ private:
                 // #2300 T7c-2a — `this` of a call through a pointer to
                 // member function is the object's address plus the
                 // pointer's adjustment (Itanium `adj`: the base subobject
-                // the function's class is, [conv.mem]/2). A host-cell
-                // object keeps its pointer: the cell's lazy base remap
-                // finds the subobject (cells, until T7c-2c / T7d).
-                if (auto* g = ir::get_if<GuestAddr>(&reg_.payload); g && !g->is_null()) {
+                // the function's class is, [conv.mem]/2). #2300 T7e — a
+                // null object (`p->*pf` with a null `p`) is undefined
+                // ([expr.mptr.oper]/4: the object has no member at all)
+                // and traps as a member call through it does.
+                if (auto* g = ir::get_if<GuestAddr>(&reg_.payload)) {
+                    if (g->is_null())
+                        boom("null pointer deref (a call through a pointer to "
+                             "member function on a null object pointer)");
                     GuestAddr a = *g;
                     gmem().check_arith(a, pm->delta, 1,
                                        "member function pointer adjustment",

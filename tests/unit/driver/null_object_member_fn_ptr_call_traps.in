@@ -1,0 +1,14 @@
+// #2300 T7e — `(p->*pf)()` with a null `p` is undefined ([expr.mptr.oper]/4:
+// a null pointer points to no object, so it has no member to call) and must
+// trap as `p->g()` does. Before T7e it ran `g` with an unadjusted `this`
+// and returned 7. The pointer names a member of the SECOND base, so the
+// call would adjust `this` (by the offset of B in D) if the null were
+// not caught.
+struct A { int x = 1; };
+struct B { int y = 2; int g() { return 7; } };
+struct D : A, B {};
+int main() {
+    int (D::*pm)() = &B::g;
+    D* p = nullptr;
+    return (p->*pm)();
+}
