@@ -531,8 +531,16 @@ is checked. During T7a–T7d it keeps working for the objects that are still
 cells (classes). T7e deletes the cell heap, and with it the knob; its
 tests (tests/unit/tree_interp/*ownership*, std/string/*ownership*, … — ten
 files set it) keep their assertions, which then hold without it.
+**Deleted in T7e stage 3**: a use after free is a trap by default (the
+block is released; its provenance answers no access).
 
 ### 1.11 What is left of the cell model: registers (until T7e)
+
+(**Since T7e stage 3 nothing is left**: a register value is a type word and
+a 16-byte payload — a scalar, a `GuestAddr` (the null data pointer is the
+null address), a `Function*`, a `MemberPtr` or an `ObjectImage` — and
+every object is bytes. The text below is the state before T7e, kept as
+the record of what T7e removed; §3 "T7e stage 1/2/3 as landed".)
 
 **Since T7d-4 (stage 2, 2026-11-19) no object is a host cell.** Every
 scalar object is bytes since T7b, every class object with a valid layout
@@ -5225,7 +5233,8 @@ they go once nothing can produce them. Four stages, each a full gate:
    `assign_in_place`, `place_cells` / `construct_in_place` /
    `PlacementPark`, `cells_of` — and the cell heap's lists stay until
    stage 3: they are the storage side, reached only through `Value*`.)
-3. **No `Value*`.** The null pointer is a null `GuestAddr` (address 0, no
+3. **No `Value*`** (landed: "T7e stage 3 as landed" below; `one_past`
+   stays). The null pointer is a null `GuestAddr` (address 0, no
    provenance); `Value*` leaves `ValuePayload`; `Place` loses its cell
    form (`slot`, `root`, `one_past`); the cell heap (`alloc_block`,
    `free_block`, `heap_*`, `block_extent`, `heap_array_count`) and a `new`
@@ -5480,6 +5489,150 @@ host-side list of members: a class or array value is an `ObjectImage`.
   same condition through the shared predicate (no Placeholder can move),
   so the ladder was not run.
 
+
+**T7e stage 3 as landed (2026-11-20, ee3a5338, after 77967dca for #2509, on 2aa42b0f).** No register
+value is a host pointer, and no object is anything but bytes.
+
+- *Census first* (`run/local/2300-t7e/census3_patch.py` on 2aa42b0f, a
+  probe build never landed; `census3.txt`): a hit counter at the head of
+  every path this stage deletes — `place_at`, `subobject_slot`,
+  `assign_in_place`, `place_cells`, `construct_in_place`,
+  `string_const_array`, `alloc_block`, `free_block` of a non-null block,
+  `ptr_val` of a non-null cell, `cells_of` of a list, `refuse_host_cell`
+  of a non-null `Value*`, `addr_of` of a cell place, each of the four
+  `reg_place_ = Place{cell…}` constructions, `place_of_ptr` of a non-null
+  `Value*` — plus a `census_ran` line per process, so a run that died
+  early cannot read as zero. Over the 4563 behavioural tests (unit
+  tree_interp, multi_input, program; every std test): 4561 ran, **every
+  probe read 0**. The two that did not run are `.skip` tests
+  (std/variant `converting_{ctor,assignment}_selects_alternative`, #2141)
+  that exhaust memory in compilation on the base as well.
+- *Deleted.* `Value*` from the payload (a null data pointer is the null
+  `GuestAddr`: address 0, no provenance; `GuestAddr::is_null`; a null
+  function pointer stays a null `Function*`); `ValueList` /
+  `ValueListBox`; the cell heap (`alloc_block`, `free_block`, `heap_*`,
+  `block_extent`, `heap_array_count`) and the string pools (a literal is
+  bytes in the literal region); `PtrMeta` / `prov_*` / `obj_*` and their
+  side table in ir.cpp; interp_ops' `Value*` arms (`check_ptr_bounds`,
+  `carry_ptr`, `ptr_diff` — a data-pointer operand reaching the
+  arithmetic core is now an internal error: `gptr_bin_op` owns it, and
+  `KBinComb` routes every `GuestAddr` operand there except a member
+  pointer compared with the null pointer constant, which is the core's
+  [expr.eq]/4 arm); `refuse_host_cell` and every arm it guarded
+  (`place_at`, the #642 class-assignment walk, `subobject_slot` /
+  `find_subobject_path`, `assign_in_place`, `place_cells`,
+  `construct_in_place` and `PlacementPark`, `cells_of`); `Place`'s cell
+  form (`slot`, `root`) and the inert lend machinery that only cell
+  places used; `CPPLET_HEAP_POISON` (CLAUDE.md's env-var paragraph,
+  docs/maps updated). std/cstring's `memcpy` / `memmove` / `memset` call
+  the executor's intrinsics, now `void`, with no character loop behind
+  them (`args.size() < 3` is an internal error). std/memory's `allocate`
+  already was `::operator new(n * sizeof(T))` raw storage (T7d-4), so it
+  did not change.
+- *Deviation from the plan:* `Place` keeps `one_past` — it was listed with
+  the cell form, but it is the #921 property of a BYTE place too (`a[N]`
+  names no element: a read, a store, an increment and a member access
+  through it trap; `&a[N]` is fine). Removing it with the cell form
+  silently made `a[N]` an element read past the end of the object (caught
+  by the corpus before landing).
+- *The register value: 24 bytes* (was 40). `ir::Value` is a type word plus
+  a 16-byte payload. The payload's discriminant (bits 0–3) and the
+  indeterminate flag (bit 4) live in the type word's low bits, free
+  because `ir::Type` is `alignas(32)` (assigning a misaligned type is an
+  internal error, and `alignof(Type) >= 32` is a static_assert). The
+  payload keeps `std::variant`'s interface as the executor used it
+  (`ir::get_if`, `ir::get`, `ir::holds_alternative`, `index()`,
+  one assignment overload per alternative) and reaches its owner by
+  `offsetof`, so `Value` is standard-layout (a static_assert). The
+  assignment is a set of plain overloads, with `operator=(const void*)`
+  deleted, so nothing converts: an `int` is ambiguous, and a `const
+  Function*` (which would otherwise become a `bool`) is refused, both
+  checked with g++. It is not a constrained member template, because
+  cpplet materialises a member template once per call site
+  (`instantiate_on_demand` -> `fold_variable_templates_in`, a walk of the
+  whole TU each time). Its own compilation of cps_interp.cpp took 80 s
+  instead of 21 s, and the first execute rung was killed after 60 minutes
+  still in compilation. `static_assert(sizeof(Value) <= 24)`
+  with its reason: the widest alternatives are 16 bytes by NATURE — a
+  128-bit integer, a guest address with its provenance, a member
+  pointer's two words — not by any ABI, so 24 holds whatever the host's
+  pointer width. Every alternative but `ObjectImage`'s box is trivially
+  copyable and destructible, so `reset` only clears the index. The first
+  cut also zeroed the 16 bytes in an out-of-line `reset`, and the
+  micro-loops then ran 0.4–1.9 % SLOWER than the base. cpplet itself runs
+  the layout pattern (`run/local/2300-t7e/s3/pl.cpp`, 42) and honours an
+  `alignas(32)` `new` (`al.cpp`, 42) — the self-interp rungs depend on it.
+- *Null audit.* Every `get_if<GuestAddr>` that adjusts or dereferences
+  was checked for the null address: a derived -> base conversion of a
+  null pointer stays null ([conv.ptr]/3 — `target_t7c_base_conversions`
+  caught it), and an indirect call through a null `GuestAddr` traps as
+  "indirect call through null fn-ptr". A call through a pointer to member
+  function on a null object (`(p->*pf)()`, [expr.mptr.oper]/4) now traps
+  "null pointer deref", as `p->g()` does (2842a5e5). The base ran it with
+  an unadjusted `this`, and so do g++ and clang with UBSan (7); the virtual
+  form already trapped. `value_truth`, `to_bool`, the comparisons and
+  `delete` / `free` of null read the null address.
+- *#2509, found by the overloads*: cpplet typed the built-in `!b` as the
+  promoted operand (`int`), so under cpplet `out.payload = !eq_;` (8
+  sites) ranked `bool` and `float` alike and took `operator=(const Wide&)`,
+  a Placeholder. The fix (77967dca, deduce.cpp's UnaryOp arm: `!` over an
+  arithmetic, pointer or member-pointer operand is `bool`) landed first,
+  with `logical_not_is_bool`. It was gated alone (unit 4321 / 0 / 11 plain
+  and STRICT, std STRICT 1054 / 0 / 4) and checked on the ladder, A/B with
+  the base and head binaries on this corpus: concrete 10 -> 1, 0 functions
+  gaining. The 9 sites that go are exactly these; the 1 left
+  (validate_member_access.cpp, `no conversion from int to Node`) predates
+  this work.
+- *Size*: src +737 / −2913, −2176 net (cps_interp.cpp −1819); std −15.
+- *Tests.* driver `null_object_member_fn_ptr_call_traps` (the trap above;
+  the pointer names a member of the second base, so the call would adjust
+  `this`), `t7e_null_pointer_forms` (every null form a valid program
+  makes and uses; g++ / clang -m64 42; base 42) and std
+  `cstring/t7e_intrinsic_returns` (the intrinsics return `dest`, a
+  backward overlapping memmove, zero counts; g++ / clang 42; base 42).
+- *Performance* (callgrind Ir, base 2aa42b0f -> head, same machine):
+  `bench_refs` 10.054 G -> 8.536 G (−15.1 %), `fib(20)` 348.2 M ->
+  294.6 M (−15.4 %), `vector<int>` 22.885 G -> 22.136 G (−3.3 %),
+  `bench_agg` 2.653 G -> 2.244 G (−15.4 %). Execute rung alone: 42, 1106 s, 3.85 GB; the base 2aa42b0f
+  in the same session took 1134 s, 3.96 GB (it read 965 s earlier in the
+  day: the machine's speed varies, so only same-session pairs compare).
+  In the guest, the tag bits cost an integer -> pointer cast at each type
+  read, which resolves by address (the "exposed" rule). That cost is not
+  visible in the rung's total.
+- *Gates* on the landed tree (`run/local/2300-t7e/s3h/`): self-test
+  green; unit `cpplet-test` 4322 / 0 / 11 plain and STRICT; `run-unit.sh`
+  4322 / 0 / 11 plain and STRICT; std STRICT 1055 / 0 / 4 (706 s at -j3);
+  execute rung 42 (above); ladder as under #2509. 2842a5e5 (the
+  null-object trap) was gated again (`s3i/`): self-test, unit 4323 / 0 /
+  11 through both runners plain and STRICT, std STRICT 1055 / 0 / 4. The
+  rung was not re-run on it, because cpplet never makes that call.
+- *Mutants* (`run/local/2300-t7e/mutants_s3.py`, `mutants_s3.txt`; a copy
+  of the tree; tests/unit/tree_interp and std/cstring STRICT, the
+  one-past and null-call ones again with tests/unit/driver). Killed:
+  S3-M1 a Value copy-assignment dropping the indeterminate bit (8
+  `t7c2b_ub_indeterminate_*_diagnosed`), S3-M2 the same in the copy
+  constructor (2 of them), S3-M3 assigning a type clearing the payload's
+  discriminant (2735), S3-M4 the null data pointer reading true (144),
+  S3-M5 a member pointer compared with `nullptr` routed as a data pointer
+  (6, `member_pointer_values`, `null_data_member_pointer_storage`, …),
+  S3-M6 a null derived pointer adjusted to its base
+  (`t7e_null_pointer_forms`, `target_t7c_base_conversions`), S3-M7 / M8
+  the one-past check disabled / the subscript not marking it (driver
+  `one_past_end_read_traps` — no tree_interp test can assert a trap),
+  S3-M11 the null-object member-function-pointer call running
+  (driver `null_object_member_fn_ptr_call_traps`), S3-M12 `memcpy`
+  returning its source (`t7e_intrinsic_returns`), S3-M13 #2509's arm
+  removed (`logical_not_is_bool`). Survived, both equivalent on what they
+  can reach: S3-M9, a zero count reaching the copy, which copies nothing
+  and only differs for a null or dangling pointer with a zero count (C
+  leaves that undefined; the guard accepts it). S3-M10, a null
+  `GuestAddr` looked up as code: a null function pointer is a null
+  `Function*`, and a forged zero address traps either way, with another
+  message. The re-run's first pass had a harness artifact, recorded in
+  `mutants_s3.txt`: make reused S3-M13's object file because the copy
+  kept the source's old mtime. The deleted `operator=(const void*)` is a
+  compile-time guard; g++ rejects an `int`, a `char`, a `const Function*`
+  and `nullptr`, and accepts `!b` and a `Function*`.
 
 ## 4. As landed: T7a (and T7b, §4.1)
 
