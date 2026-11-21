@@ -58,7 +58,7 @@
 // run, whatever the target: one identical to the default (absent golden ≡
 // empty, absent exit ≡ 0), one whose suffix is not a canonical non-default
 // triple, or one on a kind that takes no target FAILs its test. The bash
-// runners implement the same protocol (tests/lib/target.sh, TARGET=);
+// runners implement the same protocol (tests/lib/target.sh, CPPLET_TARGET=);
 // tests/run-harness-selftest.sh pins both.
 
 #include "driver/command_line.h"
@@ -75,6 +75,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -325,13 +326,52 @@ std::string dotted_name_problem(const TestSpec& spec) {
            " per-target files `<name>.<triple>.expected/.exit/.skip`";
 }
 
-int parse_exit(const std::string& text) { return std::atoi(text.c_str()); }  // decimal
+// An `.exit` file's value: decimal digits alone, surrounding whitespace
+// trimmed (`042` is 42), at most 255 — the rule of tests/lib/target.sh's
+// `exit_value_of`. Anything else (empty, `4 2`, `+42`, `42 # why`) is -1,
+// and `override_problems` FAILs the test before it is graded.
+int parse_exit(const std::string& text) {
+    std::size_t b = 0, e = text.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(text[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(text[e - 1]))) --e;
+    if (b == e || e - b > 3) return -1;
+    int v = 0;
+    for (std::size_t i = b; i < e; ++i) {
+        if (text[i] < '0' || text[i] > '9') return -1;
+        v = v * 10 + (text[i] - '0');
+    }
+    return v <= 255 ? v : -1;
+}
+
+// The `.exit` files of a test that hold no exit status: its default one and
+// every `<name>.<suffix>.exit` override (the same files tests/lib/target.sh
+// checks).
+void malformed_exit_problems(const TestSpec& spec, std::vector<std::string>& out) {
+    const fs::path def = fs::path(spec.input).replace_extension(".exit");
+    std::vector<fs::path> files;
+    if (file_exists(def)) files.push_back(def);
+    const std::string stem = fs::path(spec.input).stem().string();
+    const fs::path dir = spec.input.parent_path();
+    const DirIndex& idx = dir_index(dir);
+    if (auto it = idx.by_stem.find(stem); it != idx.by_stem.end())
+        for (const std::string& name : it->second)
+            if (fs::path(name).extension() == ".exit") files.push_back(dir / name);
+    for (const fs::path& f : files) {
+        const std::string text = read_file(f);
+        if (parse_exit(text) >= 0) continue;
+        std::string shown = text.substr(0, 40);
+        for (char& c : shown) if (c == '\n') c = ' ';
+        out.push_back("malformed exit file " + f.string() + ": '" + shown
+                      + "' — an exit status is decimal digits alone (0..255)");
+    }
+}
 
 // Every problem with the test's per-target files, checked on every run
 // whatever the target (the protocol in the header comment). Empty = clean.
 std::vector<std::string> override_problems(const TestSpec& spec) {
     std::vector<std::string> out;
     if (std::string d = dotted_name_problem(spec); !d.empty()) out.push_back(d);
+    malformed_exit_problems(spec, out);
     const std::string stem = fs::path(spec.input).stem().string();
     const fs::path dir = spec.input.parent_path();
     const DirIndex& idx = dir_index(dir);
@@ -379,7 +419,9 @@ std::vector<std::string> override_problems(const TestSpec& spec) {
                 continue;
             }
             const int d = file_exists(def) ? parse_exit(read_file(def)) : 0;
-            if (parse_exit(read_file(f)) == d)
+            const int o = parse_exit(read_file(f));
+            if (o < 0) continue;   // malformed: reported above
+            if (o == d)
                 out.push_back("stale override " + f.string()
                               + ": identical to the default exit code ("
                               + std::to_string(d) + ")");
@@ -901,7 +943,7 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
     } else {
         int expected_exit = 0;
         if (file_exists(exit_path))
-            expected_exit = std::atoi(read_file(exit_path).c_str());
+            expected_exit = parse_exit(read_file(exit_path));
 
         if (file_exists(expected_path)) {
             const std::string expected = read_file(expected_path);
@@ -994,7 +1036,7 @@ int bless(const TestSpec& spec, const RunResult& r) {
             std::cout << "blessed " << expected_path.string() << '\n';
         }
         if (!spec.is_dump) {
-            const int d = file_exists(def_exit) ? std::atoi(read_file(def_exit).c_str()) : 0;
+            const int d = file_exists(def_exit) ? parse_exit(read_file(def_exit)) : 0;
             if (r.exit_code == d) {
                 if (file_exists(exit_path)) {
                     fs::remove(exit_path);
@@ -1119,7 +1161,7 @@ int main(int argc, char** argv) {
     std::string query;
     std::string suite_dir;
     std::string list_file;
-    bool do_bless = false, do_cmd = false;
+    bool do_bless = false, do_cmd = false, do_force = false;
     int jobs = 0;
     std::string target_spelled;
 
@@ -1127,6 +1169,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--bless") do_bless = true;
         else if (a == "--cmd") do_cmd = true;
+        else if (a == "--force") do_force = true;
         else if (a == "--suite" && i + 1 < argc) suite_dir = argv[++i];
         else if (a.rfind("--suite=", 0) == 0) suite_dir = a.substr(8);
         else if (a == "--list" && i + 1 < argc) list_file = argv[++i];
@@ -1166,6 +1209,8 @@ int main(int argc, char** argv) {
             "  --target=T  run for target T (its <name>.<T>.expected/.exit\n"
             "            overrides; not the driver/build/rule_probe kinds)\n"
             "  --bless   overwrite .expected/.exit from the actual run\n"
+            "  --force   run a parked test (`.skip`, or the target's\n"
+            "            `<name>.<T>.skip`) anyway (FORCE=1 does the same)\n"
             "  --cmd     print the command the test would run\n"
             "  -j N      concurrent tests (default: online CPUs)\n"
             "\n"
@@ -1178,11 +1223,20 @@ int main(int argc, char** argv) {
         const target::Target* t = target::lookup(target_spelled);
         if (!t) die("--target=" + target_spelled + ": cpplet knows no such target");
         g_target = t->info.triple;
+        // The default target is a default run: its files are the default
+        // ones (an override naming it is refused as broken), and `--bless`
+        // writes them — tests/lib/target.sh does the same.
+        if (g_target == g_default_triple) g_target.clear();
+    }
+    if (const char* f = std::getenv("FORCE")) {
+        const std::string fv = f;
+        if (fv == "1") do_force = true;
+        else if (fv != "0" && !fv.empty()) die("FORCE=" + fv + ": 0 or 1");
     }
 
     const bool suite_mode = !suite_dir.empty() || !list_file.empty();
-    if (suite_mode && (do_bless || do_cmd))
-        die("--bless and --cmd take a single test, not --suite/--list");
+    if (suite_mode && (do_bless || do_cmd || do_force))
+        die("--bless, --cmd and --force take a single test, not --suite/--list");
 
     int timeout_seconds = suite_mode ? 60 : 20;
     if (const char* t = std::getenv("TIMEOUT")) {
@@ -1195,9 +1249,15 @@ int main(int argc, char** argv) {
     if (!suite_mode) {
         const fs::path input = resolve_test(query);
         const TestSpec spec = build_spec(input);
-        if (!spec.spec_error.empty()) die(spec.spec_error + " for " + input.string());
+        if (!spec.spec_error.empty()) {
+            // A verdict, as in a suite (an unmapped kind is the #293 shape;
+            // a parked test there FAILs too: the kind is checked first).
+            if (do_cmd) die(spec.spec_error + " for " + input.string());
+            return grade(spec, RunResult{}, timeout_seconds, std::cout)
+                           == Grade::Pass ? 0 : 1;
+        }
         std::string reason;
-        if (skipped(spec, reason)) {
+        if (!do_force && skipped(spec, reason)) {
             const std::vector<std::string> problems = override_problems(spec);
             if (!problems.empty()) {
                 std::cout << "FAIL " << input.string() << '\n';

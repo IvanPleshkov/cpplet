@@ -1,0 +1,3 @@
+// run-std.sh fixture: an i386 `.exit` override identical to the default
+// (absent = 0) is stale: FAIL on every run.
+int main() { return 0; }

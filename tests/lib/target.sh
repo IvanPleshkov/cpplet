@@ -1,17 +1,23 @@
-# Per-target test runs for the bash runners (#2300 T7e stage 4): TARGET=<triple>
+# Per-target test runs for the bash runners (#2300 T7e stage 4): CPPLET_TARGET=<triple>
 # and the `<name>.<triple>.expected` / `.exit` / `.skip` files. The linked
 # harness (tools/cpplet-test.cpp, `--target=`) implements the same protocol;
 # tests/run-harness-selftest.sh pins both.
 #
-#   TARGET=<triple> tests/run-unit.sh | run-std.sh | run-one.sh
+#   CPPLET_TARGET=<triple> tests/run-unit.sh | run-std.sh | run-one.sh
+#
+# (Not `TARGET`: that name is the generic one of make files and cross
+# toolchains, and a value left in the environment would silently turn
+# every default run into a target run.)
 #
 # The protocol:
-#   * TARGET names a target (an alias is fine); the runner canonicalises it
-#     through cpplet itself (`--dump-target`'s first line), so the harness
-#     never spells the registry. An unknown triple stops the runner (exit 2).
+#   * CPPLET_TARGET names a target (an alias is fine); the runner
+#     canonicalises it through cpplet itself (`--dump-target`'s first line),
+#     so the harness never spells the registry. An unknown triple stops the
+#     runner (exit 2). The DEFAULT triple (or an alias of it) is a default
+#     run: no flag, no overrides, and `--bless` writes the default files.
 #   * `--target=<canonical>` is prepended to EVERY cpplet invocation of a
 #     test, except the kinds whose `.args` is the whole invocation (`driver/`,
-#     `build/`) and `rule_probe/` (not cpplet). Unset TARGET changes nothing.
+#     `build/`) and `rule_probe/` (not cpplet). Unset, nothing changes.
 #   * A test may carry, for a NON-default canonical triple,
 #     `<name>.<triple>.expected` and (behavioural kinds) `<name>.<triple>.exit`
 #     — under that target they replace the default golden / exit code; each
@@ -27,7 +33,10 @@
 #     all broken.
 #   * A test name may not contain '.': it would read as `<name>.<triple>`.
 #     A file `<a>.<b>.<ext>` beside a test `<a>.<b>.in` belongs to that test.
-#   * Exit codes in `.exit` files are read as DECIMAL (`042` is 42).
+#   * An `.exit` file (default or override) holds an exit status as
+#     decimal digits alone, surrounding whitespace aside (`042` is 42); 0..255.
+#     Anything else (empty, `4 2`, `+42`, `42 # why`) FAILs the test in every
+#     runner (`exit_value_of`; cpplet-test's `parse_exit` is the same rule).
 #
 # Sourced by the runners AFTER CPPLET is set; `target_init` must run once in
 # the parent (it exports what the xargs workers need).
@@ -51,11 +60,14 @@ target_init() {
         exit 2
     }
     TARGET_CANON=""
-    if [[ -n "${TARGET:-}" ]]; then
-        TARGET_CANON="$(target_canonical "${TARGET}")" || {
-            echo "TARGET=${TARGET}: cpplet knows no such target" >&2
+    if [[ -n "${CPPLET_TARGET:-}" ]]; then
+        TARGET_CANON="$(target_canonical "${CPPLET_TARGET}")" || {
+            echo "CPPLET_TARGET=${CPPLET_TARGET}: cpplet knows no such target" >&2
             exit 2
         }
+        # The default target is a default run (its files are the default
+        # ones; an override naming it is refused as broken).
+        [[ "${TARGET_CANON}" == "${DEFAULT_TRIPLE}" ]] && TARGET_CANON=""
     fi
     export DEFAULT_TRIPLE TARGET_CANON
 }
@@ -77,12 +89,18 @@ kind_is_dump() {
     esac
 }
 
-# An exit-code file's value, read as decimal ("042" is 42).
+# An exit-code file's value: decimal digits alone, surrounding whitespace
+# trimmed ("042" is 42), at most 255. Anything else prints nothing and
+# fails — `test_file_problems` reports it, so no runner ever grades
+# against a guess.
 exit_value_of() {
     local v
-    v="$(tr -d '[:space:]' < "$1")"
-    [[ "${v}" =~ ^-?[0-9]+$ ]] || { echo "${v}"; return; }
-    if [[ "${v}" == -* ]]; then echo "-$((10#${v#-}))"; else echo "$((10#${v}))"; fi
+    v="$(< "$1")"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    [[ "${v}" =~ ^[0-9]{1,3}$ ]] || return 1
+    (( 10#${v} <= 255 )) || return 1
+    echo "$((10#${v}))"
 }
 
 # The flag to prepend for a kind, as zero or one words on stdout.
@@ -116,9 +134,10 @@ target_skip_reason() {
     fi
 }
 
-# Every problem with a test's per-target files, one indented line each
-# (nothing when clean). $1 = input .in, $2 = kind.
-target_override_problems() {
+# Every problem with a test's own files — a malformed `.exit`, and the
+# per-target files — one indented line each (nothing when clean).
+# $1 = input .in, $2 = kind.
+test_file_problems() {
     local in="$1" kind="$2" base="${1%.in}" f ext suffix canon what stem
     stem="$(basename "${base}")"
     if [[ "${stem}" == *.* ]]; then
@@ -127,13 +146,20 @@ target_override_problems() {
     local saved_nullglob
     saved_nullglob="$(shopt -p nullglob)"
     shopt -s nullglob
+    for f in "${base}.exit" "${base}".*.exit; do
+        [[ -f "${f}" ]] || continue
+        [[ -f "${f%.exit}.in" && "${f}" != "${base}.exit" ]] && continue
+        exit_value_of "${f}" > /dev/null \
+            || echo "  malformed exit file ${f}: '$(head -c 40 "${f}" | tr '\n' ' ')' — an exit status is decimal digits alone (0..255)"
+    done
     for f in "${base}".*.expected "${base}".*.exit "${base}".*.skip; do
         ext="${f##*.}"
         suffix="${f#"${base}".}"
         suffix="${suffix%."${ext}"}"
-        # `<base>.<suffix>.<ext>` beside a test `<base>.<suffix>.in` is that
-        # test's own file.
-        [[ -n "${suffix}" && "${suffix}" != *.* && -f "${base}.${suffix}.in" ]] && continue
+        # `<owner>.<ext>` beside a test `<owner>.in` is that test's own
+        # file, however many dots `<owner>` has (cpplet-test's
+        # `dir_index` applies the same rule).
+        [[ -f "${f%."${ext}"}.in" ]] && continue
         what="override"
         [[ "${ext}" == "skip" ]] && what="per-target skip"
         if ! kind_takes_target "${kind}"; then
@@ -163,9 +189,10 @@ target_override_problems() {
                     echo "  override ${f}: a dump kind grades no exit code, so this override asserts nothing"
                     continue
                 fi
-                local def=0
+                local def=0 ov
                 [[ -f "${base}.exit" ]] && def="$(exit_value_of "${base}.exit")"
-                if [[ "$(exit_value_of "${f}")" == "${def}" ]]; then
+                ov="$(exit_value_of "${f}")" || continue   # malformed: above
+                if [[ "${ov}" == "${def}" ]]; then
                     echo "  stale override ${f}: identical to the default exit code (${def})"
                 fi
                 ;;

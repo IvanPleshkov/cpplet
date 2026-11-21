@@ -1,0 +1,3 @@
+// FAIL: an unmapped kind FAILs even when a `.skip` parks the test — the
+// kind is checked before the skip, in every runner.
+int main() { return 0; }

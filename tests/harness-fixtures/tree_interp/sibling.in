@@ -1,0 +1,3 @@
+// PASS: sibling.b.c.expected belongs to the (dotted, FAILing) test
+// sibling.b.c.in, however many dots its name has.
+int main() { return 0; }

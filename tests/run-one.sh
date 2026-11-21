@@ -5,6 +5,14 @@
 #   tests/run-one.sh <test>            run one test, print PASS/FAIL + diff
 #   tests/run-one.sh <test> --bless    overwrite .expected/.exit from actual
 #   tests/run-one.sh <test> --cmd      print the underlying cpplet command
+#   tests/run-one.sh <test> --force    run it even when a `.skip` (or the
+#                                      selected target's `<name>.<triple>.skip`)
+#                                      parks it — FORCE=1 does the same
+#
+# A parked test (`<name>.skip`, first line = the blocking issue) reports
+# SKIP and does not run, as in the suite runners; `--force` is how you run
+# it anyway to see whether its blocker is gone. Broken per-target files
+# and a malformed `.exit` still FAIL first.
 #
 # <test> is a path to a .in file (tests/unit/... or tests/std/...), or a
 # bare name — the script then searches tests/ for a unique "*<test>*.in"
@@ -13,10 +21,15 @@
 # Timeout: 20s per test by default; override with TIMEOUT=N (seconds).
 # A timed-out test FAILs with exit 124.
 #
-# Target: `TARGET=<triple>` runs the test for that target and grades it
+# Target: `CPPLET_TARGET=<triple>` runs the test for that target and grades it
 # against its `<name>.<triple>.expected` / `.exit` overrides when present;
 # `--bless` then writes those overrides (or removes one the run shows to be
-# identical to the default). Protocol: tests/lib/target.sh.
+# identical to the default), and refuses — as cpplet-test does — when the
+# target run executed nothing while the default run does (the driver's
+# refusal to execute for the target, above all). Liveness is read from
+# CPPLET_TRACE_CALLS's `[call]` lines, the one execution trace cpplet
+# prints. The default triple (or an alias) is an ordinary run and bless.
+# Protocol: tests/lib/target.sh.
 #
 # Semantics mirror run-unit.sh / run-std.sh exactly:
 #   unit dump kinds  — diff <name>.expected vs dump output (stdout+stderr);
@@ -40,16 +53,19 @@ source "${REPO_ROOT}/tests/lib/target.sh"
 
 die() { echo "run-one: $*" >&2; exit 2; }
 
-[[ $# -ge 1 ]] || die "usage: tests/run-one.sh <test> [--bless|--cmd]"
+[[ $# -ge 1 ]] || die "usage: tests/run-one.sh <test> [--bless|--cmd|--force]"
 [[ -x "${CPPLET}" ]] || die "cpplet binary not found at ${CPPLET}; run \`make\` first."
 target_init
 
 query="$1"; shift
 mode="run"
+force="${FORCE:-0}"
+[[ "${force}" == "0" || "${force}" == "1" ]] || die "FORCE=${force}: 0 or 1"
 for a in "$@"; do
     case "$a" in
         --bless) mode="bless" ;;
         --cmd)   mode="cmd" ;;
+        --force) force=1 ;;
         *) die "unknown option $a" ;;
     esac
 done
@@ -150,7 +166,12 @@ case "${suite}/${kind}" in
     unit/instantiations)              dump_flag="--dump-instantiations" ;;
     unit/instance_symbols)            dump_flag="--dump-instance-symbols" ;;
     unit/tree_ir)                     dump_flag="--dump-tree-ir" ;;
-    *) die "unknown test kind '${suite}/${kind}' for ${input}" ;;
+    *)
+        # A verdict, as the suite runners give it (#458) — a parked test in
+        # an unmapped directory included: the kind is checked first.
+        echo "FAIL ${input}"
+        echo "  unknown test kind '${kind}': no runner mapping for ${suite}/${kind}"
+        exit 1 ;;
 esac
 [[ -n "${dump_flag}" ]] && is_dump=1
 
@@ -183,13 +204,13 @@ fi
 # A broken per-target file FAILs before anything runs; then the `.skip`
 # rule, the same as the suite runners (and `<name>.<triple>.skip` for the
 # selected target).
-problems="$(target_override_problems "${input}" "${tkind}")"
+problems="$(test_file_problems "${input}" "${tkind}")"
 if [[ -n "${problems}" && "${mode}" == "run" ]]; then
     echo "${problems}"
     echo "FAIL ${input}"
     exit 1
 fi
-if [[ "${mode}" == "run" ]]; then
+if [[ "${mode}" == "run" && "${force}" == "0" ]]; then
     if [[ -f "${input%.in}.skip" ]]; then
         echo "SKIP ${input} ($(head -n 1 "${input%.in}.skip"))"
         exit 0
@@ -216,11 +237,27 @@ fi
 if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
     # Per-target bless: write an override only where the run differs from
     # the default golden / exit — an identical one is stale by definition.
-    # N3: never turn the driver's refusal to execute for this target into
-    # an override (the test would then PASS without running anything).
-    if [[ ${is_dump} -eq 0 ]] && grep -qF -- "${TARGET_EXECUTE_REFUSAL}" "${actual_file}"; then
-        echo "run-one: refusing to bless for ${TARGET_CANON} — the driver refuses to execute for this target; an override would pin the refusal." >&2
-        exit 2
+    # N3: never turn a target run that executed nothing into an override
+    # when the default run does execute — above all the driver's refusal
+    # to execute for this target (the test would then PASS without
+    # running anything). The same rule as cpplet-test's, which reads the
+    # interpreter's step counter; here liveness is a `[call]` line of
+    # CPPLET_TRACE_CALLS (stderr, a re-run that grades nothing).
+    if [[ ${is_dump} -eq 0 ]]; then
+        ran() { CPPLET_TRACE_CALLS=1 run_with_timeout "${TIMEOUT}" "$@" 2>&1 >/dev/null \
+                    | grep -q '^\[call\] '; }
+        refusal=0
+        grep -qF -- "${TARGET_EXECUTE_REFUSAL}" "${actual_file}" && refusal=1
+        if ! ran "${cmd[@]}"; then
+            def_cmd=()
+            for w in "${cmd[@]}"; do [[ "${w}" == "--target=${TARGET_CANON}" ]] || def_cmd+=("${w}"); done
+            if [[ ${refusal} -eq 1 ]] || ran "${def_cmd[@]}"; then
+                why=""
+                [[ ${refusal} -eq 1 ]] && why="; the driver refuses to execute for this target"
+                echo "run-one: refusing to bless for ${TARGET_CANON} — the default run executes the program and this run did not${why}: an override would pin the refusal." >&2
+                exit 2
+            fi
+        fi
     fi
     def_out="$(mktemp)"
     [[ -f "${default_expected}" ]] && cp "${default_expected}" "${def_out}"

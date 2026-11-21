@@ -23,7 +23,7 @@
 #   tests/run-harness-selftest.sh
 #
 # Since #2300 T7e stage 4 it also pins the per-target protocol of both
-# runners (TARGET= / --target=, tests/lib/target.sh): the flag reaches the
+# runners (CPPLET_TARGET= / --target=, tests/lib/target.sh): the flag reaches the
 # kinds that take a target and not `driver/`, a `<name>.<triple>.expected`
 # override decides the test under that target and is counted, and a broken
 # override (stale, an alias or the default triple, on a kind that takes no
@@ -34,9 +34,9 @@
 # cannot discover them.
 #
 set -u
-# The default-run invariants below must see a DEFAULT run: a TARGET left in
+# The default-run invariants below must see a DEFAULT run: a CPPLET_TARGET left in
 # the caller's environment would silently turn them into a target run.
-unset TARGET
+unset CPPLET_TARGET FORCE
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 cd "${REPO_ROOT}"
@@ -140,6 +140,26 @@ check_common_invariants() {
           "FAIL ${prefix}parser/exit_on_dump.in"
     check "the dump-kind exit failure explains itself" \
           "a dump kind grades no exit code"
+    # One strict `.exit` reader in every runner: decimal digits alone.
+    check "an .exit of \`4 2\` FAILs (no runner reads it as 42 or 4)" \
+          "FAIL ${prefix}tree_interp/exit_spaced.in"
+    check "an empty .exit FAILs" \
+          "FAIL ${prefix}tree_interp/exit_empty.in"
+    check "an .exit with a trailing comment FAILs" \
+          "FAIL ${prefix}tree_interp/exit_comment.in"
+    check "an .exit of \`+42\` FAILs" \
+          "FAIL ${prefix}tree_interp/exit_plus.in"
+    check "the malformed-exit failure explains itself" \
+          "an exit status is decimal digits alone"
+    # A file `<a>.<b>.<c>.<ext>` beside a test `<a>.<b>.<c>.in` is that
+    # test's, however many dots — in both runners.
+    check "a multi-dot sibling's files are not this test's overrides" \
+          "PASS ${prefix}tree_interp/sibling.in"
+    check "the multi-dot sibling itself FAILs (a dotted name)" \
+          "FAIL ${prefix}tree_interp/sibling.b.c.in"
+    # The kind is checked before the `.skip`.
+    check "a parked test in an unmapped kind FAILs, not SKIPs" \
+          "FAIL ${prefix}template/parked_unmapped.in"
     check "a per-target skip does not touch a default run" \
           "PASS ${prefix}tree_interp/target_skip.in"
     check "a per-target skip beside a .skip FAILs, though the test is skipped" \
@@ -158,12 +178,12 @@ check_common_invariants() {
     # The accounting itself: the skip counted on its own line, NOT folded
     # into `passed`.
     check "skips are counted apart from passes" \
-          "passed: 10, failed: 15, skipped: 1"
+          "passed: 11, failed: 21, skipped: 1"
 
     # A suite with failures must exit non-zero, or CI reads it as green.
     if [[ ${suite_exit} -eq 0 ]]; then
         echo "FAIL [${who}] a suite with failures exits non-zero"
-        echo "     ${who} exited 0 on a tree with 15 failing tests"
+        echo "     ${who} exited 0 on a tree with 21 failing tests"
         failures=$((failures + 1))
     else
         echo "ok   [${who}] a suite with failures exits non-zero"
@@ -223,8 +243,8 @@ bash_exit=$?
 check_common_invariants "bash" "${bash_out}" "${bash_exit}" ""
 
 echo
-bash_target_out="$(TARGET=i686-linux-gnu UNIT_DIR=${FIXTURES} tests/run-unit.sh 2>&1)"
-TARGET=no-such-target UNIT_DIR=${FIXTURES} tests/run-unit.sh > /dev/null 2>&1
+bash_target_out="$(CPPLET_TARGET=i686-linux-gnu UNIT_DIR=${FIXTURES} tests/run-unit.sh 2>&1)"
+CPPLET_TARGET=no-such-target UNIT_DIR=${FIXTURES} tests/run-unit.sh > /dev/null 2>&1
 check_target_invariants "bash" "${bash_target_out}" "" "$?"
 
 # ---------------------------------------------------------------------------
@@ -279,7 +299,7 @@ else
     dcheck "the liveness failure explains itself" \
            "executed NOTHING"
     dcheck "the liveness failure is counted, not swallowed" \
-           "passed: 9, failed: 16, skipped: 1"
+           "passed: 10, failed: 22, skipped: 1"
 
     if [[ ${dead_exit} -eq 0 ]]; then
         echo "FAIL [liveness] a dead run makes the suite exit non-zero"
@@ -305,27 +325,104 @@ xcheck() {
     fi
 }
 std_out="$(STD_DIR=${FIXTURES}/std tests/run-std.sh 2>&1)"
+std_exit=$?
 xcheck "run-std.sh: a default run passes the std fixture" "${std_out}" \
        "PASS hdr/target_refusal.in"
-std_out="$(TARGET=i686-linux-gnu STD_DIR=${FIXTURES}/std tests/run-std.sh 2>&1)"
+xcheck "run-std.sh: an .exit is read as decimal (\`042\` is 42)" "${std_out}" \
+       "PASS hdr/exit_decimal.in"
+xcheck "run-std.sh: a stale per-target override FAILs" "${std_out}" \
+       "FAIL hdr/stale_override.in"
+xcheck "run-std.sh: the stale override explains itself" "${std_out}" \
+       "stale override"
+xcheck "run-std.sh: a malformed .exit FAILs" "${std_out}" "FAIL hdr/bad_exit.in"
+xcheck "run-std.sh: a per-target skip does not touch a default run" "${std_out}" \
+       "PASS hdr/target_skip.in"
+xcheck "run-std.sh: the count" "${std_out}" "passed: 3, failed: 2"
+if [[ ${std_exit} -eq 0 ]]; then
+    echo "FAIL [one/std/bless] run-std.sh: failures make it exit non-zero"
+    failures=$((failures + 1))
+fi
+std_out="$(STD_DIR=${FIXTURES}/std/hdr tests/run-std.sh 2>&1)"
+xcheck "run-std.sh: STD_DIR may name one header directory" "${std_out}" \
+       "PASS exit_decimal.in"
+for empty in "${FIXTURES}/no-such-dir" "${FIXTURES}/std/hdr/no-such-dir"; do
+    std_out="$(STD_DIR=${empty} tests/run-std.sh 2>&1)"
+    rc=$?
+    if [[ ${rc} -eq 0 ]]; then
+        echo "FAIL [one/std/bless] run-std.sh: a run with no test FAILs (${empty}: exit 0)"
+        failures=$((failures + 1))
+    else
+        xcheck "run-std.sh: a run with no test FAILs" "${std_out}" "FAIL: no tests under"
+    fi
+    unit_out="$(UNIT_DIR=${empty} tests/run-unit.sh 2>&1)"
+    rc=$?
+    if [[ ${rc} -eq 0 ]]; then
+        echo "FAIL [one/std/bless] run-unit.sh: a run with no test FAILs (${empty}: exit 0)"
+        failures=$((failures + 1))
+    else
+        xcheck "run-unit.sh: a run with no test FAILs" "${unit_out}" "FAIL: no tests under"
+    fi
+    if [[ -x ./cpplet-test ]] && ./cpplet-test --suite "${empty}" > /dev/null 2>&1; then
+        echo "FAIL [one/std/bless] cpplet-test: a run with no test FAILs (${empty}: exit 0)"
+        failures=$((failures + 1))
+    fi
+done
+std_out="$(CPPLET_TARGET=i686-linux-gnu STD_DIR=${FIXTURES}/std tests/run-std.sh 2>&1)"
 xcheck "run-std.sh: the target reaches a std test, whose overrides decide it" \
        "${std_out}" "PASS hdr/target_refusal.in  [i386-unknown-linux-gnu override]"
 xcheck "run-std.sh: the override is counted" "${std_out}" \
        "target i386-unknown-linux-gnu: 1 passed against a per-target override"
+xcheck "run-std.sh: a per-target skip skips the test for its target" "${std_out}" \
+       "SKIP hdr/target_skip.in ([i386-unknown-linux-gnu] #2300 fixture"
 if [[ -x ./cpplet-test ]]; then
     std_out="$(./cpplet-test --target=i686-linux-gnu --suite ${FIXTURES}/std 2>/dev/null)"
     xcheck "cpplet-test: the target reaches a std test" "${std_out}" \
            "target_refusal.in  [i386-unknown-linux-gnu override]"
 fi
-one_out="$(TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/preprocessor/target_override.in 2>&1)"
+one_out="$(CPPLET_TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/preprocessor/target_override.in 2>&1)"
 xcheck "run-one.sh: the target and its override, marked" "${one_out}" \
        "PASS ${FIXTURES}/preprocessor/target_override.in  [i386-unknown-linux-gnu override]"
-one_out="$(TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/tree_interp/target_skip.in 2>&1)"
+one_out="$(CPPLET_TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/tree_interp/target_skip.in 2>&1)"
 xcheck "run-one.sh: a per-target skip" "${one_out}" \
        "SKIP ${FIXTURES}/tree_interp/target_skip.in ([i386-unknown-linux-gnu]"
-one_out="$(TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/tree_interp/target_exit_refusal.in 2>&1)"
+one_out="$(CPPLET_TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/tree_interp/target_exit_refusal.in 2>&1)"
 xcheck "run-one.sh: an .exit override under its target" "${one_out}" \
        "PASS ${FIXTURES}/tree_interp/target_exit_refusal.in  [i386-unknown-linux-gnu override]"
+one_out="$(tests/run-one.sh ${FIXTURES}/preprocessor/stale_override.in 2>&1)"
+xcheck "run-one.sh: a stale override FAILs" "${one_out}" \
+       "FAIL ${FIXTURES}/preprocessor/stale_override.in"
+xcheck "run-one.sh: the stale override explains itself" "${one_out}" "stale override"
+one_out="$(tests/run-one.sh ${FIXTURES}/tree_interp/exit_decimal.in 2>&1)"
+xcheck "run-one.sh: an .exit is read as decimal" "${one_out}" \
+       "PASS ${FIXTURES}/tree_interp/exit_decimal.in"
+one_out="$(tests/run-one.sh ${FIXTURES}/tree_interp/exit_spaced.in 2>&1)"
+xcheck "run-one.sh: a malformed .exit FAILs" "${one_out}" \
+       "FAIL ${FIXTURES}/tree_interp/exit_spaced.in"
+# The `.skip` rule in single-test mode, and the way past it (both runners).
+for runner in bash cpplet-test; do
+    [[ "${runner}" == cpplet-test && ! -x ./cpplet-test ]] && continue
+    one() {
+        if [[ "${runner}" == bash ]]; then tests/run-one.sh "$@" 2>&1
+        else ./cpplet-test "$@" 2>&1; fi
+    }
+    one_out="$(one ${FIXTURES}/tree_interp/parked.in)"
+    xcheck "${runner}: a parked test SKIPs in single-test mode" "${one_out}" \
+           "SKIP ${FIXTURES}/tree_interp/parked.in"
+    one_out="$(one ${FIXTURES}/tree_interp/parked.in --force)"
+    xcheck "${runner}: --force runs a parked test (it FAILs: exit 5)" "${one_out}" \
+           "exit: expected 0, got 5"
+    one_out="$(FORCE=1 one ${FIXTURES}/tree_interp/parked.in)"
+    xcheck "${runner}: FORCE=1 runs a parked test" "${one_out}" \
+           "exit: expected 0, got 5"
+    one_out="$(one ${FIXTURES}/template/parked_unmapped.in)"
+    rc=$?
+    xcheck "${runner}: a parked test in an unmapped kind FAILs in single-test mode" \
+           "${one_out}" "FAIL ${FIXTURES}/template/parked_unmapped.in"
+    if [[ ${rc} -ne 1 ]]; then
+        echo "FAIL [one/std/bless] ${runner}: that verdict exits 1, not ${rc}"
+        failures=$((failures + 1))
+    fi
+done
 
 # Per-target --bless, in a scratch copy (the fixtures must never change).
 bless_dir="$(mktemp -d)"
@@ -341,7 +438,7 @@ for runner in bash cpplet-test; do
     rm -f "${ov}" "${bless_dir}"/parser/same.i386-* "${bless_dir}"/tree_interp/ok.i386-*
     bless() {
         if [[ "${runner}" == bash ]]; then
-            TARGET=i686-linux-gnu tests/run-one.sh "$1" --bless 2>&1
+            CPPLET_TARGET=i686-linux-gnu tests/run-one.sh "$1" --bless 2>&1
         else
             ./cpplet-test --target=i686-linux-gnu --bless "$1" 2>&1
         fi
@@ -361,6 +458,16 @@ for runner in bash cpplet-test; do
         xcheck "${runner}: output equal to the default writes no override" "${out}" \
                "output matches the default golden — no i386-unknown-linux-gnu override"
     fi
+    # An override the run now shows to equal the default is removed.
+    echo "outdated" > "${bless_dir}/parser/same.i386-unknown-linux-gnu.expected"
+    out="$(bless "${bless_dir}/parser/same.in")"
+    if [[ -f "${bless_dir}/parser/same.i386-unknown-linux-gnu.expected" ]]; then
+        echo "FAIL [${runner} bless] an override now equal to the default is removed"
+        failures=$((failures + 1))
+    else
+        xcheck "${runner}: an override now equal to the default is removed" "${out}" \
+               "(matches the default)"
+    fi
     out="$(bless "${bless_dir}/tree_interp/ok.in")"
     rc=$?
     if [[ ${rc} -ne 2 ]] || compgen -G "${bless_dir}/tree_interp/ok.i386-*" > /dev/null; then
@@ -370,6 +477,36 @@ for runner in bash cpplet-test; do
         xcheck "${runner}: the executor's refusal is never blessed" "${out}" \
                "refusing to bless for i386-unknown-linux-gnu"
     fi
+done
+rm -rf "${bless_dir}"
+
+# Bless under the DEFAULT triple (canonical or alias) is an ordinary bless:
+# it rewrites the default golden and writes no override (which would be
+# refused as naming the default target).
+bless_dir="$(mktemp -d)"
+mkdir -p "${bless_dir}/preprocessor"
+for spelled in x86_64-unknown-linux-gnu x86_64-linux-gnu; do
+    for runner in bash cpplet-test; do
+        [[ "${runner}" == cpplet-test && ! -x ./cpplet-test ]] && continue
+        rm -f "${bless_dir}"/preprocessor/*
+        cp ${FIXTURES}/preprocessor/target_override.in "${bless_dir}/preprocessor/"
+        echo "garbage" > "${bless_dir}/preprocessor/target_override.expected"
+        if [[ "${runner}" == bash ]]; then
+            CPPLET_TARGET=${spelled} tests/run-one.sh \
+                "${bless_dir}/preprocessor/target_override.in" --bless > /dev/null 2>&1
+        else
+            ./cpplet-test --target=${spelled} --bless \
+                "${bless_dir}/preprocessor/target_override.in" > /dev/null 2>&1
+        fi
+        if cmp -s "${bless_dir}/preprocessor/target_override.expected" \
+                  ${FIXTURES}/preprocessor/target_override.expected \
+           && ! compgen -G "${bless_dir}/preprocessor/target_override.x86_64*" > /dev/null; then
+            echo "ok   [${runner} bless] --bless under the default triple (${spelled}) is an ordinary bless"
+        else
+            echo "FAIL [${runner} bless] --bless under the default triple (${spelled}) is an ordinary bless"
+            failures=$((failures + 1))
+        fi
+    done
 done
 rm -rf "${bless_dir}"
 

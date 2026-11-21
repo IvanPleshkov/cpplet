@@ -1,0 +1,2 @@
+// run-std.sh fixture: a malformed `.exit` (`+42`) FAILs.
+int main() { return 42; }

@@ -31,7 +31,7 @@
 # The default is generous on purpose — the slowest std test takes ~7s
 # under full parallel load, and CI machines are slower than that.
 #
-# Target: `TARGET=<triple>` runs every test for that target, with the
+# Target: `CPPLET_TARGET=<triple>` runs every test for that target, with the
 # `<name>.<triple>.expected` / `.exit` overrides — the protocol is in
 # tests/lib/target.sh. Unset, nothing changes.
 #
@@ -79,7 +79,7 @@ run_one() {
     # A broken per-target file FAILs on every run, a skipped test included
     # (tests/lib/target.sh).
     local problems
-    problems="$(target_override_problems "${in_file}" std)"
+    problems="$(test_file_problems "${in_file}" std)"
     if [[ -n "${problems}" ]]; then
         { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
         return
@@ -150,11 +150,21 @@ run_one() {
 # `export`.
 export -f run_one run_with_timeout target_canonical kind_takes_target \
           kind_is_dump exit_value_of target_flag_for target_file_for \
-          target_skip_reason target_override_problems target_override_marker
+          target_skip_reason test_file_problems target_override_marker
 export CPPLET STD_DIR RESULTS_DIR TIMEOUT
 
 # Drive the workers. `-print0 | xargs -0` survives spaces in paths.
-find "${STD_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \
+# STD_DIR may name the suite root (header directories below it) or ONE
+# header directory, as run-unit.sh's UNIT_DIR may name one kind. Zero
+# tests is a FAIL, never a green run.
+depth=2
+if compgen -G "${STD_DIR}/*.in" > /dev/null; then depth=1; fi
+ntests="$(find "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
+if [[ ${ntests} -eq 0 ]]; then
+    echo "FAIL: no tests under ${STD_DIR} (the suite root holds header directories; a header directory holds <name>.in)"
+    exit 1
+fi
+find "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' -print0 \
     | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}
 
 # Stitch results back in deterministic order — filenames in RESULTS_DIR

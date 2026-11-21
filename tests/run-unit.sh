@@ -38,7 +38,7 @@
 # A timed-out test FAILs and its process group is SIGKILLed, so one
 # infinite loop can neither stall the suite nor leak an orphan (#465).
 #
-# Target: `TARGET=<triple>` runs every test for that target, with the
+# Target: `CPPLET_TARGET=<triple>` runs every test for that target, with the
 # `<name>.<triple>.expected` / `.exit` overrides — the protocol is in
 # tests/lib/target.sh. Unset, nothing changes.
 #
@@ -269,6 +269,15 @@ check_tree_interp() {
     return 1
 }
 
+# The kinds that run the program (or the whole `.args` invocation) and
+# gate on output + exit code rather than on a dump.
+is_behavioural_kind() {
+    case "$1" in
+        tree_interp|multi_input|program|build|driver) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Per-test results land in a temp dir, one file per test, named so a
 # lexicographic `cat *` produces deterministic output regardless of
 # the order workers finished in.
@@ -289,12 +298,19 @@ run_one() {
     # why (#294). Everything else is PASS or FAIL.
     # A broken per-target file (stale, a non-canonical or default triple,
     # a kind that takes no target, a dotted test name) FAILs the test on
-    # every run, whatever TARGET is — a skipped test included
+    # every run, whatever CPPLET_TARGET is — a skipped test included
     # (tests/lib/target.sh).
     local problems
-    problems="$(target_override_problems "${in_file}" "${kind}")"
+    problems="$(test_file_problems "${in_file}" "${kind}")"
     if [[ -n "${problems}" ]]; then
         { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
+        return
+    fi
+    # An unmapped kind FAILs before the `.skip` rule is read: a parked test
+    # in a directory no runner maps is the #293 shape all the same (and
+    # cpplet-test, whose spec is built first, says FAIL too).
+    if ! is_behavioural_kind "${kind}" && ! dump_flag_for "${kind}" > /dev/null; then
+        check_dump "${kind}" "${in_file}" "${rel}" > "${res_file}"
         return
     fi
     local skip_file="${in_file%.in}.skip"
@@ -311,9 +327,7 @@ run_one() {
         echo "SKIP ${rel} (${treason})" > "${res_file}"
         return
     fi
-    if [[ "${kind}" == "tree_interp" || "${kind}" == "multi_input" \
-          || "${kind}" == "program" || "${kind}" == "build" \
-          || "${kind}" == "driver" ]]; then
+    if is_behavioural_kind "${kind}"; then
         check_tree_interp "${in_file}" "${rel}" "${kind}" > "${res_file}"
     else
         check_dump "${kind}" "${in_file}" "${rel}" > "${res_file}"
@@ -325,13 +339,20 @@ run_one() {
 export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
           binary_for read_extra_args run_with_timeout target_canonical \
           kind_takes_target kind_is_dump exit_value_of target_flag_for \
-          target_file_for target_skip_reason target_override_problems \
-          target_override_marker
+          target_file_for target_skip_reason test_file_problems \
+          target_override_marker is_behavioural_kind
 export CPPLET PROBE UNIT_DIR RESULTS_DIR TIMEOUT
 
 # A suite root holds kind directories; a kind directory holds the tests.
 depth=2
 if compgen -G "${UNIT_DIR}/*.in" > /dev/null; then depth=1; fi
+# Zero tests is a FAIL, never a green run: a UNIT_DIR that names nothing
+# (a typo, a missing directory) would otherwise read "passed: 0, failed: 0".
+ntests="$(find "${UNIT_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
+if [[ ${ntests} -eq 0 ]]; then
+    echo "FAIL: no tests under ${UNIT_DIR} (a suite root holds kind directories; a kind directory holds <name>.in)"
+    exit 1
+fi
 find "${UNIT_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' -print0 \
     | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}
 

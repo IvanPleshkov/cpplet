@@ -1,0 +1,3 @@
+// The `.exit` beside this test is malformed (an exit status is decimal
+// digits alone): it FAILs in every runner, though the program returns 42.
+int main() { return 42; }

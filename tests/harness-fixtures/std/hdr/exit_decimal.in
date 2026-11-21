@@ -1,0 +1,2 @@
+// run-std.sh fixture: `.exit` `042` reads as decimal 42.
+int main() { return 42; }

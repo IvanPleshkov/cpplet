@@ -1,7 +1,7 @@
 Fixtures for `tests/run-harness-selftest.sh` — NOT a test suite.
 
-This tree is deliberately a *failing* unit suite: fifteen of its
-twenty-six cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
+This tree is deliberately a *failing* unit suite: twenty-one of its
+thirty-three cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
 `run-unit.sh` (globs `tests/unit/*/*.in`) nor `run-std.sh` nor
 `run-one.sh`'s bare-name search can pick it up.
 
@@ -18,6 +18,14 @@ that used to be silently violated (#293/#294/#458):
                                      asserts nothing, so it must not pass
   template/unmapped.in       FAIL  — a directory with no runner mapping
                                      is a harness bug, not a free pass
+  template/parked_unmapped.in FAIL — even with a `.skip`: the kind is
+                                     checked first, in every runner
+  tree_interp/dead_run.in    PASS  — and FAILs only under
+                                     CPPLET_TEST_SIMULATE_DEAD_RUN=dead_run.in
+                                     (cpplet-test's liveness rule, #901: a
+                                     program that never ran FAILs whatever
+                                     its golden says); the hook lives in the
+                                     harness, never in cpplet
 
 The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
 `cpplet-test --target=`), checked by a default run and by a run for
@@ -47,7 +55,10 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
                                      `.expected` overrides are the driver's
                                      refusal to execute: under i386 both
                                      decide it. FLIPS when i386 `--execute`
-                                     opens (the overrides become stale)
+                                     opens: the overrides then pin a refusal
+                                     that no longer happens, so they are
+                                     WRONG (the i386 run FAILs against them)
+                                     — delete them then, do not re-bless
   build/no_target.in               PASS  — a build test gets no target flag
   build/override_on_build.in       FAIL  — nor any override
   rule_probe/override_on_probe.in  FAIL  — nor does a rule_probe test
@@ -58,6 +69,15 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
   parser/empty_suffix.in           FAIL  — `empty_suffix..expected` names
                                      no triple
   tree_interp/exit_decimal.in      PASS  — `.exit` `042` reads as 42
+  tree_interp/exit_spaced.in       FAIL  — `.exit` `4 2`: an exit status is
+  tree_interp/exit_empty.in        FAIL    decimal digits alone (surrounding
+  tree_interp/exit_comment.in      FAIL    whitespace aside), so an empty
+  tree_interp/exit_plus.in         FAIL    one, `42 # why` and `+42` FAIL
+                                           in every runner
+  tree_interp/sibling.in           PASS  — `sibling.b.c.expected` belongs to
+  tree_interp/sibling.b.c.in       FAIL    the dotted (FAILing) test
+                                           `sibling.b.c.in`, however many
+                                           dots: one rule in both runners
   parser/exit_on_dump.in           FAIL  — an `.exit` override on a dump
                                      kind asserts nothing
   tree_interp/target_skip.in       PASS  — skipped for i386 only
@@ -65,6 +85,14 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
   tree_interp/stale_target_skip.in FAIL  — a per-target skip beside a
                                      `.skip` is stale (reported even though
                                      the test is skipped)
-  std/hdr/target_refusal.in        — run-std.sh's fixture (STD_DIR), not
-                                     part of the unit tree; the same
-                                     refusal-override shape for std
+  std/hdr/                         — run-std.sh's fixtures (STD_DIR), not
+                                     part of the unit tree:
+    target_refusal.in  PASS  — the refusal-override shape for std
+    exit_decimal.in    PASS  — `042` is 42 (kills an `exit_value_of` -> `cat`)
+    target_skip.in     PASS  — and SKIPs under i386 (its per-target skip)
+    stale_override.in  FAIL  — a stale i386 `.exit` override
+    bad_exit.in        FAIL  — a malformed `.exit` (`+42`)
+
+run-one.sh is pointed at single fixtures above (a stale override, a parked
+test with and without `--force` / `FORCE=1`, a malformed and a decimal
+`.exit`, an unmapped kind), so its own copies of the rules are pinned too.

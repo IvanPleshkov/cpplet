@@ -114,22 +114,32 @@ hours, #1089 #1095); and a WIDENING diagnostic needs the sweep in its
 gate, because the unit suite and the full std suite both passed #1062.
 
 **Per-target runs (#2300 T7e stage 4)**: `./cpplet-test --target=<triple>`
-and `TARGET=<triple>` on run-unit.sh / run-std.sh / run-one.sh prepend
+and `CPPLET_TARGET=<triple>` on run-unit.sh / run-std.sh / run-one.sh (not
+`TARGET`: a generic name a make file or toolchain may leave set) prepend
 `--target=<canonical>` to every cpplet invocation except the `driver/`,
-`build/` and `rule_probe/` kinds. A golden that legitimately differs for a
+`build/` and `rule_probe/` kinds; the default triple (or an alias of it)
+is an ordinary default run. A golden that legitimately differs for a
 target gets a `<name>.<triple>.expected` (or, behavioural kinds, `.exit`)
 override next to the default — bless it with `--bless` under that target,
-which writes the override only where the run differs and refuses to pin
-the driver's refusal to execute. `<name>.<triple>.skip` skips a test for
+which writes the override only where the run differs and refuses when
+the target run executed nothing while the default run does (the driver's
+refusal to execute, above all). `<name>.<triple>.skip` skips a test for
 that target only (first line names the issue; counted as a skip). A stale
-override (identical to the default; exit codes read as decimal) or a
-per-target skip beside a `.skip`, one named by an empty suffix, an alias or
-the default triple, an `.exit` override on a dump kind, or one on a kind
-that takes no target FAILs on every run — and test names may not contain
-a `.`. Protocol: tests/lib/target.sh;
+override (identical to the default) or a per-target skip beside a `.skip`,
+one named by an empty suffix, an alias or the default triple, an `.exit`
+override on a dump kind, or one on a kind that takes no target FAILs on
+every run — and test names may not contain a `.` (a file `<a>.<b>.<ext>`
+beside a test `<a>.<b>.in` is that test's, however many dots). An `.exit`
+file holds decimal digits alone (`042` is 42; 0..255): empty, `4 2`, `+42`
+or `42 # why` FAILs the test in every runner. Protocol: tests/lib/target.sh;
 pinned by run-harness-selftest.sh. `--execute` for i386 stays refused until
 the unit corpus runs green under it (CI runs the non-executing kinds for
-i386 meanwhile). run-unit.sh's `UNIT_DIR` may name one kind directory.
+i386 meanwhile). run-unit.sh's `UNIT_DIR` may name one kind directory and
+run-std.sh's `STD_DIR` one header directory; a run that finds no test
+FAILs. `tests/run-one.sh` reports a `.skip` test as SKIP without running
+it, as the suites do — `--force` (or `FORCE=1`; `./cpplet-test <name>
+--force` alike) runs a parked test anyway, to see whether its blocker is
+gone.
 
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
 FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
