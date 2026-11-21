@@ -2934,6 +2934,12 @@ bool tu_declares_nonmember_operator(const SymbolTable& st,
 }
 }  // namespace
 
+// #2509 — see deduce.h.
+bool tu_may_declare_nonmember_operator(const SymbolTable& st,
+                                       std::string_view op, std::size_t n) {
+    return tu_declares_nonmember_operator(st, op, n);
+}
+
 // w118 r6 (#2136) — see deduce.h.
 NodePtr selected_operator_return_type(const Node& expr, SymbolTable& st,
                                       const Scope* scope,
@@ -3260,6 +3266,64 @@ static const Node* builtin_scalar_target(const Node* ty, SymbolTable& st,
     return nullptr;
 }
 
+// H5 r1 / #2509 — [over.match.conv]/1: the conversion functions of `cls`
+// AND its bases that lookup finds — a nearer class's function of the same
+// name (the same conversion-type-id) hides a base's — each with the scope
+// its target type is looked up in. The IR side's
+// `pick_builtin_operand_conversion` walks the same hierarchy
+// (`conversion_functions_in_hierarchy` there), so `d <=> 4` with
+// `B::operator int` on `D : B` has a type here too (#1841). Returns false
+// when the walk cannot be complete (a base that does not resolve, or a
+// cycle guard reached): the list is then a lower bound only.
+static bool conversion_functions_in_hierarchy(
+        const Declaration* cls,
+        std::vector<std::pair<const Declaration*, const Scope*>>& out) {
+    bool complete = true;
+    std::vector<const Declaration*> tier{cls};
+    std::vector<const Declaration*> visited{cls};
+    std::vector<std::string_view> seen_names;
+    int guard = 0;
+    for (; !tier.empty() && guard < 16; ++guard) {
+        std::vector<const Declaration*> next;
+        std::vector<std::string_view> tier_names;
+        for (const Declaration* c : tier) {
+            const Scope* s = c ? c->introduced_scope : nullptr;
+            // A template (a base the scope builder answers with the
+            // PRIMARY, CB-211) has a template-parameter scope, not its
+            // instance's members: the list cannot be complete.
+            if (!s || c->is_template) { complete = false; continue; }
+            for (const auto& [name, decls] : s->by_name) {
+                if (name.substr(0, 9) != "operator ") continue;
+                if (name.substr(9, 3) == "new" || name.substr(9, 6) == "delete")
+                    continue;
+                if (std::find(seen_names.begin(), seen_names.end(), name)
+                    != seen_names.end()) {
+                    continue;
+                }
+                tier_names.push_back(name);
+                for (const Declaration* d : decls) {
+                    if (d && d->kind == DeclKind::Function && d->ast_node) {
+                        out.emplace_back(d, s);
+                    }
+                }
+            }
+            for (const Declaration* b : c->bases) {
+                if (!b) { complete = false; continue; }
+                if (std::find(visited.begin(), visited.end(), b)
+                              != visited.end()) {
+                    continue;
+                }
+                visited.push_back(b);
+                next.push_back(b);
+            }
+        }
+        for (std::string_view nm : tier_names) seen_names.push_back(nm);
+        tier = std::move(next);
+    }
+    if (!tier.empty()) complete = false;
+    return complete;
+}
+
 static void builtin_operand_class_conversion(
         NodePtr& t, const Node* other, SymbolTable& st, const Scope* scope,
         const InstanceRegistry* registry, const Node& loc_src) {
@@ -3274,51 +3338,10 @@ static void builtin_operand_class_conversion(
     const Scope* cs = cls->introduced_scope;
     std::vector<const Declaration*> cands;
     // H5 r1 — [over.match.conv]/1: the conversion functions of the class
-    // AND its bases that lookup finds — a nearer class's function of the
-    // same name (the same conversion-type-id) hides a base's — each with
-    // the scope its target type is looked up in. The IR side's
-    // `pick_builtin_operand_conversion` walks the same hierarchy
-    // (`conversion_functions_in_hierarchy`), so `d <=> 4` with
-    // `B::operator int` on `D : B` has a type here too (#1841).
+    // AND its bases (`conversion_functions_in_hierarchy`).
     std::vector<std::pair<const Declaration*, const Scope*>> cand_scope;
-    {
-        std::vector<const Declaration*> tier{cls};
-        std::vector<const Declaration*> visited{cls};
-        std::vector<std::string_view> seen_names;
-        for (int guard = 0; !tier.empty() && guard < 16; ++guard) {
-            std::vector<const Declaration*> next;
-            std::vector<std::string_view> tier_names;
-            for (const Declaration* c : tier) {
-                const Scope* s = c ? c->introduced_scope : nullptr;
-                if (!s) continue;
-                for (const auto& [name, decls] : s->by_name) {
-                    if (name.substr(0, 9) != "operator ") continue;
-                    if (std::find(seen_names.begin(), seen_names.end(), name)
-                        != seen_names.end()) {
-                        continue;
-                    }
-                    tier_names.push_back(name);
-                    for (const Declaration* d : decls) {
-                        if (d && d->kind == DeclKind::Function
-                            && d->ast_node) {
-                            cands.push_back(d);
-                            cand_scope.emplace_back(d, s);
-                        }
-                    }
-                }
-                for (const Declaration* b : c->bases) {
-                    if (!b || std::find(visited.begin(), visited.end(), b)
-                                  != visited.end()) {
-                        continue;
-                    }
-                    visited.push_back(b);
-                    next.push_back(b);
-                }
-            }
-            for (std::string_view nm : tier_names) seen_names.push_back(nm);
-            tier = std::move(next);
-        }
-    }
+    (void)conversion_functions_in_hierarchy(cls, cand_scope);
+    for (const auto& cs_pair : cand_scope) cands.push_back(cs_pair.first);
     auto scope_of = [&](const Declaration* d) -> const Scope* {
         for (const auto& [cd, s] : cand_scope) {
             if (cd == d) return s;
@@ -3515,18 +3538,29 @@ static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
 // substitution failure); a user `operator!` the resolver already pinned on
 // the node is answered by its return type before either asks.
 //   - an arithmetic (incl. `bool`, `__int128`, floating), pointer, pointer
-//     to member, array or function operand: Builtin;
-//   - an UNSCOPED enumeration: Builtin, unless a non-member `operator!`
-//     that could take it is visible (Undecided);
-//   - a SCOPED enumeration has no contextual conversion ([conv.bool]):
-//     IllFormed, unless such an `operator!` is visible (Undecided);
-//   - a class: Undecided when it or a base declares `operator!` (a member
-//     or a hidden friend) or a visible non-member one could take it;
-//     otherwise Builtin when it (or a base) has a conversion function —
-//     the one the contextual conversion uses — and IllFormed when it has
-//     none.
-// `t` is the operand's inferred type; anything this cannot prove is
-// Undecided, never a guess.
+//     to member, array or function operand: Builtin (no user operator can
+//     take one);
+//   - a class or enumeration operand: whether a user `operator!` could be a
+//     candidate is asked of the operator resolution's OWN candidate
+//     assembly (overload.h `operator_candidates`: members, unqualified
+//     lookup and ADL — associated namespaces of bases and template
+//     arguments, hidden friends of associated classes — each kept unless
+//     the resolver's argument ranking proves it non-viable). Any such
+//     candidate, or a set that cannot be known here, is Undecided: an
+//     unproven "no user operator" must never yield IllFormed (that prunes
+//     a viable candidate) or Builtin (that answers the wrong type);
+//   - with provably no candidate: an UNSCOPED enumeration is Builtin, a
+//     SCOPED one IllFormed ([conv.bool]: no contextual conversion). A
+//     class: its conversion functions (bases included) whose target a
+//     standard conversion takes to `bool` (arithmetic, an unscoped
+//     enumeration, a pointer) are the candidates; none (no conversion
+//     function, or only class / scoped-enumeration / void targets — a
+//     second user-defined conversion is not allowed) is IllFormed; the
+//     selected one is the `bool` target if there is one, two distinct
+//     targets of equal rank are ambiguous (IllFormed), a deleted selected
+//     one IllFormed, a public one Builtin. A template, a reference target,
+//     an unresolvable one, or a private / protected selection (access
+//     depends on the context) is Undecided.
 LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                                       const Node& loc_src, SymbolTable& st,
                                       const Scope* scope,
@@ -3549,107 +3583,10 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
         || v->kind == NodeKind::ArrayType
         || v->kind == NodeKind::FunctionType)
         return V::Builtin;
-    // Could a non-member `operator!` take an operand of `target`? Looked
-    // up from the use site and from the namespace that declares `target`
-    // (where ADL finds one). One whose first parameter names no type this
-    // can resolve (a template parameter, an unresolved name) might take
-    // anything: yes.
-    auto free_bang_could_take = [&](const Declaration* target) -> bool {
-        std::vector<const Declaration*> found;
-        const Scope* const froms[2] = {scope, target ? target->owning_scope : nullptr};
-        for (const Scope* from : froms) {
-            if (!from) continue;
-            LookupRequest req;
-            req.path = {std::string_view("operator!")};
-            req.from_scope = const_cast<Scope*>(from);
-            req.kind = LookupKind::Ordinary;
-            LookupResult res = lookup(st, req);
-            if (!res.found_any()) continue;
-            for (const Declaration* d : res.candidates) found.push_back(d);
-        }
-        for (const Declaration* d : found) {
-            if (!d || d->kind != DeclKind::Function) continue;
-            if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)
-                continue;   // a member: the class walk answers it
-            const Node* fn = d->ast_node;
-            if (!fn || fn->children.size() < 3 || !fn->children[2]) return true;
-            const Node* first = nullptr;
-            for (const auto& c : fn->children[2]->children) {
-                if (c && c->kind == NodeKind::ParamDecl) { first = c.get(); break; }
-            }
-            if (!first || first->children.empty() || !first->children[0])
-                return true;
-            const Node* pt = first->children[0].get();
-            while (pt && (pt->kind == NodeKind::ReferenceType
-                          || pt->kind == NodeKind::QualifiedType)
-                   && !pt->children.empty())
-                pt = pt->children[0].get();
-            if (!pt) return true;
-            if (pt->kind == NodeKind::BuiltinType
-                || pt->kind == NodeKind::PointerType)
-                continue;   // takes no class or enumeration
-            const Declaration* pd = pt->resolved_decl;
-            if (!pd) return true;
-            if (pd == target) return true;
-            if (pd->ast_node && pd->ast_node->kind == NodeKind::EnumDecl)
-                continue;   // another enumeration
-            const Declaration* pc =
-                resolve_class_decl_for_type(pt, st, scope, registry);
-            if (!pc || pc == target) return true;
-            // Another class: reachable only through one of ITS converting
-            // constructors ([over.best.ics]/4: one user-defined conversion).
-            // Any constructor whose first parameter is not provably a
-            // builtin, a pointer or an unrelated enumeration could be it.
-            if (pc->is_template || !pc->introduced_scope) return true;
-            const bool target_is_enum = target && target->ast_node
-                && target->ast_node->kind == NodeKind::EnumDecl;
-            if (const auto* ctors = pc->introduced_scope->find_direct(pc->name)) {
-                for (const Declaration* c : *ctors) {
-                    if (!c || c->is_template || !c->ast_node) return true;
-                    const Node& cn = *c->ast_node;
-                    const Node* cpl = nullptr;
-                    for (const auto& ch : cn.children)
-                        if (ch && ch->kind == NodeKind::ParamList) {
-                            cpl = ch.get();
-                            break;
-                        }
-                    if (!cpl) return true;
-                    const Node* cf = nullptr;
-                    for (const auto& ch : cpl->children)
-                        if (ch && ch->kind == NodeKind::ParamDecl) {
-                            cf = ch.get();
-                            break;
-                        }
-                    if (!cf) continue;   // the default constructor
-                    if (cf->children.empty() || !cf->children[0]) return true;
-                    const Node* ct = cf->children[0].get();
-                    while (ct && (ct->kind == NodeKind::ReferenceType
-                                  || ct->kind == NodeKind::QualifiedType)
-                           && !ct->children.empty())
-                        ct = ct->children[0].get();
-                    if (!ct) return true;
-                    // A builtin parameter takes an ENUMERATION (a standard
-                    // conversion before the constructor) but not a class (a
-                    // conversion function first would be a second
-                    // user-defined conversion).
-                    if (ct->kind == NodeKind::PointerType) continue;
-                    if (ct->kind == NodeKind::BuiltinType) {
-                        if (target_is_enum) return true;
-                        continue;
-                    }
-                    const Declaration* cd = ct->resolved_decl;
-                    if (cd && cd != target && cd != pc && cd->ast_node
-                        && cd->ast_node->kind == NodeKind::EnumDecl)
-                        continue;
-                    const Declaration* cc =
-                        resolve_class_decl_for_type(ct, st, scope, registry);
-                    if (cc == pc) continue;   // pc's own copy / move
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
+    // A class or an enumeration: the operator resolution's own candidates.
+    const OperatorCandidates cands = operator_candidates(
+        st, std::vector<const Node*>{&operand}, scope, "operator!", registry);
+    if (!cands.complete || cands.any_viable) return V::Undecided;
     // An enumeration (the type, or the enumerator the operand names).
     const Declaration* ed = v->resolved_decl;
     if (!ed && v->kind == NodeKind::QualifiedName && !v->children.empty()
@@ -3663,42 +3600,83 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
         && operand.resolved_decl->enum_decl_node
         && operand.resolved_decl->enum_decl_node->kind == NodeKind::EnumDecl)
         enum_node = operand.resolved_decl->enum_decl_node;
-    if (enum_node) {
-        if (free_bang_could_take(ed)) return V::Undecided;
+    if (enum_node)
         return enum_node->keyword_id == KeywordId::Class
                        || enum_node->keyword_id == KeywordId::Struct
                    ? V::IllFormed : V::Builtin;
-    }
     const Declaration* cls = resolve_class_decl_for_type(v, st, scope, registry);
-    if (!cls) return V::Undecided;
-    bool has_conversion = false;
-    std::vector<const Declaration*> work{cls};
-    std::vector<const Declaration*> seen;
-    while (!work.empty()) {
-        const Declaration* c = work.back();
-        work.pop_back();
-        if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
-        seen.push_back(c);
-        if (seen.size() > 64) return V::Undecided;
-        if (!c->introduced_scope || c->is_template)
-            return V::Undecided;   // an incomplete or uninstantiated base
-        for (const auto& [name, decls] : c->introduced_scope->by_name) {
-            (void)decls;
-            if (name == "operator!") return V::Undecided;
-            if (name.size() > 9 && name.substr(0, 9) == "operator "
-                && name.substr(9, 3) != "new" && name.substr(9, 6) != "delete"
-                && name[9] != '"')
-                has_conversion = true;
+    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope)
+        return V::Undecided;
+    std::vector<std::pair<const Declaration*, const Scope*>> convs;
+    if (!conversion_functions_in_hierarchy(cls, convs)) return V::Undecided;
+    struct Viable {
+        const Declaration* fn;
+        std::string target;
+        bool to_bool;
+    };
+    std::vector<Viable> viable;
+    for (const auto& [d, s] : convs) {
+        if (d->is_template) return V::Undecided;
+        const Node* tgt = nullptr;
+        for (const auto& c : d->ast_node->children)
+            if (c && c->kind == NodeKind::OperatorName)
+                tgt = conv_target_of_operator_name(*c);
+        if (!tgt) return V::Undecided;
+        // A reference target converts too (binding, then a read): not
+        // modelled here.
+        const Node* peeled = tgt;
+        while (peeled && peeled->kind == NodeKind::QualifiedType
+               && !peeled->children.empty())
+            peeled = peeled->children[0].get();
+        if (!peeled || peeled->kind == NodeKind::ReferenceType)
+            return V::Undecided;
+        const Node* scalar = builtin_scalar_target(tgt, st, s, registry);
+        if (!scalar) {
+            // Not a scalar: a class (a second user-defined conversion
+            // would be needed), or a name this cannot resolve.
+            const Declaration* tc = resolve_class_decl_for_type(peeled, st, s, registry);
+            if (tc && tc->kind == DeclKind::Type) continue;
+            if (peeled->kind == NodeKind::BuiltinType) continue;   // void
+            return V::Undecided;
         }
-        for (const Declaration* f : c->hidden_friends)
-            if (f && f->name == "operator!") return V::Undecided;
-        for (const Declaration* b : c->bases) {
-            if (!b || !b->introduced_scope) return V::Undecided;
-            work.push_back(b);
+        if (scalar->kind != NodeKind::PointerType
+            && scalar->kind != NodeKind::BuiltinType) {
+            const Declaration* te = scalar->resolved_decl;
+            if (!te && scalar->kind == NodeKind::QualifiedName
+                && !scalar->children.empty() && scalar->children.back())
+                te = scalar->children.back()->resolved_decl;
+            if (!te || !te->ast_node) return V::Undecided;
+            if (te->ast_node->keyword_id == KeywordId::Class
+                || te->ast_node->keyword_id == KeywordId::Struct)
+                continue;   // a scoped enumeration: no conversion to bool
         }
+        std::string spelled;
+        if (!spell_conversion_target(*scalar, spelled)) return V::Undecided;
+        viable.push_back({d, std::move(spelled),
+                          scalar->kind == NodeKind::BuiltinType
+                              && scalar->keyword_id == KeywordId::Bool});
     }
-    if (free_bang_could_take(cls)) return V::Undecided;
-    return has_conversion ? V::Builtin : V::IllFormed;
+    // [over.match.conv] + [over.ics.rank]: the conversion function whose
+    // target reaches `bool` by the better standard conversion is selected
+    // — a `bool` target (identity) beats every other (a boolean
+    // conversion); two distinct targets of the same rank are ambiguous.
+    if (viable.empty()) return V::IllFormed;
+    std::vector<const Viable*> best;
+    const bool any_bool = std::any_of(viable.begin(), viable.end(),
+                                      [](const Viable& x) { return x.to_bool; });
+    for (const Viable& x : viable)
+        if (!any_bool || x.to_bool) best.push_back(&x);
+    for (const Viable* x : best)
+        if (x->target != best.front()->target) return V::IllFormed;  // ambiguous
+    if (best.size() != 1) return V::Undecided;   // one target, several functions
+    const Declaration* sel = best.front()->fn;
+    if (sel->is_deleted) return V::IllFormed;
+    // Access is checked in the expression's context, which may be a member
+    // or friend of the class: not decided here.
+    if (sel->access == Declaration::Access::Private
+        || sel->access == Declaration::Access::Protected)
+        return V::Undecided;
+    return V::Builtin;
 }
 
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
@@ -5534,8 +5512,15 @@ NodePtr infer_type(const Node& expr,
                 // built-in is provably the one, and otherwise `!` stays
                 // undecided — never typed as its operand.
                 if (expr.punct_id == PunctuatorId::LogicalNot) {
+                    // The candidate lookup needs the use site's scope; a
+                    // decltype typed before its scope is known lends the
+                    // unevaluated operand's (as the #2136 operator arm
+                    // does). With neither, the verdict is Undecided.
+                    const Scope* sc = scope ? scope
+                        : (t_unevaluated_operand ? t_unevaluated_operand->scope()
+                                                 : nullptr);
                     if (logical_not_verdict(o.get(), *expr.children[0], expr,
-                                            st, scope, registry)
+                                            st, sc, registry)
                         == LogicalNotVerdict::Builtin)
                         return make_builtin(KeywordId::Bool, expr);
                     return nullptr;

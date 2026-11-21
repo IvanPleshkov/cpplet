@@ -1,0 +1,40 @@
+// #2509 — `decltype(!T{})` / `decltype(-T{})` expression SFINAE with a
+// user operator reachable only through ADL (a base's namespace, a template
+// argument's namespace, a template argument's hidden friend, the hidden
+// friend of the class a scoped enumeration is a member of) must keep the
+// candidate; with provably no user operator and no usable contextual
+// conversion (no conversion function, one to a class only, a deleted or
+// an ambiguous one, a scoped enumeration) it must prune it.
+// Returns 42; 50+ names the failing check.
+namespace N { struct B {}; int operator!(const B&) { return 7; } }
+struct D : N::B {};
+template <class T> struct W {};
+namespace M { struct X {}; int operator!(const W<X>&) { return 7; } }
+struct Y { friend int operator!(const W<Y>&) { return 8; } };
+struct S { enum class F { b }; friend bool operator!(F) { return true; } friend int operator-(F) { return 2; } };
+struct NoConv {};
+struct Str { int v; };
+struct ToStr { operator Str() const { return {}; } };
+struct Del { operator bool() const = delete; };
+struct Two { operator int() const { return 1; } operator double() const { return 1.0; } };
+struct BoolInt { operator bool() const { return true; } operator int() const { return 1; } };
+enum class G { c };
+template <class T> auto f(int) -> decltype(!T{}, 1) { return 1; }
+template <class T> int f(long) { return 2; }
+template <class T> auto g(int) -> decltype(-T{}, 1) { return 1; }
+template <class T> int g(long) { return 2; }
+int main() {
+    if (f<D>(0) != 1) return 50;
+    if (f<W<M::X>>(0) != 1) return 51;
+    if (f<W<Y>>(0) != 1) return 52;
+    if (f<S::F>(0) != 1) return 53;
+    if (g<S::F>(0) != 1) return 54;
+    if (f<NoConv>(0) != 2) return 55;
+    if (f<G>(0) != 2) return 56;
+    if (g<G>(0) != 2) return 57;
+    if (f<ToStr>(0) != 2) return 58;
+    if (f<Del>(0) != 2) return 59;
+    if (f<Two>(0) != 2) return 60;
+    if (f<BoolInt>(0) != 1) return 61;
+    return 42;
+}

@@ -14513,6 +14513,154 @@ static ReceiverSlot free_receiver_slot(
     return ReceiverSlot::NotWorse;
 }
 
+}  // namespace
+
+// [over.match.oper]/3.2 — the NON-MEMBER candidates of an operator
+// expression: unqualified lookup of `operator@` from the use site with
+// every class member discarded, merged with argument-dependent lookup over
+// the operands (associated namespaces, and the hidden friends of the
+// associated classes: a base's, a template argument's, the class an
+// enumeration is a member of — adl.cpp). The one assembly the operator
+// resolution below uses, so a question about "could a user operator be a
+// candidate here" gets the same answer the resolver would.
+std::vector<const Declaration*> operator_non_member_candidates(
+        SymbolTable& st, const std::vector<const Node*>& args,
+        const Scope* scope, std::string_view name,
+        const InstanceRegistry* registry) {
+    LookupRequest req;
+    req.path = {name};
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    auto functions = filter_functions(res);
+    functions.erase(
+        std::remove_if(functions.begin(), functions.end(),
+            [](const Declaration* d) {
+                return d && d->owning_scope
+                    && d->owning_scope->kind == ScopeKind::Class;
+            }),
+        functions.end());
+    if (adl_allowed(res)) {
+        auto assoc = associated_entities(args, st, scope, registry);
+        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
+        if (!adl.empty()) {
+            functions = dedupe_by_ast_node(functions, adl);
+            drop_forward_redeclarations(functions);
+        }
+    }
+    return functions;
+}
+
+// #2509 — every user-declared candidate of `@x` / `x @ y`
+// ([over.match.oper]/3.1-3.2): the members named `operator@` of the first
+// operand's class and its bases, and `operator_non_member_candidates`.
+// `complete` is false when the set cannot be KNOWN here — an operand whose
+// type is unknown, a class operand that does not resolve, is a template or
+// has a base that does not resolve, or no use-site scope while the TU
+// declares some non-member operator of that name — and a caller must then
+// treat any answer as undecided, never as "no user operator".
+OperatorCandidates operator_candidates(SymbolTable& st,
+                                       const std::vector<const Node*>& args,
+                                       const Scope* scope,
+                                       std::string_view name,
+                                       const InstanceRegistry* registry) {
+    OperatorCandidates out;
+    if (args.empty() || !args[0]) { out.complete = false; return out; }
+    for (const Node* a : args) {
+        if (!a) { out.complete = false; return out; }
+        NodePtr t = infer_type(*a, st, scope, registry);
+        if (!t || tree_has_dependent_name_ref(*t)) { out.complete = false; return out; }
+    }
+    NodePtr t0 = infer_type(*args[0], st, scope, registry);
+    const Node* v = t0.get();
+    while (v && (v->kind == NodeKind::ReferenceType
+                 || v->kind == NodeKind::QualifiedType)
+           && !v->children.empty())
+        v = v->children[0].get();
+    const bool class_shaped = v && (v->kind == NodeKind::NameRef
+                                    || v->kind == NodeKind::QualifiedName
+                                    || v->kind == NodeKind::TemplateId);
+    if (class_shaped) {
+        const Declaration* d = v->resolved_decl;
+        if (!d && v->kind == NodeKind::QualifiedName && !v->children.empty()
+            && v->children.back())
+            d = v->children.back()->resolved_decl;
+        const bool is_enum = d && d->ast_node
+            && d->ast_node->kind == NodeKind::EnumDecl;
+        if (!is_enum) {
+            const Declaration* cls =
+                class_decl_for_type(*v, st, scope, registry);
+            if (!cls || cls->is_template || !cls->introduced_scope) {
+                out.complete = false;
+                return out;
+            }
+            std::vector<const Declaration*> work{cls}, seen;
+            while (!work.empty()) {
+                const Declaration* c = work.back();
+                work.pop_back();
+                if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+                seen.push_back(c);
+                // A template base (the scope builder answers a template-id
+                // base with its PRIMARY, CB-211) holds a template-parameter
+                // scope, not the instance's members.
+                if (!c || !c->introduced_scope || c->is_template
+                    || seen.size() > 64) {
+                    out.complete = false;
+                    return out;
+                }
+                if (const auto* hit = c->introduced_scope->find_direct(name))
+                    for (const Declaration* f : *hit)
+                        if (f && f->kind == DeclKind::Function)
+                            out.members.push_back(f);
+                for (const Declaration* b : c->bases) {
+                    if (!b) { out.complete = false; return out; }
+                    work.push_back(b);
+                }
+            }
+        }
+    }
+    if (scope) {
+        out.non_members =
+            operator_non_member_candidates(st, args, scope, name, registry);
+    } else if (tu_may_declare_nonmember_operator(st, name, args.size())) {
+        // No use site to look up from (a decltype typed before its scope
+        // is known — the scope-less key hook): the non-member half is
+        // bounded by EVERY non-member `name` the TU declares (w118 r7;
+        // hidden friends included — they stay in `all_decls`). A superset
+        // of the real set: none of it viable proves none of it is.
+        for (const auto& up : st.all_decls()) {
+            const Declaration* d = up.get();
+            if (!d || d->name != name || d->kind != DeclKind::Function)
+                continue;
+            if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)
+                continue;
+            out.non_members.push_back(d);
+        }
+    }
+    // Viability through the resolver's own argument ranking: a candidate
+    // counts unless `rank_args_vec` proves an argument incompatible (a
+    // member ranks the operands after the receiver). A template, or a
+    // declaration without an AST, is counted as possibly viable.
+    auto may_be_viable = [&](const Declaration* d, bool member) {
+        if (!d || !d->ast_node || d->is_template) return true;
+        std::vector<const Node*> ranked(args.begin() + (member ? 1 : 0),
+                                        args.end());
+        // Without a use site, rank in the candidate's own scope (where
+        // its parameter types are named).
+        const Scope* rs = scope ? scope : d->owning_scope;
+        if (!rs) return true;
+        return rank_args_vec(*d, ranked, st, rs) != kRankIncompat;
+    };
+    for (const Declaration* d : out.members)
+        if (may_be_viable(d, true)) { out.any_viable = true; break; }
+    if (!out.any_viable)
+        for (const Declaration* d : out.non_members)
+            if (may_be_viable(d, false)) { out.any_viable = true; break; }
+    return out;
+}
+
+namespace {
+
 static const Declaration* better_free_operator_ranked(
         SymbolTable& st, const Declaration& member,
         const std::vector<const Node*>& args, const Scope* scope,
@@ -14534,27 +14682,8 @@ static const Declaration* better_free_operator_ranked(
     // Same candidate assembly as the free-operator path below:
     // ordinary lookup minus class members, plus ADL (which is what
     // brings hidden friends back in).
-    LookupRequest req;
-    req.path = {name};
-    req.from_scope = const_cast<Scope*>(scope);
-    req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    auto functions = filter_functions(res);
-    functions.erase(
-        std::remove_if(functions.begin(), functions.end(),
-            [](const Declaration* d) {
-                return d && d->owning_scope
-                    && d->owning_scope->kind == ScopeKind::Class;
-            }),
-        functions.end());
-    if (adl_allowed(res)) {
-        auto assoc = associated_entities(args, st, scope, &registry);
-        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
-        if (!adl.empty()) {
-            functions = dedupe_by_ast_node(functions, adl);
-            drop_forward_redeclarations(functions);
-        }
-    }
+    auto functions =
+        operator_non_member_candidates(st, args, scope, name, &registry);
     if (functions.empty()) return nullptr;
 
     PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);

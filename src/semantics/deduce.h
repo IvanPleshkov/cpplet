@@ -63,6 +63,14 @@ NodePtr infer_this_type(const Node& source, const Scope* scope);
 // deduce.cpp has the rules; infer_type and the expression-SFINAE oracle
 // (constraint.cpp) both ask it.
 enum class LogicalNotVerdict { Builtin, IllFormed, Undecided };
+
+// w118 r7 / #2509 — could a non-member operator function `op` taking `n`
+// arguments be declared ANYWHERE in the TU (namespace or block scope, a
+// template, a friend — hidden ones included)? Over-approximates both halves
+// of [over.match.oper]/3.2's non-member set for a caller with no scope to
+// look up from: false PROVES that set empty.
+bool tu_may_declare_nonmember_operator(const SymbolTable& st,
+                                       std::string_view op, std::size_t n);
 LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                                       const Node& loc_src, SymbolTable& st,
                                       const Scope* scope,

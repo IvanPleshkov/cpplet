@@ -1,0 +1,37 @@
+// #2509 — the type of `!x` when the only user `operator!` is found by
+// ARGUMENT-DEPENDENT lookup: a hidden friend of the class an enumeration is
+// a member of, an operator in a BASE class's namespace, one in a TEMPLATE
+// ARGUMENT's namespace. The `!` predicate asks the operator resolution's
+// own candidate assembly (overload.h `operator_candidates`); a hand-rolled
+// lookup that missed these answered `bool` (the built-in) and picked the
+// wrong overload. Returns 42; 50+ names the failing check.
+int pick(bool) { return 1; }
+int pick(int) { return 3; }
+namespace N { struct B {}; int operator!(const B&) { return 7; } }
+struct D : N::B {};
+struct DB : N::B { operator bool() const { return true; } };
+struct S { enum U { u0 }; friend int operator!(U) { return 9; } };
+template <class T> struct W { operator bool() const { return true; } };
+namespace M { struct X {}; int operator!(const W<X>&) { return 7; } }
+template <class T> int g(T t) { return pick(!t); }
+template <class T> auto h(T t) -> decltype(!t) { return !t; }
+int main() {
+    auto a = !S::u0;                         // the hidden friend: an int
+    if (a != 9 || sizeof(a) == 1) return 50;
+    DB db;
+    auto b = !db;                            // N::operator! beats the bool conversion
+    if (b != 7 || sizeof(b) == 1) return 51;
+    W<M::X> w;
+    auto c = !w;                             // M::operator!(const W<X>&)
+    if (c != 7 || sizeof(c) == 1) return 52;
+    D d;
+    if (pick(!d) != 3) return 53;
+    if (g(d) != 3) return 54;
+    if (pick(!S::u0) != 3) return 55;
+    if (g(S::u0) != 3) return 56;
+    if (h(S::u0) != 9) return 57;
+    if (h(d) != 7) return 58;               // was "call target unresolved: h"
+    if (g(w) != 3) return 59;
+    if (h(w) != 7) return 60;
+    return 42;
+}

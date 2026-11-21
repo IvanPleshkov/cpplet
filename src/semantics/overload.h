@@ -527,3 +527,32 @@ struct ImplicitAssignmentPick {
 };
 ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     const Declaration* selected, SymbolTable& st, const Scope* scope);
+
+// #2509 — the user-declared candidates of an operator expression `@x` /
+// `x @ y` ([over.match.oper]/3.1-3.2), assembled by the SAME lookup the
+// operator resolution runs: the first operand's class (and bases) members
+// named `name`, and the non-member candidates (unqualified lookup from
+// `scope` minus class members, plus ADL over the operands — associated
+// namespaces and hidden friends). `complete` is false when the set cannot
+// be known here (an untyped or dependent operand, an unresolved class or
+// base, a class template); an empty set then proves nothing.
+struct OperatorCandidates {
+    std::vector<const Declaration*> members;
+    std::vector<const Declaration*> non_members;
+    bool complete = true;
+    // Some candidate is not PROVABLY non-viable for these operands (the
+    // resolver's own argument ranking, `rank_args_vec`; a template always
+    // counts). A caller deciding "no user operator applies" needs
+    // `complete && !any_viable`.
+    bool any_viable = false;
+    bool any() const { return !members.empty() || !non_members.empty(); }
+};
+OperatorCandidates operator_candidates(SymbolTable& st,
+                                       const std::vector<const Node*>& args,
+                                       const Scope* scope,
+                                       std::string_view name,
+                                       const InstanceRegistry* registry);
+std::vector<const Declaration*> operator_non_member_candidates(
+        SymbolTable& st, const std::vector<const Node*>& args,
+        const Scope* scope, std::string_view name,
+        const InstanceRegistry* registry);

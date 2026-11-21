@@ -1,0 +1,43 @@
+// #2509 — `!t`, `-t`, `~t`, `+t` in requires-expressions: a user operator
+// found only by ADL (a base's namespace, a template argument's namespace or
+// hidden friend, the hidden friend of an enumeration's enclosing class)
+// makes the requirement hold; a scoped enumeration with no such operator
+// fails it; class shapes with a usable conversion hold.
+// Returns 42; 50+ names the failing check.
+namespace N { struct B {}; int operator!(const B&) { return 7; } }
+struct D : N::B {};
+template <class T> struct W {};
+namespace NX { struct X {}; int operator!(const W<X>&) { return 7; } }
+struct Y { friend int operator!(const W<Y>&) { return 8; } };
+namespace NE { enum class E { a }; bool operator!(E) { return true; } int operator-(E) { return 1; } }
+struct S { enum class F { b }; friend bool operator!(F) { return true; } friend int operator~(F) { return 2; } };
+enum class G { c };
+enum U { u };
+struct A { explicit operator bool() const { return true; } };
+struct P { operator int*() const { return nullptr; } };
+template <class T> struct TB { operator bool() const { return true; } };
+struct D2 : TB<int> {};
+struct HF { friend bool operator!(HF) { return true; } };
+struct HB : HF {};
+struct M { bool operator!() const { return true; } };
+struct MD : M {};
+template <class T> concept Notable = requires(T t) { !t; };
+template <class T> concept Neg = requires(T t) { -t; };
+template <class T> concept Inv = requires(T t) { ~t; };
+template <class T> concept Pos = requires(T t) { +t; };
+template <class T> int h() { if constexpr (Notable<T>) return 1; else return 2; }
+int main() {
+    if (h<D>() != 1 || !Notable<D>) return 50;
+    if (!Notable<W<NX::X>>) return 51;
+    if (!Notable<W<Y>>) return 52;
+    if (!Notable<NE::E> || !Neg<NE::E>) return 53;
+    if (!Notable<S::F>) return 54;
+    if (!Inv<S::F>) return 55;
+    if (Notable<G> || Neg<G> || Inv<G> || Pos<G>) return 56;
+    if (!Notable<U> || !Neg<U> || !Inv<U> || !Pos<U>) return 57;
+    if (!Notable<A> || !Notable<P> || !Notable<D2>) return 58;
+    if (!Notable<HF> || !Notable<HB> || !Notable<M> || !Notable<MD>) return 59;
+    W<Y> w;
+    if (!w != 8) return 60;
+    return 42;
+}

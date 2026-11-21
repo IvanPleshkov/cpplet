@@ -1121,11 +1121,12 @@ ConstraintResult eval_requires_expr(const Node& re,
         // integral promotion ([conv.prom]/4 covers unscoped ones only), so
         // no built-in `!` / `-` / `~` / `+` takes it ([expr.unary.op]/7-10)
         // and the expression is ill-formed unless a user `operator<op>`
-        // could take it. One-sided: a function of that name on the scope
-        // chain (through using-directives) or in the enumeration's own
-        // scope chain (ADL's namespace) keeps the permissive default unless
-        // its first parameter provably cannot bind the enumeration (a
-        // builtin, a pointer, ANOTHER enumeration).
+        // could take it. Which ones could is asked of the operator
+        // resolution's own candidate assembly (overload.h
+        // `operator_candidates`: unqualified lookup and ADL, hidden friends
+        // of an enclosing class included); a candidate it cannot prove
+        // non-viable, or a set it cannot know, keeps the permissive
+        // default.
         // `!` asks the ONE `!` predicate (deduce.h `logical_not_verdict`):
         // it also proves a class with no conversion function ill-formed.
         if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
@@ -1158,88 +1159,12 @@ ConstraintResult eval_requires_expr(const Node& re,
                     || ed->ast_node->keyword_id == KeywordId::Struct)) {
                 const std::string key =
                     "operator" + std::string(punct_spelling(e.punct_id));
-                // The first parameter type of function `d`'s AST (null:
-                // none this can read).
-                auto first_param_type = [](const Declaration* d) -> const Node* {
-                    if (!d || !d->ast_node) return nullptr;
-                    const Node* pl = nullptr;
-                    for (const auto& ch : d->ast_node->children)
-                        if (ch && ch->kind == NodeKind::ParamList) {
-                            pl = ch.get();
-                            break;
-                        }
-                    if (!pl) return nullptr;
-                    for (const auto& c : pl->children)
-                        if (c && c->kind == NodeKind::ParamDecl)
-                            return c->children.empty() ? nullptr
-                                                       : c->children[0].get();
-                    return nullptr;
-                };
-                auto decl_of = [](const Node* pt) -> const Declaration* {
-                    const Declaration* pd = pt->resolved_decl;
-                    if (!pd && pt->kind == NodeKind::QualifiedName
-                        && !pt->children.empty() && pt->children.back())
-                        pd = pt->children.back()->resolved_decl;
-                    return pd;
-                };
-                // Can a parameter of type `pt` bind the scoped enumeration?
-                // Not a builtin, a pointer or another enumeration; a class
-                // only through a converting constructor whose first
-                // parameter could (an enumeration has no conversion
-                // function), one level deep.
-                std::function<bool(const Node*, int)> param_may_take =
-                    [&](const Node* raw, int depth) -> bool {
-                    const Node* pt = peel_ref_cv(raw);
-                    if (!pt) return true;
-                    if (pt->kind == NodeKind::BuiltinType
-                        || pt->kind == NodeKind::PointerType)
-                        return false;
-                    const Declaration* pd = decl_of(pt);
-                    if (!pd) return true;
-                    if (pd == ed) return true;
-                    if (pd->ast_node && pd->ast_node->kind == NodeKind::EnumDecl)
-                        return false;
-                    if (depth > 0 || pd->kind != DeclKind::Type
-                        || pd->is_template || !pd->introduced_scope
-                        || pd->introduced_scope->kind != ScopeKind::Class)
-                        return true;
-                    const auto* ctors = pd->introduced_scope->find_direct(pd->name);
-                    if (!ctors) return false;    // only the copy / move
-                    for (const Declaration* c : *ctors) {
-                        if (!c || c->is_template) return true;
-                        const Node* ft = first_param_type(c);
-                        if (!ft) continue;       // the default constructor
-                        if (param_may_take(ft, depth + 1)) return true;
-                    }
-                    return false;
-                };
-                auto may_take = [&](const Declaration* d) -> bool {
-                    if (!d || !d->ast_node || d->is_template) return true;
-                    const Node* ft = first_param_type(d);
-                    if (!ft) return true;
-                    return param_may_take(ft, 0);
-                };
-                std::vector<const Scope*> seen;
-                std::function<bool(const Scope*, int)> declares =
-                    [&](const Scope* u, int depth) -> bool {
-                    if (!u || depth > 16) return false;
-                    for (const Scope* x : seen) if (x == u) return false;
-                    seen.push_back(u);
-                    if (const auto* hit = u->find_direct(key)) {
-                        for (const Declaration* d : *hit)
-                            if (may_take(d)) return true;
-                    }
-                    for (const Scope* v : u->using_directives)
-                        if (declares(v, depth + 1)) return true;
-                    return false;
-                };
-                bool candidate = false;
-                for (const Scope* sc = eval_scope; sc && !candidate;
-                     sc = sc->parent)
-                    candidate = declares(sc, 0);
-                for (const Scope* sc = ed->owning_scope; sc && !candidate;
-                     sc = sc->parent)
-                    candidate = declares(sc, 0);
+                // The operator resolution's own candidate assembly
+                // (members cannot apply: an enumeration has none).
+                const OperatorCandidates cands = operator_candidates(
+                    st, std::vector<const Node*>{e.children[0].get()},
+                    eval_scope, key, nullptr);
+                const bool candidate = !cands.complete || cands.any_viable;
                 if (!candidate) return false;
             }
         }
