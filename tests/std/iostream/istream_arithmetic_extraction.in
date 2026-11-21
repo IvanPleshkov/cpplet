@@ -8,6 +8,19 @@
 #include <string>
 #include <iomanip>
 #include <climits>
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
+// is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
+// -m32's reading, which cpplet follows), so an unsuffixed literal is
+// not the double nearest its spelling there. D64(x) / F32(x) are `x` on
+// x86_64 (token for token what this test always spelled) and a cast to
+// double / float on i386, which removes the excess precision.
+#if defined(__i386__)
+#define D64(x) ((double)x)
+#define F32(x) ((float)x)
+#else
+#define D64(x) x
+#define F32(x) x
+#endif
 int main() {
     { std::istringstream in("42"); int i = 0; in >> i; if (i != 42 || !in.eof() || in.fail()) return 50; }
     { std::istringstream in("-7 "); int i = 0; in >> i; if (i != -7 || in.eof() || in.fail()) return 51; }
@@ -17,9 +30,9 @@ int main() {
     { std::istringstream in("99999999999999999999"); long long i = 0; in >> i; if (i != LLONG_MAX || !in.fail()) return 55; }
     { std::istringstream in("-99999999999"); int i = 0; in >> i; if (i != INT_MIN || !in.fail()) return 56; }
     { std::istringstream in("-2147483648"); int i = 0; in >> i; if (i != INT_MIN || in.fail()) return 57; }
-    { std::istringstream in("2.5"); double d = 0; in >> d; if (d != 2.5 || in.fail()) return 58; }
-    { std::istringstream in("1e3"); double d = 0; in >> d; if (d != 1000.0 || in.fail()) return 59; }
-    { std::istringstream in("-0.125e-2 x"); double d = 0; in >> d; if (d != -0.00125 || in.fail()) return 60; }
+    { std::istringstream in("2.5"); double d = 0; in >> d; if (d != D64(2.5) || in.fail()) return 58; }
+    { std::istringstream in("1e3"); double d = 0; in >> d; if (d != D64(1000.0) || in.fail()) return 59; }
+    { std::istringstream in("-0.125e-2 x"); double d = 0; in >> d; if (d != -D64(0.00125) || in.fail()) return 60; }
     { std::istringstream in("ff"); int i = 0; in >> std::hex >> i; if (i != 255 || in.fail()) return 61; }
     { std::istringstream in("0x1A"); int i = 0; in >> std::hex >> i; if (i != 26 || in.fail()) return 62; }
     { std::istringstream in("17"); int i = 0; in >> std::oct >> i; if (i != 15 || in.fail()) return 63; }
@@ -34,18 +47,18 @@ int main() {
     { std::istringstream in("   z"); std::ws(in); if (in.peek() != 'z') return 72; }
     { std::istringstream in("   "); std::ws(in); if (!in.eof() || in.fail()) return 73; }
     { std::istringstream in("65535 -1 7"); unsigned short us = 0; unsigned u = 0; short sh = 0; in >> us >> u >> sh; if (us != 65535 || u != 4294967295u || sh != 7) return 74; }
-    { std::istringstream in("3.5 x"); float f = 0; in >> f; if (f != 3.5f) return 75; }
+    { std::istringstream in("3.5 x"); float f = 0; in >> f; if (f != F32(3.5f)) return 75; }
     // (`1e400` → failbit is check 81 below, since #1975.)
     { std::istringstream in("0x"); int h = 7; in >> std::hex >> h; if (!in.fail() || h != 0) return 76; }
     { std::istringstream in("1e"); double d = 5; in >> d; if (!in.fail()) return 77; }
     { std::istringstream in("12 34"); long a = 0; unsigned long long b = 0; in >> a >> b; if (a != 12 || b != 34) return 78; }
-    { std::istringstream in("0.1"); double d = 0; in >> d; if (d != 0.1) return 79; }
+    { std::istringstream in("0.1"); double d = 0; in >> d; if (d != D64(0.1)) return 79; }
     // 80: 14 significant digits with a negative exponent.
-    { std::istringstream in("12345.678901234"); double d = 0; in >> d; if (d != 12345.678901234) return 80; }
+    { std::istringstream in("12345.678901234"); double d = 0; in >> d; if (d != D64(12345.678901234)) return 80; }
     // 81: a value past the double range → failbit (#1975: the stage-3
     // conversion is the shared correctly rounded one).
     { std::istringstream in("1e400"); double d = 0; in >> d; if (!in.fail()) return 81; }
     // 82: 18 significant digits, correctly rounded.
-    { std::istringstream in("123456789.123456789"); double d = 0; in >> d; if (d != 123456789.123456789) return 82; }
+    { std::istringstream in("123456789.123456789"); double d = 0; in >> d; if (d != D64(123456789.123456789)) return 82; }
     return 42;
 }

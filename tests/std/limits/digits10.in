@@ -3,13 +3,21 @@
 
 #include <limits>
 #include <climits>
+// #2300 T7e stage 4 — `long` / `unsigned long` are 32 bits on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 
 int main() {
     // digits10 = decimal digits the type can represent without loss.
     if (std::numeric_limits<short>::digits10 != 4) return 1;
     if (std::numeric_limits<int>::digits10 != 9) return 2;
-    if (std::numeric_limits<long>::digits10 != 18) return 3;
-    if (std::numeric_limits<unsigned long>::digits10 != 19) return 4;
+    if (std::numeric_limits<long>::digits10 != ABI(18, 9)) return 3;
+    if (std::numeric_limits<unsigned long>::digits10 != ABI(19, 9)) return 4;
     if (std::numeric_limits<long long>::digits10 != 18) return 5;
 
     // min for unsigned is 0.

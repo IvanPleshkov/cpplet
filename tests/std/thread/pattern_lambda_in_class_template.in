@@ -7,6 +7,19 @@
 // (untyped) — `CPPLET_UNTYPED_STRICT=1` must accept this program.
 // 42 = every check passed; 50+ numbers the failing check.
 #include <thread>
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template <class T> struct W {
     int go() {
         int r = 0;
@@ -17,7 +30,7 @@ template <class T> struct W {
 };
 int main() {
     W<int> a;
-    W<long> b;
+    W<WIDE> b;
     if (a.go() != 4) return 50;
     if (b.go() != 8) return 51;
     return 42;

@@ -7,25 +7,38 @@
 // every step) and wcstold converted its result. Expected values: glibc.
 // Returns 42; a failing check returns its number (50 upward).
 #include <cwchar>
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
+// is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
+// -m32's reading, which cpplet follows), so an unsuffixed literal is
+// not the double nearest its spelling there. D64(x) / F32(x) are `x` on
+// x86_64 (token for token what this test always spelled) and a cast to
+// double / float on i386, which removes the excess precision.
+#if defined(__i386__)
+#define D64(x) ((double)x)
+#define F32(x) ((float)x)
+#else
+#define D64(x) x
+#define F32(x) x
+#endif
 
 int main() {
     wchar_t* end = nullptr;
     // 50, 51: binary64, the halfway point between 1 and 1 + 2^-52
-    if (std::wcstod(L"1.00000000000000011102230246251565404236316680908203125", &end) != 1.0) return 50;
-    if (std::wcstod(L"1.000000000000000111022302462515654042363166809082031251", &end) != 1.0 + 0x1p-52) return 51;
+    if (std::wcstod(L"1.00000000000000011102230246251565404236316680908203125", &end) != D64(1.0)) return 50;
+    if (std::wcstod(L"1.000000000000000111022302462515654042363166809082031251", &end) != D64(1.0) + D64(0x1p-52)) return 51;
     // 52, 53: the end pointer and an exponent
-    if (std::wcstod(L"  1e23xyz", &end) != 1e23 || *end != L'x') return 52;
-    if (std::wcstod(L"2.5e-3", nullptr) != 0.0025) return 53;
+    if (std::wcstod(L"  1e23xyz", &end) != D64(1e23) || *end != L'x') return 52;
+    if (std::wcstod(L"2.5e-3", nullptr) != D64(0.0025)) return 53;
     // 54: binary32 directly — through double this rounds to 1.0f
-    if (std::wcstof(L"1.00000005960464477539062500001", &end) != 1.0f + 0x1p-23f) return 54;
+    if (std::wcstof(L"1.00000005960464477539062500001", &end) != F32(1.0f) + F32(0x1p-23f)) return 54;
     // 55: binary32 halfway, ties to even
-    if (std::wcstof(L"16777217", &end) != 16777216.0f) return 55;
+    if (std::wcstof(L"16777217", &end) != F32(16777216.0f)) return 55;
     // 56..58: x87: 0.1L is not 0.1, 2^64 + 1 is a halfway point
     if (std::wcstold(L"0.1", &end) != 0.1L) return 56;
     if (std::wcstold(L"18446744073709551617", &end) != 18446744073709551616.0L) return 57;
     if (std::wcstold(L"18446744073709551617.0000001", &end) != 18446744073709551618.0L) return 58;
     // 59: no conversion leaves the end at the start
     const wchar_t* s = L"x1";
-    if (std::wcstod(s, &end) != 0.0 || end != s) return 59;
+    if (std::wcstod(s, &end) != D64(0.0) || end != s) return 59;
     return 42;
 }
