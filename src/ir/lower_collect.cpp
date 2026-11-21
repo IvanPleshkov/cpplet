@@ -4079,7 +4079,8 @@ void Lowerer::lower_global_initializers() {
                 bound = apply_user_conversion(std::move(bound), gv->type,
                                               vd, ConvInit::Copy,
                                               &init_ast, /*dst_decl=*/&vd);
-                bound = bind_ref(std::move(bound), gv->type, init_ast);
+                bound = bind_ref(std::move(bound), gv->type, init_ast,
+                                 RefBind::Initialise, declared_type_node(&vd));
             }
             current_fn_ = saved_fn;
             for (std::size_t t = temps_before;

@@ -708,7 +708,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     || (n.kind == NodeKind::CastExpr && !c_style_is_static());
                 IrNodePtr ref = bind_ref(std::move(operand_lv), target_type, n,
                                          same_object ? RefBind::SameObject
-                                                     : RefBind::Initialise);
+                                                     : RefBind::Initialise,
+                                         n.children[0].get());
                 if (ref && ref->kind == IrKind::UnaryOp
                     && ref->un_op == UnOp::AddrOf) {
                     ref->int_value = 1;

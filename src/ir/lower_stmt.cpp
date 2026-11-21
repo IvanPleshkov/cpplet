@@ -2407,7 +2407,10 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // `Value*`, mirroring how reference parameters are
             // passed. The caller turns it back into a place when
             // the call result is used as an lvalue.
-            out->children.push_back(bind_ref(std::move(expr), ret_t, n));
+            out->children.push_back(bind_ref(std::move(expr), ret_t, n,
+                                             RefBind::Initialise,
+                                             current_fn_ ? current_fn_->ret_type_ast
+                                                         : nullptr));
         } else {
             // C5 of #1051 — EVERY class-aware leg of this by-value
             // return path is gated on `ret_t && ret_t->kind ==
@@ -5278,7 +5281,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
             if (is_ref) {
                 out->children.push_back(
-                    bind_ref(std::move(init), v_ptr->type, n));
+                    bind_ref(std::move(init), v_ptr->type, n,
+                             RefBind::Initialise, declared_type_node(&n)));
             } else {
                 IrNodePtr rv = to_rvalue(std::move(init));
                 rv = promote_integral_if_needed(v_ptr->type, std::move(rv), n);
