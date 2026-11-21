@@ -43,7 +43,9 @@ REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 # back to the repo's freshly-built binary otherwise.
 CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
 cd "${REPO_ROOT}"
-STD_DIR="tests/std"
+# Overridable ONLY so `tests/run-harness-selftest.sh` can point the runner
+# at a fixture tree (as UNIT_DIR does for run-unit.sh).
+STD_DIR="${STD_DIR:-tests/std}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 TIMEOUT="${TIMEOUT:-60}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"
@@ -74,16 +76,23 @@ run_one() {
     local skip_file="${in_file%.in}.skip"
     local res_file="${RESULTS_DIR}/${rel//\//_}"
 
+    # A broken per-target file FAILs on every run, a skipped test included
+    # (tests/lib/target.sh).
+    local problems
+    problems="$(target_override_problems "${in_file}" std)"
+    if [[ -n "${problems}" ]]; then
+        { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
+        return
+    fi
     if [[ -f "${skip_file}" ]]; then
         local reason="$(head -n 1 "${skip_file}")"
         echo "SKIP ${rel} (${reason})" > "${res_file}"
         return
     fi
-    # A broken per-target override FAILs on every run (tests/lib/target.sh).
-    local problems
-    problems="$(target_override_problems "${in_file}" std)"
-    if [[ -n "${problems}" ]]; then
-        { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
+    local treason
+    treason="$(target_skip_reason "${in_file}" std)"
+    if [[ -n "${treason}" ]]; then
+        echo "SKIP ${rel} (${treason})" > "${res_file}"
         return
     fi
 
@@ -103,7 +112,7 @@ run_one() {
 
     local expected_exit=0
     if [[ -f "${exit_file}" ]]; then
-        expected_exit="$(cat "${exit_file}")"
+        expected_exit="$(exit_value_of "${exit_file}")"
     fi
 
     local output_ok=1
@@ -140,8 +149,8 @@ run_one() {
 # few variables it references have to cross the process boundary via
 # `export`.
 export -f run_one run_with_timeout target_canonical kind_takes_target \
-          target_flag_for target_file_for target_override_problems \
-          target_override_marker
+          kind_is_dump exit_value_of target_flag_for target_file_for \
+          target_skip_reason target_override_problems target_override_marker
 export CPPLET STD_DIR RESULTS_DIR TIMEOUT
 
 # Drive the workers. `-print0 | xargs -0` survives spaces in paths.

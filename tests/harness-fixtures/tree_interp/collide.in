@@ -1,0 +1,2 @@
+// `collide.b.expected` belongs to the test `collide.b.in`, not to this one.
+int main() { return 0; }

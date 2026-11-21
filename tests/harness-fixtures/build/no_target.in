@@ -1,0 +1,2 @@
+// A build test's .args is its whole invocation: no target flag (under i386
+// the build, which executes, would be refused).

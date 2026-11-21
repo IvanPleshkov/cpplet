@@ -117,11 +117,16 @@ gate, because the unit suite and the full std suite both passed #1062.
 and `TARGET=<triple>` on run-unit.sh / run-std.sh / run-one.sh prepend
 `--target=<canonical>` to every cpplet invocation except the `driver/`,
 `build/` and `rule_probe/` kinds. A golden that legitimately differs for a
-target gets a `<name>.<triple>.expected` (or `.exit`) override next to the
-default — bless it with `--bless` under that target, which writes the
-override only where the run differs. A stale override (identical to the
-default), one named by an alias or the default triple, or one on a kind
-that takes no target FAILs on every run. Protocol: tests/lib/target.sh;
+target gets a `<name>.<triple>.expected` (or, behavioural kinds, `.exit`)
+override next to the default — bless it with `--bless` under that target,
+which writes the override only where the run differs and refuses to pin
+the driver's refusal to execute. `<name>.<triple>.skip` skips a test for
+that target only (first line names the issue; counted as a skip). A stale
+override (identical to the default; exit codes read as decimal) or a
+per-target skip beside a `.skip`, one named by an empty suffix, an alias or
+the default triple, an `.exit` override on a dump kind, or one on a kind
+that takes no target FAILs on every run — and test names may not contain
+a `.`. Protocol: tests/lib/target.sh;
 pinned by run-harness-selftest.sh. `--execute` for i386 stays refused until
 the unit corpus runs green under it (CI runs the non-executing kinds for
 i386 meanwhile). run-unit.sh's `UNIT_DIR` may name one kind directory.
@@ -189,7 +194,9 @@ real binary, pinning what linking bypasses: argv handling, the
 `cpplet: ` driver diagnostics, the process exit-code boundary, the
 `--` guest tail). Adding a kind means touching THREE places —
 `run-unit.sh`'s `dump_flag_for` + its behavioural-kind list,
-`run-one.sh`'s case table, and `cpplet-test`'s `build_spec`. The ONLY way a test is allowed not to run is an explicit
+`run-one.sh`'s case table, and `cpplet-test`'s `build_spec` (which sets
+its `takes_target`) — plus tests/lib/target.sh's `kind_takes_target` /
+`kind_is_dump` when the kind takes no target or is behavioural. The ONLY way a test is allowed not to run is an explicit
 `<name>.skip` file whose first line names the blocking issue (same
 convention in all three runners); skips are counted and printed
 separately, never as passes. Those three rules are pinned by

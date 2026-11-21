@@ -1,0 +1,2 @@
+// Skipped everywhere, so its i386 skip is stale: FAILs.
+int main() { return 0; }

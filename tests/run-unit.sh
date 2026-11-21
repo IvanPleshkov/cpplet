@@ -236,7 +236,7 @@ check_tree_interp() {
 
     local expected_exit=0
     if [[ -f "${exit_file}" ]]; then
-        expected_exit="$(cat "${exit_file}")"
+        expected_exit="$(exit_value_of "${exit_file}")"
     fi
 
     local output_ok=1
@@ -287,6 +287,16 @@ run_one() {
     # Explicit opt-out, same convention as `tests/run-std.sh`: the only
     # way a unit test is allowed not to run is a `.skip` file that says
     # why (#294). Everything else is PASS or FAIL.
+    # A broken per-target file (stale, a non-canonical or default triple,
+    # a kind that takes no target, a dotted test name) FAILs the test on
+    # every run, whatever TARGET is — a skipped test included
+    # (tests/lib/target.sh).
+    local problems
+    problems="$(target_override_problems "${in_file}" "${kind}")"
+    if [[ -n "${problems}" ]]; then
+        { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
+        return
+    fi
     local skip_file="${in_file%.in}.skip"
     if [[ -f "${skip_file}" ]]; then
         local reason
@@ -294,13 +304,11 @@ run_one() {
         echo "SKIP ${rel} (${reason})" > "${res_file}"
         return
     fi
-    # A broken per-target override (stale, a non-canonical or default
-    # triple, a kind that takes no target) FAILs the test on every run,
-    # whatever TARGET is (tests/lib/target.sh).
-    local problems
-    problems="$(target_override_problems "${in_file}" "${kind}")"
-    if [[ -n "${problems}" ]]; then
-        { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
+    # `<name>.<triple>.skip`: skipped for the selected target only.
+    local treason
+    treason="$(target_skip_reason "${in_file}" "${kind}")"
+    if [[ -n "${treason}" ]]; then
+        echo "SKIP ${rel} (${treason})" > "${res_file}"
         return
     fi
     if [[ "${kind}" == "tree_interp" || "${kind}" == "multi_input" \
@@ -316,8 +324,9 @@ run_one() {
 # few env-vars they reference cross the process boundary via `export`.
 export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
           binary_for read_extra_args run_with_timeout target_canonical \
-          kind_takes_target target_flag_for target_file_for \
-          target_override_problems target_override_marker
+          kind_takes_target kind_is_dump exit_value_of target_flag_for \
+          target_file_for target_skip_reason target_override_problems \
+          target_override_marker
 export CPPLET PROBE UNIT_DIR RESULTS_DIR TIMEOUT
 
 # A suite root holds kind directories; a kind directory holds the tests.

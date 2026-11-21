@@ -1,0 +1,2 @@
+// Dotted: FAILs as a name; its `.expected` is its own.
+int main() { return 0; }

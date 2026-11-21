@@ -1,0 +1,2 @@
+// Skipped for i386 only; a default run PASSes it.
+int main() { return 0; }

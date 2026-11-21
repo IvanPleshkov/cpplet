@@ -1,0 +1,6 @@
+// The i386 `.exit` (2) and `.expected` overrides are the driver's refusal to
+// execute for i386 (src/driver/run.cpp `compilation_supports`): they pin
+// that both override files decide a BEHAVIOURAL test under its target.
+// FLIPS when the gate opens: then the program runs, returns 0, and these
+// two overrides become stale — delete them and pin the rule another way.
+int main() { return 0; }

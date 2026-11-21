@@ -1,7 +1,7 @@
 Fixtures for `tests/run-harness-selftest.sh` — NOT a test suite.
 
-This tree is deliberately a *failing* unit suite: eight of its fourteen
-cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
+This tree is deliberately a *failing* unit suite: fifteen of its
+twenty-six cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
 `run-unit.sh` (globs `tests/unit/*/*.in`) nor `run-std.sh` nor
 `run-one.sh`'s bare-name search can pick it up.
 
@@ -43,3 +43,28 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
                                      target duplicates the default golden
   driver/override_on_driver.in     FAIL  — a kind that takes no target can
                                      carry no override
+  tree_interp/target_exit_refusal.in PASS — its i386 `.exit` (2) and
+                                     `.expected` overrides are the driver's
+                                     refusal to execute: under i386 both
+                                     decide it. FLIPS when i386 `--execute`
+                                     opens (the overrides become stale)
+  build/no_target.in               PASS  — a build test gets no target flag
+  build/override_on_build.in       FAIL  — nor any override
+  rule_probe/override_on_probe.in  FAIL  — nor does a rule_probe test
+  tree_interp/dotted.name.in       FAIL  — a test name may not contain '.'
+  tree_interp/collide.in           PASS  — `collide.b.expected` belongs to
+                                     the (dotted, FAILing) collide.b.in
+  tree_interp/collide.b.in         FAIL
+  parser/empty_suffix.in           FAIL  — `empty_suffix..expected` names
+                                     no triple
+  tree_interp/exit_decimal.in      PASS  — `.exit` `042` reads as 42
+  parser/exit_on_dump.in           FAIL  — an `.exit` override on a dump
+                                     kind asserts nothing
+  tree_interp/target_skip.in       PASS  — skipped for i386 only
+                                     (`.i386-unknown-linux-gnu.skip`)
+  tree_interp/stale_target_skip.in FAIL  — a per-target skip beside a
+                                     `.skip` is stale (reported even though
+                                     the test is skipped)
+  std/hdr/target_refusal.in        — run-std.sh's fixture (STD_DIR), not
+                                     part of the unit tree; the same
+                                     refusal-override shape for std

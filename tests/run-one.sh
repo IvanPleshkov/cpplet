@@ -86,6 +86,9 @@ input="${input#./}"
 
 kind="$(basename "$(dirname "${input}")")"
 suite="$(basename "$(dirname "$(dirname "${input}")")")"   # unit | std
+# Anything outside tests/std runs as a unit test (a fixture tree included —
+# run-harness-selftest.sh points this runner at tests/harness-fixtures).
+[[ "${suite}" != "std" ]] && suite="unit"
 # The kind as the target protocol sees it: every std test is `std`.
 tkind="${kind}"
 [[ "${suite}" == "std" ]] && tkind="std"
@@ -176,6 +179,28 @@ if [[ "${mode}" == "cmd" ]]; then
     exit 0
 fi
 
+# ---- per-target files and skips (tests/lib/target.sh) ---------------------
+# A broken per-target file FAILs before anything runs; then the `.skip`
+# rule, the same as the suite runners (and `<name>.<triple>.skip` for the
+# selected target).
+problems="$(target_override_problems "${input}" "${tkind}")"
+if [[ -n "${problems}" && "${mode}" == "run" ]]; then
+    echo "${problems}"
+    echo "FAIL ${input}"
+    exit 1
+fi
+if [[ "${mode}" == "run" ]]; then
+    if [[ -f "${input%.in}.skip" ]]; then
+        echo "SKIP ${input} ($(head -n 1 "${input%.in}.skip"))"
+        exit 0
+    fi
+    treason="$(target_skip_reason "${input}" "${tkind}")"
+    if [[ -n "${treason}" ]]; then
+        echo "SKIP ${input} (${treason})"
+        exit 0
+    fi
+fi
+
 # ---- run under a timeout (shared wrapper, see tests/lib/timeout.sh) -------
 actual_file="$(mktemp)"
 trap 'rm -f "${actual_file}"' EXIT
@@ -191,11 +216,21 @@ fi
 if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
     # Per-target bless: write an override only where the run differs from
     # the default golden / exit — an identical one is stale by definition.
+    # N3: never turn the driver's refusal to execute for this target into
+    # an override (the test would then PASS without running anything).
+    if [[ ${is_dump} -eq 0 ]] && grep -qF -- "${TARGET_EXECUTE_REFUSAL}" "${actual_file}"; then
+        echo "run-one: refusing to bless for ${TARGET_CANON} — the driver refuses to execute for this target; an override would pin the refusal." >&2
+        exit 2
+    fi
     def_out="$(mktemp)"
     [[ -f "${default_expected}" ]] && cp "${default_expected}" "${def_out}"
     if cmp -s "${actual_file}" "${def_out}"; then
-        [[ -f "${expected}" ]] && rm "${expected}" && echo "removed ${expected} (matches the default)"
-        [[ -f "${expected}" ]] || echo "output matches the default golden — no ${TARGET_CANON} override"
+        if [[ -f "${expected}" ]]; then
+            rm "${expected}"
+            echo "removed ${expected} (matches the default)"
+        else
+            echo "output matches the default golden — no ${TARGET_CANON} override"
+        fi
     else
         cp "${actual_file}" "${expected}"
         echo "blessed ${expected}"
@@ -203,7 +238,7 @@ if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
     rm -f "${def_out}"
     if [[ ${is_dump} -eq 0 ]]; then
         def_exit=0
-        [[ -f "${default_exit}" ]] && def_exit="$(cat "${default_exit}")"
+        [[ -f "${default_exit}" ]] && def_exit="$(exit_value_of "${default_exit}")"
         if [[ "${actual_exit}" -eq "${def_exit}" ]]; then
             [[ -f "${exit_file}" ]] && rm "${exit_file}" && echo "removed ${exit_file} (matches the default)"
         else
@@ -241,11 +276,6 @@ fi
 
 # ---- check -----------------------------------------------------------------
 fail=0
-problems="$(target_override_problems "${input}" "${tkind}")"
-if [[ -n "${problems}" ]]; then
-    echo "${problems}"
-    fail=1
-fi
 if [[ ${is_dump} -eq 1 ]]; then
     # No golden ⇒ nothing is being asserted. Exiting 0 here made
     # "run-one.sh <new test> passes" a meaningless statement, which is
@@ -261,7 +291,7 @@ if [[ ${is_dump} -eq 1 ]]; then
     [[ ${actual_exit} -ne 0 ]] && echo "  note: cpplet exited ${actual_exit}"
 else
     expected_exit=0
-    [[ -f "${exit_file}" ]] && expected_exit="$(cat "${exit_file}")"
+    [[ -f "${exit_file}" ]] && expected_exit="$(exit_value_of "${exit_file}")"
     if [[ -f "${expected}" ]]; then
         diff -u "${expected}" "${actual_file}" || fail=1
     elif [[ -s "${actual_file}" ]]; then
@@ -276,7 +306,7 @@ else
 fi
 
 if [[ ${fail} -eq 0 ]]; then
-    echo "PASS ${input}"
+    echo "PASS ${input}$(target_override_marker "${input}" "${tkind}")"
 else
     echo "FAIL ${input}"
 fi

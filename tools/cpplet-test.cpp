@@ -85,6 +85,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -165,6 +166,9 @@ struct TestSpec {
     // Whole invocation, argv[0] included. `argv[1] == "build"` is how the
     // build subcommand is recognised, so this order matters.
     std::vector<std::string> argv;
+    // A skipped test whose per-target files are broken: it is graded (FAIL,
+    // with the problems) in its discovery position, but never run.
+    bool do_not_run = false;
     // Set when the spec could not be built at all (unmapped kind). A test
     // the harness does not know how to run is a FAILURE, never a quiet
     // pass — the invariant `run-harness-selftest.sh` pins (#293).
@@ -270,59 +274,112 @@ fs::path graded_file(const TestSpec& spec, const char* ext) {
 
 bool graded_by_override(const TestSpec& spec) {
     if (g_target.empty() || !spec.takes_target) return false;
-    return file_exists(fs::path(spec.input).replace_extension("." + g_target + ".expected"))
-        || file_exists(fs::path(spec.input).replace_extension("." + g_target + ".exit"));
+    if (file_exists(fs::path(spec.input).replace_extension("." + g_target + ".expected")))
+        return true;
+    // An `.exit` override grades only a behavioural kind (N6: on a dump kind
+    // it is a broken override, reported by `override_problems`).
+    return !spec.is_dump
+        && file_exists(fs::path(spec.input).replace_extension("." + g_target + ".exit"));
 }
 
-// Every problem with the test's per-target overrides, checked on every run
+// N1 — the per-target files of every test in a directory, indexed ONCE per
+// directory (a scan per test was 3421 x 7218 directory entries for
+// tree_interp). Key: the test stem; value: the file names
+// `<stem>.<suffix>.{expected,exit,skip}`. A file whose `<stem>.<suffix>`
+// is itself a test (`<stem>.<suffix>.in`) belongs to that test, not to
+// `<stem>` — a dotted test name is refused anyway (`dotted_name_problem`).
+struct DirIndex {
+    std::map<std::string, std::vector<std::string>> by_stem;
+};
+
+const DirIndex& dir_index(const fs::path& dir) {
+    static std::map<std::string, DirIndex> cache;
+    const std::string key = dir.empty() ? std::string(".") : dir.string();
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    DirIndex idx;
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (const auto& f : fs::directory_iterator(key, ec))
+        names.push_back(f.path().filename().string());
+    std::sort(names.begin(), names.end());
+    for (const std::string& name : names) {
+        const auto last = name.rfind('.');
+        const auto first = name.find('.');
+        if (last == std::string::npos || first == last) continue;   // `<stem>.<ext>`
+        const std::string ext = name.substr(last);
+        if (ext != ".expected" && ext != ".exit" && ext != ".skip") continue;
+        const std::string owner = name.substr(0, last);          // `<stem>.<suffix>`
+        if (std::binary_search(names.begin(), names.end(), owner + ".in")) continue;
+        idx.by_stem[name.substr(0, first)].push_back(name);
+    }
+    return cache.emplace(key, std::move(idx)).first->second;
+}
+
+// N4 — a test name with a '.' would be read as `<name>.<triple>` by the
+// override protocol: refused, in both runners.
+std::string dotted_name_problem(const TestSpec& spec) {
+    const std::string stem = fs::path(spec.input).stem().string();
+    if (stem.find('.') == std::string::npos) return {};
+    return "test name '" + stem + "' contains a '.': it would collide with the"
+           " per-target files `<name>.<triple>.expected/.exit/.skip`";
+}
+
+int parse_exit(const std::string& text) { return std::atoi(text.c_str()); }  // decimal
+
+// Every problem with the test's per-target files, checked on every run
 // whatever the target (the protocol in the header comment). Empty = clean.
 std::vector<std::string> override_problems(const TestSpec& spec) {
     std::vector<std::string> out;
+    if (std::string d = dotted_name_problem(spec); !d.empty()) out.push_back(d);
     const std::string stem = fs::path(spec.input).stem().string();
     const fs::path dir = spec.input.parent_path();
-    std::error_code ec;
-    std::vector<fs::path> files;
-    for (const auto& f : fs::directory_iterator(dir.empty() ? "." : dir, ec)) {
-        const std::string name = f.path().filename().string();
-        if (name.size() <= stem.size() + 1 || name.compare(0, stem.size() + 1, stem + ".") != 0)
-            continue;
-        const std::string rest = name.substr(stem.size() + 1);   // <suffix>.<ext>
-        for (const char* ext : {".expected", ".exit"}) {
-            const std::string e = ext;
-            // `<suffix><ext>` with a non-empty suffix; the default golden's
-            // `rest` is the bare extension name and never matches.
-            if (rest.size() > e.size()
-                && rest.compare(rest.size() - e.size(), e.size(), e) == 0)
-                files.push_back(f.path());
-        }
-    }
-    std::sort(files.begin(), files.end());
-    for (const fs::path& f : files) {
-        const std::string ext = f.extension().string();            // .expected / .exit
-        const std::string rest = f.filename().string().substr(stem.size() + 1);
-        const std::string suffix = rest.substr(0, rest.size() - ext.size());
+    const DirIndex& idx = dir_index(dir);
+    auto it = idx.by_stem.find(stem);
+    if (it == idx.by_stem.end()) return out;
+    for (const std::string& name : it->second) {
+        const fs::path f = dir / name;
+        const std::string ext = f.extension().string();   // .expected / .exit / .skip
+        const std::string suffix =
+            name.substr(stem.size() + 1, name.size() - stem.size() - 1 - ext.size());
+        const char* what = ext == ".skip" ? "per-target skip " : "override ";
         if (!spec.takes_target) {
-            out.push_back("override " + f.string() + ": the " + spec.kind
+            out.push_back(std::string(what) + f.string() + ": the " + spec.kind
                           + " kind takes no target (its .args is the whole invocation)");
+            continue;
+        }
+        if (suffix.empty()) {
+            out.push_back(std::string(what) + f.string() + ": names no target triple"
+                          " (an empty suffix)");
             continue;
         }
         const target::Target* t = target::lookup(suffix);
         if (!t || t->info.triple != suffix) {
-            out.push_back("override " + f.string() + ": '" + suffix
+            out.push_back(std::string(what) + f.string() + ": '" + suffix
                           + "' is not a canonical target triple"
                           + (t ? " (it names " + t->info.triple + ")" : std::string()));
             continue;
         }
         if (suffix == g_default_triple) {
-            out.push_back("override " + f.string()
-                          + ": names the default target, whose golden is "
+            out.push_back(std::string(what) + f.string()
+                          + ": names the default target, whose file is "
                           + fs::path(spec.input).replace_extension(ext).string());
             continue;
         }
         const fs::path def = fs::path(spec.input).replace_extension(ext);
-        if (ext == ".exit") {
-            const int d = file_exists(def) ? std::atoi(read_file(def).c_str()) : 0;
-            if (std::atoi(read_file(f).c_str()) == d)
+        if (ext == ".skip") {
+            if (file_exists(def))
+                out.push_back("stale per-target skip " + f.string()
+                              + ": the test is already skipped on every target ("
+                              + def.string() + ")");
+        } else if (ext == ".exit") {
+            if (spec.is_dump) {
+                out.push_back("override " + f.string() + ": a dump kind grades no"
+                              " exit code, so this override asserts nothing");
+                continue;
+            }
+            const int d = file_exists(def) ? parse_exit(read_file(def)) : 0;
+            if (parse_exit(read_file(f)) == d)
                 out.push_back("stale override " + f.string()
                               + ": identical to the default exit code ("
                               + std::to_string(d) + ")");
@@ -675,6 +732,11 @@ void run_all(const std::vector<TestSpec>& specs, int jobs, int timeout_seconds,
 
     while (done < specs.size()) {
         while (static_cast<int>(active.size()) < jobs && next < specs.size()) {
+            if (specs[next].do_not_run) {   // graded from its files alone
+                out[next++] = RunResult{};
+                ++done;
+                continue;
+            }
             auto job = std::make_unique<Job>();
             job->spec = specs[next];
             job->index = next++;
@@ -977,12 +1039,22 @@ int bless(const TestSpec& spec, const RunResult& r) {
 
 // `.skip` is the ONE sanctioned way for a test not to run, and its first
 // line names the blocking issue. Reported apart from passes, never as one.
-bool skipped(const fs::path& input, std::string& reason) {
-    const fs::path skip_path = fs::path(input).replace_extension(".skip");
-    if (!file_exists(skip_path)) return false;
+// N7 — under a target the kind takes, `<name>.<triple>.skip` skips the
+// test for that target only (same rule: its first line names the blocking
+// issue); it never touches a default run.
+bool skipped(const TestSpec& spec, std::string& reason) {
+    fs::path skip_path = fs::path(spec.input).replace_extension(".skip");
+    std::string prefix;
+    if (!file_exists(skip_path)) {
+        if (g_target.empty() || !spec.takes_target) return false;
+        skip_path = fs::path(spec.input).replace_extension("." + g_target + ".skip");
+        if (!file_exists(skip_path)) return false;
+        prefix = "[" + g_target + "] ";
+    }
     reason = read_file(skip_path);
     const auto nl = reason.find('\n');
     if (nl != std::string::npos) reason.resize(nl);
+    reason = prefix + reason;
     return true;
 }
 
@@ -1122,13 +1194,19 @@ int main(int argc, char** argv) {
     // ---- single test -------------------------------------------------------
     if (!suite_mode) {
         const fs::path input = resolve_test(query);
+        const TestSpec spec = build_spec(input);
+        if (!spec.spec_error.empty()) die(spec.spec_error + " for " + input.string());
         std::string reason;
-        if (skipped(input, reason)) {
+        if (skipped(spec, reason)) {
+            const std::vector<std::string> problems = override_problems(spec);
+            if (!problems.empty()) {
+                std::cout << "FAIL " << input.string() << '\n';
+                for (const auto& pr : problems) std::cout << "  " << pr << '\n';
+                return 1;
+            }
             std::cout << "SKIP " << input.string() << "  " << reason << '\n';
             return 0;
         }
-        const TestSpec spec = build_spec(input);
-        if (!spec.spec_error.empty()) die(spec.spec_error + " for " + input.string());
 
         if (do_cmd) {
             for (std::size_t i = 0; i < spec.argv.size(); ++i)
@@ -1139,6 +1217,37 @@ int main(int argc, char** argv) {
 
         std::vector<RunResult> results;
         run_all({spec}, 1, timeout_seconds, results, /*progress=*/false);
+        // N3 — a per-target bless must not enshrine the executor's
+        // refusal: a behavioural run for the target that did not execute
+        // (or printed the `compilation_supports` refusal) while the default
+        // run does execute would bless a PASS with no "ran" claim.
+        if (do_bless && !g_target.empty() && spec.takes_target && !spec.is_dump) {
+            const RunResult& tr = results[0];
+            const bool executed = tr.outcome == Outcome::GuestReturned
+                               || tr.outcome == Outcome::Trapped;
+            const bool refusal = tr.output.find(
+                "the executor does not run a program for it yet") != std::string::npos;
+            if (!executed || refusal) {
+                const std::string saved = g_target;
+                g_target.clear();
+                const TestSpec def_spec = build_spec(input);
+                g_target = saved;
+                std::vector<RunResult> def;
+                run_all({def_spec}, 1, timeout_seconds, def, /*progress=*/false);
+                const bool def_executed = def[0].outcome == Outcome::GuestReturned
+                                       || def[0].outcome == Outcome::Trapped;
+                if (refusal || def_executed) {
+                    std::cerr << "cpplet-test: refusing to bless for " << g_target
+                              << " — the default run executes the program and this"
+                                 " run did not ("
+                              << outcome_label(tr.outcome)
+                              << (refusal ? "; the driver refuses to execute for"
+                                            " this target" : "")
+                              << "): an override would pin the refusal.\n";
+                    return 2;
+                }
+            }
+        }
         if (do_bless) return bless(spec, results[0]);
         return grade(spec, results[0], timeout_seconds, std::cout)
                        == Grade::Pass ? 0 : 1;
@@ -1155,13 +1264,20 @@ int main(int argc, char** argv) {
     std::vector<fs::path> skipped_tests;
     std::vector<std::string> skip_reasons;
     for (const auto& in : inputs) {
+        TestSpec spec = build_spec(in);
         std::string reason;
-        if (skipped(in, reason)) {
+        if (spec.spec_error.empty() && skipped(spec, reason)) {
+            if (!override_problems(spec).empty()) {
+                // Graded FAIL in place (grade() reports the problems), not run.
+                spec.do_not_run = true;
+                specs.push_back(std::move(spec));
+                continue;
+            }
             skipped_tests.push_back(in);
             skip_reasons.push_back(reason);
             continue;
         }
-        specs.push_back(build_spec(in));
+        specs.push_back(std::move(spec));
     }
 
     std::vector<RunResult> results;

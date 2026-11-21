@@ -1,0 +1,2 @@
+// `.exit` holds `042`: read as DECIMAL 42 by every runner.
+int main() { return 42; }

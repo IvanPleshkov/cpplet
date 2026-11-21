@@ -1,0 +1,2 @@
+// A test name with a '.' would read as `<name>.<triple>`: refused.
+int main() { return 0; }
