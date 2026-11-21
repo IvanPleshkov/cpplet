@@ -1,0 +1,3 @@
+// FAIL: `.exit` `1042` — a non-zero digit before the last three is no
+// exit status; it must not read as its last three digits (042).
+int main() { return 42; }

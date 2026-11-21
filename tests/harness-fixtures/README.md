@@ -1,7 +1,7 @@
 Fixtures for `tests/run-harness-selftest.sh` — NOT a test suite.
 
-This tree is deliberately a *failing* unit suite: twenty-six of its
-forty-four cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
+This tree is deliberately a *failing* unit suite: twenty-eight of its
+forty-six cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
 `run-unit.sh` (globs `tests/unit/*/*.in`) nor `run-std.sh` nor
 `run-one.sh`'s bare-name search can pick it up.
 
@@ -76,6 +76,8 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
                                            in every runner
   tree_interp/exit_256.in          FAIL  — 256 is no exit status (0..255)
   tree_interp/exit_huge.in         FAIL  — 2^64 + 42 must not wrap to 42
+  tree_interp/exit_1042.in         FAIL  — a non-zero digit before the last
+  tree_interp/exit_1000.in         FAIL    three is no exit status (not 42 / 0)
   tree_interp/exit_0042.in         PASS  — leading zeros are allowed
   tree_interp/exit_lead_ws.in      PASS  — leading whitespace is trimmed
   tree_interp/exit_cr.in           PASS  — and CR, vertical tab, form feed

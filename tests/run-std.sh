@@ -168,6 +168,14 @@ if compgen -G "${STD_DIR}/*.in" > /dev/null; then
         exit 1
     fi
 fi
+# A tree the walk cannot read completely FAILs the run (tests/lib/target.sh
+# `test_tree_problems`): a dangling or self-pointing `.in`, a directory loop.
+tree_problems="$(test_tree_problems "${STD_DIR}" "${depth}")"
+if [[ -n "${tree_problems}" ]]; then
+    echo "FAIL: ${STD_DIR} cannot be read completely:"
+    echo "${tree_problems}"
+    exit 1
+fi
 ntests="$(find -L "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
 if [[ ${ntests} -eq 0 ]]; then
     echo "FAIL: no tests under ${STD_DIR} (the suite root holds header directories; a header directory holds <name>.in)"

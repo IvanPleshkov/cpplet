@@ -1125,25 +1125,64 @@ bool skipped(const TestSpec& spec, std::string& reason) {
 // A directory holding `.in` files directly is one test kind; otherwise
 // every subdirectory is a kind. Both forms are accepted so a sweep can be
 // scoped to `tests/unit` or to one kind.
+// The entries of one directory, every one of them CHECKED: a `<name>.in`
+// that is not a readable regular file (a dangling symlink, a symlink to
+// itself, a directory) and a directory symlink that points back at the
+// directory being walked or an ancestor of it (`self -> .`, `up -> ..`)
+// FAIL the whole run, as the bash runners' `test_tree_problems` does —
+// a test the walk cannot read must never just vanish from the count.
+// Any filesystem error does the same instead of aborting the harness.
+std::vector<fs::directory_entry> checked_entries(const fs::path& dir) {
+    std::vector<fs::directory_entry> out;
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec), end;
+    for (; !ec && it != end; it.increment(ec)) out.push_back(*it);
+    if (ec) die("FAIL: cannot read " + dir.string() + " (" + ec.message() + ")");
+    const fs::path here = fs::weakly_canonical(dir, ec);
+    for (const auto& e : out) {
+        const fs::path& p = e.path();
+        std::error_code ec2;
+        if (p.extension() == ".in") {
+            const bool reg = fs::is_regular_file(p, ec2);
+            if (ec2 || !reg || !std::ifstream(p))
+                die("FAIL: " + p.string() + " is not a readable test file ("
+                    + (ec2 ? ec2.message()
+                           : std::string("a dangling symlink, or not a regular file"))
+                    + ")");
+        }
+        if (fs::is_symlink(p, ec2) && fs::is_directory(p, ec2)) {
+            const fs::path target = fs::canonical(p, ec2);
+            if (ec2) die("FAIL: cannot resolve " + p.string() + " (" + ec2.message() + ")");
+            for (fs::path a = here; !a.empty(); a = a.parent_path()) {
+                if (a == target)
+                    die("FAIL: " + p.string() + " is a directory symlink loop (it"
+                        " points at " + target.string() + ", which contains it)");
+                if (a == a.parent_path()) break;
+            }
+        }
+    }
+    return out;
+}
+
 std::vector<fs::path> discover(const fs::path& root) {
     std::vector<fs::path> found;
     std::error_code ec;
     if (!fs::is_directory(root, ec)) die("not a directory: " + root.string());
 
     bool has_direct = false;
-    for (const auto& f : fs::directory_iterator(root, ec)) {
-        if (f.is_regular_file() && f.path().extension() == ".in") {
+    const std::vector<fs::directory_entry> top = checked_entries(root);
+    for (const auto& f : top) {
+        if (f.path().extension() == ".in") {
             has_direct = true;
             found.push_back(f.path());
         }
     }
     std::vector<fs::path> nested;
-    for (const auto& dir : fs::directory_iterator(root, ec)) {
-        if (!dir.is_directory()) continue;
+    for (const auto& dir : top) {
         std::error_code ec2;
-        for (const auto& f : fs::directory_iterator(dir.path(), ec2))
-            if (f.is_regular_file() && f.path().extension() == ".in")
-                nested.push_back(f.path());
+        if (!fs::is_directory(dir.path(), ec2)) continue;
+        for (const auto& f : checked_entries(dir.path()))
+            if (f.path().extension() == ".in") nested.push_back(f.path());
     }
     // Tests directly in the root AND in its subdirectories is neither
     // layout: running one half would hide the other (a PASSing stray beside

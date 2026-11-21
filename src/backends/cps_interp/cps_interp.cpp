@@ -9641,9 +9641,17 @@ Value run_spawned_program(Scheduler& sched, int main_tid,
             // in a static initializer) and constant evaluation (which
             // prints `[call] main` for an `S::main()` too) never print it.
             // A trace line under the existing trace knob, not a run-control
-            // flag (#901).
-            if (live.entered_main && std::getenv("CPPLET_TRACE_CALLS"))
-                std::fputs("[enter-main]\n", stderr);
+            // flag (#901). With CPPLET_TRACE_NONCE set the line carries it
+            // (`[enter-main <nonce>]`): the guest cannot print that line
+            // by accident, nor read the nonce through `getenv` (the
+            // runtime host hides the variable, default_runtime_host.cpp).
+            if (live.entered_main && std::getenv("CPPLET_TRACE_CALLS")) {
+                const char* nonce = std::getenv("CPPLET_TRACE_NONCE");
+                if (nonce && *nonce)
+                    std::fprintf(stderr, "[enter-main %s]\n", nonce);
+                else
+                    std::fputs("[enter-main]\n", stderr);
+            }
         }
     } latch{sched, before, live};
     // #2048 — the CPPLET_HEAP_STATS teardown census, printed on every

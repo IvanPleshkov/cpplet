@@ -123,15 +123,53 @@ exit_value_of() {
 }
 
 # Did a run ENTER main? $@ = the command. The interpreter prints ONE line,
-# `[enter-main]`, under CPPLET_TRACE_CALLS at the exact point cpplet-test
-# reads its `entered_main` latch (after global initialisation), so both
-# runners ask one fact. The WHOLE line must match: `[call] main` lines are
-# not it (constant evaluation of `S::main()` prints one for a program that
-# is then rejected, and main's frame is pushed before a static initializer
-# runs), nor is guest output that merely contains the text.
+# `[enter-main <nonce>]`, under CPPLET_TRACE_CALLS at the exact point
+# cpplet-test reads its `entered_main` latch (after global
+# initialisation), so both runners ask one fact. The nonce is fresh per
+# run (CPPLET_TRACE_NONCE, which the runtime host hides from the guest's
+# `getenv`), so guest output cannot forge the line — a static
+# initializer printing `[enter-main]` to std::cerr and then trapping read
+# as a run before. The WHOLE line must match, on stderr only: `[call]
+# main` lines are not it (constant evaluation of `S::main()` prints one
+# for a program that is then rejected, and main's frame is pushed before
+# a static initializer runs). Known limit: a guest that deliberately
+# reads its own process environment through the file API
+# (/proc/self/environ) could still learn the nonce; tests are not
+# adversaries.
 run_entered_main() {
-    CPPLET_TRACE_CALLS=1 run_with_timeout "${TIMEOUT:-20}" "$@" 2>&1 >/dev/null \
-        | grep -qx '\[enter-main\]'
+    local nonce
+    nonce="$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n')"
+    CPPLET_TRACE_CALLS=1 CPPLET_TRACE_NONCE="${nonce}" \
+        run_with_timeout "${TIMEOUT:-20}" "$@" 2>&1 >/dev/null \
+        | grep -qxF "[enter-main ${nonce}]"
+}
+
+# Every problem with the SHAPE of a test tree, one indented line each
+# (nothing when clean): anything `find` reports (a directory symlink loop,
+# `self -> .` or `up -> ..`; a `<name>.in` symlink to itself; an
+# unreadable directory) and every `<name>.in` that is not a readable
+# regular file (a dangling symlink). A runner FAILs the whole run on any:
+# a test the walk cannot read must never just vanish from the count, as
+# it did when `find`'s exit status was lost in a pipe. cpplet-test's
+# `checked_entries` applies the same rule. $1 = the tree, $2 = the depth
+# its tests sit at.
+test_tree_problems() {
+    local dir="$1" depth="$2" errf listf rc f
+    # A missing tree is the "no tests" FAIL the caller reports next.
+    [[ -d "${dir}" ]] || return 0
+    errf="$(mktemp)"; listf="$(mktemp)"
+    find -L "${dir}" -mindepth 1 -maxdepth "${depth}" -name '*.in' -print0 \
+        > "${listf}" 2> "${errf}"
+    rc=$?
+    if [[ ${rc} -ne 0 || -s "${errf}" ]]; then
+        sed 's/^/  /' "${errf}"
+        [[ -s "${errf}" ]] || echo "  find exited ${rc} under ${dir}"
+    fi
+    while IFS= read -r -d '' f; do
+        [[ -f "${f}" && -r "${f}" ]] \
+            || echo "  ${f} is not a readable test file (a dangling symlink, or not a regular file)"
+    done < "${listf}"
+    rm -f "${errf}" "${listf}"
 }
 
 # The flag to prepend for a kind, as zero or one words on stdout.

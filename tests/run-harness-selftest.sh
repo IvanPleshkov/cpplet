@@ -168,6 +168,9 @@ check_common_invariants() {
     # whitespace allowed, a NUL byte refused, an OVERRIDE checked as the
     # default is, and a sibling's `.exit` left to its own test.
     check "an .exit of 256 FAILs (0..255)" "FAIL ${prefix}tree_interp/exit_256.in"
+    check "an .exit of 1042 FAILs (not read as its last three digits)" \
+          "FAIL ${prefix}tree_interp/exit_1042.in"
+    check "an .exit of 1000 FAILs" "FAIL ${prefix}tree_interp/exit_1000.in"
     check "... as malformed, not as a mismatch" \
           "malformed exit file ${FIXTURES}/tree_interp/exit_256.exit"
     check "a huge .exit does not wrap to a valid status" \
@@ -221,12 +224,12 @@ check_common_invariants() {
     # The accounting itself: the skip counted on its own line, NOT folded
     # into `passed`.
     check "skips are counted apart from passes" \
-          "passed: 17, failed: 26, skipped: 1"
+          "passed: 17, failed: 28, skipped: 1"
 
     # A suite with failures must exit non-zero, or CI reads it as green.
     if [[ ${suite_exit} -eq 0 ]]; then
         echo "FAIL [${who}] a suite with failures exits non-zero"
-        echo "     ${who} exited 0 on a tree with 26 failing tests"
+        echo "     ${who} exited 0 on a tree with 28 failing tests"
         failures=$((failures + 1))
     else
         echo "ok   [${who}] a suite with failures exits non-zero"
@@ -342,7 +345,7 @@ else
     dcheck "the liveness failure explains itself" \
            "executed NOTHING"
     dcheck "the liveness failure is counted, not swallowed" \
-           "passed: 16, failed: 27, skipped: 1"
+           "passed: 16, failed: 29, skipped: 1"
 
     if [[ ${dead_exit} -eq 0 ]]; then
         echo "FAIL [liveness] a dead run makes the suite exit non-zero"
@@ -563,13 +566,15 @@ rm -rf "${bless_dir}"
 
 # The liveness fact both runners' bless refusal reads: main was ENTERED —
 # the interpreter's `entered_main` latch, taken after global
-# initialisation; bash reads it as the `[enter-main]` line printed under
-# CPPLET_TRACE_CALLS (`run_entered_main`), cpplet-test in memory
-# (`--entered-main` prints it). Each shape below must read the same in
-# both: constant evaluation of a rejected program calling `f`, `main_loop`,
-# `S::main`, `ns::main` (all of which print `[call] …` lines); a trap, a
-# hang and a guest-printed fake line in a STATIC INITIALIZER (main's frame
-# is pushed before it runs); and two programs that do enter main.
+# initialisation; bash reads it as the `[enter-main <nonce>]` line printed
+# under CPPLET_TRACE_CALLS (`run_entered_main`, a fresh nonce per run),
+# cpplet-test in memory (`--entered-main` prints it). Each shape below must
+# read the same in both: constant evaluation of a rejected program calling
+# `f`, `main_loop`, `S::main`, `ns::main` (all of which print `[call] …`
+# lines); a trap and a hang in a STATIC INITIALIZER (main's frame is
+# pushed before it runs); a static initializer that FORGES the line on
+# std::cerr and then traps (std layout, below); and two programs that do
+# enter main.
 lv_tmp="$(mktemp -d)"
 lv="${lv_tmp}/tree_interp"
 mkdir -p "${lv}"
@@ -604,21 +609,71 @@ for t in ce_f:0 ce_main_loop:0 ce_member_main:0 ce_ns_main:0 sinit_trap:0 \
     fi
 done
 rm -rf "${lv_tmp}"
-# The match is the WHOLE line `[enter-main]`: a trailing space, a leading
-# space, a prefix, or a `[call] main` line is not it.
-for t in '[enter-main] ':0 ' [enter-main]':0 'x[enter-main]':0 \
-         '[call] main (owner=)':0 '[enter-main]':1; do
-    line="${t%:*}"; want="${t##*:}"
+# The match is the WHOLE line `[enter-main <nonce>]`, on STDERR, with this
+# run's nonce. The commands below stand in for the interpreter: `N` is
+# replaced by the nonce the runner exported (CPPLET_TRACE_NONCE), so the
+# only line that counts is the one a process that KNOWS the nonce prints
+# — the bare `[enter-main]` a guest could print, a trailing or leading
+# space, a prefix, a `[call] main` line, or the right line on STDOUT do not.
+for t in '[enter-main]|2|0' '[enter-main N] |2|0' ' [enter-main N]|2|0' \
+         'x[enter-main N]|2|0' '[call] main (owner=)|2|0' '[enter-main N]|1|0' \
+         '[enter-main N]|2|1'; do
+    IFS='|' read -r line fd want <<< "${t}"
     got="$(source tests/lib/timeout.sh; source tests/lib/target.sh
-           run_entered_main bash -c 'printf "%s\n" "$1" >&2' _ "${line}" \
-               && echo 1 || echo 0)"
+           run_entered_main bash -c 'l="${1//N/${CPPLET_TRACE_NONCE}}"; printf "%s\n" "${l}" >&"$2"' \
+               _ "${line}" "${fd}" && echo 1 || echo 0)"
     if [[ "${got}" == "${want}" ]]; then
-        echo "ok   [liveness bash] the line '${line}' reads entered = ${want}"
+        echo "ok   [liveness bash] '${line}' on fd ${fd} reads entered = ${want}"
     else
-        echo "FAIL [liveness bash] the line '${line}' reads entered = ${got}, want ${want}"
+        echo "FAIL [liveness bash] '${line}' on fd ${fd} reads entered = ${got}, want ${want}"
         failures=$((failures + 1))
     fi
 done
+# A static initializer that prints the bare line on std::cerr and then
+# traps: main never ran, in both runners; the nonce is hidden from its
+# `getenv`.
+fg_tmp="$(mktemp -d)"
+mkdir -p "${fg_tmp}/std/hdr"
+cat > "${fg_tmp}/std/hdr/forge.in" <<'EOF'
+#include <cstdlib>
+#include <iostream>
+struct P {
+    P() {
+        std::cerr << "[enter-main]\n";
+        if (std::getenv("CPPLET_TRACE_NONCE")) std::cerr << "nonce visible\n";
+        int* p = nullptr;
+        *p = 1;
+    }
+};
+P p;
+int main() { return 42; }
+EOF
+got_bash="$(source tests/lib/timeout.sh; source tests/lib/target.sh
+            TIMEOUT=20 run_entered_main ./cpplet --execute -I std "${fg_tmp}/std/hdr/forge.in" \
+                && echo 1 || echo 0)"
+if [[ "${got_bash}" == 0 ]]; then
+    echo "ok   [liveness bash] a static initializer forging the line on std::cerr is not a run"
+else
+    echo "FAIL [liveness bash] a static initializer forging the line on std::cerr is not a run"
+    failures=$((failures + 1))
+fi
+if [[ -x ./cpplet-test ]]; then
+    got_ct="$(TIMEOUT=20 ./cpplet-test "${fg_tmp}/std/hdr/forge.in" --entered-main 2>/dev/null)"
+    if [[ "${got_ct}" == "entered_main=0" ]]; then
+        echo "ok   [liveness cpplet-test] a static initializer forging the line is not a run"
+    else
+        echo "FAIL [liveness cpplet-test] a static initializer forging the line is not a run (${got_ct})"
+        failures=$((failures + 1))
+    fi
+fi
+if CPPLET_TRACE_NONCE=secret ./cpplet --execute -I std "${fg_tmp}/std/hdr/forge.in" 2>&1 \
+        | grep -q "nonce visible"; then
+    echo "FAIL [liveness] the nonce is hidden from the guest's getenv"
+    failures=$((failures + 1))
+else
+    echo "ok   [liveness] the nonce is hidden from the guest's getenv"
+fi
+rm -rf "${fg_tmp}"
 if [[ -x ./cpplet-test ]]; then
     one_out="$(./cpplet-test ${FIXTURES}/tree_interp/consteval_rejected.in 2>&1)"
     if grep -q "^PASS .*consteval_rejected.in$" <<< "${one_out}"; then
@@ -704,6 +759,44 @@ for r in std unit cpplet-test std-link unit-link cpplet-test-link; do
     fi
 done
 rm -rf "${mixed_tmp}"
+
+# A tree the walk cannot read completely FAILs the run, in every runner —
+# never a test that silently vanishes from the count: a `.in` symlink to
+# itself, a dangling `.in`, a kind directory holding `self -> .`.
+for shape in selfloop dangling dirloop; do
+    sh_tmp="$(mktemp -d)"
+    k="${sh_tmp}/tree_interp"
+    mkdir -p "${k}"
+    printf 'int main() { return 0; }\n' > "${k}/a.in"
+    case "${shape}" in
+        selfloop) ln -s d.in "${k}/d.in" ;;
+        dangling) ln -s nowhere.in "${k}/d.in" ;;
+        dirloop)  ln -s . "${k}/self" ;;
+    esac
+    for r in unit-root unit-kind std-root cpplet-test-root cpplet-test-kind; do
+        case "${r}" in
+            unit-root) out="$(UNIT_DIR=${sh_tmp} tests/run-unit.sh 2>&1)"; rc=$? ;;
+            unit-kind) out="$(UNIT_DIR=${k} tests/run-unit.sh 2>&1)"; rc=$? ;;
+            std-root)  out="$(STD_DIR=${sh_tmp} tests/run-std.sh 2>&1)"; rc=$? ;;
+            cpplet-test-root) [[ -x ./cpplet-test ]] || continue
+                       out="$(./cpplet-test --suite ${sh_tmp} 2>&1)"; rc=$? ;;
+            cpplet-test-kind) [[ -x ./cpplet-test ]] || continue
+                       out="$(./cpplet-test --suite ${k} 2>&1)"; rc=$? ;;
+        esac
+        # The refusal itself, not a test that merely FAILs to compile.
+        want_re="cannot be read completely|not a readable test file"
+        [[ "${shape}" == dirloop ]] \
+            && want_re="cannot be read completely|directory symlink loop|holds tests directly AND"
+        if [[ ${rc} -eq 0 || ${rc} -gt 2 ]] || ! grep -qE "${want_re}" <<< "${out}"; then
+            echo "FAIL [one/std/bless] ${r}: an unreadable tree (${shape}) FAILs the run (exit ${rc})"
+            echo "     ${out}" | head -3
+            failures=$((failures + 1))
+        else
+            echo "ok   [one/std/bless] ${r}: an unreadable tree (${shape}) FAILs the run"
+        fi
+    done
+    rm -rf "${sh_tmp}"
+done
 
 # Bless under the DEFAULT triple (canonical or alias) is an ordinary bless:
 # it rewrites the default golden and writes no override (which would be

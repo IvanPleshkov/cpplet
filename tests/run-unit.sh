@@ -356,6 +356,14 @@ if compgen -G "${UNIT_DIR}/*.in" > /dev/null; then
 fi
 # Zero tests is a FAIL, never a green run: a UNIT_DIR that names nothing
 # (a typo, a missing directory) would otherwise read "passed: 0, failed: 0".
+# A tree the walk cannot read completely FAILs the run (tests/lib/target.sh
+# `test_tree_problems`): a dangling or self-pointing `.in`, a directory loop.
+tree_problems="$(test_tree_problems "${UNIT_DIR}" "${depth}")"
+if [[ -n "${tree_problems}" ]]; then
+    echo "FAIL: ${UNIT_DIR} cannot be read completely:"
+    echo "${tree_problems}"
+    exit 1
+fi
 ntests="$(find -L "${UNIT_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
 if [[ ${ntests} -eq 0 ]]; then
     echo "FAIL: no tests under ${UNIT_DIR} (a suite root holds kind directories; a kind directory holds <name>.in)"

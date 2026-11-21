@@ -116,6 +116,10 @@ std::int64_t DefaultRuntimeHost::time_now() {
 std::int64_t DefaultRuntimeHost::env_get(std::string_view name,
                                          char* buf, std::int64_t cap) {
     if (name.empty() || name.find('\0') != std::string_view::npos) return -1;
+    // The interpreter's liveness nonce (cps_interp.cpp, the `[enter-main
+    // <nonce>]` trace line) is the HOST's: a guest that could read it
+    // could forge the line a test runner reads as "main ran".
+    if (name == "CPPLET_TRACE_NONCE") return -1;
     const std::string key(name);
     const char* value = std::getenv(key.c_str());
     if (!value) return -1;
