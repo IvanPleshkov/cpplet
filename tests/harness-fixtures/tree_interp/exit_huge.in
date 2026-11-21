@@ -1,0 +1,3 @@
+// FAIL: `.exit` 18446744073709551658 (2^64 + 42) is no exit status — it
+// must not wrap to 42 in either runner`s arithmetic.
+int main() { return 42; }

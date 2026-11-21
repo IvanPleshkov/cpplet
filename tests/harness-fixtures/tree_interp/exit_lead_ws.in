@@ -1,0 +1,2 @@
+// PASS: `.exit` with LEADING whitespace (` \t42`) is trimmed.
+int main() { return 42; }

@@ -137,7 +137,7 @@ the unit corpus runs green under it (CI runs the non-executing kinds for
 i386 meanwhile). run-unit.sh's `UNIT_DIR` may name one kind directory and
 run-std.sh's `STD_DIR` one header directory; a run that finds no test
 FAILs. `tests/run-one.sh` reports a `.skip` test as SKIP without running
-it, as the suites do — `--force` (or `FORCE=1`; `./cpplet-test <name>
+it, as the suites do — `--force` (or `CPPLET_FORCE=1`; `./cpplet-test <name>
 --force` alike) runs a parked test anyway, to see whether its blocker is
 gone.
 

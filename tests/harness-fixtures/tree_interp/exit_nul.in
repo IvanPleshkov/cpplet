@@ -1,0 +1,3 @@
+// FAIL: `.exit` `4<NUL>2` — a NUL byte is no digit (bash`s `$(< f)` would
+// drop it and read 42).
+int main() { return 42; }

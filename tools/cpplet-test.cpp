@@ -326,20 +326,32 @@ std::string dotted_name_problem(const TestSpec& spec) {
            " per-target files `<name>.<triple>.expected/.exit/.skip`";
 }
 
-// An `.exit` file's value: decimal digits alone, surrounding whitespace
-// trimmed (`042` is 42), at most 255 — the rule of tests/lib/target.sh's
-// `exit_value_of`. Anything else (empty, `4 2`, `+42`, `42 # why`) is -1,
-// and `override_problems` FAILs the test before it is graded.
+// An `.exit` file's value: decimal digits alone, surrounding ASCII
+// whitespace (space, \t, \n, \r, \v, \f) trimmed, leading zeros allowed
+// (`0042` is 42), at most 255 — the rule of tests/lib/target.sh's
+// `exit_value_of`. Anything else (empty, `4 2`, `+42`, `42 # why`, `256`,
+// a NUL byte, a non-ASCII space or digit) is -1, and `override_problems`
+// FAILs the test before it is graded.
+// The words cpplet's driver prints when it refuses to execute for a target
+// (src/driver/run.cpp `compilation_supports`); tests/lib/target.sh's
+// TARGET_EXECUTE_REFUSAL is the same string.
+constexpr const char* kExecuteRefusal = "the executor does not run a program for it yet";
+
 int parse_exit(const std::string& text) {
+    auto ws = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v'
+            || c == '\f';
+    };
     std::size_t b = 0, e = text.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(text[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(text[e - 1]))) --e;
-    if (b == e || e - b > 3) return -1;
+    while (b < e && ws(text[b])) ++b;
+    while (e > b && ws(text[e - 1])) --e;
+    if (b == e) return -1;
+    for (std::size_t i = b; i < e; ++i)
+        if (text[i] < '0' || text[i] > '9') return -1;   // NUL included
+    while (e - b > 1 && text[b] == '0') ++b;
+    if (e - b > 3) return -1;
     int v = 0;
-    for (std::size_t i = b; i < e; ++i) {
-        if (text[i] < '0' || text[i] > '9') return -1;
-        v = v * 10 + (text[i] - '0');
-    }
+    for (std::size_t i = b; i < e; ++i) v = v * 10 + (text[i] - '0');
     return v <= 255 ? v : -1;
 }
 
@@ -360,7 +372,7 @@ void malformed_exit_problems(const TestSpec& spec, std::vector<std::string>& out
         const std::string text = read_file(f);
         if (parse_exit(text) >= 0) continue;
         std::string shown = text.substr(0, 40);
-        for (char& c : shown) if (c == '\n') c = ' ';
+        for (char& c : shown) if (c == '\n' || c == '\0') c = ' ';
         out.push_back("malformed exit file " + f.string() + ": '" + shown
                       + "' — an exit status is decimal digits alone (0..255)");
     }
@@ -1115,15 +1127,22 @@ std::vector<fs::path> discover(const fs::path& root) {
             found.push_back(f.path());
         }
     }
-    if (!has_direct) {
-        for (const auto& dir : fs::directory_iterator(root, ec)) {
-            if (!dir.is_directory()) continue;
-            std::error_code ec2;
-            for (const auto& f : fs::directory_iterator(dir.path(), ec2))
-                if (f.is_regular_file() && f.path().extension() == ".in")
-                    found.push_back(f.path());
-        }
+    std::vector<fs::path> nested;
+    for (const auto& dir : fs::directory_iterator(root, ec)) {
+        if (!dir.is_directory()) continue;
+        std::error_code ec2;
+        for (const auto& f : fs::directory_iterator(dir.path(), ec2))
+            if (f.is_regular_file() && f.path().extension() == ".in")
+                nested.push_back(f.path());
     }
+    // Tests directly in the root AND in its subdirectories is neither
+    // layout: running one half would hide the other (a PASSing stray beside
+    // a FAILing directory read green). The bash runners refuse it too.
+    if (has_direct && !nested.empty())
+        die("FAIL: " + root.string() + " holds tests directly AND in"
+            " subdirectories — a suite root holds kind directories, a kind"
+            " directory holds <name>.in; move the stray " + found.front().string());
+    if (!has_direct) found = std::move(nested);
     std::sort(found.begin(), found.end());
     return found;
 }
@@ -1210,7 +1229,7 @@ int main(int argc, char** argv) {
             "            overrides; not the driver/build/rule_probe kinds)\n"
             "  --bless   overwrite .expected/.exit from the actual run\n"
             "  --force   run a parked test (`.skip`, or the target's\n"
-            "            `<name>.<T>.skip`) anyway (FORCE=1 does the same)\n"
+            "            `<name>.<T>.skip`) anyway (CPPLET_FORCE=1 does the same)\n"
             "  --cmd     print the command the test would run\n"
             "  -j N      concurrent tests (default: online CPUs)\n"
             "\n"
@@ -1228,10 +1247,10 @@ int main(int argc, char** argv) {
         // writes them — tests/lib/target.sh does the same.
         if (g_target == g_default_triple) g_target.clear();
     }
-    if (const char* f = std::getenv("FORCE")) {
+    if (const char* f = std::getenv("CPPLET_FORCE")) {
         const std::string fv = f;
         if (fv == "1") do_force = true;
-        else if (fv != "0" && !fv.empty()) die("FORCE=" + fv + ": 0 or 1");
+        else if (fv != "0" && !fv.empty()) die("CPPLET_FORCE=" + fv + ": 0 or 1");
     }
 
     const bool suite_mode = !suite_dir.empty() || !list_file.empty();
@@ -1282,28 +1301,44 @@ int main(int argc, char** argv) {
         // (or printed the `compilation_supports` refusal) while the default
         // run does execute would bless a PASS with no "ran" claim.
         if (do_bless && !g_target.empty() && spec.takes_target && !spec.is_dump) {
+            // An override is written or removed against the DEFAULT exit
+            // code; a malformed one leaves nothing to compare with.
+            const fs::path def_exit = fs::path(input).replace_extension(".exit");
+            if (file_exists(def_exit) && parse_exit(read_file(def_exit)) < 0) {
+                std::cerr << "cpplet-test: refusing to bless for " << g_target
+                          << " — the default " << def_exit.string()
+                          << " is malformed (an exit status is decimal digits"
+                             " alone, 0..255); fix it first.\n";
+                return 2;
+            }
             const RunResult& tr = results[0];
-            const bool executed = tr.outcome == Outcome::GuestReturned
-                               || tr.outcome == Outcome::Trapped;
-            const bool refusal = tr.output.find(
-                "the executor does not run a program for it yet") != std::string::npos;
-            if (!executed || refusal) {
+            // Executed = main was ENTERED — run-one.sh's rule too (a
+            // `[call] main` line): constant evaluation of a rejected
+            // program, or a trap in a static initializer, is not a run.
+            auto entered = [](const RunResult& r) {
+                return (r.outcome == Outcome::GuestReturned
+                        || r.outcome == Outcome::Trapped) && r.entered_main;
+            };
+            if (tr.output.find(kExecuteRefusal) != std::string::npos) {
+                std::cerr << "cpplet-test: refusing to bless for " << g_target
+                          << " — the driver refuses to execute for this target (\""
+                          << kExecuteRefusal << "\"): an override would pin the"
+                             " refusal.\n";
+                return 2;
+            }
+            if (!entered(tr)) {
                 const std::string saved = g_target;
                 g_target.clear();
                 const TestSpec def_spec = build_spec(input);
                 g_target = saved;
                 std::vector<RunResult> def;
                 run_all({def_spec}, 1, timeout_seconds, def, /*progress=*/false);
-                const bool def_executed = def[0].outcome == Outcome::GuestReturned
-                                       || def[0].outcome == Outcome::Trapped;
-                if (refusal || def_executed) {
+                if (entered(def[0])) {
                     std::cerr << "cpplet-test: refusing to bless for " << g_target
-                              << " — the default run executes the program and this"
-                                 " run did not ("
-                              << outcome_label(tr.outcome)
-                              << (refusal ? "; the driver refuses to execute for"
-                                            " this target" : "")
-                              << "): an override would pin the refusal.\n";
+                              << " — the default run enters main and this run did"
+                                 " not (" << outcome_label(tr.outcome)
+                              << "): an override would pin a run that executed"
+                                 " nothing.\n";
                     return 2;
                 }
             }

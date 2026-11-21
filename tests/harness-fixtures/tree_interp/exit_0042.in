@@ -1,0 +1,2 @@
+// PASS: `.exit` `0042` — leading zeros are allowed (decimal 42).
+int main() { return 42; }

@@ -1,0 +1,3 @@
+// FAIL: default `.exit` and override both malformed — reported as
+// malformed, never as a "stale" pair of equal non-values.
+int main() { return 42; }

@@ -36,7 +36,11 @@
 set -u
 # The default-run invariants below must see a DEFAULT run: a CPPLET_TARGET left in
 # the caller's environment would silently turn them into a target run.
-unset CPPLET_TARGET FORCE
+unset CPPLET_TARGET CPPLET_FORCE
+# The OLD name, `TARGET`, must be ignored by every runner; a value left in
+# the environment is exactly the case the rename exists for, so it is SET
+# here on purpose: every default-run assertion below runs with it.
+export TARGET=i686-linux-gnu
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 cd "${REPO_ROOT}"
@@ -160,6 +164,42 @@ check_common_invariants() {
     # The kind is checked before the `.skip`.
     check "a parked test in an unmapped kind FAILs, not SKIPs" \
           "FAIL ${prefix}template/parked_unmapped.in"
+    # The `.exit` rule's edges: 0..255, leading zeros and leading
+    # whitespace allowed, a NUL byte refused, an OVERRIDE checked as the
+    # default is, and a sibling's `.exit` left to its own test.
+    check "an .exit of 256 FAILs (0..255)" "FAIL ${prefix}tree_interp/exit_256.in"
+    check "... as malformed, not as a mismatch" \
+          "malformed exit file ${FIXTURES}/tree_interp/exit_256.exit"
+    check "a huge .exit does not wrap to a valid status" \
+          "FAIL ${prefix}tree_interp/exit_huge.in"
+    check "a malformed DEFAULT .exit is named" \
+          "malformed exit file ${FIXTURES}/tree_interp/exit_plus.exit"
+    check "an .exit of \`0042\` is 42" "PASS ${prefix}tree_interp/exit_0042.in"
+    check "an .exit's leading whitespace is trimmed" \
+          "PASS ${prefix}tree_interp/exit_lead_ws.in"
+    check "an .exit with a NUL byte FAILs" "FAIL ${prefix}tree_interp/exit_nul.in"
+    check "a malformed .exit OVERRIDE FAILs" \
+          "FAIL ${prefix}tree_interp/exit_bad_override.in"
+    check "the malformed override is named" \
+          "malformed exit file ${FIXTURES}/tree_interp/exit_bad_override.i386-unknown-linux-gnu.exit"
+    check "default and override both malformed FAIL" \
+          "FAIL ${prefix}tree_interp/exit_both_bad.in"
+    if grep -qF -- "stale override ${FIXTURES}/tree_interp/exit_both_bad" <<< "${out}"; then
+        echo "FAIL [${who}] two malformed .exit files are not a stale pair"
+        failures=$((failures + 1))
+    else
+        echo "ok   [${who}] two malformed .exit files are not a stale pair"
+    fi
+    check "a rejected program with its diagnostic pinned PASSes" \
+          "PASS ${prefix}tree_interp/consteval_rejected.in"
+    # TARGET (the old name) is set for this run: no test may be graded by
+    # an override, and the default counts below hold.
+    if grep -qF -- "i386-unknown-linux-gnu override]" <<< "${out}"; then
+        echo "FAIL [${who}] the old TARGET variable is ignored"
+        failures=$((failures + 1))
+    else
+        echo "ok   [${who}] the old TARGET variable is ignored"
+    fi
     check "a per-target skip does not touch a default run" \
           "PASS ${prefix}tree_interp/target_skip.in"
     check "a per-target skip beside a .skip FAILs, though the test is skipped" \
@@ -178,12 +218,12 @@ check_common_invariants() {
     # The accounting itself: the skip counted on its own line, NOT folded
     # into `passed`.
     check "skips are counted apart from passes" \
-          "passed: 11, failed: 21, skipped: 1"
+          "passed: 14, failed: 26, skipped: 1"
 
     # A suite with failures must exit non-zero, or CI reads it as green.
     if [[ ${suite_exit} -eq 0 ]]; then
         echo "FAIL [${who}] a suite with failures exits non-zero"
-        echo "     ${who} exited 0 on a tree with 21 failing tests"
+        echo "     ${who} exited 0 on a tree with 26 failing tests"
         failures=$((failures + 1))
     else
         echo "ok   [${who}] a suite with failures exits non-zero"
@@ -299,7 +339,7 @@ else
     dcheck "the liveness failure explains itself" \
            "executed NOTHING"
     dcheck "the liveness failure is counted, not swallowed" \
-           "passed: 10, failed: 22, skipped: 1"
+           "passed: 13, failed: 27, skipped: 1"
 
     if [[ ${dead_exit} -eq 0 ]]; then
         echo "FAIL [liveness] a dead run makes the suite exit non-zero"
@@ -411,9 +451,29 @@ for runner in bash cpplet-test; do
     one_out="$(one ${FIXTURES}/tree_interp/parked.in --force)"
     xcheck "${runner}: --force runs a parked test (it FAILs: exit 5)" "${one_out}" \
            "exit: expected 0, got 5"
-    one_out="$(FORCE=1 one ${FIXTURES}/tree_interp/parked.in)"
-    xcheck "${runner}: FORCE=1 runs a parked test" "${one_out}" \
+    one_out="$(CPPLET_FORCE=1 one ${FIXTURES}/tree_interp/parked.in)"
+    xcheck "${runner}: CPPLET_FORCE=1 runs a parked test" "${one_out}" \
            "exit: expected 0, got 5"
+    one_out="$(FORCE=1 one ${FIXTURES}/tree_interp/parked.in)"
+    xcheck "${runner}: the old FORCE variable is ignored" "${one_out}" \
+           "SKIP ${FIXTURES}/tree_interp/parked.in"
+    one_out="$(one ${FIXTURES}/tree_interp/stale_target_skip.in --force)"
+    xcheck "${runner}: --force does not bypass the problems check" "${one_out}" \
+           "FAIL ${FIXTURES}/tree_interp/stale_target_skip.in"
+    xcheck "${runner}: ... which explains itself" "${one_out}" "stale per-target skip"
+    # stdout alone (`one` merges stderr, where the reason goes).
+    if [[ "${runner}" == bash ]]; then
+        one_out="$(tests/run-one.sh ${FIXTURES}/template/unmapped.in --cmd 2>/dev/null)"
+    else
+        one_out="$(./cpplet-test ${FIXTURES}/template/unmapped.in --cmd 2>/dev/null)"
+    fi
+    rc=$?
+    if [[ ${rc} -ne 2 || -n "${one_out}" ]]; then
+        echo "FAIL [one/std/bless] ${runner}: --cmd on an unmapped kind exits 2 with nothing on stdout (rc ${rc}, stdout '${one_out}')"
+        failures=$((failures + 1))
+    else
+        echo "ok   [one/std/bless] ${runner}: --cmd on an unmapped kind exits 2 with nothing on stdout"
+    fi
     one_out="$(one ${FIXTURES}/template/parked_unmapped.in)"
     rc=$?
     xcheck "${runner}: a parked test in an unmapped kind FAILs in single-test mode" \
@@ -476,9 +536,82 @@ for runner in bash cpplet-test; do
     else
         xcheck "${runner}: the executor's refusal is never blessed" "${out}" \
                "refusing to bless for i386-unknown-linux-gnu"
+        xcheck "${runner}: the refusal names its reason" "${out}" \
+               "the driver refuses to execute for this target"
     fi
+    # A malformed DEFAULT .exit leaves a per-target bless nothing to
+    # compare with: refused, nothing written or removed.
+    cp ${FIXTURES}/tree_interp/ok.in "${bless_dir}/tree_interp/badexit.in"
+    echo "x" > "${bless_dir}/tree_interp/badexit.exit"
+    echo "7" > "${bless_dir}/tree_interp/badexit.i386-unknown-linux-gnu.exit"
+    out="$(bless "${bless_dir}/tree_interp/badexit.in")"
+    rc=$?
+    if [[ ${rc} -ne 2 || "$(cat "${bless_dir}/tree_interp/badexit.i386-unknown-linux-gnu.exit")" != 7 ]] \
+       || compgen -G "${bless_dir}/tree_interp/badexit.i386-*.expected" > /dev/null; then
+        echo "FAIL [${runner} bless] a malformed default .exit refuses a per-target bless (exit ${rc})"
+        failures=$((failures + 1))
+    else
+        xcheck "${runner}: a malformed default .exit refuses a per-target bless" "${out}" \
+               "is malformed"
+    fi
+    rm -f "${bless_dir}"/tree_interp/badexit.*
 done
 rm -rf "${bless_dir}"
+
+# The bash liveness signal (run-one.sh's bless refusal): main ENTERED, not
+# "something was called" — constant evaluation calls `f` in a program that
+# is then rejected. cpplet-test's own rule (`entered_main`) is pinned by
+# its `[ran, N steps]` tag above: consteval_rejected PASSes without it.
+(
+    source tests/lib/timeout.sh
+    source tests/lib/target.sh
+    if run_entered_main ./cpplet --execute ${FIXTURES}/tree_interp/ok.in; then
+        echo "ok   [liveness bash] a program that runs enters main"
+    else
+        echo "FAIL [liveness bash] a program that runs enters main"; exit 1
+    fi
+    if run_entered_main ./cpplet --execute ${FIXTURES}/tree_interp/consteval_rejected.in; then
+        echo "FAIL [liveness bash] constant evaluation's [call] lines are not a run"; exit 1
+    else
+        echo "ok   [liveness bash] constant evaluation's [call] lines are not a run"
+    fi
+) || failures=$((failures + 1))
+if [[ -x ./cpplet-test ]]; then
+    one_out="$(./cpplet-test ${FIXTURES}/tree_interp/consteval_rejected.in 2>&1)"
+    if grep -q "^PASS .*consteval_rejected.in$" <<< "${one_out}"; then
+        echo "ok   [liveness cpplet-test] a rejected program PASSes with no [ran] claim"
+    else
+        echo "FAIL [liveness cpplet-test] a rejected program PASSes with no [ran] claim: ${one_out}"
+        failures=$((failures + 1))
+    fi
+fi
+
+# A directory holding tests directly AND in subdirectories is neither
+# shape: every runner refuses it (a stray PASSing test must not hide a
+# FAILing header directory).
+# The root is NAMED `tree_interp`, so for run-unit.sh the stray alone is a
+# mapped, PASSing test: only the layout rule can FAIL the run.
+mixed_tmp="$(mktemp -d)"
+mixed="${mixed_tmp}/tree_interp"
+mkdir -p "${mixed}/hdr"
+printf 'int main() { return 5; }\n' > "${mixed}/hdr/bad.in"
+printf 'int main() { return 0; }\n' > "${mixed}/stray.in"
+for r in std unit cpplet-test; do
+    case "${r}" in
+        std)  out="$(STD_DIR=${mixed} tests/run-std.sh 2>&1)"; rc=$? ;;
+        unit) out="$(UNIT_DIR=${mixed} tests/run-unit.sh 2>&1)"; rc=$? ;;
+        *)    [[ -x ./cpplet-test ]] || continue
+              out="$(./cpplet-test --suite ${mixed} 2>&1)"; rc=$? ;;
+    esac
+    if [[ ${rc} -eq 0 ]]; then
+        echo "FAIL [one/std/bless] ${r}: a stray test beside test directories FAILs the run (exit 0)"
+        echo "     ${out}"
+        failures=$((failures + 1))
+    else
+        echo "ok   [one/std/bless] ${r}: a stray test beside test directories FAILs the run"
+    fi
+done
+rm -rf "${mixed_tmp}"
 
 # Bless under the DEFAULT triple (canonical or alias) is an ordinary bless:
 # it rewrites the default golden and writes no override (which would be

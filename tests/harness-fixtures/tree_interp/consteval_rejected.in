@@ -1,0 +1,8 @@
+// PASS (a rejected program, its diagnostic pinned): constant evaluation
+// CALLS `f` — CPPLET_TRACE_CALLS prints `[call] f` — and the program is
+// then rejected; main is never entered. The liveness rule of both runners
+// is "main was entered", not "something was called": run-one.sh's
+// `run_entered_main` reads false here, cpplet-test reports no `[ran]`.
+constexpr int f(int x) { return x + 1; }
+static_assert(f(1) == 3);
+int main() {}

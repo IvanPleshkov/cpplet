@@ -1,0 +1,3 @@
+// FAIL: a malformed `.exit` OVERRIDE (`x`) is reported on every run, as a
+// malformed default is.
+int main() { return 0; }

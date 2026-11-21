@@ -1,4 +1,4 @@
-// A driver test carries its whole invocation in .args, so TARGET= must
+// A driver test carries its whole invocation in .args, so CPPLET_TARGET= must
 // not reach it: under i386 the --execute below would be refused (exit 2).
 // Returns sizeof(long) on the default (x86_64) target.
 int main() { return sizeof(long); }

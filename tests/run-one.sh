@@ -7,7 +7,7 @@
 #   tests/run-one.sh <test> --cmd      print the underlying cpplet command
 #   tests/run-one.sh <test> --force    run it even when a `.skip` (or the
 #                                      selected target's `<name>.<triple>.skip`)
-#                                      parks it — FORCE=1 does the same
+#                                      parks it — CPPLET_FORCE=1 does the same
 #
 # A parked test (`<name>.skip`, first line = the blocking issue) reports
 # SKIP and does not run, as in the suite runners; `--force` is how you run
@@ -59,8 +59,8 @@ target_init
 
 query="$1"; shift
 mode="run"
-force="${FORCE:-0}"
-[[ "${force}" == "0" || "${force}" == "1" ]] || die "FORCE=${force}: 0 or 1"
+force="${CPPLET_FORCE:-0}"
+[[ "${force}" == "0" || "${force}" == "1" ]] || die "CPPLET_FORCE=${force}: 0 or 1"
 for a in "$@"; do
     case "$a" in
         --bless) mode="bless" ;;
@@ -167,6 +167,10 @@ case "${suite}/${kind}" in
     unit/instance_symbols)            dump_flag="--dump-instance-symbols" ;;
     unit/tree_ir)                     dump_flag="--dump-tree-ir" ;;
     *)
+        # `--cmd` prints a command a caller may run or eval
+        # (tools/coverage-map.sh): with no mapping there is none, so
+        # nothing on stdout and exit 2, as cpplet-test does.
+        [[ "${mode}" == "cmd" ]] && die "unknown test kind '${suite}/${kind}' for ${input}"
         # A verdict, as the suite runners give it (#458) — a parked test in
         # an unmapped directory included: the kind is checked first.
         echo "FAIL ${input}"
@@ -243,18 +247,25 @@ if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
     # running anything). The same rule as cpplet-test's, which reads the
     # interpreter's step counter; here liveness is a `[call]` line of
     # CPPLET_TRACE_CALLS (stderr, a re-run that grades nothing).
+    # An override is written or removed against the DEFAULT exit code; a
+    # malformed one leaves nothing to compare with.
+    if [[ ${is_dump} -eq 0 && -f "${default_exit}" ]] \
+       && ! exit_value_of "${default_exit}" > /dev/null; then
+        echo "run-one: refusing to bless for ${TARGET_CANON} — the default ${default_exit} is malformed (an exit status is decimal digits alone, 0..255); fix it first." >&2
+        exit 2
+    fi
     if [[ ${is_dump} -eq 0 ]]; then
-        ran() { CPPLET_TRACE_CALLS=1 run_with_timeout "${TIMEOUT}" "$@" 2>&1 >/dev/null \
-                    | grep -q '^\[call\] '; }
         refusal=0
         grep -qF -- "${TARGET_EXECUTE_REFUSAL}" "${actual_file}" && refusal=1
-        if ! ran "${cmd[@]}"; then
+        if [[ ${refusal} -eq 1 ]]; then
+            echo "run-one: refusing to bless for ${TARGET_CANON} — the driver refuses to execute for this target (\"${TARGET_EXECUTE_REFUSAL}\"): an override would pin the refusal." >&2
+            exit 2
+        fi
+        if ! run_entered_main "${cmd[@]}"; then
             def_cmd=()
             for w in "${cmd[@]}"; do [[ "${w}" == "--target=${TARGET_CANON}" ]] || def_cmd+=("${w}"); done
-            if [[ ${refusal} -eq 1 ]] || ran "${def_cmd[@]}"; then
-                why=""
-                [[ ${refusal} -eq 1 ]] && why="; the driver refuses to execute for this target"
-                echo "run-one: refusing to bless for ${TARGET_CANON} — the default run executes the program and this run did not${why}: an override would pin the refusal." >&2
+            if run_entered_main "${def_cmd[@]}"; then
+                echo "run-one: refusing to bless for ${TARGET_CANON} — the default run enters main and this run did not: an override would pin a run that executed nothing." >&2
                 exit 2
             fi
         fi

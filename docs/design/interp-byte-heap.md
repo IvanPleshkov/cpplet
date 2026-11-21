@@ -5154,7 +5154,7 @@ class's layout) gives way to the vptr of the object at `this + adj`.
   `::operator new(n * sizeof(T))` raw storage (no over-construction);
   std/cstring loses its character-loop fallbacks. `compilation_supports`
   accepts `--execute` for i386. Harness: `--target=<triple>` on
-  `cpplet-test` and `TARGET=<triple>` on run-unit.sh / run-std.sh /
+  `cpplet-test` and `CPPLET_TARGET=<triple>` on run-unit.sh / run-std.sh /
   run-one.sh prepend the flag to every cpplet invocation (not to the
   `driver/` and `build/` kinds, whose `.args` are whole invocations); a
   behavioural test whose expectation differs per target branches on
@@ -5244,7 +5244,7 @@ they go once nothing can produce them. Four stages, each a full gate:
    `allocate` becomes `::operator new(n * sizeof(T))`, std/cstring loses
    its character-loop fallbacks.
 4. **i386 execution.** `compilation_supports` accepts `--execute` for
-   i386; `cpplet-test --target=`, `TARGET=` on the bash runners,
+   i386; `cpplet-test --target=`, `CPPLET_TARGET=` on the bash runners,
    `<name>.<triple>.expected` overrides (a stale one FAILs); CI's i386 unit
    step per push and std nightly. Red -> green: the unit corpus under i386.
 

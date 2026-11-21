@@ -1,7 +1,7 @@
 Fixtures for `tests/run-harness-selftest.sh` — NOT a test suite.
 
-This tree is deliberately a *failing* unit suite: twenty-one of its
-thirty-three cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
+This tree is deliberately a *failing* unit suite: twenty-six of its
+forty-one cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
 `run-unit.sh` (globs `tests/unit/*/*.in`) nor `run-std.sh` nor
 `run-one.sh`'s bare-name search can pick it up.
 
@@ -74,6 +74,21 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
   tree_interp/exit_comment.in      FAIL    whitespace aside), so an empty
   tree_interp/exit_plus.in         FAIL    one, `42 # why` and `+42` FAIL
                                            in every runner
+  tree_interp/exit_256.in          FAIL  — 256 is no exit status (0..255)
+  tree_interp/exit_huge.in         FAIL  — 2^64 + 42 must not wrap to 42
+  tree_interp/exit_0042.in         PASS  — leading zeros are allowed
+  tree_interp/exit_lead_ws.in      PASS  — leading whitespace is trimmed
+  tree_interp/exit_nul.in          FAIL  — `4<NUL>2`: a NUL byte is no digit
+  tree_interp/exit_bad_override.in FAIL  — a malformed `.exit` OVERRIDE
+  tree_interp/exit_both_bad.in     FAIL  — both malformed: reported as such,
+                                           never as a "stale" equal pair
+  tree_interp/consteval_rejected.in PASS — a rejected program, diagnostic
+                                     pinned; constant evaluation prints
+                                     `[call] f` but main is never entered:
+                                     neither runner's liveness rule counts
+                                     it as a run
+  tree_interp/collide.b.exit             — malformed (`x`), and collide.b.in's
+                                     own: collide.in must stay PASS
   tree_interp/sibling.in           PASS  — `sibling.b.c.expected` belongs to
   tree_interp/sibling.b.c.in       FAIL    the dotted (FAILing) test
                                            `sibling.b.c.in`, however many
@@ -92,6 +107,11 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
     target_skip.in     PASS  — and SKIPs under i386 (its per-target skip)
     stale_override.in  FAIL  — a stale i386 `.exit` override
     bad_exit.in        FAIL  — a malformed `.exit` (`+42`)
+
+The self-test also builds two scratch trees: a stray test beside test
+directories (every runner FAILs the run) and a per-target bless whose
+default `.exit` is malformed (refused). It runs with the OLD `TARGET`
+variable set, which every runner must ignore.
 
 run-one.sh is pointed at single fixtures above (a stale override, a parked
 test with and without `--force` / `FORCE=1`, a malformed and a decimal

@@ -34,9 +34,12 @@
 #   * A test name may not contain '.': it would read as `<name>.<triple>`.
 #     A file `<a>.<b>.<ext>` beside a test `<a>.<b>.in` belongs to that test.
 #   * An `.exit` file (default or override) holds an exit status as
-#     decimal digits alone, surrounding whitespace aside (`042` is 42); 0..255.
-#     Anything else (empty, `4 2`, `+42`, `42 # why`) FAILs the test in every
-#     runner (`exit_value_of`; cpplet-test's `parse_exit` is the same rule).
+#     decimal digits alone, surrounding ASCII whitespace (space, \t, \n,
+#     \r, \v, \f) aside; leading zeros are allowed (`042`, `0042` are
+#     42) and the value is 0..255. Anything else (empty, `4 2`, `+42`,
+#     `42 # why`, `256`, a NUL byte, a non-ASCII space or digit) FAILs the
+#     test in every runner (`exit_value_of`; cpplet-test's `parse_exit` is
+#     the same rule).
 #
 # Sourced by the runners AFTER CPPLET is set; `target_init` must run once in
 # the parent (it exports what the xargs workers need).
@@ -89,18 +92,35 @@ kind_is_dump() {
     esac
 }
 
-# An exit-code file's value: decimal digits alone, surrounding whitespace
-# trimmed ("042" is 42), at most 255. Anything else prints nothing and
-# fails — `test_file_problems` reports it, so no runner ever grades
-# against a guess.
+# An exit-code file's value: decimal digits alone, surrounding ASCII
+# whitespace trimmed, leading zeros allowed ("0042" is 42), at most 255.
+# Anything else prints nothing and fails — `test_file_problems` reports
+# it, so no runner ever grades against a guess. A NUL byte fails too:
+# `$(< f)` would drop it silently ("4\0 2" would read as "4 2", "4\02" as
+# 42). The character classes are spelled out and read under LC_ALL=C, so
+# a locale's notion of "space" or "digit" never widens the rule.
 exit_value_of() {
-    local v
+    local LC_ALL=C v
+    [[ "$(tr -d '\000' < "$1" | wc -c)" -eq "$(wc -c < "$1")" ]] || return 1
     v="$(< "$1")"
-    v="${v#"${v%%[![:space:]]*}"}"
-    v="${v%"${v##*[![:space:]]}"}"
-    [[ "${v}" =~ ^[0-9]{1,3}$ ]] || return 1
+    v="${v#"${v%%[!$' \t\n\r\v\f']*}"}"
+    v="${v%"${v##*[!$' \t\n\r\v\f']}"}"
+    [[ "${v}" =~ ^[0123456789]+$ ]] || return 1
+    while [[ ${#v} -gt 1 && "${v}" == 0* ]]; do v="${v#0}"; done
+    [[ ${#v} -le 3 ]] || return 1
     (( 10#${v} <= 255 )) || return 1
     echo "$((10#${v}))"
+}
+
+# Did a run ENTER main? $@ = the command. The one liveness signal the bash
+# runners have, and the same rule as cpplet-test's (`entered_main`): a
+# `[call] main ` line of CPPLET_TRACE_CALLS. Any other `[call]` line is not
+# enough — constant evaluation prints them for a program that is then
+# rejected (`static_assert(f(1) == 3)` prints `[call] f`), and a static
+# initializer runs before main.
+run_entered_main() {
+    CPPLET_TRACE_CALLS=1 run_with_timeout "${TIMEOUT:-20}" "$@" 2>&1 >/dev/null \
+        | grep -q '^\[call\] main '
 }
 
 # The flag to prepend for a kind, as zero or one words on stdout.
@@ -150,7 +170,7 @@ test_file_problems() {
         [[ -f "${f}" ]] || continue
         [[ -f "${f%.exit}.in" && "${f}" != "${base}.exit" ]] && continue
         exit_value_of "${f}" > /dev/null \
-            || echo "  malformed exit file ${f}: '$(head -c 40 "${f}" | tr '\n' ' ')' — an exit status is decimal digits alone (0..255)"
+            || echo "  malformed exit file ${f}: '$(head -c 40 "${f}" | tr '\n\000' '  ')' — an exit status is decimal digits alone (0..255)"
     done
     for f in "${base}".*.expected "${base}".*.exit "${base}".*.skip; do
         ext="${f##*.}"

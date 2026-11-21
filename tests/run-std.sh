@@ -157,8 +157,17 @@ export CPPLET STD_DIR RESULTS_DIR TIMEOUT
 # STD_DIR may name the suite root (header directories below it) or ONE
 # header directory, as run-unit.sh's UNIT_DIR may name one kind. Zero
 # tests is a FAIL, never a green run.
+# A directory holding tests directly AND header directories with tests is
+# neither shape: refuse it rather than run half of it (cpplet-test FAILs
+# the stray too).
 depth=2
-if compgen -G "${STD_DIR}/*.in" > /dev/null; then depth=1; fi
+if compgen -G "${STD_DIR}/*.in" > /dev/null; then
+    depth=1
+    if [[ -n "$(find "${STD_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print -quit)" ]]; then
+        echo "FAIL: ${STD_DIR} holds tests directly AND in subdirectories — a suite root holds header directories, a header directory holds <name>.in; move the stray $(find "${STD_DIR}" -mindepth 1 -maxdepth 1 -name '*.in' | head -n 1)"
+        exit 1
+    fi
+fi
 ntests="$(find "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
 if [[ ${ntests} -eq 0 ]]; then
     echo "FAIL: no tests under ${STD_DIR} (the suite root holds header directories; a header directory holds <name>.in)"

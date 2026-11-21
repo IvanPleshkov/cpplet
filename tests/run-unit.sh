@@ -340,12 +340,20 @@ export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
           binary_for read_extra_args run_with_timeout target_canonical \
           kind_takes_target kind_is_dump exit_value_of target_flag_for \
           target_file_for target_skip_reason test_file_problems \
-          target_override_marker is_behavioural_kind
+          target_override_marker is_behavioural_kind run_entered_main
 export CPPLET PROBE UNIT_DIR RESULTS_DIR TIMEOUT
 
 # A suite root holds kind directories; a kind directory holds the tests.
+# A directory holding tests directly AND kind directories with tests is
+# neither shape: refuse it rather than run half of it.
 depth=2
-if compgen -G "${UNIT_DIR}/*.in" > /dev/null; then depth=1; fi
+if compgen -G "${UNIT_DIR}/*.in" > /dev/null; then
+    depth=1
+    if [[ -n "$(find "${UNIT_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print -quit)" ]]; then
+        echo "FAIL: ${UNIT_DIR} holds tests directly AND in subdirectories — a suite root holds kind directories, a kind directory holds <name>.in; move the stray $(find "${UNIT_DIR}" -mindepth 1 -maxdepth 1 -name '*.in' | head -n 1)"
+        exit 1
+    fi
+fi
 # Zero tests is a FAIL, never a green run: a UNIT_DIR that names nothing
 # (a typo, a missing directory) would otherwise read "passed: 0, failed: 0".
 ntests="$(find "${UNIT_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
