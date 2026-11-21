@@ -8,11 +8,11 @@
 // 'bool'"), and round 1 silently RAN it (42) because the `Bool` arm
 // admitted every explicit scalar conversion.
 //
-// The right answer is a refusal, and `decay`'s is the one that fires:
-// `I` has a destructor, so it is passed by address and reaches the
-// #1050 B8 door with no candidate conversion at all. The golden is
-// byte-identical under cpplet.prefix -- what changed in round 2 is
-// that the patched compiler no longer converts it.
+// The right answer is a refusal. It used to be `decay`'s (`I` has a
+// destructor, so it is passed by address and reached the #1050 B8 door
+// with no candidate conversion at all); since #2509 the contextual
+// conversion itself says it: no conversion of `I` to `bool`
+// (`contextual_convert`, lower_byval.cpp).
 struct I {
     int v;
     ~I() {}

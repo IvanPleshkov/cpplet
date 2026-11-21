@@ -1,0 +1,18 @@
+// #2509 — a class whose only `operator!` is a C++23 explicit-object member
+// (`this const S&`, P0847) and which has no conversion function: `!s`
+// calls that member, so it is WELL-FORMED. cpplet does not fold such a
+// member yet (#2531: it stays unfolded tokens), so the unevaluated `!`
+// predicate cannot see it — and must then answer "undecided", never
+// "ill-formed": the requires-expression holds and the decltype-SFINAE
+// overload stays viable. Nothing calls the operator (that is the
+// unsupported part). clang++ 18: 42; g++ 13 predates P0847.
+struct S { int operator!(this const S&) { return 7; } };
+template <class T> concept C = requires(T t) { !t; };
+template <class T> int f(T t, decltype(!t)* = nullptr) { return 1; }
+int f(...) { return 2; }
+int main() {
+    if (!C<S>) return 50;
+    S s;
+    if (f(s) != 1) return 51;
+    return 42;
+}

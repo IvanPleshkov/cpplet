@@ -241,9 +241,30 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
             after = after->pointee;
         }
         if (after->kind != TypeKind::Struct) return expr;   // it fired
-        return apply_user_conversion(std::move(expr),
+        expr = apply_user_conversion(std::move(expr),
                                      module_->types.bool_t(), src,
                                      ConvInit::Direct);
+        // Still the class: no conversion function reached `bool`. The
+        // built-in `!` / condition / `&&` over a class VALUE is no
+        // operation the interpreter has — evaluated, it read the
+        // object's bytes and answered silently (`struct S {}; if (s)`
+        // took the false branch, `!s` was 1, and a C++23
+        // explicit-object `operator!` cpplet does not fold yet ran as
+        // that). Loud instead.
+        if (expr && expr->type && expr->kind != IrKind::Placeholder) {
+            TypePtr res = expr->type;
+            if (res->kind == TypeKind::Reference && res->pointee)
+                res = res->pointee;
+            if (res->kind == TypeKind::Struct) {
+                std::string msg = "no conversion of class `";
+                msg.append(cls->name.data(), cls->name.size());
+                msg += "` to `bool` at ";
+                msg.append(what.data(), what.size());
+                msg += " ([conv]/4, [over.match.conv])";
+                return placeholder(src, std::move(msg));
+            }
+        }
+        return expr;
     }
 
     // Can a conversion function returning `rt` serve THIS position?

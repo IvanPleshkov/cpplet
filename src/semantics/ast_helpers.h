@@ -323,4 +323,20 @@ inline EnumDeclParts enum_decl_parts(const Node& ed) {
     return out;
 }
 
+// [dcl.fct]/6 (C++23 P0847): a function whose first parameter is an
+// explicit object parameter (`this S const& self`) — the parser stamps
+// that ParamDecl's `keyword_id = This` (param_list.cpp). Such a member
+// takes its object as an ordinary argument, so a predicate that ranks a
+// member's arguments with the receiver stripped must not rank it.
+inline bool has_explicit_object_parameter(const Node& fn) {
+    for (const auto& c : fn.children) {
+        if (!c || c->kind != NodeKind::ParamList) continue;
+        for (const auto& p : c->children)
+            if (p && p->kind == NodeKind::ParamDecl)
+                return p->keyword_id == KeywordId::This;
+        return false;
+    }
+    return false;
+}
+
 }  // namespace ast_helpers

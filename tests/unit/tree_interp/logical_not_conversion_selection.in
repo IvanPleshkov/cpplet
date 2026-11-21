@@ -1,0 +1,163 @@
+// #2509 — `!s` for a class operand converts it contextually to bool
+// ([expr.unary.op]/9, [conv]/4: `bool t(s);`), so the conversion
+// function is selected by [over.match.conv] + [over.match.best]. The
+// unevaluated predicate (a requires-expression, decltype SFINAE) and the
+// type of `auto x = !s` must agree with that selection: a VALID `!s`
+// must never read as ill-formed. Each shape is checked in all three
+// forms; g++ and clang++ agree on every answer (return 42).
+//
+//   [over.ics.rank]/4.1 — a conversion that does not convert a pointer
+//     to bool is better than one that does: int beats int*, long beats
+//     void*, unsigned beats an alias of const char*, and the same in a
+//     class-template instance.
+//   [over.match.conv]/1.1 — an EXPLICIT conversion function is a
+//     candidate of this direct-initialization only when its target is
+//     bool (up to cv): `explicit operator int` / `explicit operator
+//     int*` are not candidates, the remaining implicit one is used.
+//   implicit object parameter — `operator long()` on a non-const operand
+//     binds the object better than `operator int() const`; an lvalue
+//     cannot call an &&-qualified one. (The predicate does not model a
+//     ref-qualifier — the operand's value category decides viability —
+//     so it stays undecided there: no `auto` form, whose type it is.)
+//   [over.match.viable]/3 — a conversion function whose constraints are
+//     not satisfied is not viable: `double` alone is selected. (Today
+//     such a member does not fold at all, #2530: the predicate sees an
+//     unfolded `operator` and stays undecided, which keeps it valid.)
+//   still ill-formed — int vs char, int* vs char*, double vs float: two
+//     targets of one rank are ambiguous.
+
+template <class T> concept Not = requires(T t) { !t; };
+template <class T> concept NotL = requires(T& t) { !t; };
+template <class T> int f(T& t, decltype(!t)* = nullptr) { return 1; }
+int f(...) { return 2; }
+template <class T> constexpr bool is_bool(T) { return false; }
+constexpr bool is_bool(bool) { return true; }
+
+struct IntPtr {
+    operator int() const { return 0; }
+    operator int*() const { return nullptr; }
+};
+struct LongVoidPtr {
+    operator long() { return 5; }
+    operator void*() { return nullptr; }
+};
+using P = const char*;
+struct UnsignedAliasPtr {
+    operator P() const { return nullptr; }
+    operator unsigned() const { return 2; }
+};
+template <class T> struct TP {
+    operator int() const { return 0; }
+    operator T*() const { return nullptr; }
+};
+template <class T> struct TW {
+    operator T() const { return T(); }
+    operator int() const { return 1; }
+};
+struct ExplIntDouble {
+    explicit operator int() const { return 0; }
+    operator double() const { return 1.0; }
+};
+struct ExplPtrInt {
+    explicit operator int*() const { return nullptr; }
+    operator int() const { return 3; }
+};
+struct CvTie {
+    operator int() const { return 0; }
+    operator long() { return 1; }
+};
+struct RefQual {
+    operator int() & { return 0; }
+    operator long() && { return 1; }
+};
+template <class T> struct Constrained {
+    operator int() const requires (sizeof(T) > 100) { return 0; }
+    operator double() const { return 1.0; }
+};
+struct IntChar {
+    operator int() const { return 0; }
+    operator char() const { return 0; }
+};
+struct PtrPtr {
+    operator int*() const { return nullptr; }
+    operator char*() const { return nullptr; }
+};
+struct DoubleFloat {
+    operator double() const { return 0; }
+    operator float() const { return 0; }
+};
+
+int main() {
+    // [over.ics.rank]/4.1
+    if (!Not<IntPtr>) return 50;
+    IntPtr ip;
+    if (f(ip) != 1) return 51;
+    auto x1 = !ip;
+    if (!is_bool(x1) || x1 != true) return 52;
+
+    if (!Not<LongVoidPtr>) return 53;
+    LongVoidPtr lv;
+    if (f(lv) != 1) return 54;
+    auto x2 = !lv;
+    if (!is_bool(x2) || x2 != false) return 55;
+
+    if (!Not<UnsignedAliasPtr>) return 56;
+    UnsignedAliasPtr ua;
+    if (f(ua) != 1) return 57;
+    auto x3 = !ua;
+    if (!is_bool(x3) || x3 != false) return 58;
+
+    if (!Not<TP<char>>) return 59;
+    TP<char> tp;
+    if (f(tp) != 1) return 60;
+    auto x4 = !tp;
+    if (!is_bool(x4) || x4 != true) return 61;
+
+    if (!Not<TW<bool>>) return 62;      // bool (identity) beats int
+    if (!Not<TW<char*>>) return 63;     // int beats char*
+    TW<char*> tw;
+    auto x5 = !tw;
+    if (!is_bool(x5) || x5 != false) return 64;
+
+    // [over.match.conv]/1.1
+    if (!Not<ExplIntDouble>) return 65;
+    ExplIntDouble ed;
+    if (f(ed) != 1) return 66;
+    auto x6 = !ed;
+    if (!is_bool(x6) || x6 != false) return 67;
+
+    if (!Not<ExplPtrInt>) return 68;
+    ExplPtrInt ep;
+    if (f(ep) != 1) return 69;
+    auto x7 = !ep;
+    if (!is_bool(x7) || x7 != false) return 70;
+
+    // implicit object parameter
+    if (!Not<CvTie>) return 71;
+    CvTie cv;
+    if (f(cv) != 1) return 72;
+    auto x8 = !cv;
+    if (!is_bool(x8) || x8 != false) return 73;
+
+    if (!NotL<RefQual>) return 74;
+    RefQual rq;
+    if (f(rq) != 1) return 75;
+    if (!rq != true) return 76;
+
+    if (!Not<Constrained<char>>) return 83;
+    Constrained<char> cc;
+    if (f(cc) != 1) return 84;
+    if (!cc != false) return 85;
+
+    // still ill-formed: ambiguous
+    if (Not<IntChar>) return 77;
+    IntChar ic;
+    if (f(ic) != 2) return 78;
+    if (Not<PtrPtr>) return 79;
+    PtrPtr pp;
+    if (f(pp) != 2) return 80;
+    if (Not<DoubleFloat>) return 81;
+    DoubleFloat df;
+    if (f(df) != 2) return 82;
+    return 42;
+}

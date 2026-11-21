@@ -1,0 +1,40 @@
+(Module
+  (Class S
+    (Methods ~S))
+  (Function main
+    (Returns (Int int))
+    (Local s (Struct S))
+    (Local b (Bool))
+    (Body
+      (Block
+        (VarDecl s)
+        (If
+          (UnaryOp LogicalNot
+            (Placeholder "no conversion of class `S` to `bool` at operand of `!` ([conv]/4, [over.match.conv])" @15:10))
+          (Return
+            (IntConst 50)))
+        (If
+          (Placeholder "no conversion of class `S` to `bool` at condition ([conv]/4, [over.match.conv])" @16:9)
+          (Return
+            (IntConst 51)))
+        (VarDecl b
+          (BinaryOp LogicalAnd
+            (Placeholder "no conversion of class `S` to `bool` at operand of `&&` ([conv]/4, [over.match.conv])" @17:14)
+            (BoolConst true)))
+        (Return
+          (Ternary
+            (LValueToRValue
+              (VarRef b))
+            (IntConst 52)
+            (IntConst 42)))
+        (Cleanup
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Entry main))

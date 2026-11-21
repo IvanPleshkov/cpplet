@@ -1,0 +1,19 @@
+// A class with NO conversion to bool, in every contextual-bool position
+// ([conv]/4): `!s`, a condition, an `&&` operand. The program is
+// ill-formed (g++/clang: "no match for 'operator!'", "could not convert
+// 's' from 'S' to 'bool'"). cpplet has no diagnostic for it yet, and the
+// lowering used to leave the class VALUE under the built-in operator,
+// which the interpreter evaluated silently: `!s` read 1, `if (s)` took the
+// false branch, `s && true` was false. Each position is now a loud
+// Placeholder naming the missing conversion (`contextual_convert`,
+// lower_byval.cpp) — the same refusal a C++23 explicit-object
+// `operator!(this const S&)`, which cpplet does not fold yet (#2531),
+// reaches instead of a silent built-in `!`.
+struct S {};
+int main() {
+    S s;
+    if (!s) return 50;
+    if (s) return 51;
+    bool b = s && true;
+    return b ? 52 : 42;
+}

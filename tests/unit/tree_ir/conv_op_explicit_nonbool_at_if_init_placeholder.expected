@@ -48,7 +48,7 @@
             (Call mk
               (IntConst 1)))
           (If
-            (Placeholder "by-address class `I` read as a value at a non-owning position (if-init condition): that is a bitwise image of a live object, not an owned copy (#1050 B8)" @24:9)
+            (Placeholder "no conversion of class `I` to `bool` at if-init condition ([conv]/4, [over.match.conv])" @24:9)
             (Return
               (IntConst 42)))
           (Cleanup
