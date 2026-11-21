@@ -6,6 +6,19 @@
 // pre-existing, filed separately.)
 #include <string>
 #include <stdexcept>
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
+// is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
+// -m32's reading, which cpplet follows), so an unsuffixed literal is
+// not the double nearest its spelling there. D64(x) / F32(x) are `x` on
+// x86_64 (token for token what this test always spelled) and a cast to
+// double / float on i386, which removes the excess precision.
+#if defined(__i386__)
+#define D64(x) ((double)x)
+#define F32(x) ((float)x)
+#else
+#define D64(x) x
+#define F32(x) x
+#endif
 
 using S = std::string;
 
@@ -13,10 +26,10 @@ int main() {
     // 50: pos after leading white space and trailing garbage
     std::size_t pos = 99;
     double d = std::stod(S("  42 "), &pos);
-    if (d != 42.0 || pos != 4) return 50;
+    if (d != D64(42.0) || pos != 4) return 50;
     // 51..52: exponent, correctly rounded
-    if (std::stod(S("1.7976931348623157e308")) != 1.7976931348623157e308) return 51;
-    if (std::stod(S("123456789.123456789")) != 123456789.123456789) return 52;
+    if (std::stod(S("1.7976931348623157e308")) != D64(1.7976931348623157e308)) return 51;
+    if (std::stod(S("123456789.123456789")) != D64(123456789.123456789)) return 52;
     // 53: invalid_argument
     bool threw = false;
     try { (void)std::stod(S("x")); } catch (const std::invalid_argument&) { threw = true; }
@@ -27,8 +40,8 @@ int main() {
     if (!threw) return 54;
     // 55..57: stof — rounded to float directly; overflow → out_of_range
     float f = std::stof(S("3.4028235e38"));
-    if (f != 3.4028235e38f) return 55;
-    if (std::stof(S("1.00000005960464477539930824")) != 1.00000011920928955078125f) return 56;
+    if (f != F32(3.4028235e38f)) return 55;
+    if (std::stof(S("1.00000005960464477539930824")) != F32(1.00000011920928955078125f)) return 56;
     threw = false;
     try { (void)std::stof(S("3.5e38")); } catch (const std::out_of_range&) { threw = true; }
     if (!threw) return 57;
@@ -37,8 +50,8 @@ int main() {
     long double ld = std::stold(S("0.1e1z"), &pos);
     if (ld != 1.0L || pos != 5) return 58;
     // 59..60: hex float and inf through stod
-    if (std::stod(S("0x1.8p3")) != 12.0) return 59;
-    if (!(std::stod(S("-inf")) < -1e308)) return 60;
+    if (std::stod(S("0x1.8p3")) != D64(12.0)) return 59;
+    if (!(std::stod(S("-inf")) < -D64(1e308))) return 60;
     // 61: an empty string
     threw = false;
     try { (void)std::stod(S("")); } catch (const std::invalid_argument&) { threw = true; }

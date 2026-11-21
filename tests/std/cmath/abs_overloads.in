@@ -2,6 +2,19 @@
 
 #include <cmath>
 #include <cstdlib>
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
+// is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
+// -m32's reading, which cpplet follows), so an unsuffixed literal is
+// not the double nearest its spelling there. D64(x) / F32(x) are `x` on
+// x86_64 (token for token what this test always spelled) and a cast to
+// double / float on i386, which removes the excess precision.
+#if defined(__i386__)
+#define D64(x) ((double)x)
+#define F32(x) ((float)x)
+#else
+#define D64(x) x
+#define F32(x) x
+#endif
 
 int main() {
     if (std::abs(5) != 5) return 1;
@@ -14,11 +27,11 @@ int main() {
     if (std::abs(5LL) != 5LL) return 6;
     if (std::abs(-100000000000LL) != 100000000000LL) return 7;
 
-    if (std::abs(3.14) != 3.14) return 8;
-    if (std::abs(-3.14) != 3.14) return 9;
-    if (std::abs(0.0) != 0.0) return 10;
+    if (std::abs(D64(3.14)) != D64(3.14)) return 8;
+    if (std::abs(-D64(3.14)) != D64(3.14)) return 9;
+    if (std::abs(D64(0.0)) != D64(0.0)) return 10;
 
-    if (std::abs(3.14f) != 3.14f) return 11;
-    if (std::abs(-3.14f) != 3.14f) return 12;
+    if (std::abs(F32(3.14f)) != F32(3.14f)) return 11;
+    if (std::abs(-F32(3.14f)) != F32(3.14f)) return 12;
     return 0;
 }

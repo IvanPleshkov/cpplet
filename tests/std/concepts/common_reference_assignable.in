@@ -19,8 +19,13 @@ static_assert(!std::assignable_from<int, int>);       // rvalue lhs
 using Fp = std::chrono::duration<float, std::chrono::milliseconds::period>;
 static_assert(std::chrono::treat_as_floating_point<Fp::rep>::value);
 // cpplet's chrono reps are `std::int64_t` — the target's `__INT64_TYPE__`,
-// `long` on x86_64 (it was a hard-wired `long long` before #2300 T1).
+// `long` on x86_64, `long long` on i386 (it was a hard-wired `long long`
+// before #2300 T1).
 static_assert(std::is_same_v<std::chrono::milliseconds::rep, std::int64_t>);
+#if defined(__i386__)  // #2300 T7e stage 4: `__INT64_TYPE__` is `long long` on i386
+static_assert(std::is_same_v<std::chrono::milliseconds::rep, long long>);
+#else
 static_assert(std::is_same_v<std::chrono::milliseconds::rep, long>);
+#endif
 
 int main() { return 0; }
