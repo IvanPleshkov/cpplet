@@ -1,22 +1,35 @@
 // `std::get<I>(pair)` access pair fields by index.
 
 #include <utility>
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
+// is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
+// -m32's reading, which cpplet follows), so an unsuffixed literal is
+// not the double nearest its spelling there. D64(x) / F32(x) are `x` on
+// x86_64 (token for token what this test always spelled) and a cast to
+// double / float on i386, which removes the excess precision.
+#if defined(__i386__)
+#define D64(x) ((double)x)
+#define F32(x) ((float)x)
+#else
+#define D64(x) x
+#define F32(x) x
+#endif
 
 int main() {
-    std::pair<int, double> p(42, 3.14);
+    std::pair<int, double> p(42, D64(3.14));
     if (std::get<0>(p) != 42) return 1;
-    if (std::get<1>(p) != 3.14) return 2;
+    if (std::get<1>(p) != D64(3.14)) return 2;
 
     // Mutate through get.
     std::get<0>(p) = 99;
     if (p.first != 99) return 3;
 
-    std::get<1>(p) = 2.71;
-    if (p.second != 2.71) return 4;
+    std::get<1>(p) = D64(2.71);
+    if (p.second != D64(2.71)) return 4;
 
     // get<T> by type.
-    std::pair<int, double> q(1, 2.5);
+    std::pair<int, double> q(1, D64(2.5));
     if (std::get<int>(q) != 1) return 5;
-    if (std::get<double>(q) != 2.5) return 6;
+    if (std::get<double>(q) != D64(2.5)) return 6;
     return 0;
 }

@@ -4,12 +4,20 @@
 #include <limits>
 #include <climits>
 #include <cstddef>
+// #2300 T7e stage 4 — `long` is 32 bits on i386; `size_t` is `unsigned int` there.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 
 int main() {
     // long
     if (std::numeric_limits<long>::max() != LONG_MAX) return 1;
     if (std::numeric_limits<long>::min() != LONG_MIN) return 2;
-    if (std::numeric_limits<long>::digits != 63) return 3;
+    if (std::numeric_limits<long>::digits != ABI(63, 31)) return 3;
     if (!std::numeric_limits<long>::is_signed) return 4;
 
     // long long

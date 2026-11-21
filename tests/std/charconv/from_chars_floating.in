@@ -6,6 +6,19 @@
 #include <charconv>
 #include <cstring>
 #include <system_error>
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
+// is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
+// -m32's reading, which cpplet follows), so an unsuffixed literal is
+// not the double nearest its spelling there. D64(x) / F32(x) are `x` on
+// x86_64 (token for token what this test always spelled) and a cast to
+// double / float on i386, which removes the excess precision.
+#if defined(__i386__)
+#define D64(x) ((double)x)
+#define F32(x) ((float)x)
+#else
+#define D64(x) x
+#define F32(x) x
+#endif
 
 static std::from_chars_result fc(const char* s, double& v,
                                  std::chars_format f = std::chars_format::general) {
@@ -17,7 +30,7 @@ int main() {
     // 50: exponent, ptr stops at x
     const char* s1 = "1.5e2x";
     std::from_chars_result r = fc(s1, v);
-    if (r.ec != std::errc() || v != 150.0 || r.ptr != s1 + 5) return 50;
+    if (r.ec != std::errc() || v != D64(150.0) || r.ptr != s1 + 5) return 50;
     // 51..52: '+' and leading white space are not part of the grammar
     v = -1;
     const char* s2 = "+1";
@@ -29,7 +42,7 @@ int main() {
     // 53: fixed stops before the exponent
     const char* s4 = "1e5";
     r = fc(s4, v, std::chars_format::fixed);
-    if (r.ec != std::errc() || v != 1.0 || r.ptr != s4 + 1) return 53;
+    if (r.ec != std::errc() || v != D64(1.0) || r.ptr != s4 + 1) return 53;
     // 54: scientific requires an exponent
     v = -1;
     const char* s5 = "1";
@@ -38,38 +51,38 @@ int main() {
     // 55: hex without the 0x prefix
     const char* s6 = "1.8p3";
     r = fc(s6, v, std::chars_format::hex);
-    if (r.ec != std::errc() || v != 12.0 || r.ptr != s6 + 5) return 55;
+    if (r.ec != std::errc() || v != D64(12.0) || r.ptr != s6 + 5) return 55;
     // 56: a 0x prefix under hex is "0" then garbage
     const char* s7 = "0x1p3";
     r = fc(s7, v, std::chars_format::hex);
-    if (r.ec != std::errc() || v != 0.0 || r.ptr != s7 + 1) return 56;
+    if (r.ec != std::errc() || v != D64(0.0) || r.ptr != s7 + 1) return 56;
     // 57: inf / nan
     const char* s8 = "inf";
     r = fc(s8, v);
-    if (r.ec != std::errc() || !(v > 1e308) || r.ptr != s8 + 3) return 57;
+    if (r.ec != std::errc() || !(v > D64(1e308)) || r.ptr != s8 + 3) return 57;
     const char* s9 = "-Infinity!";
     r = fc(s9, v);
-    if (r.ec != std::errc() || !(v < -1e308) || r.ptr != s9 + 9) return 58;
+    if (r.ec != std::errc() || !(v < -D64(1e308)) || r.ptr != s9 + 9) return 58;
     const char* s10 = "nan(abc)";
     r = fc(s10, v);
     if (r.ec != std::errc() || v == v || r.ptr != s10 + 8) return 59;
     // 60: out of range — value untouched, ptr past the number
-    v = 7.0;
+    v = D64(7.0);
     const char* s11 = "1e999z";
     r = fc(s11, v);
-    if (r.ec != std::errc::result_out_of_range || v != 7.0 || r.ptr != s11 + 5) return 60;
+    if (r.ec != std::errc::result_out_of_range || v != D64(7.0) || r.ptr != s11 + 5) return 60;
     // 61: correctly rounded
     const char* s12 = "2.2250738585072014e-308";
     r = fc(s12, v);
-    if (r.ec != std::errc() || v != 2.2250738585072014e-308) return 61;
+    if (r.ec != std::errc() || v != D64(2.2250738585072014e-308)) return 61;
     const char* s13 = "123456789.123456789";
     r = fc(s13, v);
-    if (v != 123456789.123456789) return 62;
+    if (v != D64(123456789.123456789)) return 62;
     // 63: float rounded directly
     float f = 0;
     const char* s14 = "1.00000005960464477539930824";
     r = std::from_chars(s14, s14 + std::strlen(s14), f);
-    if (r.ec != std::errc() || f != 1.00000011920928955078125f) return 63;
+    if (r.ec != std::errc() || f != F32(1.00000011920928955078125f)) return 63;
     // 64: long double
     long double ld = 0;
     const char* s15 = "-0.25e1";
@@ -78,18 +91,18 @@ int main() {
     // 65: the range is honoured — the digits past `last` are not read
     const char* s16 = "12345";
     r = std::from_chars(s16, s16 + 3, v);
-    if (r.ec != std::errc() || v != 123.0 || r.ptr != s16 + 3) return 65;
+    if (r.ec != std::errc() || v != D64(123.0) || r.ptr != s16 + 3) return 65;
     // 66: "1e" under general: the exponent is not a match, stops at e
     const char* s17 = "1e+";
     r = fc(s17, v);
-    if (r.ec != std::errc() || v != 1.0 || r.ptr != s17 + 1) return 66;
+    if (r.ec != std::errc() || v != D64(1.0) || r.ptr != s17 + 1) return 66;
     // 67: ".5" and "5." are numbers; "." is not
     const char* s18 = ".5";
     r = fc(s18, v);
-    if (r.ec != std::errc() || v != 0.5) return 67;
+    if (r.ec != std::errc() || v != D64(0.5)) return 67;
     const char* s19 = "5.";
     r = fc(s19, v);
-    if (r.ec != std::errc() || v != 5.0 || r.ptr != s19 + 2) return 68;
+    if (r.ec != std::errc() || v != D64(5.0) || r.ptr != s19 + 2) return 68;
     const char* s20 = ".";
     r = fc(s20, v);
     if (r.ec != std::errc::invalid_argument) return 69;
@@ -102,15 +115,15 @@ int main() {
     // of range.
     const char* s21 = "1e-310";
     r = fc(s21, v);
-    if (r.ec != std::errc() || v != 1e-310 || r.ptr != s21 + 6) return 71;
+    if (r.ec != std::errc() || v != D64(1e-310) || r.ptr != s21 + 6) return 71;
     const char* s22 = "5e-324";
     r = fc(s22, v);
-    if (r.ec != std::errc() || v != 5e-324) return 72;
+    if (r.ec != std::errc() || v != D64(5e-324)) return 72;
     const char* s23 = "2.2250738585072011e-308";
     r = fc(s23, v);
-    if (r.ec != std::errc() || v != 2.2250738585072011e-308) return 73;
+    if (r.ec != std::errc() || v != D64(2.2250738585072011e-308)) return 73;
     { const char* s24 = "1e-40"; float fv = 7;
       auto fr = std::from_chars(s24, s24 + 5, fv);
-      if (fr.ec != std::errc() || fv != 1e-40f) return 74; }
+      if (fr.ec != std::errc() || fv != F32(1e-40f)) return 74; }
     return 42;
 }

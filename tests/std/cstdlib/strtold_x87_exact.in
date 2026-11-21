@@ -12,12 +12,25 @@
 #include <cstring>
 #include <sstream>
 #include <string>
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
+// is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
+// -m32's reading, which cpplet follows), so an unsuffixed literal is
+// not the double nearest its spelling there. D64(x) / F32(x) are `x` on
+// x86_64 (token for token what this test always spelled) and a cast to
+// double / float on i386, which removes the excess precision.
+#if defined(__i386__)
+#define D64(x) ((double)x)
+#define F32(x) ((float)x)
+#else
+#define D64(x) x
+#define F32(x) x
+#endif
 
 int main() {
     char* e = nullptr;
     // 50..: decimal spellings rounded to 64 significand bits.
     if (std::strtold("0.1", &e) != 0.1L) return 50;
-    if (std::strtold("0.1", &e) == (long double)0.1) return 51;
+    if (std::strtold("0.1", &e) == (long double)D64(0.1)) return 51;
     // 1 + 2^-64 exactly: a tie, to even (1); one digit more rounds up.
     if (std::strtold("1.0000000000000000000542101086242752217003726400434970855712890625", &e) != 1.0L) return 52;
     if (std::strtold("1.0000000000000000000542101086242752217003726400434970855712890626", &e) != 1.0L + 0x1p-63L) return 53;
@@ -45,10 +58,10 @@ int main() {
     long double fc = 0;
     const char* s = "0.3";
     std::from_chars_result r = std::from_chars(s, s + std::strlen(s), fc);
-    if (r.ec != std::errc() || fc != 0.3L || fc == (long double)0.3) return 63;
+    if (r.ec != std::errc() || fc != 0.3L || fc == (long double)D64(0.3)) return 63;
     std::istringstream in("2.2 -0.7");
     long double a = 0, b = 0;
     in >> a >> b;
-    if (a != 2.2L || b != -0.7L || a == (long double)2.2) return 64;
+    if (a != 2.2L || b != -0.7L || a == (long double)D64(2.2)) return 64;
     return 42;
 }

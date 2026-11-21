@@ -6,6 +6,19 @@
 // argument unreduced, so the deref arm found no pointer. 42 = passed.
 #include <ranges>
 #include <vector>
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 
 template<class V> struct F2 {
     V* p;
@@ -48,12 +61,12 @@ int main() {
     d = 6;
     if (v[0] != 6) return 57;                    // 57: decltype(g.get())
 
-    std::vector<long> w{10, 20};
-    F2<std::vector<long>> h{&w};
-    long t = h.get() + h.get2();
+    std::vector<WIDE> w{10, 20};
+    F2<std::vector<WIDE>> h{&w};
+    WIDE t = h.get() + h.get2();
     if (t != 30) return 58;                      // 58: second instance
-    h.get() = 1L << 40;
-    if (w[0] != (1L << 40)) return 59;           // 59: long&, not int&
+    h.get() = WL(1) << 40;
+    if (w[0] != (WL(1) << 40)) return 59;           // 59: long&, not int&
 
     Holder<std::vector<int>> hh{v[2]};
     hh.ref = 31;

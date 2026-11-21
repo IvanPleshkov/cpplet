@@ -10,6 +10,14 @@
 #include <iterator>
 #include <ranges>
 #include <vector>
+// #2300 T7e stage 4 — the difference types are `ptrdiff_t`, which is `int` on i386 (so `pick` answers 1 and the size is 4 there).
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 
 int pick(int) { return 1; }
 int pick(long) { return 2; }
@@ -30,11 +38,11 @@ struct Q {
 int main() {
     std::vector<int> v{1, 2, 3, 4, 5};
     Q<std::vector<int>> q;
-    if (q.which_d(1) != 2) return 50;       // 50: iter_difference_t is long
-    if (q.which_rd(1) != 2) return 51;      // 51: range_difference_t is long
+    if (q.which_d(1) != ABI(2, 1)) return 50;       // 50: iter_difference_t is long
+    if (q.which_rd(1) != ABI(2, 1)) return 51;      // 51: range_difference_t is long
     if (q.which_v(1) != 1) return 52;       // 52: iter_value_t is int
-    if (sizeof(q.d_) != 8) return 53;       // 53: member of the same type
-    if (sizeof(q.rd_) != 8) return 54;
+    if (sizeof(q.d_) != ABI(8, 4)) return 53;       // 53: member of the same type
+    if (sizeof(q.rd_) != ABI(8, 4)) return 54;
     if (sizeof(q.rv_) != 4) return 55;
     if (q.d_ + q.v_ + q.rd_ + q.rv_ != 18) return 56;
     int x = 7;
