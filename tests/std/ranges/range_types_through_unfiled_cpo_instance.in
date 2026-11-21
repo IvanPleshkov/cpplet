@@ -5,6 +5,14 @@
 #include <iterator>
 #include <ranges>
 #include <vector>
+// #2300 T7e stage 4 — the difference type is `ptrdiff_t`, 4 bytes on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 struct R {
   int a[3]{1, 2, 3};
   int* begin() { return a; }
@@ -22,10 +30,10 @@ int main() {
   if (v[1] != 6) return 51;
   // 52: iterator_traits<iterator_t<vector<int>>>::difference_type is long
   std::iterator_traits<std::ranges::iterator_t<std::vector<int>>>::difference_type h = 5;
-  if (sizeof(h) != 8) return 52;
+  if (sizeof(h) != ABI(8, 4)) return 52;
   // 53: range_difference_t
   std::ranges::range_difference_t<std::vector<int>> d = 7;
-  if (sizeof(d) != 8 || d + h != 12) return 53;
+  if (sizeof(d) != ABI(8, 4) || d + h != 12) return 53;
   // 54: a user range with a MEMBER begin(): the CPO picks the member
   R u;
   std::iter_reference_t<std::ranges::iterator_t<R>> x = u.a[1];

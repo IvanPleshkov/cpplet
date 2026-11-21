@@ -3,6 +3,19 @@
 #include <filesystem>
 #include <chrono>
 #include <system_error>
+// #2300 T7e stage 4 — a count of milliseconds since the epoch needs 64 bits.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 namespace fs = std::filesystem;
 int main() {
     using namespace std::chrono;
@@ -13,10 +26,10 @@ int main() {
     fs::file_time_type t = fs::last_write_time(fs::path("/"), ec);
     if (ec) return 50;
     // 51: a real path's time since the epoch in seconds is positive
-    long s = duration_cast<seconds>(t.time_since_epoch()).count();
+    WIDE s = duration_cast<seconds>(t.time_since_epoch()).count();
     if (s <= 0) return 51;
     // 52: milliseconds agree with seconds
-    long ms = duration_cast<milliseconds>(t.time_since_epoch()).count();
+    WIDE ms = duration_cast<milliseconds>(t.time_since_epoch()).count();
     if (ms / 1000 != s) return 52;
     // 53: the throwing form gives the same value, into `auto`
     auto t2 = fs::last_write_time(fs::path("/"));
