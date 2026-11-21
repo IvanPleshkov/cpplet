@@ -3713,6 +3713,18 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
             if (te->ast_node->keyword_id == KeywordId::Class
                 || te->ast_node->keyword_id == KeywordId::Struct)
                 continue;   // a scoped enumeration: no conversion to bool
+            // An enumeration with a FIXED underlying type promotes to it
+            // ([conv.prom]/4): `enum E : bool` reaches `bool` by a
+            // PROMOTION, which the tiers below do not model. Any other
+            // builtin base (`enum E : int`) reaches it by a boolean
+            // conversion, as an unfixed one does; a base this does not
+            // see as a builtin (an alias) is not decided.
+            if (const Node* eb = ast_helpers::enum_decl_parts(*te->ast_node).base) {
+                const Node* b = ast_helpers::peel_cv(eb);
+                if (!b || b->kind != NodeKind::BuiltinType
+                    || b->keyword_id == KeywordId::Bool)
+                    return V::Undecided;
+            }
         }
         // [over.match.conv]/1.1: an EXPLICIT conversion function is a
         // candidate of a direct-initialization only when its target
@@ -3741,17 +3753,20 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
     for (const Cand& c : conv_cands)
         if (op_const && !c.is_const) return V::Undecided;
     auto obj_rank = [&](const Cand& c) { return !op_const && c.is_const ? 1 : 0; };
-    // [over.match.best]/2: F1 beats F2 when its object binding is not
-    // worse and the standard conversion from its target to `bool` is not
-    // worse (/2.2: initialization by a user-defined conversion), one of
-    // them better. Two distinct targets of one tier are equally good.
-    // No later tie-breaker applies to non-template, unconstrained
-    // conversion functions, so no candidate beating every other one is
-    // an ambiguity — unless two of them are equal in every respect
-    // with ONE target (two bases' `operator int`): not modelled.
+    // [over.match.best]/2, lexicographic: the implicit object argument
+    // is the ONLY argument, so a better object binding (/2.1) decides on
+    // its own; the standard conversion from the target to `bool` (/2.2,
+    // initialization by a user-defined conversion) is asked only when
+    // the bindings are alike — a non-const `operator int()` beats
+    // `operator bool() const` on a non-const operand. Two distinct
+    // targets of one tier are equally good. No later tie-breaker applies
+    // to non-template, unconstrained conversion functions, so no
+    // candidate beating every other one is an ambiguity — unless two of
+    // them are equal in every respect with ONE target (two bases'
+    // `operator int`): not modelled.
     auto beats = [&](const Cand& a, const Cand& b) {
         const int oa = obj_rank(a), ob = obj_rank(b);
-        return oa <= ob && a.tier <= b.tier && (oa < ob || a.tier < b.tier);
+        return oa < ob || (oa == ob && a.tier < b.tier);
     };
     std::vector<const Cand*> best;
     for (const Cand& c : conv_cands) {

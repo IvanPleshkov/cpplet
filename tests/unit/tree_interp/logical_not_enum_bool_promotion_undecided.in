@@ -1,0 +1,28 @@
+// #2509 — `operator E()` with `enum E : bool` beside `operator int()`.
+// E reaches bool by an integral PROMOTION ([conv.prom]/4: an unscoped
+// enumeration with a fixed underlying type promotes to it), which beats
+// int's boolean conversion: `!s` is well-formed and calls `operator E`.
+// clang 18 agrees (42); g++ 13 calls the conversion ambiguous (CE), which
+// [over.ics.rank]/4 does not support. The unevaluated `!` predicate does
+// not model a promotion to bool, so it stays UNDECIDED — never
+// "ill-formed" — and the requirement holds. A fixed base that is not
+// `bool` (`enum E : int`) is a boolean conversion like int's: that
+// shape stays ambiguous, as g++ and clang both say.
+template <class T> concept Not = requires(T t) { !t; };
+enum EB : bool { EFalse = false, ETrue = true };
+struct S {
+    operator EB() const { return ETrue; }
+    operator int() const { return 0; }
+};
+enum EI : int { IZero = 0 };
+struct A {
+    operator EI() const { return IZero; }
+    operator int() const { return 0; }
+};
+int main() {
+    if (!Not<S>) return 50;
+    S s;
+    if (!s != false) return 51;
+    if (Not<A>) return 52;
+    return 42;
+}

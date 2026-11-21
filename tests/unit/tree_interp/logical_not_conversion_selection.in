@@ -23,6 +23,16 @@
 //     not satisfied is not viable: `double` alone is selected. (Today
 //     such a member does not fold at all, #2530: the predicate sees an
 //     unfolded `operator` and stays undecided, which keeps it valid.)
+//   [over.match.best]/2 is LEXICOGRAPHIC: the implicit object argument
+//     is the only argument, so a better object binding decides on its
+//     own and the target's conversion to bool counts only between
+//     candidates that bind the object alike. On a non-const operand a
+//     non-const `operator int()` beats `operator bool() const` (and
+//     `operator int*()` beats it too, and `explicit operator bool()
+//     const`; a derived non-const `operator double()` beats a base's
+//     `operator bool() const`; `operator char()` beats `int() const` +
+//     `bool() const`). On a const operand only the const ones are
+//     viable, and `bool` wins among them.
 //   still ill-formed — int vs char, int* vs char*, double vs float: two
 //     targets of one rank are ambiguous.
 
@@ -74,6 +84,35 @@ template <class T> struct Constrained {
     operator int() const requires (sizeof(T) > 100) { return 0; }
     operator double() const { return 1.0; }
 };
+struct IntNcBoolC {
+    operator int() { return 1; }
+    operator bool() const { return false; }
+};
+struct PtrNcBoolC {
+    int v = 0;
+    operator int*() { return &v; }
+    operator bool() const { return false; }
+};
+struct PtrNcLongC {
+    int v = 0;
+    operator int*() { return &v; }
+    operator long() const { return 0; }
+};
+struct PtrNcExplBoolC {
+    int v = 0;
+    explicit operator bool() const { return false; }
+    operator int*() { return &v; }
+};
+struct BaseBoolC { operator bool() const { return false; } };
+struct DerivedDoubleNc : BaseBoolC { operator double() { return 1; } };
+struct CharNcIntCBoolC {
+    operator char() { return 1; }
+    operator int() const { return 0; }
+    operator bool() const { return 0; }
+};
+template <class T> concept NotCL = requires(const T& t) { !t; };
+template <class T> int fc(const T& t, decltype(!t)* = nullptr) { return 1; }
+int fc(...) { return 2; }
 struct IntChar {
     operator int() const { return 0; }
     operator char() const { return 0; }
@@ -148,6 +187,48 @@ int main() {
     Constrained<char> cc;
     if (f(cc) != 1) return 84;
     if (!cc != false) return 85;
+
+    // [over.match.best]/2: the object binding first
+    if (!Not<IntNcBoolC>) return 86;
+    if (!NotL<IntNcBoolC>) return 87;
+    if (!NotCL<IntNcBoolC>) return 88;      // const: bool() const alone
+    IntNcBoolC ib;
+    if (f(ib) != 1) return 89;
+    if (fc(ib) != 1) return 90;
+    auto x10 = !ib;                          // operator int(): !1
+    if (!is_bool(x10) || x10 != false) return 91;
+    // (A const operand with a non-const candidate is left undecided by
+    // the predicate — viability on a const operand is #2528 — so no
+    // `auto` form here.)
+    const IntNcBoolC cib{};
+    if (!cib != true) return 92;             // operator bool() const: !false
+
+    if (!Not<PtrNcBoolC>) return 93;
+    PtrNcBoolC pb;
+    if (f(pb) != 1) return 94;
+    auto x12 = !pb;                          // int* non-null
+    if (!is_bool(x12) || x12 != false) return 95;
+
+    if (!Not<PtrNcLongC>) return 96;
+    PtrNcLongC pl;
+    if (f(pl) != 1) return 97;
+    if (!pl != false) return 98;
+
+    if (!Not<PtrNcExplBoolC>) return 99;
+    PtrNcExplBoolC pe;
+    if (f(pe) != 1) return 100;
+    if (!pe != false) return 101;
+
+    if (!Not<DerivedDoubleNc>) return 102;
+    DerivedDoubleNc dd;
+    if (f(dd) != 1) return 103;
+    if (!dd != false) return 104;
+
+    if (!Not<CharNcIntCBoolC>) return 105;
+    CharNcIntCBoolC cc3;
+    if (f(cc3) != 1) return 106;
+    auto x13 = !cc3;                         // operator char(): !1
+    if (!is_bool(x13) || x13 != false) return 107;
 
     // still ill-formed: ambiguous
     if (Not<IntChar>) return 77;
