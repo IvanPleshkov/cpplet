@@ -7,10 +7,13 @@
 // g++ -m32's reading, which cpplet follows: `0.1f == 0.1` holds there), so
 // an `f` literal is not "the float nearest its spelling" on that target.
 // F(x) is `x` on x86_64 (token for token what this test always spelled)
-// and `(float)x` on i386 (D(x) likewise for `double`) — the cast removes the excess precision, so every
-// check still compares a conversion with the rounded float. Check 95 pins
-// the method-2 literal itself (clang -m32 keeps the literal's own type
-// and answers otherwise; g++ -m32 agrees with cpplet).
+// and `(float)x` on i386 (D(x) likewise for `double`) — the cast removes
+// the excess precision, so every check still compares a conversion with
+// the rounded float. Check 95 pins the method-2 constant itself: it is
+// what g++ -m32 does under `-std=c++23` (that is,
+// `-fexcess-precision=standard`), which cpplet follows; clang -m32 keeps
+// a literal in its own type and returns 95 there. Both are conforming
+// choices ([expr.pre]/6 permits, does not require, the wider value).
 #if defined(__i386__)
 #define F(x) ((float)x)
 #define D(x) ((double)x)

@@ -782,7 +782,12 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
                                              callee, param_index);
     if (!arg) return arg;
     if (param_t && param_t->kind == TypeKind::Reference) {
-        return bind_ref(std::move(arg), param_t, src);
+        const Node* decl_t =
+            callee && param_index < callee->params.size()
+                    && callee->params[param_index]
+                ? declared_type_node(callee->params[param_index]->ast_back)
+                : nullptr;
+        return bind_ref(std::move(arg), param_t, src, RefBind::Initialise, decl_t);
     }
     if (param_t && param_t->kind == TypeKind::Struct && param_t->class_def) {
         return init_by_value_param(std::move(arg), param_t, src, cat);

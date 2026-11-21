@@ -4402,9 +4402,12 @@ private:
     // long& r = int_lvalue;`, `const double& d = i;`) does not bind
     // directly — the reference binds a TEMPORARY holding the converted
     // value, so a later write to the source is not seen through it.
-    // One-sided: only a difference of category (bool / integer /
-    // floating) or of width counts; a signedness-only difference
-    // (same representation) keeps the direct binding.
+    // Reference-related means the same type up to cv ([dcl.init.ref]/4),
+    // whatever the representation: `int` / `long` (one width on i386),
+    // `int` / `unsigned` and the three `char`s each bind a converted
+    // temporary. This asks the IR KINDS only; an enumeration (which the
+    // IR types as its underlying kind) and a bit-field glvalue (which may
+    // have its type's full width) are `bind_ref`'s own two questions.
     static bool arithmetic_lvalue_needs_temporary(const target::TargetInfo& ti,
                                                   TypePtr lv,
                                                   const TypePtr& ref_type) {
@@ -4421,18 +4424,14 @@ private:
         };
         if (!arith(lv) || !arith(to)) return false;
         if (lv->kind != to->kind) return true;
-        // #2300 T7e stage 4 — reference-relatedness is a question of
-        // TYPE IDENTITY, which is target-independent: `int` and `long`
-        // are distinct types on every target, so `long&& r = int_lvalue`
-        // binds a temporary on i386 (where both are 32 bits) exactly as
-        // it does on x86_64. Asking the target's WIDTH alone made the
-        // answer an ILP32 / LP64 leak. The one-sided exemption keeps its
-        // meaning: a kind that differs from the referent's only in
-        // SIGNEDNESS (`int` / `unsigned`, the three `char`s) stays a
-        // direct binding. A bit-field (narrower value bits than its kind)
-        // still binds a temporary.
+        // #2300 T7e stage 4 — the integer KIND decides, on every target:
+        // asking the target's width made `long&& r = int_lvalue` bind
+        // directly on i386 (an ILP32 / LP64 leak), and the old signedness
+        // exemption bound `const unsigned& r = int_lvalue` directly
+        // everywhere. Differing value bits (a narrower bit-field's type)
+        // differ too.
         if (lv->kind == TypeKind::Int)
-            return int_rank_family(lv->int_.kind) != int_rank_family(to->int_.kind)
+            return lv->int_.kind != to->int_.kind
                 || int_value_bits(ti, lv) != int_value_bits(ti, to);
         if (lv->kind == TypeKind::Float)
             return lv->float_.kind != to->float_.kind
@@ -4441,21 +4440,44 @@ private:
         return false;
     }
 
-    // The integer kind with its signedness erased: `int` and `unsigned`
-    // are one family, `int` and `long` are not (whatever their widths on
-    // the target). The `char` family is `char` / `signed char` /
-    // `unsigned char`; every character type of its own is its own family.
-    static target::IntKind int_rank_family(target::IntKind k) {
-        using K = target::IntKind;
-        switch (k) {
-        case K::SChar: case K::UChar: return K::Char;
-        case K::UShort: return K::Short;
-        case K::UInt: return K::Int;
-        case K::ULong: return K::Long;
-        case K::ULongLong: return K::LongLong;
-        case K::UInt128: return K::Int128;
-        default: return k;
-        }
+    // #2300 T7e stage 4 — a bit-field glvalue never binds a reference
+    // directly: it has no address ([dcl.init.ref]/5.4.2 makes the
+    // reference bind a temporary holding its value). A bit-field as wide
+    // as its type has no narrower IR type to give it away, so the
+    // member itself is asked.
+    static bool designates_bit_field(const IrNode& e) {
+        if (e.kind != IrKind::FieldAccess || !e.class_ref) return false;
+        return e.field_index < e.class_ref->fields.size()
+               && e.class_ref->fields[e.field_index].bit_width >= 0;
+    }
+
+    // #2300 T7e stage 4 — [dcl.init.ref]/4 for an ENUMERATION: the IR
+    // types it as its underlying integer kind, so `const unsigned& r = e`
+    // (`enum E : unsigned`) and `const E& r = e` lower to one IR shape.
+    // Asked of the source's AST category and the declared referenced
+    // type: they differ when exactly one is an enumeration, or both are
+    // and they are different ones. Without the declared type (a binding
+    // site that does not pass it) or with an undecided category, no
+    // answer — the IR-kind rule above stands alone there.
+    bool enum_identity_differs(const IrNode& e, const TypePtr& ref_type,
+                               const Node* dest_type_ast) {
+        if (!dest_type_ast || !e.ast_back || !ref_type->pointee
+            || ref_type->pointee->kind != TypeKind::Int) return false;
+        const AstScalarCat from = ast_operand_scalar_category(*e.ast_back, e);
+        const AstScalarCat to = ast_type_scalar_category(dest_type_ast, ref_type);
+        if (from.kind == AstScalarCat::Unknown || to.kind == AstScalarCat::Unknown)
+            return false;
+        if (from.kind != AstScalarCat::Enum && to.kind != AstScalarCat::Enum)
+            return false;
+        return from.kind != to.kind || from.enum_decl != to.enum_decl;
+    }
+
+    // The declared type node of a VarDecl / ParamDecl (its first child).
+    static const Node* declared_type_node(const Node* decl) {
+        if (!decl || decl->children.empty()) return nullptr;
+        if (decl->kind != NodeKind::VarDecl && decl->kind != NodeKind::ParamDecl)
+            return nullptr;
+        return decl->children[0].get();
     }
 
     // #2175 — WHICH binding `bind_ref` performs on a glvalue.
@@ -4471,8 +4493,15 @@ private:
     // whatever its type.
     enum class RefBind { Initialise, SameObject };
 
+    // `dest_type_ast` — the reference's DECLARED type node where the
+    // caller has it (a declaration, a parameter, a return type): the IR
+    // types an enumeration as its underlying integer kind, so whether an
+    // enum glvalue and the referenced type are the same type is asked of
+    // the AST ([dcl.init.ref]/4: `const unsigned& r = e;` with `enum E :
+    // unsigned` binds a temporary, `const E& r = e;` binds `e`).
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src,
-                       RefBind how = RefBind::Initialise) {
+                       RefBind how = RefBind::Initialise,
+                       const Node* dest_type_ast = nullptr) {
         if (!expr) return expr;
         // #2100 — a pointer reference binds a temporary pointer after
         // array-to-pointer conversion, never the array object's storage.
@@ -4543,14 +4572,25 @@ private:
         // `const int&` binds a converted temporary ([dcl.init.ref]/5.4),
         // never the `int` read as a `long` (an 8-byte read of a 4-byte
         // object once the int is bytes).
-        const bool ref_call =
-            (expr->kind == IrKind::Call || expr->kind == IrKind::VirtualCall)
-            && expr->type && expr->type->kind == TypeKind::Reference;
-        if ((is_lv || ref_call) && how == RefBind::Initialise
-            && arithmetic_lvalue_needs_temporary(module_->target.info,
-                                                 expr->type, ref_type)) {
+        // #2300 T7e stage 4 — and so is every other REFERENCE-typed
+        // expression: an xvalue (`static_cast<int&&>(i)`, a call
+        // returning `T&&`) is a glvalue whose binding obeys the same
+        // [dcl.init.ref]/5 rule; before, only a call reached it and
+        // `const long& r = static_cast<int&&>(i)` bound the int directly.
+        const bool ref_glv = !is_lv && expr->type
+                             && expr->type->kind == TypeKind::Reference;
+        if ((is_lv || ref_glv) && how == RefBind::Initialise
+            && ref_type && ref_type->kind == TypeKind::Reference
+            && ref_type->pointee
+            && (arithmetic_lvalue_needs_temporary(module_->target.info,
+                                                  expr->type, ref_type)
+                || designates_bit_field(*expr)
+                || enum_identity_differs(*expr, ref_type, dest_type_ast))) {
             IrNodePtr rv = promote_integral_if_needed(
-                ref_type->pointee, to_rvalue(std::move(expr)), src);
+                ref_type->pointee,
+                is_lv ? to_rvalue(std::move(expr))
+                      : referent_value(std::move(expr)),
+                src);
             // An integer of another WIDTH is converted here too: the
             // temporary is a fresh object of the referenced type, and a
             // `Materialize` stores its payload verbatim (`const char& c
