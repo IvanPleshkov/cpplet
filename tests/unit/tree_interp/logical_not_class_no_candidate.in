@@ -20,6 +20,11 @@ struct ToVoid { operator void() const {} };
 struct ToScoped { operator Sc() const { return Sc::a; } };
 struct ExplInt { explicit operator int() const { return 1; } };
 struct ExplPtr { explicit operator int*() const { return nullptr; } };
+struct ToScopedRef { Sc e = Sc::a; operator Sc&() { return e; } };
+enum EB : bool { EF, ET };
+struct ExplEnumBool { explicit operator EB() const { return ET; } };   // EB is not bool
+int gi = 0;
+struct ExplIntRef { explicit operator int&() const { return gi; } };
 struct Base { operator Str() const { return {}; } };
 struct Derived : Base { explicit operator long() const { return 1; } };
 // controls: one candidate is enough to keep the requirement
@@ -35,6 +40,9 @@ int main() {
     if (Not<ExplInt> || f<ExplInt>(0) != 2) return 55;
     if (Not<ExplPtr> || f<ExplPtr>(0) != 2) return 56;
     if (Not<Derived> || f<Derived>(0) != 2) return 57;
+    if (Not<ToScopedRef>) return 60;
+    if (Not<ExplEnumBool> || f<ExplEnumBool>(0) != 2) return 61;
+    if (Not<ExplIntRef>) return 62;
     if (!Not<ExplBool> || f<ExplBool>(0) != 1) return 58;
     if (!Not<Mixed> || f<Mixed>(0) != 1) return 59;
     return 42;

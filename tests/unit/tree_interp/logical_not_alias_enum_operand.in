@@ -1,0 +1,60 @@
+// #2509 review 11 — an UNSCOPED enumeration named through an alias or a
+// typedef is an enumeration: `!e` is the built-in, `bool`. The `!`
+// predicate used to read the ALIAS's Declaration, miss the enumeration,
+// fall into the class arm, find no conversion function and call the
+// valid `!e` ill-formed (a requirement read false, SFINAE pruned the
+// overload). Every form: requires, decltype SFINAE, `auto` / decltype
+// typing and the run. A SCOPED enumeration through an alias stays
+// ill-formed. g++ 13 / clang 18: 42.
+enum E { A, B };
+using EA = E;
+typedef E ET;
+typedef enum { X, Y } Color;
+enum EL : long { LA, LB };
+using ELA = EL;
+enum class SE { s };
+using SEA = SE;
+using IA = int;
+typedef bool BT;
+struct S { enum K { P, Q }; using KA = K; };
+using SK = S::K;
+struct H { using T = E; T e = B; };
+template <class T> struct W { using U = T; U u{}; bool ok() const { return requires { !u; }; } };
+
+template <class T> concept Not = requires(T t) { !t; };
+template <class T> concept NotCR = requires(const T& t) { !t; };
+template <class X> concept NotMember = requires(X h) { !h.e; };
+template <class T> int f(T t, decltype(!t)* = nullptr) { return 1; }
+int f(...) { return 2; }
+template <class T> bool viaTypename() { return requires(typename T::KA k) { !k; }; }
+template <class T> auto neg(T t) { return !t; }
+template <class T> constexpr bool is_bool(T) { return false; }
+constexpr bool is_bool(bool) { return true; }
+
+int main() {
+    if (!Not<EA> || !Not<ET> || !Not<Color> || !Not<ELA> || !Not<SK>) return 50;
+    if (!NotCR<EA>) return 51;
+    if (!NotMember<H>) return 52;
+    W<E> w;
+    if (!w.ok()) return 53;
+    if (!viaTypename<S>()) return 54;
+    EA ea = B;
+    ET et = A;
+    Color c = Y;
+    if (f(ea) != 1 || f(et) != 1 || f(c) != 1) return 55;
+    auto b1 = neg(ea);
+    decltype(!et) b2 = !et;
+    auto b3 = !c;
+    if (!is_bool(b1) || !is_bool(b2) || !is_bool(b3)) return 56;
+    if (b1 != false || b2 != true || b3 != false) return 57;
+    if (sizeof(decltype(!ea)) != 1) return 58;
+    // an alias of an arithmetic type is the built-in too
+    if (!Not<IA> || !Not<BT>) return 61;
+    IA ia = 3;
+    auto b4 = neg(ia);
+    if (!is_bool(b4) || b4 != false) return 62;
+    // a scoped enumeration stays ill-formed through its alias
+    if (Not<SEA>) return 59;
+    if (f(SEA::s) != 2) return 60;
+    return 42;
+}

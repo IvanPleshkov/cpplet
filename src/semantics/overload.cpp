@@ -4381,6 +4381,57 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             return kRankConversion + cv_tick_for_referent(arg_type,
                                                            param_type);
         }
+        // #2509 review 11 — either side spelled through an ALIAS
+        // (`using BA = B; f(const BA&)` from a `D : B`): `resolve_class_
+        // decl` answers with the alias's Declaration, which derives from
+        // nothing, and the pair read Incompat. The alias-peeling reader
+        // (deduce.cpp `class_decl_for_type`) names the class itself.
+        {
+            auto as_class = [&](const Declaration* d, const Node& t,
+                                const Scope* s) -> const Declaration* {
+                if (d && d->ast_node
+                    && d->ast_node->kind == NodeKind::ClassDecl)
+                    return d;
+                const Declaration* c =
+                    class_decl_for_type(t, st, s, st.instance_registry());
+                return c && c->ast_node
+                               && c->ast_node->kind == NodeKind::ClassDecl
+                           ? c : nullptr;
+            };
+            const Declaration* ca = as_class(da, a, scope);
+            const Declaration* cp =
+                as_class(dp, p, param_scope ? param_scope : scope);
+            if (ca && cp && (ca != da || cp != dp)) {
+                if (ca == cp) {
+                    const bool arg_has_const =
+                        arg_type.kind == NodeKind::QualifiedType
+                        && arg_type.keyword_id == KeywordId::Const;
+                    const bool param_has_const =
+                        param_type.kind == NodeKind::QualifiedType
+                        && param_type.keyword_id == KeywordId::Const;
+                    return arg_has_const == param_has_const ? kRankExact
+                                                            : kRankCvAdjust;
+                }
+                if (is_derived_from(ca, cp))
+                    return kRankConversion + cv_tick_for_referent(arg_type,
+                                                                   param_type);
+            }
+            // A class-template-INSTANCE base spelled through an alias
+            // (`using TBI = TB<int>; f(const TBI&)` from `D : TB<int>`):
+            // the bases record the primary (CB-211), so the spelled-base
+            // reader the TemplateId arms use answers, over the alias's
+            // own TemplateId.
+            if (ca && dp && dp != cp && p.kind != NodeKind::TemplateId) {
+                const Node* pt = peel_type_alias_chain(
+                    &p, st, param_scope ? param_scope : scope,
+                    st.instance_registry());
+                std::unordered_set<const Declaration*> seen;
+                if (pt && pt != &p && pt->kind == NodeKind::TemplateId
+                    && derives_from_spelled_base(ca, *pt, st, 0, seen))
+                    return kRankConversion + cv_tick_for_referent(arg_type,
+                                                                   param_type);
+            }
+        }
         // Derived-to-base where the BASE param type couldn't be
         // resolved: a constructor/destructor named like the class
         // (`~Base` once `Base` is polymorphic) shadows the injected
@@ -14641,8 +14692,47 @@ OperatorCandidates operator_candidates(SymbolTable& st,
     // counts unless `rank_args_vec` proves an argument incompatible (a
     // member ranks the operands after the receiver). A template, or a
     // declaration without an AST, is counted as possibly viable.
+    // #2509 review 11 — the ranker's Incompat is a PROOF of non-viability
+    // only for types it reads fully: every name in them a class or an
+    // enumeration (no alias, typedef, template parameter or unresolved
+    // name — `const BA&` with `using BA = B` read Incompat for a `D : B`).
+    // Anything else keeps the candidate.
+    std::function<bool(const Node*)> fully_read = [&](const Node* n) -> bool {
+        if (!n) return false;
+        switch (n->kind) {
+        case NodeKind::BuiltinType:
+            return true;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId: {
+            const Declaration* d = n->resolved_decl;
+            if (!d && n->kind == NodeKind::QualifiedName && !n->children.empty()
+                && n->children.back())
+                d = n->children.back()->resolved_decl;
+            return d && d->ast_node
+                && (d->ast_node->kind == NodeKind::ClassDecl
+                    || d->ast_node->kind == NodeKind::EnumDecl);
+        }
+        case NodeKind::QualifiedType:
+        case NodeKind::ReferenceType:
+        case NodeKind::PointerType:
+            for (const auto& c : n->children)
+                if (!fully_read(c.get())) return false;
+            return !n->children.empty();
+        default:
+            return false;
+        }
+    };
+    bool args_read = true;
+    for (const Node* a : args) {
+        NodePtr at = a ? infer_type(*a, st, scope) : nullptr;
+        if (!fully_read(at.get())) { args_read = false; break; }
+    }
     auto may_be_viable = [&](const Declaration* d, bool member) {
         if (!d || !d->ast_node || d->is_template) return true;
+        if (!args_read) return true;
+        for (std::size_t i = 0; i + (member ? 1 : 0) < args.size(); ++i)
+            if (!fully_read(param_type_at(*d, static_cast<int>(i)))) return true;
         std::vector<const Node*> ranked(args.begin() + (member ? 1 : 0),
                                         args.end());
         // Without a use site, rank in the candidate's own scope (where

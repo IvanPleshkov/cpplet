@@ -3595,6 +3595,19 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
         v = v->children[0].get();
     }
     if (!v) return V::Undecided;
+    // #2509 review 11 — a type NAMED through an alias or typedef
+    // (`using EA = E`, `typedef enum {…} Color`, `typename T::K`) is read
+    // through the alias, as the -/~/+ leg of the SFINAE oracle does:
+    // otherwise the alias's own Declaration answers every kind test.
+    if (v->kind == NodeKind::NameRef || v->kind == NodeKind::QualifiedName
+        || v->kind == NodeKind::TemplateId) {
+        const Node* pv = peel_type_alias_chain(v, st, scope, registry);
+        while (pv && (pv->kind == NodeKind::ReferenceType
+                      || pv->kind == NodeKind::QualifiedType)
+               && !pv->children.empty())
+            pv = pv->children[0].get();
+        if (pv) v = pv;
+    }
     if (v->kind == NodeKind::PointerType
         || v->kind == NodeKind::MemberPointerType
         || v->kind == NodeKind::ArrayType
@@ -3622,7 +3635,10 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                        || enum_node->keyword_id == KeywordId::Struct
                    ? V::IllFormed : V::Builtin;
     const Declaration* cls = resolve_class_decl_for_type(v, st, scope, registry);
-    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope)
+    // A CLASS only: an enumeration (or anything else) that reached here
+    // through a name this did not read is not decided.
+    if (!cls || cls->kind != DeclKind::Type || !cls->introduced_scope
+        || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl)
         return V::Undecided;
     // A member the parser left unfolded (C++23 `operator!(this const S&)`
     // is one today, #2531) is a member this cannot see: neither the `operator!`
@@ -3696,6 +3712,22 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
             if (c && c->kind == NodeKind::OperatorName)
                 tgt = conv_target_of_operator_name(*c);
         bool is_bool = false;
+        // The target is KNOWN not to be `bool` (a non-bool builtin, a
+        // pointer, an enumeration — `enum E : bool` included): what the
+        // explicit rule below needs, independent of `exact`.
+        bool not_bool = false;
+        // A scalar target's enumeration, scoped or not (null otherwise).
+        auto enum_of = [](const Node* scalar) -> const Node* {
+            if (!scalar || scalar->kind == NodeKind::BuiltinType
+                || scalar->kind == NodeKind::PointerType)
+                return nullptr;
+            const Declaration* te = scalar->resolved_decl;
+            if (!te && scalar->kind == NodeKind::QualifiedName
+                && !scalar->children.empty() && scalar->children.back())
+                te = scalar->children.back()->resolved_decl;
+            return te && te->ast_node && te->ast_node->kind == NodeKind::EnumDecl
+                ? te->ast_node : nullptr;
+        };
         if (d->is_template || !tgt) {
             exact = false;           // a deduced or unknown target
         } else {
@@ -3707,14 +3739,31 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                 // class, which would need a second user-defined conversion.
                 const Node* r = peeled->children.empty()
                     ? nullptr : ast_helpers::peel_cv(peeled->children[0].get());
-                if (r && !builtin_scalar_target(r, st, s, registry)
-                    && is_class(resolve_class_decl_for_type(r, st, s, registry)))
+                const Node* rs = r ? builtin_scalar_target(r, st, s, registry) : nullptr;
+                if (rs) {
+                    if (const Node* en = enum_of(rs)) {
+                        if (en->keyword_id == KeywordId::Class
+                            || en->keyword_id == KeywordId::Struct)
+                            continue;   // a scoped enumeration's glvalue
+                        not_bool = true;
+                    } else if (rs->kind == NodeKind::PointerType
+                               || rs->keyword_id != KeywordId::Bool) {
+                        not_bool = true;
+                    } else {
+                        is_bool = true;
+                    }
+                } else if (r && is_class(resolve_class_decl_for_type(r, st, s, registry))) {
                     continue;
+                }
                 exact = false;
             } else if (const Node* scalar = builtin_scalar_target(tgt, st, s, registry)) {
                 if (scalar->kind == NodeKind::BuiltinType) {
                     is_bool = scalar->keyword_id == KeywordId::Bool;
-                } else if (scalar->kind != NodeKind::PointerType) {
+                    not_bool = !is_bool;
+                } else if (scalar->kind == NodeKind::PointerType) {
+                    not_bool = true;
+                } else {
+                    if (enum_of(scalar)) not_bool = true;
                     // An enumeration.
                     const Declaration* te = scalar->resolved_decl;
                     if (!te && scalar->kind == NodeKind::QualifiedName
@@ -3750,8 +3799,8 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
         // [over.match.conv]/1.1: an EXPLICIT conversion function is a
         // candidate of `bool t(e);` only when it yields `bool` — decided by
         // its declared target alone, so only a target KNOWN not to be bool
-        // drops it.
-        if (d->is_explicit && exact && !is_bool) continue;
+        // drops it (an `enum E : bool` is not bool).
+        if (d->is_explicit && ((exact && !is_bool) || not_bool)) continue;
         ++candidates;
     }
     if (candidates == 0) return V::IllFormed;
