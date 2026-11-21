@@ -4,8 +4,10 @@
 // share a width on i386, `long` / `long long` and `int` / `wchar_t` on
 // x86_64: the old one-sided rule asked the WIDTH and bound those
 // directly, so a later write to the source showed through the reference
-// on one target and not on the other. Checked against g++ / clang++
-// (-m32 and -m64): returns 42.
+// on one target and not on the other. Checks 58-63: a signedness-only
+// difference (`int` / `unsigned`, the three `char`s) is a distinct type
+// as well, which the old rule exempted on every target. Checked against
+// g++ / clang++ (-m32 and -m64): returns 42.
 long bump(long&& r) { r += 5; return r; }
 long long bump_ll(long long&& r) { r += 5; return r; }
 
@@ -32,5 +34,32 @@ int main() {
     const unsigned& cu = u;
     u = 9;
     if (cu != 9) return 57;                 // 57: same type binds directly
+    // A SIGNEDNESS-only difference is a distinct type too ([dcl.init.ref]/4
+    // reference-related means "the same type up to cv"): each of these
+    // binds a temporary (the rule used to exempt them).
+    int i2 = 1;
+    const unsigned& cu2 = i2;
+    i2 = 2;
+    if (cu2 != 1) return 58;                // 58: int -> const unsigned&
+    unsigned u2 = 1;
+    const int& ci2 = u2;
+    u2 = 2;
+    if (ci2 != 1) return 59;                // 59: unsigned -> const int&
+    char c = 1;
+    const signed char& sc = c;
+    c = 2;
+    if (sc != 1) return 60;                 // 60: char -> const signed char&
+    signed char s = 1;
+    const unsigned char& uc = s;
+    s = 2;
+    if (uc != 1) return 61;                 // 61: signed char -> const unsigned char&
+    long l2 = 1;
+    const unsigned long& ul = l2;
+    l2 = 2;
+    if (ul != 1) return 62;                 // 62: long -> const unsigned long&
+    unsigned long long ull = 1;
+    long long&& rll = ull;
+    rll += 5;
+    if (ull != 1 || rll != 6) return 63;    // 63: the temporary, not ull
     return 42;
 }

@@ -4402,9 +4402,10 @@ private:
     // long& r = int_lvalue;`, `const double& d = i;`) does not bind
     // directly — the reference binds a TEMPORARY holding the converted
     // value, so a later write to the source is not seen through it.
-    // One-sided: only a difference of category (bool / integer /
-    // floating) or of width counts; a signedness-only difference
-    // (same representation) keeps the direct binding.
+    // Reference-relatedness is TYPE IDENTITY ([dcl.init.ref]/4), never a
+    // representation question: `int` / `long` (one width on i386),
+    // `int` / `unsigned` and the three `char`s are distinct types, so each
+    // binds a converted temporary.
     static bool arithmetic_lvalue_needs_temporary(const target::TargetInfo& ti,
                                                   TypePtr lv,
                                                   const TypePtr& ref_type) {
@@ -4421,41 +4422,20 @@ private:
         };
         if (!arith(lv) || !arith(to)) return false;
         if (lv->kind != to->kind) return true;
-        // #2300 T7e stage 4 — reference-relatedness is a question of
-        // TYPE IDENTITY, which is target-independent: `int` and `long`
-        // are distinct types on every target, so `long&& r = int_lvalue`
-        // binds a temporary on i386 (where both are 32 bits) exactly as
-        // it does on x86_64. Asking the target's WIDTH alone made the
-        // answer an ILP32 / LP64 leak. The one-sided exemption keeps its
-        // meaning: a kind that differs from the referent's only in
-        // SIGNEDNESS (`int` / `unsigned`, the three `char`s) stays a
-        // direct binding. A bit-field (narrower value bits than its kind)
-        // still binds a temporary.
+        // #2300 T7e stage 4 — the integer KIND decides, on every target:
+        // asking the target's width made `long&& r = int_lvalue` bind
+        // directly on i386 (an ILP32 / LP64 leak), and the old signedness
+        // exemption bound `const unsigned& r = int_lvalue` directly
+        // everywhere. A bit-field (narrower value bits than its kind)
+        // binds a temporary too.
         if (lv->kind == TypeKind::Int)
-            return int_rank_family(lv->int_.kind) != int_rank_family(to->int_.kind)
+            return lv->int_.kind != to->int_.kind
                 || int_value_bits(ti, lv) != int_value_bits(ti, to);
         if (lv->kind == TypeKind::Float)
             return lv->float_.kind != to->float_.kind
                 || ti.float_format(lv->float_.kind)
                    != ti.float_format(to->float_.kind);
         return false;
-    }
-
-    // The integer kind with its signedness erased: `int` and `unsigned`
-    // are one family, `int` and `long` are not (whatever their widths on
-    // the target). The `char` family is `char` / `signed char` /
-    // `unsigned char`; every character type of its own is its own family.
-    static target::IntKind int_rank_family(target::IntKind k) {
-        using K = target::IntKind;
-        switch (k) {
-        case K::SChar: case K::UChar: return K::Char;
-        case K::UShort: return K::Short;
-        case K::UInt: return K::Int;
-        case K::ULong: return K::Long;
-        case K::ULongLong: return K::LongLong;
-        case K::UInt128: return K::Int128;
-        default: return k;
-        }
     }
 
     // #2175 — WHICH binding `bind_ref` performs on a glvalue.
