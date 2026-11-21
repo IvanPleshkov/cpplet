@@ -893,6 +893,16 @@ void print_diff(const std::string& expected, const std::string& actual,
 enum class Grade { Pass, Fail, Skip };
 
 // Grade one finished test and write the human-facing detail into `out`.
+// Did the run ENTER main? The interpreter's `entered_main` latch, read
+// after global initialisation (a trap or a hang in a static initializer,
+// or constant evaluation of a rejected program, is not a run). The bash
+// runners read the SAME latch as the `[enter-main]` line the interpreter
+// prints under CPPLET_TRACE_CALLS (tests/lib/target.sh `run_entered_main`).
+bool program_entered_main(const RunResult& r) {
+    return (r.outcome == Outcome::GuestReturned || r.outcome == Outcome::Trapped)
+        && r.entered_main;
+}
+
 Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
             std::ostream& out) {
     const fs::path expected_path = graded_file(spec, ".expected");
@@ -1181,6 +1191,10 @@ int main(int argc, char** argv) {
     std::string suite_dir;
     std::string list_file;
     bool do_bless = false, do_cmd = false, do_force = false;
+    // Self-test probe: run ONE test and print `entered_main=1|0` — the
+    // liveness fact the bless refusal reads, so run-harness-selftest.sh
+    // pins it against the bash runners' `run_entered_main`.
+    bool do_entered_main = false;
     int jobs = 0;
     std::string target_spelled;
 
@@ -1189,6 +1203,7 @@ int main(int argc, char** argv) {
         if (a == "--bless") do_bless = true;
         else if (a == "--cmd") do_cmd = true;
         else if (a == "--force") do_force = true;
+        else if (a == "--entered-main") do_entered_main = true;
         else if (a == "--suite" && i + 1 < argc) suite_dir = argv[++i];
         else if (a.rfind("--suite=", 0) == 0) suite_dir = a.substr(8);
         else if (a == "--list" && i + 1 < argc) list_file = argv[++i];
@@ -1254,8 +1269,8 @@ int main(int argc, char** argv) {
     }
 
     const bool suite_mode = !suite_dir.empty() || !list_file.empty();
-    if (suite_mode && (do_bless || do_cmd || do_force))
-        die("--bless, --cmd and --force take a single test, not --suite/--list");
+    if (suite_mode && (do_bless || do_cmd || do_force || do_entered_main))
+        die("--bless, --cmd, --force and --entered-main take a single test, not --suite/--list");
 
     int timeout_seconds = suite_mode ? 60 : 20;
     if (const char* t = std::getenv("TIMEOUT")) {
@@ -1296,6 +1311,11 @@ int main(int argc, char** argv) {
 
         std::vector<RunResult> results;
         run_all({spec}, 1, timeout_seconds, results, /*progress=*/false);
+        if (do_entered_main) {
+            std::cout << "entered_main=" << (program_entered_main(results[0]) ? 1 : 0)
+                      << '\n';
+            return 0;
+        }
         // N3 — a per-target bless must not enshrine the executor's
         // refusal: a behavioural run for the target that did not execute
         // (or printed the `compilation_supports` refusal) while the default
@@ -1312,13 +1332,9 @@ int main(int argc, char** argv) {
                 return 2;
             }
             const RunResult& tr = results[0];
-            // Executed = main was ENTERED — run-one.sh's rule too (a
-            // `[call] main` line): constant evaluation of a rejected
-            // program, or a trap in a static initializer, is not a run.
-            auto entered = [](const RunResult& r) {
-                return (r.outcome == Outcome::GuestReturned
-                        || r.outcome == Outcome::Trapped) && r.entered_main;
-            };
+            // Executed = main was ENTERED (`program_entered_main`, the
+            // rule run-one.sh reads as `[enter-main]`).
+            auto entered = [](const RunResult& r) { return program_entered_main(r); };
             if (tr.output.find(kExecuteRefusal) != std::string::npos) {
                 std::cerr << "cpplet-test: refusing to bless for " << g_target
                           << " — the driver refuses to execute for this target (\""

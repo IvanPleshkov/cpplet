@@ -178,6 +178,9 @@ check_common_invariants() {
     check "an .exit's leading whitespace is trimmed" \
           "PASS ${prefix}tree_interp/exit_lead_ws.in"
     check "an .exit with a NUL byte FAILs" "FAIL ${prefix}tree_interp/exit_nul.in"
+    check "a CR is trimmed" "PASS ${prefix}tree_interp/exit_cr.in"
+    check "a vertical tab is trimmed" "PASS ${prefix}tree_interp/exit_vt.in"
+    check "a form feed is trimmed" "PASS ${prefix}tree_interp/exit_ff.in"
     check "a malformed .exit OVERRIDE FAILs" \
           "FAIL ${prefix}tree_interp/exit_bad_override.in"
     check "the malformed override is named" \
@@ -218,7 +221,7 @@ check_common_invariants() {
     # The accounting itself: the skip counted on its own line, NOT folded
     # into `passed`.
     check "skips are counted apart from passes" \
-          "passed: 14, failed: 26, skipped: 1"
+          "passed: 17, failed: 26, skipped: 1"
 
     # A suite with failures must exit non-zero, or CI reads it as green.
     if [[ ${suite_exit} -eq 0 ]]; then
@@ -339,7 +342,7 @@ else
     dcheck "the liveness failure explains itself" \
            "executed NOTHING"
     dcheck "the liveness failure is counted, not swallowed" \
-           "passed: 13, failed: 27, skipped: 1"
+           "passed: 16, failed: 27, skipped: 1"
 
     if [[ ${dead_exit} -eq 0 ]]; then
         echo "FAIL [liveness] a dead run makes the suite exit non-zero"
@@ -558,24 +561,64 @@ for runner in bash cpplet-test; do
 done
 rm -rf "${bless_dir}"
 
-# The bash liveness signal (run-one.sh's bless refusal): main ENTERED, not
-# "something was called" — constant evaluation calls `f` in a program that
-# is then rejected. cpplet-test's own rule (`entered_main`) is pinned by
-# its `[ran, N steps]` tag above: consteval_rejected PASSes without it.
-(
-    source tests/lib/timeout.sh
-    source tests/lib/target.sh
-    if run_entered_main ./cpplet --execute ${FIXTURES}/tree_interp/ok.in; then
-        echo "ok   [liveness bash] a program that runs enters main"
+# The liveness fact both runners' bless refusal reads: main was ENTERED —
+# the interpreter's `entered_main` latch, taken after global
+# initialisation; bash reads it as the `[enter-main]` line printed under
+# CPPLET_TRACE_CALLS (`run_entered_main`), cpplet-test in memory
+# (`--entered-main` prints it). Each shape below must read the same in
+# both: constant evaluation of a rejected program calling `f`, `main_loop`,
+# `S::main`, `ns::main` (all of which print `[call] …` lines); a trap, a
+# hang and a guest-printed fake line in a STATIC INITIALIZER (main's frame
+# is pushed before it runs); and two programs that do enter main.
+lv_tmp="$(mktemp -d)"
+lv="${lv_tmp}/tree_interp"
+mkdir -p "${lv}"
+cp ${FIXTURES}/tree_interp/consteval_rejected.in "${lv}/ce_f.in"
+printf 'constexpr int main_loop() { return 1; }\nstatic_assert(main_loop() == 2);\nint main() { return 42; }\n' > "${lv}/ce_main_loop.in"
+printf 'struct S { static constexpr int main() { return 1; } };\nstatic_assert(S::main() == 2);\nint main() { return 42; }\n' > "${lv}/ce_member_main.in"
+printf 'namespace ns { constexpr int main() { return 1; } }\nstatic_assert(ns::main() == 2);\nint main() { return 42; }\n' > "${lv}/ce_ns_main.in"
+printf 'int f() { int* p = nullptr; return *p; }\nint g = f();\nint main() { return 42; }\n' > "${lv}/sinit_trap.in"
+printf 'int f() { for (;;) {} return 0; }\nint g = f();\nint main() { return 42; }\n' > "${lv}/sinit_loop.in"
+printf 'int main() { return 42; }\n' > "${lv}/main_returns.in"
+printf 'int main() { int* p = nullptr; return *p; }\n' > "${lv}/main_traps.in"
+for t in ce_f:0 ce_main_loop:0 ce_member_main:0 ce_ns_main:0 sinit_trap:0 \
+         sinit_loop:0 main_returns:1 main_traps:1; do
+    name="${t%%:*}"; want="${t##*:}"
+    got_bash="$(source tests/lib/timeout.sh; source tests/lib/target.sh
+                TIMEOUT=5 run_entered_main ./cpplet --execute -I std "${lv}/${name}.in" \
+                    && echo 1 || echo 0)"
+    if [[ "${got_bash}" == "${want}" ]]; then
+        echo "ok   [liveness bash] ${name}: entered main = ${want}"
     else
-        echo "FAIL [liveness bash] a program that runs enters main"; exit 1
+        echo "FAIL [liveness bash] ${name}: entered main = ${got_bash}, want ${want}"
+        failures=$((failures + 1))
     fi
-    if run_entered_main ./cpplet --execute ${FIXTURES}/tree_interp/consteval_rejected.in; then
-        echo "FAIL [liveness bash] constant evaluation's [call] lines are not a run"; exit 1
+    if [[ -x ./cpplet-test ]]; then
+        got_ct="$(TIMEOUT=5 ./cpplet-test "${lv}/${name}.in" --entered-main 2>/dev/null)"
+        if [[ "${got_ct}" == "entered_main=${want}" ]]; then
+            echo "ok   [liveness cpplet-test] ${name}: entered main = ${want}"
+        else
+            echo "FAIL [liveness cpplet-test] ${name}: ${got_ct:-<nothing>}, want entered_main=${want}"
+            failures=$((failures + 1))
+        fi
+    fi
+done
+rm -rf "${lv_tmp}"
+# The match is the WHOLE line `[enter-main]`: a trailing space, a leading
+# space, a prefix, or a `[call] main` line is not it.
+for t in '[enter-main] ':0 ' [enter-main]':0 'x[enter-main]':0 \
+         '[call] main (owner=)':0 '[enter-main]':1; do
+    line="${t%:*}"; want="${t##*:}"
+    got="$(source tests/lib/timeout.sh; source tests/lib/target.sh
+           run_entered_main bash -c 'printf "%s\n" "$1" >&2' _ "${line}" \
+               && echo 1 || echo 0)"
+    if [[ "${got}" == "${want}" ]]; then
+        echo "ok   [liveness bash] the line '${line}' reads entered = ${want}"
     else
-        echo "ok   [liveness bash] constant evaluation's [call] lines are not a run"
+        echo "FAIL [liveness bash] the line '${line}' reads entered = ${got}, want ${want}"
+        failures=$((failures + 1))
     fi
-) || failures=$((failures + 1))
+done
 if [[ -x ./cpplet-test ]]; then
     one_out="$(./cpplet-test ${FIXTURES}/tree_interp/consteval_rejected.in 2>&1)"
     if grep -q "^PASS .*consteval_rejected.in$" <<< "${one_out}"; then
@@ -586,6 +629,44 @@ if [[ -x ./cpplet-test ]]; then
     fi
 fi
 
+# `exit_value_of` / `parse_exit` stay linear: a 600 KB `.exit` (long runs
+# of whitespace and leading zeros around 42) is read well inside a few
+# seconds in both runners.
+big_tmp="$(mktemp -d)"
+mkdir -p "${big_tmp}/tree_interp"
+printf 'int main() { return 42; }\n' > "${big_tmp}/tree_interp/big.in"
+{ head -c 200000 /dev/zero | tr '\0' ' '; head -c 200000 /dev/zero | tr '\0' '0'
+  echo 42; head -c 200000 /dev/zero | tr '\0' ' '; } > "${big_tmp}/tree_interp/big.exit"
+got="$(timeout 10 bash -c 'source tests/lib/target.sh; exit_value_of "$1"' _ "${big_tmp}/tree_interp/big.exit")"
+if [[ "${got}" == 42 ]]; then
+    echo "ok   [one/std/bless] bash: a 600 KB .exit (whitespace, zeros, 42, whitespace) reads 42 in time"
+else
+    echo "FAIL [one/std/bless] bash: a 600 KB .exit (whitespace, zeros, 42, whitespace) reads 42 in time (got '${got}')"
+    failures=$((failures + 1))
+fi
+if [[ -x ./cpplet-test ]]; then
+    one_out="$(timeout 20 ./cpplet-test "${big_tmp}/tree_interp/big.in" 2>&1)"
+    xcheck "cpplet-test: a 600 KB .exit reads 42" "${one_out}" \
+           "PASS ${big_tmp}/tree_interp/big.in"
+fi
+rm -rf "${big_tmp}"
+
+# CPPLET_FORCE takes 0 or 1 only, in both runners.
+for runner in bash cpplet-test; do
+    [[ "${runner}" == cpplet-test && ! -x ./cpplet-test ]] && continue
+    if [[ "${runner}" == bash ]]; then
+        out="$(CPPLET_FORCE=2 tests/run-one.sh ${FIXTURES}/tree_interp/parked.in 2>&1)"; rc=$?
+    else
+        out="$(CPPLET_FORCE=2 ./cpplet-test ${FIXTURES}/tree_interp/parked.in 2>&1)"; rc=$?
+    fi
+    if [[ ${rc} -ne 2 ]]; then
+        echo "FAIL [one/std/bless] ${runner}: CPPLET_FORCE=2 is refused (exit ${rc})"
+        failures=$((failures + 1))
+    else
+        xcheck "${runner}: CPPLET_FORCE=2 is refused" "${out}" "CPPLET_FORCE=2: 0 or 1"
+    fi
+done
+
 # A directory holding tests directly AND in subdirectories is neither
 # shape: every runner refuses it (a stray PASSing test must not hide a
 # FAILing header directory).
@@ -593,13 +674,24 @@ fi
 # mapped, PASSing test: only the layout rule can FAIL the run.
 mixed_tmp="$(mktemp -d)"
 mixed="${mixed_tmp}/tree_interp"
-mkdir -p "${mixed}/hdr"
+mkdir -p "${mixed}/hdr" "${mixed_tmp}/elsewhere"
 printf 'int main() { return 5; }\n' > "${mixed}/hdr/bad.in"
 printf 'int main() { return 0; }\n' > "${mixed}/stray.in"
-for r in std unit cpplet-test; do
+# the same layout with the test directory a SYMLINK (find must follow it,
+# as cpplet-test's directory_iterator does)
+mixed_link="${mixed_tmp}/link/tree_interp"
+mkdir -p "${mixed_link}"
+printf 'int main() { return 5; }\n' > "${mixed_tmp}/elsewhere/bad.in"
+printf 'int main() { return 0; }\n' > "${mixed_link}/stray.in"
+ln -s "${mixed_tmp}/elsewhere" "${mixed_link}/hdr"
+for r in std unit cpplet-test std-link unit-link cpplet-test-link; do
     case "${r}" in
         std)  out="$(STD_DIR=${mixed} tests/run-std.sh 2>&1)"; rc=$? ;;
         unit) out="$(UNIT_DIR=${mixed} tests/run-unit.sh 2>&1)"; rc=$? ;;
+        std-link)  out="$(STD_DIR=${mixed_link} tests/run-std.sh 2>&1)"; rc=$? ;;
+        unit-link) out="$(UNIT_DIR=${mixed_link} tests/run-unit.sh 2>&1)"; rc=$? ;;
+        cpplet-test-link) [[ -x ./cpplet-test ]] || continue
+              out="$(./cpplet-test --suite ${mixed_link} 2>&1)"; rc=$? ;;
         *)    [[ -x ./cpplet-test ]] || continue
               out="$(./cpplet-test --suite ${mixed} 2>&1)"; rc=$? ;;
     esac

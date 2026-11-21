@@ -163,17 +163,17 @@ export CPPLET STD_DIR RESULTS_DIR TIMEOUT
 depth=2
 if compgen -G "${STD_DIR}/*.in" > /dev/null; then
     depth=1
-    if [[ -n "$(find "${STD_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print -quit)" ]]; then
-        echo "FAIL: ${STD_DIR} holds tests directly AND in subdirectories — a suite root holds header directories, a header directory holds <name>.in; move the stray $(find "${STD_DIR}" -mindepth 1 -maxdepth 1 -name '*.in' | head -n 1)"
+    if [[ -n "$(find -L "${STD_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print -quit)" ]]; then
+        echo "FAIL: ${STD_DIR} holds tests directly AND in subdirectories — a suite root holds header directories, a header directory holds <name>.in; move the stray $(find -L "${STD_DIR}" -mindepth 1 -maxdepth 1 -name '*.in' | head -n 1)"
         exit 1
     fi
 fi
-ntests="$(find "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
+ntests="$(find -L "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' 2>/dev/null | wc -l)"
 if [[ ${ntests} -eq 0 ]]; then
     echo "FAIL: no tests under ${STD_DIR} (the suite root holds header directories; a header directory holds <name>.in)"
     exit 1
 fi
-find "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' -print0 \
+find -L "${STD_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' -print0 \
     | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}
 
 # Stitch results back in deterministic order — filenames in RESULTS_DIR

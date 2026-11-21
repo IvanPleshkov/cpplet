@@ -103,24 +103,35 @@ exit_value_of() {
     local LC_ALL=C v
     [[ "$(tr -d '\000' < "$1" | wc -c)" -eq "$(wc -c < "$1")" ]] || return 1
     v="$(< "$1")"
-    v="${v#"${v%%[!$' \t\n\r\v\f']*}"}"
-    v="${v%"${v##*[!$' \t\n\r\v\f']}"}"
-    [[ "${v}" =~ ^[0123456789]+$ ]] || return 1
-    while [[ ${#v} -gt 1 && "${v}" == 0* ]]; do v="${v#0}"; done
-    [[ ${#v} -le 3 ]] || return 1
+    # Trim and check in ONE regex match (linear; the `${v#"${v%%…}"}`
+    # trims were quadratic on a long run of whitespace, like the zero
+    # strip below).
+    local ws=$' \t\n\r\v\f'
+    [[ "${v}" =~ ^[${ws}]*([0123456789]+)[${ws}]*$ ]] || return 1
+    v="${BASH_REMATCH[1]}"
+    # Leading zeros, LINEARLY: a value of 0..255 has at most three
+    # significant digits, so everything before the last three must be
+    # zeros (one regex match); `10#` reads what remains as decimal. A
+    # per-character strip (or a `${v%%[!0]*}` expansion) is quadratic:
+    # 33 s on a 100 KB file, outside the per-test TIMEOUT.
+    if [[ ${#v} -gt 3 ]]; then
+        [[ "${v:0:${#v}-3}" =~ ^0*$ ]] || return 1
+        v="${v: -3}"
+    fi
     (( 10#${v} <= 255 )) || return 1
     echo "$((10#${v}))"
 }
 
-# Did a run ENTER main? $@ = the command. The one liveness signal the bash
-# runners have, and the same rule as cpplet-test's (`entered_main`): a
-# `[call] main ` line of CPPLET_TRACE_CALLS. Any other `[call]` line is not
-# enough — constant evaluation prints them for a program that is then
-# rejected (`static_assert(f(1) == 3)` prints `[call] f`), and a static
-# initializer runs before main.
+# Did a run ENTER main? $@ = the command. The interpreter prints ONE line,
+# `[enter-main]`, under CPPLET_TRACE_CALLS at the exact point cpplet-test
+# reads its `entered_main` latch (after global initialisation), so both
+# runners ask one fact. The WHOLE line must match: `[call] main` lines are
+# not it (constant evaluation of `S::main()` prints one for a program that
+# is then rejected, and main's frame is pushed before a static initializer
+# runs), nor is guest output that merely contains the text.
 run_entered_main() {
     CPPLET_TRACE_CALLS=1 run_with_timeout "${TIMEOUT:-20}" "$@" 2>&1 >/dev/null \
-        | grep -q '^\[call\] main '
+        | grep -qx '\[enter-main\]'
 }
 
 # The flag to prepend for a kind, as zero or one words on stdout.

@@ -348,7 +348,9 @@ overload picks the wrong arm or resolves to nothing, overload.cpp
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
 input; off by default) ·
 `CPPLET_TRACE_CALLS=1` (print every entered function to stderr — the
-call sequence leading to a trap; a guest use-after-free, out-of-bounds
+call sequence leading to a trap — plus one `[enter-main]` line when the
+program body ran, after global initialisation: the liveness fact
+run-one.sh's bless refusal reads, the same latch cpplet-test reads; a guest use-after-free, out-of-bounds
 or uninitialised read traps on its own, every object being bytes since
 #2300 T7e: the old `CPPLET_HEAP_POISON` knob for host cells is gone) ·
 `CPPLET_HEADER_CACHE=1` (L0 header token cache — splice a header's

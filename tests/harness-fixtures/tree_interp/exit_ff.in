@@ -1,0 +1,2 @@
+// PASS: `.exit` `42\f` — a form feed is in the trim set.
+int main() { return 42; }

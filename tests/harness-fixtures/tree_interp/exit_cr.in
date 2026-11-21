@@ -1,0 +1,2 @@
+// PASS: `.exit` `42\r\n` — a CR is in the trim set (both runners).
+int main() { return 42; }

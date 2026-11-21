@@ -26,9 +26,10 @@
 # `--bless` then writes those overrides (or removes one the run shows to be
 # identical to the default), and refuses — as cpplet-test does — when the
 # target run executed nothing while the default run does (the driver's
-# refusal to execute for the target, above all). Liveness is read from
-# CPPLET_TRACE_CALLS's `[call]` lines, the one execution trace cpplet
-# prints. The default triple (or an alias) is an ordinary run and bless.
+# refusal to execute for the target, above all). Liveness is the
+# interpreter's `[enter-main]` line under CPPLET_TRACE_CALLS — the same
+# latch cpplet-test reads (`run_entered_main`, tests/lib/target.sh). The
+# default triple (or an alias) is an ordinary run and bless.
 # Protocol: tests/lib/target.sh.
 #
 # Semantics mirror run-unit.sh / run-std.sh exactly:
@@ -244,9 +245,10 @@ if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
     # N3: never turn a target run that executed nothing into an override
     # when the default run does execute — above all the driver's refusal
     # to execute for this target (the test would then PASS without
-    # running anything). The same rule as cpplet-test's, which reads the
-    # interpreter's step counter; here liveness is a `[call]` line of
-    # CPPLET_TRACE_CALLS (stderr, a re-run that grades nothing).
+    # running anything). The same rule as cpplet-test's: both read the
+    # interpreter's `entered_main` latch — cpplet-test in memory, this
+    # runner as the `[enter-main]` line it prints under CPPLET_TRACE_CALLS
+    # (stderr, a re-run that grades nothing; `run_entered_main`).
     # An override is written or removed against the DEFAULT exit code; a
     # malformed one leaves nothing to compare with.
     if [[ ${is_dump} -eq 0 && -f "${default_exit}" ]] \

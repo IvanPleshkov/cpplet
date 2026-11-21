@@ -1,0 +1,2 @@
+// PASS: `.exit` `\v42` — a vertical tab is in the trim set.
+int main() { return 42; }

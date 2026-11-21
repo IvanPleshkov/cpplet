@@ -9634,6 +9634,16 @@ Value run_spawned_program(Scheduler& sched, int main_tid,
         ~Latch() {
             live.transitions = sched.shared().transitions;
             live.entered_main = live.transitions > before;
+            // The SAME fact for a reader that only has the process's
+            // streams (tests/run-one.sh's bless refusal): one whole line,
+            // printed here and nowhere else, so "main ran" means the same
+            // in both runners — global initialisation (a trap or a hang
+            // in a static initializer) and constant evaluation (which
+            // prints `[call] main` for an `S::main()` too) never print it.
+            // A trace line under the existing trace knob, not a run-control
+            // flag (#901).
+            if (live.entered_main && std::getenv("CPPLET_TRACE_CALLS"))
+                std::fputs("[enter-main]\n", stderr);
         }
     } latch{sched, before, live};
     // #2048 — the CPPLET_HEAP_STATS teardown census, printed on every
