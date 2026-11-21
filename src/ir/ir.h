@@ -426,6 +426,19 @@ private:
     friend struct Value;
     template <class T> Payload& put(T&& x) {
         using D = std::decay_t<T>;
+        // Every alternative lives in `raw_` itself: 16 bytes, 8-aligned.
+        // An alternative that outgrew it would be constructed past the
+        // storage (or misaligned) — refused here, at its one entry point.
+        static_assert(sizeof(D) <= sizeof(raw_) && alignof(D) <= 8,
+                      "ir::Payload alternative does not fit the 16-byte, "
+                      "8-aligned payload storage (#2300 T7e)");
+        // `copy_from` / `move_from` copy every alternative but the image
+        // box with `memcpy`, and `reset` destroys only the image box.
+        static_assert(std::is_same<D, ImageBox>::value
+                          || (std::is_trivially_copyable<D>::value
+                              && std::is_trivially_destructible<D>::value),
+                      "ir::Payload: only ImageBox may have a non-trivial "
+                      "copy or destructor (copy_from / move_from / reset)");
         reset();
         new (raw_) D(std::forward<T>(x));
         set_index(payload_index<D>::value);
