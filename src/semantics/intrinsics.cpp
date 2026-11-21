@@ -900,6 +900,13 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         const auto accessible = [&](const CopyOperationState& op) {
             return op.access != KeywordId::Private && (base || op.access != KeywordId::Protected);
         };
+        // A subobject whose state could not be built (no class body: an
+        // incomplete or unresolved class) has no operation lists at all —
+        // its answer is unknown, never a read of an empty list (#2520).
+        if (sub.operations[index(CopyOperation::Dtor)].empty()) {
+            result.known = false;
+            return;
+        }
         const auto& dtor = sub.operations[index(CopyOperation::Dtor)].front();
         for (std::size_t i = 0; i < result.operations.size(); ++i) {
             for (auto& current : result.operations[i]) {
@@ -964,7 +971,16 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         }
         if (type->kind == NodeKind::ReferenceType || type->kind == NodeKind::PointerType
             || type->kind == NodeKind::MemberPointerType || type->kind == NodeKind::BuiltinType) continue;
-        if (const Declaration* sub = class_decl_for_type(*type, st, scope, st.instance_registry()))
+        // #2520 — `class_decl_for_type` answers an ENUMERATION's
+        // Declaration too. An enumeration member is trivially copyable
+        // and contributes no special member; recursing into it built a
+        // `CopyabilityState` with no operations (no class body), and
+        // `incorporate` read the front of its empty lists — a host
+        // segfault on `struct S { E e; }` under `__is_trivially_copyable`.
+        const Declaration* sub = class_decl_for_type(*type, st, scope, st.instance_registry());
+        if (sub && sub->ast_node && sub->ast_node->kind == NodeKind::EnumDecl)
+            continue;
+        if (sub)
             subobjects.push_back({copyability_state(sub, st, depth + 1), false,
                 (constant ? 1u : 0u) | (volatile_member ? 2u : 0u)});
         else if (classify(*type, st, const_cast<Scope*>(scope)).kind != ClassFlavour::Enum)

@@ -1,0 +1,27 @@
+// #2520 — `__is_trivially_copyable` of a class with an ENUMERATION member
+// crashed cpplet itself (the member walk recursed into the enumeration as
+// if it were a class and read an empty operation list). An enumeration
+// member is trivially copyable and adds no special member, so it decides
+// nothing; a class member still decides through its own operations.
+// Returns 42; 50+ names the failing check.
+enum E { e0, e1 };
+enum class SE : unsigned char { a, b };
+struct S1 { E e; };
+struct S2 { unsigned long long sig = 0; unsigned short se = 0; SE fmt = SE::b; };
+struct NT { NT() = default; NT(const NT&) {} };
+struct S3 { SE fmt; NT nt; };          // the class member decides: not trivial
+struct S4 { const E e = e1; int k; };  // a const member: still trivially copyable
+union U { E e; int i; };
+
+int main() {
+    static_assert(__is_trivially_copyable(S1), "S1");
+    static_assert(__is_trivially_copyable(S2), "S2");
+    static_assert(!__is_trivially_copyable(S3), "S3");
+    static_assert(__is_trivially_copyable(S4), "S4");
+    static_assert(__is_trivially_copyable(U), "U");
+    S2 a, b;
+    a.sig = 7;
+    b = a;
+    if (b.sig != 7 || b.fmt != SE::b) return 50;
+    return 42;
+}
