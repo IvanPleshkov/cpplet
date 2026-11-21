@@ -11,6 +11,17 @@ namespace std {
 using size_t = __SIZE_TYPE__;
 // https://en.cppreference.com/w/cpp/types/ptrdiff_t
 using ptrdiff_t = __PTRDIFF_TYPE__;
+// FNV-1a, the hash of std/'s string / string_view / type_info hashers, in
+// the parameters of the target's `size_t` width (#2300 T7e stage 4): the
+// 64-bit offset basis and prime where `size_t` has 64 bits, the 32-bit
+// ones where it has 32 — the 64-bit constants truncated to a 32-bit
+// `size_t` are no FNV at all (the prime would read 0x1b3).
+inline constexpr size_t __fnv1a_basis =
+    __SIZEOF_SIZE_T__ >= 8 ? static_cast<size_t>(14695981039346656037ull)
+                           : static_cast<size_t>(2166136261u);
+inline constexpr size_t __fnv1a_prime =
+    __SIZEOF_SIZE_T__ >= 8 ? static_cast<size_t>(1099511628211ull)
+                           : static_cast<size_t>(16777619u);
 // https://en.cppreference.com/w/cpp/types/nullptr_t
 using nullptr_t = decltype(nullptr);
 // https://en.cppreference.com/w/cpp/types/max_align_t
