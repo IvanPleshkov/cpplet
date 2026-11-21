@@ -1,0 +1,2 @@
+// #2300 T7e — `cpplet build` without a dump mode executes the project,
+// so it stays refused for i386 too.

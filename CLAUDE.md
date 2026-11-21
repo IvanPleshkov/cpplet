@@ -113,6 +113,19 @@ green (two REJECTS-VALID of cpplet's own src/ hid behind the wall for
 hours, #1089 #1095); and a WIDENING diagnostic needs the sweep in its
 gate, because the unit suite and the full std suite both passed #1062.
 
+**Per-target runs (#2300 T7e stage 4)**: `./cpplet-test --target=<triple>`
+and `TARGET=<triple>` on run-unit.sh / run-std.sh / run-one.sh prepend
+`--target=<canonical>` to every cpplet invocation except the `driver/`,
+`build/` and `rule_probe/` kinds. A golden that legitimately differs for a
+target gets a `<name>.<triple>.expected` (or `.exit`) override next to the
+default — bless it with `--bless` under that target, which writes the
+override only where the run differs. A stale override (identical to the
+default), one named by an alias or the default triple, or one on a kind
+that takes no target FAILs on every run. Protocol: tests/lib/target.sh;
+pinned by run-harness-selftest.sh. `--execute` for i386 stays refused until
+the unit corpus runs green under it (CI runs the non-executing kinds for
+i386 meanwhile). run-unit.sh's `UNIT_DIR` may name one kind directory.
+
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
 FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
 one infinite loop can neither stall the suite nor leak an orphan). The

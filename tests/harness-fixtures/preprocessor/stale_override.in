@@ -1,0 +1,2 @@
+// A stale override: identical to the default golden, so it FAILs on every run.
+int x = 1;

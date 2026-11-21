@@ -48,11 +48,24 @@
 // cpplet at all. After `exec` the child's memory is replaced, so no verdict
 // record can come back — the verdict is then rc plus streams, exactly what
 // bash had. Extending it to pin main.cpp's own residue is #908.
+//
+// TARGETS (#2300 T7e stage 4). `--target=<triple>` runs every test for that
+// target: `--target=<canonical>` is prepended to each cpplet invocation
+// except the kinds whose `.args` is the whole invocation (`driver/`,
+// `build/`) and `rule_probe/`. A test graded under a target uses its
+// `<name>.<triple>.expected` / `<name>.<triple>.exit` override when one
+// exists, and the summary counts those. An override is checked on every
+// run, whatever the target: one identical to the default (absent golden ≡
+// empty, absent exit ≡ 0), one whose suffix is not a canonical non-default
+// triple, or one on a kind that takes no target FAILs its test. The bash
+// runners implement the same protocol (tests/lib/target.sh, TARGET=);
+// tests/run-harness-selftest.sh pins both.
 
 #include "driver/command_line.h"
 #include "driver/run.h"
 
 #include "diagnostics/diagnostics.h"
+#include "target/target.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -137,6 +150,9 @@ struct TestSpec {
     std::string kind;    // parent directory name
     std::string suite;   // unit | std
     bool is_dump = false;
+    // The kind runs under `--target=` and so may carry per-target
+    // overrides: every kind but `driver`, `build` and `rule_probe`.
+    bool takes_target = true;
     // Two kinds must fork AND exec rather than link:
     //   `rule_probe` runs ./rule-probe, which has its own main();
     //   `driver` pins what only the real ./cpplet binary has — argv
@@ -237,6 +253,91 @@ std::string cpplet_binary() {
     return "./cpplet";
 }
 
+// The selected target's canonical triple ("" = none selected: the
+// default, with no flag) and the default target's, set once in main.
+std::string g_target;
+std::string g_default_triple;
+
+// The golden / exit file a test is graded against: the selected target's
+// override when the kind takes one and it exists, else the default.
+fs::path graded_file(const TestSpec& spec, const char* ext) {
+    const fs::path def = fs::path(spec.input).replace_extension(ext);
+    if (g_target.empty() || !spec.takes_target) return def;
+    fs::path ov = fs::path(spec.input).replace_extension(
+        "." + g_target + ext);
+    return file_exists(ov) ? ov : def;
+}
+
+bool graded_by_override(const TestSpec& spec) {
+    if (g_target.empty() || !spec.takes_target) return false;
+    return file_exists(fs::path(spec.input).replace_extension("." + g_target + ".expected"))
+        || file_exists(fs::path(spec.input).replace_extension("." + g_target + ".exit"));
+}
+
+// Every problem with the test's per-target overrides, checked on every run
+// whatever the target (the protocol in the header comment). Empty = clean.
+std::vector<std::string> override_problems(const TestSpec& spec) {
+    std::vector<std::string> out;
+    const std::string stem = fs::path(spec.input).stem().string();
+    const fs::path dir = spec.input.parent_path();
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (const auto& f : fs::directory_iterator(dir.empty() ? "." : dir, ec)) {
+        const std::string name = f.path().filename().string();
+        if (name.size() <= stem.size() + 1 || name.compare(0, stem.size() + 1, stem + ".") != 0)
+            continue;
+        const std::string rest = name.substr(stem.size() + 1);   // <suffix>.<ext>
+        for (const char* ext : {".expected", ".exit"}) {
+            const std::string e = ext;
+            // `<suffix><ext>` with a non-empty suffix; the default golden's
+            // `rest` is the bare extension name and never matches.
+            if (rest.size() > e.size()
+                && rest.compare(rest.size() - e.size(), e.size(), e) == 0)
+                files.push_back(f.path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    for (const fs::path& f : files) {
+        const std::string ext = f.extension().string();            // .expected / .exit
+        const std::string rest = f.filename().string().substr(stem.size() + 1);
+        const std::string suffix = rest.substr(0, rest.size() - ext.size());
+        if (!spec.takes_target) {
+            out.push_back("override " + f.string() + ": the " + spec.kind
+                          + " kind takes no target (its .args is the whole invocation)");
+            continue;
+        }
+        const target::Target* t = target::lookup(suffix);
+        if (!t || t->info.triple != suffix) {
+            out.push_back("override " + f.string() + ": '" + suffix
+                          + "' is not a canonical target triple"
+                          + (t ? " (it names " + t->info.triple + ")" : std::string()));
+            continue;
+        }
+        if (suffix == g_default_triple) {
+            out.push_back("override " + f.string()
+                          + ": names the default target, whose golden is "
+                          + fs::path(spec.input).replace_extension(ext).string());
+            continue;
+        }
+        const fs::path def = fs::path(spec.input).replace_extension(ext);
+        if (ext == ".exit") {
+            const int d = file_exists(def) ? std::atoi(read_file(def).c_str()) : 0;
+            if (std::atoi(read_file(f).c_str()) == d)
+                out.push_back("stale override " + f.string()
+                              + ": identical to the default exit code ("
+                              + std::to_string(d) + ")");
+        } else if (file_exists(def)) {
+            if (read_file(f) == read_file(def))
+                out.push_back("stale override " + f.string() + ": identical to "
+                              + def.string());
+        } else if (read_file(f).empty()) {
+            out.push_back("stale override " + f.string()
+                          + ": empty, as the absent default golden already asserts");
+        }
+    }
+    return out;
+}
+
 TestSpec build_spec(const fs::path& input) {
     TestSpec s;
     s.input = input;
@@ -266,7 +367,9 @@ TestSpec build_spec(const fs::path& input) {
         s.needs_spawn = true;
         s.spawn_binary = probe_binary();
         s.is_dump = true;
+        s.takes_target = false;
     } else if (kind == "driver") {
+        s.takes_target = false;
         // #908 — the kind that exists BECAUSE linking bypasses main.cpp.
         // Running it linked would defeat its whole purpose, so it always
         // spawns the real binary. Behavioural protocol; the whole
@@ -300,8 +403,10 @@ TestSpec build_spec(const fs::path& input) {
         return s;
     }
     if (!dump_flag.empty()) s.is_dump = true;
+    if (!is_std && kind == "build") s.takes_target = false;
 
     s.argv.push_back(s.needs_spawn ? s.spawn_binary : std::string("cpplet"));
+    if (!g_target.empty() && s.takes_target) s.argv.push_back("--target=" + g_target);
     for (const auto& a : extra) s.argv.push_back(a);
     if (kind == "build" || kind == "driver") {
         // The whole invocation lives in .args (for `build`, the subcommand
@@ -674,9 +779,8 @@ enum class Grade { Pass, Fail, Skip };
 // Grade one finished test and write the human-facing detail into `out`.
 Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
             std::ostream& out) {
-    const fs::path expected_path =
-        fs::path(spec.input).replace_extension(".expected");
-    const fs::path exit_path = fs::path(spec.input).replace_extension(".exit");
+    const fs::path expected_path = graded_file(spec, ".expected");
+    const fs::path exit_path = graded_file(spec, ".exit");
     const std::string rel = spec.input.string();
 
     if (!spec.spec_error.empty()) {
@@ -684,6 +788,17 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
         out << "  " << spec.spec_error << " — the harness does not know how"
                " to run it, so it asserts nothing (#293).\n";
         return Grade::Fail;
+    }
+    // A broken per-target override FAILs the test on every run, whatever
+    // the target: a stale one would otherwise sit unnoticed until the day
+    // the default golden moves without it.
+    {
+        const std::vector<std::string> problems = override_problems(spec);
+        if (!problems.empty()) {
+            out << "FAIL " << rel << '\n';
+            for (const auto& p : problems) out << "  " << p << '\n';
+            return Grade::Fail;
+        }
     }
     if (r.outcome == Outcome::Timeout) {
         out << "FAIL " << rel << " (TIMEOUT after " << timeout_seconds
@@ -765,6 +880,7 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
         out << "PASS " << rel;
         if (r.outcome == Outcome::GuestReturned)
             out << "  [ran, " << r.transitions << " steps]";
+        if (graded_by_override(spec)) out << "  [" << g_target << " override]";
         out << '\n';
         return Grade::Pass;
     }
@@ -774,9 +890,18 @@ Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
 }
 
 int bless(const TestSpec& spec, const RunResult& r) {
-    const fs::path expected_path =
+    fs::path expected_path =
         fs::path(spec.input).replace_extension(".expected");
-    const fs::path exit_path = fs::path(spec.input).replace_extension(".exit");
+    fs::path exit_path = fs::path(spec.input).replace_extension(".exit");
+    // Under a target the kind takes, bless writes the OVERRIDES, and only
+    // where the run differs from the default — an identical override is
+    // stale by definition, so one the run matches is removed instead.
+    const bool per_target = !g_target.empty() && spec.takes_target;
+    const fs::path def_expected = expected_path, def_exit = exit_path;
+    if (per_target) {
+        expected_path = fs::path(spec.input).replace_extension("." + g_target + ".expected");
+        exit_path = fs::path(spec.input).replace_extension("." + g_target + ".exit");
+    }
 
     // Refuse to bless a run that proves nothing. Blessing the golden of a
     // compiler that executed nothing manufactures exactly the green test
@@ -792,6 +917,34 @@ int bless(const TestSpec& spec, const RunResult& r) {
         return 2;
     }
 
+    if (per_target) {
+        const std::string def_out = file_exists(def_expected) ? read_file(def_expected) : "";
+        if (r.output == def_out) {
+            if (file_exists(expected_path)) {
+                fs::remove(expected_path);
+                std::cout << "removed " << expected_path.string() << " (matches the default)\n";
+            } else {
+                std::cout << "output matches the default golden — no " << g_target
+                          << " override\n";
+            }
+        } else {
+            std::ofstream(expected_path, std::ios::binary) << r.output;
+            std::cout << "blessed " << expected_path.string() << '\n';
+        }
+        if (!spec.is_dump) {
+            const int d = file_exists(def_exit) ? std::atoi(read_file(def_exit).c_str()) : 0;
+            if (r.exit_code == d) {
+                if (file_exists(exit_path)) {
+                    fs::remove(exit_path);
+                    std::cout << "removed " << exit_path.string() << " (matches the default)\n";
+                }
+            } else {
+                std::ofstream(exit_path) << r.exit_code << '\n';
+                std::cout << "blessed " << exit_path.string() << " = " << r.exit_code << '\n';
+            }
+        }
+        return 0;
+    }
     if (spec.is_dump) {
         std::ofstream(expected_path, std::ios::binary) << r.output;
         std::cout << "blessed " << expected_path.string() << '\n';
@@ -896,6 +1049,7 @@ int main(int argc, char** argv) {
     std::string list_file;
     bool do_bless = false, do_cmd = false;
     int jobs = 0;
+    std::string target_spelled;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -905,6 +1059,7 @@ int main(int argc, char** argv) {
         else if (a.rfind("--suite=", 0) == 0) suite_dir = a.substr(8);
         else if (a == "--list" && i + 1 < argc) list_file = argv[++i];
         else if (a.rfind("--list=", 0) == 0) list_file = a.substr(7);
+        else if (a.rfind("--target=", 0) == 0) target_spelled = a.substr(9);
         else if (a == "-j" && i + 1 < argc) jobs = std::atoi(argv[++i]);
         else if (a.rfind("-j", 0) == 0 && a.size() > 2) jobs = std::atoi(a.c_str() + 2);
         else if (a[0] == '-') die("unknown option " + a);
@@ -936,12 +1091,21 @@ int main(int argc, char** argv) {
             "<dir> is a suite root (tests/unit) or one kind (tests/std/vector).\n"
             "\n"
             "  --list F  run the tests named in F (one path per line)\n"
+            "  --target=T  run for target T (its <name>.<T>.expected/.exit\n"
+            "            overrides; not the driver/build/rule_probe kinds)\n"
             "  --bless   overwrite .expected/.exit from the actual run\n"
             "  --cmd     print the command the test would run\n"
             "  -j N      concurrent tests (default: online CPUs)\n"
             "\n"
             "Timeout: 20s single / 60s suite; override with TIMEOUT=N.\n";
         return 2;
+    }
+
+    g_default_triple = target::default_target().info.triple;
+    if (!target_spelled.empty()) {
+        const target::Target* t = target::lookup(target_spelled);
+        if (!t) die("--target=" + target_spelled + ": cpplet knows no such target");
+        g_target = t->info.triple;
     }
 
     const bool suite_mode = !suite_dir.empty() || !list_file.empty();
@@ -1006,12 +1170,15 @@ int main(int argc, char** argv) {
     // Printed in DISCOVERY order, not completion order, so two runs of the
     // same corpus are diffable against each other and against the bash
     // runner's output.
-    std::size_t passed = 0, failed = 0;
+    std::size_t passed = 0, failed = 0, overridden = 0;
     for (std::size_t i = 0; i < specs.size(); ++i) {
         std::ostringstream line;
         const Grade g = grade(specs[i], results[i], timeout_seconds, line);
         if (g == Grade::Pass) ++passed; else ++failed;
-        std::cout << line.str();
+        const std::string text = line.str();
+        if (g == Grade::Pass && text.find(" override]") != std::string::npos)
+            ++overridden;
+        std::cout << text;
     }
 
     for (std::size_t i = 0; i < skipped_tests.size(); ++i)
@@ -1020,5 +1187,8 @@ int main(int argc, char** argv) {
 
     std::cout << "\npassed: " << passed << ", failed: " << failed
               << ", skipped: " << skipped_tests.size() << '\n';
+    if (!g_target.empty())
+        std::cout << "target " << g_target << ": " << overridden
+                  << " passed against a per-target override\n";
     return failed ? 1 : 0;
 }

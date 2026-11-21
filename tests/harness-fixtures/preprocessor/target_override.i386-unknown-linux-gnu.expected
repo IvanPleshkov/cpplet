@@ -1,0 +1,6 @@
+Identifier "int" 2:1
+Identifier "long_size" 2:5
+Punctuator "=" 2:15
+PreprocessingNumber "4" 2:17
+Punctuator ";" 2:32
+EndOfFile "" 3:1

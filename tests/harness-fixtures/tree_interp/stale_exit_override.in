@@ -1,0 +1,2 @@
+// A stale exit override: 0, as the absent default .exit already asserts.
+int main() { return 0; }

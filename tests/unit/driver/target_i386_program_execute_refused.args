@@ -1,0 +1,4 @@
+--target=i386-unknown-linux-gnu
+--program
+--execute
+tests/unit/driver/target_i386_program_execute_refused.in

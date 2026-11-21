@@ -31,6 +31,10 @@
 # The default is generous on purpose — the slowest std test takes ~7s
 # under full parallel load, and CI machines are slower than that.
 #
+# Target: `TARGET=<triple>` runs every test for that target, with the
+# `<name>.<triple>.expected` / `.exit` overrides — the protocol is in
+# tests/lib/target.sh. Unset, nothing changes.
+#
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -43,11 +47,13 @@ STD_DIR="tests/std"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 TIMEOUT="${TIMEOUT:-60}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"
+source "${REPO_ROOT}/tests/lib/target.sh"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
     exit 2
 fi
+target_init
 
 # Per-test results land in a temp dir, one file per test, named so a
 # lexicographic `cat *` produces deterministic output regardless of
@@ -61,8 +67,10 @@ trap 'rm -rf "${RESULTS_DIR}"' EXIT
 run_one() {
     local in_file="$1"
     local rel="${in_file#${STD_DIR}/}"
-    local expected="${in_file%.in}.expected"
-    local exit_file="${in_file%.in}.exit"
+    local expected exit_file tflag
+    expected="$(target_file_for "${in_file}" expected std)"
+    exit_file="$(target_file_for "${in_file}" exit std)"
+    tflag="$(target_flag_for std)"
     local skip_file="${in_file%.in}.skip"
     local res_file="${RESULTS_DIR}/${rel//\//_}"
 
@@ -71,10 +79,18 @@ run_one() {
         echo "SKIP ${rel} (${reason})" > "${res_file}"
         return
     fi
+    # A broken per-target override FAILs on every run (tests/lib/target.sh).
+    local problems
+    problems="$(target_override_problems "${in_file}" std)"
+    if [[ -n "${problems}" ]]; then
+        { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
+        return
+    fi
 
     local actual_file="$(mktemp)"
     run_with_timeout "${TIMEOUT}" \
-        "${CPPLET}" --execute -I std "${in_file}" > "${actual_file}" 2>&1
+        "${CPPLET}" ${tflag:+"${tflag}"} --execute -I std "${in_file}" \
+        > "${actual_file}" 2>&1
     local actual_exit=$?
 
     # A timeout is always a FAIL, never a golden match: checking it here
@@ -101,7 +117,7 @@ run_one() {
 
     {
         if [[ ${output_ok} -eq 1 && "${actual_exit}" == "${expected_exit}" ]]; then
-            echo "PASS ${rel}"
+            echo "PASS ${rel}$(target_override_marker "${in_file}" std)"
         else
             echo "FAIL ${rel}"
             if [[ ${output_ok} -eq 0 ]]; then
@@ -123,7 +139,9 @@ run_one() {
 # xargs invokes `bash -c '...'` per item; the worker function and the
 # few variables it references have to cross the process boundary via
 # `export`.
-export -f run_one run_with_timeout
+export -f run_one run_with_timeout target_canonical kind_takes_target \
+          target_flag_for target_file_for target_override_problems \
+          target_override_marker
 export CPPLET STD_DIR RESULTS_DIR TIMEOUT
 
 # Drive the workers. `-print0 | xargs -0` survives spaces in paths.
@@ -140,13 +158,16 @@ fi
 passed=0
 failed=0
 skipped=0
+overridden=0
 for f in "${RESULTS_DIR}"/*; do
     [[ -f "${f}" ]] || continue
-    case "$(head -n 1 "${f}")" in
+    first="$(head -n 1 "${f}")"
+    case "${first}" in
         PASS\ *) passed=$((passed + 1)) ;;
         FAIL\ *) failed=$((failed + 1)) ;;
         SKIP\ *) skipped=$((skipped + 1)) ;;
     esac
+    [[ "${first}" == *" override]" ]] && overridden=$((overridden + 1))
 done
 
 echo
@@ -154,5 +175,8 @@ if [[ ${skipped} -gt 0 ]]; then
     echo "passed: ${passed}, failed: ${failed}, skipped: ${skipped}"
 else
     echo "passed: ${passed}, failed: ${failed}"
+fi
+if [[ -n "${TARGET_CANON}" ]]; then
+    echo "target ${TARGET_CANON}: ${overridden} passed against a per-target override"
 fi
 [[ ${failed} -eq 0 ]]

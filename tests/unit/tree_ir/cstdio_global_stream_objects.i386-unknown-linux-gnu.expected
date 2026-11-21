@@ -1,0 +1,519 @@
+(Module
+  (Class std::max_align_t
+    (Field __max_align_storage (Array (Int unsigned char) 48))
+    (Methods ~max_align_t))
+  (Class std::_IO_FILE
+    (Methods ~_IO_FILE))
+  (Class std::fpos_t
+    (Field __pos (Int long))
+    (Field __state_count (Int int))
+    (Field __state_value (Int unsigned int))
+    (Methods ~fpos_t))
+  (Function operator|= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitOr
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator| constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitOr
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator&= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitAnd
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator& constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitAnd
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator^= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitXor
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator^ constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitXor
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator~ constexpr
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (UnaryOp BitNot
+              (Convert
+                (LValueToRValue
+                  (VarRef b)))))))))
+  (Function fopen
+    (Returns (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function freopen
+    (Returns (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fclose
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fflush
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Function setbuf
+    (Returns (Void))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function setvbuf
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Param  (Int int))
+    (Param  (Int unsigned int))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fread
+    (Returns (Int unsigned int))
+    (Param  (Pointer (Void)))
+    (Param  (Int unsigned int))
+    (Param  (Int unsigned int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fwrite
+    (Returns (Int unsigned int))
+    (Param  (Pointer (Void)))
+    (Param  (Int unsigned int))
+    (Param  (Int unsigned int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fgetc
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function getc
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fgets
+    (Returns (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Param  (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fputc
+    (Returns (Int int))
+    (Param  (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function putc
+    (Returns (Int int))
+    (Param  (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fputs
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function getchar
+    (Returns (Int int))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function putchar
+    (Returns (Int int))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function puts
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function ungetc
+    (Returns (Int int))
+    (Param  (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function scanf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fscanf
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function sscanf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function vscanf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function vfscanf
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Param  ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function vsscanf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Param  ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function printf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fprintf
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function sprintf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function snprintf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Int unsigned int))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function vprintf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function vfprintf
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Int char)))
+    (Param  ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function vsprintf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Param  ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function vsnprintf
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Int unsigned int))
+    (Param  (Pointer (Int char)))
+    (Param  ?)
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function ftell
+    (Returns (Int long))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fgetpos
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Struct std::fpos_t)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fseek
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Int long))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function fsetpos
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Param  (Pointer (Struct std::fpos_t)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function rewind
+    (Returns (Void))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function clearerr
+    (Returns (Void))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function feof
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function ferror
+    (Returns (Int int))
+    (Param  (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function perror
+    (Returns (Void))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function remove
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function rename
+    (Returns (Int int))
+    (Param  (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function tmpfile
+    (Returns (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function tmpnam
+    (Returns (Pointer (Int char)))
+    (Param  (Pointer (Int char)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function f
+    (Returns (Int int))
+    (Body
+      (Block
+        (ExprStmt
+          (Call fprintf
+            (LValueToRValue
+              (GlobalRef stderr))
+            (StringConst "x\n")))
+        (Return
+          (IntConst 0)))))
+  (Function main
+    (Returns (Int int))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Function std::max_align_t::~max_align_t
+    (Returns (Void))
+    (Param this (Pointer (Struct std::max_align_t)))
+    (Body
+      (Block)))
+  (Function std::_IO_FILE::~_IO_FILE
+    (Returns (Void))
+    (Param this (Pointer (Struct std::_IO_FILE)))
+    (Body
+      (Block)))
+  (Function std::fpos_t::~fpos_t
+    (Returns (Void))
+    (Param this (Pointer (Struct std::fpos_t)))
+    (Body
+      (Block)))
+  (GlobalVar stdin (Pointer (Struct std::_IO_FILE)))
+  (GlobalVar stdout (Pointer (Struct std::_IO_FILE)))
+  (GlobalVar stderr (Pointer (Struct std::_IO_FILE)))
+  (Entry main))

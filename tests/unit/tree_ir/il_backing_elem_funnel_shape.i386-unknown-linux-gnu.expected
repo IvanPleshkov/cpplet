@@ -1,0 +1,359 @@
+(Module
+  (Class std::max_align_t
+    (Field __max_align_storage (Array (Int unsigned char) 48))
+    (Methods ~max_align_t))
+  (Class D
+    (Field v (Int int))
+    (Methods ~D))
+  (Class std::initializer_list<D>
+    (Field begin_ (Pointer (Struct D)))
+    (Field size_ (Int unsigned int))
+    (Methods std::initializer_list<D> size begin end std::initializer_list<D> ~std::initializer_list<D>))
+  (Function operator|= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitOr
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator| constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitOr
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator&= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitAnd
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator& constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitAnd
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator^= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitXor
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator^ constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitXor
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator~ constexpr
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (UnaryOp BitNot
+              (Convert
+                (LValueToRValue
+                  (VarRef b)))))))))
+  (Function D::~D
+    (Returns (Void))
+    (Param this (Pointer (Struct D)))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int int))
+    (Local a (Struct D))
+    (Local b (Struct D))
+    (Local il (Struct std::initializer_list<D>))
+    (Local __il_arr (Array (Struct D) 2))
+    (Local __tmp_0 (Struct D))
+    (Local __tmp_1 (Struct D))
+    (Local s (Int int))
+    (Local p (Pointer (Struct D)))
+    (Local __ca_2 (Pointer (Int int)))
+    (Local __cr_3 (Int int))
+    (Local p (Pointer (Struct D)))
+    (Local __ca_4 (Pointer (Int int)))
+    (Local __cr_5 (Int int))
+    (Body
+      (Block
+        (Block
+          (VarDecl a)
+          (ExprStmt
+            (Assign
+              (FieldAccess D.v
+                (VarRef a))
+              (IntConst 3))))
+        (Block
+          (VarDecl b)
+          (ExprStmt
+            (Assign
+              (FieldAccess D.v
+                (VarRef b))
+              (IntConst 4))))
+        (Block
+          (VarDecl __il_arr)
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef __il_arr)
+                (IntConst 0))
+              (Materialize
+                (LValueToRValue
+                  (VarRef a)))))
+          (ExprStmt
+            (Assign
+              (Subscript
+                (VarRef __il_arr)
+                (IntConst 1))
+              (Materialize
+                (LValueToRValue
+                  (VarRef b)))))
+          (VarDecl il)
+          (ExprStmt
+            (Assign
+              (FieldAccess std::initializer_list<D>.begin_
+                (VarRef il))
+              (UnaryOp AddrOf
+                (Subscript
+                  (VarRef __il_arr)
+                  (IntConst 0)))))
+          (ExprStmt
+            (Assign
+              (FieldAccess std::initializer_list<D>.size_
+                (VarRef il))
+              (IntConst 2))))
+        (VarDecl s
+          (IntConst 0))
+        (For
+          (VarDecl p
+            (Call begin
+              (UnaryOp AddrOf
+                (VarRef il))))
+          (BinaryOp Ne
+            (LValueToRValue
+              (VarRef p))
+            (Call end
+              (UnaryOp AddrOf
+                (VarRef il))))
+          (UnaryOp PreInc
+            (VarRef p))
+          (ExprStmt
+            (ExprBlock
+              (VarDecl __ca_2)
+              (VarDecl __cr_3)
+              (ExprStmt
+                (Assign
+                  (VarRef __cr_3)
+                  (LValueToRValue
+                    (FieldAccess D.v
+                      (UnaryOp Deref
+                        (LValueToRValue
+                          (VarRef p)))))))
+              (ExprStmt
+                (Assign
+                  (VarRef __ca_2)
+                  (UnaryOp AddrOf
+                    (VarRef s))))
+              (Assign
+                (UnaryOp Deref
+                  (VarRef __ca_2))
+                (BinaryOp Add
+                  (LValueToRValue
+                    (UnaryOp Deref
+                      (VarRef __ca_2)))
+                  (VarRef __cr_3))))))
+        (For
+          (VarDecl p
+            (Call begin
+              (UnaryOp AddrOf
+                (GlobalRef g))))
+          (BinaryOp Ne
+            (LValueToRValue
+              (VarRef p))
+            (Call end
+              (UnaryOp AddrOf
+                (GlobalRef g))))
+          (UnaryOp PreInc
+            (VarRef p))
+          (ExprStmt
+            (ExprBlock
+              (VarDecl __ca_4)
+              (VarDecl __cr_5)
+              (ExprStmt
+                (Assign
+                  (VarRef __cr_5)
+                  (LValueToRValue
+                    (FieldAccess D.v
+                      (UnaryOp Deref
+                        (LValueToRValue
+                          (VarRef p)))))))
+              (ExprStmt
+                (Assign
+                  (VarRef __ca_4)
+                  (UnaryOp AddrOf
+                    (VarRef s))))
+              (Assign
+                (UnaryOp Deref
+                  (VarRef __ca_4))
+                (BinaryOp Add
+                  (LValueToRValue
+                    (UnaryOp Deref
+                      (VarRef __ca_4)))
+                  (VarRef __cr_5))))))
+        (Return
+          (LValueToRValue
+            (VarRef s)))
+        (Cleanup
+          (ExprStmt
+            (Call ~std::initializer_list<D>
+              (UnaryOp AddrOf
+                (VarRef il))))
+          (Block
+            (ExprStmt
+              (Call ~D
+                (UnaryOp AddrOf
+                  (Subscript
+                    (VarRef __il_arr)
+                    (IntConst 1)))))
+            (ExprStmt
+              (Call ~D
+                (UnaryOp AddrOf
+                  (Subscript
+                    (VarRef __il_arr)
+                    (IntConst 0))))))
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Call ~D
+              (UnaryOp AddrOf
+                (VarRef a))))))))
+  (Function std::initializer_list<D>::begin constexpr
+    (Returns (Pointer (Struct D)))
+    (Param this (Pointer (Struct std::initializer_list<D>)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess std::initializer_list<D>.begin_
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function std::initializer_list<D>::end constexpr
+    (Returns (Pointer (Struct D)))
+    (Param this (Pointer (Struct std::initializer_list<D>)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (FieldAccess std::initializer_list<D>.begin_
+                (UnaryOp Deref
+                  (VarRef this))))
+            (LValueToRValue
+              (FieldAccess std::initializer_list<D>.size_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::max_align_t::~max_align_t
+    (Returns (Void))
+    (Param this (Pointer (Struct std::max_align_t)))
+    (Body
+      (Block)))
+  (Function std::initializer_list<D>::~std::initializer_list<D>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::initializer_list<D>)))
+    (Body
+      (Block)))
+  (GlobalVar ga (Struct D)
+    (Construct D
+      (IntConst 1)))
+  (GlobalVar gb (Struct D)
+    (Construct D
+      (IntConst 2)))
+  (GlobalVar g (Struct std::initializer_list<D>)
+    (Construct std::initializer_list<D>
+      (UnaryOp AddrOf
+        (Subscript
+          (GlobalRef __il_garr_2)
+          (IntConst 0)))
+      (IntConst 2)))
+  (GlobalVar __il_garr_2 (Array (Struct D) 2)
+    (Construct ?
+      (Materialize
+        (LValueToRValue
+          (GlobalRef ga)))
+      (Materialize
+        (LValueToRValue
+          (GlobalRef gb)))))
+  (Entry main))

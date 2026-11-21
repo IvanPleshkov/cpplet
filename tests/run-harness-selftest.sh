@@ -22,6 +22,13 @@
 #
 #   tests/run-harness-selftest.sh
 #
+# Since #2300 T7e stage 4 it also pins the per-target protocol of both
+# runners (TARGET= / --target=, tests/lib/target.sh): the flag reaches the
+# kinds that take a target and not `driver/`, a `<name>.<triple>.expected`
+# override decides the test under that target and is counted, and a broken
+# override (stale, an alias or the default triple, on a kind that takes no
+# target) FAILs on every run.
+#
 # Exit 0 when every invariant holds, 1 otherwise. Not part of the unit
 # suite: the fixtures live outside tests/unit/ precisely so run-unit.sh
 # cannot discover them.
@@ -81,18 +88,87 @@ check_common_invariants() {
     check "the unmapped-kind failure names the kind" \
           "unknown test kind 'template'"
 
+    # #2300 — the per-target overrides, as a DEFAULT run sees them: the
+    # default golden decides, an override for another target is ignored,
+    # and a broken override FAILs whatever the target.
+    check "a default run grades against the default golden" \
+          "PASS ${prefix}preprocessor/target_override.in"
+    check "an override for another target does not touch a default run" \
+          "PASS ${prefix}tree_interp/exit_override.in"
+    check "a stale .expected override FAILs" \
+          "FAIL ${prefix}preprocessor/stale_override.in"
+    check "a stale .exit override FAILs" \
+          "FAIL ${prefix}tree_interp/stale_exit_override.in"
+    check "the stale-override failure explains itself" \
+          "stale override"
+    check "an override named by an alias FAILs" \
+          "FAIL ${prefix}parser/alias_override.in"
+    check "the alias failure names the canonical triple" \
+          "is not a canonical target triple (it names i386-unknown-linux-gnu)"
+    check "an override for the default target FAILs" \
+          "FAIL ${prefix}parser/default_override.in"
+    check "the default-target failure explains itself" \
+          "names the default target"
+    check "an override on a kind that takes no target FAILs" \
+          "FAIL ${prefix}driver/override_on_driver.in"
+    check "the no-target-kind failure explains itself" \
+          "kind takes no target"
+    check "a driver test runs its own invocation" \
+          "PASS ${prefix}driver/no_target.in"
+    if grep -qF -- "passed against a per-target override" <<< "${out}"; then
+        echo "FAIL [${who}] a default run prints no per-target count"
+        failures=$((failures + 1))
+    else
+        echo "ok   [${who}] a default run prints no per-target count"
+    fi
+
     # The accounting itself: the skip counted on its own line, NOT folded
     # into `passed`.
     check "skips are counted apart from passes" \
-          "passed: 2, failed: 3, skipped: 1"
+          "passed: 5, failed: 8, skipped: 1"
 
     # A suite with failures must exit non-zero, or CI reads it as green.
     if [[ ${suite_exit} -eq 0 ]]; then
         echo "FAIL [${who}] a suite with failures exits non-zero"
-        echo "     ${who} exited 0 on a tree with 3 failing tests"
+        echo "     ${who} exited 0 on a tree with 8 failing tests"
         failures=$((failures + 1))
     else
         echo "ok   [${who}] a suite with failures exits non-zero"
+    fi
+}
+
+# The same fixtures run FOR A TARGET (#2300). `$1` runner name, `$2` its
+# output, `$3` its prefix, `$4` the exit status of an unknown-target run.
+# The target is spelled as an ALIAS on purpose: the runner canonicalises it.
+# Behavioural fixtures fail here (i386 `--execute` is still refused,
+# src/driver/run.cpp `compilation_supports`), so no totals are pinned.
+check_target_invariants() {
+    local who="$1" out="$2" prefix="$3" bogus_exit="$4"
+
+    tcheck() {
+        local what="$1" pattern="$2"
+        if grep -qF -- "${pattern}" <<< "${out}"; then
+            echo "ok   [${who} target] ${what}"
+        else
+            echo "FAIL [${who} target] ${what}"
+            echo "     expected to find: ${pattern}"
+            failures=$((failures + 1))
+        fi
+    }
+    tcheck "the target flag reaches a dump kind, whose override decides it" \
+           "PASS ${prefix}preprocessor/target_override.in  [i386-unknown-linux-gnu override]"
+    tcheck "a driver test does not get the target flag" \
+           "PASS ${prefix}driver/no_target.in"
+    tcheck "a stale override FAILs under its own target too" \
+           "FAIL ${prefix}preprocessor/stale_override.in"
+    tcheck "tests graded by an override are counted, under the canonical triple" \
+           "target i386-unknown-linux-gnu: 1 passed against a per-target override"
+    if [[ ${bogus_exit} -eq 2 ]]; then
+        echo "ok   [${who} target] an unknown target stops the runner (exit 2)"
+    else
+        echo "FAIL [${who} target] an unknown target stops the runner (exit 2)"
+        echo "     got exit ${bogus_exit}"
+        failures=$((failures + 1))
     fi
 }
 
@@ -102,6 +178,11 @@ check_common_invariants() {
 bash_out="$(UNIT_DIR=${FIXTURES} tests/run-unit.sh 2>&1)"
 bash_exit=$?
 check_common_invariants "bash" "${bash_out}" "${bash_exit}" ""
+
+echo
+bash_target_out="$(TARGET=i686-linux-gnu UNIT_DIR=${FIXTURES} tests/run-unit.sh 2>&1)"
+TARGET=no-such-target UNIT_DIR=${FIXTURES} tests/run-unit.sh > /dev/null 2>&1
+check_target_invariants "bash" "${bash_target_out}" "" "$?"
 
 # ---------------------------------------------------------------------------
 # Runner 2: the linked harness
@@ -114,6 +195,11 @@ else
     bin_out="$(./cpplet-test --suite ${FIXTURES} 2>/dev/null)"
     bin_exit=$?
     check_common_invariants "cpplet-test" "${bin_out}" "${bin_exit}" "${FIXTURES}/"
+
+    echo
+    bin_target_out="$(./cpplet-test --target=i686-linux-gnu --suite ${FIXTURES} 2>/dev/null)"
+    ./cpplet-test --target=no-such-target --suite ${FIXTURES} > /dev/null 2>&1
+    check_target_invariants "cpplet-test" "${bin_target_out}" "${FIXTURES}/" "$?"
 
     # ---- the invariant only the linked harness can carry (#901) -----------
     #
@@ -150,7 +236,7 @@ else
     dcheck "the liveness failure explains itself" \
            "executed NOTHING"
     dcheck "the liveness failure is counted, not swallowed" \
-           "passed: 1, failed: 4, skipped: 1"
+           "passed: 4, failed: 9, skipped: 1"
 
     if [[ ${dead_exit} -eq 0 ]]; then
         echo "FAIL [liveness] a dead run makes the suite exit non-zero"

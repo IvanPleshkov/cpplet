@@ -69,3 +69,27 @@ jobs:
         run: tests/run-unit.sh
         env:
           CPPLET_UNTYPED_STRICT: "1"
+      # #2300 T7e stage 4 — the unit suite for i386, through both runners
+      # (`--target=` / `TARGET=`; a test whose golden differs for i386
+      # carries a `<name>.i386-unknown-linux-gnu.expected` override —
+      # tests/lib/target.sh). The behavioural kinds that EXECUTE
+      # (tree_interp, multi_input, program) are left out only until
+      # src/driver/run.cpp `compilation_supports` accepts i386 `--execute`,
+      # which it does once they run green; then this step becomes the
+      # whole suite and std joins nightly-std.yml. driver/ and build/ run
+      # unchanged (their .args are whole invocations; the runners never
+      # add the target to them).
+      - name: Unit suite for i386 (both runners)
+        run: |
+          fail=0
+          for dir in tests/unit/*/; do
+            kind="$(basename "${dir}")"
+            case "${kind}" in tree_interp|multi_input|program) continue ;; esac
+            ./cpplet-test --target=i386-unknown-linux-gnu --suite "tests/unit/${kind}" || fail=1
+            TARGET=i386-unknown-linux-gnu UNIT_DIR="tests/unit/${kind}" tests/run-unit.sh \
+              > "/tmp/i386-bash-${kind}.txt" 2>&1 || { fail=1; cat "/tmp/i386-bash-${kind}.txt"; }
+            tail -2 "/tmp/i386-bash-${kind}.txt"
+          done
+          exit "${fail}"
+        env:
+          CPPLET_UNTYPED_STRICT: "1"

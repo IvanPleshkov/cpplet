@@ -1,0 +1,1846 @@
+(Module
+  (Class std::max_align_t
+    (Field __max_align_storage (Array (Int unsigned char) 48))
+    (Methods ~max_align_t))
+  (Class std::partial_ordering
+    (Methods ~partial_ordering))
+  (Class std::weak_ordering
+    (Methods ~weak_ordering))
+  (Class std::strong_ordering
+    (Methods ~strong_ordering))
+  (Class std::partial_ordering
+    (Field value (Int signed char))
+    (Field is_ordered (Bool))
+    (Methods partial_ordering ~partial_ordering))
+  (Class std::weak_ordering
+    (Field value (Int signed char))
+    (Methods weak_ordering operator partial_ordering ~weak_ordering))
+  (Class std::strong_ordering
+    (Field value (Int signed char))
+    (Methods strong_ordering operator partial_ordering operator weak_ordering ~strong_ordering))
+  (Class std::compare_three_way
+    (Methods ~compare_three_way))
+  (Class std::__strong_order_fn
+    (Methods ~__strong_order_fn))
+  (Class std::__weak_order_fn
+    (Methods ~__weak_order_fn))
+  (Class std::__partial_order_fn
+    (Methods ~__partial_order_fn))
+  (Class std::__compare_strong_order_fallback_fn
+    (Methods ~__compare_strong_order_fallback_fn))
+  (Class std::__compare_weak_order_fallback_fn
+    (Methods ~__compare_weak_order_fallback_fn))
+  (Class std::__compare_partial_order_fallback_fn
+    (Methods ~__compare_partial_order_fallback_fn))
+  (Class std::noop_coroutine_promise
+    (Methods ~noop_coroutine_promise))
+  (Class std::suspend_never
+    (Methods await_ready await_suspend await_resume ~suspend_never))
+  (Class std::suspend_always
+    (Methods await_ready await_suspend await_resume ~suspend_always))
+  (Class __CoroFrame_foo
+    (Field state (Int int))
+    (Field promise (Struct task<int>::promise_type))
+    (Methods ~__CoroFrame_foo))
+  (Class std::integral_constant<bool, true>
+    (Methods operator value_type operator() ~std::integral_constant<bool, true>))
+  (Class std::integral_constant<bool, false>
+    (Methods operator value_type operator() ~std::integral_constant<bool, false>))
+  (Class std::integral_constant<unsigned int, 0>
+    (Methods operator value_type operator() ~std::integral_constant<unsigned int, 0>))
+  (Class std::add_lvalue_reference<void>
+    (Methods ~std::add_lvalue_reference<void>))
+  (Class std::add_lvalue_reference<const void>
+    (Methods ~std::add_lvalue_reference<const void>))
+  (Class std::add_lvalue_reference<volatile void>
+    (Methods ~std::add_lvalue_reference<volatile void>))
+  (Class std::add_lvalue_reference<const volatile void>
+    (Methods ~std::add_lvalue_reference<const volatile void>))
+  (Class std::add_rvalue_reference<void>
+    (Methods ~std::add_rvalue_reference<void>))
+  (Class std::add_rvalue_reference<const void>
+    (Methods ~std::add_rvalue_reference<const void>))
+  (Class std::make_signed<char>
+    (Methods ~std::make_signed<char>))
+  (Class std::make_signed<signed char>
+    (Methods ~std::make_signed<signed char>))
+  (Class std::make_signed<unsigned char>
+    (Methods ~std::make_signed<unsigned char>))
+  (Class std::make_signed<short int>
+    (Methods ~std::make_signed<short int>))
+  (Class std::make_signed<unsigned short int>
+    (Methods ~std::make_signed<unsigned short int>))
+  (Class std::make_signed<int>
+    (Methods ~std::make_signed<int>))
+  (Class std::make_signed<unsigned int>
+    (Methods ~std::make_signed<unsigned int>))
+  (Class std::make_signed<long int>
+    (Methods ~std::make_signed<long int>))
+  (Class std::make_signed<unsigned long int>
+    (Methods ~std::make_signed<unsigned long int>))
+  (Class std::make_signed<long long int>
+    (Methods ~std::make_signed<long long int>))
+  (Class std::make_signed<unsigned long long int>
+    (Methods ~std::make_signed<unsigned long long int>))
+  (Class std::make_unsigned<char>
+    (Methods ~std::make_unsigned<char>))
+  (Class std::make_unsigned<signed char>
+    (Methods ~std::make_unsigned<signed char>))
+  (Class std::make_unsigned<unsigned char>
+    (Methods ~std::make_unsigned<unsigned char>))
+  (Class std::make_unsigned<short int>
+    (Methods ~std::make_unsigned<short int>))
+  (Class std::make_unsigned<unsigned short int>
+    (Methods ~std::make_unsigned<unsigned short int>))
+  (Class std::make_unsigned<int>
+    (Methods ~std::make_unsigned<int>))
+  (Class std::make_unsigned<unsigned int>
+    (Methods ~std::make_unsigned<unsigned int>))
+  (Class std::make_unsigned<long int>
+    (Methods ~std::make_unsigned<long int>))
+  (Class std::make_unsigned<unsigned long int>
+    (Methods ~std::make_unsigned<unsigned long int>))
+  (Class std::make_unsigned<long long int>
+    (Methods ~std::make_unsigned<long long int>))
+  (Class std::make_unsigned<unsigned long long int>
+    (Methods ~std::make_unsigned<unsigned long long int>))
+  (Class std::coroutine_handle<void>
+    (Field ptr_ (Pointer (Void)))
+    (Methods std::coroutine_handle<void> std::coroutine_handle<void> std::coroutine_handle<void> operator= address from_address operator bool done operator() resume destroy ~std::coroutine_handle<void>))
+  (Class std::coroutine_handle<std::noop_coroutine_promise>
+    (Methods operator bool done operator() resume destroy promise address ~std::coroutine_handle<std::noop_coroutine_promise>))
+  (Class task<int>
+    (Methods ~task<int>))
+  (Class task<int>::promise_type
+    (Methods get_return_object initial_suspend final_suspend return_void unhandled_exception ~promise_type))
+  (Function operator|= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitOr
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator| constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitOr
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator&= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitAnd
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator& constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitAnd
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator^= constexpr
+    (Returns (Reference (Int unsigned char)))
+    (Param l (Reference (Int unsigned char)))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (VarRef l)
+            (Convert
+              (BinaryOp BitXor
+                (Convert
+                  (LValueToRValue
+                    (VarRef l)))
+                (Convert
+                  (LValueToRValue
+                    (VarRef r)))))))
+        (Return
+          (UnaryOp AddrOf
+            (VarRef l))))))
+  (Function operator^ constexpr
+    (Returns (Int unsigned char))
+    (Param l (Int unsigned char))
+    (Param r (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (BinaryOp BitXor
+              (Convert
+                (LValueToRValue
+                  (VarRef l)))
+              (Convert
+                (LValueToRValue
+                  (VarRef r)))))))))
+  (Function operator~ constexpr
+    (Returns (Int unsigned char))
+    (Param b (Int unsigned char))
+    (Body
+      (Block
+        (Return
+          (Convert
+            (UnaryOp BitNot
+              (Convert
+                (LValueToRValue
+                  (VarRef b)))))))))
+  (Function std::partial_ordering::partial_ordering constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::partial_ordering)))
+    (Param v (Int signed char))
+    (Param o (Bool))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess std::partial_ordering.value
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef v))))
+        (ExprStmt
+          (Assign
+            (FieldAccess std::partial_ordering.is_ordered
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef o)))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct std::partial_ordering))
+    (Param w (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef w))))
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.is_ordered
+                  (VarRef v)))
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.is_ordered
+                  (VarRef w)))))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct std::partial_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct std::partial_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Lt
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct std::partial_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Gt
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct std::partial_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Le
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct std::partial_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Ge
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Gt
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Lt
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Ge
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp LogicalAnd
+            (LValueToRValue
+              (FieldAccess std::partial_ordering.is_ordered
+                (VarRef v)))
+            (BinaryOp Le
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.value
+                  (VarRef v)))
+              (IntConst 0)))))))
+  (Function operator<=> constexpr
+    (Returns (Struct std::partial_ordering))
+    (Param v (Struct std::partial_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function operator<=> constexpr
+    (Returns (Struct std::partial_ordering))
+    (Param  (Int int))
+    (Param v (Struct std::partial_ordering))
+    (Local __tmp_0 (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Block
+          (Return
+            (Construct std::partial_ordering
+              (Convert
+                (UnaryOp Neg
+                  (Convert
+                    (LValueToRValue
+                      (FieldAccess std::partial_ordering.value
+                        (VarRef v))))))
+              (LValueToRValue
+                (FieldAccess std::partial_ordering.is_ordered
+                  (VarRef v)))))
+          (Cleanup
+            (ExprStmt
+              (Call ~partial_ordering
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function std::weak_ordering::weak_ordering constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::weak_ordering)))
+    (Param v (Int signed char))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess std::weak_ordering.value
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef v)))))))
+  (Function std::weak_ordering::operator partial_ordering constexpr
+    (Returns (Struct std::partial_ordering))
+    (Param this (Pointer (Struct std::weak_ordering)))
+    (Body
+      (Block
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef less))))
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef greater))))
+        (Return
+          (LValueToRValue
+            (GlobalRef equivalent))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param __lhs (Struct std::weak_ordering))
+    (Param __rhs (Struct std::weak_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst false))))
+        (Return
+          (BoolConst true)))))
+  (Function operator!= constexpr
+    (Returns (Bool))
+    (Param __lhs (Struct std::weak_ordering))
+    (Param __rhs (Struct std::weak_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst true))))
+        (Return
+          (BoolConst false)))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct std::weak_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct std::weak_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct std::weak_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct std::weak_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct std::weak_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::weak_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (LValueToRValue
+              (FieldAccess std::weak_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator<=> constexpr
+    (Returns (Struct std::weak_ordering))
+    (Param v (Struct std::weak_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function operator<=> constexpr
+    (Returns (Struct std::weak_ordering))
+    (Param  (Int int))
+    (Param v (Struct std::weak_ordering))
+    (Local __tmp_0 (Struct std::weak_ordering))
+    (Body
+      (Block
+        (Block
+          (Return
+            (Construct std::weak_ordering
+              (Convert
+                (UnaryOp Neg
+                  (Convert
+                    (LValueToRValue
+                      (FieldAccess std::weak_ordering.value
+                        (VarRef v))))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~weak_ordering
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function std::strong_ordering::strong_ordering constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::strong_ordering)))
+    (Param v (Int signed char))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess std::strong_ordering.value
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef v)))))))
+  (Function std::strong_ordering::operator partial_ordering constexpr
+    (Returns (Struct std::partial_ordering))
+    (Param this (Pointer (Struct std::strong_ordering)))
+    (Body
+      (Block
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef less))))
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef greater))))
+        (Return
+          (LValueToRValue
+            (GlobalRef equivalent))))))
+  (Function std::strong_ordering::operator weak_ordering constexpr
+    (Returns (Struct std::weak_ordering))
+    (Param this (Pointer (Struct std::strong_ordering)))
+    (Body
+      (Block
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef less))))
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef greater))))
+        (Return
+          (LValueToRValue
+            (GlobalRef equivalent))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param __lhs (Struct std::strong_ordering))
+    (Param __rhs (Struct std::strong_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst false))))
+        (Return
+          (BoolConst true)))))
+  (Function operator!= constexpr
+    (Returns (Bool))
+    (Param __lhs (Struct std::strong_ordering))
+    (Param __rhs (Struct std::strong_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst true))))
+        (Return
+          (BoolConst false)))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param v (Struct std::strong_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param v (Struct std::strong_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param v (Struct std::strong_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param v (Struct std::strong_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param v (Struct std::strong_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator< constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator> constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator<= constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ge
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator>= constexpr
+    (Returns (Bool))
+    (Param  (Int int))
+    (Param v (Struct std::strong_ordering))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Le
+            (LValueToRValue
+              (FieldAccess std::strong_ordering.value
+                (VarRef v)))
+            (IntConst 0))))))
+  (Function operator<=> constexpr
+    (Returns (Struct std::strong_ordering))
+    (Param v (Struct std::strong_ordering))
+    (Param  (Int int))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef v))))))
+  (Function operator<=> constexpr
+    (Returns (Struct std::strong_ordering))
+    (Param  (Int int))
+    (Param v (Struct std::strong_ordering))
+    (Local __tmp_0 (Struct std::strong_ordering))
+    (Body
+      (Block
+        (Block
+          (Return
+            (Construct std::strong_ordering
+              (Convert
+                (UnaryOp Neg
+                  (Convert
+                    (LValueToRValue
+                      (FieldAccess std::strong_ordering.value
+                        (VarRef v))))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~strong_ordering
+                (UnaryOp AddrOf
+                  (VarRef __tmp_0)))))))))
+  (Function is_eq constexpr
+    (Returns (Bool))
+    (Param c (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator==
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_neq constexpr
+    (Returns (Bool))
+    (Param c (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (UnaryOp LogicalNot
+            (Call operator==
+              (LValueToRValue
+                (VarRef c))
+              (IntConst 0)))))))
+  (Function is_lt constexpr
+    (Returns (Bool))
+    (Param c (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator<
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_lteq constexpr
+    (Returns (Bool))
+    (Param c (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator<=
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_gt constexpr
+    (Returns (Bool))
+    (Param c (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator>
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function is_gteq constexpr
+    (Returns (Bool))
+    (Param c (Struct std::partial_ordering))
+    (Body
+      (Block
+        (Return
+          (Call operator>=
+            (LValueToRValue
+              (VarRef c))
+            (IntConst 0))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param x (Struct std::coroutine_handle<void>))
+    (Param y (Struct std::coroutine_handle<void>))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Eq
+            (Call address
+              (UnaryOp AddrOf
+                (VarRef x)))
+            (Call address
+              (UnaryOp AddrOf
+                (VarRef y))))))))
+  (Function operator<=> constexpr
+    (Returns (Struct std::strong_ordering))
+    (Param x (Struct std::coroutine_handle<void>))
+    (Param y (Struct std::coroutine_handle<void>))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function noop_coroutine
+    (Returns (Struct std::coroutine_handle<std::noop_coroutine_promise>))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function std::suspend_never::await_ready constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct std::suspend_never)))
+    (Body
+      (Block
+        (Return
+          (BoolConst true)))))
+  (Function std::suspend_never::await_suspend constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::suspend_never)))
+    (Param h (Struct std::coroutine_handle<void>))
+    (Body
+      (Block)))
+  (Function std::suspend_never::await_resume constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::suspend_never)))
+    (Body
+      (Block)))
+  (Function std::suspend_always::await_ready constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct std::suspend_always)))
+    (Body
+      (Block
+        (Return
+          (BoolConst false)))))
+  (Function std::suspend_always::await_suspend constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::suspend_always)))
+    (Param h (Struct std::coroutine_handle<void>))
+    (Body
+      (Block)))
+  (Function std::suspend_always::await_resume constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::suspend_always)))
+    (Body
+      (Block)))
+  (Function __foo_resume
+    (Returns (Void))
+    (Param __frame (Pointer (Struct __CoroFrame_foo)))
+    (Local __tmp_0 (Struct std::suspend_never))
+    (Local __tmp_1 (Bool))
+    (Local __tmp_2 (Struct std::suspend_never))
+    (Local __tmp_3 (Struct std::coroutine_handle<void>))
+    (Local __tmp_4 (Struct std::suspend_never))
+    (Local __tmp_5 (Struct std::suspend_never))
+    (Local __tmp_6 (Bool))
+    (Local __tmp_7 (Struct std::suspend_never))
+    (Local __tmp_8 (Struct std::coroutine_handle<void>))
+    (Local __tmp_9 (Struct std::suspend_never))
+    (Body
+      (Block
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
+            (UnaryOp Neg
+              (IntConst 1)))
+          (Return))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
+            (IntConst 1))
+          (Goto __coro_resume_1))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
+            (IntConst 2))
+          (Goto __coro_resume_2))
+        (If
+          (ExprBlock
+            (Block
+              (ExprStmt
+                (Materialize
+                  (UnaryOp LogicalNot
+                    (Call await_ready
+                      (UnaryOp AddrOf
+                        (Materialize
+                          (Call initial_suspend
+                            (UnaryOp AddrOf
+                              (FieldAccess __CoroFrame_foo.promise
+                                (UnaryOp Deref
+                                  (LValueToRValue
+                                    (VarRef __frame))))))))))))
+              (Cleanup
+                (ExprStmt
+                  (Call ~suspend_never
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_0))))))
+            (LValueToRValue
+              (VarRef __tmp_1)))
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess __CoroFrame_foo.state
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame))))
+                (IntConst 1)))
+            (Block
+              (ExprStmt
+                (Call await_suspend
+                  (UnaryOp AddrOf
+                    (Materialize
+                      (Call initial_suspend
+                        (UnaryOp AddrOf
+                          (FieldAccess __CoroFrame_foo.promise
+                            (UnaryOp Deref
+                              (LValueToRValue
+                                (VarRef __frame))))))))
+                  (ExprBlock
+                    (VarDecl __tmp_3)
+                    (ExprStmt
+                      (Call std::coroutine_handle<void>
+                        (UnaryOp AddrOf
+                          (VarRef __tmp_3))
+                        (LValueToRValue
+                          (VarRef __frame))))
+                    (VarRef __tmp_3))))
+              (Cleanup
+                (ExprStmt
+                  (Call ~std::coroutine_handle<void>
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_3))))
+                (ExprStmt
+                  (Call ~suspend_never
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_2))))))
+            (Return)))
+        (Label __coro_resume_1
+          (Block))
+        (Block
+          (ExprStmt
+            (Call await_resume
+              (UnaryOp AddrOf
+                (Materialize
+                  (Call initial_suspend
+                    (UnaryOp AddrOf
+                      (FieldAccess __CoroFrame_foo.promise
+                        (UnaryOp Deref
+                          (LValueToRValue
+                            (VarRef __frame))))))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~suspend_never
+                (UnaryOp AddrOf
+                  (VarRef __tmp_4))))))
+        (Block
+          (ExprStmt
+            (Call return_void
+              (UnaryOp AddrOf
+                (FieldAccess __CoroFrame_foo.promise
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame)))))))
+          (Goto __coro_final))
+        (Label __coro_final
+          (Block))
+        (ExprStmt
+          (Assign
+            (FieldAccess __CoroFrame_foo.state
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef __frame))))
+            (UnaryOp Neg
+              (IntConst 1))))
+        (If
+          (ExprBlock
+            (Block
+              (ExprStmt
+                (Materialize
+                  (UnaryOp LogicalNot
+                    (Call await_ready
+                      (UnaryOp AddrOf
+                        (Materialize
+                          (Call final_suspend
+                            (UnaryOp AddrOf
+                              (FieldAccess __CoroFrame_foo.promise
+                                (UnaryOp Deref
+                                  (LValueToRValue
+                                    (VarRef __frame))))))))))))
+              (Cleanup
+                (ExprStmt
+                  (Call ~suspend_never
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_5))))))
+            (LValueToRValue
+              (VarRef __tmp_6)))
+          (Block
+            (ExprStmt
+              (Assign
+                (FieldAccess __CoroFrame_foo.state
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame))))
+                (UnaryOp Neg
+                  (IntConst 1))))
+            (Block
+              (ExprStmt
+                (Call await_suspend
+                  (UnaryOp AddrOf
+                    (Materialize
+                      (Call final_suspend
+                        (UnaryOp AddrOf
+                          (FieldAccess __CoroFrame_foo.promise
+                            (UnaryOp Deref
+                              (LValueToRValue
+                                (VarRef __frame))))))))
+                  (ExprBlock
+                    (VarDecl __tmp_8)
+                    (ExprStmt
+                      (Call std::coroutine_handle<void>
+                        (UnaryOp AddrOf
+                          (VarRef __tmp_8))
+                        (LValueToRValue
+                          (VarRef __frame))))
+                    (VarRef __tmp_8))))
+              (Cleanup
+                (ExprStmt
+                  (Call ~std::coroutine_handle<void>
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_8))))
+                (ExprStmt
+                  (Call ~suspend_never
+                    (UnaryOp AddrOf
+                      (VarRef __tmp_7))))))
+            (Return)))
+        (Label __coro_resume_2
+          (Block))
+        (Block
+          (ExprStmt
+            (Call await_resume
+              (UnaryOp AddrOf
+                (Materialize
+                  (Call final_suspend
+                    (UnaryOp AddrOf
+                      (FieldAccess __CoroFrame_foo.promise
+                        (UnaryOp Deref
+                          (LValueToRValue
+                            (VarRef __frame))))))))))
+          (Cleanup
+            (ExprStmt
+              (Call ~suspend_never
+                (UnaryOp AddrOf
+                  (VarRef __tmp_9)))))))))
+  (Function foo
+    (Returns (Struct task<int>))
+    (Local __frame (Pointer (Struct __CoroFrame_foo)))
+    (Local __ret (Struct task<int>))
+    (Body
+      (Block
+        (VarDecl __frame
+          (New))
+        (ExprStmt
+          (Assign
+            (FieldAccess __CoroFrame_foo.state
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef __frame))))
+            (IntConst 0)))
+        (ExprStmt
+          (Call __cpplet_set_current_frame
+            (LValueToRValue
+              (VarRef __frame))))
+        (VarDecl __ret
+          (Call get_return_object
+            (UnaryOp AddrOf
+              (FieldAccess __CoroFrame_foo.promise
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))))
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (LValueToRValue
+              (VarRef __frame))))
+        (Return
+          (LValueToRValue
+            (VarRef __ret)))
+        (Cleanup
+          (ExprStmt
+            (Call ~task<int>
+              (UnaryOp AddrOf
+                (VarRef __ret))))))))
+  (Function main
+    (Returns (Int int))
+    (Body
+      (Block
+        (Return
+          (IntConst 0)))))
+  (Function std::coroutine_handle<void>::std::coroutine_handle<void> constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (NsdmiInit std::coroutine_handle<void>.ptr_))))
+  (Function std::coroutine_handle<void>::std::coroutine_handle<void> constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Param  (Pointer (Void)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (NsdmiInit std::coroutine_handle<void>.ptr_))))
+  (Function std::coroutine_handle<void>::std::coroutine_handle<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Param p (Pointer (Void)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess std::coroutine_handle<void>.ptr_
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef p)))))))
+  (Function std::coroutine_handle<void>::operator=
+    (Returns (Reference (Struct std::coroutine_handle<void>)))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Param  (Pointer (Void)))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess std::coroutine_handle<void>.ptr_
+              (UnaryOp Deref
+                (VarRef this)))
+            (NullPtrConst null)))
+        (Return
+          (UnaryOp AddrOf
+            (UnaryOp Deref
+              (LValueToRValue
+                (VarRef this))))))))
+  (Function std::coroutine_handle<void>::address constexpr
+    (Returns (Pointer (Void)))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess std::coroutine_handle<void>.ptr_
+              (UnaryOp Deref
+                (VarRef this))))))))
+  (Function std::coroutine_handle<void>::from_address constexpr
+    (Returns (Struct std::coroutine_handle<void>))
+    (Param a (Pointer (Void)))
+    (Local h (Struct std::coroutine_handle<void>))
+    (Body
+      (Block
+        (Block
+          (VarDecl h)
+          (ExprStmt
+            (Call std::coroutine_handle<void>
+              (UnaryOp AddrOf
+                (VarRef h)))))
+        (ExprStmt
+          (Assign
+            (FieldAccess std::coroutine_handle<void>.ptr_
+              (VarRef h))
+            (LValueToRValue
+              (VarRef a))))
+        (Return
+          (LValueToRValue
+            (VarRef h)))
+        (Cleanup
+          (ExprStmt
+            (Call ~std::coroutine_handle<void>
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function std::coroutine_handle<void>::operator bool constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess std::coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this))))
+            (NullPtrConst null))))))
+  (Function std::coroutine_handle<void>::done
+    (Returns (Bool))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Body
+      (Block
+        (Return
+          (Call __cpplet_coro_done
+            (LValueToRValue
+              (FieldAccess std::coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::coroutine_handle<void>::operator()
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (LValueToRValue
+              (FieldAccess std::coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::coroutine_handle<void>::resume
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_resume
+            (LValueToRValue
+              (FieldAccess std::coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::coroutine_handle<void>::destroy
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call __cpplet_coro_destroy
+            (LValueToRValue
+              (FieldAccess std::coroutine_handle<void>.ptr_
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::operator bool constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst true)))))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::done constexpr
+    (Returns (Bool))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Return
+          (BoolConst false)))))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::operator() constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::resume constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::destroy constexpr
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::promise
+    (Returns (Reference (Struct std::noop_coroutine_promise)))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::address constexpr
+    (Returns (Pointer (Void)))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block
+        (Throw
+          (IntConst 0)))))
+  (Function task<int>::promise_type::get_return_object
+    (Returns (Struct task<int>))
+    (Param this (Pointer (Struct task<int>::promise_type)))
+    (Body
+      (Block
+        (Return
+          (Construct task<int>)))))
+  (Function task<int>::promise_type::initial_suspend
+    (Returns (Struct std::suspend_never))
+    (Param this (Pointer (Struct task<int>::promise_type)))
+    (Body
+      (Block
+        (Return
+          (Construct std::suspend_never)))))
+  (Function task<int>::promise_type::final_suspend
+    (Returns (Struct std::suspend_never))
+    (Param this (Pointer (Struct task<int>::promise_type)))
+    (Body
+      (Block
+        (Return
+          (Construct std::suspend_never)))))
+  (Function task<int>::promise_type::return_void
+    (Returns (Void))
+    (Param this (Pointer (Struct task<int>::promise_type)))
+    (Body
+      (Block)))
+  (Function task<int>::promise_type::unhandled_exception
+    (Returns (Void))
+    (Param this (Pointer (Struct task<int>::promise_type)))
+    (Body
+      (Block)))
+  (Function std::max_align_t::~max_align_t
+    (Returns (Void))
+    (Param this (Pointer (Struct std::max_align_t)))
+    (Body
+      (Block)))
+  (Function std::partial_ordering::~partial_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct std::partial_ordering)))
+    (Body
+      (Block)))
+  (Function std::weak_ordering::~weak_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct std::weak_ordering)))
+    (Body
+      (Block)))
+  (Function std::strong_ordering::~strong_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct std::strong_ordering)))
+    (Body
+      (Block)))
+  (Function std::partial_ordering::~partial_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct std::partial_ordering)))
+    (Body
+      (Block)))
+  (Function std::weak_ordering::~weak_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct std::weak_ordering)))
+    (Body
+      (Block)))
+  (Function std::strong_ordering::~strong_ordering
+    (Returns (Void))
+    (Param this (Pointer (Struct std::strong_ordering)))
+    (Body
+      (Block)))
+  (Function std::compare_three_way::~compare_three_way
+    (Returns (Void))
+    (Param this (Pointer (Struct std::compare_three_way)))
+    (Body
+      (Block)))
+  (Function std::__strong_order_fn::~__strong_order_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__strong_order_fn)))
+    (Body
+      (Block)))
+  (Function std::__weak_order_fn::~__weak_order_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__weak_order_fn)))
+    (Body
+      (Block)))
+  (Function std::__partial_order_fn::~__partial_order_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__partial_order_fn)))
+    (Body
+      (Block)))
+  (Function std::__compare_strong_order_fallback_fn::~__compare_strong_order_fallback_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__compare_strong_order_fallback_fn)))
+    (Body
+      (Block)))
+  (Function std::__compare_weak_order_fallback_fn::~__compare_weak_order_fallback_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__compare_weak_order_fallback_fn)))
+    (Body
+      (Block)))
+  (Function std::__compare_partial_order_fallback_fn::~__compare_partial_order_fallback_fn
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__compare_partial_order_fallback_fn)))
+    (Body
+      (Block)))
+  (Function std::noop_coroutine_promise::~noop_coroutine_promise
+    (Returns (Void))
+    (Param this (Pointer (Struct std::noop_coroutine_promise)))
+    (Body
+      (Block)))
+  (Function std::suspend_never::~suspend_never
+    (Returns (Void))
+    (Param this (Pointer (Struct std::suspend_never)))
+    (Body
+      (Block)))
+  (Function std::suspend_always::~suspend_always
+    (Returns (Void))
+    (Param this (Pointer (Struct std::suspend_always)))
+    (Body
+      (Block)))
+  (Function __CoroFrame_foo::~__CoroFrame_foo
+    (Returns (Void))
+    (Param this (Pointer (Struct __CoroFrame_foo)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~promise_type
+            (UnaryOp AddrOf
+              (FieldAccess __CoroFrame_foo.promise
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::integral_constant<bool, true>::~std::integral_constant<bool, true>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::integral_constant<bool, true>)))
+    (Body
+      (Block)))
+  (Function std::integral_constant<bool, false>::~std::integral_constant<bool, false>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::integral_constant<bool, false>)))
+    (Body
+      (Block)))
+  (Function std::integral_constant<unsigned int, 0>::~std::integral_constant<unsigned int, 0>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::integral_constant<unsigned int, 0>)))
+    (Body
+      (Block)))
+  (Function std::add_lvalue_reference<void>::~std::add_lvalue_reference<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::add_lvalue_reference<void>)))
+    (Body
+      (Block)))
+  (Function std::add_lvalue_reference<const void>::~std::add_lvalue_reference<const void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::add_lvalue_reference<const void>)))
+    (Body
+      (Block)))
+  (Function std::add_lvalue_reference<volatile void>::~std::add_lvalue_reference<volatile void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::add_lvalue_reference<volatile void>)))
+    (Body
+      (Block)))
+  (Function std::add_lvalue_reference<const volatile void>::~std::add_lvalue_reference<const volatile void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::add_lvalue_reference<const volatile void>)))
+    (Body
+      (Block)))
+  (Function std::add_rvalue_reference<void>::~std::add_rvalue_reference<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::add_rvalue_reference<void>)))
+    (Body
+      (Block)))
+  (Function std::add_rvalue_reference<const void>::~std::add_rvalue_reference<const void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::add_rvalue_reference<const void>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<char>::~std::make_signed<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<char>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<signed char>::~std::make_signed<signed char>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<signed char>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<unsigned char>::~std::make_signed<unsigned char>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<unsigned char>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<short int>::~std::make_signed<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<short int>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<unsigned short int>::~std::make_signed<unsigned short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<unsigned short int>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<int>::~std::make_signed<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<int>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<unsigned int>::~std::make_signed<unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<long int>::~std::make_signed<long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<long int>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<unsigned long int>::~std::make_signed<unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<long long int>::~std::make_signed<long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<long long int>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<unsigned long long int>::~std::make_signed<unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<char>::~std::make_unsigned<char>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<char>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<signed char>::~std::make_unsigned<signed char>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<signed char>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<unsigned char>::~std::make_unsigned<unsigned char>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<unsigned char>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<short int>::~std::make_unsigned<short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<short int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<unsigned short int>::~std::make_unsigned<unsigned short int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<unsigned short int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<int>::~std::make_unsigned<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<unsigned int>::~std::make_unsigned<unsigned int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<unsigned int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<long int>::~std::make_unsigned<long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<long int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<unsigned long int>::~std::make_unsigned<unsigned long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<unsigned long int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<long long int>::~std::make_unsigned<long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<long long int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<unsigned long long int>::~std::make_unsigned<unsigned long long int>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::coroutine_handle<void>::~std::coroutine_handle<void>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<void>)))
+    (Body
+      (Block)))
+  (Function std::coroutine_handle<std::noop_coroutine_promise>::~std::coroutine_handle<std::noop_coroutine_promise>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::coroutine_handle<std::noop_coroutine_promise>)))
+    (Body
+      (Block)))
+  (Function task<int>::~task<int>
+    (Returns (Void))
+    (Param this (Pointer (Struct task<int>)))
+    (Body
+      (Block)))
+  (Function task<int>::promise_type::~promise_type
+    (Returns (Void))
+    (Param this (Pointer (Struct task<int>::promise_type)))
+    (Body
+      (Block)))
+  (GlobalVar less (Struct std::partial_ordering)
+    (Construct std::partial_ordering
+      (UnaryOp Neg
+        (IntConst 1))
+      (BoolConst true)))
+  (GlobalVar equivalent (Struct std::partial_ordering)
+    (Construct std::partial_ordering
+      (IntConst 0)
+      (BoolConst true)))
+  (GlobalVar greater (Struct std::partial_ordering)
+    (Construct std::partial_ordering
+      (IntConst 1)
+      (BoolConst true)))
+  (GlobalVar unordered (Struct std::partial_ordering)
+    (Construct std::partial_ordering
+      (IntConst 0)
+      (BoolConst false)))
+  (GlobalVar less (Struct std::weak_ordering)
+    (Construct std::weak_ordering
+      (UnaryOp Neg
+        (IntConst 1))))
+  (GlobalVar equivalent (Struct std::weak_ordering)
+    (Construct std::weak_ordering
+      (IntConst 0)))
+  (GlobalVar greater (Struct std::weak_ordering)
+    (Construct std::weak_ordering
+      (IntConst 1)))
+  (GlobalVar less (Struct std::strong_ordering)
+    (Construct std::strong_ordering
+      (UnaryOp Neg
+        (IntConst 1))))
+  (GlobalVar equal (Struct std::strong_ordering)
+    (Construct std::strong_ordering
+      (IntConst 0)))
+  (GlobalVar equivalent (Struct std::strong_ordering)
+    (Construct std::strong_ordering
+      (IntConst 0)))
+  (GlobalVar greater (Struct std::strong_ordering)
+    (Construct std::strong_ordering
+      (IntConst 1)))
+  (GlobalVar strong_order (Struct std::__strong_order_fn)
+    (Construct std::__strong_order_fn))
+  (GlobalVar weak_order (Struct std::__weak_order_fn)
+    (Construct std::__weak_order_fn))
+  (GlobalVar partial_order (Struct std::__partial_order_fn)
+    (Construct std::__partial_order_fn))
+  (GlobalVar compare_strong_order_fallback (Struct std::__compare_strong_order_fallback_fn)
+    (Construct std::__compare_strong_order_fallback_fn))
+  (GlobalVar compare_weak_order_fallback (Struct std::__compare_weak_order_fallback_fn)
+    (Construct std::__compare_weak_order_fallback_fn))
+  (GlobalVar compare_partial_order_fallback (Struct std::__compare_partial_order_fallback_fn)
+    (Construct std::__compare_partial_order_fallback_fn))
+  (GlobalVar std::integral_constant<bool, true>::value (Bool)
+    (BoolConst true))
+  (GlobalVar std::integral_constant<bool, false>::value (Bool)
+    (BoolConst false))
+  (GlobalVar std::integral_constant<unsigned int, 0>::value (Int unsigned int)
+    (IntConst 0))
+  (Entry main))

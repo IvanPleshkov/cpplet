@@ -1,0 +1,4 @@
+(Root
+  (VarDecl
+    (BuiltinType int)
+    (NameRef z)))

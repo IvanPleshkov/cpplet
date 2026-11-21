@@ -13,6 +13,11 @@
 # Timeout: 20s per test by default; override with TIMEOUT=N (seconds).
 # A timed-out test FAILs with exit 124.
 #
+# Target: `TARGET=<triple>` runs the test for that target and grades it
+# against its `<name>.<triple>.expected` / `.exit` overrides when present;
+# `--bless` then writes those overrides (or removes one the run shows to be
+# identical to the default). Protocol: tests/lib/target.sh.
+#
 # Semantics mirror run-unit.sh / run-std.sh exactly:
 #   unit dump kinds  — diff <name>.expected vs dump output (stdout+stderr);
 #                      a MISSING golden is a FAIL, not a pass (#294)
@@ -31,11 +36,13 @@ PROBE="${PROBE:-${REPO_ROOT}/rule-probe}"
 cd "${REPO_ROOT}"
 TIMEOUT="${TIMEOUT:-20}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"
+source "${REPO_ROOT}/tests/lib/target.sh"
 
 die() { echo "run-one: $*" >&2; exit 2; }
 
 [[ $# -ge 1 ]] || die "usage: tests/run-one.sh <test> [--bless|--cmd]"
 [[ -x "${CPPLET}" ]] || die "cpplet binary not found at ${CPPLET}; run \`make\` first."
+target_init
 
 query="$1"; shift
 mode="run"
@@ -77,10 +84,22 @@ else
 fi
 input="${input#./}"
 
-expected="${input%.in}.expected"
-exit_file="${input%.in}.exit"
 kind="$(basename "$(dirname "${input}")")"
 suite="$(basename "$(dirname "$(dirname "${input}")")")"   # unit | std
+# The kind as the target protocol sees it: every std test is `std`.
+tkind="${kind}"
+[[ "${suite}" == "std" ]] && tkind="std"
+default_expected="${input%.in}.expected"
+default_exit="${input%.in}.exit"
+expected="$(target_file_for "${input}" expected "${tkind}")"
+exit_file="$(target_file_for "${input}" exit "${tkind}")"
+# Under a target that takes overrides, --bless writes the override files.
+if [[ -n "${TARGET_CANON}" ]] && kind_takes_target "${tkind}"; then
+    expected="${input%.in}.${TARGET_CANON}.expected"
+    exit_file="${input%.in}.${TARGET_CANON}.exit"
+    [[ -f "${expected}" ]] || [[ "${mode:-}" == "bless" ]] || expected="${default_expected}"
+    [[ -f "${exit_file}" ]] || [[ "${mode:-}" == "bless" ]] || exit_file="${default_exit}"
+fi
 
 # ---- build the cpplet command --------------------------------------------
 # Optional <name>.args: one token per line, # comments allowed. Split at
@@ -133,6 +152,8 @@ esac
 [[ -n "${dump_flag}" ]] && is_dump=1
 
 cmd=("${binary}")
+tflag="$(target_flag_for "${tkind}")"
+[[ -n "${tflag}" ]] && cmd+=("${tflag}")
 [[ ${#extra_args[@]} -gt 0 ]] && cmd+=("${extra_args[@]}")
 if [[ ${is_dump} -eq 1 ]]; then
     [[ -n "${dump_flag}" ]] && cmd+=("${dump_flag}")
@@ -167,6 +188,31 @@ if [[ ${actual_exit} -eq 124 ]]; then
 fi
 
 # ---- bless -----------------------------------------------------------------
+if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
+    # Per-target bless: write an override only where the run differs from
+    # the default golden / exit — an identical one is stale by definition.
+    def_out="$(mktemp)"
+    [[ -f "${default_expected}" ]] && cp "${default_expected}" "${def_out}"
+    if cmp -s "${actual_file}" "${def_out}"; then
+        [[ -f "${expected}" ]] && rm "${expected}" && echo "removed ${expected} (matches the default)"
+        [[ -f "${expected}" ]] || echo "output matches the default golden — no ${TARGET_CANON} override"
+    else
+        cp "${actual_file}" "${expected}"
+        echo "blessed ${expected}"
+    fi
+    rm -f "${def_out}"
+    if [[ ${is_dump} -eq 0 ]]; then
+        def_exit=0
+        [[ -f "${default_exit}" ]] && def_exit="$(cat "${default_exit}")"
+        if [[ "${actual_exit}" -eq "${def_exit}" ]]; then
+            [[ -f "${exit_file}" ]] && rm "${exit_file}" && echo "removed ${exit_file} (matches the default)"
+        else
+            echo "${actual_exit}" > "${exit_file}"
+            echo "blessed ${exit_file} = ${actual_exit}"
+        fi
+    fi
+    exit 0
+fi
 if [[ "${mode}" == "bless" ]]; then
     if [[ ${is_dump} -eq 1 ]]; then
         cp "${actual_file}" "${expected}"
@@ -195,6 +241,11 @@ fi
 
 # ---- check -----------------------------------------------------------------
 fail=0
+problems="$(target_override_problems "${input}" "${tkind}")"
+if [[ -n "${problems}" ]]; then
+    echo "${problems}"
+    fail=1
+fi
 if [[ ${is_dump} -eq 1 ]]; then
     # No golden ⇒ nothing is being asserted. Exiting 0 here made
     # "run-one.sh <new test> passes" a meaningless statement, which is

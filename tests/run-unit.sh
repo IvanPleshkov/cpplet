@@ -38,6 +38,13 @@
 # A timed-out test FAILs and its process group is SIGKILLed, so one
 # infinite loop can neither stall the suite nor leak an orphan (#465).
 #
+# Target: `TARGET=<triple>` runs every test for that target, with the
+# `<name>.<triple>.expected` / `.exit` overrides — the protocol is in
+# tests/lib/target.sh. Unset, nothing changes.
+#
+# UNIT_DIR may also name ONE kind directory (`tests/unit/parser`), as
+# `./cpplet-test --suite` accepts.
+#
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -54,6 +61,7 @@ UNIT_DIR="${UNIT_DIR:-tests/unit}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 TIMEOUT="${TIMEOUT:-60}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"
+source "${REPO_ROOT}/tests/lib/target.sh"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
@@ -65,6 +73,7 @@ if [[ ! -x "${PROBE}" ]]; then
     echo "rule-probe binary not found at ${PROBE}; run \`make\` first." >&2
     exit 2
 fi
+target_init
 
 # Reads optional <name>.args (one token per line, # comments OK) into
 # two global arrays, split at the first bare `--` line:
@@ -133,14 +142,17 @@ run_dump_for() {
     fi
     bin="$(binary_for "${kind}")"
     read_extra_args "${input}"
+    local tflag
+    tflag="$(target_flag_for "${kind}")"
     run_with_timeout "${TIMEOUT}" \
-        "${bin}" ${extra_args[@]+"${extra_args[@]}"} ${flag:+"${flag}"} \
-        "${input}" ${tail_args[@]+"${tail_args[@]}"} 2>&1
+        "${bin}" ${tflag:+"${tflag}"} ${extra_args[@]+"${extra_args[@]}"} \
+        ${flag:+"${flag}"} "${input}" ${tail_args[@]+"${tail_args[@]}"} 2>&1
 }
 
 check_dump() {
     local kind="$1" input="$2" rel="$3"
-    local expected="${input%.in}.expected"
+    local expected
+    expected="$(target_file_for "${input}" expected "${kind}")"
     # An unrecognised parent directory is a harness bug, not a skip: the
     # test would otherwise fall through to the "no .expected" SKIP below
     # and silently assert nothing forever (#458).
@@ -176,7 +188,7 @@ check_dump() {
         return 1
     fi
     if diff -u "${expected}" "${actual_file}" > /dev/null; then
-        echo "PASS ${rel}"
+        echo "PASS ${rel}$(target_override_marker "${input}" "${kind}")"
         rm -f "${actual_file}"
         return 0
     fi
@@ -193,8 +205,10 @@ check_dump() {
 # and a `driver` test pins a whole invocation of the real binary, #908).
 check_tree_interp() {
     local input="$1" rel="$2" kind="${3:-tree_interp}"
-    local expected="${input%.in}.expected"
-    local exit_file="${input%.in}.exit"
+    local expected exit_file tflag
+    expected="$(target_file_for "${input}" expected "${kind}")"
+    exit_file="$(target_file_for "${input}" exit "${kind}")"
+    tflag="$(target_flag_for "${kind}")"
 
     read_extra_args "${input}"
     local actual_file
@@ -206,8 +220,8 @@ check_tree_interp() {
             > "${actual_file}" 2>&1
     else
         run_with_timeout "${TIMEOUT}" \
-            "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --execute "${input}" \
-            ${tail_args[@]+"${tail_args[@]}"} \
+            "${CPPLET}" ${tflag:+"${tflag}"} ${extra_args[@]+"${extra_args[@]}"} \
+            --execute "${input}" ${tail_args[@]+"${tail_args[@]}"} \
             > "${actual_file}" 2>&1
     fi
     local actual_exit=$?
@@ -235,7 +249,7 @@ check_tree_interp() {
     fi
 
     if [[ ${output_ok} -eq 1 && "${actual_exit}" == "${expected_exit}" ]]; then
-        echo "PASS ${rel}"
+        echo "PASS ${rel}$(target_override_marker "${input}" "${kind}")"
         rm -f "${actual_file}"
         return 0
     fi
@@ -280,6 +294,15 @@ run_one() {
         echo "SKIP ${rel} (${reason})" > "${res_file}"
         return
     fi
+    # A broken per-target override (stale, a non-canonical or default
+    # triple, a kind that takes no target) FAILs the test on every run,
+    # whatever TARGET is (tests/lib/target.sh).
+    local problems
+    problems="$(target_override_problems "${in_file}" "${kind}")"
+    if [[ -n "${problems}" ]]; then
+        { echo "FAIL ${rel}"; echo "${problems}"; } > "${res_file}"
+        return
+    fi
     if [[ "${kind}" == "tree_interp" || "${kind}" == "multi_input" \
           || "${kind}" == "program" || "${kind}" == "build" \
           || "${kind}" == "driver" ]]; then
@@ -292,10 +315,15 @@ run_one() {
 # xargs invokes `bash -c '...'` per item; the worker helpers and the
 # few env-vars they reference cross the process boundary via `export`.
 export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
-          binary_for read_extra_args run_with_timeout
+          binary_for read_extra_args run_with_timeout target_canonical \
+          kind_takes_target target_flag_for target_file_for \
+          target_override_problems target_override_marker
 export CPPLET PROBE UNIT_DIR RESULTS_DIR TIMEOUT
 
-find "${UNIT_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \
+# A suite root holds kind directories; a kind directory holds the tests.
+depth=2
+if compgen -G "${UNIT_DIR}/*.in" > /dev/null; then depth=1; fi
+find "${UNIT_DIR}" -mindepth "${depth}" -maxdepth "${depth}" -name '*.in' -print0 \
     | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}
 
 # Stitch results back in deterministic order — filenames in RESULTS_DIR
@@ -308,13 +336,16 @@ fi
 passed=0
 failed=0
 skipped=0
+overridden=0
 for f in "${RESULTS_DIR}"/*; do
     [[ -f "${f}" ]] || continue
-    case "$(head -n 1 "${f}")" in
+    first="$(head -n 1 "${f}")"
+    case "${first}" in
         PASS\ *) passed=$((passed + 1)) ;;
         SKIP\ *) skipped=$((skipped + 1)) ;;
         FAIL\ *) failed=$((failed + 1)) ;;
     esac
+    [[ "${first}" == *" override]" ]] && overridden=$((overridden + 1))
 done
 
 # Skips are reported on their own line rather than folded into `passed`
@@ -326,5 +357,8 @@ if [[ ${skipped} -gt 0 ]]; then
     echo "passed: ${passed}, failed: ${failed}, skipped: ${skipped}"
 else
     echo "passed: ${passed}, failed: ${failed}"
+fi
+if [[ -n "${TARGET_CANON}" ]]; then
+    echo "target ${TARGET_CANON}: ${overridden} passed against a per-target override"
 fi
 [[ ${failed} -eq 0 ]]

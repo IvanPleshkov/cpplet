@@ -1,0 +1,2 @@
+--execute
+tests/harness-fixtures/driver/no_target.in
