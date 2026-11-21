@@ -55,6 +55,19 @@ NodePtr infer_type(const Node& expr,
 // Also used to type a lambda's captured `this` before body rewriting.
 NodePtr infer_this_type(const Node& source, const Scope* scope);
 
+// #2509 — what `!x` is, when no user `operator!` is pinned on it: the
+// built-in (`bool`), provably ill-formed (a scoped enumeration, a class
+// with no conversion function — and no `operator!` that could take
+// either), or undecided. `t` is the operand's inferred type (null:
+// Undecided); `operand` the operand expression, `loc_src` the `!` node.
+// deduce.cpp has the rules; infer_type and the expression-SFINAE oracle
+// (constraint.cpp) both ask it.
+enum class LogicalNotVerdict { Builtin, IllFormed, Undecided };
+LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
+                                      const Node& loc_src, SymbolTable& st,
+                                      const Scope* scope,
+                                      const InstanceRegistry* registry);
+
 // The type of a `[*this]` capture's closure member ([expr.prim.lambda.
 // capture]/10: the type of `*this`): `object` (the class, as the caller
 // spells it) made `const` when `infer_this_type(source, scope)` — the

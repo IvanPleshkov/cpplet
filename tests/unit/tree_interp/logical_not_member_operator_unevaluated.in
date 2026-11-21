@@ -1,0 +1,24 @@
+// #2509 — a MEMBER `operator!` decides `!x` even where nothing pins it: in
+// a default template argument's `decltype`, the `!` predicate must not
+// read a class that declares `operator!` as the built-in (`bool`, or —
+// with no conversion function — ill-formed, which would prune the
+// candidate). No non-member `operator!` is visible here: with one, the
+// member is not resolved at all (#2522). Returns 42; 50+ names the check.
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+struct M { int operator!() const { return 6; } };            // no conversion
+struct MC { int operator!() const { return 5; } operator int() const { return 0; } };
+struct Base { int operator!() const { return 4; } };
+struct D : Base {};                                          // inherited
+template <class T, class R = decltype(!T{})> R nd(T t) { return !t; }
+template <class T, class = decltype(!T{})> int k(int) { return 1; }
+template <class T> int k(long) { return 2; }
+int main() {
+    static_assert(same<decltype(nd(M{})), int>::v);
+    static_assert(same<decltype(nd(MC{})), int>::v);
+    if (nd(M{}) != 6 || nd(MC{}) != 5) return 50;
+    if (k<M>(0) != 1) return 51;     // viable through the member, not pruned
+    if (k<MC>(0) != 1) return 52;
+    if (k<D>(0) != 1 || nd(D{}) != 4) return 53;
+    return 42;
+}

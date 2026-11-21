@@ -1116,7 +1116,7 @@ ConstraintResult eval_requires_expr(const Node& re,
         // comparisons have rewritten candidates and assignment is
         // always available for a class; shifts are left out with them
         // (`os << x` streams are the classic ADL case).
-        // #2509 — `!e` / `-e` / `~e` / `+e` over a SCOPED enumeration:
+        // #2509 — `-e` / `~e` / `+e` over a SCOPED enumeration:
         // it has no contextual conversion to `bool` ([conv.bool]) and no
         // integral promotion ([conv.prom]/4 covers unscoped ones only), so
         // no built-in `!` / `-` / `~` / `+` takes it ([expr.unary.op]/7-10)
@@ -1126,10 +1126,20 @@ ConstraintResult eval_requires_expr(const Node& re,
         // scope chain (ADL's namespace) keeps the permissive default unless
         // its first parameter provably cannot bind the enumeration (a
         // builtin, a pointer, ANOTHER enumeration).
+        // `!` asks the ONE `!` predicate (deduce.h `logical_not_verdict`):
+        // it also proves a class with no conversion function ill-formed.
+        if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
+            && e.children[0] && e.punct_id == PunctuatorId::LogicalNot
+            && !e.resolved_decl) {
+            NodePtr ot = infer_type(*e.children[0], st, eval_scope);
+            if (ot && logical_not_verdict(ot.get(), *e.children[0], e, st,
+                                          eval_scope, nullptr)
+                          == LogicalNotVerdict::IllFormed)
+                return false;
+        }
         if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
             && e.children[0]
-            && (e.punct_id == PunctuatorId::LogicalNot
-                || e.punct_id == PunctuatorId::Minus
+            && (e.punct_id == PunctuatorId::Minus
                 || e.punct_id == PunctuatorId::Tilde
                 || e.punct_id == PunctuatorId::Plus)) {
             NodePtr ot = infer_type(*e.children[0], st, eval_scope);

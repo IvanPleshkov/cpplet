@@ -3507,53 +3507,67 @@ static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
     return false;
 }
 
-// #2509 — is `!x` provably the BUILT-IN `!` ([expr.unary.op]/9: the
-// operand contextually converted to `bool`), so its type is `bool`?
+// #2509 — the ONE answer to "what is `!x`?" ([expr.unary.op]/9: the
+// built-in `!` contextually converts its operand to `bool`; [over.match.
+// oper]/1: a user `operator!` is a candidate only for a class or
+// enumeration operand). Asked by infer_type (`Builtin` => the type is
+// `bool`) and by the expression-SFINAE oracle (`IllFormed` => a
+// substitution failure); a user `operator!` the resolver already pinned on
+// the node is answered by its return type before either asks.
 //   - an arithmetic (incl. `bool`, `__int128`, floating), pointer, pointer
-//     to member, array or function operand: yes (no `operator!` can take
-//     one, [over.match.oper]/1);
-//   - an UNSCOPED enumeration: yes, unless a non-member `operator!` that
-//     could take it is visible; a SCOPED one has no contextual conversion
-//     ([conv.bool]), so `!e` is ill-formed and stays untyped (SFINAE
-//     prunes `decltype(!T{})`);
-//   - a class: yes when neither it nor a base declares `operator!`, no
-//     visible non-member `operator!` could take it, and it (or a base)
-//     has a conversion function — the one the contextual conversion uses.
-//     A class with no conversion function is ill-formed under `!`.
-// `t` is the operand's inferred type; anything this cannot prove answers
-// false (undecided), never a guess.
-static bool bang_is_builtin(const NodePtr& t, const Node& operand,
-                            const Node& loc_src, SymbolTable& st,
-                            const Scope* scope,
-                            const InstanceRegistry* registry) {
-    if (!t) return false;
+//     to member, array or function operand: Builtin;
+//   - an UNSCOPED enumeration: Builtin, unless a non-member `operator!`
+//     that could take it is visible (Undecided);
+//   - a SCOPED enumeration has no contextual conversion ([conv.bool]):
+//     IllFormed, unless such an `operator!` is visible (Undecided);
+//   - a class: Undecided when it or a base declares `operator!` (a member
+//     or a hidden friend) or a visible non-member one could take it;
+//     otherwise Builtin when it (or a base) has a conversion function —
+//     the one the contextual conversion uses — and IllFormed when it has
+//     none.
+// `t` is the operand's inferred type; anything this cannot prove is
+// Undecided, never a guess.
+LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
+                                      const Node& loc_src, SymbolTable& st,
+                                      const Scope* scope,
+                                      const InstanceRegistry* registry) {
+    using V = LogicalNotVerdict;
+    if (!t) return V::Undecided;
     const target::TargetInfo& ti = st.target_info();
     NodePtr a = deep_copy(*t);
     peel_arith_operand_type(a, loc_src, ti);
-    if (a && arith_operand_kind(*a, ti)) return true;
-    const Node* v = t.get();
+    if (a && arith_operand_kind(*a, ti)) return V::Builtin;
+    const Node* v = t;
     while (v && (v->kind == NodeKind::ReferenceType
                  || v->kind == NodeKind::QualifiedType)) {
-        if (v->children.empty() || !v->children[0]) return false;
+        if (v->children.empty() || !v->children[0]) return V::Undecided;
         v = v->children[0].get();
     }
-    if (!v) return false;
+    if (!v) return V::Undecided;
     if (v->kind == NodeKind::PointerType
         || v->kind == NodeKind::MemberPointerType
         || v->kind == NodeKind::ArrayType
         || v->kind == NodeKind::FunctionType)
-        return true;
-    // Could a visible non-member `operator!` take an operand of `target`?
-    // One whose first parameter names no type this can resolve (a template
-    // parameter, an unresolved name) might take anything: yes.
+        return V::Builtin;
+    // Could a non-member `operator!` take an operand of `target`? Looked
+    // up from the use site and from the namespace that declares `target`
+    // (where ADL finds one). One whose first parameter names no type this
+    // can resolve (a template parameter, an unresolved name) might take
+    // anything: yes.
     auto free_bang_could_take = [&](const Declaration* target) -> bool {
-        LookupRequest req;
-        req.path = {std::string_view("operator!")};
-        req.from_scope = const_cast<Scope*>(scope);
-        req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st, req);
-        if (!res.found_any()) return false;
-        for (const Declaration* d : res.candidates) {
+        std::vector<const Declaration*> found;
+        const Scope* const froms[2] = {scope, target ? target->owning_scope : nullptr};
+        for (const Scope* from : froms) {
+            if (!from) continue;
+            LookupRequest req;
+            req.path = {std::string_view("operator!")};
+            req.from_scope = const_cast<Scope*>(from);
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (!res.found_any()) continue;
+            for (const Declaration* d : res.candidates) found.push_back(d);
+        }
+        for (const Declaration* d : found) {
             if (!d || d->kind != DeclKind::Function) continue;
             if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class)
                 continue;   // a member: the class walk answers it
@@ -3650,13 +3664,13 @@ static bool bang_is_builtin(const NodePtr& t, const Node& operand,
         && operand.resolved_decl->enum_decl_node->kind == NodeKind::EnumDecl)
         enum_node = operand.resolved_decl->enum_decl_node;
     if (enum_node) {
-        if (enum_node->keyword_id == KeywordId::Class
-            || enum_node->keyword_id == KeywordId::Struct)
-            return false;
-        return !free_bang_could_take(ed);
+        if (free_bang_could_take(ed)) return V::Undecided;
+        return enum_node->keyword_id == KeywordId::Class
+                       || enum_node->keyword_id == KeywordId::Struct
+                   ? V::IllFormed : V::Builtin;
     }
     const Declaration* cls = resolve_class_decl_for_type(v, st, scope, registry);
-    if (!cls) return false;
+    if (!cls) return V::Undecided;
     bool has_conversion = false;
     std::vector<const Declaration*> work{cls};
     std::vector<const Declaration*> seen;
@@ -3665,25 +3679,26 @@ static bool bang_is_builtin(const NodePtr& t, const Node& operand,
         work.pop_back();
         if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
         seen.push_back(c);
-        if (seen.size() > 64) return false;
-        if (!c->introduced_scope) return false;   // an incomplete base
+        if (seen.size() > 64) return V::Undecided;
+        if (!c->introduced_scope || c->is_template)
+            return V::Undecided;   // an incomplete or uninstantiated base
         for (const auto& [name, decls] : c->introduced_scope->by_name) {
             (void)decls;
-            if (name == "operator!") return false;
+            if (name == "operator!") return V::Undecided;
             if (name.size() > 9 && name.substr(0, 9) == "operator "
                 && name.substr(9, 3) != "new" && name.substr(9, 6) != "delete"
                 && name[9] != '"')
                 has_conversion = true;
         }
         for (const Declaration* f : c->hidden_friends)
-            if (f && f->name == "operator!") return false;
+            if (f && f->name == "operator!") return V::Undecided;
         for (const Declaration* b : c->bases) {
-            if (!b || !b->introduced_scope) return false;
+            if (!b || !b->introduced_scope) return V::Undecided;
             work.push_back(b);
         }
     }
-    if (!has_conversion) return false;
-    return !free_bang_could_take(cls);
+    if (free_bang_could_take(cls)) return V::Undecided;
+    return has_conversion ? V::Builtin : V::IllFormed;
 }
 
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
@@ -5515,12 +5530,13 @@ NodePtr infer_type(const Node& expr,
                 // the promoted operand type (the ladder below answered `int`
                 // for `!b`, so `f(bool)` / `f(float)` tied and the first
                 // candidate won). A user `operator!` pinned on this node was
-                // answered above; `bang_is_builtin` answers whether the
+                // answered above; `logical_not_verdict` answers whether the
                 // built-in is provably the one, and otherwise `!` stays
                 // undecided — never typed as its operand.
                 if (expr.punct_id == PunctuatorId::LogicalNot) {
-                    if (bang_is_builtin(o, *expr.children[0], expr, st, scope,
-                                        registry))
+                    if (logical_not_verdict(o.get(), *expr.children[0], expr,
+                                            st, scope, registry)
+                        == LogicalNotVerdict::Builtin)
                         return make_builtin(KeywordId::Bool, expr);
                     return nullptr;
                 }

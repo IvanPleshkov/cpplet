@@ -34,6 +34,14 @@ int f(int) { return 2; }
 template <class T> int t1(T x) { return f(!x); }
 template <class T, class = decltype(!T{})> int k(int) { return 1; }
 template <class T> int k(long) { return 2; }
+// Unevaluated: nothing pins a user `operator!` inside these decltypes, so
+// the type comes from the `!` predicate alone.
+template <class T> auto neg(T t) -> decltype(!t) { return !t; }
+template <class T, class R = decltype(!T{})> R nd(T t) { return !t; }
+template <class T, class = decltype(-T{})> int mi(int) { return 1; }
+template <class T> int mi(long) { return 2; }
+struct N { int v = 0; };                 // no conversion: `!N{}` is ill-formed
+struct M { int operator!() const { return 6; } operator int() const { return 0; } };
 
 int main() {
     int i = 4;
@@ -82,5 +90,17 @@ int main() {
     if (!e2 != 7 || f(!e2) != 2) return 72;
     R rr;
     if (!rr != 9 || f(!rr) != 2) return 73;
+    if (k<N>(0) != 2) return 74;           // no conversion: pruned
+    static_assert(same<decltype(neg(M{})), int>::v);
+    static_assert(same<decltype(neg(e2)), int>::v);
+    static_assert(same<decltype(neg(rr)), int>::v);
+    static_assert(same<decltype(neg(q)), bool>::v);
+    if (neg(M{}) != 6 || neg(e2) != 7 || neg(rr) != 9) return 75;
+    static_assert(same<decltype(nd(e2)), int>::v);
+    static_assert(same<decltype(nd(e)), bool>::v);
+    if (nd(e2) != 7 || nd(e) != false) return 76;
+    static_assert(same<decltype(nd(rr)), int>::v);
+    if (nd(rr) != 9) return 77;
+    if (mi<int>(0) != 1 || mi<SE>(0) != 2) return 78;   // `-` of a scoped enum
     return 42;
 }
