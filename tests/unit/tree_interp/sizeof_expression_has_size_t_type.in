@@ -20,7 +20,11 @@
 #include <type_traits>
 #include <vector>
 
+#if defined(__i386__)  // #2300 T7e stage 4: size_t is `unsigned int` on i386
+template <class T> bool is_ul(T) { return std::is_same_v<T, unsigned int>; }
+#else
 template <class T> bool is_ul(T) { return std::is_same_v<T, unsigned long>; }
+#endif
 using D = decltype(sizeof(0));
 using E = decltype(sizeof(int));
 

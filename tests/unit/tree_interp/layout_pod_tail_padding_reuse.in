@@ -10,6 +10,14 @@
 // decision 3; clang reads "user-provided" there). Base `{ double d; char
 // c; … }` has data size 9 / size 16, so `X<B> : B { char e; }` is 16
 // with reuse, 24 without.
+// #2300 T7e stage 4 — `double` is 4-aligned in a class on i386 (SysV i386 psABI); where g++ and clang differ the row is g++'s, as on x86_64.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 template <class T> struct X : T { char e; };
 struct NT { NT() {} };
 struct NA { int x; NA& operator=(const NA&) { return *this; } };
@@ -47,35 +55,35 @@ template <class T> struct TP { double d; char c; T t; };
 struct E {};
 struct NUA { [[no_unique_address]] E n; int i; };                    // empty member: no storage
 int main() {
-    if (sizeof(X<B01>) != 24) return 50;
-    if (sizeof(X<B02>) != 16) return 51;
-    if (sizeof(X<B03>) != 16) return 52;
-    if (sizeof(X<B05>) != 16) return 53;
-    if (sizeof(X<B06>) != 24) return 54;
-    if (sizeof(X<B07>) != 16) return 55;
-    if (sizeof(X<B08>) != 16) return 56;
-    if (sizeof(X<B10>) != 24) return 57;
-    if (sizeof(X<B11>) != 24) return 58;
-    if (sizeof(X<B12>) != 16) return 59;
-    if (sizeof(X<B13>) != 16) return 60;
-    if (sizeof(X<B15>) != 16) return 61;
-    if (sizeof(X<B26>) != 24) return 62;
-    if (sizeof(X<B27>) != 24) return 63;
-    if (sizeof(X<B32>) != 16) return 64;
-    if (sizeof(X<B34>) != 16) return 65;
-    if (sizeof(X<B36>) != 16) return 66;
-    if (sizeof(X<B38>) != 24) return 67;
+    if (sizeof(X<B01>) != ABI(24, 16)) return 50;
+    if (sizeof(X<B02>) != ABI(16, 12)) return 51;
+    if (sizeof(X<B03>) != ABI(16, 12)) return 52;
+    if (sizeof(X<B05>) != ABI(16, 12)) return 53;
+    if (sizeof(X<B06>) != ABI(24, 16)) return 54;
+    if (sizeof(X<B07>) != ABI(16, 12)) return 55;
+    if (sizeof(X<B08>) != ABI(16, 12)) return 56;
+    if (sizeof(X<B10>) != ABI(24, 16)) return 57;
+    if (sizeof(X<B11>) != ABI(24, 16)) return 58;
+    if (sizeof(X<B12>) != ABI(16, 12)) return 59;
+    if (sizeof(X<B13>) != ABI(16, 12)) return 60;
+    if (sizeof(X<B15>) != ABI(16, 12)) return 61;
+    if (sizeof(X<B26>) != ABI(24, 16)) return 62;
+    if (sizeof(X<B27>) != ABI(24, 16)) return 63;
+    if (sizeof(X<B32>) != ABI(16, 12)) return 64;
+    if (sizeof(X<B34>) != ABI(16, 12)) return 65;
+    if (sizeof(X<B36>) != ABI(16, 12)) return 66;
+    if (sizeof(X<B38>) != ABI(24, 16)) return 67;
     if (sizeof(X<C01>) != 16) return 68;
     if (sizeof(X<C02>) != 16) return 69;
-    if (sizeof(X<C05>) != 24) return 70;
-    if (sizeof(X<C07>) != 16) return 71;
-    if (sizeof(X<C10>) != 16) return 72;
-    if (sizeof(X<C11>) != 16) return 73;
-    if (sizeof(X<C12>) != 16) return 74;
-    if (sizeof(X<C13>) != 16) return 75;
-    if (sizeof(X<TB<int>>) != 16) return 76;
-    if (sizeof(X<TP<NT>>) != 16) return 77;
-    if (sizeof(X<TP<int>>) != 24) return 78;
+    if (sizeof(X<C05>) != ABI(24, 20)) return 70;
+    if (sizeof(X<C07>) != ABI(16, 12)) return 71;
+    if (sizeof(X<C10>) != ABI(16, 12)) return 72;
+    if (sizeof(X<C11>) != ABI(16, 12)) return 73;
+    if (sizeof(X<C12>) != ABI(16, 12)) return 74;
+    if (sizeof(X<C13>) != ABI(16, 12)) return 75;
+    if (sizeof(X<TB<int>>) != ABI(16, 12)) return 76;
+    if (sizeof(X<TP<NT>>) != ABI(16, 12)) return 77;
+    if (sizeof(X<TP<int>>) != ABI(24, 20)) return 78;
     // The reused padding is real storage: `e` sits right after the
     // base's data, and the base's own bytes are untouched by it.
     X<B07> x;

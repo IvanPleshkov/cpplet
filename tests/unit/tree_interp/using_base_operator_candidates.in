@@ -1,12 +1,25 @@
 // #2133 — using-declared base operators join the derived class's member
 // candidate set ([namespace.udecl]/15, [over.match.oper]/3.1).
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 struct P {
   int operator[](int) const { return 1; }
   int operator()(int) const { return 2; }
   int operator+(int) const { return 3; }
   bool operator==(int) const { return true; }
   int operator-() const { return 5; }
-  int operator[](long) const { return 6; }   // hidden in H
+  int operator[](WIDE) const { return 6; }   // hidden in H
 };
 template<class T> struct TB {
   int operator[](int) const { return 11; }
@@ -14,7 +27,7 @@ template<class T> struct TB {
   int operator+(int) const { return 13; }
   bool operator==(int) const { return true; }
   int operator-() const { return 15; }
-  int operator[](long) const { return 16; }  // hidden in TH
+  int operator[](WIDE) const { return 16; }  // hidden in TH
 };
 struct DP : P {
   using P::operator[]; using P::operator(); using P::operator+;
@@ -42,11 +55,11 @@ struct DE : TB<int> {
 // Same-signature derived member hides the using-introduced one.
 struct H : P {
   using P::operator[];
-  int operator[](long) const { return 66; }
+  int operator[](WIDE) const { return 66; }
 };
 template<class T> struct TH : TB<T> {
   using TB<T>::operator[];
-  int operator[](long) const { return 76; }
+  int operator[](WIDE) const { return 76; }
 };
 // The template is a base TWICE: the instance the using-declaration's
 // qualifier names is the one whose members join, never the first
@@ -94,8 +107,8 @@ template<class T> struct C1 : W<char>, M<T> {
 template<class T> struct C2 : W<char>, M<T> {   // no own operator
   using M<T>::operator[]; using M<T>::f;
 };
-struct C3 : W<char>, M<long> {
-  using M<long>::operator[];
+struct C3 : W<char>, M<WIDE> {
+  using M<WIDE>::operator[];
   int operator[](char) const { return 99; }
 };
 // #2133 one level deeper: the receiver declares nothing, its base's
@@ -108,16 +121,16 @@ template<class T> struct Q {
   int f(int) const { return int(sizeof(T)); }
   int operator[](int) const { return int(sizeof(T)); }
 };
-struct QA : Q<char>, Q<long> {
+struct QA : Q<char>, Q<WIDE> {
   using First = Q<char>; using First::f; using First::operator[];
   int f(double) const { return 92; } int operator[](double) const { return 93; }
 };
-struct QB : Q<long>, Q<char> {   // the other base order
+struct QB : Q<WIDE>, Q<char> {   // the other base order
   using First = Q<char>; using First::f; using First::operator[];
   int f(double) const { return 92; } int operator[](double) const { return 93; }
 };
-struct QC : Q<char>, Q<long> {
-  typedef Q<long> Second; using Second::f; using Second::operator[];
+struct QC : Q<char>, Q<WIDE> {
+  typedef Q<WIDE> Second; using Second::f; using Second::operator[];
   int f(double) const { return 92; } int operator[](double) const { return 93; }
 };
 template<class T> struct QT : Q<char>, Q<T> {
@@ -153,12 +166,12 @@ int main() {
   if (e + 1 != 13) return 72;
   if (e + 1.5 != 53) return 73;
   H h;
-  if (h[1L] != 66) return 74;
+  if (h[WL(1)] != 66) return 74;
   if (h[1] != 1) return 75;
   TH<int> th;
-  if (th[1L] != 76) return 76;
+  if (th[WL(1)] != 76) return 76;
   if (th[1] != 11) return 77;
-  W2<long> w2;
+  W2<WIDE> w2;
   if (w2[1] != 8) return 78;
   if (w2[1.5] != 91) return 79;
   if (w2.f(1) != 8) return 80;
@@ -174,12 +187,12 @@ int main() {
   XT<double> xt;
   if (xt[1.5] != 8) return 88;
   if (xt['c'] != 1) return 89;
-  C1<long> c1;
+  C1<WIDE> c1;
   if (c1[1] != 8) return 90;
   if (c1[1.5] != 77) return 91;
   if (c1['c'] != 99) return 92;
   if (c1.f(1) != 8) return 93;
-  C2<long> c2;
+  C2<WIDE> c2;
   if (c2[1] != 8) return 94;
   if (c2[1.5] != 77) return 95;
   if (c2.f(1) != 8) return 96;
@@ -208,7 +221,7 @@ int main() {
   if (qc.f(1) != 8) return 113;
   if (qc[1] != 8) return 114;
   if (qc[1.5] != 93) return 115;
-  QT<long> qt;
+  QT<WIDE> qt;
   if (qt.f(1) != 1) return 116;
   if (qt[1] != 1) return 117;
   if (qt[1.5] != 91) return 118;

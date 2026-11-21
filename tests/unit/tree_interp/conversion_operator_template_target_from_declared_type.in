@@ -10,6 +10,14 @@
 // destination is no candidate for another (`long a = s; unsigned long b
 // = s;` ran `operator T<long>` for `b`); a concrete operator wins only
 // when it yields the destination EXACTLY ([over.match.best]/2.2, /2.4).
+// #2300 T7e stage 4 — `long` is 4 bytes on i386 (Z's value is sizeof(T) * 10 + signed).
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 struct S {
   template<class T> operator T() const {
     if constexpr (__is_same(T, bool)) return T(1);
@@ -86,7 +94,7 @@ int main() {
   if ((long long)s != 16) return 74;                     // C-style cast
   Z z;
   long za = z; unsigned long zb = z;
-  if (za != 81 || zb != 80) return 75;
+  if (za != ABI(81, 41) || zb != ABI(80, 40)) return 75;
   int zc = z; unsigned zd = z;
   if (zc != 41 || zd != 40) return 76;
   C c;

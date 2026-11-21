@@ -19,6 +19,14 @@
 // answering for `size_t` operands it must answer the RIGHT type, and
 // it used to drop the unsigned bit (`unsigned long + int` came back
 // as plain `long`).
+// #2300 T7e stage 4 — on i386 `size_t` is `unsigned int` (check 5 reaches the primary), and `long` cannot represent every `unsigned int` value, so `unsigned + long` is `unsigned long` there ([expr.arith.conv]/1.5.5).
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 
 using my_size_t = decltype(sizeof(0));
 
@@ -66,7 +74,7 @@ int main() {
     if (moved.v != 2) return 53;
 
     // 5. `size_t + int` is `size_t` ([expr.arith.conv]/1.5).
-    if (which(i + 1) != 2) return 54;
+    if (which(i + 1) != ABI(2, 1)) return 54;
     // 6. the same for a plainly-spelled `unsigned long`.
     unsigned long u = 0;
     if (which(u + 1) != 2) return 55;
@@ -74,7 +82,7 @@ int main() {
     //    `unsigned int` value, so only an operand at the winning rank
     //    may contribute the unsigned bit.
     unsigned int w = 0;
-    if (which(w + 1L) != 3) return 56;
+    if (which(w + 1L) != ABI(3, 2)) return 56;
 
     return 42;
 }

@@ -1,4 +1,17 @@
 // Regression: 2151
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<class T> T&& dv();
 template<class T> struct ti { using type = T; };
 template<class D> auto test(D (&&)[1]) -> ti<D>;
@@ -7,8 +20,8 @@ template<class... > using void_t = void;
 template<class D, class S, class = void> struct ok2 { static constexpr int value = 0; };
 template<class D, class S> struct ok2<D, S, void_t<chk<D, S>>> { static constexpr int value = 1; };
 int main() {
-    if (ok2<long, int>::value != 1) return 50;
-    if (ok2<int, long>::value != 0) return 51;
+    if (ok2<WIDE, int>::value != 1) return 50;
+    if (ok2<int, WIDE>::value != 0) return 51;
     if (ok2<int, double>::value != 0) return 52;
     if (ok2<double, float>::value != 1) return 53;
     if (ok2<bool, const char*>::value != 0) return 54;

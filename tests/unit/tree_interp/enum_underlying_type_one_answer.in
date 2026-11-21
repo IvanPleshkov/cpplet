@@ -8,6 +8,14 @@
 // unsigned / long that holds every enumerator value; `: char` / `: bool` /
 // `: short` promote to int; an unnamed `enum : u64 {…}` is not a type named
 // `u64` (the parser's EnumDecl now marks its enum-base, ast.h).
+// #2300 T7e stage 4 — `long` / `unsigned long` / `size_t` are 4 bytes on i386, and a wide enumerator's type is `long long` (so `pick` gets that overload there; without it the call is ambiguous).
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 namespace my { typedef unsigned long uint64_t; }
 typedef decltype(sizeof(0)) size_t;
 using u64 = unsigned long long;
@@ -31,6 +39,9 @@ int pick(long) { return 2; }
 int pick(unsigned) { return 3; }
 int pick(unsigned long) { return 4; }
 int pick(unsigned long long) { return 5; }
+#if defined(__i386__)
+int pick(long long) { return 6; }
+#endif
 template <class T> int tk(T) { return sizeof(T); }
 auto g1() { return X64 + 1; }
 auto g2() { return BIG + 1; }
@@ -38,13 +49,13 @@ int main() {
   if (sizeof(X64 + 1) != 8) return 50;                 // 50: alias base promotes as u64
   if (tk(X64 * 2) != 8) return 51;                     // 51: template sizeof(T)
   if (sizeof(A64) != 8) return 52;                     // 52: IR storage via alias
-  if (sizeof(XU + 1) != 8) return 53;                  // 53: my::uint64_t base
-  if (sizeof(XS + 1) != 8) return 54;                  // 54: size_t base
+  if (sizeof(XU + 1) != ABI(8, 4)) return 53;               // 53: my::uint64_t base
+  if (sizeof(XS + 1) != ABI(8, 4)) return 54;               // 54: size_t base
   if (sizeof(XC + 1) != sizeof(int)) return 55;        // 55: char base -> int
   if (sizeof(XB1 + 1) != sizeof(int)) return 56;       // 56: bool base -> int
   if (sizeof(XSh + 1) != sizeof(int)) return 57;       // 57: short base -> int
-  if (pick(BIG + 1) != 2) return 58;                   // 58: wide enum -> long
-  if (pick(NA + 1) != 2) return 59;                    // 59: negative wide -> long
+  if (pick(BIG + 1) != ABI(2, 6)) return 58;                // 58: wide enum -> long
+  if (pick(NA + 1) != ABI(2, 6)) return 59;                 // 59: negative wide -> long
   if (pick(UI + 0) != 3) return 60;                    // 60: fits unsigned -> unsigned
   if (sizeof(Big) != 8) return 61;                     // 61: wide enum storage
   if (sizeof(UInt) != 4) return 62;                    // 62: unsigned storage

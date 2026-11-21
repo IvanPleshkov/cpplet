@@ -13,6 +13,14 @@
 // pointer.
 //
 // Each numbered `return` marks the assert that failed.
+// #2300 T7e stage 4 — a closure capturing `this` holds a 4-byte pointer on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 
 struct Box {
     int v = 2;
@@ -105,7 +113,7 @@ int main() {
     if (b.shadow_outer_local() != 102) return 4;
     if (b.shadow_body_local() != 90) return 5;
     if (b.empty_closure_size() != 1) return 6;
-    if (b.this_closure_size() != 8) return 7;
-    if (b.nested_closure_size() != 8) return 8;
+    if (b.this_closure_size() != ABI(8, 4)) return 7;
+    if (b.nested_closure_size() != ABI(8, 4)) return 8;
     return 0;
 }

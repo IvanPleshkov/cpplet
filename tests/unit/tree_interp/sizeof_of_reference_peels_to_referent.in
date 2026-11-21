@@ -39,6 +39,7 @@ int main() {
     t = t + by_ref_bytes(arr);         // 40  — array-reference param
     t = t + elem_count(arr);           // 43
     t = t + (int)sizeof(p);            // 51  — plain pointer, unchanged
+                                       // (4 on i386: its `.exit` override reads 67)
     t = t + size_of_type<int&>();      // 55  — reference as a template arg
     t = t + (int)sizeof(bound);        // 71  — 4 * sizeof(int&) == 16
     return t;

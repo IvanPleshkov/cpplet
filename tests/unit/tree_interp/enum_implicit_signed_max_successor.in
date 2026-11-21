@@ -1,3 +1,7 @@
 // #2318
 enum E { a = 0x7FFFFFFFFFFFFFFF, b };
+#if defined(__i386__)  // #2300 T7e stage 4: `unsigned long` is 32 bits on i386
+int main(){ return (unsigned long long)b == 0x8000000000000000ull ? 42 : 50; }
+#else
 int main(){ return (unsigned long)b == 0x8000000000000000ul ? 42 : 50; }
+#endif

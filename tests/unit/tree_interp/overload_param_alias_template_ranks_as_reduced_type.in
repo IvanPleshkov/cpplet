@@ -8,6 +8,19 @@
 // only through the alias tied, and the FIRST declared won — so
 // `funset<long, char, long>::fun(7L)` called `fun(nofun<0>)` (the libc++
 // FUN(T_i) selection of std::variant's converting constructor).
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<bool B, class T, class F> struct cond { using type = T; };
 template<class T, class F> struct cond<false, T, F> { using type = F; };
 template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
@@ -89,7 +102,7 @@ template<class S, class T0, class T1> struct funset_const {
 template<class T> using id_t = T;
 template<class T> struct ident {
     static int f(id_t<T>) { return 1; }
-    static int f(long) { return 2; }
+    static int f(WIDE) { return 2; }
 };
 
 // #2172 (round 2) — an UNDECIDED specialisation pick inside the alias
@@ -105,11 +118,11 @@ template<class T> struct sm : ic<bool, (sizeof(T) < 4)> {};
 template<class T> struct en { enum { value = sizeof(T) < 4 }; };
 template<class T> constexpr bool small_t() { return sizeof(T) < 4; }
 template<class S, class T>
-using pk_base_t = cond_t<sm<T>::value, long, nofun<1>>;
+using pk_base_t = cond_t<sm<T>::value, WIDE, nofun<1>>;
 template<class S, class T>
-using pk_enum_t = cond_t<en<T>::value, long, nofun<1>>;
+using pk_enum_t = cond_t<en<T>::value, WIDE, nofun<1>>;
 template<class S, class T>
-using pk_call_t = cond_t<small_t<T>(), long, nofun<1>>;
+using pk_call_t = cond_t<small_t<T>(), WIDE, nofun<1>>;
 template<class S, class T> struct undecided {
     static int f(int) { return 1; }
     static int f(pk_base_t<S, T>) { return 2; }
@@ -135,35 +148,35 @@ template<class T> struct by_qual {
 };
 
 int main() {
-    if (funset<long, char, long>::fun(7L) != 1) return 50;
-    if (funset<long, long, char>::fun(7L) != 0) return 51;
-    if (funset_rev<long, char, long>::fun(7L) != 1) return 52;
-    if (by_class<long>::f(3) != 1) return 53;
+    if (funset<WIDE, char, WIDE>::fun(WL(7)) != 1) return 50;
+    if (funset<WIDE, WIDE, char>::fun(WL(7)) != 0) return 51;
+    if (funset_rev<WIDE, char, WIDE>::fun(WL(7)) != 1) return 52;
+    if (by_class<WIDE>::f(3) != 1) return 53;
     if (by_class<char>::f(3) != 2) return 54;
     int i = 0;
     double d = 0;
-    if (by_ref<long>::f(i) != 1) return 55;
-    if (by_ref<long>::f(d) != 2) return 56;
+    if (by_ref<WIDE>::f(i) != 1) return 55;
+    if (by_ref<WIDE>::f(d) != 2) return 56;
     if (by_ref<char>::f(i) != 2) return 57;
-    if (by_ptr<long>::f(&d) != 2) return 58;
+    if (by_ptr<WIDE>::f(&d) != 2) return 58;
     if (by_ptr<char>::f(&i) != 2) return 59;
     X x;
     Y y;
-    if (by_cref<long>::f(y) != 2) return 60;
+    if (by_cref<WIDE>::f(y) != 2) return 60;
     if (by_cref<char>::f(x) != 2) return 61;
-    if (beside_plain<long, char>::fun(7L) != 1) return 62;
-    fs<long, 0, char, long, short> f;
-    if (f.fun(7L) != 1) return 63;
-    if (sfs<long, 0, char, long, short>::fun(7L) != 1) return 64;
+    if (beside_plain<WIDE, char>::fun(WL(7)) != 1) return 62;
+    fs<WIDE, 0, char, WIDE, short> f;
+    if (f.fun(WL(7)) != 1) return 63;
+    if (sfs<WIDE, 0, char, WIDE, short>::fun(WL(7)) != 1) return 64;
     if (ident<int>::f(3) != 1) return 65;
-    if (ident<int>::f(3L) != 2) return 66;
-    long lv = 3;
-    if (by_cv<long>::g(lv) != 4) return 67;
-    if (by_cv<long>::g(4L) != 3) return 68;
-    if (funset_const<long, char, long>::fun(7L) != 1) return 69;
-    if (undecided<long, long>::f(7L) != 1) return 70;
-    if (undecided<long, long>::g(7L) != 1) return 71;
-    if (undecided<long, long>::h(7L) != 1) return 72;
+    if (ident<int>::f(WL(3)) != 2) return 66;
+    WIDE lv = 3;
+    if (by_cv<WIDE>::g(lv) != 4) return 67;
+    if (by_cv<WIDE>::g(WL(4)) != 3) return 68;
+    if (funset_const<WIDE, char, WIDE>::fun(WL(7)) != 1) return 69;
+    if (undecided<WIDE, WIDE>::f(WL(7)) != 1) return 70;
+    if (undecided<WIDE, WIDE>::g(WL(7)) != 1) return 71;
+    if (undecided<WIDE, WIDE>::h(WL(7)) != 1) return 72;
     int iv = 1;
     if (qv(&iv) != 1) return 73;
     if (qv2(&iv) != 2) return 74;

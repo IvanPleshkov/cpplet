@@ -8,6 +8,14 @@
 // defaults to `alignof(max_align_t)`) as an untyped variable in STRICT
 // mode and an "internal: cell_proxy" error in a plain run; `Buf<sizeof(P)>`
 // as an untyped member. g++ / clang: 42. Checks 50-56; 42 = all passed.
+// #2300 T7e stage 4 — `double` is 4-aligned in a class on i386, so P is 12 bytes, 4-aligned there.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 #include <cstddef>
 #include <new>
 #include <type_traits>
@@ -19,12 +27,12 @@ template <std::size_t N = sizeof(P)> struct Def { unsigned char b[N]; };
 
 int main() {
     Buf<sizeof(P)> b;
-    b.b[15] = 3;
-    if (sizeof(b) != 16 || b.b[15] != 3) return 50;
+    b.b[ABI(15, 11)] = 3;
+    if (sizeof(b) != ABI(16, 12) || b.b[ABI(15, 11)] != 3) return 50;
     Al<alignof(P)> a;
-    if (alignof(decltype(a)) != 8 || sizeof(a) != 8) return 51;
+    if (alignof(decltype(a)) != ABI(8, 4) || sizeof(a) != ABI(8, 4)) return 51;
     Def<> d;
-    if (sizeof(d) != 16) return 52;
+    if (sizeof(d) != ABI(16, 12)) return 52;
     std::aligned_storage<16>::type buf;     // Align = alignof(max_align_t)
     if (alignof(decltype(buf)) != alignof(std::max_align_t)) return 53;
     void* vp = &buf;
@@ -32,9 +40,9 @@ int main() {
     if (p->i != 7 || static_cast<void*>(p) != vp) return 54;
     std::aligned_storage_t<sizeof(P), alignof(P)> st;
     P* q = ::new (static_cast<void*>(&st)) P{2.5, 9};
-    if (q->i != 9 || sizeof(st) != 16) return 55;
+    if (q->i != 9 || sizeof(st) != ABI(16, 12)) return 55;
     p->~P();
     q->~P();
-    if (sizeof(Buf<sizeof(P) + 1>) != 17) return 56;
+    if (sizeof(Buf<sizeof(P) + 1>) != ABI(17, 13)) return 56;
     return 42;
 }

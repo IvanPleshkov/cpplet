@@ -5,6 +5,19 @@
 // reducers refused the chain and the member lowered with NO return type
 // (a trap on the prefix, clang 42). `arr<void>` is the explicit
 // specialization std's add_rvalue_reference has. 42 = passed.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 namespace ns {
 template<class T> struct arr { using type = T&&; };
 template<> struct arr<void> { using type = void; };
@@ -15,7 +28,7 @@ inline constexpr Beg beg{};
 template<class T> using it_t = decltype(ns::beg(dv<T&>()));
 }
 struct V { int* p; };
-struct L { long* p; };
+struct L { WIDE* p; };
 template<class W> struct F2 {
   W* w;
   decltype(*ns::dv<ns::it_t<W>&>()) get() const { return *w->p; }
@@ -27,10 +40,10 @@ int main() {
   int s = g.get() + 1;
   g.get() = 5;
   if (s != 2 || x != 5) return 50;            // 50: int& member
-  long y = 2;
+  WIDE y = 2;
   L l{&y};
   F2<L> h{&l};
-  h.get() = 1L << 40;
-  if (y != (1L << 40)) return 51;             // 51: second instance, long&
+  h.get() = WL(1) << 40;
+  if (y != (WL(1) << 40)) return 51;             // 51: second instance, long&
   return 42;
 }

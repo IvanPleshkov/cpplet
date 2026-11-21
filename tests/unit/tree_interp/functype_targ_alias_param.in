@@ -3,6 +3,14 @@
 // CallExpr (a functional cast of `Sz` to `Nd`) and stayed one, so no
 // key, no instance and an untyped variable. [temp.arg]/3: with every
 // name a TYPE the type-id is the only reading.
+// #2300 T7e stage 4 — `size_t` (`q::sz`) is `unsigned int` on i386, not `unsigned long`: its spellings name ANOTHER instance there.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 template<class T> struct W { static int n; int x = 7; };
 template<class T> int W<T>::n = 0;
 struct Nd { int v; };
@@ -31,7 +39,7 @@ int main() {
     W<void(q::ul)>::n += 1;
     W<void(unsigned long)>::n += 1;
     W<void(q::sz)>::n += 1;
-    if (W<void(unsigned long)>::n != 4) return 51;
+    if (W<void(unsigned long)>::n != ABI(4, 3)) return 51;
     // The return position too.
     W<Sz(int)>::n += 5;
     if (W<unsigned long(int)>::n != 5) return 52;
@@ -49,7 +57,7 @@ int main() {
     W<Nd(Sz)>::n += 1;
     W<Nd(q::ul)>::n += 1;
     W<Nd(q::sz)>::n += 1;
-    if (W<Nd(Sz)>::n != 3) return 56;
+    if (W<Nd(Sz)>::n != ABI(3, 2)) return 56;
     // An alias NAME mixed with a type NODE the parser built (#1487 r2):
     // a pointer, a reference, a cv-qualified reference, a keyword type —
     // each spelled two ways, ONE instance each.
@@ -63,7 +71,7 @@ int main() {
     if (W<Nd(Sz, Sz*)>::n != 2) return 57;
     if (W<Nd(unsigned long, const unsigned long&)>::n != 1) return 58;
     if (W<Nd(const unsigned long&, q::ul)>::n != 1) return 59;
-    if (W<Nd(q::ul*, q::sz)>::n + W<Nd(q::sz, int)>::n + W<Nd(int, q::ul)>::n != 3)
+    if (W<Nd(q::ul*, q::sz)>::n + W<Nd(q::sz, int)>::n + W<Nd(int, q::ul)>::n != ABI(3, 1))
         return 60;
     // [dcl.fct]/4: `(void)` IS the empty parameter list — one type.
     W<Nd(void)>::n += 16;

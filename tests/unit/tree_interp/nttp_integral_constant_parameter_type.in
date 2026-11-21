@@ -2,12 +2,25 @@
 // ([temp.arg.nontype]/2 converts `v` to `T`); the variable-template
 // fold's `integral_constant` short cut copied `v` as written, so a
 // 64-bit `T` with an int-sized `v` wrapped at 32 bits.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 #include <type_traits>
-static_assert(std::integral_constant<long, 2147483647>::value + 1 > 0);
+static_assert(std::integral_constant<WIDE, 2147483647>::value + 1 > 0);
 enum {
-    r1 = (std::integral_constant<unsigned long, 1>::value + 0xFFFFFFFFu)
+    r1 = (std::integral_constant<unsigned WIDE, 1>::value + 0xFFFFFFFFu)
              > 0xFFFFFFFFu ? 1 : 0,
-    r2 = (std::integral_constant<long, 2147483647>::value + 1 > 0) ? 1 : 0,
+    r2 = (std::integral_constant<WIDE, 2147483647>::value + 1 > 0) ? 1 : 0,
 };
 int main() {
     if (r1 != 1) return 50;   // unsigned long + unsigned int

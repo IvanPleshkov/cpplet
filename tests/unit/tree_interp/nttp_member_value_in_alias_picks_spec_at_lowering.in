@@ -6,6 +6,19 @@
 // still-unevaluated `narrow<long, int>::value`, matched no value pattern
 // and took the PRIMARY. Each check is right on clang; the prefix fails
 // the first one (53 before this test numbered it 50).
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<bool B, class T, class F> struct cond { using type = T; };
 template<class T, class F> struct cond<false, T, F> { using type = F; };
 template<bool B, class T, class F> using cond_t = typename cond<B, T, F>::type;
@@ -38,7 +51,7 @@ template<class S, class T> int ctor(T t) { W<S, T> w(t); return w.r; }
 // an explicit full specialisation `K<0>` picked by a `bool` member (by
 // value: `false` IS `0`)
 template<int N> struct K { using t = char; };
-template<> struct K<0> { using t = long; };
+template<> struct K<0> { using t = WIDE; };
 template<class A, class B> using kt = typename K<narrow<A, B>::value>::t;
 template<class A, class B> int kf() { return sizeof(kt<A, B>); }
 template<class A, class B> struct KC { int g() { return sizeof(kt<A, B>); } };
@@ -47,7 +60,7 @@ template<class A, class B> struct KC { int g() { return sizeof(kt<A, B>); } };
 enum class E { a, b, c };
 template<class T> struct kind { static constexpr E value = sizeof(T) == 8 ? E::c : E::a; };
 template<E e> struct P { using t = char; };
-template<> struct P<E::c> { using t = long; };
+template<> struct P<E::c> { using t = WIDE; };
 template<class T> using pt = typename P<kind<T>::value>::t;
 template<class T> int ef() { return sizeof(pt<T>); }
 
@@ -60,7 +73,7 @@ template<class T> int tf() { return sizeof(bt<T>); }
 
 // a member read through another member
 template<int N> struct M { using t = char; };
-template<> struct M<1> { using t = long; };
+template<> struct M<1> { using t = WIDE; };
 template<class T> struct one { static constexpr int value = 1; };
 template<class T> struct via { static constexpr int value = one<T>::value; };
 template<class T> using mt = typename M<via<T>::value>::t;
@@ -71,14 +84,14 @@ namespace na { template<class T> struct tr { static constexpr bool value = true;
 namespace nb {
 template<class T> struct tr { static constexpr bool value = false; };
 template<bool B> struct Q { using t = char; };
-template<> struct Q<false> { using t = long; };
+template<> struct Q<false> { using t = WIDE; };
 template<class T> using qt = typename Q<tr<T>::value>::t;
 template<class T> int qf() { return sizeof(qt<T>); }
 }
 
 // controls: the PRIMARY is right
 template<int N> struct R { using t = char; };
-template<> struct R<5> { using t = long; };
+template<> struct R<5> { using t = WIDE; };
 template<class T> struct szof { static constexpr int value = sizeof(T); };
 template<class T> using rt = typename R<szof<T>::value>::t;
 template<class T> int rf() { return sizeof(rt<T>); }
@@ -93,7 +106,7 @@ template<class T> int rf() { return sizeof(rt<T>); }
 // right in all of them.
 namespace ra {
 template<bool B> struct K { using t = char; };
-template<> struct K<true> { using t = long; };
+template<> struct K<true> { using t = WIDE; };
 namespace a { template<class T> struct tr { static constexpr bool value = true; }; }
 template<class U> struct O { template<class T> struct tr { static constexpr bool value = false; }; };
 template<class U, class T> using kt = typename K<O<U>::template tr<T>::value>::t;
@@ -102,7 +115,7 @@ template<class U, class T> struct H { int g() { kt<U, T> x{}; return sizeof(x); 
 }
 namespace rg2 {
 template<bool B> struct K { using t = char; };
-template<> struct K<true> { using t = long; };
+template<> struct K<true> { using t = WIDE; };
 template<class U> struct O { template<class T> struct tr { static constexpr bool value = true; }; };
 template<> struct O<int> { template<class T> struct tr { static constexpr bool value = false; }; };
 template<class U, class T> using kt = typename K<O<U>::template tr<T>::value>::t;
@@ -110,7 +123,7 @@ template<class U, class T> int f() { return sizeof(kt<U, T>); }
 }
 namespace rg5 {
 template<bool B> struct K { using t = char; };
-template<> struct K<true> { using t = long; };
+template<> struct K<true> { using t = WIDE; };
 namespace a { template<class T> struct tr { static constexpr bool value = true; }; }
 template<class U> struct O { template<class T> struct tr { static constexpr bool value = false; }; };
 struct D : O<int> {};
@@ -125,7 +138,7 @@ template<class X, class T> int f() { return sizeof(kt<X, T>); }
 // every binary — a separate gap.)
 template<int N> struct DK { static int count; using t = char; };
 template<int N> int DK<N>::count = 0;
-template<> struct DK<0> { static int count; using t = long; };
+template<> struct DK<0> { static int count; using t = WIDE; };
 int DK<0>::count = 0;
 template<class A, class B> using dkt = DK<narrow<A, B>::value>;
 template<class A, class B> int dbump() { dkt<A, B>::count += 1; return sizeof(typename dkt<A, B>::t); }
@@ -135,50 +148,50 @@ namespace rch {
 template<int N> struct L { static constexpr int v = L<N - 1>::v; };
 template<> struct L<0> { static constexpr int v = 0; };
 template<int N> struct K { using t = char; };
-template<> struct K<0> { using t = long; };
+template<> struct K<0> { using t = WIDE; };
 template<class T> using kt = typename K<L<sizeof(T) + 92>::v>::t;
 template<class T> int f() { return sizeof(kt<T>); }
 }
 
 int main() {
-    if (f3<int, long>() != 8) return 50;
-    if (f3<long, int>() != 16) return 51;
-    if (loc<int, long>() != 8) return 52;
-    if (loc<long, int>() != 16) return 53;
-    if (sizeof(ret<int, long>()) != 8) return 54;
-    if (sizeof(ret<long, int>()) != 16) return 55;
-    H<int, long> h;
+    if (f3<int, WIDE>() != 8) return 50;
+    if (f3<WIDE, int>() != 16) return 51;
+    if (loc<int, WIDE>() != 8) return 52;
+    if (loc<WIDE, int>() != 16) return 53;
+    if (sizeof(ret<int, WIDE>()) != 8) return 54;
+    if (sizeof(ret<WIDE, int>()) != 16) return 55;
+    H<int, WIDE> h;
     if (h.sz() != 8) return 56;
-    if (H<int, long>::k != 8) return 57;
-    H<long, int> g;
+    if (H<int, WIDE>::k != 8) return 57;
+    H<WIDE, int> g;
     if (g.sz() != 16) return 58;
-    if (two<long, long>() != 8) return 59;
-    if (two<long, int>() != 16) return 60;
-    if (!is_t<int, long>()) return 61;
-    if (is_t<long, int>()) return 62;
-    if (ctor<int>(5L) != 1) return 63;
-    if (kf<long, int>() != 8) return 64;
-    if (kf<int, long>() != 1) return 65;
-    KC<long, int> kc;
+    if (two<WIDE, WIDE>() != 8) return 59;
+    if (two<WIDE, int>() != 16) return 60;
+    if (!is_t<int, WIDE>()) return 61;
+    if (is_t<WIDE, int>()) return 62;
+    if (ctor<int>(WL(5)) != 1) return 63;
+    if (kf<WIDE, int>() != 8) return 64;
+    if (kf<int, WIDE>() != 1) return 65;
+    KC<WIDE, int> kc;
     if (kc.g() != 8) return 66;
-    if (ef<long>() != 8) return 67;
+    if (ef<WIDE>() != 8) return 67;
     if (ef<int>() != 1) return 68;
-    if (tf<long>() != 8) return 69;
+    if (tf<WIDE>() != 8) return 69;
     if (tf<int>() != 1) return 70;
     if (vf<int>() != 8) return 71;
     if (nb::qf<int>() != 8) return 72;
     if (rf<int>() != 1) return 73;
     if (rf<char>() != 1) return 74;
-    if (sizeof(fp_t<int, 0, long>) != 8) return 75;
-    if (sizeof(fp_t<long, 0, int>) != 16) return 76;
+    if (sizeof(fp_t<int, 0, WIDE>) != 8) return 75;
+    if (sizeof(fp_t<WIDE, 0, int>) != 16) return 76;
     if (ra::f<int, int>() != 1) return 77;
-    ra::H<int, long> rh;
+    ra::H<int, WIDE> rh;
     if (rh.g() != 1) return 78;
     if (rg2::f<int, int>() != 1) return 79;
     if (rg5::f<rg5::D, int>() != 1) return 80;
-    if (rg5::f<rg5::O<long>, int>() != 1) return 81;
-    if (dbump<long, int>() != 8) return 82;
+    if (rg5::f<rg5::O<WIDE>, int>() != 1) return 81;
+    if (dbump<WIDE, int>() != 8) return 82;
     if (DK<0>::count != 1) return 83;
-    if (rch::f<long>() != 8) return 84;
+    if (rch::f<WIDE>() != 8) return 84;
     return 42;
 }

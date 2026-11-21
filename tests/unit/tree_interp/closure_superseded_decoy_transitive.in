@@ -7,6 +7,14 @@
 // as the decoy — the lowerer must skip it, not lower it untyped. Each
 // shape also runs the live instances, which must stay correct.
 // 42 = every check passed; 50+ numbers the failing check.
+// #2300 T7e stage 4 — the second instance needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 template <class C> int entry(void* a) {
     C* p = static_cast<C*>(a);
     C c = *p;
@@ -62,7 +70,7 @@ template <class T> struct W {
 
 int main() {
     W<int> a;
-    W<long> b;
+    W<WIDE> b;
     if (a.go() != 7) return 50;
     if (b.go() != 11) return 51;
     if (a.go_direct() != 7) return 52;

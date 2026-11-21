@@ -4,6 +4,14 @@
 // vptr, bit-fields and the tail padding of a non-POD base. Every
 // number is the clang / g++ answer for x86_64 Linux (Itanium ABI),
 // and the byte offsets agree with `sizeof` (#645).
+// #2300 T7e stage 4 — on i386 `double` and `long` are 4-aligned in a class, `long` and pointers 4 bytes (SysV i386 psABI).
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 struct B { char c; double d; int i; };
 struct P { char c; int i; };
 struct A { double d; char c; };
@@ -29,48 +37,48 @@ struct A4 { private: double d; public: char c; };
 struct A5 { private: double d; char c; };
 template <class T> struct X : T { char e; };
 int main() {
-    if (sizeof(B) != 24) return 50;
-    if (alignof(B) != 8) return 51;
+    if (sizeof(B) != ABI(24, 16)) return 50;
+    if (alignof(B) != ABI(8, 4)) return 51;
     if (sizeof(P) != 8) return 52;
     P p;
     if ((char*)&p.i - (char*)&p.c != 4) return 53;
     if (sizeof(P[3]) != 24) return 54;
-    if (sizeof(DA) != 24) return 55;
-    if (sizeof(V) != 16 || alignof(V) != 8) return 56;
-    if (sizeof(VD) != 16) return 57;
+    if (sizeof(DA) != ABI(24, 16)) return 55;
+    if (sizeof(V) != ABI(16, 8) || alignof(V) != ABI(8, 4)) return 56;
+    if (sizeof(VD) != ABI(16, 12)) return 57;
     VD vd;
-    if ((char*)&vd.x - (char*)&vd != 12) return 58;
+    if ((char*)&vd.x - (char*)&vd != ABI(12, 8)) return 58;
     if (sizeof(D) != 4 || sizeof(E) != 1 || sizeof(E2) != 1) return 59;
-    if (sizeof(U) != 8 || alignof(U) != 8) return 60;
-    if (sizeof(S) != 16) return 61;
+    if (sizeof(U) != 8 || alignof(U) != ABI(8, 4)) return 60;
+    if (sizeof(S) != ABI(16, 12)) return 61;
     S s;
-    if ((char*)&s.u - (char*)&s != 8) return 62;
-    if (sizeof(AU) != 24) return 63;
+    if ((char*)&s.u - (char*)&s != ABI(8, 4)) return 62;
+    if (sizeof(AU) != ABI(24, 12)) return 63;
     AU au;
-    if ((char*)&au.b - (char*)&au != 8) return 64;
-    if ((char*)&au.z - (char*)&au != 16) return 65;
+    if ((char*)&au.b - (char*)&au != ABI(8, 4)) return 64;
+    if ((char*)&au.z - (char*)&au != ABI(16, 8)) return 65;
     if (sizeof(BF) != 4 || alignof(BF) != 4) return 66;
     if (sizeof(BF2) != 8) return 67;
     if (sizeof(BF3) != 5) return 68;
-    if (sizeof(MI) != 16) return 69;
+    if (sizeof(MI) != ABI(16, 12)) return 69;
     if (sizeof(Arr) != 8 || alignof(Arr) != 2) return 70;
     Arr ar[2];
     if ((char*)&ar[1].s[1] - (char*)&ar[0] != 12) return 71;
     DA da;
-    if ((char*)&da.e - (char*)&da != 16) return 72;
-    if (sizeof(X<A1>) != 16) return 73;    // user ctor: not POD
-    if (sizeof(X<A2>) != 16) return 74;    // default member initializer
-    if (sizeof(X<A4>) != 16) return 75;    // mixed access: not std-layout
+    if ((char*)&da.e - (char*)&da != ABI(16, 12)) return 72;
+    if (sizeof(X<A1>) != ABI(16, 12)) return 73;    // user ctor: not POD
+    if (sizeof(X<A2>) != ABI(16, 12)) return 74;    // default member initializer
+    if (sizeof(X<A4>) != ABI(16, 12)) return 75;    // mixed access: not std-layout
     // All members private: not a C++03 aggregate, so NOT POD for the
     // purpose of layout under the Itanium rule (#2300 T4 review B1; g++
     // and clang on Linux: 16) — the 24 this test used to pin was arm64
     // Darwin's C++11-POD reading (standard-layout and trivial).
-    if (sizeof(X<A5>) != 16) return 76;
+    if (sizeof(X<A5>) != ABI(16, 12)) return 76;
     X<A1> x1;
     if ((char*)&x1.e - (char*)&x1 != 9) return 77;
     int a = 1; long bb = 2;
     auto l = [r = a, t = bb] { return r + t; };
-    if (sizeof(l) != 16) return 78;        // closure layout pads too
-    if (alignof(int&) != 4 || alignof(double[3]) != 8) return 79;
+    if (sizeof(l) != ABI(16, 8)) return 78;        // closure layout pads too
+    if (alignof(int&) != 4 || alignof(double[3]) != ABI(8, 4)) return 79;
     return 42;
 }

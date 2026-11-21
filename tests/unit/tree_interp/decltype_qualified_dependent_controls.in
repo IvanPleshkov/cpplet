@@ -1,3 +1,11 @@
+// #2300 T7e stage 4 — `long` is 4 bytes on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 template<class T> struct Box {
     using type = T;
     static constexpr int value = sizeof(T);
@@ -14,7 +22,7 @@ template<class T> int rebound() {
 }
 int main() {
     if (size(Box<char>{}) != 2) return 50;
-    if (size(Box<long>{}) != 16) return 51;
+    if (size(Box<long>{}) != ABI(16, 8)) return 51;
     if (rebound<int>() != sizeof(long)) return 52;
     return 42;
 }

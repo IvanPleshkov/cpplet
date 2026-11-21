@@ -2,6 +2,14 @@
 // member and non-member candidates (unqualified lookup + ADL, hidden
 // friends, templates), an enumeration operand, a class RIGHT operand;
 // the built-in comma only when no candidate is viable.
+// #2300 T7e stage 4 — `sizeof(long)` is 4 on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 struct M { int operator,(int x) { return x + 100; } };
 struct F { };
 int operator,(F, int x) { return x + 200; }
@@ -45,7 +53,7 @@ int main() {
     if (r7 != 42) return 56;           // hidden friend
     T t{30};
     int r8 = (t, 4L);
-    if (r8 != 42) return 57;           // operator, template
+    if (r8 != ABI(42, 38)) return 57;           // operator, template
     if (sum3(10, 30, 2) != 42) return 58;   // class-template member
     NV nv{1};
     int x = (nv, 42);                       // not viable: built-in

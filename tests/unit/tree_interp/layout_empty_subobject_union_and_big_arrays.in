@@ -3,6 +3,14 @@
 // map staying bounded on arrays of millions of empty-holding elements
 // (round 3 compared every pair: 38 s for two 512x512 arrays).
 // Every expected value is clang's (Itanium C++ ABI 2.4).
+// #2300 T7e stage 4 — `long` is 4 bytes and 4-aligned on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 #define OFF(o, m) (long)((char*)&(o).m - (char*)&(o))
 struct E {};
 struct F {};
@@ -25,7 +33,7 @@ int main() {
     if (sizeof(U2) != 8 || OFF(u2, u) != 4) return 51;
     if (sizeof(U3) != 8 || OFF(u3, i) != 4) return 52;
     if (sizeof(U4) != 4 || OFF(u4, i) != 0) return 53;
-    if (sizeof(U5) != 16 || OFF(u5, l) != 8) return 54;
+    if (sizeof(U5) != ABI(16, 8) || OFF(u5, l) != ABI(8, 4)) return 54;
     if (sizeof(U7) != 8 || OFF(u7, i) != 4) return 55;
     if (sizeof(World) != 4194308) return 56;
     // 57: g clashes with the base E at 0 and moves to 1; t2 clashes

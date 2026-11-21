@@ -1,10 +1,18 @@
 // #1757 family — a derived class's own member TYPE alias and enumerator hide
 // the base's same-named ones inside member bodies ([class.member.lookup]);
 // prefix: `sizeof(T)` saw {D::T, B::T} and Placeholdered. Checks from 50.
+// #2300 T7e stage 4 — D::T must differ from B::T in size.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 struct B { using T = int; static int s; enum E { k = 1 }; int f() { return 1; } };
 int B::s = 5;
 struct D : B {
-    using T = long;
+    using T = WIDE;
     enum E { k = 40 };
     T big() { return sizeof(T); }
     int g() { return s + k + f(); }

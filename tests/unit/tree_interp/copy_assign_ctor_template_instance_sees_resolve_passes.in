@@ -14,6 +14,19 @@
 // (a distinct T), so none is a cache hit of a resolver-born one;
 // direct-init (`W w(3)`) always worked and must give the same value.
 // Checks 50-60; 42 = all passed.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -22,7 +35,7 @@ template<class T> constexpr int tw_v = int(sizeof(T));
 template<class T> struct C3 {
     static int get() {
         if constexpr (std::is_same_v<T, int>) return 3;
-        else if constexpr (std::is_same_v<T, long>) return 5;
+        else if constexpr (std::is_same_v<T, WIDE>) return 5;
         else return 1;
     }
 };
@@ -33,9 +46,9 @@ template<class T> struct A1 {
         else return B2<T>::get();
     }
 };
-template<class T, std::enable_if_t<std::is_convertible_v<T, long>, int> = 0>
+template<class T, std::enable_if_t<std::is_convertible_v<T, WIDE>, int> = 0>
 int cput(const T&) { return 100; }
-template<class T, std::enable_if_t<!std::is_convertible_v<T, long>, int> = 0>
+template<class T, std::enable_if_t<!std::is_convertible_v<T, WIDE>, int> = 0>
 int cput(const T&) { return 200; }
 struct Fn { template<class T> T operator()(T t) const { return t; } };
 inline constexpr Fn fn{};
@@ -70,11 +83,11 @@ struct W2 {
 // folds to false in the instance.
 struct Cv {
     template<class T> operator T() const {
-        if constexpr (std::is_same_v<T, long>) return T(7);
+        if constexpr (std::is_same_v<T, WIDE>) return T(7);
         else return T(1);
     }
 };
-long take_long(long x) { return x; }
+WIDE take_long(WIDE x) { return x; }
 
 int by_value(W w) { return w.v; }
 W by_return() { return (short)2; }
@@ -83,7 +96,7 @@ int main() {
     W w;
     w = 3;                                   // int: 31 + 100 + 4000 + 10000
     if (w.v != 14131) return 50;
-    if (by_value(5L) != 18151) return 51;    // long: 51 + 100 + 8000 + 10000
+    if (by_value(WL(5)) != 18151) return 51;    // long: 51 + 100 + 8000 + 10000
     if (by_return().v != 12111) return 52;   // short: 11 + 100 + 2000 + 10000
     std::vector<W> vs;
     vs.push_back((unsigned char)1);          // 11 + 100 + 1000 + 10000
@@ -97,7 +110,7 @@ int main() {
     x = 7;                                   // a requires-clause ctor template
     if (x.v != 14) return 57;
     Cv cv;
-    long cl = cv;
+    WIDE cl = cv;
     if (cl != 7) return 58;
     if (take_long(cv) != 7) return 59;
     short cs = cv;

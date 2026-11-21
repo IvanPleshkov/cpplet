@@ -8,6 +8,14 @@
 // filed `view_iface<ctor>`, whose `D&` no lowering could type (the C6
 // corpus row crtp_base_in_template_primary_not_filed), and a class
 // nested in a plain class lost its #657 `used::value_type` key.
+// #2300 T7e stage 4 — `long` is 32 bits on i386, so its wide value is 1L << 20 there (1L << 40 is a shift out of range).
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 struct begin_fn {
     template<class T> constexpr auto operator()(T&& t) const { return t.begin(); }
 };
@@ -49,8 +57,8 @@ struct W : Tag<W> {
 };
 
 int main() {
-    plain::value_type p(1L << 40);
-    if (p.first() != (1L << 40)) return 50;
+    plain::value_type p(ABI(1L << 40, 1L << 20));
+    if (p.first() != (ABI(1L << 40, 1L << 20))) return 50;
     if (sizeof(p.first()) != sizeof(long)) return 51;
     used<short>::value_type u(short(9));
     if (u.first() != 9) return 52;

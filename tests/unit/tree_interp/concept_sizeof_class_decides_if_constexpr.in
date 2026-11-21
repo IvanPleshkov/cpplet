@@ -3,6 +3,14 @@
 // so `if constexpr (SizeIs<T, N>)` picks the right arm. Before, only an
 // EMPTY class folded and any other class left the atom undecided — whose
 // fail-open `satisfied` the `if constexpr` fold took as TRUE.
+// #2300 T7e stage 4 — `double` is 4-aligned in a class on i386, so P is 12 bytes there.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 template<class T, long N> concept SizeIs = sizeof(T) == N;
 struct A { char c; int i; };          // 8
 struct B { int a, b; };               // 8
@@ -19,7 +27,7 @@ int main() {
     if (!t<A, 8>()) r |= 1;
     if (!t<B, 8>()) r |= 2;
     if (!t<E, 1>()) r |= 4;
-    if (!t<P, 16>()) r |= 8;
+    if (!t<P, ABI(16, 12)>()) r |= 8;
     if (!t<Q, 3>()) r |= 16;
     if (!t<R, 12>()) r |= 32;
     if (!t<U, 4>()) r |= 64;

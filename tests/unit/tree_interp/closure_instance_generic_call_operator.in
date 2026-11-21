@@ -1,6 +1,14 @@
 // #1606 R2 — a generic CAPTURING lambda inside a template instance: the
 // per-instance closure's operator() must be a member template, so each
 // call instantiates it with its own argument type.
+// #2300 T7e stage 4 — `long` is 4 bytes on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 template <class T> int f(T k) {
   auto l = [k](auto y) { return y + k; };
   int a = l(2);                 // int + T
@@ -24,7 +32,7 @@ int main() {
   if (f(1) != 3 + 3) return 50;       // 50: int instance
   if (f(2L) != 4 + 5) return 51;      // 51: long instance
   S<int> s{7};
-  if (s.two(1, 2L) != 10 + 8) return 52;  // 52: two auto params (long result)
+  if (s.two(1, 2L) != ABI(10 + 8, 10 + 4)) return 52;  // 52: two auto params (long result)
   if (s.both(5) != 9) return 53;          // 53: T and U in the body
   S<char> c{1};
   if (c.both(10L) != 14) return 54;       // 54: second instance

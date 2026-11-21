@@ -7,6 +7,19 @@
 // Placeholder trap. Std-free twin of std/atomic's
 // `__atomic_ref_arith<T> : __atomic_ref_base<T>` (tests/std/atomic/
 // atomic_ref_arith_specs).
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<class T>
 struct Base {
     explicit Base(T& r) : p_(&r) {}
@@ -63,9 +76,9 @@ template<class T> struct VR : VD<T> {                    // template chain
     using VD<T>::v_;
     T g() const { return v_ * 2; }
 };
-struct VR2 : VD<long> {                                  // plain leaf
-    using VD<long>::v_;
-    long g() const { return v_ * 2; }
+struct VR2 : VD<WIDE> {                                  // plain leaf
+    using VD<WIDE>::v_;
+    WIDE g() const { return v_ * 2; }
 };
 struct VM : VB<int> { using VB<int>::v_; };              // all plain
 struct VN : VM {
@@ -74,13 +87,13 @@ struct VN : VM {
 };
 
 int main() {
-    VR<long> vr;
+    VR<WIDE> vr;
     if (vr.g() != 6) return 60;                    // 60: template chain, NSDMI
-    vr.v_ = 1L << 34;
-    if (vr.g() != (1L << 35)) return 61;           // 61: template chain, long
+    vr.v_ = WL(1) << 34;
+    if (vr.g() != (WL(1) << 35)) return 61;           // 61: template chain, long
     VR2 vr2;
-    vr2.v_ = 1L << 34;
-    if (vr2.g() != (1L << 35)) return 62;          // 62: plain leaf over VD<long>
+    vr2.v_ = WL(1) << 34;
+    if (vr2.g() != (WL(1) << 35)) return 62;          // 62: plain leaf over VD<long>
     VN vn;
     if (vn.g() != 6) return 63;                    // 63: plain chain, NSDMI
     vn.v_ = 21;
@@ -101,8 +114,8 @@ int main() {
     p.set(&j);
     if (p.twice() != 42) return 54;                // 54: plain class
 
-    long k = 7;
-    Leaf<long> l;
+    WIDE k = 7;
+    Leaf<WIDE> l;
     l.set(&k);
     if (l.get() != 7) return 55;                   // 55: grandparent
     return 42;

@@ -19,11 +19,22 @@ int g_arr[3] = {4, 5, 6};
 long long g_zero;
 
 int main() {
+#if defined(__i386__)
+    // #2300 T7e stage 4 — i386 (ILP32): the data region starts at 2^28;
+    // `double` and `long long` are 4-aligned objects there (SysV i386).
+    using uptr = unsigned long;
+    const uptr base = uptr(1) << 28;
+    if (reinterpret_cast<uptr>(&g_c) != base + 0x20) return 50;
+    if (reinterpret_cast<uptr>(&g_d) != base + 0x24) return 51;
+    if (reinterpret_cast<uptr>(&g_arr[1]) != base + 0x30) return 52;
+    if (reinterpret_cast<uptr>(&g_zero) != base + 0x38) return 53;
+#else
     using uptr = unsigned long;   // x86_64 LP64
     const uptr base = uptr(1) << 44;
     if (reinterpret_cast<uptr>(&g_c) != base + 0x20) return 50;
     if (reinterpret_cast<uptr>(&g_d) != base + 0x28) return 51;
     if (reinterpret_cast<uptr>(&g_arr[1]) != base + 0x34) return 52;
     if (reinterpret_cast<uptr>(&g_zero) != base + 0x40) return 53;
+#endif
     return 42;
 }

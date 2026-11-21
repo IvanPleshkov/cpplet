@@ -5,6 +5,14 @@
 // `di && __is_integral(S)` was read as a `T&& f(S)` member declarator (the
 // CB-194 silhouette hopped the `&&` onto `di`). Controls: real `T&&` / `T*`
 // member functions, a concept body. clang 42.
+// #2300 T7e stage 4 — the checks need a type wider than `int`.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 template<class T> struct bits { static constexpr int value = static_cast<int>(sizeof(T) * 8); };
 template<class S> struct src { using type = S; };
 template<class T, class U> struct pr { static constexpr int value = sizeof(T) + sizeof(U); };
@@ -47,13 +55,13 @@ template<class T> concept K = gflag && __is_integral(T);
 template<class T> int pick(T) requires K<T> { return 1; }
 template<class T> int pick(T) { return 2; }
 int main() {
-    if (!nar<int, long>::value || nar<long, int>::value) return 50;
-    if (!nar1<int, long>::value || nar1<int, char>::value) return 51;
-    if (!nar3<int, long>::value) return 52;
-    if (nar4<int, long>::value != 12) return 53;
-    if (!nar5<char, long>::value) return 54;
+    if (!nar<int, WIDE>::value || nar<WIDE, int>::value) return 50;
+    if (!nar1<int, WIDE>::value || nar1<int, char>::value) return 51;
+    if (!nar3<int, WIDE>::value) return 52;
+    if (nar4<int, WIDE>::value != 12) return 53;
+    if (!nar5<char, WIDE>::value) return 54;
     if (!nar6<int, int>::value) return 55;
-    if (!narv<int, long>) return 56;
+    if (!narv<int, WIDE>) return 56;
     if (!nr<int, long>::value || nr<int, double>::value) return 57;
     if (!nr2<int, Cl>::value || nr2<double, int>::value) return 58;
     if (nr2<int, int>::v3 || !nr2<double, double>::v3) return 59;
@@ -63,9 +71,9 @@ int main() {
     if (m.take(5) != 5 || *m.addr(y) != 3 || m.get() != 7 || mem<int>::c || !mem<Cl>::c) return 61;
     if (!gv) return 62;
     if (pick(1) != 1 || pick(1.0) != 2) return 63;
-    if (!bf1<long>() || bf1<char>()) return 64;
-    if (!bf2<long>() || bf2<char>()) return 65;
-    if (!bf3<long>() || bf3<char>()) return 66;
+    if (!bf1<WIDE>() || bf1<char>()) return 64;
+    if (!bf2<WIDE>() || bf2<char>()) return 65;
+    if (!bf3<WIDE>() || bf3<char>()) return 66;
     if (dflt<short>::v != 3) return 67;
     return 42;
 }

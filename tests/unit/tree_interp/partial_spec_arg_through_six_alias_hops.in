@@ -8,9 +8,22 @@
 // `traits` and `diff` (hence `n`) had no type — `pick(n)` then bound
 // the first overload. Std shape: `std::iterator_traits<iterator_t<
 // vector<int>>>` in reverse_view / take_view / drop_view.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<class T> T&& declval();
 template<class T> struct traits {};
-template<class T> struct traits<T*> { using diff = long; };
+template<class T> struct traits<T*> { using diff = WIDE; };
 struct Vec {
     using pointer = int*;
     using iterator = pointer;
@@ -19,7 +32,7 @@ struct Vec {
 };
 template<class R> using it_t = decltype(declval<R&>().begin());
 int pick(int) { return 1; }
-int pick(long) { return 2; }
+int pick(WIDE) { return 2; }
 template<class I> struct rev {
     I cur;
     using diff = typename traits<I>::diff;

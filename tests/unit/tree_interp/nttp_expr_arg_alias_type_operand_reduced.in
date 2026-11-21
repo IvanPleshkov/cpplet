@@ -7,6 +7,19 @@
 // substitution they must reduce (`id_t<int>` -> `int`) or the value is
 // unfoldable and the nested instance is refused (a Placeholder at run
 // time). clang: 42.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<int N> struct K { static constexpr int v = N; };
 template<class X> struct Id { using type = X; };
 template<class X> using id_t = typename Id<X>::type;
@@ -61,7 +74,7 @@ constexpr int g = S1<int, int>::type::v;
 // argument's TYPE is part of the instance's identity, so an instance
 // body leaves `Bl<T, T>::value` (a `long`) as written instead of
 // folding it to a bare `int` 5 (round 1: `sizeof(V)` read 4).
-template<class A, class B> struct Bl { static constexpr long value = sizeof(A) == sizeof(B) ? 5 : 1; };
+template<class A, class B> struct Bl { static constexpr WIDE value = sizeof(A) == sizeof(B) ? 5 : 1; };
 template<class A> struct Bu { static constexpr unsigned value = sizeof(A); };
 template<class A> struct Bc { static constexpr char value = (char)(sizeof(A) + 64); };
 template<class A> struct Bb { static constexpr bool value = sizeof(A) == 4; };
@@ -76,8 +89,8 @@ template<class T> struct SA {
 // instance body's `LN<Bi<int>::value>` (an `int` 5) IS `LN<5L>`, and
 // `IN<Bl<int, int>::value>` (a `long` 5) IS `IN<5>` — one static each.
 template<class A> struct Bi { static constexpr int value = sizeof(A) + 1; };
-template<long N> struct LN { static int count; };
-template<long N> int LN<N>::count = 0;
+template<WIDE N> struct LN { static int count; };
+template<WIDE N> int LN<N>::count = 0;
 template<int N> struct IN { static int count; };
 template<int N> int IN<N>::count = 0;
 template<class T> struct ST { using l = LN<Bi<T>::value>; using i = IN<Bl<T, T>::value>; };
@@ -97,7 +110,7 @@ int main() {
     if (SA<int>::u::v != 4) return 64;
     if (SA<int>::c::v != 1) return 65;
     if (SA<int>::b::v != 1) return 66;
-    LN<5L>::count = 3;
+    LN<WL(5)>::count = 3;
     if (ST<int>::l::count != 3) return 67;
     IN<5>::count = 4;
     if (ST<int>::i::count != 4) return 68;
@@ -107,7 +120,7 @@ int main() {
     if (S2<int, int>::type::v != 5) return 53;
     if (S2<char, int>::type::v != 1) return 54;
     if (S3<int, int>::type::v != 5) return 55;
-    if (S3<int, long>::type::v != 1) return 56;
+    if (S3<int, WIDE>::type::v != 1) return 56;
     if (S4<int, int>::type::v != 5) return 57;
     if (S4<int, char>::type::v != 1) return 58;
     if (from_function<int, int>() != 5) return 59;

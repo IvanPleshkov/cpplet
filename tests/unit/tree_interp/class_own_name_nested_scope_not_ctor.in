@@ -1,6 +1,14 @@
 // #1727 — a class's constructors are never found by name
 // ([class.ctor.general]/1): an unqualified use of the class's own name
 // from a NESTED scope (member body, lambda, nested class) is the class.
+// #2300 T7e stage 4 — `long` is 4 bytes on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 template<class T> struct Tag { static constexpr int size = sizeof(T); };
 template<class D> struct Base { int tag() { return 3; } };
 struct X {
@@ -29,6 +37,6 @@ int main() {
     X d; if (d.a != 7 || d.b != 7) return 56;
     X e(2, 3); if (e.a != 5) return 57;
     if (x.copy().a != 1) return 58;
-    Y<long> y(4); if (y.sz() != 8 || y.dbl().a != 8) return 59;
+    Y<long> y(4); if (y.sz() != ABI(8, 4) || y.dbl().a != 8) return 59;
     return 42;
 }

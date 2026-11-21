@@ -1,8 +1,16 @@
+// #2300 T7e stage 4 — the instance needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 template<class T> struct S { enum { K = sizeof(T), L, M = K * 2 }; };
 template<int N> struct Arr { int a[N]; static constexpr int n = N; };
 int main() {
-    if (S<long>::K != 8) return 50;       // 50: dependent enumerator
-    if (S<long>::L != 9) return 51;       // 51: implicit successor
+    if (S<WIDE>::K != 8) return 50;       // 50: dependent enumerator
+    if (S<WIDE>::L != 9) return 51;       // 51: implicit successor
     if (S<char>::M != 2) return 52;       // 52: dependent init via sibling
     constexpr int c = S<int>::K;          // 53: constexpr from instance enumerator
     if (c != 4) return 53;

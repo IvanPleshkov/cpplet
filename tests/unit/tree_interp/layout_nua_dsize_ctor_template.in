@@ -10,6 +10,14 @@
 //    non-POD member lends its tail padding to the next member (N5, N7,
 //    N9, N12, N13, N14), a POD one does not (N6); sizeof still covers
 //    the member's full size.
+// #2300 T7e stage 4 — `double` is 4-aligned in a class on i386 (SysV i386 psABI); the trailing comments are x86_64's numbers.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 #define OFF(o, m) (int)((char*)&(o).m - (char*)&(o))
 struct S3 { double d; char c; template <class... T> S3(T...) {} };
 struct X3 : S3 { char e; };
@@ -37,17 +45,17 @@ struct PD { PD() {} double d; char b; };
 struct N14 { [[no_unique_address]] PD p; int i; };
 int main() {
     X3 x3; if (OFF(x3,e) != 9) return 50;  // 50: OFF(x3,e) == 9
-    X3 x3b; if ((int)sizeof(X3) != 16) return 51;  // 51: sizeof(X3) == 16
+    X3 x3b; if ((int)sizeof(X3) != ABI(16, 12)) return 51;  // 51: sizeof(X3) == 16
     X5 x5; if (OFF(x5,e) != 9) return 52;  // 52: OFF(x5,e) == 9
-    X5 x5b; if ((int)sizeof(X5) != 16) return 53;  // 53: sizeof(X5) == 16
-    X6 x6; if (OFF(x6,e) != 16) return 54;  // 54: OFF(x6,e) == 16
-    X6 x6b; if ((int)sizeof(X6) != 24) return 55;  // 55: sizeof(X6) == 24
+    X5 x5b; if ((int)sizeof(X5) != ABI(16, 12)) return 53;  // 53: sizeof(X5) == 16
+    X6 x6; if (OFF(x6,e) != ABI(16, 12)) return 54;  // 54: OFF(x6,e) == 16
+    X6 x6b; if ((int)sizeof(X6) != ABI(24, 16)) return 55;  // 55: sizeof(X6) == 24
     X7 x7; if (OFF(x7,e) != 9) return 56;  // 56: OFF(x7,e) == 9
-    X7 x7b; if ((int)sizeof(X7) != 16) return 57;  // 57: sizeof(X7) == 16
+    X7 x7b; if ((int)sizeof(X7) != ABI(16, 12)) return 57;  // 57: sizeof(X7) == 16
     X8 x8; if (OFF(x8,e) != 9) return 58;  // 58: OFF(x8,e) == 9
-    X8 x8b; if ((int)sizeof(X8) != 16) return 59;  // 59: sizeof(X8) == 16
+    X8 x8b; if ((int)sizeof(X8) != ABI(16, 12)) return 59;  // 59: sizeof(X8) == 16
     X9 x9; if (OFF(x9,e) != 9) return 60;  // 60: OFF(x9,e) == 9
-    X9 x9b; if ((int)sizeof(X9) != 16) return 61;  // 61: sizeof(X9) == 16
+    X9 x9b; if ((int)sizeof(X9) != ABI(16, 12)) return 61;  // 61: sizeof(X9) == 16
     N5 n5; if (OFF(n5,c) != 5) return 62;  // 62: OFF(n5,c) == 5
     N5 n5b; if ((int)sizeof(N5) != 8) return 63;  // 63: sizeof(N5) == 8
     N6 n6; if (OFF(n6,c) != 8) return 64;  // 64: OFF(n6,c) == 8

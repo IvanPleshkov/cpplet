@@ -7,6 +7,16 @@
 // them on the hardware: checked with g++ 13 and clang++ 18 (x86-64; not a
 // target-corpus file — at -m32 g++ computes double in x87, another rule).
 // Returns 42; a failing check returns its number (50 upward).
+// #2300 T7e stage 4 — i386 evaluates `float` / `double` arithmetic in x87
+// extended precision (FLT_EVAL_METHOD 2, as g++ / clang -m32 do), so its
+// NaN rule is x87's there: of two quiet NaNs the larger significand.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 
 static unsigned long long bits(double d) { return __builtin_bit_cast(unsigned long long, d); }
 static unsigned bitsf(float f) { return __builtin_bit_cast(unsigned, f); }
@@ -15,10 +25,11 @@ int main() {
     volatile double a = __builtin_bit_cast(double, 0x7ff8000000000001ull);   // +qNaN(1)
     volatile double b = __builtin_bit_cast(double, 0xfff8000000000002ull);   // -qNaN(2)
     volatile double one = 1.0;
-    // 50..53: the first NaN operand wins, whichever operation
-    if (bits(a + b) != 0x7ff8000000000001ull) return 50;
+    // 50..53: the first NaN operand wins, whichever operation (x86_64; on
+    // i386 the larger significand, -qNaN(2))
+    if (bits(a + b) != ABI(0x7ff8000000000001ull, 0xfff8000000000002ull)) return 50;
     if (bits(b + a) != 0xfff8000000000002ull) return 51;
-    if (bits(b * a) != 0xfff8000000000002ull || bits(a / b) != 0x7ff8000000000001ull) return 52;
+    if (bits(b * a) != 0xfff8000000000002ull || bits(a / b) != ABI(0x7ff8000000000001ull, 0xfff8000000000002ull)) return 52;
     // a subtraction does not flip the NaN's sign; a NaN second operand wins over a number
     if (bits(one - b) != 0xfff8000000000002ull || bits(b - one) != 0xfff8000000000002ull) return 53;
     // 54: a signalling NaN is quieted
@@ -26,6 +37,6 @@ int main() {
     if (bits(s + one) != 0x7ff8000000000003ull) return 54;
     // 55: float likewise
     volatile float fa = __builtin_bit_cast(float, 0x7fc00001u), fb = __builtin_bit_cast(float, 0xffc00002u);
-    if (bitsf(fa + fb) != 0x7fc00001u || bitsf(fb - fa) != 0xffc00002u) return 55;
+    if (bitsf(fa + fb) != ABI(0x7fc00001u, 0xffc00002u) || bitsf(fb - fa) != 0xffc00002u) return 55;
     return 42;
 }

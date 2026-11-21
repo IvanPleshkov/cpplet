@@ -4,6 +4,14 @@
 // `W<decltype(x)>` instance would fire its static_assert (float / int
 // are not 8 bytes) and run its static member initialiser (bump()
 // counted for a W<int> nobody asked for).
+// #2300 T7e stage 4 — W's static_assert needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 int counter = 0;
 int bump() { return ++counter; }
 
@@ -34,12 +42,12 @@ int main() {
   if (W<double>::zero().v != 0) return 50;
   if (W<double>::one().v != 1.0) return 51;
   if (W<double>(1.5).twice().v != 3.0) return 52;
-  if (W<long>(4).copy().v != 4) return 53;
-  W<long>* p = W<long>(5).make();
+  if (W<WIDE>(4).copy().v != 4) return 53;
+  W<WIDE>* p = W<WIDE>(5).make();
   if (p->v != 5) return 54;
   delete p;
-  if (W<long>::In().get().v != 7) return 56;
-  if (W<long>(0).viaLambda().v != 3) return 57;
+  if (W<WIDE>::In().get().v != 7) return 56;
+  if (W<WIDE>(0).viaLambda().v != 3) return 57;
   if (U<long>::one().v != 1) return 58;
   int r = U<long>::reg;
   if (r != 1) return 59;

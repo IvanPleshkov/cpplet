@@ -4,6 +4,19 @@
 // type promotes as that type does). The deduction side's rank ladder
 // knew only builtin types, so every `auto` return built from an
 // enumerator — a lambda's `operator()` most often — stayed undeduced.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 enum Named { NA = 3 };
 enum : unsigned char { UC = 200 };   // fixed underlying type, unnamed
 enum { AN = 4 };                     // no fixed type, unnamed
@@ -24,9 +37,9 @@ struct N {
 
 template <class T> struct S {
   enum { K = 7 };
-  long run(T t) {
+  WIDE run(T t) {
     auto l = [t] { return K + t; };        // int promoted, then T
-    return l() + (long)sizeof(l());
+    return l() + (WIDE)sizeof(l());
   }
 };
 
@@ -39,7 +52,7 @@ int main() {
   if (n.run(2) != 5 + 8) return 54;                  // 54: enumerators in lambdas
   S<int> a;
   if (a.run(1) != 8 + 4) return 55;                  // 55: S<int>: int
-  S<long> b;
+  S<WIDE> b;
   if (b.run(1) != 8 + 8) return 56;                  // 56: S<long>: long
   return 42;
 }

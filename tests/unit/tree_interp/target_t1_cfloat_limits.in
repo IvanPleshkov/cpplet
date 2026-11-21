@@ -100,6 +100,18 @@ int main() {
     // epsilon is the gap above 1, at run time, in double.
     volatile double one = 1.0;
     double e = std::numeric_limits<double>::epsilon();
+#if T_EVAL == 2
+    // #2300 T7e stage 4 — FLT_EVAL_METHOD 2 (i386): an expression is
+    // long double until it is STORED, so each result is rounded through
+    // a `double` object before it is compared (as g++ -m32 does it).
+    volatile double r;
+    r = one + e; if (r == one) return 50;
+    r = one + e / 2; if (r != one) return 51;
+    double t = DBL_TRUE_MIN;
+    if (t == 0.0) return 52;
+    r = t / 2; if (r != 0.0) return 53;
+    r = DBL_MAX * 0.5 * 2; if (r != DBL_MAX) return 54;
+#else
     if (one + e == one) return 50;
     if (one + e / 2 != one) return 51;
     // The smallest subnormal halves to zero.
@@ -107,5 +119,6 @@ int main() {
     if (t == 0.0) return 52;
     if (t / 2 != 0.0) return 53;
     if (DBL_MAX * 0.5 * 2 != DBL_MAX) return 54;
+#endif
     return 42;
 }

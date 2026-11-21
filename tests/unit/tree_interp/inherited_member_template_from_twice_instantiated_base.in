@@ -9,6 +9,14 @@
 // reads `sizeof(T)` and a data member, so the outer class is visible
 // in the result. The ill-formed twins (no using-declaration: the
 // lookup is ambiguous) are pinned LOUD by the `_ambiguous*` tests.
+// #2300 T7e stage 4 — the wide instance needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 template<class T> struct B {
     long acc = 0;
     template<class U> B& operator+=(U u) {
@@ -23,7 +31,7 @@ template<class T> struct DR : B<T>, B<char> { using B<T>::operator+=; };
 // It names B<char> while B<T> is the second base.
 template<class T> struct DC : B<char>, B<T> { using B<char>::operator+=; };
 // Non-dependent bases in a class template.
-template<class T> struct DN : B<char>, B<long> { using B<long>::operator+=; };
+template<class T> struct DN : B<char>, B<WIDE> { using B<WIDE>::operator+=; };
 // B<char> reached through a deeper base, B<T> direct.
 template<class T> struct M : B<char> {};
 template<class T> struct DJ : M<T>, B<T> { using B<T>::operator+=; };
@@ -31,29 +39,29 @@ template<class T> struct DJ : M<T>, B<T> { using B<T>::operator+=; };
 template<class T> struct X : B<char>, B<T> { using B<T>::operator+=; };
 template<class T> struct DX : X<T> {};
 int main() {
-    DT<long> t; t += 1;
-    // 50: the B<long> subobject, with T = long (8 * 100 + 1).
-    if (static_cast<B<long>&>(t).acc != 801) return 50;
+    DT<WIDE> t; t += 1;
+    // 50: the B<WIDE> subobject, with T = long (8 * 100 + 1).
+    if (static_cast<B<WIDE>&>(t).acc != 801) return 50;
     // 51: the B<char> subobject is untouched.
     if (static_cast<B<char>&>(t).acc != 0) return 51;
-    DR<long> r; r += 3;
+    DR<WIDE> r; r += 3;
     // 52 / 53: the mirror — same answer, whichever base comes first.
-    if (static_cast<B<long>&>(r).acc != 803) return 52;
+    if (static_cast<B<WIDE>&>(r).acc != 803) return 52;
     if (static_cast<B<char>&>(r).acc != 0) return 53;
-    DC<long> c; c += 4;
-    // 54 / 55: the using-declaration naming B<char> wins over B<long>.
+    DC<WIDE> c; c += 4;
+    // 54 / 55: the using-declaration naming B<char> wins over B<WIDE>.
     if (static_cast<B<char>&>(c).acc != 104) return 54;
-    if (static_cast<B<long>&>(c).acc != 0) return 55;
+    if (static_cast<B<WIDE>&>(c).acc != 0) return 55;
     DN<int> n; n += 5;
     // 56 / 57: non-dependent bases.
-    if (static_cast<B<long>&>(n).acc != 805) return 56;
+    if (static_cast<B<WIDE>&>(n).acc != 805) return 56;
     if (static_cast<B<char>&>(n).acc != 0) return 57;
-    DJ<long> j; j += 6;
-    // 58 / 59: a deeper B<char> does not compete with the named B<long>.
-    if (static_cast<B<long>&>(j).acc != 806) return 58;
-    if (static_cast<B<char>&>(static_cast<M<long>&>(j)).acc != 0) return 59;
-    DX<long> x; x += 7;
-    B<long>& xl = x;
+    DJ<WIDE> j; j += 6;
+    // 58 / 59: a deeper B<char> does not compete with the named B<WIDE>.
+    if (static_cast<B<WIDE>&>(j).acc != 806) return 58;
+    if (static_cast<B<char>&>(static_cast<M<WIDE>&>(j)).acc != 0) return 59;
+    DX<WIDE> x; x += 7;
+    B<WIDE>& xl = x;
     B<char>& xc = x;
     // 60 / 61: the using-declaration of an intermediate base decides.
     if (xl.acc != 807) return 60;

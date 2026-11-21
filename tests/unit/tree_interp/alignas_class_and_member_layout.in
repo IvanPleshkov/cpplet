@@ -1,6 +1,14 @@
 // #785 — `alignas` on a class (named, unnamed, dependent) and on a data
 // member raises the alignment the layout uses, so it moves `sizeof`,
 // `alignof` and the member's byte offset — the clang / g++ answers.
+// #2300 T7e stage 4 — on i386 `double` is 4-aligned (SysV i386 psABI), so the `alignas(double)` lines read 4 there.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 struct alignas(16) A16 { int v; };
 struct alignas(8) { char c; } s1;
 struct alignas(8) N { char c; } s2;
@@ -18,11 +26,11 @@ int main() {
     if (sizeof(M) != 16) return 54;
     M m;
     if ((char*)&m.buf - (char*)&m != 8) return 55;
-    if (alignof(TA<double>) != 8 || sizeof(TA<double>) != 8) return 56;
-    if (sizeof(Opt<double>) != 16) return 57;
+    if (alignof(TA<double>) != ABI(8, 4) || sizeof(TA<double>) != ABI(8, 4)) return 56;
+    if (sizeof(Opt<double>) != ABI(16, 12)) return 57;
     if (alignof(Opt<int>) != 4) return 58;
     if (sizeof(TN<16>) != 16) return 59;
-    if (sizeof(AD) != 8) return 60;
+    if (sizeof(AD) != ABI(8, 4)) return 60;
     if (sizeof(W) != 16 || alignof(W) != 8) return 61;
     return 42;
 }

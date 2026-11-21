@@ -5,6 +5,19 @@
 // argument was `false`, so `sizeof` read 1 (clang 4) silently in main,
 // and the member-alias twin (an instance body's non-type argument) was
 // unfoldable. clang: 42.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<class A, class B> constexpr bool same_v = false;
 template<class A> constexpr bool same_v<A, A> = true;
 template<bool B, class T, class F> struct cond { using type = T; };
@@ -14,7 +27,7 @@ template<int N> struct K { static constexpr int v = N; };
 
 template<class T, class U> struct S {
     using d = K<sizeof(cond_t<same_v<T, U>, char, int>)>;
-    using e = K<sizeof(typename cond<same_v<T, U>, char, long>::type) + 1>;
+    using e = K<sizeof(typename cond<same_v<T, U>, char, WIDE>::type) + 1>;
 };
 
 int main() {

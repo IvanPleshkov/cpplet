@@ -3,10 +3,18 @@
 // [over.ics.rank]/4.2); a scoped enum does not promote; an `int&` never
 // binds an enum. Unary `+ - ~` promote an enum operand ([expr.unary.op]).
 // clang 42; the prefix took `F(...)` (50) / had no viable `f` (trap).
+// #2300 T7e stage 4 — on i386 `long` cannot hold Wide's range, so Wide promotes to `long long`, which `lw` gets an overload for there (without it the call is ambiguous).
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 enum Color { red = 3, green = 4 };              // promotes to int
 enum Neg { nlo = -5, nhi = 3 };                 // int
 enum Big { b0 = 0, bhi = 0x80000000u };         // unsigned int
-enum Wide { w0 = -1, whi = 0x80000000LL };      // long
+enum Wide { w0 = -1, whi = 0x80000000LL };      // long (i386: long long)
 enum UC : unsigned char { uc3 = 3 };            // fixed unsigned char
 enum SH : short { sh1 = 1 };                    // fixed short
 enum LL : long long { ll1 = 1 };                // fixed long long
@@ -22,6 +30,9 @@ int F(...) { return 0; }
 int il(int) { return 1; }  int il(long) { return 2; }  int il(unsigned) { return 3; }
 int iu(int) { return 1; }  int iu(unsigned) { return 3; } int iu(long) { return 2; }
 int lw(int) { return 1; }  int lw(unsigned) { return 3; } int lw(long) { return 2; }
+#if defined(__i386__)
+int lw(long long) { return 6; }
+#endif
 int fu(int) { return 1; }  int fu(unsigned char) { return 4; }
 int fs(int) { return 1; }  int fs(short) { return 5; }
 int fl(int) { return 1; }  int fl(long long) { return 6; } int fl(long) { return 2; }
@@ -79,7 +90,7 @@ int main() {
     if (F(c) != 1) return 51;                  // #2123 free
     if (il(nlo) != 1) return 52;               // negative values: int
     if (iu(bhi) != 3) return 53;               // beyond int: unsigned
-    if (lw(whi) != 2) return 54;               // beyond unsigned: long
+    if (lw(whi) != ABI(2, 6)) return 54;               // beyond unsigned: long
     UC u = uc3;
     if (fu(u) != 4) return 55;                 // fixed: to U is better
     if (il(uc3) != 1) return 56;               // #1739: U's promotion

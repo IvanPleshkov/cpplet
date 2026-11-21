@@ -3,6 +3,19 @@
 // substituting the deduced bindings into its argument list does not
 // fail ([temp.spec.partial.match]/2-3, [temp.deduct]/8). The prefix
 // picked every matching spec without asking either question.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<class T> concept Big = sizeof(T) > 4;
 template<class T> struct Y { int G(T) { return 10; } };
 template<class T> requires Big<T> struct Y<T> { int G(T) { return 11; } };
@@ -25,7 +38,7 @@ template<class T> struct HasX<T, typename EI<(sizeof(T) > 2)>::type> { static co
 template<class T> struct incr { static constexpr int k = 1; };
 template<class T> requires requires { typename T::difference_type; }
 struct incr<T> { using difference_type = typename T::difference_type; static constexpr int k = 2; };
-template<class T> struct incr<T*> { using difference_type = long; static constexpr int k = 3; };
+template<class T> struct incr<T*> { using difference_type = WIDE; static constexpr int k = 3; };
 struct It { using difference_type = short; };
 
 // r3 — a BOUND argument is the use site's own: `same<decltype(fo(1)),
@@ -39,7 +52,7 @@ Fo fo;
 int main() {
     Y<int> y;
     if (y.G(1) != 10) return 50;            // Big<int> is false: primary
-    Y<long> yl;
+    Y<WIDE> yl;
     if (yl.G(1) != 11) return 51;           // Big<long> holds: the spec
     if (Has<int>::v != 0) return 52;        // int::type: substitution failure
     if (Has<HasType>::v != 1) return 53;    // the detection idiom's hit

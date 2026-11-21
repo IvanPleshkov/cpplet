@@ -6,6 +6,27 @@
 // `U = W<int>` left the atom unknown, and a `requires (sizeof(U) > 100)`
 // member `operator=` template beat the implicit copy assignment.
 // Success is 42; each failing check returns its own code from 50 up.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+// #2300 T7e stage 4 — a pointer is 4 bytes on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<class T> struct W { T v; template<class U> requires (sizeof(U) > 100) W& operator=(U&&) { v = 50; return *this; } };
 struct P { int v; template<class U> requires (sizeof(U) > 100) P& operator=(U&&) { v = 50; return *this; } };
 struct Q { int v; };
@@ -23,21 +44,21 @@ int g(...) { return 0; }
 // the arm g++ picks too).
 template<auto V> struct AV { char c; };
 template<> struct AV<1> { char c[4]; };
-template<> struct AV<1L> { char c[8]; };
+template<> struct AV<WL(1)> { char c[8]; };
 template<class T> requires (sizeof(T) == 8) int h8(int) { return 1; }
-template<class T> int h8(long) { return 0; }
+template<class T> int h8(WIDE) { return 0; }
 template<auto V> struct AP { char c; };
 template<> struct AP<1> { char c[2]; };
-template<> struct AP<1L> { char c[3]; };
+template<> struct AP<WL(1)> { char c[3]; };
 template<class T> requires (sizeof(T) == 2) int h2(int) { return 1; }
-template<class T> int h2(long) { return 0; }
+template<class T> int h2(WIDE) { return 0; }
 template<class T> requires (sizeof(T) == 3) int h3(int) { return 1; }
-template<class T> int h3(long) { return 0; }
+template<class T> int h3(WIDE) { return 0; }
 
-template<class T, long N> concept SizeIs = sizeof(T) == N;
-template<class T, long N> int t() { if constexpr (SizeIs<T, N>) return 1; else return 0; }
-template<class T, long N> requires SizeIs<T, N> int r(int) { return 1; }
-template<class T, long N> int r(long) { return 0; }
+template<class T, WIDE N> concept SizeIs = sizeof(T) == N;
+template<class T, WIDE N> int t() { if constexpr (SizeIs<T, N>) return 1; else return 0; }
+template<class T, WIDE N> requires SizeIs<T, N> int r(int) { return 1; }
+template<class T, WIDE N> int r(WIDE) { return 0; }
 
 int main() {
     // The issue's shape: the constrained template is not viable, the
@@ -66,23 +87,23 @@ int main() {
     if (!t<const W<int>&, 4>()) return 64;
     // Pointers, arrays of instances, nested instances.
     Pair<W<int>, char> pr{};
-    W<long> wl{};
-    if (!t<W<int>*, 8>()) return 65;
+    W<WIDE> wl{};
+    if (!t<W<int>*, ABI(8, 4)>()) return 65;
     if (!t<W<int>[3], 12>()) return 66;
     if (!t<Pair<W<int>, char>, 8>()) return 67;
     if (!t<Pair<W<int>, char>&, 8>()) return 68;
-    if (!t<W<long>, 8>()) return 69;
+    if (!t<W<WIDE>, 8>()) return 69;
     // requires-clause through the concept.
     if (r<Q&, 4>(0) != 1) return 70;
     if (r<Q&, 8>(0) != 0) return 71;
     if (r<W<int>&, 4>(0) != 1) return 72;
     if (r<W<int>, 100>(0) != 0) return 73;
     // Placeholder-NTTP specializations (review of the first #1909 fix).
-    AV<1> av1{}; AV<1L> av1l{};
-    if (h8<AV<1L>>(0) != 1) return 74;
-    AP<1> ap1{}; AP<1L> ap1l{};
+    AV<1> av1{}; AV<WL(1)> av1l{};
+    if (h8<AV<WL(1)>>(0) != 1) return 74;
+    AP<1> ap1{}; AP<WL(1)> ap1l{};
     if (h2<AP<1>>(0) != 1) return 75;
-    if (h3<AP<1L>>(0) != 1) return 76;
+    if (h3<AP<WL(1)>>(0) != 1) return 76;
     (void)av1; (void)av1l; (void)ap1; (void)ap1l;
     (void)pr; (void)wl;
     return 42;

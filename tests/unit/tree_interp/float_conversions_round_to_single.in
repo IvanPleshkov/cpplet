@@ -2,6 +2,22 @@
 // functional / static / C casts, a `float` variable, parameter, return,
 // assignment, member, element and compound store, and an `f` literal
 // is the float nearest its spelling. `long double` is untouched.
+// #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT is
+// evaluated in long double range and precision ([expr.pre]/6, C 5.2.4.2.2;
+// g++ -m32's reading, which cpplet follows: `0.1f == 0.1` holds there), so
+// an `f` literal is not "the float nearest its spelling" on that target.
+// F(x) is `x` on x86_64 (token for token what this test always spelled)
+// and `(float)x` on i386 (D(x) likewise for `double`) — the cast removes the excess precision, so every
+// check still compares a conversion with the rounded float. Check 95 pins
+// the method-2 literal itself (clang -m32 keeps the literal's own type
+// and answers otherwise; g++ -m32 agrees with cpplet).
+#if defined(__i386__)
+#define F(x) ((float)x)
+#define D(x) ((double)x)
+#else
+#define F(x) x
+#define D(x) x
+#endif
 float ret(double d) { return d; }
 double par(float f) { return f; }
 struct S { float m; };
@@ -11,7 +27,7 @@ struct S { float m; };
 // array elements. Each is compared with the rounded `0.1f`.
 struct N { float m = 0.1; };
 struct N2 { float m{0.1}; };
-struct NC { float m = 0.1; NC() { m = m + 0.0f; } };
+struct NC { float m = 0.1; NC() { m = m + F(0.0f); } };
 struct NA { float a[2] = {0.1, 0.2}; };
 struct R { float m; };
 struct P { float x, y; };
@@ -32,46 +48,49 @@ int main() {
   float f = d; if (double(f) == d) return 53;          // 53 initialisation
   if (par(d) == d) return 54;                          // 54 float parameter
   if (double(ret(d)) == d) return 55;                  // 55 float return
-  float g = 0.0f; g = d; if (double(g) == d) return 56;  // 56 assignment
-  if (float(0.1f) != 0.1f) return 57;                  // 57 f literal round-trips
+  float g = F(0.0f); g = d; if (double(g) == d) return 56;  // 56 assignment
+  if (float(F(0.1f)) != F(0.1f)) return 57;                  // 57 f literal round-trips
   if (int(float(2.9)) != 2) return 58;                 // 58 fp -> int after narrowing
-  float big = 3.4028234663852886e38f;
+  float big = F(3.4028234663852886e38f);
   float inf = big * 2; if (!(inf > big)) return 59;    // 59 overflow to inf
-  S s{0.0f}; s.m = d; if (double(s.m) == d) return 60;   // 60 member store
-  if (float(d) != 0.1f) return 61;                     // 61 cast == f literal
-  float fs[1] = {0.0f}; fs[0] = d; if (double(fs[0]) == d) return 62;  // 62 element
-  float fx = 0.5f; fx += d; if (double(fx) == 0.5 + 0.1) return 63;    // 63 compound
-  if (0.1f == 0.1) return 64;                          // 64 f literal is not 0.1
-  long double ld = 0.1L; if ((double)ld != 0.1) return 65;  // 65 long double kept
+  S s{F(0.0f)}; s.m = d; if (double(s.m) == d) return 60;   // 60 member store
+  if (float(d) != F(0.1f)) return 61;                     // 61 cast == f literal
+  float fs[1] = {F(0.0f)}; fs[0] = d; if (double(fs[0]) == d) return 62;  // 62 element
+  float fx = F(0.5f); fx += d; if (double(fx) == 0.5 + 0.1) return 63;    // 63 compound
+  if (F(0.1f) == 0.1) return 64;                          // 64 f literal is not 0.1
+  long double ld = 0.1L; if ((double)ld != D(0.1)) return 65;  // 65 long double kept
   double back = double(float(0.5)); if (back != 0.5) return 66;  // 66 exact values kept
-  N n; if (n.m != 0.1f) return 67;                     // 67 NSDMI `= 0.1`
-  N2 n2; if (n2.m != 0.1f) return 68;                  // 68 NSDMI `{0.1}`
-  NC nc; if (nc.m != 0.1f) return 69;                  // 69 NSDMI + user ctor
-  NA na; if (na.a[1] != 0.2f) return 70;               // 70 NSDMI array
-  if (gf != 0.1f) return 71;                           // 71 namespace scope `=`
-  if (gf2 != 0.1f) return 72;                          // 72 namespace scope `()`
-  if (garr[1] != 0.2f) return 73;                      // 73 namespace-scope array
-  if (gr.m != 0.1f) return 74;                         // 74 namespace-scope aggregate
-  if (gp.x != 0.1f || gp.y != 0.2f) return 75;         // 75 namespace-scope `= {…}`
-  if (Sm::s != 0.1f) return 76;                        // 76 static data member
-  float* hp = new float(0.1); if (*hp != 0.1f) return 77;  // 77 new float(0.1)
-  R* hr = new R{0.1}; if (hr->m != 0.1f) return 78;    // 78 new R{0.1}
-  R lr{0.1}; if (lr.m != 0.1f) return 79;              // 79 block aggregate
-  P lp = {0.1, 0.2}; if (lp.y != 0.2f) return 80;      // 80 block `= {…}`
-  float la[2] = {0.1}; if (la[0] != 0.1f) return 81;   // 81 block array
-  static float sl = 0.1; if (sl != 0.1f) return 82;    // 82 static local
-  Ct ct(d); if (ct.m != 0.1f) return 83;               // 83 mem-init from double
-  if (tpl<float>() != 0.1f) return 84;                 // 84 template `T t = 0.1`
-  int iv = 16777217; float fi = iv; if (fi != 16777216.0f) return 85;  // 85 int -> float
-  double* dp = new double(0.1f); if (*dp == 0.1) return 86;  // 86 float -> double widens exactly
+  N n; if (n.m != F(0.1f)) return 67;                     // 67 NSDMI `= 0.1`
+  N2 n2; if (n2.m != F(0.1f)) return 68;                  // 68 NSDMI `{0.1}`
+  NC nc; if (nc.m != F(0.1f)) return 69;                  // 69 NSDMI + user ctor
+  NA na; if (na.a[1] != F(0.2f)) return 70;               // 70 NSDMI array
+  if (gf != F(0.1f)) return 71;                           // 71 namespace scope `=`
+  if (gf2 != F(0.1f)) return 72;                          // 72 namespace scope `()`
+  if (garr[1] != F(0.2f)) return 73;                      // 73 namespace-scope array
+  if (gr.m != F(0.1f)) return 74;                         // 74 namespace-scope aggregate
+  if (gp.x != F(0.1f) || gp.y != F(0.2f)) return 75;         // 75 namespace-scope `= {…}`
+  if (Sm::s != F(0.1f)) return 76;                        // 76 static data member
+  float* hp = new float(0.1); if (*hp != F(0.1f)) return 77;  // 77 new float(0.1)
+  R* hr = new R{0.1}; if (hr->m != F(0.1f)) return 78;    // 78 new R{0.1}
+  R lr{0.1}; if (lr.m != F(0.1f)) return 79;              // 79 block aggregate
+  P lp = {0.1, 0.2}; if (lp.y != F(0.2f)) return 80;      // 80 block `= {…}`
+  float la[2] = {0.1}; if (la[0] != F(0.1f)) return 81;   // 81 block array
+  static float sl = 0.1; if (sl != F(0.1f)) return 82;    // 82 static local
+  Ct ct(d); if (ct.m != F(0.1f)) return 83;               // 83 mem-init from double
+  if (tpl<float>() != F(0.1f)) return 84;                 // 84 template `T t = 0.1`
+  int iv = 16777217; float fi = iv; if (fi != F(16777216.0f)) return 85;  // 85 int -> float
+  double* dp = new double(F(0.1f)); if (*dp == 0.1) return 86;  // 86 float -> double widens exactly
   // [expr.ass]/7: `float op= double` computes in DOUBLE, narrowing only at the store.
-  float c1 = 16777216.0f; c1 += 1.0000000074505806; if (c1 != 16777218.0f) return 87;  // 87 q
-  float c2 = 16777216.0f; c2 -= -1.0000000074505806; if (c2 != 16777218.0f) return 88;  // 88 s F1
-  float c3 = 16777216.0f; c3 += 1.0; if (c3 != 16777216.0f) return 89;  // 89 rounds at the store
-  double hugev = 1e308; float c4 = 1; c4 *= hugev; if (!(c4 > 3.0e38f)) return 90;  // 90 inf after the store
-  long double lx = 1; float c5 = 1; c5 += lx; if (c5 != 2.0f) return 91;  // 91 float op= long double
+  float c1 = F(16777216.0f); c1 += 1.0000000074505806; if (c1 != F(16777218.0f)) return 87;  // 87 q
+  float c2 = F(16777216.0f); c2 -= -1.0000000074505806; if (c2 != F(16777218.0f)) return 88;  // 88 s F1
+  float c3 = F(16777216.0f); c3 += 1.0; if (c3 != F(16777216.0f)) return 89;  // 89 rounds at the store
+  double hugev = 1e308; float c4 = 1; c4 *= hugev; if (!(c4 > F(3.0e38f))) return 90;  // 90 inf after the store
+  long double lx = 1; float c5 = 1; c5 += lx; if (c5 != F(2.0f)) return 91;  // 91 float op= long double
   int ci = 3; ci += 0.75; if (ci != 3) return 92; ci *= 2.5; if (ci != 7) return 93;  // 92 93 int op= double
-  float cr = 16777216.0f; float& crr = cr; crr += 1.0000000074505806; if (cr != 16777218.0f) return 94;  // 94 via float&
+  float cr = F(16777216.0f); float& crr = cr; crr += 1.0000000074505806; if (cr != F(16777218.0f)) return 94;  // 94 via float&
+#if defined(__i386__)
+  if (!(0.1f == 0.1) || float(0.1f) == 0.1f) return 95;  // 95 method-2 constants
+#endif
   delete hp; delete hr; delete dp;
   return 42;
 }

@@ -7,6 +7,14 @@
 // (`sizeof: type unresolved`, exit 1; clang 42). The detector now reads
 // the pattern the instance was substituted from (instantiate.cpp
 // `materialize_one`).
+// #2300 T7e stage 4 — the checks need a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 int g_out = 0;
 template <class T> struct S { int run() { return [] { return (int)sizeof(T); }(); } };
 template <class T> struct S<T*> { int run() { return [] { return (int)sizeof(T) + 100; }(); } };
@@ -16,13 +24,13 @@ template <class T> struct D {
   static int st() { auto l = [] { return (int)sizeof(T) * 2; }; return l(); }
 };
 int main() {
-  S<int> a; S<long*> b; S<char> c; S<short*> d;
+  S<int> a; S<WIDE*> b; S<char> c; S<short*> d;
   if (a.run() != 4) return 50;
   if (b.run() != 108) return 51;
   if (c.run() != 7) return 52;
   if (d.run() != 102) return 53;
   { D<int> x; D<short> y; }
   if (g_out != 6) return 54;
-  if (D<long>::st() != 16) return 55;
+  if (D<WIDE>::st() != 16) return 55;
   return 42;
 }

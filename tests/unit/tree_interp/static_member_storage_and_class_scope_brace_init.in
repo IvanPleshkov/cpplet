@@ -10,6 +10,14 @@
 //    storage — the qualifier is now walked to the instance (namespace heads
 //    included: `ns::B::n`).
 // clang 42.
+// #2300 T7e stage 4 — AL needs an 8-byte T.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 struct P { long v; };
 struct Q { long a, b; constexpr long sum() const { return a + b; } };
 template<long A, long B = 1> struct R { static constexpr P p = P{B}; };
@@ -52,7 +60,7 @@ template<class T> int X<T>::n = 0;
 template<class T> struct D : X<T> { static int m; };
 template<class T> int D<T>::m = 5;
 using A = X<int>;
-using AL = X<long>;
+using AL = X<WIDE>;
 using DA = D<int>;
 namespace ns { using B = X<char>; }
 struct H { using Y = X<short>; };
@@ -71,7 +79,7 @@ int part2() {
     if (A::n != 2 || X<int>::n != 2) return 70;
     if (AL::n != 0 || AL::v != 8 || A::v != 4) return 71;
     AL::n = 7;
-    if (X<long>::n != 7) return 72;
+    if (X<WIDE>::n != 7) return 72;
     if (DA::m != 5 || DA::n != 2) return 73;
     if (ns::B::v != 1 || H::Y::v != 2) return 74;
     ns::B::n = 3;

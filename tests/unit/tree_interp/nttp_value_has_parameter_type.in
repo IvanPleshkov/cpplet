@@ -4,38 +4,51 @@
 // does not wrap — in the constant folder (enumerators, array bounds,
 // static_assert) and at run time alike. The argument is written as an
 // `int` literal in every check; only the parameter makes it 64-bit.
-template<long N> struct S { enum { v = (N + 1) > 0 ? 1 : 0 }; };
-template<unsigned long N> struct U {
-    enum { v = (N + 0xFFFFFFFFu) == 4294967296ul ? 1 : 0 };
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
+template<WIDE N> struct S { enum { v = (N + 1) > 0 ? 1 : 0 }; };
+template<unsigned WIDE N> struct U {
+    enum { v = (N + 0xFFFFFFFFu) == WUL(4294967296) ? 1 : 0 };
 };
-template<long N> struct L { enum { v = (N << 40) == 1099511627776L ? 1 : 0 }; };
-template<unsigned long N> struct M { enum { v = (N - 1u) > 4294967295ul ? 1 : 0 }; };
+template<WIDE N> struct L { enum { v = (N << 40) == WL(1099511627776) ? 1 : 0 }; };
+template<unsigned WIDE N> struct M { enum { v = (N - 1u) > WUL(4294967295) ? 1 : 0 }; };
 template<class T, T v> struct ic { static constexpr T value = v; };
-using big = ic<long, 2147483647>;
+using big = ic<WIDE, 2147483647>;
 template<unsigned long long N> struct B {
     enum : unsigned long long { v = N << 33 };
 };
-template<unsigned long N> struct Z { enum : unsigned long long { v = N - 5 }; };
-template<long N> struct A { int a[(N * 3) / 1000000000]; };
-template<long N> long f() { return N + 1; }
-template<long N> struct W { static constexpr long w = N + 1; };
-template<long N> struct Q { static constexpr long w = N * N; };
+template<unsigned WIDE N> struct Z { enum : unsigned long long { v = N - 5 }; };
+template<WIDE N> struct A { int a[(N * 3) / 1000000000]; };
+template<WIDE N> WIDE f() { return N + 1; }
+template<WIDE N> struct W { static constexpr WIDE w = N + 1; };
+template<WIDE N> struct Q { static constexpr WIDE w = N * N; };
 
-static_assert(Q<100000>::w == 10000000000L);
+static_assert(Q<100000>::w == WL(10000000000));
 
 // The same rule for a partial specialisation's own parameters, an
 // enclosing class template's parameter seen from a member template, a
 // parameter DEDUCED from an array bound, and the 32-bit unsigned /
 // signed cases (a negative constant never reaches an unsigned slot).
-template<long N, class T> struct P { enum { v = 0 }; };
-template<long N> struct P<N, int> {
+template<WIDE N, class T> struct P { enum { v = 0 }; };
+template<WIDE N> struct P<N, int> {
     enum { v = (N + 1) > 0 ? 1 : 0 };
-    static constexpr long w = N + 1;
+    static constexpr WIDE w = N + 1;
 };
-template<long N> struct O {
-    template<class T> static long g(T t) { return N + t; }
+template<WIDE N> struct O {
+    template<class T> static WIDE g(T t) { return N + t; }
 };
-template<long N> long h(int (&)[N]) { return N + 2147483647; }
+template<WIDE N> WIDE h(int (&)[N]) { return N + 2147483647; }
 template<unsigned N> struct UU { enum { v = (N > 4000000000u) ? 1 : 0 }; };
 template<int N> struct II { enum { v = (N - 1u > 5) ? 1 : 0 }; };
 
@@ -47,22 +60,22 @@ template<int N> struct II { enum { v = (N - 1u > 5) ? 1 : 0 }; };
 // at 32 bits).
 enum { E1 = 1, NEG = -2 };
 constexpr char kc = 1;
-template<long N> struct CL { enum { v = (N + 2147483647) > 0 ? 42 : 50 }; };
-template<unsigned long N> struct CU {
-    enum { v = (N - 2u) > 4294967295ul ? 42 : 51 };
+template<WIDE N> struct CL { enum { v = (N + 2147483647) > 0 ? 42 : 50 }; };
+template<unsigned WIDE N> struct CU {
+    enum { v = (N - 2u) > WUL(4294967295) ? 42 : 51 };
 };
-template<long N> long rt() { return N + 2147483647; }
+template<WIDE N> WIDE rt() { return N + 2147483647; }
 template<class T, T v> struct IC { static constexpr T w = v + 2147483647; };
 
 // w11-r4 — the elements of a non-type template PACK are typed by the
 // pack's declared element type too (the pack mapping, not the scalar one).
-template<long... Ns> struct PK {
+template<WIDE... Ns> struct PK {
     enum { v = ((Ns + 2147483647 > 0) && ...) ? 1 : 0 };
 };
-template<unsigned long... Ns> struct UK {
-    enum : unsigned long { v = (Ns + ... + 0xFFFFFFFFu) };
+template<unsigned WIDE... Ns> struct UK {
+    enum : unsigned WIDE { v = (Ns + ... + 0xFFFFFFFFu) };
 };
-template<long... Ns> struct LK { static constexpr long w = (Ns * ... * 1); };
+template<WIDE... Ns> struct LK { static constexpr WIDE w = (Ns * ... * 1); };
 template<class T, T... vs> struct TK { static constexpr T s = (vs + ... + T(0)); };
 int main() {
     if (CL<true>::v != 42) return 68;                   // BoolLit
@@ -77,10 +90,10 @@ int main() {
     if (sizeof(ea) != 42 * sizeof(int)) return 76;      // array extent
     int ca[CL<'a'>::v];
     if (sizeof(ca) != 42 * sizeof(int)) return 77;
-    if (rt<'a'>() != 2147483744L) return 78;            // run time
-    if (rt<E1>() != 2147483648L) return 79;
-    if (rt<NEG>() != 2147483645L) return 80;            // negative enumerator
-    if (IC<long, 'a'>::w != 2147483744L) return 81;     // T v, T = long
+    if (rt<'a'>() != WL(2147483744)) return 78;            // run time
+    if (rt<E1>() != WL(2147483648)) return 79;
+    if (rt<NEG>() != WL(2147483645)) return 80;            // negative enumerator
+    if (IC<WIDE, 'a'>::w != WL(2147483744)) return 81;     // T v, T = long
     if (S<2147483647>::v != 1) return 50;               // signed long N + 1
     if (U<1>::v != 1) return 51;                        // unsigned long + u
     if (L<1>::v != 1) return 52;                        // shift past 32 bits
@@ -89,23 +102,23 @@ int main() {
     if (B<1>::v != (1ull << 33)) return 55;             // enum base ull
     if (Z<sizeof(int)>::v != 18446744073709551615ull) return 56;  // size_t arg
     if (sizeof(A<1000000000>) != 3 * sizeof(int)) return 57;      // array extent
-    if (f<2147483647>() != 2147483648L) return 58;      // run time
-    if (W<2147483647>::w != 2147483648L) return 59;     // static member
-    int q[Q<100000>::w / 10000000000L];
+    if (f<2147483647>() != WL(2147483648)) return 58;      // run time
+    if (W<2147483647>::w != WL(2147483648)) return 59;     // static member
+    int q[Q<100000>::w / WL(10000000000)];
     if (sizeof(q) != sizeof(int)) return 60;            // folded member bound
-    long r = 2147483647;
-    if (ic<long, 2147483647>::value + 1 != r + 1) return 61;
+    WIDE r = 2147483647;
+    if (ic<WIDE, 2147483647>::value + 1 != r + 1) return 61;
     if (P<2147483647, int>::v != 1) return 62;          // partial spec
-    if (P<2147483647, int>::w != 2147483648L) return 63;
-    if (O<2147483647>::g(1) != 2147483648L) return 64;  // member template
+    if (P<2147483647, int>::w != WL(2147483648)) return 63;
+    if (O<2147483647>::g(1) != WL(2147483648)) return 64;  // member template
     int arr[3];
-    if (h(arr) != 2147483650L) return 65;               // deduced N
+    if (h(arr) != WL(2147483650)) return 65;               // deduced N
     if (UU<4294967295u>::v != 1) return 66;             // unsigned int N
     if (II<0>::v != 1) return 67;                       // int N - 1u
     if (PK<1, 2>::v != 1) return 68;                    // long pack
-    if (UK<1>::v != 4294967296ul) return 69;            // unsigned long pack
-    if (LK<100000, 100000>::w != 10000000000L) return 70; // long pack product
-    if (TK<long, 2147483647, 1>::s != 2147483648L) return 71; // T... pack
-    static_assert(LK<100000, 100000>::w == 10000000000L);
+    if (UK<1>::v != WUL(4294967296)) return 69;            // unsigned long pack
+    if (LK<100000, 100000>::w != WL(10000000000)) return 70; // long pack product
+    if (TK<WIDE, 2147483647, 1>::s != WL(2147483648)) return 71; // T... pack
+    static_assert(LK<100000, 100000>::w == WL(10000000000));
     return 42;
 }

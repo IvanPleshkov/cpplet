@@ -1,8 +1,16 @@
 // #1974 — `typename D<T>::st` where `st` is a member typedef INHERITED from a base: declaration / return / parameter type, template argument, alias, sizeof, static_cast, class-typed member, decltype, and the non-dependent `D2<char>::st`. Returns 42; failing checks 50+.
+// #2300 T7e stage 4 — the member typedef needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 template<class A, class B> struct is_same { static constexpr bool value = false; };
 template<class A> struct is_same<A, A> { static constexpr bool value = true; };
 template<class T> struct Box { T v; };
-struct Base { using st = long; using vt = Box<int>; static constexpr int bad = 4; };
+struct Base { using st = WIDE; using vt = Box<int>; static constexpr int bad = 4; };
 template<class T> struct D2 : public Base {};
 template<class T> typename D2<T>::st ret(T) { return 7; }
 template<class T> int par(typename D2<T>::st x, T) { return (int)x; }
@@ -12,11 +20,11 @@ template<class T> int body() {
     using U = typename D2<T>::st;                     // alias
     U u = 3;
     int s = (int)sizeof(typename D2<T>::st);          // sizeof
-    long c = static_cast<typename D2<T>::st>(2.5);    // static_cast
+    WIDE c = static_cast<typename D2<T>::st>(2.5);    // static_cast
     typename D2<T>::vt v{11};                         // class-type member
     decltype(e) de = 5;
-    if (!is_same<typename D2<T>::st, long>::value) return 60;
-    if (!is_same<U, long>::value) return 61;
+    if (!is_same<typename D2<T>::st, WIDE>::value) return 60;
+    if (!is_same<U, WIDE>::value) return 61;
     if (sizeof(v) != sizeof(Box<int>)) return 62;
     return (int)(e + b.v + u + s + c + v.v + de);    // 4+9+3+8+2+11+5 = 42
 }

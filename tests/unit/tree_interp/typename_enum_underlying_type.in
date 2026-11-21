@@ -1,8 +1,21 @@
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 template<class T> struct Id { using type = T; };
 int pick(int) { return 1; }
-int pick(long) { return 2; }
+int pick(WIDE) { return 2; }
 template<class T> struct S {
   enum F : typename Id<T>::type { B = 2 };
   int run() { return pick(B + 1) * 10 + (int)sizeof(F); }
 };
-int main() { S<long> s; S<char> c; return (s.run() == 28 && c.run() == 11) ? 42 : 50; }
+int main() { S<WIDE> s; S<char> c; return (s.run() == 28 && c.run() == 11) ? 42 : 50; }

@@ -5,6 +5,19 @@
 // names it by its first enumerator), so the deduced type is the enum.
 //
 // Each numbered `return` marks the check that failed.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 struct E { enum { K = 3 }; int run() { auto g = [] { return K; }; return g(); } };
 template<class T> struct S {
   enum { K = sizeof(T) };
@@ -17,7 +30,7 @@ int main() {
   E e;
   if (e.run() != 3) return 50;
   if (f() != 4) return 51;
-  S<int> a; S<long> b;
+  S<int> a; S<WIDE> b;
   if (a.run() != 4) return 52;
   if (b.run() != 8) return 53;
   auto q = f();

@@ -5,6 +5,14 @@
 // the copy assignment. Before: the template was ranked in the PRIMARY,
 // where `Types` / `A` / `B` were unbound and the constraint read as
 // satisfied, so `short` took the constrained template.
+// #2300 T7e stage 4 — S's constraint asks for an 8-byte T.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 template<class T, class U> struct same { static constexpr bool value = false; };
 template<class T> struct same<T, T> { static constexpr bool value = true; };
 
@@ -52,7 +60,7 @@ int main() {
     // 56-61: a constraint on the class's own parameter (`sizeof(T) == 8`):
     // satisfied for S<long> (the exact template wins), not for S<int>
     // (the concrete member is the only viable candidate)
-    S<long> s;
+    S<WIDE> s;
     s = 1; if (s.how != 1) return 56;
     s = 1L; if (s.how != 2) return 57;
     S<int> t;

@@ -18,6 +18,14 @@
 // trapped "Subscript base isn't an array value").
 //
 // Cross-checked against g++ -std=c++17: exits 0.
+// #2300 T7e stage 4 — pointers are 4 bytes on i386.
+// ABI(x86_64, i386) selects the expected value per target; the i386
+// values are g++ -m32 / clang++ -m32's.
+#if defined(__i386__)
+#define ABI(lp64, ilp32) ilp32
+#else
+#define ABI(lp64, ilp32) lp64
+#endif
 
 int main() {
     // --- #607: the character literal is `char`.
@@ -51,7 +59,7 @@ int main() {
     // It still decays to a pointer everywhere else.
     const char* p = "hi";
     if (p[0] != 'h') return 18;
-    if (sizeof(p) != 8) return 19;
+    if (sizeof(p) != ABI(8, 4)) return 19;
 
     // --- extent deduced from the literal, and the units copied in.
     const char a[] = "hi";

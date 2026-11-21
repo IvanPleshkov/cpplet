@@ -5,6 +5,14 @@
 // qualified sibling, T(k) = 2^k (28 enumerators: > 100 s). Also a
 // qualified reference from ANOTHER enum and from a class-scope enum in
 // several instances of a template. Each chain is 32 enumerators long.
+// #2300 T7e stage 4 — the third instance needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 enum E {
     A0 = 1, A1 = E::A0 + 1, A2 = E::A1 + 1, A3 = E::A2 + 1, A4 = E::A3 + 1,
     A5 = E::A4 + 1, A6 = E::A5 + 1, A7 = E::A6 + 1, A8 = E::A7 + 1,
@@ -48,7 +56,7 @@ int main() {
     if (F::X31 != 560) return 52;          // 52: F's own chain + E's links
     if (S<int>::K31 != 35) return 53;      // 53: class-scope chain, int instance
     if (S<char>::K31 != 32) return 54;     // 54: same chain, char instance
-    if (S<long>::K31 != 39) return 55;     // 55: same chain, long instance
+    if (S<WIDE>::K31 != 39) return 55;     // 55: same chain, long instance
     int arr[F::X1 - F::X0];                // X1 - X0 == A1 == 2
     if (sizeof(arr) != 2 * sizeof(int)) return 56;  // 56: array bound
     switch (E::A31) {

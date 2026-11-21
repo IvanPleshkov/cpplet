@@ -1,4 +1,12 @@
 // #1607 inside the template: an enumerator whose value depends on T.
+// #2300 T7e stage 4 — the first instance needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 template<int N> struct Arr { static constexpr int n = N; };
 template <class T> struct S {
     enum { K = sizeof(T), L, M = K * 2 + 1 };
@@ -18,7 +26,7 @@ template <class T> struct S {
     int bound() const { int a[K]; return sizeof(a) / sizeof(a[0]); }
 };
 int main() {
-    S<long> a; S<short> b;
+    S<WIDE> a; S<short> b;
     if (a.run() != 8) return 50;       // 50: K in S<long>
     if (b.run() != 2) return 51;       // 51: K in S<short>
     if (a.succ() != 9) return 52;      // 52: implicit successor

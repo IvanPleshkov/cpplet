@@ -10,6 +10,14 @@
 // carries `Scope::lambda_enclosing` into the instance (the #1397 edge the
 // primary closure already had), and lower_type's class walk follows the
 // same edge (`unqualified_next_scope`, scope.h).
+// #2300 T7e stage 4 — the instance needs a type of 8 bytes.
+// WIDE is `long` on x86_64 (token for token what this test always
+// spelled) and `long long` on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#else
+#define WIDE long
+#endif
 int val() { return 1; }
 int pick(long) { return 99; }
 struct Node { int k = 1; };
@@ -43,14 +51,14 @@ template <class U> int g() {
 }
 
 int main() {
-  S<long> a; S<char> b;
+  S<WIDE> a; S<char> b;
   if (a.run(0) != 80 || b.run(0) != 10) return 50;
   if (a.run(1) != 8 || b.run(1) != 1) return 51;
   if (a.run(2) != 108 || b.run(2) != 101) return 52;
   if (a.run(3) != 11 || b.run(3) != 4) return 53;
   if (a.run(4) != 80 || b.run(4) != 10) return 54;
   if (a.run(5) != 3 || b.run(5) != 3) return 55;
-  if (g<long>() != 8 || g<char>() != 1) return 56;
+  if (g<WIDE>() != 8 || g<char>() != 1) return 56;
   // the globals are still the globals outside the template
   if (val() + pick(0L) + Node{}.k + K + T::now() != 1 + 99 + 1 + 5 + 99) return 57;
   return 42;

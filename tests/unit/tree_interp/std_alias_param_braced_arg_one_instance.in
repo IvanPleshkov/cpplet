@@ -11,7 +11,16 @@
 #include <cstddef>
 #include <vector>
 
-std::vector<long> first_signed;
+// #2300 T7e stage 4 — PDIFF is the builtin `std::ptrdiff_t` names: `long`
+// on x86_64 (token for token what this test always spelled), `int` on
+// i386.
+#if defined(__i386__)
+#define PDIFF int
+#else
+#define PDIFF long
+#endif
+
+std::vector<PDIFF> first_signed;
 
 template <class S> int f(S s, std::vector<std::ptrdiff_t> p) { return (int)p.size() + s; }
 int k(std::vector<std::ptrdiff_t> p) { return (int)p.size(); }
@@ -21,7 +30,7 @@ int main() {
     if (k({}) != 0) return 51;
     // The builtin spelling and the alias spelling bind to one another.
     std::vector<std::ptrdiff_t> a{7, 8};
-    std::vector<long>& b = a;
+    std::vector<PDIFF>& b = a;
     if (b.size() != 2 || b[1] != 8) return 52;
     if (f(3, b) != 5) return 53;
     first_signed.push_back(9);

@@ -1,6 +1,19 @@
 // n1 root (4): the underlying type of an enum, std-free.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 enum XE : char { XC = 1 };
-enum class BigE : unsigned long { B = 1 };
+enum class BigE : unsigned WIDE { B = 1 };
 enum Plain { P0, P1 };
 template <class T> struct under { using type = __underlying_type(T); };
 int main() {

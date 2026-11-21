@@ -9,6 +9,19 @@
 // class-template specialisation (`using AT = tr<Al<int>>;
 // AT::ra<long>`) binds the enclosing template's params from the
 // alias's target, like `tr<Al<int>>::ra<long>` does.
+// #2300 T7e stage 4 — the checks need an 8-byte integer type.
+// WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
+// token what this test always spelled) and `long long` / `nLL` / `nULL`
+// on i386, where `long` is int's width.
+#if defined(__i386__)
+#define WIDE long long
+#define WL(n) n##LL
+#define WUL(n) n##ULL
+#else
+#define WIDE long
+#define WL(n) n##L
+#define WUL(n) n##UL
+#endif
 namespace N {
 template<class...> using void_t = void;
 namespace D {
@@ -39,23 +52,23 @@ int main() {
     if (kind<N::Al2<int, char>>::v != 2) return 51;
     if (kind<int>::v != 0) return 52;
     // 53: `fb<Al<int>, long>::type` is `Al<long>`.
-    N::D::fb<N::Al<int>, long>::type a;
-    a.v = 1L << 40;
-    if (a.v != (1L << 40)) return 53;
+    N::D::fb<N::Al<int>, WIDE>::type a;
+    a.v = WL(1) << 40;
+    if (a.v != (WL(1) << 40)) return 53;
     // 54: the pack keeps the trailing arguments.
-    N::D::fb<N::Al2<int, char>, long>::type b;
-    b.v = 1L << 40;
+    N::D::fb<N::Al2<int, char>, WIDE>::type b;
+    b.v = WL(1) << 40;
     b.x = 'c';
-    if (b.v != (1L << 40) || b.x != 'c') return 54;
+    if (b.v != (WL(1) << 40) || b.x != 'c') return 54;
     // 55: through the member alias template, qualifier written out.
-    N::tr<N::Al<int>>::ra<long> r0;
-    r0.v = 1L << 41;
-    if (r0.v != (1L << 41)) return 55;
+    N::tr<N::Al<int>>::ra<WIDE> r0;
+    r0.v = WL(1) << 41;
+    if (r0.v != (WL(1) << 41)) return 55;
     // 56/57: the same through an alias of the traits specialisation.
     using AT = N::tr<N::Al<int>>;
-    AT::ra<long> r1;
-    r1.v = 1L << 42;
-    if (r1.v != (1L << 42)) return 56;
+    AT::ra<WIDE> r1;
+    r1.v = WL(1) << 42;
+    if (r1.v != (WL(1) << 42)) return 56;
     AT::ra<int> r2;
     r2.v = 3;
     if (r2.v != 3) return 57;

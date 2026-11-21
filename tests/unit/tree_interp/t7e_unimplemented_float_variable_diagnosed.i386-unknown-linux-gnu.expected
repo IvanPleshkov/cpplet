@@ -1,0 +1,2 @@
+cpplet: cps-interp: floating format not implemented: `__float128` is IEEEQuad on i386-unknown-linux-gnu; the executor implements IEEESingle, IEEEDouble and (soft) X87DoubleExtended, IEEEHalf and BFloat16 — binary128 is #2294 (near 7:12)
+  #0 main called from <entry>

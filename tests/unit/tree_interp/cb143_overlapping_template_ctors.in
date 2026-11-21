@@ -33,7 +33,11 @@ int main() {
     int arr[5] = {1, 2, 3, 4, 5};
 
     // (ptr, unsigned-long count) → must pick A, NOT B.
+#if defined(__i386__)  // #2300 T7e stage 4: size_t is `unsigned int` on i386
+    holder<int> a(arr, (unsigned int)5);
+#else
     holder<int> a(arr, (unsigned long)5);
+#endif
     if (a.size_ != 5) return 1;
     if (a.data_ != arr) return 2;
 
