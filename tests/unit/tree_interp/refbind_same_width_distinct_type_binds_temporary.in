@@ -1,0 +1,36 @@
+// #2300 T7e stage 4 — [dcl.init.ref]/5.4.2: an arithmetic lvalue whose
+// type is not reference-related to the referenced type binds a converted
+// TEMPORARY, whatever the two widths are on the target. `int` / `long`
+// share a width on i386, `long` / `long long` and `int` / `wchar_t` on
+// x86_64: the old one-sided rule asked the WIDTH and bound those
+// directly, so a later write to the source showed through the reference
+// on one target and not on the other. Checked against g++ / clang++
+// (-m32 and -m64): returns 42.
+long bump(long&& r) { r += 5; return r; }
+long long bump_ll(long long&& r) { r += 5; return r; }
+
+int main() {
+    int i = 3;
+    if (bump(i) != 8) return 50;            // 50: the temporary got the +5
+    if (i != 3) return 51;                  // 51: ... and i did not
+    long l = 3;
+    if (bump_ll(l) != 8) return 52;         // 52: long -> long long&&
+    if (l != 3) return 53;                  // 53
+    int j = 1;
+    const long& cl = j;
+    j = 2;
+    if (cl != 1) return 54;                 // 54: a snapshot, not an alias
+    long m = 1;
+    const long long& cll = m;
+    m = 2;
+    if (cll != 1) return 55;                // 55
+    wchar_t w = 1;
+    const int& ci = w;
+    w = 2;
+    if (ci != 1) return 56;                 // 56: wchar_t is not int
+    unsigned u = 7;
+    const unsigned& cu = u;
+    u = 9;
+    if (cu != 9) return 57;                 // 57: same type binds directly
+    return 42;
+}
