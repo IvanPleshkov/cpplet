@@ -3551,16 +3551,10 @@ static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
 //     a viable candidate) or Builtin (that answers the wrong type);
 //   - with provably no candidate: an UNSCOPED enumeration is Builtin, a
 //     SCOPED one IllFormed ([conv.bool]: no contextual conversion). A
-//     class: its conversion functions (bases included) whose target a
-//     standard conversion takes to `bool` (arithmetic, an unscoped
-//     enumeration, a pointer) are the candidates; none (no conversion
-//     function, or only class / scoped-enumeration / void targets — a
-//     second user-defined conversion is not allowed) is IllFormed; the
-//     selected one is the `bool` target if there is one, two distinct
-//     targets of equal rank are ambiguous (IllFormed), a deleted selected
-//     one IllFormed, a public one Builtin. A template, a reference target,
-//     an unresolvable one, or a private / protected selection (access
-//     depends on the context) is Undecided.
+//     class: IllFormed when no conversion function of it or a base
+//     (hidden ones included) could be a candidate, otherwise
+//     BuiltinIfWellFormed — no [over.match.best] model (the class arm's
+//     own comment says why).
 // A class (or a base of it) whose body still holds an `operator` name the
 // parser did not fold into a member declaration: its member set is not
 // known (`int operator!(this const S&)`, C++23, is one today, #2531;
@@ -3634,163 +3628,136 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
     // is one today, #2531) is a member this cannot see: neither the `operator!`
     // candidates nor the conversion functions are then known.
     if (class_has_unfolded_operator_member(cls)) return V::Undecided;
+    // The class arm decides only what follows from the DECLARED conversion
+    // functions, never from a model of [over.match.best]: that selection
+    // needs the operand's cv and value category (which `t` does not
+    // reliably carry — a member of a const object, `this` in a const
+    // member, a const alias, a structured binding lose it) and hiding by
+    // TYPE (`operator INT()` hides `operator int()`). Reviews 6, 8 and 10
+    // of #2509 each found valid code a selection model called ill-formed.
+    // So, over EVERY conversion function of the class and its bases —
+    // hidden ones included, cv / ref-qualifier / access / deletedness
+    // ignored:
+    //   IllFormed  no candidate conceivable: no function whose target can
+    //              reach `bool` ([over.match.conv]/1: a class target would
+    //              need a second user-defined conversion; `void`, a scoped
+    //              enumeration convert to nothing; an EXPLICIT function is
+    //              a candidate only when it yields `bool`, /1.1 — a
+    //              property of its declaration alone);
+    //   BuiltinIfWellFormed  otherwise: no user `operator!` can be
+    //              selected (above), so the expression IS the built-in —
+    //              `bool` if well-formed; the well-formedness is not
+    //              decided, and the oracle keeps it. (A narrower "provably
+    //              well-formed" answer — one own, public, const, unqualified,
+    //              non-deleted candidate — would type and keep exactly the
+    //              same: nothing consumes the difference.)
     std::vector<std::pair<const Declaration*, const Scope*>> convs;
-    if (!conversion_functions_in_hierarchy(cls, convs)) return V::Undecided;
-    // The operand's own cv (the implied object argument's).
-    bool op_const = false;
-    bool op_volatile = false;
     {
-        const Node* q = t;
-        while (q && q->kind == NodeKind::ReferenceType && !q->children.empty())
-            q = q->children[0].get();
-        for (; q && q->kind == NodeKind::QualifiedType && !q->children.empty();
-             q = q->children[0].get()) {
-            if (q->keyword_id == KeywordId::Const) op_const = true;
-            if (q->keyword_id == KeywordId::Volatile) op_volatile = true;
+        std::vector<const Declaration*> todo{cls};
+        std::vector<const Declaration*> seen;
+        while (!todo.empty()) {
+            const Declaration* c = todo.back();
+            todo.pop_back();
+            if (!c) return V::Undecided;   // a base that does not resolve
+            if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+            if (seen.size() >= 64) return V::Undecided;
+            seen.push_back(c);
+            const Scope* s = c->introduced_scope;
+            // A template base (the PRIMARY, CB-211) has no instance members.
+            if (!s || c->is_template) return V::Undecided;
+            for (const auto& [name, decls] : s->by_name) {
+                if (name.substr(0, 9) != "operator ") continue;
+                if (name.substr(9, 3) == "new" || name.substr(9, 6) == "delete")
+                    continue;
+                for (const Declaration* d : decls)
+                    if (d && d->kind == DeclKind::Function && d->ast_node)
+                        convs.emplace_back(d, s);
+            }
+            for (const Declaration* base : c->bases) todo.push_back(base);
         }
     }
-    // [over.match.conv]/1 for the contextual conversion `bool t(e);` (a
-    // direct-initialization, [conv]/4): the candidates, each with the
-    // standard conversion from its target to `bool` classified as
-    // [over.ics.rank] compares them: 0 — identity (a `bool` target);
-    // 1 — a boolean conversion from an arithmetic or unscoped-enumeration
-    // type; 2 — a boolean conversion from a POINTER, which /4.1 makes
-    // worse than 1. Anything not modelled exactly answers Undecided: this
-    // verdict says IllFormed only where the program provably is.
-    struct Cand {
-        const Declaration* fn;
-        std::string target;
-        int tier;
-        bool is_const;
+    // A CLASS (struct / class / union) — not an enumeration or an alias,
+    // which `DeclKind::Type` also covers.
+    auto is_class = [](const Declaration* d) {
+        return d && d->kind == DeclKind::Type && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl;
     };
-    std::vector<Cand> conv_cands;
+    int candidates = 0;
     for (const auto& [d, s] : convs) {
-        // A template conversion function deduces its target; a
-        // constrained one ([over.match.viable]/3) may not be viable; an
-        // explicit object parameter binds the object as an argument.
-        if (d->is_template) return V::Undecided;
         const Node* fn = d->ast_node;
-        if (ast_helpers::has_explicit_object_parameter(*fn)) return V::Undecided;
+        // Whether this function CAN be a candidate; `exact` when its
+        // target is known (the explicit rule below needs to know it).
+        bool exact = !d->is_template
+                     && !ast_helpers::has_explicit_object_parameter(*fn);
         for (const auto& c : fn->children)
-            if (c && c->kind == NodeKind::RequiresClause) return V::Undecided;
+            if (c && c->kind == NodeKind::RequiresClause) exact = false;
         const Node* tgt = nullptr;
         for (const auto& c : fn->children)
             if (c && c->kind == NodeKind::OperatorName)
                 tgt = conv_target_of_operator_name(*c);
-        if (!tgt) return V::Undecided;
-        // A reference target converts too (binding, then a read): not
-        // modelled here.
-        const Node* peeled = tgt;
-        while (peeled && peeled->kind == NodeKind::QualifiedType
-               && !peeled->children.empty())
-            peeled = peeled->children[0].get();
-        if (!peeled || peeled->kind == NodeKind::ReferenceType)
-            return V::Undecided;
-        const Node* scalar = builtin_scalar_target(tgt, st, s, registry);
-        if (!scalar) {
-            // Not a scalar: a class (a second user-defined conversion
-            // would be needed), `void`, or a shape this does not model
-            // (a member pointer, `nullptr_t`, an unresolved name).
-            const Declaration* tc =
-                resolve_class_decl_for_type(peeled, st, s, registry);
-            if (tc && tc->kind == DeclKind::Type) continue;
-            if (peeled->kind == NodeKind::BuiltinType
-                && peeled->keyword_id == KeywordId::Void)
-                continue;
-            return V::Undecided;
-        }
-        int tier = 1;
-        if (scalar->kind == NodeKind::PointerType) {
-            tier = 2;
-        } else if (scalar->kind == NodeKind::BuiltinType) {
-            if (scalar->keyword_id == KeywordId::Bool) tier = 0;
+        bool is_bool = false;
+        if (d->is_template || !tgt) {
+            exact = false;           // a deduced or unknown target
         } else {
-            const Declaration* te = scalar->resolved_decl;
-            if (!te && scalar->kind == NodeKind::QualifiedName
-                && !scalar->children.empty() && scalar->children.back())
-                te = scalar->children.back()->resolved_decl;
-            if (!te || !te->ast_node) return V::Undecided;
-            if (te->ast_node->keyword_id == KeywordId::Class
-                || te->ast_node->keyword_id == KeywordId::Struct)
-                continue;   // a scoped enumeration: no conversion to bool
-            // An enumeration with a FIXED underlying type promotes to it
-            // ([conv.prom]/4): `enum E : bool` reaches `bool` by a
-            // PROMOTION, which the tiers below do not model. Any other
-            // builtin base (`enum E : int`) reaches it by a boolean
-            // conversion, as an unfixed one does; a base this does not
-            // see as a builtin (an alias) is not decided.
-            if (const Node* eb = ast_helpers::enum_decl_parts(*te->ast_node).base) {
-                const Node* b = ast_helpers::peel_cv(eb);
-                if (!b || b->kind != NodeKind::BuiltinType
-                    || b->keyword_id == KeywordId::Bool)
-                    return V::Undecided;
+            const Node* peeled = ast_helpers::peel_cv(tgt);
+            if (!peeled) {
+                exact = false;
+            } else if (peeled->kind == NodeKind::ReferenceType) {
+                // Binds, then reads: not modelled — unless it refers to a
+                // class, which would need a second user-defined conversion.
+                const Node* r = peeled->children.empty()
+                    ? nullptr : ast_helpers::peel_cv(peeled->children[0].get());
+                if (r && !builtin_scalar_target(r, st, s, registry)
+                    && is_class(resolve_class_decl_for_type(r, st, s, registry)))
+                    continue;
+                exact = false;
+            } else if (const Node* scalar = builtin_scalar_target(tgt, st, s, registry)) {
+                if (scalar->kind == NodeKind::BuiltinType) {
+                    is_bool = scalar->keyword_id == KeywordId::Bool;
+                } else if (scalar->kind != NodeKind::PointerType) {
+                    // An enumeration.
+                    const Declaration* te = scalar->resolved_decl;
+                    if (!te && scalar->kind == NodeKind::QualifiedName
+                        && !scalar->children.empty() && scalar->children.back())
+                        te = scalar->children.back()->resolved_decl;
+                    if (!te || !te->ast_node) {
+                        exact = false;
+                    } else if (te->ast_node->keyword_id == KeywordId::Class
+                               || te->ast_node->keyword_id == KeywordId::Struct) {
+                        continue;    // a scoped enumeration: no conversion to bool
+                    } else if (const Node* eb =
+                                   ast_helpers::enum_decl_parts(*te->ast_node).base) {
+                        // [conv.prom]/4: a fixed base PROMOTES; `bool` is
+                        // reached by a promotion, which is not modelled.
+                        const Node* bt = ast_helpers::peel_cv(eb);
+                        if (!bt || bt->kind != NodeKind::BuiltinType
+                            || bt->keyword_id == KeywordId::Bool)
+                            exact = false;
+                    }
+                }
+            } else {
+                // Not a scalar: a class (it would need a second user-
+                // defined conversion), `void`, or a shape not modelled
+                // (a member pointer, `nullptr_t`, an unresolved name).
+                if (is_class(resolve_class_decl_for_type(peeled, st, s, registry)))
+                    continue;
+                if (peeled->kind == NodeKind::BuiltinType
+                    && peeled->keyword_id == KeywordId::Void)
+                    continue;
+                exact = false;
             }
         }
         // [over.match.conv]/1.1: an EXPLICIT conversion function is a
-        // candidate of a direct-initialization only when its target
-        // reaches `bool` by (at most) a qualification conversion.
-        if (d->is_explicit && tier != 0) continue;
-        // The implicit object parameter: a ref-qualifier makes viability
-        // depend on the operand's value category, and `volatile` is not
-        // modelled.
-        if (fn->punct_id == PunctuatorId::Amp
-            || fn->punct_id == PunctuatorId::LogicalAnd
-            || fn->is_volatile_method)
-            return V::Undecided;
-        std::string spelled;
-        if (!spell_conversion_target(*scalar, spelled)) return V::Undecided;
-        conv_cands.push_back({d, std::move(spelled), tier,
-                              fn->keyword_id == KeywordId::Const});
+        // candidate of `bool t(e);` only when it yields `bool` — decided by
+        // its declared target alone, so only a target KNOWN not to be bool
+        // drops it.
+        if (d->is_explicit && exact && !is_bool) continue;
+        ++candidates;
     }
-    if (conv_cands.empty()) return V::IllFormed;
-    // The implicit object parameter ([over.match.funcs]/4: `S&` or
-    // `const S&`, the class being the operand's for a conversion function
-    // of a base too). A volatile operand, or a const one some candidate
-    // cannot bind (`S&` from a `const S`), is not modelled. Otherwise
-    // every candidate is viable, and [over.ics.rank]/3.2.6 ranks the
-    // bindings: on a non-const operand `S&` (0) beats `const S&` (1).
-    if (op_volatile) return V::Undecided;
-    for (const Cand& c : conv_cands)
-        if (op_const && !c.is_const) return V::Undecided;
-    auto obj_rank = [&](const Cand& c) { return !op_const && c.is_const ? 1 : 0; };
-    // [over.match.best]/2, lexicographic: the implicit object argument
-    // is the ONLY argument, so a better object binding (/2.1) decides on
-    // its own; the standard conversion from the target to `bool` (/2.2,
-    // initialization by a user-defined conversion) is asked only when
-    // the bindings are alike — a non-const `operator int()` beats
-    // `operator bool() const` on a non-const operand. Two distinct
-    // targets of one tier are equally good. No later tie-breaker applies
-    // to non-template, unconstrained conversion functions, so no
-    // candidate beating every other one is an ambiguity — unless two of
-    // them are equal in every respect with ONE target (two bases'
-    // `operator int`): not modelled.
-    auto beats = [&](const Cand& a, const Cand& b) {
-        const int oa = obj_rank(a), ob = obj_rank(b);
-        return oa < ob || (oa == ob && a.tier < b.tier);
-    };
-    std::vector<const Cand*> best;
-    for (const Cand& c : conv_cands) {
-        bool all = true;
-        for (const Cand& o : conv_cands)
-            if (&o != &c && !beats(c, o)) { all = false; break; }
-        if (all) best.push_back(&c);
-    }
-    if (best.empty()) {
-        for (const Cand& a : conv_cands)
-            for (const Cand& b : conv_cands)
-                if (&a != &b && a.target == b.target
-                    && obj_rank(a) == obj_rank(b))
-                    return V::Undecided;
-        return V::IllFormed;   // ambiguous
-    }
-    const Declaration* sel = best.front()->fn;
-    if (sel->is_deleted) return V::IllFormed;
-    // Access is checked in the expression's context, which may be a member
-    // or friend of the class: not decided here.
-    if (sel->access == Declaration::Access::Private
-        || sel->access == Declaration::Access::Protected)
-        return V::Undecided;
-    return V::Builtin;
+    if (candidates == 0) return V::IllFormed;
+    // No user `operator!` can be selected (above), so the expression IS
+    // the built-in: `bool` if well-formed — which is not decided here.
+    return V::BuiltinIfWellFormed;
 }
 
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
@@ -5633,9 +5600,10 @@ NodePtr infer_type(const Node& expr,
                     const Scope* sc = scope ? scope
                         : (t_unevaluated_operand ? t_unevaluated_operand->scope()
                                                  : nullptr);
-                    if (logical_not_verdict(o.get(), *expr.children[0], expr,
-                                            st, sc, registry)
-                        == LogicalNotVerdict::Builtin)
+                    const LogicalNotVerdict lv = logical_not_verdict(
+                        o.get(), *expr.children[0], expr, st, sc, registry);
+                    if (lv == LogicalNotVerdict::Builtin
+                        || lv == LogicalNotVerdict::BuiltinIfWellFormed)
                         return make_builtin(KeywordId::Bool, expr);
                     return nullptr;
                 }

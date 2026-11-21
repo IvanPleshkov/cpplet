@@ -55,14 +55,21 @@ NodePtr infer_type(const Node& expr,
 // Also used to type a lambda's captured `this` before body rewriting.
 NodePtr infer_this_type(const Node& source, const Scope* scope);
 
-// #2509 — what `!x` is, when no user `operator!` is pinned on it: the
-// built-in (`bool`), provably ill-formed (a scoped enumeration, a class
-// with no conversion function — and no `operator!` that could take
-// either), or undecided. `t` is the operand's inferred type (null:
-// Undecided); `operand` the operand expression, `loc_src` the `!` node.
-// deduce.cpp has the rules; infer_type and the expression-SFINAE oracle
-// (constraint.cpp) both ask it.
-enum class LogicalNotVerdict { Builtin, IllFormed, Undecided };
+// #2509 — what `!x` is, when no user `operator!` is pinned on it:
+//   Builtin              the built-in, provably well-formed: `bool`;
+//   BuiltinIfWellFormed  no user `operator!` can be selected, so `!x` is
+//                        the built-in — `bool` ([expr.unary.op]/9) — IF it
+//                        is well-formed, which is not decided (a class
+//                        whose contextual conversion needs [over.match.best]);
+//   IllFormed            provably ill-formed (a scoped enumeration, a class
+//                        with no conversion function that could be a
+//                        candidate — and no `operator!` that could take it);
+//   Undecided            nothing known (a user `operator!` may be selected).
+// `t` is the operand's inferred type (null: Undecided); `operand` the
+// operand expression, `loc_src` the `!` node. deduce.cpp has the rules;
+// infer_type types both Builtin answers as `bool`, and the expression-
+// SFINAE oracle (constraint.cpp) prunes on IllFormed alone.
+enum class LogicalNotVerdict { Builtin, BuiltinIfWellFormed, IllFormed, Undecided };
 
 // w118 r7 / #2509 — could a non-member operator function `op` taking `n`
 // arguments be declared ANYWHERE in the TU (namespace or block scope, a

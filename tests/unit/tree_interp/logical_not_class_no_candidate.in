@@ -1,0 +1,41 @@
+// #2509 — the one ILL-FORMED answer the `!` predicate's class arm gives:
+// no conversion function anywhere in the class hierarchy can be a
+// candidate of the contextual conversion `bool t(s);` ([conv]/4,
+// [over.match.conv]/1). A class target would need a second user-defined
+// conversion, `void` and a scoped enumeration convert to nothing, and an
+// EXPLICIT function is a candidate only when it yields `bool` (/1.1). Each
+// of these follows from the declarations alone — no operand cv, hiding or
+// ranking is involved — so the requirement reads false and decltype SFINAE
+// prunes the overload. g++ 13 / clang 18: 42.
+template <class T> concept Not = requires(T t) { !t; };
+template <class T> auto f(int) -> decltype(!T{}, 1) { return 1; }
+template <class T> int f(long) { return 2; }
+
+struct Str { int v; };
+enum class Sc { a };
+struct NoConv {};
+struct ToClass { operator Str() const { return {}; } };
+struct ToClassRef { Str s; operator Str&() { return s; } };
+struct ToVoid { operator void() const {} };
+struct ToScoped { operator Sc() const { return Sc::a; } };
+struct ExplInt { explicit operator int() const { return 1; } };
+struct ExplPtr { explicit operator int*() const { return nullptr; } };
+struct Base { operator Str() const { return {}; } };
+struct Derived : Base { explicit operator long() const { return 1; } };
+// controls: one candidate is enough to keep the requirement
+struct ExplBool { explicit operator bool() const { return true; } };
+struct Mixed { operator Str() const { return {}; } operator int() const { return 0; } };
+
+int main() {
+    if (Not<NoConv> || f<NoConv>(0) != 2) return 50;
+    if (Not<ToClass> || f<ToClass>(0) != 2) return 51;
+    if (Not<ToClassRef>) return 52;
+    if (Not<ToVoid> || f<ToVoid>(0) != 2) return 53;
+    if (Not<ToScoped> || f<ToScoped>(0) != 2) return 54;
+    if (Not<ExplInt> || f<ExplInt>(0) != 2) return 55;
+    if (Not<ExplPtr> || f<ExplPtr>(0) != 2) return 56;
+    if (Not<Derived> || f<Derived>(0) != 2) return 57;
+    if (!Not<ExplBool> || f<ExplBool>(0) != 1) return 58;
+    if (!Not<Mixed> || f<Mixed>(0) != 1) return 59;
+    return 42;
+}

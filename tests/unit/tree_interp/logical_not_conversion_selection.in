@@ -1,244 +1,208 @@
 // #2509 — `!s` for a class operand converts it contextually to bool
-// ([expr.unary.op]/9, [conv]/4: `bool t(s);`), so the conversion
-// function is selected by [over.match.conv] + [over.match.best]. The
-// unevaluated predicate (a requires-expression, decltype SFINAE) and the
-// type of `auto x = !s` must agree with that selection: a VALID `!s`
-// must never read as ill-formed. Each shape is checked in all three
-// forms; g++ and clang++ agree on every answer (return 42).
-//
-//   [over.ics.rank]/4.1 — a conversion that does not convert a pointer
-//     to bool is better than one that does: int beats int*, long beats
-//     void*, unsigned beats an alias of const char*, and the same in a
-//     class-template instance.
-//   [over.match.conv]/1.1 — an EXPLICIT conversion function is a
-//     candidate of this direct-initialization only when its target is
-//     bool (up to cv): `explicit operator int` / `explicit operator
-//     int*` are not candidates, the remaining implicit one is used.
-//   implicit object parameter — `operator long()` on a non-const operand
-//     binds the object better than `operator int() const`; an lvalue
-//     cannot call an &&-qualified one. (The predicate does not model a
-//     ref-qualifier — the operand's value category decides viability —
-//     so it stays undecided there: no `auto` form, whose type it is.)
-//   [over.match.viable]/3 — a conversion function whose constraints are
-//     not satisfied is not viable: `double` alone is selected. (Today
-//     such a member does not fold at all, #2530: the predicate sees an
-//     unfolded `operator` and stays undecided, which keeps it valid.)
-//   [over.match.best]/2 is LEXICOGRAPHIC: the implicit object argument
-//     is the only argument, so a better object binding decides on its
-//     own and the target's conversion to bool counts only between
-//     candidates that bind the object alike. On a non-const operand a
-//     non-const `operator int()` beats `operator bool() const` (and
-//     `operator int*()` beats it too, and `explicit operator bool()
-//     const`; a derived non-const `operator double()` beats a base's
-//     `operator bool() const`; `operator char()` beats `int() const` +
-//     `bool() const`). On a const operand only the const ones are
-//     viable, and `bool` wins among them.
-//   still ill-formed — int vs char, int* vs char*, double vs float: two
-//     targets of one rank are ambiguous.
+// ([expr.unary.op]/9, [conv]/4: `bool t(s);`), selecting a conversion
+// function by [over.match.conv] + [over.match.best]. The unevaluated `!`
+// predicate (a requires-expression, decltype SFINAE, the type of
+// `auto x = !s`) decides only what follows from the DECLARED conversion
+// functions — never from a model of that selection, which needs the
+// operand's cv / value category and hiding by type, facts the predicate
+// cannot get reliably (reviews 6, 8 and 10 each found valid code such a
+// model called ill-formed):
+//   ill-formed  no conversion function anywhere in the hierarchy can be a
+//               candidate (a class / void / scoped-enum target, an
+//               explicit one not yielding bool) — logical_not_class_no_
+//               candidate pins that side;
+//   otherwise   well-formedness undecided — the requirement holds, as on
+//               main — but with no user `operator!` the expression IS the
+//               built-in, so `auto x = !s` is a `bool` ([expr.unary.op]/9).
+// So every shape below is VALID and must read as such (g++ 13 and clang 18
+// agree on every answer; return 42). Ill-formed shapes this leaves
+// undecided (ambiguities, a deleted or inaccessible selection) are #2528.
 
 template <class T> concept Not = requires(T t) { !t; };
 template <class T> concept NotL = requires(T& t) { !t; };
+template <class T> concept NotCL = requires(const T& t) { !t; };
 template <class T> int f(T& t, decltype(!t)* = nullptr) { return 1; }
 int f(...) { return 2; }
 template <class T> constexpr bool is_bool(T) { return false; }
 constexpr bool is_bool(bool) { return true; }
 
-struct IntPtr {
-    operator int() const { return 0; }
-    operator int*() const { return nullptr; }
-};
-struct LongVoidPtr {
-    operator long() { return 5; }
-    operator void*() { return nullptr; }
-};
+// ---- one candidate
+struct OneBool { operator bool() const { return true; } };
+struct OneInt { operator int() const { return 0; } };
+struct OnePtr { int v = 0; operator int*() const { return nullptr; } };
+struct ExplBool { explicit operator bool() const { return true; } };
+// an explicit non-bool function is no candidate ([over.match.conv]/1.1)
+struct ExplIntBool { explicit operator int() const { return 0; } operator bool() const { return false; } };
+
+// ---- valid, undecided (review 6: [over.ics.rank]/4.1, /1.1, the object)
+struct IntPtr { operator int() const { return 0; } operator int*() const { return nullptr; } };
+struct LongVoidPtr { operator long() { return 5; } operator void*() { return nullptr; } };
 using P = const char*;
-struct UnsignedAliasPtr {
-    operator P() const { return nullptr; }
-    operator unsigned() const { return 2; }
-};
-template <class T> struct TP {
-    operator int() const { return 0; }
-    operator T*() const { return nullptr; }
-};
-template <class T> struct TW {
-    operator T() const { return T(); }
-    operator int() const { return 1; }
-};
-struct ExplIntDouble {
-    explicit operator int() const { return 0; }
-    operator double() const { return 1.0; }
-};
-struct ExplPtrInt {
-    explicit operator int*() const { return nullptr; }
-    operator int() const { return 3; }
-};
-struct CvTie {
-    operator int() const { return 0; }
-    operator long() { return 1; }
-};
-struct RefQual {
-    operator int() & { return 0; }
-    operator long() && { return 1; }
-};
-template <class T> struct Constrained {
-    operator int() const requires (sizeof(T) > 100) { return 0; }
-    operator double() const { return 1.0; }
-};
-struct IntNcBoolC {
-    operator int() { return 1; }
-    operator bool() const { return false; }
-};
-struct PtrNcBoolC {
-    int v = 0;
-    operator int*() { return &v; }
-    operator bool() const { return false; }
-};
-struct PtrNcLongC {
-    int v = 0;
-    operator int*() { return &v; }
-    operator long() const { return 0; }
-};
-struct PtrNcExplBoolC {
-    int v = 0;
-    explicit operator bool() const { return false; }
-    operator int*() { return &v; }
-};
+struct UnsignedAliasPtr { operator P() const { return nullptr; } operator unsigned() const { return 2; } };
+template <class T> struct TP { operator int() const { return 0; } operator T*() const { return nullptr; } };
+struct ExplIntDouble { explicit operator int() const { return 0; } operator double() const { return 1.0; } };
+struct ExplPtrInt { explicit operator int*() const { return nullptr; } operator int() const { return 3; } };
+struct CvTie { operator int() const { return 0; } operator long() { return 1; } };
+struct RefQual { operator int() & { return 0; } operator long() && { return 1; } };
+// ---- review 8: the object binding decides first
+struct IntNcBoolC { operator int() { return 1; } operator bool() const { return false; } };
+struct PtrNcBoolC { int v = 0; operator int*() { return &v; } operator bool() const { return false; } };
 struct BaseBoolC { operator bool() const { return false; } };
 struct DerivedDoubleNc : BaseBoolC { operator double() { return 1; } };
-struct CharNcIntCBoolC {
-    operator char() { return 1; }
-    operator int() const { return 0; }
-    operator bool() const { return 0; }
+struct OnlyBase : BaseBoolC {};   // the candidate is a BASE's
+struct CharNcIntCBoolC { operator char() { return 1; } operator int() const { return 0; } operator bool() const { return 0; } };
+// ---- review 10: an operand whose const the predicate may not see
+struct DelNcBoolC { operator int() = delete; operator bool() const { return true; } };
+struct TieNcBoolC { operator int() { return 1; } operator long() { return 1; } operator bool() const { return true; } };
+using CDel = const DelNcBoolC;
+using CTie = const TieNcBoolC;
+struct HDel { DelNcBoolC m; };
+struct HTie { TieNcBoolC m; };
+template <class T> concept NotMember = requires(const T h) { !h.m; };
+template <class T> int fm(const T& h, decltype(!h.m)* = nullptr) { return 1; }
+int fm(...) { return 2; }
+template <class T> struct W {
+    T m{};
+    bool viaThis() const { return requires { !m; }; }
 };
-template <class T> concept NotCL = requires(const T& t) { !t; };
-template <class T> int fc(const T& t, decltype(!t)* = nullptr) { return 1; }
-int fc(...) { return 2; }
-struct IntChar {
-    operator int() const { return 0; }
-    operator char() const { return 0; }
+struct PDel { DelNcBoolC a; };
+template <class T> int viaBinding(const T& p) {
+    auto& [x] = p;
+    if constexpr (requires { !x; }) return 1; else return 2;
+}
+template <class T> struct WAlias {
+    CDel m{};
+    bool viaAlias() { return requires { !m; }; }
 };
-struct PtrPtr {
-    operator int*() const { return nullptr; }
-    operator char*() const { return nullptr; }
-};
-struct DoubleFloat {
-    operator double() const { return 0; }
-    operator float() const { return 0; }
-};
+// ---- review 10: hiding is by TYPE, not by the spelled name
+using INT = int;
+using IP = int*;
+struct BDelInt { operator int() = delete; };
+struct DInt : BDelInt { operator INT() const { return 1; } };
+struct BTwo { operator int() { return 0; } operator long() { return 0; } };
+struct DTwo : BTwo { operator INT() const { return 1; } };
+struct BAliasTwo { operator INT() { return 0; } operator long() { return 0; } };
+struct DAliasTwo : BAliasTwo { operator int() const { return 1; } };
+struct BNested { using I = int; operator I() = delete; };
+struct DNested : BNested { operator int() const { return 1; } };
+struct BDelPtr { operator int*() = delete; };
+struct DPtr : BDelPtr { operator IP() const { return nullptr; } };
+
+// ---- a reference target that is NOT a class stays a candidate
+enum RE { RA, RB };
+struct RefEnum { RE e = RB; operator RE&() { return e; } };
+using BB = bool;
+struct MX { int m; };
+using MP = int MX::*;   // an ALIAS that names no class: still a candidate
+struct MemPtr { operator MP() const { return &MX::m; } };
+struct RefAliasBool { bool b = true; operator const BB&() const { return b; } };
 
 int main() {
-    // [over.ics.rank]/4.1
-    if (!Not<IntPtr>) return 50;
+    // one candidate
+    if (!Not<OneBool>) return 50;
+    OneBool ob;
+    if (f(ob) != 1) return 51;
+    auto x1 = !ob;
+    if (!is_bool(x1) || x1 != false) return 52;
+    OneInt oi;
+    auto x2 = !oi;
+    if (!is_bool(x2) || x2 != true) return 53;
+    OnePtr op;
+    auto x3 = !op;
+    if (!is_bool(x3) || x3 != true) return 54;
+    ExplBool eb;
+    auto x4 = !eb;
+    if (!is_bool(x4) || x4 != false) return 55;
+    ExplIntBool eib;
+    auto x5 = !eib;
+    if (!is_bool(x5) || x5 != true) return 56;
+
+    // valid, undecided: the requirement holds, SFINAE keeps the overload,
+    // and the run takes the conversion g++ / clang select
+    if (!Not<IntPtr>) return 60;
     IntPtr ip;
-    if (f(ip) != 1) return 51;
-    auto x1 = !ip;
-    if (!is_bool(x1) || x1 != true) return 52;
-
-    if (!Not<LongVoidPtr>) return 53;
+    if (f(ip) != 1 || !ip != true) return 61;
+    if (!Not<LongVoidPtr>) return 62;
     LongVoidPtr lv;
-    if (f(lv) != 1) return 54;
-    auto x2 = !lv;
-    if (!is_bool(x2) || x2 != false) return 55;
-
-    if (!Not<UnsignedAliasPtr>) return 56;
+    if (f(lv) != 1 || !lv != false) return 63;
+    if (!Not<UnsignedAliasPtr>) return 64;
     UnsignedAliasPtr ua;
-    if (f(ua) != 1) return 57;
-    auto x3 = !ua;
-    if (!is_bool(x3) || x3 != false) return 58;
-
-    if (!Not<TP<char>>) return 59;
+    if (f(ua) != 1 || !ua != false) return 65;
+    if (!Not<TP<char>>) return 66;
     TP<char> tp;
-    if (f(tp) != 1) return 60;
-    auto x4 = !tp;
-    if (!is_bool(x4) || x4 != true) return 61;
-
-    if (!Not<TW<bool>>) return 62;      // bool (identity) beats int
-    if (!Not<TW<char*>>) return 63;     // int beats char*
-    TW<char*> tw;
-    auto x5 = !tw;
-    if (!is_bool(x5) || x5 != false) return 64;
-
-    // [over.match.conv]/1.1
-    if (!Not<ExplIntDouble>) return 65;
+    if (f(tp) != 1 || !tp != true) return 67;
+    if (!Not<ExplIntDouble>) return 68;
     ExplIntDouble ed;
-    if (f(ed) != 1) return 66;
-    auto x6 = !ed;
-    if (!is_bool(x6) || x6 != false) return 67;
-
-    if (!Not<ExplPtrInt>) return 68;
+    if (f(ed) != 1 || !ed != false) return 69;
+    if (!Not<ExplPtrInt>) return 70;
     ExplPtrInt ep;
-    if (f(ep) != 1) return 69;
-    auto x7 = !ep;
-    if (!is_bool(x7) || x7 != false) return 70;
-
-    // implicit object parameter
-    if (!Not<CvTie>) return 71;
+    if (f(ep) != 1 || !ep != false) return 71;
+    if (!Not<CvTie>) return 72;
     CvTie cv;
-    if (f(cv) != 1) return 72;
-    auto x8 = !cv;
-    if (!is_bool(x8) || x8 != false) return 73;
-
+    if (f(cv) != 1 || !cv != false) return 73;
     if (!NotL<RefQual>) return 74;
     RefQual rq;
-    if (f(rq) != 1) return 75;
-    if (!rq != true) return 76;
+    if (f(rq) != 1 || !rq != true) return 75;
 
-    if (!Not<Constrained<char>>) return 83;
-    Constrained<char> cc;
-    if (f(cc) != 1) return 84;
-    if (!cc != false) return 85;
-
-    // [over.match.best]/2: the object binding first
-    if (!Not<IntNcBoolC>) return 86;
-    if (!NotL<IntNcBoolC>) return 87;
-    if (!NotCL<IntNcBoolC>) return 88;      // const: bool() const alone
+    if (!Not<IntNcBoolC> || !NotL<IntNcBoolC> || !NotCL<IntNcBoolC>) return 76;
     IntNcBoolC ib;
-    if (f(ib) != 1) return 89;
-    if (fc(ib) != 1) return 90;
-    auto x10 = !ib;                          // operator int(): !1
-    if (!is_bool(x10) || x10 != false) return 91;
-    // (A const operand with a non-const candidate is left undecided by
-    // the predicate — viability on a const operand is #2528 — so no
-    // `auto` form here.)
-    const IntNcBoolC cib{};
-    if (!cib != true) return 92;             // operator bool() const: !false
-
-    if (!Not<PtrNcBoolC>) return 93;
+    if (f(ib) != 1 || !ib != false) return 77;
+    if (!Not<PtrNcBoolC>) return 78;
     PtrNcBoolC pb;
-    if (f(pb) != 1) return 94;
-    auto x12 = !pb;                          // int* non-null
-    if (!is_bool(x12) || x12 != false) return 95;
-
-    if (!Not<PtrNcLongC>) return 96;
-    PtrNcLongC pl;
-    if (f(pl) != 1) return 97;
-    if (!pl != false) return 98;
-
-    if (!Not<PtrNcExplBoolC>) return 99;
-    PtrNcExplBoolC pe;
-    if (f(pe) != 1) return 100;
-    if (!pe != false) return 101;
-
-    if (!Not<DerivedDoubleNc>) return 102;
+    if (f(pb) != 1 || !pb != false) return 79;
+    if (!Not<DerivedDoubleNc>) return 80;
     DerivedDoubleNc dd;
-    if (f(dd) != 1) return 103;
-    if (!dd != false) return 104;
+    if (f(dd) != 1 || !dd != false) return 81;
+    if (!Not<CharNcIntCBoolC>) return 82;
+    CharNcIntCBoolC c3;
+    if (f(c3) != 1 || !c3 != false) return 83;
 
-    if (!Not<CharNcIntCBoolC>) return 105;
-    CharNcIntCBoolC cc3;
-    if (f(cc3) != 1) return 106;
-    auto x13 = !cc3;                         // operator char(): !1
-    if (!is_bool(x13) || x13 != false) return 107;
+    // an operand whose const the predicate may not see
+    if (!Not<CDel> || !Not<const DelNcBoolC>) return 84;
+    if (!Not<CTie> || !Not<const TieNcBoolC>) return 85;
+    if (!NotMember<HDel> || !NotMember<HTie>) return 86;
+    HDel hd;
+    if (fm(hd) != 1) return 87;
+    W<DelNcBoolC> wd;
+    W<TieNcBoolC> wt;
+    if (!wd.viaThis() || !wt.viaThis()) return 88;
+    if (viaBinding(PDel{}) != 1) return 89;
+    WAlias<int> wa;
+    if (!wa.viaAlias()) return 90;
 
-    // still ill-formed: ambiguous
-    if (Not<IntChar>) return 77;
-    IntChar ic;
-    if (f(ic) != 2) return 78;
-    if (Not<PtrPtr>) return 79;
-    PtrPtr pp;
-    if (f(pp) != 2) return 80;
-    if (Not<DoubleFloat>) return 81;
-    DoubleFloat df;
-    if (f(df) != 2) return 82;
+    // hiding by type
+    if (!Not<DInt>) return 91;
+    DInt di;
+    if (!di != false) return 92;
+    if (!Not<DTwo>) return 93;
+    DTwo d2;
+    if (!d2 != true) return 94;     // base `operator long()` binds better
+    if (!Not<DAliasTwo>) return 95;
+    DAliasTwo da;
+    if (!da != true) return 96;     // base `operator long()` binds better
+    if (!Not<DNested>) return 97;
+    DNested dn;
+    if (!dn != false) return 98;
+    if (!Not<DPtr>) return 99;
+    DPtr dp;
+    if (!dp != true) return 100;
+    if (!Not<OnlyBase>) return 103;
+    OnlyBase obase;
+    if (f(obase) != 1 || !obase != true) return 104;
+    // undecided, still `bool`
+    auto y1 = !ip;
+    auto y2 = !pb;
+    auto y3 = !cv;
+    auto y4 = !c3;
+    auto y5 = !obase;
+    if (!is_bool(y1) || !is_bool(y2) || !is_bool(y3) || !is_bool(y4)
+        || !is_bool(y5)) return 105;
+    if (y1 != true || y2 != false || y3 != false || y4 != false || y5 != true)
+        return 106;
+    if (!Not<RefEnum> || !Not<RefAliasBool> || !Not<MemPtr>) return 101;
+    MemPtr mp;
+    if (!mp != false) return 107;
+    RefEnum re;
+    if (!re != false) return 102;
     return 42;
 }

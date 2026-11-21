@@ -2,9 +2,11 @@
 // user operator reachable only through ADL (a base's namespace, a template
 // argument's namespace, a template argument's hidden friend, the hidden
 // friend of the class a scoped enumeration is a member of) must keep the
-// candidate; with provably no user operator and no usable contextual
-// conversion (no conversion function, one to a class only, a deleted or
-// an ambiguous one, a scoped enumeration) it must prune it.
+// candidate; with provably no user operator and no conversion function
+// that could be a candidate (none at all, one to a class only, a scoped
+// enumeration) it must prune it. A deleted or ambiguous selection is not
+// decided by the predicate (it models no [over.match.best]; #2528), so
+// those shapes are not asserted here.
 // Returns 42; 50+ names the failing check.
 namespace N { struct B {}; int operator!(const B&) { return 7; } }
 struct D : N::B {};
@@ -15,8 +17,6 @@ struct S { enum class F { b }; friend bool operator!(F) { return true; } friend 
 struct NoConv {};
 struct Str { int v; };
 struct ToStr { operator Str() const { return {}; } };
-struct Del { operator bool() const = delete; };
-struct Two { operator int() const { return 1; } operator double() const { return 1.0; } };
 struct BoolInt { operator bool() const { return true; } operator int() const { return 1; } };
 enum class G { c };
 template <class T> auto f(int) -> decltype(!T{}, 1) { return 1; }
@@ -33,8 +33,6 @@ int main() {
     if (f<G>(0) != 2) return 56;
     if (g<G>(0) != 2) return 57;
     if (f<ToStr>(0) != 2) return 58;
-    if (f<Del>(0) != 2) return 59;
-    if (f<Two>(0) != 2) return 60;
     if (f<BoolInt>(0) != 1) return 61;
     return 42;
 }
