@@ -1683,8 +1683,143 @@ both triples from the first consumer step on.
 | **T3** ✓ | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. *Landed (§5 "As landed (T3)"): the kind is the IR identity (a bit-field's width and an unfixed enumeration's promotion are decorations); every width, size, alignment and format is the module's target's, the executor's included; the IR-side rule copies (arith_conv.h, `second_standard_conversion_rank`, the shift / unary / compound-assignment arms, the IR → AST reading) call the §3.1 rules; an unfixed enumeration is stored as the ABI does and promoted by its range; corpus `tests/unit/tree_interp/target_t3_*.in`; the driver gate stays closed for i386.* | #2292, #2289 (IR identity), #2314, #2321 |
 | **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
 | **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; x87 double-extended, binary16 and bfloat16 are exact on the soft integer engine src/ir/softfloat.h (T6's x87 pulled forward), binary128 is a loud refusal; review round 1: exact `long double` text and <cmath> (softmath / the XF evaluator, correctly rounded transcendentals), x87 NaN rules, FLT_EVAL_METHOD 2 as C specifies, floating NTTP identity; corpus `tests/unit/tree_interp/target_t5_*.in`, tests/std/cmath/long_double_*, tests/std/iostream/long_double_text.* | #2293, #2323, #2325, #2315, #2319, #2346, #2294 (x87; binary128 remains); #2347 (object representation, T7) |
-| **T6** | Soft binary128 (x87-80 landed in T5). | #2294 |
+| **T6** | Soft binary128 (x87-80 landed in T5), exercised by a third description, aarch64-unknown-linux-gnu, whose `long double` is binary128 (§8.1: slices S0-S7). | #2294 |
 | **T7** ✓ | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. *Landed in stages T7a-T7e (docs/design/interp-byte-heap.md, "As landed" per stage); T7e stage 4 opened i386 `--execute` (§7 "As landed (T7e stage 4)"): the driver gate is deleted, the unit suite runs for i386 on every push and std nightly, both runners, STRICT. Open: #2548 (enum identity in the IR type), #2539 (the one per-target skip), the issues §7 lists.* | #2048, #2064, #2065, #2298, H1–H4 |
 
 T1 and T2 are independent after T0; T5 needs T3; T7 needs T4 and T5.
 T6 can run any time after T5.
+
+### 8.1 T6 — soft binary128 and a third target (aarch64)
+
+T6 keeps its row: soft IEEE binary128 (#2294). A format is only exercised
+by a target that names it, so T6 adds a third description,
+**aarch64-unknown-linux-gnu** (LP64, `char` unsigned, `long double`
+IEEE binary128). It is checked against `clang++ --target=aarch64-linux-gnu`
+and `aarch64-linux-gnu-g++` the way i386 was, and its programs also run
+natively under `qemu-aarch64`. Slices, each landable on its own:
+S0 census + S1 groundwork (no new target) · S2 the NaN rules as a target
+fact · S3 one soft engine for significands up to 128 bits, with
+`tools/quad-oracle` against libquadmath · S4 binary128 in the executor +
+S5 the aarch64 description, landed in one push · S6 the corpora green
+under aarch64 · S7 CI matrix and docs.
+
+**S0 census (2026-11-22, on c935e375).** Every place a third target or a
+113-bit significand meets an x86 / x87 assumption:
+
+- *Description.*
+  - `set_common_x86_linux` was the only shared helper, and it mixed glibc
+    facts with x86 psABI facts (`char` signed, `wchar_t` signed,
+    `__float128`, atomics, function alignment, SysV bit-fields).
+  - `jmp_buf_words` counted "longs", but glibc's `__jmp_buf` is `long[8]`
+    on x86_64, `int[6]` on i386 and `unsigned long long[22]` on aarch64.
+  - `dump_target.cpp` picked the arch macro with a two-way ternary.
+  - The three oracle scripts spelled the two triples and the `-m32`
+    rule.
+  - S1 fixes all four (below). `predefine_macros`' arch switch is already
+    per-arch; `__CHAR_UNSIGNED__` / `__WCHAR_UNSIGNED__` are already
+    derived from the tables.
+- *The C++ ABI.* AArch64's Itanium variant puts a member-function
+  pointer's virtual bit in the adjustment (GCC
+  `ptrmemfunc_vbit_in_delta`, clang `UseARMMethodPtrABI`), and AAPCS64
+  has its own bit-field rules (zero-length / unnamed bit-field
+  alignment). Both go into `ItaniumCXXABI::Params` and `BitFieldPolicy`
+  in S5, decided by the oracle's static_asserts.
+- *The soft engine (src/ir/softfloat.h).*
+  - Significands are capped at 64 bits (`soft_supports`); products and
+    `round_pack` inputs at 128.
+  - `SoftFloat` (`u64 sig`, `u16 se`, format) fills the 16-byte register
+    payload (`sizeof(Value) <= 24`, ir.h), so binary128 needs its own
+    16-byte alternative, the interchange encoding, with the format taken
+    from the type.
+  - The NaN rules are keyed on the format's shape ("explicit-lead =
+    x87, hidden-bit = SSE"), and `float` / `double` take the HOST's NaN
+    behaviour. On an aarch64 target `0.0 / 0.0` would carry x86's sign,
+    a silent wrong answer. S2 makes it a target fact.
+  - `cps_interp.cpp`'s bit_cast arms and `guest_memory.cpp`'s load /
+    store dispatch on `X87DoubleExtended` by name. That is correct for
+    the formats that exist today; S4 adds IEEEQuad.
+  - `interp_ops.cpp` `float_carrier` refuses IEEEQuad loudly
+    ("floating format not implemented … binary128 is #2294").
+- *Literals and constant identity.*
+  - A non-binary32/64 literal is parsed once in the front end
+    (`stamp_float_literal_values`) into `Node::float_ext_sig` (u64) /
+    `float_ext_se` (u16), an x87-shaped payload.
+  - `canonical_name.cpp` and `overload.cpp` spell that payload into
+    instance keys (floating NTTP identity).
+  - S4 widens the payload to the format's 128-bit encoding, so two
+    binary128 literals that differ only below bit 64 stay two keys.
+  - Every other front-end `float_value` use is binary64 by design (the
+    `double` reading of the literal, never an arithmetic answer).
+- *<cmath>.* softmath's exact operations are written over the ≤64-bit
+  engine. The XF evaluator (softtrans.h) carries 256 bits, with a
+  documented relative error below 2^-128: about 15 guard bits for
+  binary128's 113. The 0.501-ulp bound is measured with mpmath in S3
+  before deciding whether XF needs more limbs.
+- *std/.*
+  - <cfloat> / <limits> derive from `__LDBL_*__`, which `format_params`
+    already computes for IEEEQuad.
+  - std/numbers spells its constants with 34 significant digits: enough
+    for x87, NOT enough to round correctly to binary128 (36 are needed).
+    Rewritten in S5 with the oracle's (libstdc++'s) spellings.
+  - Comments in std/cfloat, cstdlib, complex, cmath and numbers that say
+    "x87" are corrected when their code becomes per-format.
+- *Tests.*
+  - 98 conditional groups in 94 corpus files tested `__i386__` /
+    `__x86_64__` with an `#else` that silently meant "the other x86
+    target" (S1 below).
+  - Outside conditionals:
+    - 25 test files reference x87 `long double` facts (`LDBL_MANT_DIG` 64, x87
+      constants and text, `sizeof(long double)` 16 with 6 padding
+      bytes).
+    - 1 test assumes a signed `char`.
+  - These become per-target in S6, each against the aarch64 oracle and
+    qemu.
+
+**S1 as landed.** No new target, and x86 behaviour unchanged.
+
+- *Description.*
+  - `set_linux_glibc` (OS, C library, the integer kinds every
+    ILP32 / LP64 glibc psABI agrees on, binary32 `float`, glibc's
+    data-model-free typedefs, the Itanium enum rule) and `set_x86_psabi`
+    (byte order, `char` / `wchar_t` signedness, `__float128`, alignment,
+    atomics and bit-field facts) replace `set_common_x86_linux`.
+  - `jmp_buf_elem` + `jmp_buf_count` replace `jmp_buf_words`. They are
+    published as `__CPPLET_JMP_BUF_ELEM_TYPE__` /
+    `__CPPLET_JMP_BUF_COUNT__`, and std/csetjmp declares glibc's
+    `__jmpbuf` with them: i386's is now `int[6]` as in glibc, not
+    `long[6]`.
+  - `target::arch_macro` serves `--dump-target`.
+  - `--dump-target` is byte-identical on both triples; the predefined
+    macros differ only by the jmp_buf pair.
+  - target_t1_libc_typedefs now also binds a `T_JMP_ELEM (&)[T_JMP_N]`
+    to `jmp_buf`'s `__jmpbuf`, which the oracles check against the real
+    glibc and against cpplet's std/. cpplet itself would accept a
+    mismatch (#2566). The direct `decltype` / deduction spellings are
+    #2564.
+- *Oracles.*
+  - tools/target-oracles.txt is the one triple → GCC-oracle table
+    (`g++`, `g++ -m32`, and each triple's hosted packages).
+  - tools/lib/target-oracles.sh and target-macro-oracle.py read the
+    registry's triples from the driver.
+  - No oracle script spells a triple any more, and a registered triple
+    without a table line FAILS.
+  - CI installs the hosted packages from the same table.
+- *Corpus.* a mechanical rewrite of the 98 groups:
+  - An `#if defined(__i386__) … #else …` now tests the PROPERTY its
+    branches differ by, with an explicit second arm and an `#error` for
+    any other value:
+    - `defined(__ILP32__)` / `defined(__LP64__)` for the data model (78
+      groups: `WIDE`, `ABI(lp64, ilp32)`, size_t's type, `long` widths);
+    - `__FLT_EVAL_METHOD__ == 2` / `== 0` for excess precision (10);
+    - `__SIZEOF_SIZE_T__ == 4` / `== 8` for size_t-wide hashes (3).
+  - The one group keyed on the executor's process image
+    (t7b_global_address_determinism) stays per triple
+    (`__i386__` / `__x86_64__`).
+  - The target corpus's `__x86_64__` / `__i386__` chains without a final
+    `#else` gained `#error "target corpus: unknown triple"` (7).
+  - Proof of no behaviour change, both registered targets:
+    - Every changed file's preprocessed token stream, with positions
+      stripped, is identical before and after. 188 comparisons; the one
+      difference is the intended i386 `__jmpbuf` element type.
+    - The verdicts of the 94 affected tests are identical through
+      cpplet-test and run-one.sh.
