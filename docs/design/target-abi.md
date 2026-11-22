@@ -426,9 +426,10 @@ report-only otherwise. The target corpus
 `tools/target-corpus-oracle.sh` with both oracles for both triples —
 with cpplet's OWN std/ (`-nostdinc++ -I std`, plus cpplet's macros the
 oracle lacks `-include`d behind `#ifndef`) and with the real libstdc++ /
-glibc: x86_64 always, i386 when a -m32 libc is installed (Ubuntu
-`libc6-dev-i386 g++-multilib`, which CI installs; in CI its absence is a
-FAIL, elsewhere the script says the i386 libc values are verified by
+glibc: x86_64 always, i386 when its libc is installed (since T6 S1 the
+i686 cross toolchain, `g++-i686-linux-gnu libc6-dev-i386-cross`, which
+CI installs — tools/target-oracles.txt; in CI its absence is a FAIL,
+elsewhere the script says the i386 libc values are verified by
 documentation only) — so the i386 expectations of the std/ derivation
 are checked before cpplet can compile for i386.
 
@@ -1798,7 +1799,11 @@ under aarch64 · S7 CI matrix and docs.
     #2564.
 - *Oracles.*
   - tools/target-oracles.txt is the one triple → GCC-oracle table
-    (`g++`, `g++ -m32`, and each triple's hosted packages).
+    (`g++`, `i686-linux-gnu-g++`, and each triple's hosted packages).
+    i386's GCC oracle is the i686 cross g++, not `g++ -m32`:
+    `g++-multilib` conflicts with every gcc cross package on Ubuntu
+    24.04 (installing one removes the other), and the aarch64 oracle is
+    a cross g++.
   - tools/lib/target-oracles.sh and target-macro-oracle.py read the
     registry's triples from the driver.
   - No oracle script spells a triple any more, and a registered triple

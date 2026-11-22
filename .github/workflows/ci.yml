@@ -29,10 +29,13 @@ jobs:
         run: tests/run-rung-host-selftest.sh
       # #2300 — every fact of src/target/ against the real compilers:
       # `cpplet --target=T --dump-target` and `--dump-predefined-macros`
-      # compiled by clang++ --target=T and g++ (-m32 for i386), and the
-      # target corpus (tests/unit/tree_interp/target_t*.in) with both.
-      # The 32-bit glibc / libstdc++ (libc6-dev-i386, g++-multilib) gives
-      # the corpus its HOSTED i386 leg; tools/target-corpus-oracle.sh
+      # compiled by clang++ --target=T and the triple's g++ (the host g++
+      # for x86_64, the i686-linux-gnu cross g++ for i386 —
+      # tools/target-oracles.txt), and the target corpus
+      # (tests/unit/tree_interp/target_t*.in) with both. The cross
+      # toolchains' glibc / libstdc++, NOT g++-multilib (it conflicts with
+      # every gcc cross package on Ubuntu 24.04), give the corpus its
+      # HOSTED leg per triple; tools/target-corpus-oracle.sh
       # FAILS in CI without it rather than degrading to documentation. A
       # missing compiler FAILS loudly rather than skipping. Since T4 it also
       # runs the corpus under cpplet itself for i386 in every mode

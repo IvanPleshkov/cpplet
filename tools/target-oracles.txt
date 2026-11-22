@@ -15,4 +15,4 @@
 #   requires; outside CI a missing one degrades to the freestanding leg
 #   with a note). Empty: the host's own.
 x86_64-unknown-linux-gnu|GXX|
-i386-unknown-linux-gnu|GXX -m32|libc6-dev-i386 g++-multilib
+i386-unknown-linux-gnu|i686-linux-gnu-g++|g++-i686-linux-gnu libc6-dev-i386-cross

@@ -8,10 +8,11 @@
 # with
 #
 #   clang++ --target=<triple> -std=c++23 -fsyntax-only
-#   g++ [-m32]                -std=c++23 -fsyntax-only
+#   <the triple's g++>        -std=c++23 -fsyntax-only
 #
-# for x86_64-unknown-linux-gnu AND i386-unknown-linux-gnu — so the i386
-# expectations are checked before cpplet can compile for i386 at all. A
+# for every triple of the registry (the g++ of each is
+# tools/target-oracles.txt's) — so each triple's expectations are checked
+# by the real toolchains, not only by cpplet. A
 # file that includes a header is compiled in two configurations:
 #
 #   std/     -nostdinc++ -I std : cpplet's OWN std/ headers under the
@@ -25,12 +26,12 @@
 #            --dump-predefined-macros` and `-include`d behind `#ifndef`, so
 #            std/ sees the oracle's own value wherever it has one;
 #   hosted   the oracle's own library (libstdc++ / glibc): the
-#            expectations themselves agree with the real toolchain. x86_64
-#            always; i386 when a -m32 libc is installed (Ubuntu:
-#            libc6-dev-i386 g++-multilib) — otherwise the i386 libc values
-#            stand verified by documentation only, and the script says so;
-#            in CI (`$CI` / `$GITHUB_ACTIONS` set) a missing -m32 libc is a
-#            FAIL, since the workflow installs it.
+#            expectations themselves agree with the real toolchain, for
+#            every triple whose g++ finds its C library (the packages
+#            tools/target-oracles.txt names) — otherwise that triple's libc
+#            values stand verified by documentation only, and the script
+#            says so; in CI (`$CI` / `$GITHUB_ACTIONS` set) a missing one
+#            is a FAIL, since the workflow installs them.
 #
 # A header-free file is compiled once per triple (freestanding). Every
 # compilation must succeed; a combination that cannot is listed in the

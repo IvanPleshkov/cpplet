@@ -12,7 +12,8 @@
 #   clang++ --target=<triple> -std=c++23 -fsyntax-only
 #   <the triple's g++>        -std=c++23 -fsyntax-only
 #
-# The g++ of each triple is tools/target-oracles.txt's (`g++`, `g++ -m32`);
+# The g++ of each triple is tools/target-oracles.txt's (`g++`,
+# `i686-linux-gnu-g++`);
 # a registered triple without a line there FAILS. Every failing assertion is reported by its `// fact:<id>` tag. A failure
 # is FATAL unless it is a documented divergence below — a fact where the
 # two oracles disagree and the description follows g++/glibc (design §0
@@ -25,11 +26,11 @@
 # exists and the description is wrong.
 #
 # Hosted vs freestanding: the file includes <stddef.h>/<stdint.h>. When
-# the oracle has the target's libc headers (x86_64 on a stock Linux box)
-# it compiles hosted — glibc's own typedefs; otherwise (-m32 without
-# gcc-multilib / libc6-dev-i386) it compiles -ffreestanding — the
+# the oracle has the target's libc headers (x86_64 on a stock Linux box;
+# a cross toolchain's, tools/target-oracles.txt) it compiles hosted —
+# glibc's own typedefs; otherwise it compiles -ffreestanding — the
 # compiler's own headers, which for g++ follow glibc and for clang do not
-# (int_fast*). No multilib package is needed.
+# (int_fast*).
 #
 # Then (T1) every predefined macro: tools/target-macro-oracle.py compares
 # `cpplet --target=<t> --dump-predefined-macros` with both oracles' own
