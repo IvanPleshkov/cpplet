@@ -212,6 +212,76 @@ bool class_has_member_get(SymbolTable& st, const Scope* scope,
     return false;
 }
 
+// #2300 T7e stage 4 — [dcl.struct.bind]/4: binding `i` is a
+// "reference to Ti", Ti = `std::tuple_element<i, E>::type` — NOT the
+// type `get<i>` happens to return. The rewrite spells every binding
+// `auto&` (the type of `get<i>`'s result), which is the same type for
+// every std:: tuple-like class, but not for a user specialisation whose
+// `tuple_element` names another type (`tuple_element<0, Q>::type` =
+// `const long long` beside a `get` returning `const int&`: the binding
+// must be a `const long long&` to a converted temporary).
+//
+// Answered only from a POSITIVE fact: an EXPLICIT (full) specialisation
+// `std::tuple_element<i, src>` whose body says `using type = T;` with T
+// a builtin arithmetic type (cv allowed) — a type node that means the
+// same thing wherever it is copied. Anything else (a partial
+// specialisation, a class / enum / alias `T`, no specialisation) keeps
+// `auto&`.
+const Node* tuple_element_builtin_type(SymbolTable& st, const Scope* scope,
+                                        std::int64_t index,
+                                        const Node& src_type,
+                                        const Node& src) {
+    LookupRequest req;
+    req.path = {std::string_view{"std"}, std::string_view{"tuple_element"}};
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return nullptr;
+    const Declaration* primary = nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (d->kind == DeclKind::Type && d->is_template && !d->is_specialization) {
+            primary = d;
+            break;
+        }
+    }
+    if (!primary) return nullptr;
+    NodePtr idx = make_int_lit(index, src);
+    std::vector<const Node*> args = {idx.get(), &src_type};
+    SpecMatch match = select_specialization(st, *primary, args);
+    if (!match.spec || !match.spec_mapping.empty() || match.ambiguous
+        || !match.spec->ast_node) return nullptr;
+    const Node* body = nullptr;
+    for (const auto& c : match.spec->ast_node->children) {
+        if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    }
+    if (!body) return nullptr;
+    for (const auto& m : body->children) {
+        if (!m || m->kind != NodeKind::UsingAliasDecl || m->children.size() < 2
+            || !m->children[0] || m->children[0]->text != "type" || !m->children[1])
+            continue;
+        const Node* t = m->children[1].get();
+        const Node* core = t;
+        if (core->kind == NodeKind::QualifiedType && !core->children.empty())
+            core = core->children[0].get();
+        if (!core || core->kind != NodeKind::BuiltinType
+            || core->keyword_id == KeywordId::Auto || core->keyword_id == KeywordId::Void)
+            return nullptr;
+        return t;
+    }
+    return nullptr;
+}
+
+// True iff the user's type-specifier carries `const` (`const auto&`).
+bool type_spec_has_const(const Node& t) {
+    if (t.kind == NodeKind::QualifiedType && t.keyword_id == KeywordId::Const)
+        return true;
+    for (const auto& c : t.children)
+        if (c && (c->kind == NodeKind::QualifiedType || c->kind == NodeKind::ReferenceType)
+            && type_spec_has_const(*c))
+            return true;
+    return false;
+}
+
 // Locate the existing binding Declaration for `name` registered by
 // scope_builder against `sbd_ast`. Returns nullptr if not found
 // (shouldn't happen for well-formed input).
@@ -244,7 +314,8 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
                                      Scope* parent_scope,
                                      Node& sbd,
                                      const std::vector<const Node*>& names,
-                                     bool member_get) {
+                                     bool member_get,
+                                     const Node* src_type) {
     std::vector<NodePtr> out;
     const Node& type_spec = *sbd.children[0];
     NodePtr init_owned = std::move(sbd.children[2]);
@@ -274,8 +345,27 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
         if (!names[i]) continue;
         std::string_view bname = names[i]->text;
         std::int64_t idx = static_cast<std::int64_t>(i);
+        NodePtr btype;
+        const Node* te = src_type
+            ? tuple_element_builtin_type(st, parent_scope, idx, *src_type, sbd)
+            : nullptr;
+        if (te) {
+            NodePtr elem = deep_copy(*te);
+            if (type_spec_has_const(type_spec)) {
+                // E = `const src`: [tuple.helper] adds the const.
+                auto q = make_node(NodeKind::QualifiedType, sbd);
+                q->keyword_id = KeywordId::Const;
+                q->children.push_back(std::move(elem));
+                elem = std::move(q);
+            }
+            btype = make_node(NodeKind::ReferenceType, sbd);
+            btype->punct_id = PunctuatorId::Amp;
+            btype->children.push_back(std::move(elem));
+        } else {
+            btype = make_auto_ref_type(sbd);
+        }
         NodePtr bvd = make_var_decl(
-            make_auto_ref_type(sbd), bname,
+            std::move(btype), bname,
             member_get ? make_member_get_call(idx, sb_name, sbd)
                        : make_get_call(idx, sb_name, sbd),
             sbd);
@@ -368,7 +458,8 @@ struct Walker {
 
         bool member_get = class_has_member_get(st, current, *src_type);
         std::vector<NodePtr> replacement =
-            build_rewrite(st, current, sbd, names, member_get);
+            build_rewrite(st, current, sbd, names, member_get,
+                          src_type.get());
         if (replacement.empty()) return false;
 
         splice_at(parent, idx, std::move(replacement));
