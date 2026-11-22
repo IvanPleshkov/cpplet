@@ -6,8 +6,10 @@
 
 namespace std {
 
-using wctrans_t = int;
-using wctype_t = int;
+// glibc's types (<wctype.h>: `typedef unsigned long int wctype_t;`,
+// `typedef const __int32_t *wctrans_t;`), on every glibc target (#2300).
+using wctrans_t = const __INT32_TYPE__*;
+using wctype_t = unsigned long;
 
 // Behaviour matches the "C" locale (ASCII-only classification), same as cctype.
 // https://en.cppreference.com/w/cpp/string/wide/iswalnum

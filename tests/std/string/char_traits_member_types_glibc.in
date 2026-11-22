@@ -1,0 +1,49 @@
+// #2300 T7e stage 4 (review 4) — the member types of the char_traits
+// specialisations are the standard's ([char.traits.specializations]),
+// as libstdc++ / glibc spell them on every target: `int_type` is `int`
+// (char), `wint_t` (wchar_t; glibc: unsigned int), `unsigned int`
+// (char8_t), `uint_least16_t` / `uint_least32_t` (char16_t / char32_t);
+// `off_type` is `streamoff` (64 bits on every target — `ptrdiff_t`, which
+// cpplet used, is 32 on i386); `state_type` is `mbstate_t`. And
+// <cwctype>'s `wctype_t` is glibc's `unsigned long`, `wctrans_t` a
+// pointer. Since a signedness difference makes a reference bind a
+// temporary, `char_traits<wchar_t>::int_type& r = wint` must be the SAME
+// type or a write through `r` is lost (checks 50-53). Checked against g++
+// with libstdc++: returns 42.
+#include <string>
+#include <cwchar>
+#include <cwctype>
+#include <cstdint>
+#include <ios>
+int main() {
+    { std::wint_t w = 5; std::char_traits<wchar_t>::int_type& r = w; r = 7; if (w != 7) return 50; }
+    { std::uint_least16_t w = 5; std::char_traits<char16_t>::int_type& r = w; r = 7; if (w != 7) return 51; }
+    { std::uint_least32_t w = 5; std::char_traits<char32_t>::int_type& r = w; r = 7; if (w != 7) return 52; }
+    { std::streamoff o = 5; std::char_traits<char>::off_type& r = o; r = 7; if (o != 7) return 53; }
+    // 54-63: each member type IS the glibc type: a reference to it binds
+    // an object of that type directly (a different kind or signedness
+    // would bind a temporary: `&r != &x`). (`std::is_same_v` over these
+    // nested std aliases answers false for multi-word builtin types,
+    // #2557, so the binding is the probe.)
+    { int x = 0; std::char_traits<char>::int_type& r = x; if (&r != &x) return 54; }
+    { unsigned int x = 0; std::char_traits<char8_t>::int_type& r = x; if (&r != &x) return 55; }
+    { unsigned int x = 0; std::char_traits<wchar_t>::int_type& r = x; if (&r != &x) return 56; }
+    { std::streamoff x = 0; std::char_traits<wchar_t>::off_type& r = x; if (&r != &x) return 57; }
+    { std::streamoff x = 0; std::char_traits<char16_t>::off_type& r = x; if (&r != &x) return 58; }
+    { std::streamoff x = 0; std::char_traits<char32_t>::off_type& r = x; if (&r != &x) return 59; }
+    { std::mbstate_t m{}; std::char_traits<char>::state_type& r = m; if (&r != &m) return 60; }
+    { std::mbstate_t m{}; std::char_traits<char32_t>::state_type& r = m; if (&r != &m) return 61; }
+    if (sizeof(std::char_traits<wchar_t>::state_type) != 8) return 62;
+    if (sizeof(std::char_traits<char>::off_type) != 8) return 63;
+    // eof / not_eof / to_int_type in the unsigned `wint_t`
+    using WT = std::char_traits<wchar_t>;
+    if (WT::eof() != WEOF) return 64;
+    if (WT::eq_int_type(WT::not_eof(WT::eof()), WT::eof())) return 65;
+    if (WT::not_eof(WT::to_int_type(L'a')) != WT::to_int_type(L'a')) return 66;
+    if (WT::to_char_type(WT::to_int_type(L'z')) != L'z') return 67;
+    if (WT::to_int_type(L'a') != 97u) return 68;
+    { unsigned long x = 0; std::wctype_t& r = x; if (&r != &x) return 69; }
+    if (sizeof(std::wctrans_t) != sizeof(void*)) return 70;
+    { const int* p = nullptr; std::wctrans_t t = p; if (t != nullptr) return 71; }
+    return 42;
+}

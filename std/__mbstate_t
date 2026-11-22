@@ -1,0 +1,17 @@
+#pragma once
+
+// Internal: `std::mbstate_t` — glibc's `__mbstate_t` (an int count and a
+// 4-byte value: 8 bytes, aligned 4, on every glibc target, #2300). Its
+// own header so <string> (`char_traits<...>::state_type`, [char.traits.
+// specializations]) names it without pulling all of <cwchar>; <cwchar>
+// includes it. Opaque: only stubs take it.
+
+namespace std {
+
+// https://en.cppreference.com/w/cpp/string/multibyte/mbstate_t
+struct mbstate_t {
+    int __count;
+    unsigned int __value;
+};
+
+}  // namespace std

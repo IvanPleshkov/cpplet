@@ -6,16 +6,12 @@
 #include "cstdio"
 #include "cstdlib"
 #include "cerrno"
+#include "__mbstate_t"
 
 namespace std {
 
 // https://en.cppreference.com/w/cpp/string/multibyte/mbstate_t
-// glibc's `__mbstate_t` (an int count and a 4-byte value: 8 bytes,
-// aligned 4, on every glibc target — #2300). Opaque: only stubs take it.
-struct mbstate_t {
-    int __count;
-    unsigned int __value;
-};
+// `mbstate_t` itself is std/__mbstate_t's (shared with <string>).
 // https://en.cppreference.com/w/cpp/string/wide
 // The C library's choice for the target (#2300 design §3.2).
 using wint_t = __WINT_TYPE__;

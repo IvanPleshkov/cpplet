@@ -4,6 +4,7 @@
 
 #include "cstddef"
 #include "__fnv1a"
+#include "__mbstate_t"
 #include "cstdlib"
 // `char_traits<char16_t>` / `<char32_t>` below spell their `int_type` as
 // `uint_least16_t` / `uint_least32_t`, which live here. Without it those
@@ -80,12 +81,16 @@ struct char_traits {
 // `char_traits<char>` performs eq/lt comparisons "as if by casting to
 // unsigned char" per the standard, so signed-`char` platforms still
 // order text consistently with the byte's lexicographic value.
+// #2300 T7e stage 4 — the member types of every specialisation are the
+// standard's ([char.traits.specializations]): `off_type` is `streamoff`
+// (64 bits on every target; `ptrdiff_t` is 32 on i386) and `state_type`
+// is `mbstate_t`; `char_traits<wchar_t>::int_type` is `wint_t`.
 template<> struct char_traits<char> {
     using char_type = char;
     using int_type = int;
-    using off_type = ptrdiff_t;
+    using off_type = streamoff;
     using pos_type = int;
-    using state_type = int;
+    using state_type = mbstate_t;
     using comparison_category = strong_ordering;
 
     static constexpr void assign(char_type& c1, const char_type& c2) noexcept { c1 = c2; }
@@ -178,21 +183,23 @@ template<> struct char_traits<char> {
 
 template<> struct char_traits<wchar_t> {
     using char_type = wchar_t;
-    using int_type = int;
-    using off_type = ptrdiff_t;
+    // [char.traits.specializations.wchar.t]: `wint_t` — the C library's
+    // type (glibc: `unsigned int`, the `__WINT_TYPE__` std::wint_t names).
+    using int_type = __WINT_TYPE__;
+    using off_type = streamoff;
     using pos_type = int;
-    using state_type = int;
+    using state_type = mbstate_t;
     using comparison_category = strong_ordering;
     _STD_CHAR_TRAITS_DIRECT_BODIES(wchar_t)
-    static constexpr int_type eof() noexcept { return -1; }
+    static constexpr int_type eof() noexcept { return (int_type)-1; }   // WEOF
 };
 
 template<> struct char_traits<char8_t> {
     using char_type = char8_t;
     using int_type = unsigned int;
-    using off_type = ptrdiff_t;
+    using off_type = streamoff;
     using pos_type = int;
-    using state_type = int;
+    using state_type = mbstate_t;
     using comparison_category = strong_ordering;
     _STD_CHAR_TRAITS_DIRECT_BODIES(char8_t)
     static constexpr int_type eof() noexcept { return (int_type)-1; }
@@ -201,9 +208,9 @@ template<> struct char_traits<char8_t> {
 template<> struct char_traits<char16_t> {
     using char_type = char16_t;
     using int_type = uint_least16_t;
-    using off_type = ptrdiff_t;
+    using off_type = streamoff;
     using pos_type = int;
-    using state_type = int;
+    using state_type = mbstate_t;
     using comparison_category = strong_ordering;
     _STD_CHAR_TRAITS_DIRECT_BODIES(char16_t)
     static constexpr int_type eof() noexcept { return (int_type)-1; }
@@ -212,9 +219,9 @@ template<> struct char_traits<char16_t> {
 template<> struct char_traits<char32_t> {
     using char_type = char32_t;
     using int_type = uint_least32_t;
-    using off_type = ptrdiff_t;
+    using off_type = streamoff;
     using pos_type = int;
-    using state_type = int;
+    using state_type = mbstate_t;
     using comparison_category = strong_ordering;
     _STD_CHAR_TRAITS_DIRECT_BODIES(char32_t)
     static constexpr int_type eof() noexcept { return (int_type)-1; }
