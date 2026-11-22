@@ -1772,9 +1772,18 @@ under aarch64 · S7 CI matrix and docs.
     - 25 test files reference x87 `long double` facts (`LDBL_MANT_DIG` 64, x87
       constants and text, `sizeof(long double)` 16 with 6 padding
       bytes).
-    - 1 test assumes a signed `char`.
-  - These become per-target in S6, each against the aarch64 oracle and
-    qemu.
+    - 4 assume a signed `char` or `wchar_t`: target_t1_climits_limits
+      (`CHAR_MIN == SCHAR_MIN`, line 35; a signed `wchar_t`'s
+      `WCHAR_MIN`, line 68), target_t1_predefined_macros (no
+      `__CHAR_UNSIGNED__`, line 50), int_signedness_cast
+      (`(char)255 == -1`). Found by grep, so a lower bound.
+  - Under `aarch64-linux-gnu-g++` + qemu, 3 of the rewritten files fail
+    on a fact the rewrite does not decide (review of S1):
+    strtold_x87_exact (52) and wcstod_exact (57) assume x87
+    `long double`; class_layout_padding_alignment (68) assumes the SysV
+    bit-field rule, `sizeof(struct { char; unsigned : 0; char; }) == 5`.
+  - These become per-target in S6. S6 runs EVERY unit and std test
+    under the aarch64 oracle and qemu, not just the files a grep finds.
 
 **S1 as landed.** No new target, and x86 behaviour unchanged.
 
@@ -1813,13 +1822,22 @@ under aarch64 · S7 CI matrix and docs.
   - An `#if defined(__i386__) … #else …` now tests the PROPERTY its
     branches differ by, with an explicit second arm and an `#error` for
     any other value:
-    - `defined(__ILP32__)` / `defined(__LP64__)` for the data model (78
-      groups: `WIDE`, `ABI(lp64, ilp32)`, size_t's type, `long` widths);
+    - `defined(__ILP32__)` / `defined(__LP64__)` for the data model (69
+      groups: `WIDE`, `ABI(lp64, ilp32)` over `long` / pointer widths,
+      size_t's type);
     - `__FLT_EVAL_METHOD__ == 2` / `== 0` for excess precision (10);
     - `__SIZEOF_SIZE_T__ == 4` / `== 8` for size_t-wide hashes (3).
-  - The one group keyed on the executor's process image
-    (t7b_global_address_determinism) stays per triple
-    (`__i386__` / `__x86_64__`).
+  - 9 groups decide a fact no predefined macro names, so they stay per
+    triple (`__i386__` / `__x86_64__`, `#error` otherwise):
+    - the executor's process image (t7b_global_address_determinism);
+    - the SysV i386 psABI's 4-byte alignment of `double` and
+      `long long` in a class (7 layout tests). armv7 and riscv32 are
+      ILP32 with an 8-aligned `double`, so the data model is the wrong
+      key: the first rewrite keyed these on `__ILP32__` (review of S1,
+      F1);
+    - the x87 NaN rule (nan_arith_operand_rule). It is a hardware fact,
+      not `FLT_EVAL_METHOD`: another FEM-2 target would bring its own
+      unit's rule.
   - The target corpus's `__x86_64__` / `__i386__` chains without a final
     `#else` gained `#error "target corpus: unknown triple"` (7).
   - Proof of no behaviour change, both registered targets:
@@ -1828,3 +1846,5 @@ under aarch64 · S7 CI matrix and docs.
       difference is the intended i386 `__jmpbuf` element type.
     - The verdicts of the 94 affected tests are identical through
       cpplet-test and run-one.sh.
+    - The F1 re-keying was proved the same way: the 8 files' token
+      streams and verdicts are identical on both targets.
