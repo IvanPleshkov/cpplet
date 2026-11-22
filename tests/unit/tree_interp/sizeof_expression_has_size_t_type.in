@@ -20,10 +20,12 @@
 #include <type_traits>
 #include <vector>
 
-#if defined(__i386__)  // #2300 T7e stage 4: size_t is `unsigned int` on i386
+#if defined(__ILP32__)  // #2300 T7e stage 4: size_t is `unsigned int` on i386
 template <class T> bool is_ul(T) { return std::is_same_v<T, unsigned int>; }
-#else
+#elif defined(__LP64__)
 template <class T> bool is_ul(T) { return std::is_same_v<T, unsigned long>; }
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 using D = decltype(sizeof(0));
 using E = decltype(sizeof(int));

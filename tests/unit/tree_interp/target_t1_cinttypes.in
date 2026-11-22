@@ -20,6 +20,8 @@ constexpr bool streq(const char* a, const char* b) {
 #define T_64 "ll"
 #define T_PTR ""
 #define T_FAST ""
+#else
+#error "target corpus: unknown triple"
 #endif
 
 // printf: narrow types are promoted, so no modifier (glibc).

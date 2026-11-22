@@ -25,6 +25,8 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #define T_ULONG_MAX 4294967295UL
 #define T_W long long
 #define T_P int
+#else
+#error "target corpus: unknown triple"
 #endif
 
 // <climits>: values and the promoted type of each macro.

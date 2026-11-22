@@ -22,10 +22,12 @@ static_assert(std::chrono::treat_as_floating_point<Fp::rep>::value);
 // `long` on x86_64, `long long` on i386 (it was a hard-wired `long long`
 // before #2300 T1).
 static_assert(std::is_same_v<std::chrono::milliseconds::rep, std::int64_t>);
-#if defined(__i386__)  // #2300 T7e stage 4: `__INT64_TYPE__` is `long long` on i386
+#if defined(__ILP32__)  // #2300 T7e stage 4: `__INT64_TYPE__` is `long long` on i386
 static_assert(std::is_same_v<std::chrono::milliseconds::rep, long long>);
-#else
+#elif defined(__LP64__)
 static_assert(std::is_same_v<std::chrono::milliseconds::rep, long>);
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 
 int main() { return 0; }

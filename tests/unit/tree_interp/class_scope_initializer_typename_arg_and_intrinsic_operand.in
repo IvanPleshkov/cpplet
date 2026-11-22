@@ -8,10 +8,12 @@
 // #2300 T7e stage 4 — the checks need a type wider than `int`.
 // WIDE is `long` on x86_64 (token for token what this test always
 // spelled) and `long long` on i386, where `long` is int's width.
-#if defined(__i386__)
+#if defined(__ILP32__)
 #define WIDE long long
-#else
+#elif defined(__LP64__)
 #define WIDE long
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 template<class T> struct bits { static constexpr int value = static_cast<int>(sizeof(T) * 8); };
 template<class S> struct src { using type = S; };

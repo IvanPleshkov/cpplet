@@ -22,10 +22,12 @@ int main() {
     if (hu(12345) != 12345) return 8;
 
     std::hash<long long> hll;
-#if defined(__i386__)  // #2300 T7e stage 4: a 32-bit size_t keeps the low half (libstdc++ alike)
+#if __SIZEOF_SIZE_T__ == 4  // #2300 T7e stage 4: a 32-bit size_t keeps the low half (libstdc++ alike)
     if (hll(1234567890123LL) != 1912276171u) return 9;
-#else
+#elif __SIZEOF_SIZE_T__ == 8
     if (hll(1234567890123LL) != 1234567890123ULL) return 9;
+#else
+#error "no expectation for this size_t width (#2300 T6)"
 #endif
 
     // Hash of -1 should produce the max size_t value (sign-extended).

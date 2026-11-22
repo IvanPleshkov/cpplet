@@ -51,10 +51,12 @@ template<class T> struct Box {
 
 int main() {
     int i = 0;
-#if defined(__i386__)  // #2300 T7e stage 4: `long` is 4 bytes on i386, not Big
+#if defined(__ILP32__)  // #2300 T7e stage 4: `long` is 4 bytes on i386, not Big
     Lead a(1LL);      if (a.k != 1) return 50;
-#else
+#elif defined(__LP64__)
     Lead a(1L);       if (a.k != 1) return 50;
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
     Lead b(1);        if (b.k != 2) return 51;
     Lead c(1, 0);     if (c.k != 3) return 52;

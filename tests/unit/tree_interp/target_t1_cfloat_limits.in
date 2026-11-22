@@ -20,6 +20,8 @@
 #define T_EVAL 0
 #elif defined(__i386__)
 #define T_EVAL 2
+#else
+#error "target corpus: unknown triple"
 #endif
 
 static_assert(FLT_RADIX == 2, "radix");

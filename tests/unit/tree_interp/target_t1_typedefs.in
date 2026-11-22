@@ -23,6 +23,8 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #define T_P int
 #define T_FAST int
 #define T_PTR 4
+#else
+#error "target corpus: unknown triple"
 #endif
 
 // <cstddef>: the types of `sizeof` and of a pointer difference.

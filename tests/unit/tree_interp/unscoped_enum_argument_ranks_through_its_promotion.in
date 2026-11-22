@@ -6,10 +6,12 @@
 // #2300 T7e stage 4 — on i386 `long` cannot hold Wide's range, so Wide promotes to `long long`, which `lw` gets an overload for there (without it the call is ambiguous).
 // ABI(x86_64, i386) selects the expected value per target; the i386
 // values are g++ -m32 / clang++ -m32's.
-#if defined(__i386__)
+#if defined(__ILP32__)
 #define ABI(lp64, ilp32) ilp32
-#else
+#elif defined(__LP64__)
 #define ABI(lp64, ilp32) lp64
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 enum Color { red = 3, green = 4 };              // promotes to int
 enum Neg { nlo = -5, nhi = 3 };                 // int
@@ -30,7 +32,7 @@ int F(...) { return 0; }
 int il(int) { return 1; }  int il(long) { return 2; }  int il(unsigned) { return 3; }
 int iu(int) { return 1; }  int iu(unsigned) { return 3; } int iu(long) { return 2; }
 int lw(int) { return 1; }  int lw(unsigned) { return 3; } int lw(long) { return 2; }
-#if defined(__i386__)
+#if defined(__ILP32__)
 int lw(long long) { return 6; }
 #endif
 int fu(int) { return 1; }  int fu(unsigned char) { return 4; }

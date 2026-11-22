@@ -13,12 +13,14 @@
 // not the double nearest its spelling there. D64(x) / F32(x) are `x` on
 // x86_64 (token for token what this test always spelled) and a cast to
 // double / float on i386, which removes the excess precision.
-#if defined(__i386__)
+#if __FLT_EVAL_METHOD__ == 2
 #define D64(x) ((double)x)
 #define F32(x) ((float)x)
-#else
+#elif __FLT_EVAL_METHOD__ == 0
 #define D64(x) x
 #define F32(x) x
+#else
+#error "no expectation for this FLT_EVAL_METHOD (#2300 T6)"
 #endif
 
 int main() {

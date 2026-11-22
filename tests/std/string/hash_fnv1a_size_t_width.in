@@ -8,10 +8,12 @@
 #include <string_view>
 #include <cstddef>
 
-#if defined(__i386__)
+#if __SIZEOF_SIZE_T__ == 4
 #define FNV(h64, h32) h32
-#else
+#elif __SIZEOF_SIZE_T__ == 8
 #define FNV(h64, h32) h64
+#else
+#error "no expectation for this size_t width (#2300 T6)"
 #endif
 
 int main() {

@@ -13,10 +13,12 @@
 // #2300 T7e stage 4 — the difference types are `ptrdiff_t`, which is `int` on i386 (so `pick` answers 1 and the size is 4 there).
 // ABI(x86_64, i386) selects the expected value per target; the i386
 // values are g++ -m32 / clang++ -m32's.
-#if defined(__i386__)
+#if defined(__ILP32__)
 #define ABI(lp64, ilp32) ilp32
-#else
+#elif defined(__LP64__)
 #define ABI(lp64, ilp32) lp64
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 
 int pick(int) { return 1; }

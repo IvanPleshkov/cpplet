@@ -2,7 +2,8 @@
 // predefines, which std/ derives from cpplet's own `__CPPLET_*` facts
 // (design §3.2): `time_t` / `clock_t` are glibc's `long`, `streamoff` is
 // libstdc++'s int64_t, `streamsize` its ptrdiff_t, and `fpos_t` /
-// `jmp_buf` have glibc's size and alignment. Run by cpplet on x86_64 and,
+// `jmp_buf` have glibc's size and alignment, `jmp_buf`'s register save
+// area `__jmpbuf` glibc's element type and count (bits/setjmp.h). Run by cpplet on x86_64 and,
 // through tools/target-oracle.sh, by clang++ and g++ for both triples with
 // cpplet's own std/ and with the real glibc / libstdc++ (i386 hosted when a
 // -m32 libc is installed). Returns 42 when every check held.
@@ -19,14 +20,20 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #define T_I64 long
 #define T_PD long
 #define T_JMP 200
+#define T_JMP_ELEM long
+#define T_JMP_N 8
 #define T_FPOS 16
 #define T_ALIGN 8
 #elif defined(__i386__)
 #define T_I64 long long
 #define T_PD int
 #define T_JMP 156
+#define T_JMP_ELEM int
+#define T_JMP_N 6
 #define T_FPOS 12
 #define T_ALIGN 4
+#else
+#error "target corpus: unknown triple"
 #endif
 
 static_assert(same<std::time_t, long>::value, "time_t (glibc: long)");
@@ -34,6 +41,14 @@ static_assert(same<std::clock_t, long>::value, "clock_t (glibc: long)");
 static_assert(same<std::streamoff, T_I64>::value, "streamoff (libstdc++: int64_t)");
 static_assert(same<std::streamsize, T_PD>::value, "streamsize (libstdc++: ptrdiff_t)");
 static_assert(sizeof(std::jmp_buf) == T_JMP && alignof(std::jmp_buf) == T_ALIGN, "jmp_buf");
+// glibc's `__jmp_buf`: a reference to `T_JMP_ELEM[T_JMP_N]` binds only to an
+// array of exactly that element type and count (`int[6]` and `long[6]` are
+// unrelated on i386, though of one size) — checked by the oracles with the
+// real glibc and with cpplet's std/ (cpplet itself accepts a mismatch:
+// #2566). Not `decltype(g_jb[0].__jmpbuf[0])` /
+// a deduction: through the alias-of-array `jmp_buf` both are #2564.
+std::jmp_buf g_jb;
+T_JMP_ELEM (&g_jb_regs)[T_JMP_N] = g_jb[0].__jmpbuf;
 static_assert(sizeof(std::fpos_t) == T_FPOS && alignof(std::fpos_t) == T_ALIGN, "fpos_t");
 static_assert(sizeof(std::mbstate_t) == 8 && alignof(std::mbstate_t) == 4, "mbstate_t");
 

@@ -47,8 +47,10 @@ static_assert(l_from_ul(LMAX) == LMAX, "the signed max survives");
 static_assert(l_lt_u(-1, 1u) == (LBITS == 64), "the common type is the data model's");
 #if defined(__x86_64__)
 static_assert(same<decltype(1l + 1u), long>::value, "");
-#else
+#elif defined(__i386__)
 static_assert(same<decltype(1l + 1u), unsigned long>::value, "");
+#else
+#error "target corpus: unknown triple"
 #endif
 static_assert(ul_shr(ULMAX, LBITS - 1) == 1, "the top bit of the kind");
 static_assert(l_shr(-1, LBITS - 1) == -1, "arithmetic shift at the kind's width");

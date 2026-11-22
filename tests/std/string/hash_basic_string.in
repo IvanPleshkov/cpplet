@@ -11,10 +11,12 @@ int main() {
     if (hr(a) != hr(b)) return 1;
     if (hr(a) == hr(c)) return 2;
     std::string empty("");
-#if defined(__i386__)  // #2300 T7e stage 4: FNV-1a in a 32-bit size_t's parameters
+#if __SIZEOF_SIZE_T__ == 4  // #2300 T7e stage 4: FNV-1a in a 32-bit size_t's parameters
     if (hr(empty) != 2166136261u) return 3;  // FNV-1a 32 offset basis
-#else
+#elif __SIZEOF_SIZE_T__ == 8
     if (hr(empty) != 14695981039346656037ull) return 3;  // FNV offset basis
+#else
+#error "no expectation for this size_t width (#2300 T6)"
 #endif
     return 0;
 }

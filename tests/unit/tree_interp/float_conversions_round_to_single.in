@@ -14,12 +14,14 @@
 // `-fexcess-precision=standard`), which cpplet follows; clang -m32 keeps
 // a literal in its own type and returns 95 there. Both are conforming
 // choices ([expr.pre]/6 permits, does not require, the wider value).
-#if defined(__i386__)
+#if __FLT_EVAL_METHOD__ == 2
 #define F(x) ((float)x)
 #define D(x) ((double)x)
-#else
+#elif __FLT_EVAL_METHOD__ == 0
 #define F(x) x
 #define D(x) x
+#else
+#error "no expectation for this FLT_EVAL_METHOD (#2300 T6)"
 #endif
 float ret(double d) { return d; }
 double par(float f) { return f; }
@@ -91,7 +93,7 @@ int main() {
   long double lx = 1; float c5 = 1; c5 += lx; if (c5 != F(2.0f)) return 91;  // 91 float op= long double
   int ci = 3; ci += 0.75; if (ci != 3) return 92; ci *= 2.5; if (ci != 7) return 93;  // 92 93 int op= double
   float cr = F(16777216.0f); float& crr = cr; crr += 1.0000000074505806; if (cr != F(16777218.0f)) return 94;  // 94 via float&
-#if defined(__i386__)
+#if __FLT_EVAL_METHOD__ == 2
   if (!(0.1f == 0.1) || float(0.1f) == 0.1f) return 95;  // 95 method-2 constants
 #endif
   delete hp; delete hr; delete dp;

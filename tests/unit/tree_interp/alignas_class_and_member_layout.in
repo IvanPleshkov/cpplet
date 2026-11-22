@@ -4,10 +4,12 @@
 // #2300 T7e stage 4 — on i386 `double` is 4-aligned (SysV i386 psABI), so the `alignas(double)` lines read 4 there.
 // ABI(x86_64, i386) selects the expected value per target; the i386
 // values are g++ -m32 / clang++ -m32's.
-#if defined(__i386__)
+#if defined(__ILP32__)
 #define ABI(lp64, ilp32) ilp32
-#else
+#elif defined(__LP64__)
 #define ABI(lp64, ilp32) lp64
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 struct alignas(16) A16 { int v; };
 struct alignas(8) { char c; } s1;

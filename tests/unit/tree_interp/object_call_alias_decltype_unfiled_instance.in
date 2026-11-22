@@ -4,10 +4,12 @@
 template<class T> T&& declval();
 template<class T> concept HasP = requires(T& t) { t.p; };
 struct Beg {
-#if defined(__i386__)  // #2300 T7e stage 4: `long` is int's size on i386
+#if defined(__ILP32__)  // #2300 T7e stage 4: `long` is int's size on i386
   template<class R> auto operator()(R& r) const { return 0LL; }
-#else
+#elif defined(__LP64__)
   template<class R> auto operator()(R& r) const { return 0L; }
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
   template<class R> requires HasP<R> auto operator()(R& r) const { return r.p; }
 };

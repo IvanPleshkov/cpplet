@@ -6,14 +6,16 @@
 // WIDE / WL(n) / WUL(n) are `long` / `nL` / `nUL` on x86_64 (token for
 // token what this test always spelled) and `long long` / `nLL` / `nULL`
 // on i386, where `long` is int's width.
-#if defined(__i386__)
+#if defined(__ILP32__)
 #define WIDE long long
 #define WL(n) n##LL
 #define WUL(n) n##ULL
-#else
+#elif defined(__LP64__)
 #define WIDE long
 #define WL(n) n##L
 #define WUL(n) n##UL
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 #include <type_traits>
 static_assert(std::integral_constant<WIDE, 2147483647>::value + 1 > 0);

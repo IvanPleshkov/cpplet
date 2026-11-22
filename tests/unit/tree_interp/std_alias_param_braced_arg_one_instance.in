@@ -14,10 +14,12 @@
 // #2300 T7e stage 4 — PDIFF is the builtin `std::ptrdiff_t` names: `long`
 // on x86_64 (token for token what this test always spelled), `int` on
 // i386.
-#if defined(__i386__)
+#if defined(__ILP32__)
 #define PDIFF int
-#else
+#elif defined(__LP64__)
 #define PDIFF long
+#else
+#error "no expectation for this target's data model (#2300 T6)"
 #endif
 
 std::vector<PDIFF> first_signed;

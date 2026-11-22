@@ -9,6 +9,8 @@ typedef unsigned char uc;
 static_assert(sizeof(long double) == 16, "x86_64: 16");
 #elif defined(__i386__)
 static_assert(sizeof(long double) == 12, "i386: 12");
+#else
+#error "target corpus: unknown triple"
 #endif
 int main() {
     long double* p = new long double(1.0L);
