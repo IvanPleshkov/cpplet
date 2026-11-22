@@ -122,8 +122,8 @@ is an ordinary default run. A golden that legitimately differs for a
 target gets a `<name>.<triple>.expected` (or, behavioural kinds, `.exit`)
 override next to the default — bless it with `--bless` under that target,
 which writes the override only where the run differs and refuses when
-the target run executed nothing while the default run does (the driver's
-refusal to execute, above all). `<name>.<triple>.skip` skips a test for
+the target run executed nothing while the default run does (a rejection
+or a trap for that target only). `<name>.<triple>.skip` skips a test for
 that target only (first line names the issue; counted as a skip). A stale
 override (identical to the default) or a per-target skip beside a `.skip`,
 one named by an empty suffix, an alias or the default triple, an `.exit`
@@ -132,9 +132,10 @@ every run — and test names may not contain a `.` (a file `<a>.<b>.<ext>`
 beside a test `<a>.<b>.in` is that test's, however many dots). An `.exit`
 file holds decimal digits alone (`042` is 42; 0..255): empty, `4 2`, `+42`
 or `42 # why` FAILs the test in every runner. Protocol: tests/lib/target.sh;
-pinned by run-harness-selftest.sh. `--execute` for i386 stays refused until
-the unit corpus runs green under it (CI runs the non-executing kinds for
-i386 meanwhile). run-unit.sh's `UNIT_DIR` may name one kind directory and
+pinned by run-harness-selftest.sh. Every mode runs for i386, `--execute`
+included (T7e stage 4): CI runs the WHOLE unit suite for i386 through both
+runners on every push and the std suite for i386 nightly, all STRICT.
+run-unit.sh's `UNIT_DIR` may name one kind directory and
 run-std.sh's `STD_DIR` one header directory; a run that finds no test
 FAILs. `tests/run-one.sh` reports a `.skip` test as SKIP without running
 it, as the suites do — `--force` (or `CPPLET_FORCE=1`; `./cpplet-test <name>
@@ -266,10 +267,13 @@ now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `-std=c++23|c++26` · `-fcontracts=ignore|observe|enforce|quick_enforce` ·
 `--target=<triple>` (#2300, src/target/: `x86_64-unknown-linux-gnu` default,
 `i386-unknown-linux-gnu` the ILP32 leak detector; aliases at
-`target::lookup`; unknown → exit 2. A non-default target is accepted ONLY
-with `--dump-target` / `--dump-predefined-macros` until the consumers
-migrate — T0 of docs/design/target-abi.md, gate `compilation_supports` in
-driver/run.cpp) · `--dump-target` (the selected description as a
+`target::lookup`; unknown → exit 2. Every mode runs for every known
+target, `--execute` / `--program` / `cpplet build` included, since T7e
+stage 4 (docs/design/target-abi.md §7-§8; the T0-T7d driver gate
+`compilation_supports` is gone). Still open for i386: #2548 (an
+enumeration and its underlying type share one IR type), #2539 (its one
+per-target skip); T6 soft binary128 (#2294) concerns no registered
+target) · `--dump-target` (the selected description as a
 file of tagged static_asserts, no input) · `--dump-predefined-macros`
 (T1: every predefined macro, `-dM -E` style, no input — the target's come
 from `TargetInfo::predefine_macros`, and std/'s numeric headers derive

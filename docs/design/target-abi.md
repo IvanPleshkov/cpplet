@@ -1629,7 +1629,42 @@ pass all 11 modes for i386 — or, for the three `_diagnosed` ones, are
 refused exactly as on x86_64 — except the one `.skip`ped under its own
 issue (#2301), and a deliberately wrong (x86_64)
 expectation fails under i386 (tests/unit/driver/
-target_i386_static_assert_is_i386s). `x86_64-pc-windows-msvc` (LLP64 +
+target_i386_static_assert_is_i386s).
+**As landed (T7e stage 4): i386 executes.** With every object in the
+target's bytes and every scalar in the target's format (T5, T7a-T7e
+stage 3), `compilation_supports` is DELETED, not widened: the driver runs
+every mode for every target the registry knows (`--execute`, `--program
+--execute`, `cpplet build`, the no-mode stub), and an unknown triple is
+refused when the command line is parsed. tests/unit/driver/target_* pin
+it (`target_i386_execute_runs`, `target_i386_program_execute_runs`,
+`target_alias_i686_execute_runs` return 44 = `sizeof(long) + 10 *
+sizeof(void*)` on ILP32; `target_i386_build_runs`,
+`target_i386_no_mode_stub`). tools/target-corpus-cpplet.sh adds
+`--execute` as the corpus's twelfth mode, graded by the per-target
+`.<triple>.exit` / `.expected` override where one exists and the default
+otherwise, and holds the no-mode stub to the default target's answer.
+The corpora were made green under i386 first, by classifying every
+failure: a test that assumed LP64 or FLT_EVAL_METHOD 0 was made
+per-target (an `__i386__` branch in the test, or a `<name>.<triple>.exit`
+/ `.expected` override; x86_64 token-identical), and every real ILP32
+defect was fixed at its root with a test — reference binding decided by
+IR type identity (a distinct same-width arithmetic type, a bit-field
+glvalue and an xvalue source bind a temporary; a non-const reference to a
+spelled bit-field is refused), a reference member's default member
+initializer, a tuple-like structured binding's `tuple_element` type,
+FNV-1a in the target's `size_t` width, glibc's `char_traits` / <cwctype>
+member types. CI: the whole unit suite for i386 through `cpplet-test
+--target=` and `CPPLET_TARGET=` run-unit.sh on every push, the std suite
+the same way nightly, all with `CPPLET_UNTYPED_STRICT=1`. Open: #2548 (an
+enumeration and its underlying type are one IR type, so `const unsigned&
+r = e;` binds directly — the rule needs the enum's identity in `Type`,
+not a guess), #2539 (the one i386-only skip,
+`ctor_template_unparenthesized_requires_clause`), #2549 / #2550
+(deduction drops a bit-field's `const`; a deduced non-const reference to
+a bit-field is accepted), and the target-independent defects the
+classification surfaced (#2540-#2547, #2551-#2558). T6 (soft binary128,
+#2294) is not on i386's path: its `long double` is x87, exact since T5.
+`x86_64-pc-windows-msvc` (LLP64 +
 Microsoft ABI) is the description that would prove the `CXXABI` split;
 it is not on the plan, but nothing in this design assumes it away.
 
@@ -1649,7 +1684,7 @@ both triples from the first consumer step on.
 | **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
 | **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; x87 double-extended, binary16 and bfloat16 are exact on the soft integer engine src/ir/softfloat.h (T6's x87 pulled forward), binary128 is a loud refusal; review round 1: exact `long double` text and <cmath> (softmath / the XF evaluator, correctly rounded transcendentals), x87 NaN rules, FLT_EVAL_METHOD 2 as C specifies, floating NTTP identity; corpus `tests/unit/tree_interp/target_t5_*.in`, tests/std/cmath/long_double_*, tests/std/iostream/long_double_text.* | #2293, #2323, #2325, #2315, #2319, #2346, #2294 (x87; binary128 remains); #2347 (object representation, T7) |
 | **T6** | Soft binary128 (x87-80 landed in T5). | #2294 |
-| **T7** (T7a ✓) | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. | #2048, #2064, #2065, #2298, H1–H4 |
+| **T7** ✓ | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. *Landed in stages T7a-T7e (docs/design/interp-byte-heap.md, "As landed" per stage); T7e stage 4 opened i386 `--execute` (§7 "As landed (T7e stage 4)"): the driver gate is deleted, the unit suite runs for i386 on every push and std nightly, both runners, STRICT. Open: #2548 (enum identity in the IR type), #2539 (the one per-target skip), the issues §7 lists.* | #2048, #2064, #2065, #2298, H1–H4 |
 
 T1 and T2 are independent after T0; T5 needs T3; T7 needs T4 and T5.
 T6 can run any time after T5.

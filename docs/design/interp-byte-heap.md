@@ -5243,8 +5243,9 @@ they go once nothing can produce them. Four stages, each a full gate:
    `CPPLET_HEAP_POISON`; `static_assert(sizeof(Value) <= 24)`. std/memory's
    `allocate` becomes `::operator new(n * sizeof(T))`, std/cstring loses
    its character-loop fallbacks.
-4. **i386 execution.** `compilation_supports` accepts `--execute` for
-   i386; `cpplet-test --target=`, `CPPLET_TARGET=` on the bash runners,
+4. **i386 execution** (landed: "T7e stage 4 as landed" below).
+   `compilation_supports` accepts `--execute` for i386 (as landed: it is
+   deleted); `cpplet-test --target=`, `CPPLET_TARGET=` on the bash runners,
    `<name>.<triple>.expected` overrides (a stale one FAILs); CI's i386 unit
    step per push and std nightly. Red -> green: the unit corpus under i386.
 
@@ -5633,6 +5634,47 @@ value is a host pointer, and no object is anything but bytes.
   kept the source's old mtime. The deleted `operator=(const void*)` is a
   compile-time guard; g++ rejects an `int`, a `char`, a `const Function*`
   and `nullptr`, and accepts `!b` and a `Function*`.
+
+**T7e stage 4 as landed (2026-11-22, 94a12fab..2a47eeeb, the gate
+opening 1bfbe2c7 and CI 4d5e5b50).** i386 executes; the driver
+refuses no mode for a known target.
+
+- *Harness first* (94a12fab-3c586338): `cpplet-test --target=` and
+  `CPPLET_TARGET=` on run-unit.sh / run-std.sh / run-one.sh;
+  `<name>.<triple>.expected` / `.exit` overrides and `.skip`s, stale ones
+  FAILing; a per-target bless refused when the target run did not enter
+  main while the default run does (the `[enter-main]` liveness line);
+  every rule pinned by tests/run-harness-selftest.sh.
+- *Corpora made green under i386 with the gate opened locally*, failure
+  by failure, each classified against freestanding i386 binaries built by
+  g++ / clang `-m32`: an LP64 or FLT_EVAL_METHOD-0 assumption in a TEST
+  was made per-target (7051e1c7 tree_interp / program, ead336ff std;
+  x86_64 token-identical; 25 override files), and every real ILP32
+  defect was fixed at its root with a test: caae04f5 + 87a54959
+  (reference binding by IR type identity — a distinct same-width
+  arithmetic type, a bit-field glvalue and an xvalue source bind a
+  temporary; a non-const reference to a bit-field spelled in non-template
+  source is refused), 2cc45778 (a reference member's default member
+  initializer binds), b5fef00c (a tuple-like structured binding is a
+  reference to `tuple_element<i, E>::type`), 215d4145 (FNV-1a in the
+  target's `size_t` width), 0d39bbe1 (`char_traits` / <cwctype> member
+  types are glibc's). An enumeration-vs-underlying-type rule was tried and
+  REMOVED in review (it guessed from IR types that do not carry the
+  enum's identity and miscompiled two shapes): #2548.
+- *Gate opening* (1bfbe2c7): src/driver/run.cpp's `compilation_supports` and its
+  refusal are deleted; the driver tests that pinned the refusal now pin
+  execution (`target_i386_execute_runs` and its `--program`, alias and
+  `build` siblings, `target_i386_no_mode_stub`); the refusal string the
+  runners matched is gone, the liveness refusal stays, pinned by a fixture
+  whose `static_assert` fails on ILP32 (tests/harness-fixtures
+  `target_rejected`); tools/target-corpus-cpplet.sh grades `--execute`.
+  CI: the whole unit suite for i386 on every push and the std suite for
+  i386 nightly, both runners, `CPPLET_UNTYPED_STRICT=1`.
+- *Open*: #2548 (enum identity in the IR `Type`), #2539 (the one i386-only
+  `.skip`), #2549 / #2550 (a bit-field's `const` in deduction; a deduced
+  non-const reference to a bit-field accepted), the target-independent
+  defects the classification surfaced (#2540-#2547, #2551-#2558), and T6
+  (soft binary128, #2294), which no registered target needs.
 
 ## 4. As landed: T7a (and T7b, §4.1)
 
