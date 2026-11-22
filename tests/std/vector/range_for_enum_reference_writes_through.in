@@ -1,0 +1,28 @@
+// #2300 T7e stage 4 (review 2) — a range-for over a std::vector of an
+// enumeration: the loop reference binds the ELEMENT (`*it`, an enum
+// glvalue), so a write through it lands in the vector. The enum-identity
+// rule guessed `*it` arithmetic and bound a temporary per element: the
+// loop silently changed nothing. Lvalue (`Color&`, `auto&`), forwarding
+// (`auto&&`) and xvalue (`static_cast<Color&&>(*it)`) forms. (The other
+// half — `for (const unsigned& x : vector<E>)` must bind a temporary per
+// element — is not asserted: cpplet cannot yet prove `*it`'s type through
+// std::vector's iterator aliases and keeps the direct binding, #2545.)
+// Checked against g++ / clang++: returns 42.
+#include <vector>
+#include <utility>
+enum class Color { Red, Green };
+int main() {
+    std::vector<Color> v{Color::Red, Color::Red};
+    for (Color& c : v) c = Color::Green;
+    if (v[0] != Color::Green || v[1] != Color::Green) return 50;
+    for (auto& c : v) c = Color::Red;
+    if (v[0] != Color::Red || v[1] != Color::Red) return 51;
+    for (auto&& c : v) c = Color::Green;
+    if (v[0] != Color::Green || v[1] != Color::Green) return 52;
+    auto it = v.begin();
+    { Color&& r = static_cast<Color&&>(*it); r = Color::Red; }
+    if (v[0] != Color::Red) return 53;
+    { Color&& r = std::move(*(it + 1)); r = Color::Red; }
+    if (v[1] != Color::Red) return 54;
+    return 42;
+}

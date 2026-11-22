@@ -715,6 +715,23 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     && ref->un_op == UnOp::AddrOf) {
                     ref->int_value = 1;
                 }
+                // #2300 T7e stage 4 (review 2) — an operand that is
+                // ALREADY a reference-valued rvalue (a call returning
+                // `S&`) passes through `bind_ref` unchanged, keeping the
+                // CALL's `ast_back`; for a scalar referent the IR type
+                // cannot tell `S&` from the cast's `long long&` (an enum
+                // and its underlying type are one IR kind), so a later
+                // binding of the result would read the operand's enum
+                // identity (`bound_glvalue_category`) instead of the
+                // cast's. The node now designates the cast expression.
+                if (ref && ref->kind != IrKind::UnaryOp && ref->type
+                    && ref->type->kind == TypeKind::Reference
+                    && ref->type->pointee
+                    && (ref->type->pointee->kind == TypeKind::Int
+                        || ref->type->pointee->kind == TypeKind::Bool
+                        || ref->type->pointee->kind == TypeKind::Float)) {
+                    ref->ast_back = &n;
+                }
                 // #1264 — the cast's own RESULT TYPE, which decides its
                 // value category. [expr.static.cast]/1: the result of
                 // `static_cast<T&&>(e)` is an XVALUE and of

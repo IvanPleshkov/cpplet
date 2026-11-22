@@ -3878,7 +3878,12 @@ Lowerer::AstScalarCat Lowerer::ast_type_scalar_category(const Node* ty,
         if (const Node* ed = ast_enum_decl_of_type_name(*ty)) {
             return enum_category(ed);
         }
-        if (ty->kind == NodeKind::BuiltinType && ir
+        // A BuiltinType is arithmetic only when it NAMES an arithmetic
+        // type: `auto` / `decltype(auto)` are BuiltinType nodes too, and
+        // the type they deduce may be an enum (#2300 T7e stage 4,
+        // review 2).
+        if (ty->kind == NodeKind::BuiltinType && builtin_scalar_identity(*ty) != 0
+            && ir
             && (ir->kind == TypeKind::Int || ir->kind == TypeKind::Bool
                 || ir->kind == TypeKind::Float)) {
             c.kind = AstScalarCat::Arith;
@@ -3938,13 +3943,80 @@ Lowerer::AstScalarCat Lowerer::ast_operand_scalar_category(const Node& e0,
         c = ast_type_scalar_category(ty, it);
         if (c.kind != AstScalarCat::Unknown) return c;
     }
-    if ((ir.kind == IrKind::BinaryOp || ir.kind == IrKind::UnaryOp) && it
+    // #2300 T7e stage 4 (review 2) — a built-in ARITHMETIC operator's
+    // result is a promoted prvalue, never an enum. `UnaryOp` is not
+    // that as a whole: `Deref` is a glvalue of the POINTEE type (an
+    // enum, for `*p` with `E* p`), and `++` / `--` yield their operand's
+    // type; only `-x`, `~x` and `!x` are arithmetic. (Every BinOp is.)
+    const bool arith_op =
+        ir.kind == IrKind::BinaryOp
+        || (ir.kind == IrKind::UnaryOp
+            && (ir.un_op == UnOp::Neg || ir.un_op == UnOp::BitNot
+                || ir.un_op == UnOp::LogicalNot));
+    if (arith_op && it
         && (it->kind == TypeKind::Int || it->kind == TypeKind::Bool
             || it->kind == TypeKind::Float)) {
         c.kind = AstScalarCat::Arith;
         return c;
     }
     return ast_type_scalar_category(nullptr, it);
+}
+
+// #2300 T7e stage 4 (review 2) — the category of a GLVALUE that a
+// reference binds, for `enum_identity_differs`: ONLY a positive fact.
+// First the source's own spelled type, read through `ast_expr_type_node`,
+// for the shapes whose type node IS the entity's: a name (variable,
+// parameter, enumerator), a member, a call's declared return type, a
+// cast's target type. Then (any shape — `*p`, `p[i]`, a range-for's
+// `*__it`) the semantic engine's `infer_type`. A shape neither answers,
+// or a type that does not classify (an unpeeled alias, `auto`), reads
+// Unknown: the caller then keeps the IR-kind rule, never a guess. (`ast_operand_scalar_category` answers
+// for operands of built-in operators, where a guess about a prvalue
+// result is sound; a guess about a glvalue is a wrong binding.)
+Lowerer::AstScalarCat Lowerer::bound_glvalue_category(const Node& e0,
+                                                      const IrNode& ir) {
+    AstScalarCat unknown;
+    const Node* e = &e0;
+    while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    TypePtr it = ir.type;
+    if (it && it->kind == TypeKind::Reference) it = it->pointee;
+    // The semantic engine's own type of the expression (`infer_type`:
+    // the declared types it is built from, through `auto` deduction,
+    // aliases, a dereference of `T*`) — a derived fact, never the IR
+    // kind's guess. Asked for any shape; a null answer, or a type that
+    // does not classify, is Unknown.
+    auto inferred = [&]() -> AstScalarCat {
+        NodePtr t = infer_type(*e, st_, current_scope_, &reg_);
+        return t ? ast_type_scalar_category(t.get(), it) : unknown;
+    };
+    switch (e->kind) {
+        case NodeKind::NameRef: case NodeKind::QualifiedName:
+        case NodeKind::MemberAccess: case NodeKind::CallExpr:
+        case NodeKind::CastExpr: case NodeKind::NamedCast:
+            break;
+        default:
+            return inferred();
+    }
+    const Node* leaf = e;
+    if (e->kind == NodeKind::QualifiedName && !e->children.empty()
+        && e->children.back()) {
+        leaf = e->children.back().get();
+    }
+    const Declaration* d = leaf->resolved_decl ? leaf->resolved_decl
+                                               : e->resolved_decl;
+    if ((e->kind == NodeKind::NameRef || e->kind == NodeKind::QualifiedName)
+        && d && d->kind == DeclKind::Enumerator) {
+        return d->enum_decl_node ? enum_category(d->enum_decl_node) : unknown;
+    }
+    const Node* ty = ast_expr_type_node(*e);
+    if (ty) {
+        const AstScalarCat c = ast_type_scalar_category(ty, it);
+        if (c.kind != AstScalarCat::Unknown) return c;
+    }
+    return inferred();
 }
 
 // [conv] for a copy-initialisation `to t = from-expression;` between two

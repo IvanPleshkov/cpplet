@@ -1,0 +1,46 @@
+// #2300 T7e stage 4 (review 2) — [dcl.struct.bind]/4: a tuple-like
+// binding `i` is a reference to Ti = `std::tuple_element<i, E>::type`,
+// not to whatever `get<i>` returns. Q's `tuple_element<0, Q>` is `const
+// unsigned` while its `get` returns `const E&` (E an enumeration): the
+// binding is a `const unsigned&` bound to a converted TEMPORARY (check
+// 54-56), where cpplet's desugaring (`auto& qv = get<0>(e)`) bound the
+// member itself. T2's `tuple_element` names E: that binding IS the member
+// (check 53), and an aggregate source binds its members (50-52). Checked
+// against g++ / clang++ (-m32 and -m64): returns 42.
+typedef decltype(sizeof 0) size_t;
+namespace std {
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+enum E : unsigned { A = 1, B = 2 };
+struct P { E a; unsigned b; };
+struct Q { E v = B; template <size_t I> const E& get() const { return v; } };
+namespace std {
+template <> struct tuple_size<Q> { static constexpr size_t value = 1; };
+template <> struct tuple_element<0, Q> { using type = const unsigned; };
+}
+struct T2 { E v = A; template <size_t I> E& get() { return v; } };
+namespace std {
+template <> struct tuple_size<T2> { static constexpr size_t value = 1; };
+template <> struct tuple_element<0, T2> { using type = E; };
+}
+int main() {
+    P p{A, 5};
+    auto& [x, y] = p;
+    if ((const void*)&x != (const void*)&p.a) return 50;
+    if (&y != &p.b) return 51;
+    const auto& [cx, cy] = p;
+    if ((const void*)&cx != (const void*)&p.a) return 52;
+    T2 t;
+    auto& [tv] = t;
+    if ((const void*)&tv != (const void*)&t.v) return 53;
+    Q q;
+    auto& [qv] = q;   // qv: const unsigned& bound to get<0>(q) (a const E lvalue) -> temporary
+    if ((const void*)&qv == (const void*)&q.v) return 54;
+    if (qv != 2) return 55;
+    q.v = A;
+    if (qv != 2) return 56;                 // 56: a snapshot, not q.v
+    auto&& [qv2] = q;
+    if ((const void*)&qv2 == (const void*)&q.v || qv2 != 1) return 57;
+    return 42;
+}

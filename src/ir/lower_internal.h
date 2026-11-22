@@ -3242,6 +3242,7 @@ private:
     static AstScalarCat enum_category(const Node* enum_decl);
     AstScalarCat ast_type_scalar_category(const Node* ty, TypePtr ir);
     AstScalarCat ast_operand_scalar_category(const Node& e, const IrNode& ir);
+    AstScalarCat bound_glvalue_category(const Node& e, const IrNode& ir);
     static StdConv standard_conversion_between(const AstScalarCat& from,
                                                TypePtr from_ir,
                                                const AstScalarCat& to,
@@ -4462,14 +4463,18 @@ private:
     // (`enum E : unsigned`) and `const E& r = e` lower to one IR shape.
     // Asked of the source's AST category and the declared referenced
     // type: they differ when exactly one is an enumeration, or both are
-    // and they are different ones. Without the declared type (a binding
-    // site that does not pass it) or with an undecided category, no
-    // answer — the IR-kind rule above stands alone there.
+    // and they are different ones. Both categories must be POSITIVE
+    // facts (`bound_glvalue_category`: a spelled type of a name, member,
+    // call or cast; `ast_type_scalar_category` of the declared type):
+    // without the declared type (a site that passes none) or with any
+    // undecided category, no answer — the IR-kind rule above stands
+    // alone there. A guess here is a silent wrong binding (review 2:
+    // `E& r = *p` bound a temporary when `*p` was guessed arithmetic).
     bool enum_identity_differs(const IrNode& e, const TypePtr& ref_type,
                                const Node* dest_type_ast) {
         if (!dest_type_ast || !e.ast_back || !ref_type->pointee
             || ref_type->pointee->kind != TypeKind::Int) return false;
-        const AstScalarCat from = ast_operand_scalar_category(*e.ast_back, e);
+        const AstScalarCat from = bound_glvalue_category(*e.ast_back, e);
         const AstScalarCat to = ast_type_scalar_category(dest_type_ast, ref_type);
         if (from.kind == AstScalarCat::Unknown || to.kind == AstScalarCat::Unknown)
             return false;
@@ -4482,6 +4487,57 @@ private:
     // slot, or out of range).
     static const Node* field_type_ast(const Class* c, std::size_t i) {
         return c && i < c->fields.size() ? c->fields[i].type_ast : nullptr;
+    }
+
+    // #2300 T7e stage 4 (review 2) — is the DECLARED reference type an
+    // lvalue reference to a non-const type? A positive answer only: the
+    // written type node through aliases (`using CR = const unsigned&;`)
+    // and cv wrappers; anything that does not resolve (no declared type,
+    // an alias the AST cannot peel, `auto&` deduced const) is no answer.
+    enum class RefConst { Const, NonConst, Unknown };
+    static RefConst declared_reference_constness(const Node* t) {
+        auto peel = [](const Node* n) -> const Node* {
+            for (int hop = 0; n && hop < 8; ++hop) {
+                if (n->kind != NodeKind::NameRef || !n->resolved_decl
+                    || !n->resolved_decl->ast_node)
+                    return n;
+                const Node& a = *n->resolved_decl->ast_node;
+                if (a.kind == NodeKind::UsingAliasDecl && a.children.size() >= 2)
+                    n = a.children[1].get();
+                else if (a.kind == NodeKind::TypedefDecl && !a.children.empty())
+                    n = a.children[0].get();
+                else
+                    return n;
+            }
+            return n;
+        };
+        t = peel(t);
+        while (t && t->kind == NodeKind::QualifiedType && !t->children.empty())
+            t = peel(t->children[0].get());   // cv on the reference itself
+        if (!t || t->kind != NodeKind::ReferenceType || t->children.empty())
+            return RefConst::Unknown;
+        for (const Node* r = peel(t->children[0].get()); r; ) {
+            if (r->kind == NodeKind::QualifiedType) {
+                if (r->keyword_id == KeywordId::Const) return RefConst::Const;
+                r = r->children.empty() ? nullptr : peel(r->children[0].get());
+                continue;
+            }
+            if (r->kind == NodeKind::BuiltinType) {
+                return r->keyword_id == KeywordId::Auto ? RefConst::Unknown
+                                                        : RefConst::NonConst;
+            }
+            // A class / enum name the AST resolved: no hidden const.
+            if (r->kind == NodeKind::NameRef || r->kind == NodeKind::QualifiedName) {
+                const Node* leaf = r->kind == NodeKind::QualifiedName && !r->children.empty()
+                                       ? r->children.back().get() : r;
+                const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
+                const Node* an = d ? d->ast_node : nullptr;
+                if (an && (an->kind == NodeKind::EnumDecl || an->kind == NodeKind::ClassDecl))
+                    return RefConst::NonConst;
+            }
+            return RefConst::Unknown;
+        }
+        return RefConst::Unknown;
     }
 
     // The declared type node of a VarDecl / ParamDecl (its first child).
@@ -4595,6 +4651,29 @@ private:
         // `const long& r = static_cast<int&&>(i)` bound the int directly.
         const bool ref_glv = !is_lv && expr->type
                              && expr->type->kind == TypeKind::Reference;
+        // #2300 T7e stage 4 (review 2) — a NON-CONST lvalue reference
+        // cannot bind a bit-field ([dcl.init.ref]/5: only a reference to
+        // a const non-volatile type, or an rvalue reference, gets the
+        // temporary 5.4.2 makes; a bit-field has no address to bind,
+        // [class.bit]/3). Binding the temporary anyway made the
+        // reference a silently detached copy (a write through it lost);
+        // binding the member trapped as an internal error. Refused here
+        // as the ill-formed program it is. The declared type says
+        // whether the reference is const — but only a POSITIVE
+        // answer refuses (`declared_reference_constness`): without one
+        // the temporary below is bound, as for a const reference.
+        if (how == RefBind::Initialise && (is_lv || ref_glv)
+            && designates_bit_field(*expr) && ref_type
+            && ref_type->kind == TypeKind::Reference
+            && !ref_type->ref_is_rvalue
+            && declared_reference_constness(dest_type_ast)
+                   == RefConst::NonConst) {
+            report_lowering_error(diag_loc(src),
+                "a non-const lvalue reference cannot bind a bit-field "
+                "([dcl.init.ref]/5, [class.bit]/3)");
+            return hard_placeholder(src,
+                "non-const lvalue reference to a bit-field (ill-formed)");
+        }
         if ((is_lv || ref_glv) && how == RefBind::Initialise
             && ref_type && ref_type->kind == TypeKind::Reference
             && ref_type->pointee
