@@ -45,7 +45,12 @@ jobs:
       # Since T5 it also runs tools/softmath-oracle.sh, whose mpmath pass
       # holds every soft-format transcendental to the documented 0.501-ulp
       # bound: mpmath is installed (pinned) here, and a missing mpmath
-      # FAILS under $CI instead of skipping.
+      # FAILS under $CI instead of skipping. Since T6 S2 it also runs
+      # tools/nan-oracle.sh: every target's NaN rules against the target's
+      # own hardware and glibc — x86_64 natively, i386 natively through
+      # the i686 sysroot's loader, aarch64 under qemu-aarch64 — so the
+      # table's packages include the aarch64 cross toolchain and qemu-user;
+      # a missing one FAILS under $CI.
       - name: Target description oracle
         run: |
           sudo apt-get update

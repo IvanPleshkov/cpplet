@@ -5,7 +5,7 @@
 # (`cpplet --target=<unknown>` lists them) must have a line here: a
 # registered triple without one FAILS the oracle, never skips it.
 #
-#   <canonical triple>|<g++ argv>|<hosted packages>
+#   <canonical triple>|<g++ argv>|<hosted packages>|<runner>
 #
 # <g++ argv>: the GCC oracle for the triple, whitespace-separated; the word
 #   GXX stands for the host g++ (`$GXX`, default `g++`). clang is always
@@ -14,5 +14,14 @@
 #   the triple's C library and libstdc++ (the HOSTED leg, which CI
 #   requires; outside CI a missing one degrades to the freestanding leg
 #   with a note). Empty: the host's own.
-x86_64-unknown-linux-gnu|GXX|
-i386-unknown-linux-gnu|i686-linux-gnu-g++|g++-i686-linux-gnu libc6-dev-i386-cross
+# <runner>: how a program the g++ built RUNS for tools/nan-oracle.sh —
+#   empty: natively; else the argv prefix. i386 runs natively through its
+#   sysroot's loader, NOT under qemu-i386: qemu's x87 is not the
+#   hardware's (it answered 22 of the NaN probe's x87 results
+#   differently). aarch64 runs under qemu-aarch64 (its FPU emulation is
+#   architectural; there is no native aarch64 CI runner).
+# A line for a triple the registry does not know yet (aarch64, until #2300
+# T6 S5) serves tools/nan-oracle.sh's model leg only.
+x86_64-unknown-linux-gnu|GXX||
+i386-unknown-linux-gnu|i686-linux-gnu-g++|g++-i686-linux-gnu libc6-dev-i386-cross|/usr/i686-linux-gnu/lib/ld-linux.so.2 --library-path /usr/i686-linux-gnu/lib
+aarch64-unknown-linux-gnu|aarch64-linux-gnu-g++|g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user|qemu-aarch64 -L /usr/aarch64-linux-gnu

@@ -1,0 +1,65 @@
+// #2300 T6 S2 — the NaN results of <cmath> are the TARGET's
+// (target::NanRules; the whole matrix is tools/nan-oracle.sh's, against
+// the hardware). Pinned here, each value read off g++ on the target
+// itself (x86_64 natively, i386 natively through its loader):
+//   * copysign / fabs of a signalling NaN are bit operations: x86_64 keeps
+//     it signalling (it used to come back quiet, through the soft engine's
+//     re-packing); i386 passes every double through the x87 stack, which
+//     quiets it;
+//   * fmaximum_num / fminimum_num: a signalling NaN loses to a number,
+//     like a quiet one (C23; glibc 2.39 on both, x87 long double too);
+//   * floor of a signalling NaN is quiet (SSE4.1 roundsd, x87 frndint);
+//   * log of a negative double: the default NaN, negative on x86.
+// (fmax / fmin of +0 and -0 is the C library's choice — glibc's second
+// operand on x86_64, first on i386 — but g++ and clang may expand them
+// as builtins with their own: tools/nan-oracle.sh pins the library's,
+// built -fno-builtin, so no check here.)
+// Returns 42; a failing check its number (50 upward).
+#include <cmath>
+#include <cstring>
+
+// C23's fmaximum_num family is not in libstdc++'s std:: (glibc declares it
+// globally); cpplet's std/cmath has it in std::.
+#ifdef __cpplet__
+#define C23(n) std::n
+#define C23L(n) std::n
+#else
+#define C23(n) ::n
+#define C23L(n) ::n##l
+#endif
+
+static unsigned long long bits(double d) { unsigned long long u; std::memcpy(&u, &d, 8); return u; }
+static double dbl(unsigned long long u) { double d; std::memcpy(&d, &u, 8); return d; }
+static unsigned long long lbits(long double v) {
+    unsigned char b[sizeof(long double)] = {0};
+    std::memcpy(b, &v, sizeof v);
+    unsigned long long s; std::memcpy(&s, b, 8);
+    return s;
+}
+
+int main() {
+    volatile double snan = dbl(0x7ff0000000000003ull);
+    volatile double one = 1.0, m15 = -1.5;
+#if defined(__x86_64__)
+    if (bits(std::copysign(snan, -1.0)) != 0xfff0000000000003ull) return 50;
+    if (bits(std::fabs(snan)) != 0x7ff0000000000003ull) return 51;
+#elif defined(__i386__)
+    if (bits(std::copysign(snan, -1.0)) != 0xfff8000000000003ull) return 50;
+    if (bits(std::fabs(snan)) != 0x7ff8000000000003ull) return 51;
+#else
+#error "no expectation for this target's NaN rules (#2300 T6)"
+#endif
+    if (bits(C23(fmaximum_num)(snan, one)) != bits(1.0)) return 52;
+    if (bits(C23(fminimum_num)(one, snan)) != bits(1.0)) return 53;
+    if (bits(std::floor(snan)) != 0x7ff8000000000003ull) return 54;
+    if (bits(std::log(m15)) != 0xfff8000000000000ull) return 55;       // x86's default NaN
+    // the x87 long double: fmaximum_numl with a signalling NaN, too
+    unsigned char b[sizeof(long double)] = {0};
+    const unsigned long long sig = 0x8000000000000003ull;
+    const unsigned short se = 0x7fff;
+    std::memcpy(b, &sig, 8); std::memcpy(b + 8, &se, 2);
+    long double ls; std::memcpy(&ls, b, sizeof ls);
+    volatile long double vls = ls;
+    if (lbits(C23L(fmaximum_num)(vls, 2.0L)) != 0x8000000000000000ull) return 56;
+    return 42;
+}

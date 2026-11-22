@@ -210,4 +210,11 @@ tools/softfloat-oracle.sh | sed 's/^/  /'
 echo "soft <cmath> (tools/softmath-oracle.sh):"
 tools/softmath-oracle.sh | sed 's/^/  /'
 [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+
+# T6 S2: every target's NaN rules (target::NanRules) against its own
+# hardware and C library — natively, as i686, under qemu-aarch64 — through
+# cpplet itself and through the engine model, bit for bit.
+echo "NaN rules (tools/nan-oracle.sh):"
+CPPLET=$cpplet GXX=$gxx tools/nan-oracle.sh | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 exit $status

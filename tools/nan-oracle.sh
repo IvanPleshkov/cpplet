@@ -1,0 +1,118 @@
+#!/bin/bash
+# nan-oracle.sh   (#2300 T6 S2, docs/design/target-abi.md §8.1)
+#
+# The NaN rules of every target (target::NanRules: which NaN an operation
+# returns, its sign, the C library's choices) held to the target's own
+# hardware and C library, bit for bit. ONE probe,
+# tools/nan-oracle-probe.cpp — the operators, fma, the conversions and the
+# <cmath> functions over quiet and signalling NaNs, infinities, zeros —
+# for every triple of tools/target-oracles.txt:
+#
+#   oracle  built by the triple's g++ and RUN on the target: natively
+#           (x86_64; i386 through its sysroot's loader — qemu-i386's x87
+#           is not the hardware's), under qemu-aarch64 (aarch64);
+#   cpplet  `cpplet --target=<t> --execute` of the same probe, for every
+#           triple the registry knows — the executor itself;
+#   model   tools/nan-oracle.cpp: the probe with every operation routed
+#           to the executor's float code (ir/nan_result.h, the soft engine)
+#           under the triple's rules — for the FLT_EVAL_METHOD-0 triples,
+#           and for aarch64 under its candidate rules until the aarch64
+#           description lands (T6 S5); its x86_64 output must also equal
+#           cpplet's, line for line, or the model does not model cpplet.
+#
+# Compared by tools/nan-oracle.py (two documented allowances: a
+# transcendental's finite value, and the choice between two NaN operands
+# of a <cmath> function). A missing toolchain or emulator FAILS under CI
+# ($CI / $GITHUB_ACTIONS: the workflow installs the packages the table
+# names) and is a loud NOT-CHECKED elsewhere.
+# Env: CPPLET (./cpplet), GXX (g++), CXX (the host compiler for the model,
+# g++). Exit 0 every leg agrees; 1 otherwise.
+set -u
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+cpplet=${CPPLET:-./cpplet}
+gxx=${GXX:-g++}
+cxx=${CXX:-g++}
+. tools/lib/target-oracles.sh
+probe=tools/nan-oracle-probe.cpp
+flags=(-std=c++17 -O0 -fno-builtin -frounding-math -fsignaling-nans)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+status=0
+in_ci=0
+{ [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; } && in_ci=1
+
+missing() {   # missing <what>
+    if [ $in_ci -eq 1 ]; then
+        echo "  FAIL: $1 — CI installs it (tools/target-oracles.txt); the NaN rules are not checked without it"
+        status=1
+    else
+        echo "  NOT CHECKED: $1 — install it (tools/target-oracles.txt) to run this leg"
+    fi
+}
+
+registry=" $(registry_triples | tr '\n' ' ') "
+[ "$registry" != "  " ] || { echo "  FAIL: cannot read the target registry from $cpplet"; exit 1; }
+for r in $registry; do
+    oracle_line "$r" >/dev/null || { echo "  FAIL: no tools/target-oracles.txt line for $r"; status=1; }
+done
+
+# The model, built once per x87 setting.
+ls build/target/*.o >/dev/null 2>&1 || { echo "  FAIL: build/target/*.o missing — run make"; exit 1; }
+build_model() {   # build_model <PROBE_X87> <out>
+    "$cxx" -std=c++17 -O1 -frounding-math -fsignaling-nans -I src -I tools -DPROBE_X87="$1" \
+        tools/nan-oracle.cpp src/ir/softmath.cpp src/ir/softtrans.cpp build/target/*.o \
+        -o "$2" 2>"$tmp/model.log" || { echo "  FAIL: the model does not build"; head -20 "$tmp/model.log"; exit 1; }
+}
+build_model 1 "$tmp/model-x87"
+build_model 0 "$tmp/model"
+
+for t in $(table_triples); do
+    echo "$t:"
+    set_gxx_argv "$t"; set_run_argv "$t"
+    if ! command -v "${gxx_argv[0]}" >/dev/null 2>&1; then
+        missing "${gxx_argv[0]} (the $t oracle compiler)"; continue
+    fi
+    if [ ${#run_argv[@]} -gt 0 ] && ! command -v "${run_argv[0]}" >/dev/null 2>&1 \
+            && [ ! -x "${run_argv[0]}" ]; then
+        missing "${run_argv[0]} (the $t runner)"; continue
+    fi
+    if ! "${gxx_argv[@]}" "${flags[@]}" "$probe" -o "$tmp/probe-$t" 2>"$tmp/build.log"; then
+        echo "  FAIL: the probe does not build with ${gxx_argv[*]}"; head -10 "$tmp/build.log"; status=1; continue
+    fi
+    if ! "${run_argv[@]}" "$tmp/probe-$t" >"$tmp/hw-$t.txt" 2>"$tmp/run.log"; then
+        echo "  FAIL: the probe does not run (${run_argv[*]:-natively})"; head -5 "$tmp/run.log"; status=1; continue
+    fi
+    x87=0
+    grep -q '^l ' "$tmp/hw-$t.txt" && x87=1
+    case "$registry" in
+    *" $t "*)
+        # cpplet itself
+        "$cpplet" --target="$t" --execute -I std "$probe" >"$tmp/cp-$t.txt" 2>&1
+        python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/cp-$t.txt" "cpplet --target=$t" || status=1
+        fem=$("$cpplet" --target="$t" --dump-predefined-macros | sed -n 's/^#define __FLT_EVAL_METHOD__ //p')
+        if [ "$fem" = 0 ]; then
+            m="$tmp/model"; [ $x87 -eq 1 ] && m="$tmp/model-x87"
+            NAN_ORACLE_RULES="$t" "$m" >"$tmp/mo-$t.txt"
+            python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($t's rules)" || status=1
+            if cmp -s "$tmp/mo-$t.txt" "$tmp/cp-$t.txt"; then
+                echo "  ok — the model's $t output IS cpplet's, line for line"
+            else
+                echo "  FAIL: the model's $t output differs from cpplet's — the model does not model the executor"
+                diff "$tmp/cp-$t.txt" "$tmp/mo-$t.txt" | head -6 | sed 's/^/      /'
+                status=1
+            fi
+        else
+            echo "  (model leg: FLT_EVAL_METHOD $fem — the cpplet leg covers it)"
+        fi ;;
+    *)
+        # Not a registered target yet: its candidate rules, in the model.
+        case "$t" in
+        aarch64-unknown-linux-gnu) rules=aarch64-candidate ;;
+        *) echo "  FAIL: $t has an oracle line but neither a description nor candidate rules"; status=1; continue ;;
+        esac
+        m="$tmp/model"; [ $x87 -eq 1 ] && m="$tmp/model-x87"
+        NAN_ORACLE_RULES="$rules" "$m" >"$tmp/mo-$t.txt"
+        python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($rules rules)" || status=1 ;;
+    esac
+done
+exit $status
