@@ -7,7 +7,10 @@ on:
 jobs:
   unit:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Two unit suites per target (x86_64 and, since #2300 T7e stage 4,
+    # i386), each through both runners, plus the oracles: ~25-27 minutes
+    # measured; 50 leaves headroom for a slow runner.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Build

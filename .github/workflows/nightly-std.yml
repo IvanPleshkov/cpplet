@@ -11,6 +11,8 @@ on:
 jobs:
   std:
     runs-on: ubuntu-latest
+    # Four std runs (x86_64 and i386, each through both runners): ~2 hours
+    # estimated since #2300 T7e stage 4; 240 keeps 2x headroom.
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
