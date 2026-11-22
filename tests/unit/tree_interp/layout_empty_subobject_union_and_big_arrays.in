@@ -6,12 +6,12 @@
 // #2300 T7e stage 4 — `long` is 4 bytes and 4-aligned on i386.
 // ABI(x86_64, i386) selects the expected value per target; the i386
 // values are g++ -m32 / clang++ -m32's.
-#if defined(__ILP32__)
+#if defined(__i386__)
 #define ABI(lp64, ilp32) ilp32
-#elif defined(__LP64__)
+#elif defined(__x86_64__)
 #define ABI(lp64, ilp32) lp64
 #else
-#error "no expectation for this target's data model (#2300 T6)"
+#error "no expectation for this target's psABI layout: SysV i386 aligns double and long long to 4 in a class, x86_64 to 8 (#2300 T6)"
 #endif
 #define OFF(o, m) (long)((char*)&(o).m - (char*)&(o))
 struct E {};
