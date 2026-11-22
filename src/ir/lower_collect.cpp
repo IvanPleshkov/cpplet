@@ -4079,7 +4079,8 @@ void Lowerer::lower_global_initializers() {
                 bound = apply_user_conversion(std::move(bound), gv->type,
                                               vd, ConvInit::Copy,
                                               &init_ast, /*dst_decl=*/&vd);
-                bound = bind_ref(std::move(bound), gv->type, init_ast);
+                bound = bind_ref(std::move(bound), gv->type, init_ast,
+                                 RefBind::Initialise, spelled_decl_type(&vd));
             }
             current_fn_ = saved_fn;
             for (std::size_t t = temps_before;
@@ -5062,7 +5063,9 @@ void Lowerer::synthesize_implicit_constructors() {
                 IrNodePtr rhs;
                 if (slot_t->kind == TypeKind::Reference) {
                     rhs = bind_ref(slot_lvalue(other_v, c, slot, slot_t, *anchor),
-                                   slot_t, *anchor);
+                                   slot_t, *anchor, RefBind::Initialise,
+                                   /*the same member of another object:
+                                     the same type*/ nullptr);
                 } else {
                     rhs = make_node(IrKind::LValueToRValue, *anchor);
                     rhs->type = slot_t;
@@ -6350,7 +6353,10 @@ void Lowerer::synthesize_implicit_constructors() {
                         if (pv->type
                             && pv->type->kind == TypeKind::Reference) {
                             call->children.push_back(bind_ref(
-                                std::move(ref), pv->type, *anchor));
+                                std::move(ref), pv->type, *anchor,
+                                RefBind::Initialise,
+                                /*a forwarded parameter: the same
+                                  type*/ nullptr));
                         } else {
                             call->children.push_back(
                                 to_rvalue(std::move(ref)));

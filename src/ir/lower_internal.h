@@ -2865,7 +2865,13 @@ private:
     // destination member's type `target` — a nested `InitList` needs
     // that type to build its own `Construct` (#272). Falls back to
     // `to_rvalue(lower_expr(...))` for ordinary element expressions.
-    IrNodePtr lower_aggregate_element(const Node& val_ast, TypePtr target);
+    // `decl_type`: the destination's type as spelled in user source
+    // (`spelled_field_type` / `spelled_param_type`) — required, as for
+    // `bind_ref`, which a reference destination reaches; `nullptr` where
+    // the destination cannot be a reference (an array element, an
+    // initializer_list backing element).
+    IrNodePtr lower_aggregate_element(const Node& val_ast, TypePtr target,
+                                      const Node* decl_type);
 
     // Emit `ExprStmt(Call(ctor, &<member lvalue>, args…))` into
     // `block` for a nested brace list whose destination subobject has
@@ -4402,9 +4408,17 @@ private:
     // long& r = int_lvalue;`, `const double& d = i;`) does not bind
     // directly — the reference binds a TEMPORARY holding the converted
     // value, so a later write to the source is not seen through it.
-    // One-sided: only a difference of category (bool / integer /
-    // floating) or of width counts; a signedness-only difference
-    // (same representation) keeps the direct binding.
+    // Reference-related means the same type up to cv ([dcl.init.ref]/4),
+    // whatever the representation: `int` / `long` (one width on i386),
+    // `int` / `unsigned` and the three `char`s each bind a converted
+    // temporary. This asks the IR KINDS only. Two consequences: a
+    // bit-field glvalue (which may have its type's full width) is
+    // `bind_ref`'s own question; and an ENUMERATION is not
+    // distinguished from its underlying type, which the IR types it as
+    // — `const unsigned& r = e` with `enum E : unsigned` still binds `e`
+    // directly, as it always did (#2548: the IR type must carry the
+    // enum's identity to decide it; reconstructing it from the AST was
+    // tried and was a guess, three times).
     static bool arithmetic_lvalue_needs_temporary(const target::TargetInfo& ti,
                                                   TypePtr lv,
                                                   const TypePtr& ref_type) {
@@ -4421,18 +4435,14 @@ private:
         };
         if (!arith(lv) || !arith(to)) return false;
         if (lv->kind != to->kind) return true;
-        // #2300 T7e stage 4 — reference-relatedness is a question of
-        // TYPE IDENTITY, which is target-independent: `int` and `long`
-        // are distinct types on every target, so `long&& r = int_lvalue`
-        // binds a temporary on i386 (where both are 32 bits) exactly as
-        // it does on x86_64. Asking the target's WIDTH alone made the
-        // answer an ILP32 / LP64 leak. The one-sided exemption keeps its
-        // meaning: a kind that differs from the referent's only in
-        // SIGNEDNESS (`int` / `unsigned`, the three `char`s) stays a
-        // direct binding. A bit-field (narrower value bits than its kind)
-        // still binds a temporary.
+        // #2300 T7e stage 4 — the integer KIND decides, on every target:
+        // asking the target's width made `long&& r = int_lvalue` bind
+        // directly on i386 (an ILP32 / LP64 leak), and the old signedness
+        // exemption bound `const unsigned& r = int_lvalue` directly
+        // everywhere. Differing value bits (a narrower bit-field's type)
+        // differ too.
         if (lv->kind == TypeKind::Int)
-            return int_rank_family(lv->int_.kind) != int_rank_family(to->int_.kind)
+            return lv->int_.kind != to->int_.kind
                 || int_value_bits(ti, lv) != int_value_bits(ti, to);
         if (lv->kind == TypeKind::Float)
             return lv->float_.kind != to->float_.kind
@@ -4441,21 +4451,102 @@ private:
         return false;
     }
 
-    // The integer kind with its signedness erased: `int` and `unsigned`
-    // are one family, `int` and `long` are not (whatever their widths on
-    // the target). The `char` family is `char` / `signed char` /
-    // `unsigned char`; every character type of its own is its own family.
-    static target::IntKind int_rank_family(target::IntKind k) {
-        using K = target::IntKind;
-        switch (k) {
-        case K::SChar: case K::UChar: return K::Char;
-        case K::UShort: return K::Short;
-        case K::UInt: return K::Int;
-        case K::ULong: return K::Long;
-        case K::ULongLong: return K::LongLong;
-        case K::UInt128: return K::Int128;
-        default: return k;
+    // #2300 T7e stage 4 — a bit-field glvalue never binds a reference
+    // directly: it has no address ([dcl.init.ref]/5.4.2 makes the
+    // reference bind a temporary holding its value). A bit-field as wide
+    // as its type has no narrower IR type to give it away, so the
+    // member itself is asked.
+    static bool designates_bit_field(const IrNode& e) {
+        if (e.kind != IrKind::FieldAccess || !e.class_ref) return false;
+        return e.field_index < e.class_ref->fields.size()
+               && e.class_ref->fields[e.field_index].bit_width >= 0;
+    }
+
+    // #2300 T7e stage 4 — the reference's DECLARED type as SPELLED IN
+    // USER SOURCE, for the one rule that reads it (a non-const lvalue
+    // reference to a bit-field is refused): a data member's type of a
+    // class that is not a template instance, a parameter's of a function
+    // that is not one, a declaration's in a function that is not one.
+    // Instance code answers null: its types are substituted or deduced
+    // (`tref<unsigned>` for a const object's member — deduction can drop
+    // the const), never the user's spelling.
+    const Node* spelled_field_type(const Class* c, std::size_t i) const {
+        // A closure (`__lambda_N`, lower_lambdas.cpp) is synthesised: its
+        // capture members' types are deduced, never spelled.
+        if (!c || from_instance(c) || c->name.substr(0, 2) == "__") return nullptr;
+        return i < c->fields.size() ? c->fields[i].type_ast : nullptr;
+    }
+    const Node* spelled_param_type(const Function* f, std::size_t i) const {
+        return f && !function_on_use(f) && i < f->params.size() && f->params[i]
+                   ? declared_type_node(f->params[i]->ast_back) : nullptr;
+    }
+    const Node* spelled_decl_type(const Node* decl) const {
+        if (current_fn_ && function_on_use(current_fn_)) return nullptr;
+        if (decl && from_instance(decl)) return nullptr;
+        return declared_type_node(decl);
+    }
+    const Node* spelled_type_here(const Node* type_ast) const {
+        return current_fn_ && function_on_use(current_fn_) ? nullptr : type_ast;
+    }
+
+    // #2300 T7e stage 4 — is the SPELLED reference type an lvalue
+    // reference to a non-const type? A positive answer only: the written
+    // type node through aliases (`using CR = const unsigned&;`) and cv
+    // wrappers, ending in a builtin type or a resolved class / enum name.
+    // Anything else — `auto`, a template parameter, an alias the AST
+    // cannot peel, no spelled type at all — is no answer.
+    enum class RefConst { Const, NonConst, Unknown };
+    static RefConst declared_reference_constness(const Node* t) {
+        auto peel = [](const Node* n) -> const Node* {
+            for (int hop = 0; n && hop < 8; ++hop) {
+                if (n->kind != NodeKind::NameRef || !n->resolved_decl
+                    || !n->resolved_decl->ast_node)
+                    return n;
+                const Node& a = *n->resolved_decl->ast_node;
+                if (a.kind == NodeKind::UsingAliasDecl && a.children.size() >= 2)
+                    n = a.children[1].get();
+                else if (a.kind == NodeKind::TypedefDecl && !a.children.empty())
+                    n = a.children[0].get();
+                else
+                    return n;
+            }
+            return n;
+        };
+        t = peel(t);
+        while (t && t->kind == NodeKind::QualifiedType && !t->children.empty())
+            t = peel(t->children[0].get());   // cv on the reference itself
+        if (!t || t->kind != NodeKind::ReferenceType || t->children.empty())
+            return RefConst::Unknown;
+        for (const Node* r = peel(t->children[0].get()); r; ) {
+            if (r->kind == NodeKind::QualifiedType) {
+                if (r->keyword_id == KeywordId::Const) return RefConst::Const;
+                r = r->children.empty() ? nullptr : peel(r->children[0].get());
+                continue;
+            }
+            if (r->kind == NodeKind::BuiltinType) {
+                return r->keyword_id == KeywordId::Auto ? RefConst::Unknown
+                                                        : RefConst::NonConst;
+            }
+            // A class / enum name the AST resolved: no hidden const.
+            if (r->kind == NodeKind::NameRef || r->kind == NodeKind::QualifiedName) {
+                const Node* leaf = r->kind == NodeKind::QualifiedName && !r->children.empty()
+                                       ? r->children.back().get() : r;
+                const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
+                const Node* an = d ? d->ast_node : nullptr;
+                if (an && (an->kind == NodeKind::EnumDecl || an->kind == NodeKind::ClassDecl))
+                    return RefConst::NonConst;
+            }
+            return RefConst::Unknown;
         }
+        return RefConst::Unknown;
+    }
+
+    // The declared type node of a VarDecl / ParamDecl (its first child).
+    static const Node* declared_type_node(const Node* decl) {
+        if (!decl || decl->children.empty()) return nullptr;
+        if (decl->kind != NodeKind::VarDecl && decl->kind != NodeKind::ParamDecl)
+            return nullptr;
+        return decl->children[0].get();
     }
 
     // #2175 — WHICH binding `bind_ref` performs on a glvalue.
@@ -4471,8 +4562,13 @@ private:
     // whatever its type.
     enum class RefBind { Initialise, SameObject };
 
+    // `dest_type_ast` — the reference's declared type as spelled in user
+    // source (`spelled_*_type`), or null: read only by the bit-field
+    // refusal below. REQUIRED at every call, so a new caller decides it:
+    // a site with no spelled type passes `nullptr` with a comment saying
+    // why, and the refusal then never fires there.
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src,
-                       RefBind how = RefBind::Initialise) {
+                       RefBind how, const Node* dest_type_ast) {
         if (!expr) return expr;
         // #2100 — a pointer reference binds a temporary pointer after
         // array-to-pointer conversion, never the array object's storage.
@@ -4498,7 +4594,7 @@ private:
             && ref_type->pointee->kind == TypeKind::Pointer
             && source_type && source_type->kind == TypeKind::Array) {
             return bind_ref(decay_array_to_pointer(std::move(expr)),
-                            ref_type, src, how);
+                            ref_type, src, how, dest_type_ast);
         }
         // #2300 T7d-4 — a reference to a POINTER to function from a
         // function lvalue (`const P& a = fn` with `F& fn`): the function-
@@ -4543,14 +4639,49 @@ private:
         // `const int&` binds a converted temporary ([dcl.init.ref]/5.4),
         // never the `int` read as a `long` (an 8-byte read of a 4-byte
         // object once the int is bytes).
-        const bool ref_call =
-            (expr->kind == IrKind::Call || expr->kind == IrKind::VirtualCall)
-            && expr->type && expr->type->kind == TypeKind::Reference;
-        if ((is_lv || ref_call) && how == RefBind::Initialise
-            && arithmetic_lvalue_needs_temporary(module_->target.info,
-                                                 expr->type, ref_type)) {
+        // #2300 T7e stage 4 — and so is every other REFERENCE-typed
+        // expression: an xvalue (`static_cast<int&&>(i)`, a call
+        // returning `T&&`) is a glvalue whose binding obeys the same
+        // [dcl.init.ref]/5 rule; before, only a call reached it and
+        // `const long& r = static_cast<int&&>(i)` bound the int directly.
+        const bool ref_glv = !is_lv && expr->type
+                             && expr->type->kind == TypeKind::Reference;
+        // #2300 T7e stage 4 — a NON-CONST lvalue reference cannot bind a
+        // bit-field ([dcl.init.ref]/5: only a reference to a const
+        // non-volatile type, or an rvalue reference, gets the temporary
+        // 5.4.2 makes; a bit-field has no address, [class.bit]/3). Refused
+        // here as the ill-formed program it is — but ONLY on a reference
+        // type spelled in non-template user source (`dest_type_ast`, the
+        // `spelled_*_type` helpers) that positively reads non-const
+        // (`declared_reference_constness`). A deduced or instantiated type
+        // is not trusted: deduction drops the const of a const object's
+        // bit-field (#2549), so `tref(cs.a)` would read as `unsigned&`;
+        // such a binding, and any without a spelled type, takes the
+        // temporary below (the ill-formed deduced shapes stay accepted:
+        // #2550).
+        if (how == RefBind::Initialise && (is_lv || ref_glv)
+            && designates_bit_field(*expr) && ref_type
+            && ref_type->kind == TypeKind::Reference
+            && !ref_type->ref_is_rvalue
+            && declared_reference_constness(dest_type_ast)
+                   == RefConst::NonConst) {
+            report_lowering_error(diag_loc(src),
+                "a non-const lvalue reference cannot bind a bit-field "
+                "([dcl.init.ref]/5, [class.bit]/3)");
+            return hard_placeholder(src,
+                "non-const lvalue reference to a bit-field (ill-formed)");
+        }
+        if ((is_lv || ref_glv) && how == RefBind::Initialise
+            && ref_type && ref_type->kind == TypeKind::Reference
+            && ref_type->pointee
+            && (arithmetic_lvalue_needs_temporary(module_->target.info,
+                                                  expr->type, ref_type)
+                || designates_bit_field(*expr))) {
             IrNodePtr rv = promote_integral_if_needed(
-                ref_type->pointee, to_rvalue(std::move(expr)), src);
+                ref_type->pointee,
+                is_lv ? to_rvalue(std::move(expr))
+                      : referent_value(std::move(expr)),
+                src);
             // An integer of another WIDTH is converted here too: the
             // temporary is a fresh object of the referenced type, and a
             // `Materialize` stores its payload verbatim (`const char& c
@@ -4648,9 +4779,9 @@ private:
             && !ternary_arms_differ_in_glvalue_category(
                    expr->children[1].get(), expr->children[2].get())) {
             auto then_addr = bind_ref(std::move(expr->children[1]),
-                                       ref_type, src, how);
+                                       ref_type, src, how, dest_type_ast);
             auto else_addr = bind_ref(std::move(expr->children[2]),
-                                       ref_type, src, how);
+                                       ref_type, src, how, dest_type_ast);
             auto wrapped = make_node(IrKind::Ternary, src);
             wrapped->type = ref_type;
             wrapped->children.push_back(std::move(expr->children[0]));
@@ -4747,7 +4878,8 @@ private:
                              && tail->un_op == UnOp::Deref)
                          || tail->kind == IrKind::Ternary
                          || tail->kind == IrKind::ExprBlock)) {
-                IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how);
+                IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how,
+                                           dest_type_ast);
                 const bool is_addr = bound && bound->type
                     && bound->type->kind == TypeKind::Reference;
                 tail = std::move(bound);

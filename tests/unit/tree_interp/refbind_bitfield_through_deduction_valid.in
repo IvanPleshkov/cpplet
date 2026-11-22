@@ -1,0 +1,34 @@
+// #2300 T7e stage 4 (review 3) — a bit-field of a CONST object reaching a
+// reference whose type is DEDUCED: `template<class T> f(T&)` deduces
+// `T = const unsigned` ([temp.deduct.call]/4 keeps the const), `T&&`
+// deduces `const unsigned&`, a generic lambda's `auto&` likewise — every
+// one a const reference, which binds a converted temporary
+// ([dcl.init.ref]/5.4.2). cpplet's deduction drops that const (#2549) and
+// instantiates `tref<unsigned>`; the bit-field refusal (a non-const
+// lvalue reference to a bit-field is ill-formed) therefore reads only a
+// reference type SPELLED in non-template user source, and these valid
+// programs compile and run. Full-width (`: 32`) and narrower bit-fields;
+// an explicit `tref<const unsigned>`. Checked against g++ / clang++
+// (-m32 and -m64): returns 42.
+struct S { unsigned a : 5; unsigned b : 32; };
+template <class T> unsigned tref(T& x) { return x; }
+template <class T> unsigned fwd(T&& x) { return x; }
+template <class T> struct H { unsigned get(T& x) { return x; } };
+const S cs{3, 4};
+int main() {
+    if (tref(cs.a) != 3) return 50;
+    if (tref(cs.b) != 4) return 51;
+    S s{5, 6};
+    const S& rs = s;
+    auto gl = [](auto& x) { return x; };
+    if (gl(rs.b) != 6) return 52;
+    if (gl(rs.a) != 5) return 53;
+    if (fwd(cs.a) != 3) return 54;
+    if (fwd(cs.b) != 4) return 55;
+    if (tref<const unsigned>(s.a) != 5) return 56;
+    H<const unsigned> h;
+    if (h.get(s.a) != 5 || h.get(s.b) != 6) return 57;
+    auto cl = [](const auto& x) { return x; };
+    if (cl(s.a) != 5) return 58;
+    return 42;
+}

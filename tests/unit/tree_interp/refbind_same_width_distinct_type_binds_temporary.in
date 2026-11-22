@@ -4,10 +4,25 @@
 // share a width on i386, `long` / `long long` and `int` / `wchar_t` on
 // x86_64: the old one-sided rule asked the WIDTH and bound those
 // directly, so a later write to the source showed through the reference
-// on one target and not on the other. Checked against g++ / clang++
-// (-m32 and -m64): returns 42.
+// on one target and not on the other. Checks 58-63: a signedness-only
+// difference (`int` / `unsigned`, the three `char`s) is a distinct type
+// as well, which the old rule exempted on every target. Checks 66-: an
+// unscoped enumeration without a fixed type against `const int&` (its
+// storage kind is `unsigned`, so the IR kinds differ: a temporary), the
+// SAME enumeration binding its object,
+// a bit-field binds a temporary even at its type's full width, the same
+// rules for an XVALUE source (`static_cast<T&&>(x)`, a call returning
+// `T&&`) and for a parameter. Checked against g++ / clang++ (-m32 and
+// -m64): returns 42.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
 long bump(long&& r) { r += 5; return r; }
 long long bump_ll(long long&& r) { r += 5; return r; }
+enum EU : unsigned { EU1 = 1, EU5 = 5 };
+enum EP { EP1 = 1, EP5 = 5 };
+struct BF { int x : 31; unsigned y : 32; long long z : 64; };
+int g_int = 1;
+int by_uref(const unsigned& r) { g_int = 5; return r == 1 ? 1 : 0; }
+int by_eref(const EU& r, EU& e) { e = EU5; return r == EU5 ? 1 : 0; }
 
 int main() {
     int i = 3;
@@ -32,5 +47,90 @@ int main() {
     const unsigned& cu = u;
     u = 9;
     if (cu != 9) return 57;                 // 57: same type binds directly
+    // A SIGNEDNESS-only difference is a distinct type too ([dcl.init.ref]/4
+    // reference-related means "the same type up to cv"): each of these
+    // binds a temporary (the rule used to exempt them).
+    int i2 = 1;
+    const unsigned& cu2 = i2;
+    i2 = 2;
+    if (cu2 != 1) return 58;                // 58: int -> const unsigned&
+    unsigned u2 = 1;
+    const int& ci2 = u2;
+    u2 = 2;
+    if (ci2 != 1) return 59;                // 59: unsigned -> const int&
+    char c = 1;
+    const signed char& sc = c;
+    c = 2;
+    if (sc != 1) return 60;                 // 60: char -> const signed char&
+    signed char s = 1;
+    const unsigned char& uc = s;
+    s = 2;
+    if (uc != 1) return 61;                 // 61: signed char -> const unsigned char&
+    long l2 = 1;
+    const unsigned long& ul = l2;
+    l2 = 2;
+    if (ul != 1) return 62;                 // 62: long -> const unsigned long&
+    unsigned long long ull = 1;
+    long long&& rll = ull;
+    rll += 5;
+    if (ull != 1 || rll != 6) return 63;    // 63: the temporary, not ull
+    // 66-69: enumerations. (An enum against a reference to its OWN
+    // underlying type — `const unsigned& r = eu` with `enum EU :
+    // unsigned` — must bind a temporary too, but the IR types an enum as
+    // that type and cpplet binds the object: #2548.)
+    EP ep = EP1;
+    const int& rep = ep;
+    ep = EP5;
+    if (rep != 1) return 66;                // 66: unscoped enum -> const int&
+    EU eu2 = EU1;
+    const EU& reu2 = eu2;
+    eu2 = EU5;
+    if (reu2 != EU5) return 67;             // 67: the SAME enum binds directly
+    EU eu4 = EU1;
+    if (by_eref(eu4, eu4) != 1) return 69;  // 69: same-enum parameter binds directly
+    // 70-72: bit-fields, narrower and full width
+    BF bf{1, 1, 1};
+    const int& rbx = bf.x;
+    bf.x = 5;
+    if (rbx != 1) return 70;                // 70: int : 31
+    const unsigned& rby = bf.y;
+    bf.y = 6;
+    if (rby != 1) return 71;                // 71: unsigned : 32 (its full width)
+    const long long& rbz = bf.z;
+    bf.z = 7;
+    if (rbz != 1) return 72;                // 72: long long : 64
+    // 73-77: xvalue sources
+    int i3 = 1;
+    const long& rx1 = static_cast<int&&>(i3);
+    i3 = 5;
+    if (rx1 != 1) return 73;                // 73: int xvalue -> const long&
+    unsigned u3 = 1;
+    const long& rx2 = static_cast<unsigned&&>(u3);
+    u3 = 5;
+    if (rx2 != 1) return 74;                // 74: unsigned xvalue -> const long&
+    long long j3 = 1;
+    long&& rx3 = mv(j3);
+    rx3 = 9;
+    if (j3 != 1) return 75;                 // 75: call returning long long&& -> long&&
+    int i4 = 1;
+    unsigned&& rx4 = static_cast<int&&>(i4);
+    rx4 = 9;
+    if (i4 != 1) return 76;                 // 76: int xvalue -> unsigned&&
+    long k3 = 1;
+    const long& rx5 = static_cast<long&&>(k3);
+    k3 = 6;
+    if (rx5 != 6) return 77;                // 77: the same type binds directly
+    // 78-79: short / unsigned short, and a parameter
+    short sh = 1;
+    const unsigned short& rsh = sh;
+    sh = 2;
+    if (rsh != 1) return 78;                // 78: short -> const unsigned short&
+    g_int = 1;
+    if (by_uref(g_int) != 1) return 79;     // 79: int global -> const unsigned& parameter
+    // 81: `static_cast<const T&>(e)` is a reference initialisation
+    int i5 = 1;
+    const long& rsl = static_cast<const long&>(i5);
+    i5 = 5;
+    if (rsl != 1) return 81;                // 81: int -> const long& by static_cast
     return 42;
 }

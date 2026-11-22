@@ -2407,7 +2407,11 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // `Value*`, mirroring how reference parameters are
             // passed. The caller turns it back into a place when
             // the call result is used as an lvalue.
-            out->children.push_back(bind_ref(std::move(expr), ret_t, n));
+            out->children.push_back(bind_ref(std::move(expr), ret_t, n,
+                                             RefBind::Initialise,
+                                             current_fn_ ? spelled_type_here(
+                                                               current_fn_->ret_type_ast)
+                                                         : nullptr));
         } else {
             // C5 of #1051 — EVERY class-aware leg of this by-value
             // return path is gated on `ret_t && ret_t->kind ==
@@ -5278,7 +5282,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
             if (is_ref) {
                 out->children.push_back(
-                    bind_ref(std::move(init), v_ptr->type, n));
+                    bind_ref(std::move(init), v_ptr->type, n,
+                             RefBind::Initialise, spelled_decl_type(&n)));
             } else {
                 IrNodePtr rv = to_rvalue(std::move(init));
                 rv = promote_integral_if_needed(v_ptr->type, std::move(rv), n);
@@ -5420,7 +5425,9 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     sb_decl->var_ref = sb_ptr;
     if (wants_ref) {
         sb_decl->children.push_back(
-            bind_ref(std::move(init_ir), sb_ptr->type, n));
+            bind_ref(std::move(init_ir), sb_ptr->type, n, RefBind::Initialise,
+                     /*structured binding's hidden object: a deduced
+                       `auto&`, no spelled type*/ nullptr));
     } else {
         // #1048 — the by-value form `auto [a, b] = s;` declares a real
         // OBJECT ([dcl.struct.bind]/1: "a variable with a unique name

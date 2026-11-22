@@ -1,0 +1,31 @@
+// #2300 T7e stage 4 (review 3) — std::make_pair / make_tuple / pair /
+// max / clamp over the bit-fields of a const object (and of `*this`
+// in a const member function): their forwarding / `const T&` parameters
+// bind converted temporaries; the bit-field refusal (a non-const lvalue
+// reference to a bit-field) must not fire on a deduced type that lost its
+// const (#2549). Checked against g++ / clang++: returns 42.
+#include <utility>
+#include <tuple>
+#include <algorithm>
+struct S {
+    unsigned a : 5; unsigned b : 7;
+    std::pair<unsigned, unsigned> both() const { return std::make_pair(a, b); }
+};
+struct W { unsigned a : 5; unsigned b : 32; };
+int main() {
+    const S cs{3, 4};
+    auto p = std::make_pair(cs.a, cs.b);
+    if (p.first != 3 || p.second != 4) return 50;
+    auto t = std::make_tuple(cs.a);
+    if (std::get<0>(t) != 3) return 51;
+    S x{1, 2};
+    if (x.both().first != 1 || x.both().second != 2) return 52;
+    W s{3, 4};
+    if (std::clamp(s.a, 1u, s.b) != 3) return 53;
+    const W cw{5, 6};
+    auto q = std::pair<unsigned, unsigned>(cw.a, cw.b);
+    if (q.first != 5) return 54;
+    auto f = [&cw]() { return std::max(cw.a, cw.b); };
+    if (f() != 6) return 55;
+    return 42;
+}

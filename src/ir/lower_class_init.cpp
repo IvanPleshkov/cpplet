@@ -537,7 +537,7 @@ static void trace_aggregate_gate(const char* route, const Class* cls,
 // yields the "multi-element brace-init not yet supported"
 // placeholder (#272).
 IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
-                                    TypePtr target) {
+                                    TypePtr target, const Node* decl_type) {
     // A REFERENCE member ([dcl.init.aggr]/4.3 binds it to the
     // element, it does not copy the referent). The slot stores a
     // `Value*` at the referent, so the element must yield its
@@ -547,7 +547,8 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     // `word`'s VALUE into the reference slot and every write through
     // the proxy landed in that copy — silently lost (#641).
     if (target && target->kind == TypeKind::Reference) {
-        return bind_ref(lower_expr(val_ast), target, val_ast);
+        return bind_ref(lower_expr(val_ast), target, val_ast,
+                        RefBind::Initialise, decl_type);
     }
     // #1205 — a string literal against an ARRAY member, on the value
     // route: `f(S{"abc"})` / `return S{"abc"};` / a namespace-scope
@@ -571,7 +572,8 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
             arr->class_ref = nullptr;
             for (const auto& e : val_ast.children) {
                 if (!e) continue;
-                auto ev = lower_aggregate_element(*e, target->array.elem);
+                auto ev = lower_aggregate_element(*e, target->array.elem,
+                                                  /*array element: no reference*/ nullptr);
                 if (!ev) return nullptr;
                 arr->children.push_back(std::move(ev));
             }
@@ -672,7 +674,9 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
             // A NESTED brace element is the one shape plain
             // `lower_expr` cannot lower — it needs the destination
             // type in hand (#272). That is what routing here was for.
-            ir = lower_aggregate_element(*elems[i], pt);
+            ir = lower_aggregate_element(
+                *elems[i], pt,
+                spelled_param_type(ctor, i + 1));
         } else {
             // #1006 — a plain element is a constructor ARGUMENT, not
             // an aggregate FIELD value, and the two have different
@@ -1050,7 +1054,10 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         }
         if (slot >= own_count) return nullptr;
         if (!val_ast) return nullptr;
-        arg_irs[slot] = lower_aggregate_element(*val_ast, slot_type);
+        arg_irs[slot] = lower_aggregate_element(*val_ast, slot_type,
+                                                spelled_field_type(cls, slot < own_field_index.size()
+                                                                    ? own_field_index[slot]
+                                                                    : SIZE_MAX));
         if (!arg_irs[slot]) return nullptr;
     }
     // [dcl.init.aggr]/5 — an OMITTED element with no default member
@@ -1269,7 +1276,8 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
             for (std::size_t f = 0;
                  f < base_cls->fields.size() && cursor < elems.size(); ++f) {
                 IrNodePtr v = lower_aggregate_element(
-                    *elems[cursor], base_cls->fields[f].type);
+                    *elems[cursor], base_cls->fields[f].type,
+                    spelled_field_type(base_cls, f));
                 if (!v) return nullptr;
                 sub->children.push_back(std::move(v));
                 ++cursor;
@@ -1277,7 +1285,8 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
             vals.push_back(std::move(sub));
             continue;
         }
-        IrNodePtr v = lower_aggregate_element(*elem, slot_type);
+        IrNodePtr v = lower_aggregate_element(*elem, slot_type,
+                                              spelled_field_type(cls, slot));
         if (!v) return nullptr;
         vals.push_back(std::move(v));
         ++cursor;
@@ -1704,7 +1713,8 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
     //
     // `__il_arr` itself is still never destroyed; that is #1002 and is
     // deliberately out of scope here.
-    auto rhs = lower_aggregate_element(elem_ast, elem_type);
+    auto rhs = lower_aggregate_element(elem_ast, elem_type,
+                                       /*initializer_list element: no reference*/ nullptr);
     if (!rhs) return false;
     auto assign = make_node(IrKind::Assign, loc_ast);
     assign->type = elem_type;
@@ -1964,7 +1974,8 @@ IrNodePtr Lowerer::build_global_il_object(
         // dtor-only class's copy produces, which it turned back into an
         // image) and the #801 converting tail, dead since #1042 moved
         // that conversion inside the funnel.
-        auto rhs = lower_aggregate_element(*e, elem);
+        auto rhs = lower_aggregate_element(*e, elem,
+                                           /*initializer_list element: no reference*/ nullptr);
         if (!rhs || rhs->kind == IrKind::Placeholder) return nullptr;
         arr_init->children.push_back(std::move(rhs));
         ++n;
@@ -2130,7 +2141,8 @@ IrNodePtr Lowerer::build_global_list_init_element(
     // is the funnel entry and already yields a value; the outer
     // `to_rvalue` only ever re-imaged the `Materialize` it hands back
     // for a dtor-only class.
-    auto out = lower_aggregate_element(elem_ast, elem);
+    auto out = lower_aggregate_element(elem_ast, elem,
+                                       /*initializer_list element: no reference*/ nullptr);
     if (!out || out->kind == IrKind::Placeholder) return nullptr;
     return out;
 }
@@ -5992,7 +6004,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         IrNodePtr value_ir;
         if (field_type && field_type->kind == TypeKind::Reference) {
             value_ir = bind_ref(lower_expr(*value_ast), field_type,
-                                *value_ast);
+                                *value_ast, RefBind::Initialise,
+                                spelled_field_type(fa->class_ref, fa->field_index));
         } else if (value_ast->kind == NodeKind::InitList
                    && value_ast->children.empty()) {
             // #865, declaration half — an EMPTY `{}` element

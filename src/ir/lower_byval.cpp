@@ -782,7 +782,8 @@ IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src,
                                              callee, param_index);
     if (!arg) return arg;
     if (param_t && param_t->kind == TypeKind::Reference) {
-        return bind_ref(std::move(arg), param_t, src);
+        const Node* decl_t = spelled_param_type(callee, param_index);
+        return bind_ref(std::move(arg), param_t, src, RefBind::Initialise, decl_t);
     }
     if (param_t && param_t->kind == TypeKind::Struct && param_t->class_def) {
         return init_by_value_param(std::move(arg), param_t, src, cat);
@@ -1625,7 +1626,8 @@ IrNodePtr OwnedValue::as_address(Lowerer& lw, const Node& src) {
     // and an ELIDED prvalue is materialised into a frame slot by
     // `bind_ref` if it does not already live in one.
     TypePtr addr_t = lw.module_->types.reference_to(target_, RefKind::LValue);
-    return lw.bind_ref(std::move(node_), addr_t, src);
+    return lw.bind_ref(std::move(node_), addr_t, src, Lowerer::RefBind::Initialise,
+                       /*a class object, never a bit-field*/ nullptr);
 }
 
 IrNodePtr OwnedValue::as_value(Lowerer& lw, const Node& src) {

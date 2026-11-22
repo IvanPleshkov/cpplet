@@ -1,0 +1,81 @@
+// #2300 T7e stage 4 — an enumeration GLVALUE bound to a reference to
+// that same enumeration binds the object itself, whatever shape produces
+// the glvalue: a dereference of a pointer spelled through a member alias,
+// `*(p + i)` at a parameter / return, `*f()`, a pointer declared `auto`
+// or `decltype(&g)`, `**pp`, `*arr[i]`, a comma, a conditional, a
+// range-for over a class's `begin()` / `end()`, a call through a function
+// pointer (a variable, a member, an alias type), and the same as XVALUES
+// (`static_cast<E&&>(*p)`, a forwarding call). Reviews 2 and 3 of this
+// stage found an AST reconstruction of the enum's identity binding a
+// TEMPORARY in these shapes (a write through the reference silently
+// lost); the rule is gone (#2548) and this test pins that every one of
+// them writes through. Checked against g++ / clang++ (-m32 and -m64):
+// returns 42.
+enum class Color { Red, Green };
+enum E : unsigned { A = 1, B = 2 };
+template <class T> struct Vec {
+    using value_type = T;
+    using pointer = value_type*;
+    using iterator = pointer;
+    T buf[2];
+    iterator begin() { return buf; }
+    iterator end() { return buf + 2; }
+};
+Color cbuf[2] = {Color::Red, Color::Red};
+void paint(Color& c) { c = Color::Green; }
+void paint_x(Color&& c) { c = Color::Green; }
+Color& at(int i) { return *(cbuf + i); }
+E g = A;
+E* get_ptr() { return &g; }
+template <class T> T* tget() { return &g; }
+template <class T> T&& fwd(T& t) { return static_cast<T&&>(t); }
+E& get_ref() { return g; }
+E& by_val(E) { return g; }
+void set_ref(E& r) { r = B; }
+struct Cb { E& (*fn)() = get_ref; };
+using FP = E& (*)();
+
+int main() {
+    // 50-52: the review's B1 shape and its breadth
+    Vec<Color> v{{Color::Red, Color::Red}};
+    Vec<Color>::pointer p = v.buf;
+    Color& c = *p;
+    c = Color::Green;
+    if (v.buf[0] != Color::Green) return 50;
+    paint(*(cbuf + 0));
+    if (cbuf[0] != Color::Green) return 51;
+    at(1) = Color::Green;
+    if (cbuf[1] != Color::Green) return 52;
+    // 53-61: other pointer / glvalue shapes
+    { E& r = *get_ptr(); r = B; if (g != B) return 53; g = A; }
+    { E& r = *tget<E>(); r = B; if (g != B) return 54; g = A; }
+    { auto q = &g; E& r = *q; r = B; if (g != B) return 55; g = A; }
+    { decltype(&g) q = &g; E& r = *q; r = B; if (g != B) return 56; g = A; }
+    { E* arr[1] = {&g}; E& r = *arr[0]; r = B; if (g != B) return 57; g = A; }
+    { E* q = &g; E** pp = &q; E& r = **pp; r = B; if (g != B) return 58; g = A; }
+    { E& r = *(&g + 0); r = B; if (g != B) return 59; g = A; }
+    { E& r = (0, g); r = B; if (g != B) return 60; g = A; }
+    { bool t = true; E& r = t ? g : g; r = B; if (g != B) return 61; g = A; }
+    // 62-63: range-for over a class whose iterator is an alias of `T*`
+    Vec<Color> w{{Color::Red, Color::Red}};
+    for (Color& x : w) x = Color::Green;
+    if (w.buf[0] != Color::Green || w.buf[1] != Color::Green) return 62;
+    Vec<E> we{{A, A}};
+    for (const E& x : we) { if (&x != &we.buf[0] && &x != &we.buf[1]) return 63; }
+    // 64-67: xvalue forms
+    Vec<Color> u{{Color::Red, Color::Red}};
+    Vec<Color>::pointer up = u.buf;
+    { Color&& r = static_cast<Color&&>(*up); r = Color::Green; }
+    if (u.buf[0] != Color::Green) return 64;
+    paint_x(static_cast<Color&&>(*(cbuf + 0)));
+    if (cbuf[0] != Color::Green) return 65;
+    { E&& r = fwd(*get_ptr()); r = B; if (g != B) return 66; g = A; }
+    { const E& r = static_cast<E&&>(*tget<E>()); g = B; if (r != B) return 67; g = A; }
+    // 70-74: calls through function pointers returning `E&`
+    { E& (*fp)() = get_ref; E& r = fp(); r = B; if (g != B) return 70; g = A; }
+    { Cb cb; set_ref(cb.fn()); if (g != B) return 71; g = A; }
+    { FP fp = get_ref; fp() = B; if (g != B) return 72; g = A; }
+    { E& (*fp1)(E) = by_val; E& r = fp1(A); r = B; if (g != B) return 73; g = A; }
+    { E& (*fp)() = get_ref; E&& r = static_cast<E&&>(fp()); r = B; if (g != B) return 74; g = A; }
+    return 42;
+}

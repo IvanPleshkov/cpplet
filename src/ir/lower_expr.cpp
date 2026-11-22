@@ -486,7 +486,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                   module_->types.reference_to(
                                                       module_->types.struct_of(src),
                                                       RefKind::LValue),
-                                                  n);
+                                                  n, RefBind::Initialise,
+                                                  /*a class glvalue*/ nullptr);
                         auto dc = make_node(IrKind::DynCast, n);
                         dc->type = target_type;
                         dc->class_ref = target_type->pointee->class_def;
@@ -708,7 +709,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     || (n.kind == NodeKind::CastExpr && !c_style_is_static());
                 IrNodePtr ref = bind_ref(std::move(operand_lv), target_type, n,
                                          same_object ? RefBind::SameObject
-                                                     : RefBind::Initialise);
+                                                     : RefBind::Initialise,
+                                         spelled_type_here(n.children[0].get()));
                 if (ref && ref->kind == IrKind::UnaryOp
                     && ref->un_op == UnOp::AddrOf) {
                     ref->int_value = 1;
@@ -1669,7 +1671,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 && ref_t->kind == TypeKind::Reference) {
                                 out->children.push_back(
                                     bind_ref(std::move(init_ir),
-                                              ref_t, n));
+                                              ref_t, n, RefBind::Initialise,
+                                              /*`&v = e`: a deduced `auto&`,
+                                                no spelled type*/ nullptr));
                                 ++filled;
                                 continue;
                             }
@@ -1819,7 +1823,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                          == TypeKind::Reference) {
                                     out->children.push_back(
                                         bind_ref(std::move(vr),
-                                                  ref_t, n));
+                                                  ref_t, n, RefBind::Initialise,
+                                                  /*by-ref capture: the
+                                                    entity's own type, no
+                                                    spelled one*/ nullptr));
                                 } else if (unlowered) {
                                     // #1283 C2 (b) — a by-ref capture
                                     // whose field type did not lower
@@ -4415,7 +4422,8 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
             addr = to_rvalue(std::move(e->children[0]));
         } else {
             addr = bind_ref(std::move(e),
-                            module_->types.reference_to(et, RefKind::LValue), n);
+                            module_->types.reference_to(et, RefKind::LValue), n,
+                            RefBind::Initialise, /*a class glvalue*/ nullptr);
         }
         auto out = make_node(IrKind::TypeId, n);
         out->type = result_t;

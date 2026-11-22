@@ -1,0 +1,26 @@
+// #2300 T7e stage 4 (review 2) — a range-for over a std::vector of an
+// enumeration: the loop reference binds the ELEMENT (`*it`, an enum
+// glvalue), so a write through it lands in the vector. An AST guess at the
+// enum's identity (reviews 2-3; the rule is gone, #2548) bound a temporary
+// per element here, and the loop silently changed nothing. Lvalue
+// (`Color&`, `auto&`), forwarding (`auto&&`) and xvalue
+// (`static_cast<Color&&>(*it)`, `std::move`) forms. Checked against g++ /
+// clang++: returns 42.
+#include <vector>
+#include <utility>
+enum class Color { Red, Green };
+int main() {
+    std::vector<Color> v{Color::Red, Color::Red};
+    for (Color& c : v) c = Color::Green;
+    if (v[0] != Color::Green || v[1] != Color::Green) return 50;
+    for (auto& c : v) c = Color::Red;
+    if (v[0] != Color::Red || v[1] != Color::Red) return 51;
+    for (auto&& c : v) c = Color::Green;
+    if (v[0] != Color::Green || v[1] != Color::Green) return 52;
+    auto it = v.begin();
+    { Color&& r = static_cast<Color&&>(*it); r = Color::Red; }
+    if (v[0] != Color::Red) return 53;
+    { Color&& r = std::move(*(it + 1)); r = Color::Red; }
+    if (v[1] != Color::Red) return 54;
+    return 42;
+}

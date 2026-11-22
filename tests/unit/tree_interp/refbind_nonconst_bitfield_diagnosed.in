@@ -1,0 +1,26 @@
+// #2300 T7e stage 4 (review 2) — a NON-CONST lvalue reference cannot bind
+// a bit-field ([dcl.init.ref]/5: the temporary of 5.4.2 is only for a
+// reference to const non-volatile or an rvalue reference; [class.bit]/3:
+// a bit-field has no address). Full-width (`: 32`), narrower (`: 5`),
+// through an alias of the reference type, a parameter of a non-template
+// function and a reference member's mem-initializer: each a reference
+// type SPELLED in non-template source (a deduced one is not trusted yet,
+// #2549 / #2550), and each a diagnostic, never a
+// silently detached temporary (a write through it lost) nor an internal
+// trap. clang / g++ reject all three. The valid form beside them — a
+// `const unsigned&`, a converted temporary — is in
+// refbind_same_width_distinct_type_binds_temporary (checks 70-72).
+struct S { unsigned v : 32; unsigned w : 5; };
+using UR = unsigned&;
+void take(unsigned&) {}
+struct M { unsigned& r; M(S& s) : r(s.v) {} };
+int main() {
+    S s{1, 2};
+    unsigned& r = s.v;
+    unsigned& q = s.w;
+    UR a = s.v;
+    take(s.w);
+    M m(s);
+    r = 7; q = 3; a = 4;
+    return 0;
+}
