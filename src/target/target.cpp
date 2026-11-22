@@ -95,6 +95,34 @@ void set_x86_psabi(TargetInfo& t) {
     t.function_align = 16;           // g++ / clang -O2 on x86: 16
     t.max_atomic_inline_width = 64;  // 16-byte atomics need -mcx16
     t.bitfield_policy = BitFieldPolicy::SysV;
+    // #2300 T6 S2 — NaN results and the C library's choices
+    // (tools/nan-oracle.sh: measured natively, compared bit for bit).
+    // binary32 / binary64 on x86_64 are SSE's and glibc's SSE code;
+    // binary16 / bfloat16 are computed in SSE `float` and narrowed, so
+    // they answer as binary32. The x87 format is the x87 unit's and
+    // glibc's x87 code. `__float128` is libgcc soft-fp's (`_FP_CHOOSENAN`:
+    // a signalling second operand wins), measured through libquadmath once
+    // the engine computes binary128 (T6 S3). i386 overrides binary32 /
+    // binary64 (make_i386_linux_gnu).
+    NanRules sse;
+    sse.propagation = NanPropagation::FirstNaN;
+    sse.default_negative = true;
+    sse.fma = FmaNanOrder::ProductFirst;
+    sse.libm_two_nan = LibmTwoNan::SecondOperand;
+    sse.libm_minmax_equal = MinMaxEqual::Second;
+    NanRules x87 = sse;
+    x87.propagation = NanPropagation::X87;
+    x87.libm_two_nan = LibmTwoNan::Arithmetic;   // glibc's x87 code: `x op y`
+    x87.libm_minmax_equal = MinMaxEqual::X87Fcmov;
+    x87.libm_x87 = true;
+    NanRules softfp = sse;
+    softfp.propagation = NanPropagation::SignalingFirst;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = sse;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = sse;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = sse;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = sse;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::X87DoubleExtended)] = x87;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEQuad)] = softfp;
 }
 
 // LP64, glibc, x87 80-bit `long double` padded to 16.
@@ -189,6 +217,15 @@ TargetInfo make_i386_linux_gnu() {
     // x87 arithmetic: every float and double operation in long double
     // (both oracles publish 2).
     t.flt_eval_method = 2;
+    // binary32 / binary64 on i386 live in x87 registers: every operation
+    // is the x87 unit's (FLT_EVAL_METHOD 2), and glibc computes <cmath>
+    // with x87 code, its arguments loaded through the x87 stack (a
+    // signalling NaN arrives quiet) — measured natively (tools/nan-oracle.sh).
+    NanRules x87f = t.nan_rules(FloatFormat::X87DoubleExtended);
+    x87f.libm_minmax_equal = MinMaxEqual::First;   // glibc's i386 fmax / fmin
+    x87f.libm_quiets_args = true;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = x87f;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = x87f;
     return t;
 }
 

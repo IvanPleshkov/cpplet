@@ -3437,7 +3437,8 @@ private:
             const SoftFloat c = ires ? a : float_value_as_soft(args[3], ff);
             const std::int64_t n = to_int(args[ires ? 3 : 4]);
             SoftMathResult r;
-            if (!soft_math(static_cast<int>(to_int(args[0])), a, b, c, n, r))
+            if (!soft_math(static_cast<int>(to_int(args[0])), a, b, c, n,
+                           tinfo().nan_rules(ff), r))
                 boom(std::string(nm) + ": unknown op "
                      + std::to_string(to_int(args[0])));
             if (ires) {

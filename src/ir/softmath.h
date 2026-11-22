@@ -108,27 +108,32 @@ struct SoftMathResult {
 };
 
 // `op` (a SoftMathOp number) of a, b, c (all of one format) and the
-// integer operand n; false for an unknown op.
+// integer operand n, under the target's NaN rules for that format
+// (`TargetInfo::nan_rules`); false for an unknown op.
 bool soft_math(int op, const SoftFloat& a, const SoftFloat& b,
-               const SoftFloat& c, std::int64_t n, SoftMathResult& out);
+               const SoftFloat& c, std::int64_t n, const ::target::NanRules& nan,
+               SoftMathResult& out);
 
 // The NaN a two-operand <cmath> function returns when an operand is a
-// NaN: x87's propagation rule for the explicit-leading-bit format (glibc's
-// x87 code, bit-exact); for binary32 / binary64 ONE of the input NaNs,
-// quieted — the second if it is a NaN, else the first. Which one is not a
-// rule: IEEE 754 (6.2.3) leaves the choice open and glibc varies by
+// NaN, by the target's C library (`NanRules::libm_two_nan`): glibc's
+// generic `x op y` — the arithmetic propagation rule over (x, y): the x87
+// format's (glibc's x87 code, bit-exact) and aarch64's; or glibc on x86
+// for binary32 / binary64: the second if it is a NaN, else the first.
+// Which one is not a rule IEEE 754 fixes (6.2.3), and glibc varies by
 // function, build and version (fmod returns the first on glibc 2.39, the
 // second on the build the oracle first measured; fma, pow and remainder
 // differ again), so the oracle only checks that the payload is an
 // input's. The ARITHMETIC operators are different: see soft_propagate_nan.
 inline SoftFloat soft_lib_nan2(::target::FloatFormat f, const SoftParams& P,
                                const SoftUnpacked& a, const SoftUnpacked& b) {
-    if (P.explicit_lead) return soft_propagate_nan(f, P, a, b);
+    if (soft_nan_rules(P).libm_two_nan == ::target::LibmTwoNan::Arithmetic)
+        return soft_propagate_nan(f, P, a, b);
     return soft_pack_nan(f, P, soft_nan_or_invalid(b) ? b : a);
 }
 
 // The transcendental ops alone (softtrans.cpp).
 SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
-                              const SoftFloat& b, const SoftFloat& c);
+                              const SoftFloat& b, const SoftFloat& c,
+                              const ::target::NanRules& nan);
 
 }  // namespace ir

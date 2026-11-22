@@ -788,9 +788,10 @@ int soft_gamma_sign(const SoftFloat& a) {
 }
 
 SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
-                              const SoftFloat& b, const SoftFloat& c) {
+                              const SoftFloat& b, const SoftFloat& c,
+                              const ::target::NanRules& nan) {
     const ::target::FloatFormat f = a.fmt;
-    const SoftParams P = soft_params(f);
+    const SoftParams P = soft_params(f, nan);
     const SoftUnpacked u = soft_unpack(a, P);
     const SoftUnpacked v = soft_unpack(b, P);
     const bool fin = u.cls == SoftClass::Finite;
@@ -800,14 +801,16 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
     auto X = [&](const SoftUnpacked& w) { return xf_from_unpacked(w); };
     // A NaN operand, quieted; an invalid encoding -> the real indefinite.
     auto qnan = [&](const SoftUnpacked& w) {
-        return w.cls == SoftClass::Invalid ? soft_default_nan(f, P)
+        return w.cls == SoftClass::Invalid ? soft_indefinite(f, P)
                                            : soft_pack_nan(f, P, w);
     };
-    // A domain error: the default NaN, with the sign glibc's x87 code
-    // leaves on it (the real indefinite is negative).
-    auto dnan = [&](bool neg) {
+    // A domain error's NaN. `generated`: the one an invalid operation
+    // produces — the target's default NaN (negative on x86, positive on
+    // aarch64); otherwise the constant glibc returns (`NAN`, positive on
+    // every target).
+    auto dnan = [&](bool generated) {
         SoftFloat r = soft_default_nan(f, P);
-        if (!neg) r.se = static_cast<std::uint16_t>(r.se & 0x7fff);
+        if (!generated) r.se = static_cast<std::uint16_t>(r.se & 0x7fff);
         return r;
     };
     auto inf = [&](bool neg) { return soft_inf(f, P, neg); };
@@ -852,6 +855,8 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         // the domain error's NaN: +nan from glibc's x87 logl / log10l /
         // log2l and binary32 / binary64 log10; -nan (the default NaN)
         // from binary32 / binary64 log and log2 (measured)
+        // (a fact of the FORMAT's glibc code: i386's binary32 / binary64
+        // log is the generic code too, measured — tools/nan-oracle.sh)
         if (u.neg) return dnan(!P.explicit_lead && op != SoftMathOp::Log10);
         if (isinf) return a;
         XF l = xf_log(xa);
@@ -995,7 +1000,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
             // glibc's acosl returns a NaN operand without its sign
             SoftFloat r = qnan(u);
             // glibc's x87 acosl returns a NaN without its sign
-            if (op == SoftMathOp::Acos && u.cls == SoftClass::NaN && P.explicit_lead)
+            if (op == SoftMathOp::Acos && u.cls == SoftClass::NaN && soft_nan_rules(P).libm_x87)
                 r.se = static_cast<std::uint16_t>(r.se & 0x7fff);
             return r;
         }

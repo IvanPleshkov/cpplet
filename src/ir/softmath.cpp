@@ -20,11 +20,12 @@ bool is_snan(const SoftUnpacked& u) {
 
 // A NaN or invalid operand, quieted (invalid -> the real indefinite).
 SoftFloat quiet(::target::FloatFormat f, const SoftParams& P, const SoftUnpacked& u) {
-    return u.cls == SoftClass::Invalid ? soft_default_nan(f, P) : soft_pack_nan(f, P, u);
+    return u.cls == SoftClass::Invalid ? soft_indefinite(f, P) : soft_pack_nan(f, P, u);
 }
 
+// A domain error's NaN: the target's default NaN (#2300 T6 S2).
 SoftFloat dnan(::target::FloatFormat f, const SoftParams& P) {
-    return soft_default_nan(f, P);   // the real indefinite, negative
+    return soft_default_nan(f, P);
 }
 
 // Rounding of a finite value to an integral one.
@@ -34,10 +35,9 @@ SoftFloat round_int(::target::FloatFormat f, const SoftParams& P,
                     const SoftFloat& x, RMode mode) {
     const SoftUnpacked u = soft_unpack(x, P);
     if (soft_nan_or_invalid(u)) {
-        // x87 (frndint) quiets a signalling NaN; glibc's binary32 /
-        // binary64 floor / ceil / trunc / rint return it unchanged,
-        // round (Away) quiets it (measured).
-        if (!P.explicit_lead && mode != RMode::Away) return x;
+        // Every implementation measured quiets a signalling NaN: x87
+        // frndint, SSE4.1 roundsd, glibc's generic `x + x`, AArch64
+        // frint* (tools/nan-oracle.sh).
         return quiet(f, P, u);
     }
     if (u.cls != SoftClass::Finite || u.exp >= 63) return soft_from_unpacked(f, P, u);
@@ -182,7 +182,7 @@ SoftFloat fmod_rem(::target::FloatFormat f, const SoftParams& P,
         SoftUnpacked ap = a, bp = b;
         ap.neg = false;
         bp.neg = false;
-        SoftFloat d = soft_add(f, soft_from_unpacked(f, P, ap),
+        SoftFloat d = soft_add(f, P.nan, soft_from_unpacked(f, P, ap),
                                soft_from_unpacked(f, P, bp), true);
         if (a.neg) d = soft_neg(d);
         if (quo) *quo = qneg ? -1 : 1;
@@ -233,7 +233,9 @@ SoftFloat minmax23(::target::FloatFormat f, const SoftParams& P,
     const bool an = soft_nan_or_invalid(a), bn = soft_nan_or_invalid(b);
     if (an || bn) {
         if (num && !(an && bn)) {
-            if (is_snan(a) || is_snan(b)) return soft_propagate_nan(f, P, a, b);
+            // a NaN, signalling or quiet, loses to a number (C23
+            // fmaximum_num; glibc's x87, SSE and aarch64 code alike,
+            // measured: tools/nan-oracle.sh)
             return an ? y : x;
         }
         return soft_propagate_nan(f, P, a, b);
@@ -274,9 +276,21 @@ std::int64_t to_int_bits(const SoftFloat& x, const SoftParams& P, std::int64_t b
 }  // namespace
 
 bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
-               const SoftFloat& c, std::int64_t n, SoftMathResult& out) {
+               const SoftFloat& c, std::int64_t n, const ::target::NanRules& nan,
+               SoftMathResult& out) {
     const ::target::FloatFormat f = a.fmt;
-    const SoftParams P = soft_params(f);
+    const SoftParams P = soft_params(f, nan);
+    if (nan.libm_quiets_args) {
+        // i386: the arguments came through the x87 stack, every
+        // signalling NaN quieted on the way (measured).
+        auto q = [&](const SoftFloat& x) {
+            const SoftUnpacked w = soft_unpack(x, P);
+            return is_snan(w) && w.cls == SoftClass::NaN ? soft_pack_nan(f, P, w) : x;
+        };
+        ::target::NanRules inner = nan;
+        inner.libm_quiets_args = false;
+        return soft_math(op_number, q(a), q(b), q(c), n, inner, out);
+    }
     const SoftUnpacked u = soft_unpack(a, P);
     out = SoftMathResult{};
     out.f = a;
@@ -329,7 +343,7 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
         if (soft_nan_or_invalid(u)) { out.f = quiet(f, P, u); return true; }
         if (u.cls == SoftClass::Inf) { out.f = soft_zero(f, u.neg); return true; }
         const SoftFloat t = round_int(f, P, a, RMode::Trunc);
-        SoftFloat r = soft_add(f, a, t, true);   // exact
+        SoftFloat r = soft_add(f, P.nan, a, t, true);   // exact
         if (soft_is_zero(r)) r = soft_zero(f, u.neg);
         out.f = r;
         return true;
@@ -355,6 +369,20 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
         const bool pneg = u.neg != v.neg;
         const bool inf0 = (u.cls == SoftClass::Inf && v.cls == SoftClass::Zero)
                           || (u.cls == SoftClass::Zero && v.cls == SoftClass::Inf);
+        if (soft_nan_rules(P).fma == ::target::FmaNanOrder::AddendFirst) {
+            // AArch64 FMADD (FPProcessNaNs3(addend, op1, op2)): the first
+            // signalling NaN of addend, op1, op2, else the first quiet
+            // one; a quiet NaN addend of an `inf * 0` product is the
+            // default NaN (the product's invalid operation wins).
+            const SoftUnpacked* ops[3] = {&w, &u, &v};
+            const SoftUnpacked* pick = nullptr;
+            for (const SoftUnpacked* o : ops)
+                if (!pick && is_snan(*o)) pick = o;
+            if (!pick && inf0 && w.cls == SoftClass::NaN) { out.f = dnan(f, P); return true; }
+            for (const SoftUnpacked* o : ops)
+                if (!pick && soft_nan_or_invalid(*o)) pick = o;
+            if (pick) { out.f = quiet(f, P, *pick); return true; }
+        }
         if (soft_nan_or_invalid(u) || soft_nan_or_invalid(v)) {
             SoftFloat r = soft_propagate_nan(f, P, u, v);
             if (soft_nan_or_invalid(w))
@@ -363,7 +391,7 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
             return true;
         }
         if (inf0) {   // invalid; a NaN addend survives (glibc: x87 only a quiet one)
-            out.f = (w.cls == SoftClass::NaN && (!is_snan(w) || !P.explicit_lead))
+            out.f = (w.cls == SoftClass::NaN && (!is_snan(w) || !soft_nan_rules(P).libm_x87))
                         ? quiet(f, P, w) : dnan(f, P);
             return true;
         }
@@ -407,11 +435,27 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
         // operand.
         const SoftUnpacked v = soft_unpack(b, P);
         const int cmp = soft_compare(a, b);
+        // AArch64's FMAXNM / FMINNM order the zeros (-0 < +0); x86's
+        // maxsd / minsd and fcmov return an operand of an equal pair.
+        if (cmp == 0) {
+            // two equal operands (+0 and -0 among them): the library's
+            // choice (`target::MinMaxEqual`)
+            switch (soft_nan_rules(P).libm_minmax_equal) {
+            case ::target::MinMaxEqual::OrderedZeros:
+                out.f = (u.cls == SoftClass::Zero && u.neg != v.neg)
+                            ? soft_zero(f, op == SoftMathOp::Fmin) : a;
+                return true;
+            case ::target::MinMaxEqual::First: out.f = a; return true;
+            case ::target::MinMaxEqual::Second: out.f = b; return true;
+            case ::target::MinMaxEqual::X87Fcmov:
+                out.f = op == SoftMathOp::Fmax ? b : a;
+                return true;
+            case ::target::MinMaxEqual::Unset:
+                throw std::logic_error("soft fmin / fmax: unset MinMaxEqual rule");
+            }
+        }
         if (cmp != 2) {
-            // binary32 / binary64 (maxsd / minsd): y of two equal ones
-            if (op == SoftMathOp::Fmax) out.f = cmp > 0 ? a : b;
-            else if (P.explicit_lead) out.f = cmp <= 0 ? a : b;
-            else out.f = cmp < 0 ? a : b;
+            out.f = (cmp > 0) == (op == SoftMathOp::Fmax) ? a : b;
             return true;
         }
         const bool an = soft_nan_or_invalid(u), bn = soft_nan_or_invalid(v);
@@ -425,7 +469,7 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
     case SoftMathOp::Fdim: {
         const int cmp = soft_compare(a, b);
         if (cmp == 0 || cmp == -1) { out.f = soft_zero(f, false); return true; }
-        out.f = soft_add(f, a, b, true);
+        out.f = soft_add(f, P.nan, a, b, true);
         return true;
     }
     case SoftMathOp::Nan: {
@@ -455,7 +499,7 @@ bool soft_math(int op_number, const SoftFloat& a, const SoftFloat& b,
     }
     if (op_number >= static_cast<int>(SoftMathOp::Exp)
         && op_number <= static_cast<int>(SoftMathOp::Lgamma)) {
-        out.f = soft_transcendental(op, a, b, c);
+        out.f = soft_transcendental(op, a, b, c, nan);
         return true;
     }
     return false;

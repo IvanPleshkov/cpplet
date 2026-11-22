@@ -11,6 +11,7 @@
 // tools/softfloat-oracle.sh (which skips on a host without x87 long
 // double). argv[1] = the number of random cases (default 300000).
 #include "ir/softfloat.h"
+#include "target/target.h"
 #include <cfloat>
 #include <charconv>
 #include <string>
@@ -20,6 +21,15 @@
 #include <cstring>
 #include <random>
 #include <string>
+
+// #2300 T6 S2 — the NaN rules of the description this host IS (the
+// oracle runs on x86_64 and compares with its own hardware).
+static const target::NanRules& host_nan(target::FloatFormat f) {
+    static const target::TargetInfo& ti = target::default_target().info;
+    static target::NanRules r[target::kFloatFormatCount];
+    r[static_cast<int>(f)] = ti.nan_rules(f);
+    return r[static_cast<int>(f)];
+}
 using namespace ir;
 using target::FloatFormat;
 static const FloatFormat X = FloatFormat::X87DoubleExtended;
@@ -79,10 +89,10 @@ int main(int argc, char** argv) {
         long double a = rnd(), b = rnd();
         SoftFloat sa = S(a), sb = S(b);
         ++n;
-        if (!same(L(soft_add(X, sa, sb, false)), a + b)) { if (bad < 5) std::printf("add %La %La\n", a, b); ++bad; }
-        if (!same(L(soft_add(X, sa, sb, true)), a - b)) { if (bad < 5) std::printf("sub %La %La\n", a, b); ++bad; }
-        if (!same(L(soft_mul(X, sa, sb)), a * b)) { if (bad < 5) std::printf("mul %La %La\n", a, b); ++bad; }
-        if (!same(L(soft_div(X, sa, sb)), a / b)) { if (bad < 5) std::printf("div %La %La\n", a, b); ++bad; }
+        if (!same(L(soft_add(X, host_nan(X), sa, sb, false)), a + b)) { if (bad < 5) std::printf("add %La %La\n", a, b); ++bad; }
+        if (!same(L(soft_add(X, host_nan(X), sa, sb, true)), a - b)) { if (bad < 5) std::printf("sub %La %La\n", a, b); ++bad; }
+        if (!same(L(soft_mul(X, host_nan(X), sa, sb)), a * b)) { if (bad < 5) std::printf("mul %La %La\n", a, b); ++bad; }
+        if (!same(L(soft_div(X, host_nan(X), sa, sb)), a / b)) { if (bad < 5) std::printf("div %La %La\n", a, b); ++bad; }
         if (!same(L(soft_neg(sa)), -a)) ++bad;
         int c = soft_compare(sa, sb);
         int h = (a < b) ? -1 : (a > b) ? 1 : (a == b) ? 0 : 2;
@@ -241,11 +251,11 @@ int main(int argc, char** argv) {
             const float fa = to_f(ab), fb = to_f(bb);
             if (!(fa != fa) && !(fb != fb)) continue;
             const SoftFloat sa = soft_from_ieee_bits(F, P, ab), sb = soft_from_ieee_bits(F, P, bb);
-            const uint16_t hs = (uint16_t)soft_ieee_bits(soft_add(F, sa, sb, true), P);
+            const uint16_t hs = (uint16_t)soft_ieee_bits(soft_add(F, host_nan(F), sa, sb, true), P);
             // (Only the non-commutative operations: for `*` / `+` the
             // compiler may swap the SSE instruction's operands, and with
             // two NaNs the "first operand" is then the other one.)
-            const uint16_t hd = (uint16_t)soft_ieee_bits(soft_div(F, sa, sb), P);
+            const uint16_t hd = (uint16_t)soft_ieee_bits(soft_div(F, host_nan(F), sa, sb), P);
             if (hs != from_f(fa - fb)) { if (bad < 5) std::printf("half/bf sub %04x %04x\n", ab, bb); ++bad; }
             if (hd != from_f(fa / fb)) { if (bad < 5) std::printf("half/bf div %04x %04x\n", ab, bb); ++bad; }
         }

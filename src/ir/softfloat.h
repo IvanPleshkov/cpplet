@@ -36,6 +36,7 @@
 // An x87 value is therefore stored bit-for-bit as the hardware stores it.
 
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -66,10 +67,16 @@ struct SoftParams {
     // format's width (sign + exponent field + p bits, or p - 1). Such a
     // format has encodings no value has — unnormals, pseudo-zero,
     // pseudo-NaN, pseudo-infinity — which the hardware rejects as
-    // invalid operands (`SoftClass::Invalid`). Its NaN rules are x87's;
-    // the hidden-bit formats follow SSE's (they are computed in SSE
-    // `float` on x86).
+    // invalid operands (`SoftClass::Invalid`), every one read as the
+    // format's "real indefinite" (`soft_indefinite`).
     bool explicit_lead = false;
+    // #2300 T6 S2 — the TARGET's NaN rules for this format
+    // (`TargetInfo::nan_rules`): the sign of the default NaN and which NaN
+    // operand survives. Unset in a layout-only `soft_params(f)`: an
+    // operation that needs them throws (`soft_nan_rules`) rather than
+    // guess. Never derived from the format: aarch64 and x86 compute the
+    // same binary64 with different rules.
+    ::target::NanRules nan;
 };
 
 inline int soft_bits_for(std::uint64_t v) {   // bit length
@@ -87,6 +94,24 @@ inline SoftParams soft_params(::target::FloatFormat f) {
     const int ebits = soft_bits_for(static_cast<std::uint64_t>(2 * s.emax + 1));
     s.explicit_lead = ::target::format_width_bits(f) == 1 + ebits + s.p;
     return s;
+}
+
+// The parameters with the target's NaN rules for f — what every
+// operation that can produce a NaN takes.
+inline SoftParams soft_params(::target::FloatFormat f, const ::target::NanRules& nan) {
+    SoftParams s = soft_params(f);
+    s.nan = nan;
+    return s;
+}
+
+// The NaN rules of P, or a loud internal error: a NaN-producing operation
+// reached with layout-only parameters (a call site that forgot the
+// target), never a silently chosen sign.
+inline const ::target::NanRules& soft_nan_rules(const SoftParams& P) {
+    if (!P.nan.set())
+        throw std::logic_error("soft float: a NaN result without the target's NaN rules"
+                               " (internal: soft_params(f) where soft_params(f, nan) was needed)");
+    return P.nan;
 }
 
 // A format the engine implements: binary, at most 64 significand digits,
@@ -175,11 +200,20 @@ inline SoftFloat soft_zero(::target::FloatFormat f, bool neg) {
     r.sig = 0;
     return r;
 }
-// The NaN an invalid operation produces: x86's "real indefinite" (sign
-// set, quiet, no payload) — what g++ / clang on x86 produce for
-// `inf - inf`, `0 * inf`, `0 / 0`.
+// The NaN an invalid operation produces (`inf - inf`, `0 * inf`,
+// `0 / 0`): quiet, no payload, the sign the TARGET gives it — x86's "real
+// indefinite" is negative, aarch64's default NaN positive.
 inline SoftFloat soft_default_nan(::target::FloatFormat f,
                                   const SoftParams& P) {
+    SoftFloat r = soft_inf(f, P, soft_nan_rules(P).default_negative);
+    r.sig |= std::uint64_t{1} << (P.p - 2);
+    return r;
+}
+// The value an INVALID encoding of an explicit-leading-bit format reads
+// as (an unnormal, pseudo-zero, pseudo-NaN, pseudo-infinity): the x87
+// "real indefinite" — negative, quiet, no payload. A property of the
+// format (only x87 has such encodings), so conversions need no rules.
+inline SoftFloat soft_indefinite(::target::FloatFormat f, const SoftParams& P) {
     SoftFloat r = soft_inf(f, P, true);
     r.sig |= std::uint64_t{1} << (P.p - 2);
     return r;
@@ -275,7 +309,7 @@ inline SoftFloat soft_from_unpacked(::target::FloatFormat f,
                                     const SoftUnpacked& u,
                                     SoftFlags* flags = nullptr) {
     switch (u.cls) {
-        case SoftClass::Invalid: return soft_default_nan(f, P);
+        case SoftClass::Invalid: return soft_indefinite(f, P);
         case SoftClass::Zero: return soft_zero(f, u.neg);
         case SoftClass::Inf:  return soft_inf(f, P, u.neg);
         case SoftClass::NaN:  return soft_pack_nan(f, P, u);
@@ -337,19 +371,34 @@ inline bool soft_is_quiet(const SoftUnpacked& u) {   // a NaN's quiet bit
 
 // The result of an operation with a NaN or invalid operand (`a` the
 // FIRST source operand, before any sign change of a subtrahend: the
-// hardware never flips a NaN's sign).
-//   x87 (Intel SDM vol. 1, table 4-7, measured on this host): an invalid
-//   encoding -> the real indefinite; one NaN -> it, quieted; an SNaN and
-//   a QNaN -> the QNaN; two of the same kind -> the larger significand,
-//   quieted, and of two equal significands the positive one.
-//   SSE (the hidden-bit formats, computed in SSE on x86): the first
-//   operand if it is a NaN, else the second, quieted.
+// hardware never flips a NaN's sign), by the target's rule
+// (`target::NanPropagation`):
+//   X87 (Intel SDM vol. 1, table 4-7, measured): an invalid encoding ->
+//   the default NaN; one NaN -> it, quieted; an SNaN and a QNaN -> the
+//   QNaN; two of the same kind -> the larger significand, quieted, and of
+//   two equal significands the positive one.
+//   FirstNaN (SSE): the first operand if it is a NaN, else the second.
+//   SignalingFirst (AArch64, libgcc soft-fp): the first signalling NaN,
+//   else the first quiet one.
 inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P,
                                     const SoftUnpacked& a,
                                     const SoftUnpacked& b) {
     if (a.cls == SoftClass::Invalid || b.cls == SoftClass::Invalid)
         return soft_default_nan(f, P);
-    if (!P.explicit_lead) return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
+    switch (soft_nan_rules(P).propagation) {
+    case ::target::NanPropagation::FirstNaN:
+        return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
+    case ::target::NanPropagation::SignalingFirst: {
+        const bool sa = soft_is_nan(a) && !soft_is_quiet(a);
+        const bool sb = soft_is_nan(b) && !soft_is_quiet(b);
+        if (sa) return soft_pack_nan(f, P, a);
+        if (sb) return soft_pack_nan(f, P, b);
+        return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
+    }
+    case ::target::NanPropagation::X87:
+    case ::target::NanPropagation::Unset:
+        break;
+    }
     if (soft_is_nan(a) && soft_is_nan(b)) {
         if (soft_is_quiet(a) != soft_is_quiet(b))
             return soft_pack_nan(f, P, soft_is_quiet(a) ? a : b);
@@ -362,9 +411,9 @@ inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P
 }
 
 // a + b (sub flips b's sign).
-inline SoftFloat soft_add(::target::FloatFormat f, const SoftFloat& x,
-                          const SoftFloat& y, bool sub) {
-    const SoftParams P = soft_params(f);
+inline SoftFloat soft_add(::target::FloatFormat f, const ::target::NanRules& nan,
+                          const SoftFloat& x, const SoftFloat& y, bool sub) {
+    const SoftParams P = soft_params(f, nan);
     SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
         return soft_propagate_nan(f, P, a, b);
@@ -409,9 +458,9 @@ inline SoftFloat soft_add(::target::FloatFormat f, const SoftFloat& x,
     return soft_round_pack(f, P, neg, S, a.exp - 126, false);
 }
 
-inline SoftFloat soft_mul(::target::FloatFormat f, const SoftFloat& x,
-                          const SoftFloat& y) {
-    const SoftParams P = soft_params(f);
+inline SoftFloat soft_mul(::target::FloatFormat f, const ::target::NanRules& nan,
+                          const SoftFloat& x, const SoftFloat& y) {
+    const SoftParams P = soft_params(f, nan);
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     const bool neg = a.neg != b.neg;
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
@@ -428,9 +477,9 @@ inline SoftFloat soft_mul(::target::FloatFormat f, const SoftFloat& x,
 }
 
 // a / b; the caller has refused b == 0 if it traps on it.
-inline SoftFloat soft_div(::target::FloatFormat f, const SoftFloat& x,
-                          const SoftFloat& y) {
-    const SoftParams P = soft_params(f);
+inline SoftFloat soft_div(::target::FloatFormat f, const ::target::NanRules& nan,
+                          const SoftFloat& x, const SoftFloat& y) {
+    const SoftParams P = soft_params(f, nan);
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     const bool neg = a.neg != b.neg;
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
@@ -545,6 +594,10 @@ inline SoftFloat soft_from_ieee(::target::FloatFormat to, std::uint64_t bits,
 }
 // x rounded to an IEEE format given by its own FloatFormat, as its bits.
 inline std::uint64_t soft_to_ieee(const SoftFloat& x, ::target::FloatFormat to) {
+    // The same format: the encoding itself — a signalling NaN stays
+    // signalling (#2300 T6 S2: `copysign` / `fabs` of an SNaN are bit
+    // operations, [c.math]/IEEE 754 5.5.1).
+    if (x.fmt == to) return soft_ieee_bits(x, soft_params(to));
     const SoftParams Pt = soft_params(to);
     const SoftFloat r = soft_from_unpacked(to, Pt,
                                            soft_unpack(x, soft_params(x.fmt)));

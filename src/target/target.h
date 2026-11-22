@@ -52,6 +52,79 @@ enum class FloatFormat : std::uint8_t {
     IEEEHalf, BFloat16, IEEESingle, IEEEDouble,
     X87DoubleExtended, IEEEQuad, PPCDoubleDouble,
 };
+constexpr std::size_t kFloatFormatCount = 7;
+static_assert(kFloatFormatCount == static_cast<std::size_t>(FloatFormat::PPCDoubleDouble) + 1,
+              "the FloatFormat tables are sized by kFloatFormatCount");
+
+// #2300 T6 S2 — what a NaN result IS. IEEE 754 fixes when an operation
+// returns a NaN but leaves its sign and which operand's payload survives
+// to the implementation (6.2.3), and the implementations differ: the
+// executor answers them as the TARGET does, never as the host it runs on
+// (cpplet on an aarch64 host must still give x86's answer for x86_64).
+// Every value is read off the target's own hardware and C library
+// (tools/nan-oracle.sh: x86 natively, aarch64 under qemu).
+enum class NanPropagation : std::uint8_t {
+    Unset,           // no rules: the executor refuses (a description bug)
+    // SSE: the first operand if it is a NaN, else the second, quieted —
+    // a signalling second operand does not win over a quiet first.
+    FirstNaN,
+    // AArch64 (FPCR.DN = 0, Linux's default) and libgcc's soft-fp: the
+    // first signalling NaN operand, else the first quiet one, quieted.
+    SignalingFirst,
+    // x87 (Intel SDM vol. 1, table 4-7): an SNaN and a QNaN give the
+    // QNaN; two of a kind the larger significand, of two equal ones the
+    // positive; an invalid encoding is an invalid operand.
+    X87,
+};
+// The NaN operand a fused multiply-add's result carries.
+enum class FmaNanOrder : std::uint8_t {
+    Unset,
+    // glibc's x86 fma: the product's operands first (by `propagation`),
+    // then the addend.
+    ProductFirst,
+    // AArch64 FMADD (FPProcessNaNs3 over addend, op1, op2): the first
+    // signalling NaN of addend, op1, op2, else the first quiet one; and a
+    // quiet NaN addend of an `inf * 0` product gives the DEFAULT NaN.
+    AddendFirst,
+};
+// fmin / fmax of two EQUAL operands (`fmax(+0, -0)`): a C-library fact.
+enum class MinMaxEqual : std::uint8_t {
+    Unset,
+    Second,         // glibc on x86_64 (maxsd / minsd): the second operand
+    First,          // glibc's i386 code: the first
+    X87Fcmov,       // glibc's x86_64 fmaxl / fminl (fcmov): fmax y, fmin x
+    OrderedZeros,   // AArch64 FMAXNM / FMINNM: -0 < +0
+};
+// What a two-operand <cmath> function returns when both operands are
+// NaNs (nextafter, remainder, fmod, …): a C-library fact.
+enum class LibmTwoNan : std::uint8_t {
+    Unset,
+    SecondOperand,   // glibc on x86: the second NaN, quieted
+    Arithmetic,      // glibc's generic `x op y`: `propagation` over (x, y)
+};
+struct NanRules {
+    NanPropagation propagation = NanPropagation::Unset;
+    // The sign of the default NaN an invalid operation produces (`inf -
+    // inf`, `0 * inf`, `sqrt(-1)`): x86's "real indefinite" is negative,
+    // AArch64's default NaN positive.
+    bool default_negative = false;
+    FmaNanOrder fma = FmaNanOrder::Unset;
+    // ---- the C library's <cmath> in this format (glibc's code for the
+    // target; tools/nan-oracle.sh)
+    LibmTwoNan libm_two_nan = LibmTwoNan::Unset;
+    MinMaxEqual libm_minmax_equal = MinMaxEqual::Unset;
+    // glibc computes this format's functions with x87 code: the x87
+    // `long double` on x86, and binary32 / binary64 on i386. Its NaN and
+    // special-value choices are x87's (floor / ceil / trunc / rint quiet a
+    // signalling NaN, acos drops a NaN's sign, log of a negative is +NaN,
+    // a signalling NaN beats a number in fmaximum_num, …).
+    bool libm_x87 = false;
+    // A binary32 / binary64 argument reaches the function through the x87
+    // stack (i386's calling convention returns, and glibc's i386 code
+    // loads, every float in x87): a signalling NaN argument arrives QUIET.
+    bool libm_quiets_args = false;
+    bool set() const { return propagation != NanPropagation::Unset; }
+};
 // The value bits of a format (80 for x87: sign, 15 exponent bits, a 64-bit
 // significand with its explicit integer bit). The ONE source of a floating
 // kind's `width_bits`: the registry derives it, so a description cannot
@@ -229,6 +302,13 @@ struct TargetInfo {
     // C's FLT_EVAL_METHOD ([c.limits]/C 5.2.4.2.2/9): 0 = every operation
     // in its own type (SSE on x86_64), 2 = in long double (x87 on i386).
     std::int8_t flt_eval_method = 0;
+    // #2300 T6 S2 — the NaN rules of each floating FORMAT on this target
+    // (the soft engine and the host arithmetic both ask by format). A
+    // format the target never names has no rules (`!set()`), and an
+    // operation that needs them is refused.
+    NanRules nan_rules(FloatFormat f) const {
+        return nan_rules_by_format[static_cast<std::size_t>(f)];
+    }
 
     // The alignment of a (non-bit-field) member of this kind inside a
     // record. Equal to `align` on both T0 descriptions — C++ `alignof` of
@@ -259,6 +339,7 @@ struct TargetInfo {
     ScalarRep float_reps[kFloatKindCount] = {};
     std::uint16_t float_field_align[kFloatKindCount] = {};
     ScalarRep pointer_reps[kAddressSpaceCount] = {};
+    NanRules nan_rules_by_format[kFloatFormatCount] = {};
 
     static std::size_t index(IntKind k) { return static_cast<std::size_t>(k); }
     static std::size_t index(FloatKind k) { return static_cast<std::size_t>(k); }

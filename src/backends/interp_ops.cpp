@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "ir/arith_conv.h"
+#include "ir/nan_result.h"
 #include "ir/dump.h"
 #include "semantics/declaration.h"
 #include "semantics/symbol_table.h"
@@ -789,14 +790,15 @@ bool eval_float_format(const ::target::TargetInfo& ti, TypePtr lt,
 
 // One floating operation in the host type of the format (`F` = float for
 // IEEESingle, double for IEEEDouble): every result is rounded to the
-// format by the host's own arithmetic, with no excess precision.
+// format by the host's own arithmetic, with no excess precision; a NaN
+// result is the target's (`ir::target_nan`, ir/nan_result.h).
 template <typename F>
-bool float_bin_op(BinOp op, F a, F b, Value& out, const FailFn& fail,
-                  EvalMode mode) {
+bool float_bin_op(const ::target::NanRules& rules, BinOp op, F a, F b, Value& out,
+                  const FailFn& fail, EvalMode mode) {
     switch (op) {
-        case BinOp::Add: out.payload = static_cast<F>(a + b); return true;
-        case BinOp::Sub: out.payload = static_cast<F>(a - b); return true;
-        case BinOp::Mul: out.payload = static_cast<F>(a * b); return true;
+        case BinOp::Add: out.payload = target_nan(rules, a, b, static_cast<F>(a + b)); return true;
+        case BinOp::Sub: out.payload = target_nan(rules, a, b, static_cast<F>(a - b)); return true;
+        case BinOp::Mul: out.payload = target_nan(rules, a, b, static_cast<F>(a * b)); return true;
         case BinOp::Div:
             // IEC 60559 division yields infinity / NaN at runtime;
             // a core constant expression still rejects division by zero.
@@ -804,7 +806,7 @@ bool float_bin_op(BinOp op, F a, F b, Value& out, const FailFn& fail,
                 fail("division by zero" + ub_in_constant(mode));
                 return true;
             }
-            out.payload = static_cast<F>(a / b); return true;
+            out.payload = target_nan(rules, a, b, static_cast<F>(a / b)); return true;
         case BinOp::Lt: out.payload = (a <  b); return true;
         case BinOp::Le: out.payload = (a <= b); return true;
         case BinOp::Gt: out.payload = (a >  b); return true;
@@ -816,19 +818,19 @@ bool float_bin_op(BinOp op, F a, F b, Value& out, const FailFn& fail,
 }
 
 // The same operations in a soft format (ir/softfloat.h).
-bool soft_bin_op(BinOp op, ::target::FloatFormat f, const SoftFloat& a,
-                 const SoftFloat& b, Value& out, const FailFn& fail,
-                 EvalMode mode) {
+bool soft_bin_op(const ::target::NanRules& rules, BinOp op, ::target::FloatFormat f,
+                 const SoftFloat& a, const SoftFloat& b, Value& out,
+                 const FailFn& fail, EvalMode mode) {
     switch (op) {
-        case BinOp::Add: out.payload = soft_add(f, a, b, false); return true;
-        case BinOp::Sub: out.payload = soft_add(f, a, b, true); return true;
-        case BinOp::Mul: out.payload = soft_mul(f, a, b); return true;
+        case BinOp::Add: out.payload = soft_add(f, rules, a, b, false); return true;
+        case BinOp::Sub: out.payload = soft_add(f, rules, a, b, true); return true;
+        case BinOp::Mul: out.payload = soft_mul(f, rules, a, b); return true;
         case BinOp::Div:
             if (mode.constant && soft_is_zero(b)) {
                 fail("division by zero" + ub_in_constant(mode));
                 return true;
             }
-            out.payload = soft_div(f, a, b); return true;
+            out.payload = soft_div(f, rules, a, b); return true;
         default: break;
     }
     const int c = soft_compare(a, b);   // 2: unordered
@@ -918,16 +920,17 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
         if (!eval_float_format(ti, lt, rt, l, r, fmt, refuse_k))
             refuse_float_kind(ti, refuse_k, fail);
         bool done;
+        const ::target::NanRules rules = ti.nan_rules(fmt);
         if (float_carrier(fmt) == FloatCarrier::Soft) {
-            done = soft_bin_op(op, fmt, operand_as_soft(ti, l, lt, fmt),
+            done = soft_bin_op(rules, op, fmt, operand_as_soft(ti, l, lt, fmt),
                                operand_as_soft(ti, r, rt, fmt), out, fail,
                                mode);
         } else if (float_carrier(fmt) == FloatCarrier::Single) {
-            done = float_bin_op<float>(op, operand_as_float(ti, l, lt),
+            done = float_bin_op<float>(rules, op, operand_as_float(ti, l, lt),
                                        operand_as_float(ti, r, rt), out,
                                        fail, mode);
         } else {
-            done = float_bin_op<double>(op, operand_as_double(ti, l, lt),
+            done = float_bin_op<double>(rules, op, operand_as_double(ti, l, lt),
                                         operand_as_double(ti, r, rt), out,
                                         fail, mode);
         }

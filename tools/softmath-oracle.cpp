@@ -27,6 +27,7 @@
 // to 1 for log / log1p / acosh / atanh / asin / acos.
 #include "ir/softmath.h"
 #include "ir/softtrans.h"
+#include "target/target.h"
 #include <cfloat>
 #include <cinttypes>
 #include <cmath>
@@ -164,7 +165,8 @@ template <class T> struct Gen {
 
 template <class T> static T soft(SoftMathOp op, T a, T b = 0, T c = 0, int64_t n = 0, int64_t* iout = nullptr) {
     SoftMathResult r;
-    if (!soft_math((int)op, Fmt<T>::S(a), Fmt<T>::S(b), Fmt<T>::S(c), n, r)) {
+    if (!soft_math((int)op, Fmt<T>::S(a), Fmt<T>::S(b), Fmt<T>::S(c), n,
+                   target::default_target().info.nan_rules(Fmt<T>::f), r)) {
         std::printf("unknown op %d\n", (int)op);
         std::exit(2);
     }
