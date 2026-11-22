@@ -1,0 +1,27 @@
+// #2300 T7e stage 4 — std/'s string, string_view and type_info hashers are
+// FNV-1a in the parameters of the target's `size_t` width: 64-bit basis /
+// prime on x86_64, 32-bit ones on i386. Before, i386 truncated the 64-bit
+// constants into a 32-bit `size_t` (basis 0x84222325, prime 0x1b3), which
+// is no FNV. The reference values are FNV-1a's published test vectors
+// (the empty string is the offset basis; "a" and "foobar").
+#include <string>
+#include <string_view>
+#include <cstddef>
+
+#if defined(__i386__)
+#define FNV(h64, h32) h32
+#else
+#define FNV(h64, h32) h64
+#endif
+
+int main() {
+    static_assert(sizeof(std::size_t) == __SIZEOF_SIZE_T__);
+    std::hash<std::string> hs;
+    std::hash<std::string_view> hv;
+    if (hs(std::string("")) != FNV(0xcbf29ce484222325ull, 0x811c9dc5u)) return 50;
+    if (hs(std::string("a")) != FNV(0xaf63dc4c8601ec8cull, 0xe40c292cu)) return 51;
+    if (hs(std::string("foobar")) != FNV(0x85944171f73967e8ull, 0xbf9cf968u)) return 52;
+    if (hv(std::string_view("a")) != hs(std::string("a"))) return 53;
+    if (hv(std::string_view("foobar")) != FNV(0x85944171f73967e8ull, 0xbf9cf968u)) return 54;
+    return 42;
+}

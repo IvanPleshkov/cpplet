@@ -3,6 +3,7 @@
 // https://en.cppreference.com/w/cpp/header/string
 
 #include "cstddef"
+#include "__fnv1a"
 #include "cstdlib"
 // `char_traits<char16_t>` / `<char32_t>` below spell their `int_type` as
 // `uint_least16_t` / `uint_least32_t`, which live here. Without it those
@@ -1454,50 +1455,50 @@ template<class T> struct hash;
 // dispatches `s.size()` / `s[i]` correctly now).
 template<> struct hash<string> {
     size_t operator()(const string& s) const noexcept {
-        size_t h = 14695981039346656037ull;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
-            h *= 1099511628211ull;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<u8string> {
     size_t operator()(const u8string& s) const noexcept {
-        size_t h = 14695981039346656037ull;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
-            h *= 1099511628211ull;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<u16string> {
     size_t operator()(const u16string& s) const noexcept {
-        size_t h = 14695981039346656037ull;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(s[i]);
-            h *= 1099511628211ull;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<u32string> {
     size_t operator()(const u32string& s) const noexcept {
-        size_t h = 14695981039346656037ull;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(s[i]);
-            h *= 1099511628211ull;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<wstring> {
     size_t operator()(const wstring& s) const noexcept {
-        size_t h = 14695981039346656037ull;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(s[i]);
-            h *= 1099511628211ull;
+            h *= __fnv1a::prime;
         }
         return h;
     }
