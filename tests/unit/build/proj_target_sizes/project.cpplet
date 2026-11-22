@@ -1,0 +1,13 @@
+# `cpplet build` fixture whose answer depends on the TARGET (#2300 T7e
+# stage 4): main returns sizeof(long) + 10 * sizeof(void*) plus lib/'s
+# 100 * sizeof(long) — 120 on x86_64-unknown-linux-gnu, 188 on
+# i386-unknown-linux-gnu — so a test can tell which target the build ran
+# for, in both TUs. Used by tests/unit/driver/target_i386_build_runs and
+# tests/harness-fixtures/build/no_target.
+cpplet = 1
+
+[project]
+name = "target_sizes"
+std = "c++26"
+src = ["main.cpp", "lib/"]
+include = ["include"]

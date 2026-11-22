@@ -61,7 +61,9 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
                                      and the bless must be REFUSED in both
                                      runners: the default run enters main,
                                      the i386 run does not (N3)
-  build/no_target.in               PASS  — a build test gets no target flag
+  build/no_target.in               PASS  — a build test gets no target flag,
+                                     before or after `build`: its project
+                                     returns 120, and 188 under i386
   build/override_on_build.in       FAIL  — nor any override
   rule_probe/override_on_probe.in  FAIL  — nor does a rule_probe test
   tree_interp/dotted.name.in       FAIL  — a test name may not contain '.'

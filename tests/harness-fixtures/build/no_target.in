@@ -1,2 +1,4 @@
-// A build test's .args is its whole invocation: no target flag (under i386
-// the build, which executes, would be refused).
+// A build test's .args is its whole invocation: no target flag. Its
+// project (tests/unit/build/proj_target_sizes) returns 120 on the default
+// target and 188 on i386, so a runner that adds the target ANYWHERE in the
+// invocation (before or after the `build` subcommand) FAILs this test.
