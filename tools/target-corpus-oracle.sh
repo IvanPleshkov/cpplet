@@ -46,6 +46,8 @@ clangxx=${CLANGXX:-clang++}
 gxx=${GXX:-g++}
 cpplet=${CPPLET:-./cpplet}
 std=${STD:-std}
+. tools/lib/target-oracles.sh
+triples=$(registry_triples) || { echo "  FAIL: cannot read the target registry from $cpplet"; exit 1; }
 [ $# -gt 0 ] || set -- tests/unit/tree_interp/target_t*.in
 
 # file-basename|oracle|triple|config|reason   (oracle/triple/config may be *)
@@ -98,7 +100,7 @@ run() {
 }
 
 # cpplet's macros as a header for -include, each behind #ifndef.
-for triple in x86_64-unknown-linux-gnu i386-unknown-linux-gnu; do
+for triple in $triples; do
     if ! "$cpplet" --target="$triple" --dump-predefined-macros >"$tmp/all-$triple.h" 2>"$tmp/err"; then
         echo "  FAIL cpplet --target=$triple --dump-predefined-macros: $(cat "$tmp/err")"
         exit 1
@@ -108,41 +110,47 @@ for triple in x86_64-unknown-linux-gnu i386-unknown-linux-gnu; do
         | sed -E 's/^#define ([A-Za-z_][A-Za-z0-9_]*)(.*)$/#ifndef \1\n#define \1\2\n#endif/' \
         >"$tmp/cpplet-$triple.h"
 done
-hosted32=0
-if printf '#include <ctime>\n#include <cstdint>\n' | "$gxx" -m32 -std=c++23 -fsyntax-only -x c++ - \
-        >/dev/null 2>&1; then
-    hosted32=1
-elif [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
-    # In CI the hosted i386 leg is REQUIRED (the workflow installs it): a
-    # missing -m32 libc must not silently turn the check into documentation.
-    echo "  FAIL: no -m32 libc in CI — install libc6-dev-i386 g++-multilib (the CI workflow does)"
-    exit 1
-else
-    echo "  note: no -m32 libc installed — the i386 C-library values (time_t, jmp_buf, …)"
-    echo "        are verified by documentation (glibc's i386 headers), not by a hosted oracle"
-fi
+# The hosted leg of each triple: its g++ (tools/target-oracles.txt) with
+# the triple's C library and libstdc++. In CI it is REQUIRED (the workflow
+# installs the packages the table names): a missing one must not silently
+# turn the check into documentation.
+hosted=" "
+for triple in $triples; do
+    if ! set_gxx_argv "$triple"; then
+        echo "  FAIL: no oracle line for $triple in tools/target-oracles.txt"
+        exit 1
+    fi
+    if printf '#include <ctime>\n#include <cstdint>\n' \
+            | "${gxx_argv[@]}" -std=c++23 -fsyntax-only -x c++ - >/dev/null 2>&1; then
+        hosted="$hosted$triple "
+    elif [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "  FAIL: no hosted C library for $triple in CI — install $(hosted_packages "$triple") (the CI workflow does)"
+        exit 1
+    else
+        echo "  note: no hosted C library for $triple ($(hosted_packages "$triple")) — its C-library"
+        echo "        values (time_t, jmp_buf, …) are verified by documentation, not by a hosted oracle"
+    fi
+done
 
 for file in "$@"; do
     has_include=0
     grep -qE '^[[:space:]]*#[[:space:]]*include' "$file" && has_include=1
-    for triple in x86_64-unknown-linux-gnu i386-unknown-linux-gnu; do
-        case "$triple" in
-            x86_64-*) gflags=() ;;
-            *) gflags=(-m32) ;;
-        esac
+    for triple in $triples; do
+        set_gxx_argv "$triple"
         if [ $has_include -eq 0 ]; then
             run "$file" clang "$triple" freestanding "$clangxx" --target="$triple"
-            run "$file" gcc "$triple" freestanding "$gxx" "${gflags[@]}"
+            run "$file" gcc "$triple" freestanding "${gxx_argv[@]}"
             continue
         fi
         run "$file" clang "$triple" std/ "$clangxx" --target="$triple" -nostdinc++ -I "$std" \
             -include "$tmp/cpplet-$triple.h"
-        run "$file" gcc "$triple" std/ "$gxx" "${gflags[@]}" -nostdinc++ -I "$std" \
+        run "$file" gcc "$triple" std/ "${gxx_argv[@]}" -nostdinc++ -I "$std" \
             -include "$tmp/cpplet-$triple.h"
-        if [ "$triple" = x86_64-unknown-linux-gnu ] || [ $hosted32 -eq 1 ]; then
+        case "$hosted" in
+        *" $triple "*)
             run "$file" clang "$triple" hosted "$clangxx" --target="$triple"
-            run "$file" gcc "$triple" hosted "$gxx" "${gflags[@]}"
-        fi
+            run "$file" gcc "$triple" hosted "${gxx_argv[@]}" ;;
+        esac
     done
 done
 [ $status -eq 0 ] && echo "  ok — $pass compilations of $# corpus files"

@@ -8,7 +8,8 @@ descriptions) it reads
 
     ./cpplet --target=<triple> -std=c++23 --dump-predefined-macros
 
-and writes, per oracle (clang++ --target=<triple>, g++ [-m32]), one file in
+and writes, per oracle (clang++ --target=<triple>, the triple's g++ from
+tools/target-oracles.txt), one file in
 which every cpplet macro M becomes a tagged check against the ORACLE's own M:
 
     #define CPPLET_M <cpplet's body>         // macro:M
@@ -63,7 +64,33 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CPPLET = os.environ.get('CPPLET', './cpplet')
 CLANGXX = os.environ.get('CLANGXX', 'clang++')
 GXX = os.environ.get('GXX', 'g++')
-TRIPLES = ['x86_64-unknown-linux-gnu', 'i386-unknown-linux-gnu']
+
+
+def registry_triples():
+    """Every canonical triple the driver's registry knows, default first —
+    no triple is spelled here (#2300 T6 S1)."""
+    dt = subprocess.run([CPPLET, '--dump-target'], capture_output=True, text=True).stdout
+    default = dt.split('\n', 1)[0].replace('// cpplet --dump-target: ', '')
+    err = subprocess.run([CPPLET, '--target=cpplet-no-such-triple', '--dump-target'],
+                         capture_output=True, text=True).stderr
+    m = re.search(r'\(use (.*)\)$', err.strip())
+    if not default or not m:
+        raise SystemExit('FAIL: cannot read the target registry from %s' % CPPLET)
+    known = m.group(1).replace(' or ', ' ').split()
+    return [default] + [t for t in known if t != default]
+
+
+def gxx_argv(triple):
+    """tools/target-oracles.txt's g++ for the triple (GXX = $GXX); None for
+    a triple with no line, which the caller FAILs."""
+    with open(os.path.join(ROOT, 'tools', 'target-oracles.txt')) as f:
+        for line in f:
+            if line.startswith('#') or '|' not in line:
+                continue
+            t, argv, _ = line.rstrip('\n').split('|', 2)
+            if t == triple:
+                return [GXX if w == 'GXX' else w for w in argv.split()]
+    return None
 
 # oracle|triple|tag|reason — `oracle` and `triple` may be `*`; `tag` is
 # macro:M, absent:M or missing:M (a T1-set macro deliberately not
@@ -238,7 +265,10 @@ def failing_tags(log, path, source_lines):
 def oracle_argv(oracle, triple):
     if oracle == 'clang':
         return [CLANGXX, '--target=' + triple]
-    return [GXX] + (['-m32'] if triple.startswith('i386') else [])
+    argv = gxx_argv(triple)
+    if argv is None:
+        raise SystemExit('FAIL: no oracle line for %s in tools/target-oracles.txt' % triple)
+    return argv
 
 
 def in_t1_set(name):
@@ -348,7 +378,7 @@ def judge(oracle, triple, mine, oracle_sets, tags, strays, fmt_tags):
 
 def main(argv):
     os.chdir(ROOT)
-    triples = argv or TRIPLES
+    triples = argv or registry_triples()
     status = 0
     tmp = tempfile.mkdtemp(prefix='target-macro-oracle.')
     oracles = ('clang', 'gcc')

@@ -1,0 +1,18 @@
+# The oracle compilers of every target description (#2300 T6 S1) — the ONE
+# table the target oracle scripts read (tools/target-oracle.sh,
+# tools/target-macro-oracle.py, tools/target-corpus-oracle.sh), so no
+# script spells a triple or a `-m32`. Every triple the registry knows
+# (`cpplet --target=<unknown>` lists them) must have a line here: a
+# registered triple without one FAILS the oracle, never skips it.
+#
+#   <canonical triple>|<g++ argv>|<hosted packages>
+#
+# <g++ argv>: the GCC oracle for the triple, whitespace-separated; the word
+#   GXX stands for the host g++ (`$GXX`, default `g++`). clang is always
+#   `clang++ --target=<triple>` (`$CLANGXX`).
+# <hosted packages>: the Debian/Ubuntu packages that give the GCC oracle
+#   the triple's C library and libstdc++ (the HOSTED leg, which CI
+#   requires; outside CI a missing one degrades to the freestanding leg
+#   with a note). Empty: the host's own.
+x86_64-unknown-linux-gnu|GXX|
+i386-unknown-linux-gnu|GXX -m32|libc6-dev-i386 g++-multilib

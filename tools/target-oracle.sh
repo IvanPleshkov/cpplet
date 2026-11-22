@@ -3,16 +3,17 @@
 #
 # Checks cpplet's target descriptions against the real compilers, so no
 # fact in src/target/ is trusted from memory. For each triple (default:
-# both T0 descriptions) it runs
+# every description the registry knows, read from the driver) it runs
 #
 #   ./cpplet --target=<triple> --dump-target > <tmp>/<triple>.cpp
 #
 # and compiles that file of tagged static_asserts with
 #
 #   clang++ --target=<triple> -std=c++23 -fsyntax-only
-#   g++ [-m32]                -std=c++23 -fsyntax-only
+#   <the triple's g++>        -std=c++23 -fsyntax-only
 #
-# Every failing assertion is reported by its `// fact:<id>` tag. A failure
+# The g++ of each triple is tools/target-oracles.txt's (`g++`, `g++ -m32`);
+# a registered triple without a line there FAILS. Every failing assertion is reported by its `// fact:<id>` tag. A failure
 # is FATAL unless it is a documented divergence below — a fact where the
 # two oracles disagree and the description follows g++/glibc (design §0
 # decision 3). A documented divergence that stops failing is STALE, and
@@ -47,7 +48,12 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 cpplet=${CPPLET:-./cpplet}
 clangxx=${CLANGXX:-clang++}
 gxx=${GXX:-g++}
-[ $# -gt 0 ] || set -- x86_64-unknown-linux-gnu i386-unknown-linux-gnu
+. tools/lib/target-oracles.sh
+if [ $# -eq 0 ]; then
+    registry=$(registry_triples) || { echo "FAIL: cannot read the target registry from $cpplet"; exit 1; }
+    # shellcheck disable=SC2086
+    set -- $registry
+fi
 
 # oracle|canonical triple|mode|fact|reason   (mode: hosted, freestanding, *)
 divergences='
@@ -161,13 +167,11 @@ for triple in "$@"; do
     fi
     canon=$(head -1 "$file" | sed 's#^// cpplet --dump-target: ##')
     echo "$triple ($canon):"
-    case "$canon" in
-        x86_64-unknown-linux-gnu) gflags=() ;;
-        i386-unknown-linux-gnu) gflags=(-m32) ;;
-        *) echo "  FAIL — no g++ spelling for $canon"; status=1; continue ;;
-    esac
+    if ! set_gxx_argv "$canon"; then
+        echo "  FAIL — no oracle line for $canon in tools/target-oracles.txt"; status=1; continue
+    fi
     check clang "$file" "$canon" "$clangxx" --target="$canon"
-    check gcc "$file" "$canon" "$gxx" "${gflags[@]}"
+    check gcc "$file" "$canon" "${gxx_argv[@]}"
 done
 
 # T1: the predefined macros, each by value and type against both oracles'
