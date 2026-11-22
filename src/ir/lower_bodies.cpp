@@ -571,7 +571,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // The argument's B subobject, through the base conversion.
             IrNodePtr ref = bind_ref(std::move(arg_irs[0]),
                                      module_->types.reference_to(bt, RefKind::LValue),
-                                     asrc);
+                                     asrc, RefBind::Initialise,
+                                     /*a class base: no enum question*/ nullptr);
             if (!ref) return false;
             auto deref_src = make_node(IrKind::UnaryOp, src);
             deref_src->un_op = UnOp::Deref;
@@ -2040,7 +2041,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (value_init_scalar) {
             rhs = zero_init_const(field_type, args_n);
         } else if (field_type && field_type->kind == TypeKind::Reference) {
-            rhs = bind_ref(lower_expr(init_expr), field_type, init_expr);
+            rhs = bind_ref(lower_expr(init_expr), field_type, init_expr,
+                           RefBind::Initialise, field_type_ast(cls, field_idx));
         } else {
             // #2160 — a CLASS initialiser of a scalar member (`W(const
             // S& s) : v(s)` with `S::operator long()`) is converted

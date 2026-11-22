@@ -5424,7 +5424,9 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     sb_decl->var_ref = sb_ptr;
     if (wants_ref) {
         sb_decl->children.push_back(
-            bind_ref(std::move(init_ir), sb_ptr->type, n));
+            bind_ref(std::move(init_ir), sb_ptr->type, n, RefBind::Initialise,
+                     /*structured binding: `auto&` deduced from the
+                       initializer, the same type*/ nullptr));
     } else {
         // #1048 — the by-value form `auto [a, b] = s;` declares a real
         // OBJECT ([dcl.struct.bind]/1: "a variable with a unique name

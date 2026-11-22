@@ -1,0 +1,103 @@
+// #2300 T7e stage 4 (review 2) — [dcl.init.ref]/5 at every site that binds
+// a reference, with the DECLARED type of the reference: an enumeration is
+// not its underlying type (the IR types it as that type, so the decision
+// reads the declared type node), and a same-type glvalue binds the object
+// itself. Sites: an aggregate's reference member (positional, designated,
+// an xvalue element), a default argument, a range-for variable, a
+// default member initializer, a mem-initializer, a `new`-initializer, a
+// by-reference capture / init-capture and a structured binding (both
+// deduced from their initializer: the same type by construction). An
+// `int` against `const unsigned&` is checked where it is well-formed (a
+// default argument, a range-for); in a braced aggregate it is a narrowing
+// conversion, and a temporary bound to a reference member in a
+// mem-initializer or a default member initializer is ill-formed
+// ([class.base.init]/8, /11 — #2543), so neither is here. Checked against
+// g++ / clang++ (-m32 and -m64): returns 42.
+enum EU : unsigned { EU1 = 1, EU5 = 5 };
+struct Agg { const unsigned& re; const EU& same; };
+EU g_e = EU1;
+int g_i = 1;
+int f(const unsigned& r = g_e) { g_e = EU5; return r == 1 ? 1 : 0; }
+int h(const unsigned& r = g_i) { g_i = 5; return r == 1 ? 1 : 0; }
+int k(const EU& r = g_e) { g_e = EU1; return r == EU1 ? 1 : 0; }
+EU g_n = EU1;
+int g_ni = 1;
+struct Nsdmi { const EU& re = g_n; const int& ri = g_ni; };
+struct MemInit {
+    const EU& same;
+    const int& si;
+    MemInit(EU& e, int& i) : same(e), si(static_cast<int&&>(i)) {}
+};
+struct H { const EU& re; };
+
+int main() {
+    // 50-52: aggregate, positional
+    EU e1 = EU1;
+    Agg a{e1, e1};
+    e1 = EU5;
+    if (a.re != 1) return 50;                // 50: enum -> const unsigned& member
+    if (a.same != EU5) return 51;            // 51: the same enum binds e1
+    // 52-54: designated, and an xvalue element
+    EU e2 = EU1;
+    Agg d{.re = e2, .same = e2};
+    e2 = EU5;
+    if (d.re != 1) return 52;
+    if (d.same != EU5) return 53;
+    EU e3 = EU1;
+    Agg x{static_cast<EU&&>(e3), e3};
+    e3 = EU5;
+    if (x.re != 1) return 54;                // 54: an enum xvalue element
+    // 55-57: default arguments
+    g_e = EU1;
+    if (f() != 1) return 55;                 // 55: enum default argument
+    if (h() != 1) return 56;                 // 56: int default argument
+    g_e = EU5;
+    if (k() != 1) return 57;                 // 57: same-enum default argument binds g_e
+    // 58-60: range-for variables (a temporary per element: 1, then 5)
+    EU earr[2] = {EU1, EU1};
+    unsigned sum = 0;
+    for (const unsigned& r : earr) { earr[0] = EU5; earr[1] = EU5; sum += r; }
+    if (sum != 6) return 58;
+    int iarr[2] = {1, 1};
+    sum = 0;
+    for (const unsigned& r : iarr) { iarr[0] = 5; iarr[1] = 5; sum += r; }
+    if (sum != 6) return 59;
+    EU sarr[2] = {EU1, EU1};
+    sum = 0;
+    for (const EU& r : sarr) { sarr[0] = EU5; sarr[1] = EU5; sum += r; }
+    if (sum != 10) return 60;                // 60: the same type binds each element
+    // 61-62: default member initializers (the same types)
+    Nsdmi n;
+    g_n = EU5; g_ni = 5;
+    if (n.re != EU5) return 61;
+    if (n.ri != 5) return 62;
+    // 63-64: mem-initializers (the same types; an xvalue)
+    EU me = EU1; int mi = 1;
+    MemInit m(me, mi);
+    me = EU5; mi = 5;
+    if (m.same != EU5) return 63;
+    if (m.si != 5) return 64;
+    // 65: a new-initializer
+    EU ne = EU1;
+    H* hp = new H{ne};
+    ne = EU5;
+    const int nr = hp->re == EU5 ? 1 : 0;
+    delete hp;
+    if (nr != 1) return 65;
+    // 66-69: captures and structured bindings
+    EU ce = EU1;
+    auto l1 = [&r = ce]() { return (int)r; };
+    ce = EU5;
+    if (l1() != 5) return 66;
+    auto l2 = [&ce]() { return (int)ce; };
+    ce = EU1;
+    if (l2() != 1) return 67;
+    struct P { EU a; int b; } p{EU1, 1};
+    auto& [pa, pb] = p;
+    p.a = EU5;
+    if (pa != EU5) return 68;
+    const auto& [qa, qb] = p;
+    p.b = 7;
+    if (qb != 7) return 69;
+    return 42;
+}

@@ -2865,7 +2865,13 @@ private:
     // destination member's type `target` — a nested `InitList` needs
     // that type to build its own `Construct` (#272). Falls back to
     // `to_rvalue(lower_expr(...))` for ordinary element expressions.
-    IrNodePtr lower_aggregate_element(const Node& val_ast, TypePtr target);
+    // `decl_type`: the destination's DECLARED type node (a data member's
+    // `type_ast`, a constructor parameter's) — required, as for
+    // `bind_ref`, which a reference destination reaches; `nullptr` where
+    // the destination cannot be a reference (an array element, an
+    // initializer_list backing element).
+    IrNodePtr lower_aggregate_element(const Node& val_ast, TypePtr target,
+                                      const Node* decl_type);
 
     // Emit `ExprStmt(Call(ctor, &<member lvalue>, args…))` into
     // `block` for a nested brace list whose destination subobject has
@@ -4472,6 +4478,12 @@ private:
         return from.kind != to.kind || from.enum_decl != to.enum_decl;
     }
 
+    // The declared type node of data member `i` of `c` (null for a base
+    // slot, or out of range).
+    static const Node* field_type_ast(const Class* c, std::size_t i) {
+        return c && i < c->fields.size() ? c->fields[i].type_ast : nullptr;
+    }
+
     // The declared type node of a VarDecl / ParamDecl (its first child).
     static const Node* declared_type_node(const Node* decl) {
         if (!decl || decl->children.empty()) return nullptr;
@@ -4499,9 +4511,13 @@ private:
     // enum glvalue and the referenced type are the same type is asked of
     // the AST ([dcl.init.ref]/4: `const unsigned& r = e;` with `enum E :
     // unsigned` binds a temporary, `const E& r = e;` binds `e`).
+    //
+    // REQUIRED at every call: a site that cannot know the declared type
+    // passes `nullptr` with a comment saying why (the IR-kind rule then
+    // stands alone — a provable kind difference still binds a temporary,
+    // an enum against its underlying type keeps the direct binding).
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src,
-                       RefBind how = RefBind::Initialise,
-                       const Node* dest_type_ast = nullptr) {
+                       RefBind how, const Node* dest_type_ast) {
         if (!expr) return expr;
         // #2100 — a pointer reference binds a temporary pointer after
         // array-to-pointer conversion, never the array object's storage.
@@ -4527,7 +4543,7 @@ private:
             && ref_type->pointee->kind == TypeKind::Pointer
             && source_type && source_type->kind == TypeKind::Array) {
             return bind_ref(decay_array_to_pointer(std::move(expr)),
-                            ref_type, src, how);
+                            ref_type, src, how, dest_type_ast);
         }
         // #2300 T7d-4 — a reference to a POINTER to function from a
         // function lvalue (`const P& a = fn` with `F& fn`): the function-
@@ -4688,9 +4704,9 @@ private:
             && !ternary_arms_differ_in_glvalue_category(
                    expr->children[1].get(), expr->children[2].get())) {
             auto then_addr = bind_ref(std::move(expr->children[1]),
-                                       ref_type, src, how);
+                                       ref_type, src, how, dest_type_ast);
             auto else_addr = bind_ref(std::move(expr->children[2]),
-                                       ref_type, src, how);
+                                       ref_type, src, how, dest_type_ast);
             auto wrapped = make_node(IrKind::Ternary, src);
             wrapped->type = ref_type;
             wrapped->children.push_back(std::move(expr->children[0]));
@@ -4787,7 +4803,8 @@ private:
                              && tail->un_op == UnOp::Deref)
                          || tail->kind == IrKind::Ternary
                          || tail->kind == IrKind::ExprBlock)) {
-                IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how);
+                IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how,
+                                           dest_type_ast);
                 const bool is_addr = bound && bound->type
                     && bound->type->kind == TypeKind::Reference;
                 tail = std::move(bound);

@@ -5063,7 +5063,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 IrNodePtr rhs;
                 if (slot_t->kind == TypeKind::Reference) {
                     rhs = bind_ref(slot_lvalue(other_v, c, slot, slot_t, *anchor),
-                                   slot_t, *anchor);
+                                   slot_t, *anchor, RefBind::Initialise,
+                                   field_type_ast(c, slot));
                 } else {
                     rhs = make_node(IrKind::LValueToRValue, *anchor);
                     rhs->type = slot_t;
@@ -6351,7 +6352,9 @@ void Lowerer::synthesize_implicit_constructors() {
                         if (pv->type
                             && pv->type->kind == TypeKind::Reference) {
                             call->children.push_back(bind_ref(
-                                std::move(ref), pv->type, *anchor));
+                                std::move(ref), pv->type, *anchor,
+                                RefBind::Initialise,
+                                declared_type_node(pv->ast_back)));
                         } else {
                             call->children.push_back(
                                 to_rvalue(std::move(ref)));
@@ -6785,6 +6788,19 @@ void Lowerer::lower_member_initializers() {
             // default-init lowering falls through to
             // `lower_expr(InitList)` which trips the multi-element
             // brace-init placeholder.
+            // #2300 T7e stage 4 — a REFERENCE member's default member
+            // initializer binds the reference ([dcl.init.ref], with the
+            // member's declared type: an enum glvalue against `const
+            // unsigned&` binds a temporary, `const E&` binds the
+            // object), exactly as the mem-init route does. The value
+            // route below stored the referent's VALUE into the
+            // reference slot, which the first read then followed as an
+            // address.
+            if (!ir && field_t && field_t->kind == TypeKind::Reference) {
+                ir = bind_ref(lower_expr(*ast), field_t, *ast,
+                              RefBind::Initialise,
+                              field_type_ast(cls.get(), i));
+            }
             if (!ir
                 && field_t
                 && field_t->kind == TypeKind::Array
