@@ -6790,6 +6790,19 @@ void Lowerer::lower_member_initializers() {
             // default-init lowering falls through to
             // `lower_expr(InitList)` which trips the multi-element
             // brace-init placeholder.
+            // #2300 T7e stage 4 — a REFERENCE member's default member
+            // initializer binds the reference ([dcl.init.ref], with the
+            // member's declared type: an enum glvalue against `const
+            // unsigned&` binds a temporary, `const E&` binds the
+            // object), exactly as the mem-init route does. The value
+            // route below stored the referent's VALUE into the
+            // reference slot, which the first read then followed as an
+            // address.
+            if (!ir && field_t && field_t->kind == TypeKind::Reference) {
+                ir = bind_ref(lower_expr(*ast), field_t, *ast,
+                              RefBind::Initialise,
+                              spelled_field_type(cls.get(), i));
+            }
             if (!ir
                 && field_t
                 && field_t->kind == TypeKind::Array

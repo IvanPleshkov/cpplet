@@ -5037,6 +5037,15 @@ private:
             check_in_place(t, g, v);
             return;
         }
+        // #2300 T7e stage 4 — an object of REFERENCE type (a reference
+        // member's own bytes) holds the address it binds: storing a bound
+        // reference into it writes that address, never the referent's
+        // value (`store_member`'s rule, which a member's default
+        // initializer reached only through here).
+        if (t && t->kind == TypeKind::Reference) {
+            gmem().store(t, g, v, boom_fail());
+            return;
+        }
         if (v.type && v.type->kind == TypeKind::Reference) {
             Value cv = v;
             Place rp;
