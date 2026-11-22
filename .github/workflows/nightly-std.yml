@@ -1,8 +1,8 @@
 name: nightly-std
 
 # The std suite re-lexes and re-instantiates std/ headers per test
-# (~40 core-minutes) — too expensive per push, so it runs nightly and
-# on demand (workflow_dispatch).
+# (~40 core-minutes per target) — too expensive per push, so it runs
+# nightly and on demand (workflow_dispatch), for x86_64 and for i386.
 on:
   schedule:
     - cron: "0 3 * * *"
@@ -30,4 +30,15 @@ jobs:
       - name: std suite (bash cross-check)
         run: tests/run-std.sh
         env:
+          CPPLET_UNTYPED_STRICT: "1"
+      # #2300 T7e stage 4 — the std suite for i386 (ILP32), both runners.
+      # Overrides and per-target skips as in ci.yml's i386 unit steps.
+      - name: std suite for i386 (cpplet-test)
+        run: ./cpplet-test --target=i386-unknown-linux-gnu --suite tests/std
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
+      - name: std suite for i386 (bash cross-check)
+        run: tests/run-std.sh
+        env:
+          CPPLET_TARGET: i386-unknown-linux-gnu
           CPPLET_UNTYPED_STRICT: "1"

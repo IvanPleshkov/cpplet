@@ -32,9 +32,10 @@ jobs:
       # the corpus its HOSTED i386 leg; tools/target-corpus-oracle.sh
       # FAILS in CI without it rather than degrading to documentation. A
       # missing compiler FAILS loudly rather than skipping. Since T4 it also
-      # runs the corpus under cpplet itself for i386 in every mode the
-      # driver accepts (tools/target-corpus-cpplet.sh — the corpus's third
-      # leg, every i386 static_assert held to cpplet's answer).
+      # runs the corpus under cpplet itself for i386 in every mode
+      # (tools/target-corpus-cpplet.sh — the corpus's third leg, every i386
+      # static_assert held to cpplet's answer; since T7e stage 4 that
+      # includes `--execute`, graded by the per-target overrides).
       # Since T5 it also runs tools/softmath-oracle.sh, whose mpmath pass
       # holds every soft-format transcendental to the documented 0.501-ulp
       # bound: mpmath is installed (pinned) here, and a missing mpmath
@@ -69,27 +70,20 @@ jobs:
         run: tests/run-unit.sh
         env:
           CPPLET_UNTYPED_STRICT: "1"
-      # #2300 T7e stage 4 — the unit suite for i386, through both runners
-      # (`--target=` / `CPPLET_TARGET=`; a test whose golden differs for i386
-      # carries a `<name>.i386-unknown-linux-gnu.expected` override —
-      # tests/lib/target.sh). The behavioural kinds that EXECUTE
-      # (tree_interp, multi_input, program) are left out only until
-      # src/driver/run.cpp `compilation_supports` accepts i386 `--execute`,
-      # which it does once they run green; then this step becomes the
-      # whole suite and std joins nightly-std.yml. driver/ and build/ run
-      # unchanged (their .args are whole invocations; the runners never
-      # add the target to them).
-      - name: Unit suite for i386 (both runners)
-        run: |
-          fail=0
-          for dir in tests/unit/*/; do
-            kind="$(basename "${dir}")"
-            case "${kind}" in tree_interp|multi_input|program) continue ;; esac
-            ./cpplet-test --target=i386-unknown-linux-gnu --suite "tests/unit/${kind}" || fail=1
-            CPPLET_TARGET=i386-unknown-linux-gnu UNIT_DIR="tests/unit/${kind}" tests/run-unit.sh \
-              > "/tmp/i386-bash-${kind}.txt" 2>&1 || { fail=1; cat "/tmp/i386-bash-${kind}.txt"; }
-            tail -2 "/tmp/i386-bash-${kind}.txt"
-          done
-          exit "${fail}"
+      # #2300 T7e stage 4 — the WHOLE unit suite for i386, through both
+      # runners (`--target=` / `CPPLET_TARGET=`), executing kinds included:
+      # `--execute` runs for i386 since stage 4. A test whose answer
+      # differs for i386 carries a `<name>.i386-unknown-linux-gnu.expected`
+      # / `.exit` override, and one blocked for i386 only a
+      # `<name>.i386-unknown-linux-gnu.skip` naming its issue
+      # (tests/lib/target.sh). driver/ and build/ run unchanged (their
+      # .args are whole invocations; the runners never add the target).
+      - name: Unit suite for i386 (cpplet-test)
+        run: ./cpplet-test --target=i386-unknown-linux-gnu --suite tests/unit
         env:
+          CPPLET_UNTYPED_STRICT: "1"
+      - name: Unit suite for i386 (bash cross-check)
+        run: tests/run-unit.sh
+        env:
+          CPPLET_TARGET: i386-unknown-linux-gnu
           CPPLET_UNTYPED_STRICT: "1"
