@@ -381,7 +381,8 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     em.type("CPPLET_TIME", time_type);
     em.type("CPPLET_CLOCK", clock_type);
     em.type("CPPLET_OFF", off_type);
-    em.num("__CPPLET_JMP_BUF_WORDS__", jmp_buf_words);
+    em.type("CPPLET_JMP_BUF_ELEM", jmp_buf_elem);
+    em.num("__CPPLET_JMP_BUF_COUNT__", jmp_buf_count);
     em.num("__CPPLET_MAX_ALIGN_SIZE__", max_align_size);
     // GCC's convention: 2 = always lock-free (a power-of-two size the
     // target's atomic instructions cover), 1 = sometimes (libatomic).

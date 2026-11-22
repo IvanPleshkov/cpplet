@@ -42,19 +42,23 @@ void set_pointers(TargetInfo& t, std::uint16_t width, std::uint16_t size,
     t.pointer_reps[TargetInfo::index(AddressSpace::Code)] = ScalarRep{width, size, align};
 }
 
-// The kinds whose representation is the same on every x86 Linux
-// description. `bool`'s width is 1 ([basic.fundamental]/10 gives it the
-// values true/false; its storage is the 1-byte `size`).
-void set_common_x86_linux(TargetInfo& t) {
+// The facts every Linux / glibc description shares, whatever its
+// architecture: the OS and C library, the integer kinds whose
+// representation the data models cpplet describes (ILP32, LP64) and every
+// psABI they run on agree about, `float` as IEEE binary32, and glibc's
+// typedef choices that do not depend on the data model. `bool`'s width is
+// 1 ([basic.fundamental]/10 gives it the values true/false; its storage
+// is the 1-byte `size`). Nothing here is an x86 fact: `char`'s and
+// `wchar_t`'s signedness, byte order, the extended floating kinds, the
+// alignment and atomics facts and the bit-field rules are the psABI's
+// (`set_x86_psabi`), and the data model is each description's own.
+void set_linux_glibc(TargetInfo& t) {
     t.os = OS::Linux;
     t.environment = Environment::GNU;
     t.char_bit = 8;
-    t.endian = Endian::Little;
     set_int(t, IntKind::Bool, 1, 1, 1, false);
-    set_int(t, IntKind::Char, 8, 1, 1, true);  // `char` is signed on x86 SysV
     set_int(t, IntKind::SChar, 8, 1, 1, true);
     set_int(t, IntKind::UChar, 8, 1, 1, false);
-    set_int(t, IntKind::WChar, 32, 4, 4, true);  // glibc: 32-bit signed
     set_int(t, IntKind::Char8, 8, 1, 1, false);
     set_int(t, IntKind::Char16, 16, 2, 2, false);
     set_int(t, IntKind::Char32, 32, 4, 4, false);
@@ -63,7 +67,6 @@ void set_common_x86_linux(TargetInfo& t) {
     set_int(t, IntKind::Int, 32, 4, 4, true);
     set_int(t, IntKind::UInt, 32, 4, 4, false);
     set_float(t, FloatKind::Float, FloatFormat::IEEESingle, 4, 4);
-    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
     t.wint_type = IntKind::UInt;
     t.sig_atomic_type = IntKind::Int;
     t.time_type = IntKind::Long;
@@ -76,13 +79,22 @@ void set_common_x86_linux(TargetInfo& t) {
     t.int_exact[1] = IntKind::Short;
     t.int_exact[2] = IntKind::Int;
     t.int_fast[0] = IntKind::SChar;
+    // GCC / Clang on every Itanium target (target.h).
+    t.enum_underlying_policy = EnumUnderlyingPolicy::UnsignedIfNonNegative;
+}
+
+// The facts the two x86 psABIs (SysV x86_64, SysV i386) share.
+void set_x86_psabi(TargetInfo& t) {
+    t.endian = Endian::Little;
+    set_int(t, IntKind::Char, 8, 1, 1, true);  // `char` is signed on x86 SysV
+    set_int(t, IntKind::WChar, 32, 4, 4, true);  // glibc: 32-bit signed
+    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);  // __float128
     t.max_align = 16;
     t.max_align_size = 32;
     t.default_new_align = 16;
     t.function_align = 16;           // g++ / clang -O2 on x86: 16
     t.max_atomic_inline_width = 64;  // 16-byte atomics need -mcx16
     t.bitfield_policy = BitFieldPolicy::SysV;
-    t.enum_underlying_policy = EnumUnderlyingPolicy::UnsignedIfNonNegative;
 }
 
 // LP64, glibc, x87 80-bit `long double` padded to 16.
@@ -90,7 +102,8 @@ TargetInfo make_x86_64_linux_gnu() {
     TargetInfo t;
     t.triple = "x86_64-unknown-linux-gnu";
     t.arch = Arch::X86_64;
-    set_common_x86_linux(t);
+    set_linux_glibc(t);
+    set_x86_psabi(t);
     set_int(t, IntKind::Long, 64, 8, 8, true);
     set_int(t, IntKind::ULong, 64, 8, 8, false);
     set_int(t, IntKind::LongLong, 64, 8, 8, true);
@@ -122,7 +135,8 @@ TargetInfo make_x86_64_linux_gnu() {
     t.int_fast[1] = IntKind::Long;
     t.int_fast[2] = IntKind::Long;
     t.int_fast[3] = IntKind::Long;
-    t.jmp_buf_words = 8;  // glibc __jmp_buf: long[8]
+    t.jmp_buf_elem = IntKind::Long;  // glibc __jmp_buf: long[8]
+    t.jmp_buf_count = 8;
     t.flt_eval_method = 0;  // SSE: float in float, double in double
     return t;
 }
@@ -136,7 +150,8 @@ TargetInfo make_i386_linux_gnu() {
     TargetInfo t;
     t.triple = "i386-unknown-linux-gnu";
     t.arch = Arch::X86;
-    set_common_x86_linux(t);
+    set_linux_glibc(t);
+    set_x86_psabi(t);
     set_int(t, IntKind::Long, 32, 4, 4, true);
     set_int(t, IntKind::ULong, 32, 4, 4, false);
     set_int(t, IntKind::LongLong, 64, 8, 4, true);
@@ -164,7 +179,8 @@ TargetInfo make_i386_linux_gnu() {
     t.max_align = 16;
     t.max_align_size = 48;  // g++ -m32: + __float128
     t.default_new_align = 16;
-    t.jmp_buf_words = 6;    // glibc __jmp_buf: int[6]
+    t.jmp_buf_elem = IntKind::Int;   // glibc __jmp_buf: int[6]
+    t.jmp_buf_count = 6;
     // The i386 ELF text base region; data up to the 3 GiB user split.
     t.address_layout.code_base = 0x400000;
     t.address_layout.code_limit = 0x10000000;
@@ -192,6 +208,14 @@ bool split_triple(std::string_view triple, std::string_view& arch,
 }
 
 }  // namespace
+
+const char* arch_macro(Arch a) {
+    switch (a) {
+    case Arch::X86: return "__i386__";
+    case Arch::X86_64: return "__x86_64__";
+    }
+    return "?";
+}
 
 const char* format_name(FloatFormat f) {
     switch (f) {

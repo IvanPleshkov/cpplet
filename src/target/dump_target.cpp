@@ -145,7 +145,7 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
     {
         // One macro per fact, the one both oracles define; the full
         // arch/OS family is compared by the predefined-macro oracle.
-        const char* arch = t.arch == Arch::X86_64 ? "__x86_64__" : "__i386__";
+        const char* arch = arch_macro(t.arch);
         const char* os = t.os == OS::Linux ? "__linux__" : "?";
         const char* env = t.environment == Environment::GNU ? "__gnu_linux__" : "?";
         const char* const macros[3] = {arch, os, env};

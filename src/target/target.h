@@ -82,6 +82,10 @@ enum class Endian : std::uint8_t { Little, Big };
 // macros (`__x86_64__`, `__linux__`, …) are derived from. `X86` is the
 // 32-bit i386/i686 description (§7).
 enum class Arch : std::uint8_t { X86, X86_64 };
+// The ONE macro that names the architecture, the one GCC and Clang both
+// define (`__x86_64__`, `__i386__`): what `--dump-target` asserts. The
+// whole family (`__amd64__`, `__i686__`, …) is `predefine_macros`'.
+const char* arch_macro(Arch a);
 enum class OS : std::uint8_t { Linux };
 // The environment (C library ABI) of the triple: `-gnu` is glibc, which
 // the typedef choices below and `__gnu_linux__` follow.
@@ -178,15 +182,19 @@ struct TargetInfo {
     IntKind wchar_type = {};
     IntKind sig_atomic_type = {};  // C's `sig_atomic_t` ([csignal.syn])
     // The C library's other ABI typedefs ([ctime.syn], [cstdio.syn],
-    // [csetjmp.syn]) — glibc's: `time_t` and `clock_t` are `long` on both
-    // x86 descriptions, `off_t` (the position in `fpos_t`) `long`, and
-    // `jmp_buf`'s register save area `jmp_buf_words` longs (x86_64 8,
-    // i386 6). No compiler predefines these, so they are published under
-    // cpplet's own names (`__CPPLET_TIME_TYPE__`, … — design §3.2).
+    // [csetjmp.syn]) — glibc's: `time_t` and `clock_t` are `long` on every
+    // glibc description, `off_t` (the position in `fpos_t`) `long`, and
+    // `jmp_buf`'s register save area `__jmp_buf` is `jmp_buf_count`
+    // elements of `jmp_buf_elem` — glibc's per-architecture choice
+    // (bits/setjmp.h: x86_64 `long[8]`, i386 `int[6]`), described as the
+    // element kind and the count, never as a count of some fixed type. No
+    // compiler predefines these, so they are published under cpplet's own
+    // names (`__CPPLET_TIME_TYPE__`, … — design §3.2).
     IntKind time_type = {};
     IntKind clock_type = {};
     IntKind off_type = {};
-    std::uint8_t jmp_buf_words = 0;
+    IntKind jmp_buf_elem = {};
+    std::uint8_t jmp_buf_count = 0;
     IntKind int_least[4] = {};
     IntKind int_fast[4] = {};
     IntKind int_exact[4] = {};
