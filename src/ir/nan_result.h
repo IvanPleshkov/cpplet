@@ -28,11 +28,13 @@ U target_nan_bits(const ::target::NanRules& rules, U a, U b, U host) {
     const U frac_mask = static_cast<U>((U{1} << FRAC) - 1);
     const U exp_mask = static_cast<U>(~sign & ~frac_mask);
     const U quiet = static_cast<U>(U{1} << (FRAC - 1));
-    auto is_nan = [&](U x) { return (x & exp_mask) == exp_mask && (x & frac_mask) != 0; };
-    if (!is_nan(host)) return host;
+    // (The NaN test is spelled out, not a lambda: a closure in a function
+    // template multiplies the self-interp lowering time, #2568.)
+    if (!((host & exp_mask) == exp_mask && (host & frac_mask) != 0)) return host;
     if (!rules.set())
         throw std::logic_error("floating NaN result without the target's NaN rules");
-    const bool an = is_nan(a), bn = is_nan(b);
+    const bool an = (a & exp_mask) == exp_mask && (a & frac_mask) != 0;
+    const bool bn = (b & exp_mask) == exp_mask && (b & frac_mask) != 0;
     if (!an && !bn) {   // an invalid operation: the default NaN
         U r = static_cast<U>(exp_mask | quiet);
         if (rules.default_negative) r = static_cast<U>(r | sign);
