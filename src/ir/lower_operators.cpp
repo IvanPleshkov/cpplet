@@ -470,7 +470,8 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                     call->children.push_back(
                         bind_ref(std::move(vr_tmp2),
                                   target->params[1]->type,
-                                  rhs_n));
+                                  rhs_n, RefBind::Initialise,
+                                  declared_type_node(target->params[1]->ast_back)));
                 }
                 eb->children.push_back(std::move(call));
                 return eb;
