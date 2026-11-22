@@ -15,40 +15,14 @@
 
 namespace driver {
 
-namespace {
-
-// #2300 — THE gate each target step lifts as far as its consumers reach
-// (docs/design/target-abi.md §7, §8). A mode is accepted for a
-// non-default target only when EVERY stage it runs answers that target's
-// questions — a stage that still spelled an LP64 fact would SILENTLY give
-// x86_64 answers (`sizeof(void*)` 8 under i386), the substitution §0
-// decision 5 forbids.
-//
-// Since T4 the whole front end and the lowering are target-correct: the
-// preprocessor's macros (T1), the lexer's literal payload encoding (D12,
-// T4), semantics' data-model rules (T2), the IR's identity and scalars
-// (T3) and every record layout, `sizeof` / `alignof` / `offsetof` fold
-// and member-pointer size, through the one ABI engine (T4). So every
-// token dump, `--dump-ast` and every pipeline dump through
-// `--dump-tree-ir` (alone, with `--program`, `--dump-after`, or `cpplet
-// build`) is accepted. NOT `--execute` (nor `build` without a dump mode,
-// which executes): the executor still holds every pointer as a host cell
-// and every scalar in a host carrier (T5, T7). The phases-1-3 stub (no
-// mode) is not a compilation and stays refused. `--dump-target` and
-// `--dump-predefined-macros` are handled before this gate: they read
-// nothing but the description. tests/unit/driver/target_* pin both sides;
-// tools/target-corpus-cpplet.sh runs the corpus under every accepted mode.
-bool compilation_supports(const target::Target& t, const CommandLine& cmd) {
-    if (&t == &target::default_target()) return true;
-    if (cmd.execute) return false;
-    return cmd.dump_pp_tokens || cmd.dump_preprocessed_tokens
-        || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
-        || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
-        || cmd.dump_resolved_ast || cmd.dump_instantiations
-        || cmd.dump_instance_symbols || cmd.dump_tree_ir;
-}
-
-}  // namespace
+// #2300 — every mode runs for every target the registry knows
+// (src/target/target.cpp): since T7e stage 4 the executor, too, holds
+// every object in the target's bytes and every scalar in the target's
+// format, so `--execute` (single TU, `--program`, `cpplet build`) answers
+// i386's questions as it answers x86_64's. The T0-T7d gate that admitted
+// a non-default target only with the dump modes is gone; a target the
+// registry does not know is refused when the command line is parsed
+// (driver/command_line.cpp, exit 2). tests/unit/driver/target_* pin both.
 
 int run(CommandLine cmd, RunReport* report) {
     // #2300 — `--dump-target` describes the selected target, not a
@@ -96,16 +70,6 @@ int run(CommandLine cmd, RunReport* report) {
         preprocessor.print_macro_definitions(std::cout);
         return 0;
     }
-    if (!compilation_supports(*cmd.selected_target, cmd)) {
-        Diagnostics::emit_tool_error(
-            std::cerr,
-            "target " + cmd.selected_target->info.triple
-                + " is accepted only with --dump-target, --dump-predefined-macros, a token dump, "
-                  "--dump-ast or a pipeline dump through --dump-tree-ir: the executor does not "
-                  "run a program for it yet (#2300)");
-        return 2;
-    }
-
     if (cmd.build_mode) {
         driver::Manifest manifest;
         std::string error;

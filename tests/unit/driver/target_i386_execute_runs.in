@@ -1,0 +1,5 @@
+// #2300 T7e stage 4 — `--execute` runs a program for i386 and answers
+// i386's questions: `long` and a pointer are 4 bytes (44; x86_64 reads
+// 88). Before stage 4 the driver refused it (exit 2, the
+// `compilation_supports` gate, gone).
+int main() { return sizeof(long) + 10 * sizeof(void*); }

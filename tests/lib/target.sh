@@ -288,7 +288,3 @@ target_override_marker() {
     fi
 }
 
-# The words cpplet's driver prints when it refuses to execute for a target
-# (src/driver/run.cpp `compilation_supports`): a per-target bless must never
-# turn that refusal into an override (N3).
-TARGET_EXECUTE_REFUSAL="the executor does not run a program for it yet"

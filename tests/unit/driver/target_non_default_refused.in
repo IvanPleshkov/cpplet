@@ -1,8 +1,0 @@
-// #2300 — `--execute` stays refused for a non-default target (T4 lifted
-// the gate for every dump mode, not for the executor): the executor still
-// holds every pointer as a host cell and every scalar in a host carrier
-// (T5, T7), so running this program for 'i386' would silently give
-// x86_64 answers (88 instead of 44), a substitution design §0 decision 5
-// forbids. The diagnostic names the CANONICAL triple, which also pins the
-// i686 alias. The gate is `compilation_supports` in src/driver/run.cpp.
-int main() { return sizeof(long) + 10 * sizeof(void*); }

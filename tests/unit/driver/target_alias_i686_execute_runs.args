@@ -1,0 +1,3 @@
+--target=i686-linux-gnu
+--execute
+tests/unit/driver/target_alias_i686_execute_runs.in

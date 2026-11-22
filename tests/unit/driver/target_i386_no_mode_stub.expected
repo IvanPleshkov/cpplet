@@ -1,0 +1,1 @@
+cpplet: tests/unit/driver/target_i386_no_mode_stub.in -> out.wasm (read 222 bytes, 14 preprocessing tokens; pipeline incomplete)

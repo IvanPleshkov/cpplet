@@ -213,7 +213,7 @@ check_common_invariants() {
     check "the stale per-target skip explains itself" \
           "stale per-target skip"
     check "behavioural overrides for a target leave a default run alone" \
-          "PASS ${prefix}tree_interp/target_exit_refusal.in"
+          "PASS ${prefix}tree_interp/target_rejected.in"
     if grep -qF -- "passed against a per-target override" <<< "${out}"; then
         echo "FAIL [${who}] a default run prints no per-target count"
         failures=$((failures + 1))
@@ -239,8 +239,9 @@ check_common_invariants() {
 # The same fixtures run FOR A TARGET (#2300). `$1` runner name, `$2` its
 # output, `$3` its prefix, `$4` the exit status of an unknown-target run.
 # The target is spelled as an ALIAS on purpose: the runner canonicalises it.
-# Behavioural fixtures fail here (i386 `--execute` is still refused,
-# src/driver/run.cpp `compilation_supports`), so no totals are pinned.
+# Behavioural fixtures RUN here (i386 `--execute` is open since #2300 T7e
+# stage 4); the totals are pinned by the default run, and this one checks
+# only the per-target rules.
 check_target_invariants() {
     local who="$1" out="$2" prefix="$3" bogus_exit="$4"
 
@@ -261,7 +262,7 @@ check_target_invariants() {
     tcheck "a stale override FAILs under its own target too" \
            "FAIL ${prefix}preprocessor/stale_override.in"
     tcheck "an .exit + .expected override decide a behavioural test" \
-           "PASS ${prefix}tree_interp/target_exit_refusal.in  [i386-unknown-linux-gnu override]"
+           "PASS ${prefix}tree_interp/target_rejected.in  [i386-unknown-linux-gnu override]"
     tcheck "a build test does not get the target flag" \
            "PASS ${prefix}build/no_target.in"
     tcheck "a per-target skip skips the test for its target" \
@@ -373,7 +374,7 @@ xcheck() {
 std_out="$(STD_DIR=${FIXTURES}/std tests/run-std.sh 2>&1)"
 std_exit=$?
 xcheck "run-std.sh: a default run passes the std fixture" "${std_out}" \
-       "PASS hdr/target_refusal.in"
+       "PASS hdr/target_rejected.in"
 xcheck "run-std.sh: an .exit is read as decimal (\`042\` is 42)" "${std_out}" \
        "PASS hdr/exit_decimal.in"
 xcheck "run-std.sh: a stale per-target override FAILs" "${std_out}" \
@@ -415,7 +416,7 @@ for empty in "${FIXTURES}/no-such-dir" "${FIXTURES}/std/hdr/no-such-dir"; do
 done
 std_out="$(CPPLET_TARGET=i686-linux-gnu STD_DIR=${FIXTURES}/std tests/run-std.sh 2>&1)"
 xcheck "run-std.sh: the target reaches a std test, whose overrides decide it" \
-       "${std_out}" "PASS hdr/target_refusal.in  [i386-unknown-linux-gnu override]"
+       "${std_out}" "PASS hdr/target_rejected.in  [i386-unknown-linux-gnu override]"
 xcheck "run-std.sh: the override is counted" "${std_out}" \
        "target i386-unknown-linux-gnu: 1 passed against a per-target override"
 xcheck "run-std.sh: a per-target skip skips the test for its target" "${std_out}" \
@@ -423,7 +424,7 @@ xcheck "run-std.sh: a per-target skip skips the test for its target" "${std_out}
 if [[ -x ./cpplet-test ]]; then
     std_out="$(./cpplet-test --target=i686-linux-gnu --suite ${FIXTURES}/std 2>/dev/null)"
     xcheck "cpplet-test: the target reaches a std test" "${std_out}" \
-           "target_refusal.in  [i386-unknown-linux-gnu override]"
+           "target_rejected.in  [i386-unknown-linux-gnu override]"
 fi
 one_out="$(CPPLET_TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/preprocessor/target_override.in 2>&1)"
 xcheck "run-one.sh: the target and its override, marked" "${one_out}" \
@@ -431,9 +432,9 @@ xcheck "run-one.sh: the target and its override, marked" "${one_out}" \
 one_out="$(CPPLET_TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/tree_interp/target_skip.in 2>&1)"
 xcheck "run-one.sh: a per-target skip" "${one_out}" \
        "SKIP ${FIXTURES}/tree_interp/target_skip.in ([i386-unknown-linux-gnu]"
-one_out="$(CPPLET_TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/tree_interp/target_exit_refusal.in 2>&1)"
+one_out="$(CPPLET_TARGET=i686-linux-gnu tests/run-one.sh ${FIXTURES}/tree_interp/target_rejected.in 2>&1)"
 xcheck "run-one.sh: an .exit override under its target" "${one_out}" \
-       "PASS ${FIXTURES}/tree_interp/target_exit_refusal.in  [i386-unknown-linux-gnu override]"
+       "PASS ${FIXTURES}/tree_interp/target_rejected.in  [i386-unknown-linux-gnu override]"
 one_out="$(tests/run-one.sh ${FIXTURES}/preprocessor/stale_override.in 2>&1)"
 xcheck "run-one.sh: a stale override FAILs" "${one_out}" \
        "FAIL ${FIXTURES}/preprocessor/stale_override.in"
@@ -497,11 +498,13 @@ cp ${FIXTURES}/preprocessor/target_override.in ${FIXTURES}/preprocessor/target_o
    "${bless_dir}/preprocessor/"
 cp ${FIXTURES}/parser/empty_suffix.in "${bless_dir}/parser/same.in"
 cp ${FIXTURES}/parser/empty_suffix.expected "${bless_dir}/parser/same.expected"
-cp ${FIXTURES}/tree_interp/ok.in "${bless_dir}/tree_interp/"
+# The i386-rejected fixture WITHOUT its overrides: blessing it for i386
+# must be refused (N3), the default run entering main and this one not.
+cp ${FIXTURES}/tree_interp/target_rejected.in "${bless_dir}/tree_interp/rejected.in"
 ov="${bless_dir}/preprocessor/target_override.i386-unknown-linux-gnu.expected"
 for runner in bash cpplet-test; do
     [[ "${runner}" == cpplet-test && ! -x ./cpplet-test ]] && continue
-    rm -f "${ov}" "${bless_dir}"/parser/same.i386-* "${bless_dir}"/tree_interp/ok.i386-*
+    rm -f "${ov}" "${bless_dir}"/parser/same.i386-* "${bless_dir}"/tree_interp/rejected.i386-*
     bless() {
         if [[ "${runner}" == bash ]]; then
             CPPLET_TARGET=i686-linux-gnu tests/run-one.sh "$1" --bless 2>&1
@@ -534,16 +537,16 @@ for runner in bash cpplet-test; do
         xcheck "${runner}: an override now equal to the default is removed" "${out}" \
                "(matches the default)"
     fi
-    out="$(bless "${bless_dir}/tree_interp/ok.in")"
+    out="$(bless "${bless_dir}/tree_interp/rejected.in")"
     rc=$?
-    if [[ ${rc} -ne 2 ]] || compgen -G "${bless_dir}/tree_interp/ok.i386-*" > /dev/null; then
-        echo "FAIL [${runner} bless] the executor's refusal is never blessed (exit ${rc})"
+    if [[ ${rc} -ne 2 ]] || compgen -G "${bless_dir}/tree_interp/rejected.i386-*" > /dev/null; then
+        echo "FAIL [${runner} bless] a target run that executed nothing is never blessed (exit ${rc})"
         failures=$((failures + 1))
     else
-        xcheck "${runner}: the executor's refusal is never blessed" "${out}" \
+        xcheck "${runner}: a target run that executed nothing is never blessed" "${out}" \
                "refusing to bless for i386-unknown-linux-gnu"
         xcheck "${runner}: the refusal names its reason" "${out}" \
-               "the driver refuses to execute for this target"
+               "the default run enters main and this run did not"
     fi
     # A malformed DEFAULT .exit leaves a per-target bless nothing to
     # compare with: refused, nothing written or removed.

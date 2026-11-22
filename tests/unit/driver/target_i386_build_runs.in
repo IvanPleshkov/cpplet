@@ -1,0 +1,2 @@
+// #2300 T7e stage 4 — `cpplet build` without a dump mode builds and runs
+// the project for i386 (the fixture's own output and exit status).

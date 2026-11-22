@@ -40,7 +40,8 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
                                      target does not touch a default run
   driver/no_target.in              PASS  — a driver test's `.args` is its
                                      whole invocation: no target flag (under
-                                     i386 its `--execute` would be refused)
+                                     i386 its `sizeof(long)` exit would read
+                                     4, not the pinned 8)
   preprocessor/stale_override.in   FAIL  — an override identical to the
                                      default golden is stale, on every run
   tree_interp/stale_exit_override.in FAIL — the same for an `.exit` (0, as
@@ -51,14 +52,15 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
                                      target duplicates the default golden
   driver/override_on_driver.in     FAIL  — a kind that takes no target can
                                      carry no override
-  tree_interp/target_exit_refusal.in PASS — its i386 `.exit` (2) and
-                                     `.expected` overrides are the driver's
-                                     refusal to execute: under i386 both
-                                     decide it. FLIPS when i386 `--execute`
-                                     opens: the overrides then pin a refusal
-                                     that no longer happens, so they are
-                                     WRONG (the i386 run FAILs against them)
-                                     — delete them then, do not re-bless
+  tree_interp/target_rejected.in   PASS  — a `static_assert` that fails on
+                                     ILP32: the default run executes it,
+                                     and under i386 its `.exit` (1) and
+                                     `.expected` (the diagnostic) overrides
+                                     decide it. A copy WITHOUT the overrides
+                                     is blessed for i386 in a scratch tree
+                                     and the bless must be REFUSED in both
+                                     runners: the default run enters main,
+                                     the i386 run does not (N3)
   build/no_target.in               PASS  — a build test gets no target flag
   build/override_on_build.in       FAIL  — nor any override
   rule_probe/override_on_probe.in  FAIL  — nor does a rule_probe test
@@ -108,15 +110,16 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
                                      the test is skipped)
   std/hdr/                         — run-std.sh's fixtures (STD_DIR), not
                                      part of the unit tree:
-    target_refusal.in  PASS  — the refusal-override shape for std
+    target_rejected.in PASS  — the rejected-for-i386 override shape for std
     exit_decimal.in    PASS  — `042` is 42 (kills an `exit_value_of` -> `cat`)
     target_skip.in     PASS  — and SKIPs under i386 (its per-target skip)
     stale_override.in  FAIL  — a stale i386 `.exit` override
     bad_exit.in        FAIL  — a malformed `.exit` (`+42`)
 
 The self-test also builds two scratch trees: a stray test beside test
-directories (every runner FAILs the run) and a per-target bless whose
-default `.exit` is malformed (refused). It runs with the OLD `TARGET`
+directories (every runner FAILs the run) and a per-target bless tree (an
+i386-rejected program and a default `.exit` that is malformed: both
+refused). It runs with the OLD `TARGET`
 variable set, which every runner must ignore.
 
 run-one.sh is pointed at single fixtures above (a stale override, a parked

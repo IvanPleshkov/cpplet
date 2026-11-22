@@ -1,2 +1,0 @@
-// #2300 T7e — `--program --execute` stays refused for i386 as well.
-int main() { return 0; }

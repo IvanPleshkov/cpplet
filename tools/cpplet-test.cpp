@@ -332,11 +332,6 @@ std::string dotted_name_problem(const TestSpec& spec) {
 // `exit_value_of`. Anything else (empty, `4 2`, `+42`, `42 # why`, `256`,
 // a NUL byte, a non-ASCII space or digit) is -1, and `override_problems`
 // FAILs the test before it is graded.
-// The words cpplet's driver prints when it refuses to execute for a target
-// (src/driver/run.cpp `compilation_supports`); tests/lib/target.sh's
-// TARGET_EXECUTE_REFUSAL is the same string.
-constexpr const char* kExecuteRefusal = "the executor does not run a program for it yet";
-
 int parse_exit(const std::string& text) {
     auto ws = [](char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v'
@@ -1355,10 +1350,11 @@ int main(int argc, char** argv) {
                       << '\n';
             return 0;
         }
-        // N3 — a per-target bless must not enshrine the executor's
-        // refusal: a behavioural run for the target that did not execute
-        // (or printed the `compilation_supports` refusal) while the default
-        // run does execute would bless a PASS with no "ran" claim.
+        // N3 — a per-target bless must not enshrine a run that executed
+        // nothing: a behavioural run for the target that did not enter
+        // main while the default run does would bless a PASS with no
+        // "ran" claim (a target-only rejection, a static initializer that
+        // traps for this target only).
         if (do_bless && !g_target.empty() && spec.takes_target && !spec.is_dump) {
             // An override is written or removed against the DEFAULT exit
             // code; a malformed one leaves nothing to compare with.
@@ -1374,13 +1370,6 @@ int main(int argc, char** argv) {
             // Executed = main was ENTERED (`program_entered_main`, the
             // rule run-one.sh reads as `[enter-main]`).
             auto entered = [](const RunResult& r) { return program_entered_main(r); };
-            if (tr.output.find(kExecuteRefusal) != std::string::npos) {
-                std::cerr << "cpplet-test: refusing to bless for " << g_target
-                          << " — the driver refuses to execute for this target (\""
-                          << kExecuteRefusal << "\"): an override would pin the"
-                             " refusal.\n";
-                return 2;
-            }
             if (!entered(tr)) {
                 const std::string saved = g_target;
                 g_target.clear();

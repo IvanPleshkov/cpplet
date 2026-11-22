@@ -1,0 +1,4 @@
+// #2300 T7e stage 4 — the alias `i686-linux-gnu` selects the i386
+// description for `--execute` too (44 = sizeof(long) + 10 * sizeof(void*)
+// on ILP32; the default target reads 88).
+int main() { return sizeof(long) + 10 * sizeof(void*); }

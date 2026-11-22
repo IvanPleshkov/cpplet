@@ -1,0 +1,6 @@
+// run-std.sh / cpplet-test fixture (STD_DIR): the i386 overrides are
+// cpplet's rejection of this program for i386 (the static_assert fails on
+// ILP32) — they pin that the target reaches std tests and that the
+// overrides decide one.
+static_assert(sizeof(void*) == 8, "harness fixture: rejected on ILP32");
+int main() { return 0; }

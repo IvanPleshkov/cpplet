@@ -2,8 +2,7 @@
 # target-corpus-cpplet.sh [file…]   (#2300 T4, docs/design/target-abi.md §7)
 #
 # The target corpus's THIRD leg: cpplet itself, for every non-default
-# triple, in every mode the driver accepts for it (src/driver/run.cpp
-# `compilation_supports`). The corpus (default:
+# triple, in every mode the driver runs. The corpus (default:
 # tests/unit/tree_interp/target_t*.in) carries its expectations for both
 # triples as static_asserts under `#if defined(__x86_64__)` / `__i386__`;
 # the unit suite runs it on x86_64 and tools/target-corpus-oracle.sh
@@ -17,9 +16,13 @@
 # every one. --dump-tree-ir is the mode that evaluates every static_assert
 # (the IR checks them), so it is where an i386 expectation is held to
 # cpplet's answer; the earlier modes are its prefixes and must run clean.
-# It also asserts that the modes still REFUSED are refused (exit 2):
-# --execute (the executor holds host cells and carriers until T5 / T7) and
-# the no-mode stub.
+# Since T7e stage 4 the driver refuses no mode for a known target, so each
+# file is also run with --execute for the triple and held to its exit
+# status and output exactly as the unit suite holds it — the per-target
+# `.<triple>.exit` / `.<triple>.expected` override where one exists, the
+# default `.exit` / `.expected` otherwise (absent ≡ 0 / no output) — and
+# the no-mode stub must answer for the triple as for the default (exit 1,
+# "pipeline incomplete"), never with a target refusal.
 #
 # A `_diagnosed` corpus file pins a construct cpplet REFUSES (a GNU layout
 # attribute, `#pragma pack`, an ill-formed `offsetof`): it must exit with
@@ -41,8 +44,7 @@
 # Env: CPPLET (default ./cpplet), TRIPLES (default: every canonical triple
 # of the registry but the default one, read from the driver — today
 # i386-unknown-linux-gnu).
-# Exit: 0 every file passes every accepted mode and every refusal holds;
-# 1 otherwise.
+# Exit: 0 every file passes every mode; 1 otherwise.
 set -u
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 cpplet=${CPPLET:-./cpplet}
@@ -83,16 +85,28 @@ pass=0
 skipped=0
 diagnosed=0
 
-# The cpplet flags of a test's .args file (the lines before a bare `--`).
+# The cpplet flags of a test's .args file (the lines before a bare `--`)
+# in `args`; the guest tail (`--` and after) in `tail_args`.
 read_args() {
     args=()
+    tail_args=()
     local a=${1%.in}.args
     [ -f "$a" ] || return 0
-    local l
+    local l in_tail=0
     while IFS= read -r l || [ -n "$l" ]; do
-        [ "$l" = "--" ] && break
-        [ -n "$l" ] && args+=("$l")
+        [ "$l" = "--" ] && in_tail=1
+        [ -n "$l" ] || continue
+        if [ $in_tail -eq 1 ]; then tail_args+=("$l"); else args+=("$l"); fi
     done <"$a"
+}
+
+# The file a test is graded by for a triple: its per-target override, or
+# the default one (printed empty when neither exists).
+graded_file() {
+    local base=${1%.in} triple=$2 ext=$3
+    if [ -f "$base.$triple.$ext" ]; then echo "$base.$triple.$ext"
+    elif [ -f "$base.$ext" ]; then echo "$base.$ext"
+    fi
 }
 
 # Every assertion parsed (#2337) — on the default triple too (once, even
@@ -133,19 +147,13 @@ for triple in $count_triples; do
 done
 
 for triple in $triples; do
-    # The refusals: a mode the target is not ready for must stay loud.
+    # No mode: the phases-1-3 stub, as for the default target — no refusal.
     probe=$1
-    "$cpplet" --target="$triple" --execute "$probe" >"$tmp/out" 2>&1
-    rc=$?
-    if [ $rc -ne 2 ] || ! grep -q "target $triple is accepted only with" "$tmp/out"; then
-        echo "  FAIL $triple --execute: expected the driver's refusal (exit 2), got exit $rc"
-        head -3 "$tmp/out" | sed 's/^/      /'
-        status=1
-    fi
     "$cpplet" --target="$triple" "$probe" >"$tmp/out" 2>&1
     rc=$?
-    if [ $rc -ne 2 ]; then
-        echo "  FAIL $triple (no mode): expected the driver's refusal (exit 2), got exit $rc"
+    if [ $rc -ne 1 ] || ! grep -q "pipeline incomplete" "$tmp/out"; then
+        echo "  FAIL $triple (no mode): expected the stub (exit 1, \"pipeline incomplete\"), got exit $rc"
+        head -3 "$tmp/out" | sed 's/^/      /'
         status=1
     fi
     for file in "$@"; do
@@ -188,6 +196,25 @@ for triple in $triples; do
                 pass=$((pass + 1))
             fi
         done
+        # --execute, graded like the unit suite grades it for this triple.
+        want=0
+        exitf=$(graded_file "$file" "$triple" exit)
+        [ -n "$exitf" ] && want=$(tr -d ' \t\r\n' <"$exitf")
+        expf=$(graded_file "$file" "$triple" expected)
+        "$cpplet" --target="$triple" --execute "${args[@]}" "$file" "${tail_args[@]}" \
+            >"$tmp/out" 2>&1
+        rc=$?
+        if [ -n "$expf" ]; then cp "$expf" "$tmp/want"; else : >"$tmp/want"; fi
+        if [ "$rc" != "$((10#$want))" ] || ! diff -q "$tmp/want" "$tmp/out" >/dev/null; then
+            failed=1
+            if [ ! -f "$skip" ]; then
+                echo "  FAIL $base $triple --execute: exit $rc (want $((10#$want))) or output differs from ${expf:-no output}"
+                grep -v '^$' "$tmp/out" | head -6 | sed 's/^/      /'
+                status=1
+            fi
+        else
+            pass=$((pass + 1))
+        fi
         if [ -f "$skip" ]; then
             if [ $failed -eq 0 ]; then
                 echo "  FAIL $base $triple — STALE skip ($(head -1 "$skip" | cut -c1-60)…): every mode passes now"
@@ -199,5 +226,5 @@ for triple in $triples; do
         fi
     done
 done
-[ $status -eq 0 ] && echo "  ok — $pass runs of $# corpus files × ${#modes[@]} modes, $diagnosed diagnosed as pinned, $skipped skipped, refusals hold, $asserts static_asserts parsed"
+[ $status -eq 0 ] && echo "  ok — $pass runs of $# corpus files × $(( ${#modes[@]} + 1 )) modes (--execute graded), $diagnosed diagnosed as pinned, $skipped skipped, the no-mode stub holds, $asserts static_asserts parsed"
 exit $status

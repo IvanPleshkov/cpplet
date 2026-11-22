@@ -1,5 +1,0 @@
-// #2300 T7e — `--execute` stays refused for i386 until the unit corpus
-// runs green under it (src/driver/run.cpp `compilation_supports`); the
-// canonical spelling (target_non_default_refused pins an alias). The
-// harness (`CPPLET_TARGET=` / `--target=`) runs the dump kinds meanwhile.
-int main() { return 0; }

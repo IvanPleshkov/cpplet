@@ -1,0 +1,9 @@
+// The i386 `.exit` (1) and `.expected` overrides are cpplet's REJECTION of
+// this program for i386 (the static_assert below fails on ILP32): they pin
+// that both override files decide a BEHAVIOURAL test under its target.
+// The default target runs it (exit 0). The self-test also blesses a copy
+// WITHOUT the overrides for i386 and must see the bless refused: the
+// default run enters main and the i386 run does not, so an override would
+// pin a run that executed nothing (N3).
+static_assert(sizeof(void*) == 8, "harness fixture: rejected on ILP32");
+int main() { return 0; }

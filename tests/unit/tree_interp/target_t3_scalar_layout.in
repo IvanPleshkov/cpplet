@@ -5,9 +5,9 @@
 // the IR sized an integer by `(bits + 7) / 8` and aligned every scalar to
 // its own size, a pointer and a vptr at a spelled 8 — LP64 facts. The
 // i386 expectations (4-byte pointers and `long`, `long long` and `double`
-// aligned to 4, a 12-byte `long double`) are checked by the oracles only
-// until cpplet can compile for i386 (the `compilation_supports` gate,
-// design §7). Every expectation is a `static_assert` the oracles check
+// aligned to 4, a 12-byte `long double`) are checked by the oracles and,
+// since T7e stage 4, by cpplet itself running this file for i386
+// (design §7). Every expectation is a `static_assert` the oracles check
 // for both triples AND a run-time check cpplet's IR answers on x86_64
 // (`sizeof` in an expression folds in the lowering). Compiled by clang++
 // and g++ for both triples (tools/target-corpus-oracle.sh). Returns 42;

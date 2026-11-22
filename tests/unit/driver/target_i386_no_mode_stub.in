@@ -1,0 +1,4 @@
+// #2300 T7e stage 4 — with no mode, i386 takes the same phases-1-3 stub
+// as the default target ("pipeline incomplete", exit 1); before stage 4
+// the driver refused the target there (exit 2).
+int main() { return 0; }

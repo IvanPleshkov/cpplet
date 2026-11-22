@@ -1,4 +1,0 @@
-// run-std.sh / cpplet-test fixture (STD_DIR): the i386 overrides are the
-// driver's refusal — they pin that the target reaches std tests. FLIPS when
-// i386 `--execute` opens.
-int main() { return 0; }

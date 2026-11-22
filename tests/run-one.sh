@@ -243,9 +243,8 @@ if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
     # Per-target bless: write an override only where the run differs from
     # the default golden / exit — an identical one is stale by definition.
     # N3: never turn a target run that executed nothing into an override
-    # when the default run does execute — above all the driver's refusal
-    # to execute for this target (the test would then PASS without
-    # running anything). The same rule as cpplet-test's: both read the
+    # when the default run does execute — a rejection or a trap for this
+    # target only (the test would then PASS without running anything). The same rule as cpplet-test's: both read the
     # interpreter's `entered_main` latch — cpplet-test in memory, this
     # runner as the `[enter-main]` line it prints under CPPLET_TRACE_CALLS
     # (stderr, a re-run that grades nothing; `run_entered_main`).
@@ -257,12 +256,6 @@ if [[ "${mode}" == "bless" && "${expected}" != "${default_expected}" ]]; then
         exit 2
     fi
     if [[ ${is_dump} -eq 0 ]]; then
-        refusal=0
-        grep -qF -- "${TARGET_EXECUTE_REFUSAL}" "${actual_file}" && refusal=1
-        if [[ ${refusal} -eq 1 ]]; then
-            echo "run-one: refusing to bless for ${TARGET_CANON} — the driver refuses to execute for this target (\"${TARGET_EXECUTE_REFUSAL}\"): an override would pin the refusal." >&2
-            exit 2
-        fi
         if ! run_entered_main "${cmd[@]}"; then
             def_cmd=()
             for w in "${cmd[@]}"; do [[ "${w}" == "--target=${TARGET_CANON}" ]] || def_cmd+=("${w}"); done
