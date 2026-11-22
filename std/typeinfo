@@ -36,10 +36,10 @@ public:
     // https://en.cppreference.com/w/cpp/types/type_info/hash_code
     // FNV-1a over the name: equal for one type, stable within a run.
     size_t hash_code() const noexcept {
-        size_t h = __fnv1a_basis;
+        size_t h = static_cast<size_t>(2166136261u);
         for (const char* p = __name; *p; ++p) {
             h ^= static_cast<unsigned char>(*p);
-            h *= __fnv1a_prime;
+            h *= static_cast<size_t>(16777619u);
         }
         return h;
     }

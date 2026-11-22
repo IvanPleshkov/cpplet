@@ -315,50 +315,50 @@ using wstring_view = basic_string_view<wchar_t>;
 template<class T> struct hash;
 template<> struct hash<string_view> {
     size_t operator()(string_view s) const noexcept {
-        size_t h = __fnv1a_basis;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
-            h *= __fnv1a_prime;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<u8string_view> {
     size_t operator()(u8string_view s) const noexcept {
-        size_t h = __fnv1a_basis;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
-            h *= __fnv1a_prime;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<u16string_view> {
     size_t operator()(u16string_view s) const noexcept {
-        size_t h = __fnv1a_basis;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(s[i]);
-            h *= __fnv1a_prime;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<u32string_view> {
     size_t operator()(u32string_view s) const noexcept {
-        size_t h = __fnv1a_basis;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(s[i]);
-            h *= __fnv1a_prime;
+            h *= __fnv1a::prime;
         }
         return h;
     }
 };
 template<> struct hash<wstring_view> {
     size_t operator()(wstring_view s) const noexcept {
-        size_t h = __fnv1a_basis;
+        size_t h = __fnv1a::basis;
         for (size_t i = 0; i < s.size(); ++i) {
             h ^= static_cast<size_t>(s[i]);
-            h *= __fnv1a_prime;
+            h *= __fnv1a::prime;
         }
         return h;
     }
