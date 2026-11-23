@@ -2045,3 +2045,111 @@ on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
   range-for over a member array with a named bound, reached through a
   reference, does not lower (#2570 — the execute rung caught it in
   `set_libm`, which spells the loop with an index until it is fixed).
+
+**S3 as landed: one soft engine for significands up to 126 bits.**
+Binary128 is computed by the same engine as x87, binary16 and bfloat16.
+Nothing in the executor uses it yet: binary128's register form,
+`--execute` of `long double` on aarch64 and the literal payload are S4.
+
+- *The value types.*
+  - `SoftFloat` is `{Wide sig; u16 se; format}` (24 bytes), the stored
+    significand up to 126 bits; `soft_supports` admits p ≤ 126.
+  - The executor's register payload stays 16 bytes (`sizeof(Value) <=
+    24`): `SoftReg` (`u64 sig`, `se`, format) for p ≤ 64, converted by
+    `soft_reg` / `soft_of_reg`. A binary128 value has no register form
+    yet, and `soft_reg` throws on one (`sig.hi != 0`) rather than
+    truncate: S4 adds it.
+  - `SoftUnpacked.sig` is a `Wide` normalised at bit 127 (a NaN's quiet
+    bit is 126). `soft_ieee_wide` / `soft_from_ieee_wide` are the
+    128-bit interchange encodings, and the u64 `soft_ieee_bits` /
+    `soft_from_ieee_bits` wrap them.
+- *One engine, chosen by callgrind.* The kernels of p ≤ 64 keep their
+  64-bit arithmetic on `sig.hi`. p > 64 goes through the XF evaluator:
+  `soft_wide_arith` adds and multiplies exactly, divides with a sticky
+  bit, and rounds once with `soft_round_pack`. A template over the
+  significand width would be a second engine to keep bit-exact, so it
+  was rejected.
+  - Measured with callgrind on a `cpplet --execute` of x87 arithmetic,
+    conversions and <cmath> (3000 loop iterations of `+ - * /` and 119
+    of sqrt / floor / fmod / exp / log), against 24ab63e0: the whole run
+    is 901.20M Ir against the base's 902.39M; `soft_bin_op` (inclusive) is 18.87M against 18.63M (+1.3%);
+    `soft_math` is 43.22M against 43.19M.
+  - The first version was +13.8% on `soft_bin_op`, because
+    `soft_unpack` stopped being inlined once it carried the 128-bit
+    path. `soft_unpack` now keeps a 64-bit body for p ≤ 64 and calls
+    `soft_unpack_wide` only for binary128.
+- *The XF transcendental bound.* XF carries 256 bits. Before anything
+  changed there, its error was measured against mpmath at 2^-236 to
+  2^-255 relative: 120 guard bits over binary128's 113, so XF was not
+  widened.
+- *lgamma near its zeros.* q128 lgamma was 6551 ulp off one ulp below 1
+  (and 1781 at -2.457…, 3275 near 2).
+  - Cause: near a zero the result is as small as binary128's spacing
+    there (2^-113 next to 1), so its absolute error must be below about
+    2^-226. Stirling's series after the z ≥ 200 shift truncates at
+    2^-213.
+  - Fix: the shift now goes to z ≥ 400, where the first omitted term is
+    below 2^-244. What remains is the evaluator's own error, about
+    2^-240 after `stirling(x + n) − log prod` cancels two values near
+    2400.
+  - A cancellation-free form around 1 and 2 was also tried. It gave the
+    same result on every hard argument, so it was dropped as code
+    without effect.
+  - The softmath oracle now dumps lgamma's hard arguments, four ulps
+    around 1, 2 and the fourteen negative zeros down to -9, in every
+    format. q128 lgamma is 0.491 ulp at worst. A mutant at z ≥ 200 fails
+    with 1781 ulp.
+- *`__float128`'s NaN rules, measured* (target::NanRules for IEEEQuad on
+  x86):
+  - Arithmetic is libgcc soft-fp: x86's `_FP_CHOOSENAN` follows the x87
+    unit (a quiet NaN beats a signalling one; of two of a kind, the
+    larger significand), so `propagation` is `X87`.
+  - The <cmath> facts are glibc's *f128 functions: the C library's for
+    the format, and the same ldbl-128 code as aarch64's `long double`.
+    - fma is `x * y + z` (`ProductFirst`); `inf * 0` with a signalling
+      addend gives the default NaN, as glibc's x87 `fmal` does, so the
+      `libm_x87` test there is gone.
+    - fmin / fmax: a signalling operand gives `x + y`, two quiet NaNs
+      give the first (`LibmTwoNan::SignalingArithmeticElseFirst`, glibc's
+      generic template), and the first of two equal operands.
+    - fmod, remainder, remquo, nextafter, fdim and the eight C23
+      fmaximum / fminimum keep binary32's entries, now measured.
+  - Unmeasured, said so at the entry: nexttoward's entry, the
+    `quiets_args` flags and the log domain-error facts.
+- *The oracles.*
+  - tools/quad-oracle.sh, run by tools/target-oracle.sh (loud NOT
+    CHECKED on a host without `__float128` + libquadmath + glibc
+    `_Float128`; a FAILURE under CI). Every mode is bit for bit (string
+    for string):
+    - arith: `+ − × ÷` and the comparison over every class;
+    - conv: to and from binary64 / binary32 / x87 / 64- and 128-bit
+      integers;
+    - math: the exact <cmath> operations, the eight C23 ones, and atan2
+      / pow / hypot / sqrt of a NaN or an infinity, against glibc's
+      *f128;
+    - text: strtoflt128 / quadmath_snprintf against soft_parse /
+      soft_format.
+  - libquadmath (GCC's own *q library) is compared in math mode too. It
+    differs from glibc in exactly two ways, each checked as an exact
+    transform of glibc's result and counted: `sqrtq` returns a
+    signalling NaN unquieted, and `hypotq` returns a NaN without its
+    sign. Any other difference FAILS. The first version accepted "any
+    NaN for a NaN, any zero for equal zeros" against libquadmath: 5137
+    results checked that loosely, three rule errors hidden among them.
+  - tools/softmath-oracle.sh builds with `-std=gnu++23`. Its q128 leg
+    (the host's `std::float128_t`, glibc's *f128) runs in both the glibc
+    and mpmath passes, and a host compiler without it is loud (a
+    FAILURE under CI).
+  - Mutants, each failing its oracle:
+    - binary128 fma in binary32's FMA3 order;
+    - fmin / fmax as "first NaN";
+    - an engine `sqrt` that keeps a signalling NaN (libquadmath's
+      choice; it must still fail against glibc);
+    - `inf * 0 + sNaN` keeping the addend;
+    - Stirling at z ≥ 200;
+    - the quad oracle without its toolchain under CI.
+- *Self-interpretation.* No closure in a template (#2568). The execute
+  rung passes in 1073 s (S2: 1058 s). The ladder against 24ab63e0:
+  rc 0 on both,
+  `concrete` 1 = 1, and `tools/ladder-judge.py` finds no function gaining a
+  concrete Placeholder, no new site and no new body-less call.
