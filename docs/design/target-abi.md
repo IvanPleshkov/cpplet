@@ -2084,70 +2084,140 @@ Nothing in the executor uses it yet: binary128's register form,
   widened.
 - *lgamma near its zeros.* q128 lgamma was 6551 ulp off one ulp below 1
   (and 1781 at -2.457…, 3275 near 2).
-  - Cause: near a zero the result is as small as binary128's spacing
-    there (2^-113 next to 1), so its absolute error must be below about
-    2^-226. Stirling's series after the z ≥ 200 shift truncates at
-    2^-213.
-  - Fix: the shift now goes to z ≥ 400, where the first omitted term is
-    below 2^-244. What remains is the evaluator's own error, about
-    2^-240 after `stirling(x + n) − log prod` cancels two values near
-    2400.
+  - Cause: near a zero the result is as small as the format's spacing
+    there (about 2^-p one ulp from 1), so its absolute error must be
+    below about 2^(-2p): 2^-226 for binary128. Stirling's series after
+    the z ≥ 200 shift truncates at 2^-213.
+  - Fix, per format (`gamma_shift_limit`): binary128 shifts to z ≥ 400,
+    where the first omitted term is below 2^-244 and what remains is the
+    evaluator's own error (about 2^-240 after `stirling(x + n) − log
+    prod` cancels two values near 2400). p ≤ 64 keeps z ≥ 200. Its bound
+    is about 2^-128, met with some 85 bits to spare, and the review
+    measured the doubled shift loop at ~20% on small x87 / binary64
+    arguments. An A/B of every x87 / binary64 / binary32 lgamma and
+    tgamma in the softmath dump (12308 results, hard arguments included)
+    is bit-identical to 24ab63e0.
   - A cancellation-free form around 1 and 2 was also tried. It gave the
     same result on every hard argument, so it was dropped as code
     without effect.
-  - The softmath oracle now dumps lgamma's hard arguments, four ulps
-    around 1, 2 and the fourteen negative zeros down to -9, in every
-    format. q128 lgamma is 0.491 ulp at worst. A mutant at z ≥ 200 fails
-    with 1781 ulp.
+  - The softmath oracle dumps lgamma's hard arguments, four ulps around
+    1, 2 and the fourteen negative zeros down to -9, in every format.
+    q128 lgamma is 0.491 ulp at worst; z ≥ 200 for binary128 fails with
+    1781 ulp. (The review also checked 50 more zeros down to -34: every
+    format ≤ 0.4997 ulp.)
 - *`__float128`'s NaN rules, measured* (target::NanRules for IEEEQuad on
-  x86):
-  - Arithmetic is libgcc soft-fp: x86's `_FP_CHOOSENAN` follows the x87
-    unit (a quiet NaN beats a signalling one; of two of a kind, the
-    larger significand), so `propagation` is `X87`.
+  x86), bit for bit — sign, quietness and payload — against libgcc and
+  glibc's *f128:
+  - `propagation` is libgcc soft-fp's x86 `_FP_CHOOSENAN`
+    (`NanPropagation::SoftFp`): a quiet NaN beats a signalling one; of
+    two of a kind, the larger significand; of two EQUAL significands, the
+    operation decides — `+` and `*` the first, `-` and `/` the second.
+    The x87 unit takes the positive one there. The first S3 version said
+    `X87`: random 111-bit payloads never tie, so the oracle could not
+    tell them apart (review of S3).
   - The <cmath> facts are glibc's *f128 functions: the C library's for
     the format, and the same ldbl-128 code as aarch64's `long double`.
-    - fma is `x * y + z` (`ProductFirst`); `inf * 0` with a signalling
-      addend gives the default NaN, as glibc's x87 `fmal` does, so the
-      `libm_x87` test there is gone.
+    - fma is soft-fp's FP_FMA (`FmaNanOrder::SoftFp`): the product's NaN
+      (two NaN factors chosen by `*`, one quieted, an invalid `inf * 0`
+      the default NaN) meets a NaN addend by `+`. This was fitted to all
+      729 combinations of {2, ±qNaN, ±sNaN} and then checked by the
+      oracles. x87 `fmal` keeps `ProductFirst`, where `inf * 0` lets a
+      quiet NaN addend through.
     - fmin / fmax: a signalling operand gives `x + y`, two quiet NaNs
       give the first (`LibmTwoNan::SignalingArithmeticElseFirst`, glibc's
       generic template), and the first of two equal operands.
-    - fmod, remainder, remquo, nextafter, fdim and the eight C23
-      fmaximum / fminimum keep binary32's entries, now measured.
-  - Unmeasured, said so at the entry: nexttoward's entry, the
-    `quiets_args` flags and the log domain-error facts.
+    - nextafter is `x + y` (`Arithmetic`; binary32's is `y + x`, which
+      chooses the same NaN except between two of equal payload), fdim
+      `x − y`, atan2 `y + x`, and fmod / remainder / remquo `(x * y) /
+      (x * y)`.
+    - Every domain error's NaN is GENERATED (the default NaN, negative on
+      x86): log, log2, log10, asin / acos, acosh, atanh, sin / cos / tan
+      of an infinity, tgamma of a negative integer or -inf, pow, fmod,
+      remainder, sqrt. The first S3 version borrowed binary32's positive
+      `NAN` constant for asin / acos, tgamma and log10 (review of S3).
+      These are now the facts `libm_asin_acos_nan_generated` and
+      `libm_tgamma_nan_generated` (with the log pair) for every format
+      of every target; glibc's binary32 / binary64 / x87 code returns the
+      constant.
+    - log1p of a NaN returns it without its sign
+      (`libm_log1p_nan_unsigned`).
+  - Unmeasured, said so at the entry: nexttoward's entry (its x is
+    binary32 / binary64) and the `quiets_args` flags (no x87 path
+    reaches the format).
+  - llrint / llround whose correctly rounded value does not fit `long
+    long` (a NaN, an infinity, |round(x)| > 2^63) are C-unspecified.
+    glibc's binary128 code saturates by sign, except that a value which
+    only ROUNDS past 2^63 wraps to LLONG_MIN; x87's indefinite is always
+    LLONG_MIN. That is T6 S5's per-target fact. Every result that fits
+    is compared, LLONG_MIN and LLONG_MAX included.
+- *x87 pseudo-denormal → binary128, an S4 decision.* An x87 encoding with
+  exponent 0 and the J bit set reads, in the engine, as the x87 unit
+  reads it: J counts, the value 2^-16382 × 1.f. libgcc's `__extendxftf2`
+  ignores J and gives a different binary128. The code is unchanged in
+  S3: no executor path converts x87 to binary128 yet. S4, which adds that
+  path, decides whether the conversion follows the unit or GCC's
+  runtime. The quad oracle's conv mode generates only valid x87
+  encodings, and says why.
 - *The oracles.*
   - tools/quad-oracle.sh, run by tools/target-oracle.sh (loud NOT
     CHECKED on a host without `__float128` + libquadmath + glibc
     `_Float128`; a FAILURE under CI). Every mode is bit for bit (string
-    for string):
-    - arith: `+ − × ÷` and the comparison over every class;
-    - conv: to and from binary64 / binary32 / x87 / 64- and 128-bit
-      integers;
-    - math: the exact <cmath> operations, the eight C23 ones, and atan2
-      / pow / hypot / sqrt of a NaN or an infinity, against glibc's
-      *f128;
+    for string), with no allowance:
+    - arith: `+ − × ÷` and the comparison over every class, equal-payload
+      NaN twins included, plus targeted cases: exponent differences 0 to
+      261 (every alignment, past the significand and its guard bits),
+      operands near the subnormal range, products and quotients whose
+      result sits at the subnormal and overflow boundaries, exact
+      quotients, and sqrt of the same operands against glibc.
+    - conv: to binary64 / binary32 / x87 with every bit (NaNs' sign,
+      quietness and payload included — the first version skipped NaNs
+      for binary32 and x87 and accepted a quiet-bit difference for
+      binary64); from binary32, binary64 and every valid x87 encoding,
+      NaNs included; from 64- and 128-bit integers of both signednesses;
+      and to 128-bit integers of both signednesses against the exact
+      truncation computed from the encoding, refusals included (NaN,
+      infinity, out of range), with the 64-bit results checked against
+      the host where they fit. The first version only checked to_i128
+      for |x| < 10^38.
+    - math: the exact <cmath> operations, the eight C23 ones, and atan2 /
+      pow / hypot / sqrt of a NaN or an infinity, against glibc's *f128,
+      with equal-payload NaN twins; fma midpoints (x·y exactly halfway,
+      ±tiny or 0 addend) and near-cancelling sums; every domain error
+      and special operand of eighteen functions, plus pow / fmod /
+      remainder / atan2 / fma over special pairs; llrint / llround
+      around ±2^63.
     - text: strtoflt128 / quadmath_snprintf against soft_parse /
-      soft_format.
+      soft_format, plus the review's edge spellings (subnormal and
+      overflow boundaries, decimal and hexadecimal halfway points, long
+      digit strings, NaN payloads), exact decimal halfway points ((a + b)
+      / 2 of a value and its successor, printed exactly, and a unit in
+      its last digit above and below), and the printf forms of special
+      and boundary values at every precision class.
   - libquadmath (GCC's own *q library) is compared in math mode too. It
     differs from glibc in exactly two ways, each checked as an exact
     transform of glibc's result and counted: `sqrtq` returns a
     signalling NaN unquieted, and `hypotq` returns a NaN without its
-    sign. Any other difference FAILS. The first version accepted "any
-    NaN for a NaN, any zero for equal zeros" against libquadmath: 5137
-    results checked that loosely, three rule errors hidden among them.
+    sign. Any other difference FAILS.
   - tools/softmath-oracle.sh builds with `-std=gnu++23`. Its q128 leg
-    (the host's `std::float128_t`, glibc's *f128) runs in both the glibc
-    and mpmath passes, and a host compiler without it is loud (a
-    FAILURE under CI).
-  - Mutants, each failing its oracle:
-    - binary128 fma in binary32's FMA3 order;
-    - fmin / fmax as "first NaN";
-    - an engine `sqrt` that keeps a signalling NaN (libquadmath's
-      choice; it must still fail against glibc);
-    - `inf * 0 + sNaN` keeping the addend;
-    - Stirling at z ≥ 200;
-    - the quad oracle without its toolchain under CI.
+    (the host's `std::float128_t`, glibc's *f128) is bit for bit like
+    x87's, NaN sign and quietness included (the first version accepted
+    any NaN for a NaN there), in both the glibc and mpmath passes. A
+    host compiler without it is loud (a FAILURE under CI).
+    - It calls the library's fma through a volatile pointer: g++ -O2
+      swaps `std::fma`'s two factors (multiplication commutes), which
+      changes the answer for two NaN factors of equal payload — the
+      compiler's operand order, not the library's rule.
+    - Its `payload()` no longer shifts a 64-bit word by 111 bits.
+  - Mutants, each failing its oracle: the review's ten at the default
+    size — M1 (sticky dropped) 27, M2 zero sign, M3 payload bit, M4
+    ties-away, M6 high-word compare, M8 / M9 / M10 (binary32 NaN sign,
+    to_u64 off by one, x87 NaN sign — all three survived the first
+    version) — and one per new fact: asin / acos, tgamma, log10, log1p,
+    the tie rule, fma's order, nextafter. M5 (the decimal parser's
+    quotient p + 4 -> p + 1 bits) survives and is EQUIVALENT: the
+    quotient keeps nb or nb + 1 bits above an exact sticky remainder, and
+    correct rounding needs p + 1; nb = p fails 32907 cases, 9824 of them
+    on text mode's exact decimal halfway points.
 - *Self-interpretation.* No closure in a template (#2568). The execute
   rung passes in 1073 s (S2: 1058 s). The ladder against 24ab63e0:
   rc 0 on both,
