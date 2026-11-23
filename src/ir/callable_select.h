@@ -421,6 +421,20 @@ struct BindingVeto {
     }
 };
 
+// #2497 — [dcl.init.ref]/5 for an argument known to be a CONST glvalue
+// of the parameter's class (the source member of an implicit copy /
+// move constructor when that member is declared `const`,
+// [class.copy.ctor]/14: `static_cast<const C&&>(x.m)`). A reference
+// parameter binds it only when its referent is `const` — `C(C&&)` and
+// `C(C&)` refuse, `C(const C&)` / `C(const C&&)` bind. The implicitly
+// declared copy constructor's parameter is `const C&` and the move
+// constructor's `C&&` ([class.copy.ctor]/7-8). A `volatile` referent,
+// or a declaration this cannot read, answers Unknown.
+struct ConstSourceVeto final : BindingVeto {
+    BindingAnswer answer(const Function& fn, std::size_t arg_idx,
+                         std::size_t param_idx) const override;
+};
+
 // #2160 r2 — the ONE answer to "which conversion function converts an
 // object of class `cls` to the scalar type `dst`" ([over.match.conv]/1
 // + [over.match.best]/2.2), asked by the constructor scorer's UDC tier

@@ -1,0 +1,2 @@
+<unknown>:17:5: error: use of deleted assignment operator of 'H' (implicitly deleted: member 'c' is const, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:19:5: error: use of deleted assignment operator of 'S' (implicitly deleted: member 'k' is const, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))

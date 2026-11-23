@@ -1,0 +1,54 @@
+// #2497 — [class.copy.ctor]/14: the implicit move constructor
+// direct-initialises each member from `static_cast<M&&>(x.m)`; for a
+// member declared `const C` that is a `const C` xvalue, which only a
+// reference to `const C` binds. So `C(const C&)` runs (or
+// `C(const C&&)` where declared) — never `C(C&&)`, which would move out
+// of a const object. A `mutable` member is not const and IS moved.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+int copies = 0, moves = 0, cmoves = 0;
+struct C {
+    int v = 5;
+    C() = default;
+    C(const C& o) : v(o.v) { ++copies; }
+    C(C&& o) : v(o.v) { ++moves; }
+};
+struct K {
+    int v = 6;
+    K() = default;
+    K(const K& o) : v(o.v) { ++copies; }
+    K(K&& o) : v(o.v) { ++moves; }
+    K(const K&& o) : v(o.v) { ++cmoves; }
+};
+struct E {
+    int v = 7;
+    E() = default;
+    E(E& o) : v(o.v + 100) {}              // not viable for a const source
+    E(const E& o) : v(o.v) { ++copies; }
+};
+struct H { const C c; };
+struct HK { const K k; };
+struct HM { mutable C c; };
+struct HE { const E e; };
+
+int main() {
+    H a{};
+    H b = mv(a);
+    if (copies != 1) return 50;            // the const member is copied
+    if (moves != 0) return 51;
+    if (b.c.v != 5) return 52;
+    HK ka{};
+    HK kb = mv(ka);
+    if (cmoves != 1) return 53;            // `C(const C&&)` binds best
+    if (kb.k.v != 6) return 54;
+    HM ma{};
+    HM mb = mv(ma);
+    if (moves != 1) return 55;             // a mutable member is moved
+    if (mb.c.v != 5) return 56;
+    HE ea{};
+    HE eb = mv(ea);
+    if (copies != 2) return 57;            // `E(E&)` cannot bind const
+    if (eb.e.v != 7) return 58;
+    HE ec = ea;                            // the copy, too
+    if (copies != 3 || ec.e.v != 7) return 59;
+    return 42;
+}

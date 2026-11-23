@@ -1,0 +1,21 @@
+// #2497 — [class.copy.assign]/7: the implicit copy and move assignment
+// operators of a class with a `const` member are deleted — a const
+// scalar member, and a const class member whose `operator=`s are all
+// non-const member functions. The move assignment used to run
+// `C::operator=(C&&)` on the const member (silent 105; clang rejects).
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct C {
+    int v = 5;
+    C() = default;
+    C& operator=(const C& o) { v = o.v; return *this; }
+    C& operator=(C&& o) { v = o.v + 100; return *this; }
+};
+struct H { const C c; };
+struct S { const int k; };
+int main() {
+    H a{}, b{};
+    b = mv(a);
+    S x{1}, y{2};
+    y = x;
+    return b.c.v + y.k;
+}

@@ -4431,6 +4431,34 @@ bool implicit_copy_assign_is_deleted(bool user_copy_assign,
     return !user_copy_assign && (user_move_ctor || user_move_assign);
 }
 
+// #2497 — [class.copy.assign]/7.1 + /7.4: a defaulted copy / move
+// assignment operator of a class with a non-static data member of
+// `const` non-class type is deleted, and so is one whose `const` member
+// of class type `M` has no assignment operator a `const M` object can
+// call (every `operator=` is a non-const member function). The name of
+// the first such member, or empty. Base slots are never const
+// (`Field::is_const`, which also clears `mutable` members).
+std::string_view const_member_deleting_assign(const Class* c) {
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        const Field& f = c->fields[i];
+        if (!f.is_const || f.is_mutable) continue;
+        TypePtr ft = f.type;
+        while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+        if (!ft) continue;
+        if (ft->kind != TypeKind::Struct) return f.name;
+        const Class* m = ft->class_def;
+        if (!m) continue;
+        bool const_callable = false;
+        for (const Function* op : m->methods) {
+            if (op && op->name == "operator=" && op->is_const_method) {
+                const_callable = true;
+            }
+        }
+        if (!const_callable) return f.name;
+    }
+    return {};
+}
+
 }  // namespace
 
 // #1050 — the assignment leg's ONE predicate (declaration comment in
@@ -4639,6 +4667,21 @@ void Lowerer::synthesize_implicit_constructors() {
         std::vector<TypePtr> args;
         if (probe) args.push_back(probe);
         Function* f = pick_constructor(c, args);
+        return callable_select::ctor_has_runtime_body(f) ? f : nullptr;
+    };
+    // #2497 — the same pick for the copy / move of a member declared
+    // `const` (not `mutable`): [class.copy.ctor]/14 initialises it from
+    // `static_cast<const C&&>(x.m)` (move) or the const lvalue `x.m`
+    // (copy), which only a reference to `const C` binds — the implicit
+    // MOVE of a `const C` member runs `C(const C&)`, never `C(C&&)`.
+    auto pick_effective_const_src = [&](Class* c, TypePtr probe) -> Function* {
+        std::vector<TypePtr> args;
+        if (probe) args.push_back(probe);
+        const callable_select::ConstSourceVeto veto;
+        Function* f = callable_select::pick_constructor_by_types(
+            module_->target.info, c, args, /*allow_udc=*/false,
+            /*allow_explicit=*/true, /*arg_is_null=*/nullptr,
+            /*arg_brace_elems=*/nullptr, /*arg_is_const=*/nullptr, &veto);
         return callable_select::ctor_has_runtime_body(f) ? f : nullptr;
     };
 
@@ -4882,7 +4925,8 @@ void Lowerer::synthesize_implicit_constructors() {
         // std/variant:216 the moment any variant member template was
         // instantiated during body lowering.
         c->implicit_copy_assign_deleted = implicit_copy_assign_is_deleted(
-            user_copy_assign, user_move_ctor, user_move_assign);
+            user_copy_assign, user_move_ctor, user_move_assign)
+            || (!user_copy_assign && !const_member_deleting_assign(c).empty());
 
         // ---- [class.copy.ctor]/10, [class.copy.assign]/7 (#1337) ---
         // An implicitly-declared — or explicitly `= default`ed
@@ -4934,6 +4978,18 @@ void Lowerer::synthesize_implicit_constructors() {
             return copy_op;
         };
         auto deleting_subobject = [&](int kind) -> std::string {
+            if (kind == kCopyAssign || kind == kMoveAssign) {
+                const std::string_view cm = const_member_deleting_assign(c);
+                if (!cm.empty()) {
+                    std::string why = "member '";
+                    why.append(cm.data(), cm.size());
+                    why += "' is const, so the implicit ";
+                    why += kind == kCopyAssign ? "copy" : "move";
+                    why += " assignment operator is deleted"
+                           " ([class.copy.assign]/7)";
+                    return why;
+                }
+            }
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 TypePtr ft = c->fields[i].type;
                 while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
@@ -4949,12 +5005,19 @@ void Lowerer::synthesize_implicit_constructors() {
                     // uses: a bare `Struct` asks for the COPY ctor, a
                     // `Struct&&` for the MOVE ctor with the standard's
                     // own fallback to copy when there is no move ctor.
-                    pick = pick_constructor(
-                        sub, std::vector<TypePtr>{
-                                 kind == kCopyCtor
-                                     ? st
-                                     : module_->types.reference_to(
-                                           st, RefKind::RValue)});
+                    const std::vector<TypePtr> probe{
+                        kind == kCopyCtor
+                            ? st
+                            : module_->types.reference_to(st, RefKind::RValue)};
+                    // #2497 — a `const` member's source binds only a
+                    // reference to const (`pick_effective_const_src`).
+                    const callable_select::ConstSourceVeto const_src;
+                    pick = c->fields[i].is_const && !c->fields[i].is_mutable
+                        ? callable_select::pick_constructor_by_types(
+                              module_->target.info, sub, probe,
+                              /*allow_udc=*/false, /*allow_explicit=*/true,
+                              nullptr, nullptr, nullptr, &const_src)
+                        : pick_constructor(sub, probe);
                     sub_deleted =
                         pick && callable_select::is_deleted_function(pick);
                 } else {
@@ -5497,8 +5560,12 @@ void Lowerer::synthesize_implicit_constructors() {
                     copy_slot(i, ft);
                     continue;
                 }
-                Function* fc = pick_effective(ft->class_def,
-                                              probe_for(ft->class_def));
+                const bool const_src = kind != 0 && i < c->fields.size()
+                    && c->fields[i].is_const && !c->fields[i].is_mutable;
+                Function* fc = const_src
+                    ? pick_effective_const_src(ft->class_def,
+                                               probe_for(ft->class_def))
+                    : pick_effective(ft->class_def, probe_for(ft->class_def));
                 if (!fc) {
                     copy_slot(i, ft);
                     continue;

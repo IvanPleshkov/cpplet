@@ -3593,6 +3593,26 @@ bool class_lacks_default_ctor(const Class* c, int depth) {
     return false;
 }
 
+// #2497 — see callable_select.h.
+BindingAnswer ConstSourceVeto::answer(const Function& fn, std::size_t,
+                                      std::size_t param_idx) const {
+    if (param_idx == 0 || param_idx >= fn.params.size()
+        || !fn.params[param_idx] || !fn.params[param_idx]->type
+        || fn.params[param_idx]->type->kind != TypeKind::Reference) {
+        return BindingAnswer::Unknown;
+    }
+    if (fn.implicitly_declared) {
+        return fn.params[param_idx]->type->ref_is_rvalue
+            ? BindingAnswer::Refuses : BindingAnswer::Binds;
+    }
+    const Node* t = declared_param_type(fn, param_idx - 1);
+    if (!t || value_category::is_cv_qualified_type(t, KeywordId::Volatile, {})) {
+        return BindingAnswer::Unknown;
+    }
+    return value_category::is_cv_qualified_type(t, KeywordId::Const, {})
+        ? BindingAnswer::Binds : BindingAnswer::Refuses;
+}
+
 }  // namespace callable_select
 }  // namespace detail
 }  // namespace ir
