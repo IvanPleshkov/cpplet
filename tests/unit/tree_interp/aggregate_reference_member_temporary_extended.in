@@ -1,0 +1,38 @@
+// #2504 — [class.temporary]/6: a temporary bound to a reference member
+// by the aggregate initialization of a declared object from a braced
+// list lives as long as the object (and dies after it); the
+// parenthesized form, a new-expression and a static local follow clang.
+int live = 0;
+int order = 0;
+struct T { int v; T(int x) : v(x) { ++live; } ~T() { --live; order = order * 10 + 1; } };
+struct A { const T& r; int k; };
+struct AD { const T& r; ~AD() { order = order * 10 + 2; } };
+struct N { A a; int z; };
+struct C { const int& r; int k; };
+int thrower() { throw 1; }
+int f() { static A s{T(9), 1}; return s.r.v; }
+int main() {
+    { A a{T(40), 2}; if (live != 1) return 50; if (a.r.v + a.k != 42) return 51; }
+    if (live != 0) return 52;
+    { A a = {T(40), 2}; if (live != 1) return 53; }
+    if (live != 0) return 54;
+    { N n{{T(5), 1}, 3}; if (live != 1 || n.a.r.v != 5) return 57; }
+    if (live != 0) return 58;
+    { A arr[2] = {{T(1), 1}, {T(2), 2}}; if (live != 2 || arr[1].r.v != 2) return 59; }
+    if (live != 0) return 60;
+    order = 0;
+    { AD d{T(3)}; if (live != 1) return 61; }
+    if (order != 21) return 62;          // ~AD first, then the extended T
+    { A* p = new A{T(4), 1}; if (live != 0) return 64; delete p; }   // new: not extended
+    { const A& ra = A{T(6), 1}; if (live != 1 || ra.r.v != 6) return 65; }
+    if (live != 0) return 66;
+    { A a(T(7), 1); if (live != 0) return 67; }   // paren aggregate init: not extended
+    if (f() != 9 || live != 1) return 68;                    // 68: static local
+    if (f() != 9 || live != 1) return 69;                    // 69: built once
+    try { A a{T(3), thrower()}; (void)a; } catch (int) {}
+    if (live != 1) return 70;                                // 70: unwound
+    { C c{40, 2}; int z = 7; (void)z; if (c.r + c.k != 42) return 71; }   // 71: scalar
+    { bool b = true; A a{b ? T(1) : T(2), 0}; if (live != 2 || a.r.v != 1) return 72; }   // 72: `?:`
+    if (live != 1) return 73;                                // 73: one arm built
+    return 42;
+}

@@ -70,6 +70,10 @@ bool is_ref_bind_shape(const IrNode* x) {
 
 }  // namespace
 
+// #2504 — defined next to `collect_ref_bound_temps` below.
+static void extend_aggregate_reference_member_temps(const IrNode& decl,
+                                                    const Node& vd);
+
 IrNodePtr Lowerer::lower_stmt(const Node& n) {
     Scope* saved = current_scope_;
     if (Scope* s = st_.scope_for(&n)) current_scope_ = s;
@@ -132,6 +136,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             const bool ref_decl = out && out->kind == IrKind::VarDecl
                 && out->var_ref && out->var_ref->type
                 && out->var_ref->type->kind == TypeKind::Reference;
+            if (out && !ref_decl)
+                extend_aggregate_reference_member_temps(*out, n);   // #2504
             out = frame.close_around(std::move(out), n, /*extend=*/ref_decl);
             break;
         }
@@ -3204,6 +3210,65 @@ static void collect_ref_bound_temps(const IrNode* e,
                 return;
         }
     }
+}
+
+// #2504 — [class.temporary]/6: a temporary bound to a reference MEMBER
+// by the aggregate initialization of a declared object from a BRACED
+// list (`A a{T(40), 2};`, `A a = {T(40), 2};`, nested braces and array
+// elements included) persists as long as that object. The declaration
+// lowers to the object's `VarDecl` plus one `Assign` per member; for a
+// reference member rooted at the declared object (through member /
+// element places), the temporaries its initializer binds
+// (`collect_ref_bound_temps`) get `lives_with_declaration`, so the
+// full-expression frame hands them to the enclosing scope instead of
+// destroying them at the end of the declaration (a static local's
+// promotion then carries them along, `wrap_static_local_once`). Not
+// extended, as in clang: a parenthesized aggregate initialization (C++20
+// [class.temporary]/6.10 ends those temporaries with the full-expression),
+// `A a = A{…}` (the initializer is a separate prvalue expression), a
+// new-expression and a mem-initializer (neither is a declaration
+// statement; the latter is ill-formed, [class.base.init]/11).
+static const IrNode* member_place_root(const IrNode* e) {
+    while (e && (e->kind == IrKind::FieldAccess || e->kind == IrKind::Subscript)
+           && !e->children.empty())
+        e = e->children[0].get();
+    return e;
+}
+
+static void mark_reference_member_temps(const IrNode& node, const Variable* obj) {
+    if (node.kind == IrKind::Block) {
+        for (const auto& c : node.children)
+            if (c) mark_reference_member_temps(*c, obj);
+        return;
+    }
+    if (node.kind != IrKind::ExprStmt || node.children.empty() || !node.children[0])
+        return;
+    const IrNode& a = *node.children[0];
+    if (a.kind != IrKind::Assign || a.children.size() != 2 || !a.children[0]
+        || !a.children[1])
+        return;
+    const IrNode* lhs = a.children[0].get();
+    if (lhs->kind != IrKind::FieldAccess || !lhs->type
+        || lhs->type->kind != TypeKind::Reference)
+        return;
+    const IrNode* root = member_place_root(lhs);
+    if (!root || root->kind != IrKind::VarRef || root->var_ref != obj) return;
+    std::vector<Variable*> bound;
+    collect_ref_bound_temps(a.children[1].get(), bound);
+    for (Variable* v : bound)
+        if (v && v != obj) v->lives_with_declaration = true;
+}
+
+static void extend_aggregate_reference_member_temps(const IrNode& decl,
+                                                    const Node& vd) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3
+        || !vd.children.back() || vd.children.back()->kind != NodeKind::InitList)
+        return;
+    const Variable* obj = declared_object_of(decl);
+    if (!obj || !obj->type || (obj->type->kind != TypeKind::Struct
+                               && obj->type->kind != TypeKind::Array))
+        return;
+    mark_reference_member_temps(decl, obj);
 }
 
 // [stmt.dcl]/4 + [basic.start.term]/1 (#640) — a block-scope variable
