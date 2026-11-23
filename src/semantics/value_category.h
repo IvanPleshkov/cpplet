@@ -55,6 +55,7 @@
 // validity — see the CLAUDE.md diagnostics note.
 
 #include "parser/ast.h"
+#include "parser/rule_helpers.h"   // is_assign_punct (#2500)
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/scope.h"
@@ -706,6 +707,13 @@ inline bool is_lvalue_expr_shape(const Node& e,
             if (e.punct_id == PunctuatorId::PlusPlus
                 || e.punct_id == PunctuatorId::MinusMinus) return true;
             return false;
+        case NodeKind::BinaryOp:
+            // #2500 — a BUILT-IN assignment, simple or compound, is its
+            // left operand: an lvalue ([expr.ass]/1). (A user-defined
+            // `operator=` / `operatorX=` answered above by its return
+            // type.) `g(x = 2)` against `g(int&)` / `g(int&&)` picked the
+            // rvalue overload.
+            return rules::is_assign_punct(e.punct_id);
         case NodeKind::ParenExpr:
             // The proof was taken from the LOWERED value, and a paren
             // lowers to the same value — so it carries through, exactly

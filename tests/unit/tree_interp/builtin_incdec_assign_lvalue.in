@@ -1,0 +1,69 @@
+// #2500 — the built-in prefix `++` / `--` and assignment (simple and
+// compound) yield their operand as an LVALUE ([expr.pre.incr]/1-2,
+// [expr.ass]/1): a reference binds the operand itself, never a
+// materialised copy of the new value, and the result is assignable,
+// incrementable and addressable. The operand is evaluated once.
+struct S { int m; };
+struct C { int v = 0; C& operator++() { ++v; return *this; } };
+struct B { unsigned a : 3; unsigned b : 5; };
+struct P { int u, v; };
+int calls = 0;
+int idx() { ++calls; return 1; }
+void setr(int& r, int v) { r = v; }
+template <class T> void fwd(T&& t) { t = 77; }
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+int main() {
+    int x = 1;
+    int& r0 = ++x; r0 = 10; if (x != 10) return 50;           // 50: `int& = ++x`
+    ++x = 20; if (x != 20) return 51;                           // 51: `++x = v`
+    int y = 5;
+    int& q = --y; q = 7; if (y != 7) return 52;                 // 52: `int& = --y`
+    int& r1 = (x += 1); r1 = 5; if (x != 5) return 53;          // 53: compound
+    int& r2 = (x = 1); r2 = 6; if (x != 6) return 54;           // 54: simple
+    int arr[3] = {1, 2, 3}; int i = 1;
+    int& r3 = ++arr[i]; r3 = 9; if (arr[1] != 9) return 55;     // 55: `++a[i]`
+    int* p = &x;
+    int& r4 = ++*p; r4 = 11; if (x != 11) return 56;            // 56: `++*p`
+    S s{3};
+    int& r5 = ++s.m; r5 = 12; if (s.m != 12) return 57;         // 57: `++s.m`
+    int& rr = x;
+    int& r6 = ++(rr); r6 = 13; if (x != 13) return 58;          // 58: through a ref
+    C c; C& rc = ++c; rc.v = 30; if (c.v != 30) return 59;      // 59: `C& operator++`
+    int* rp = arr;
+    int*& pre = ++rp; pre = &x; if (rp != &x) return 60;        // 60: `int*& = ++rp`
+    rp = arr + 1;
+    int*& pd = --rp; if (&pd != &rp || rp != arr) return 61;    // 61: `int*& = --rp`
+    (++x)++; if (x != 15) return 62;                            // 62: `(++x)++`
+    int* qp = &++x; if (qp != &x || x != 16) return 63;         // 63: `&++x`
+    ++++x; if (x != 18) return 64;                              // 64: `++++x`
+    (x -= 2) += 1; if (x != 17) return 65;                      // 65: `(x -= 2) += 1`
+    double d = 1.5; double& rd = ++d; rd = 4.0;
+    if (d != 4.0) return 66;                                    // 66: floating
+    setr(++x, 9); if (x != 9) return 67;                        // 67: `int&` param
+    setr(x += 1, 20); if (x != 20) return 68;                   // 68: compound arg
+    int z = 0; bool t = true;
+    int& tc = t ? ++x : z; tc = 30; if (x != 30) return 69;     // 69: lvalue `?:`
+    int a2[3] = {0, 0, 0};
+    int& e = ++a2[idx()]; e = 5;
+    if (a2[1] != 5 || calls != 1) return 70;                    // 70: evaluated once
+    int& f = (a2[idx()] += 2); f = 8;
+    if (a2[1] != 8 || calls != 2) return 71;                    // 71: evaluated once
+    B bf{1, 2};
+    const unsigned& cb = ++bf.a; bf.a = 0; if (cb != 2) return 72;   // 72: bit-field temp
+    const long& cl = ++x; ++x; if (cl != 31) return 73;         // 73: converted temp
+    int& s2 = (rr = 5); s2 = 6; if (x != 6) return 74;          // 74: assign via ref
+    P p1{1, 2}, p2{3, 4};
+    (p1 = p2).u = 10; if (p1.u != 10 || p2.u != 3) return 75;   // 75: class assign
+    auto& az = (x = 3); az = 4; if (x != 4) return 76;          // 76: `auto&`
+    fwd(++x); if (x != 77) return 77;                           // 77: forwarding
+    fwd(x = 1); if (x != 77) return 78;                         // 78: forwarding
+    if (g(++x) != 1) return 79;                                 // 79: picks `int&`
+    if (g(x = 2) != 1) return 80;                               // 80: picks `int&`
+    if (g(x += 2) != 1) return 81;                              // 81: picks `int&`
+    auto&& ax = --x; ax = 41; if (x != 41) return 82;           // 82: `auto&&`
+    int* pp = &(x = 7); if (pp != &x) return 83;                // 83: `&(x = v)`
+    unsigned char uc = 255; unsigned char& ucr = ++uc;
+    if (ucr != 0 || &ucr != &uc) return 84;                     // 84: wraps in place
+    return 42;
+}

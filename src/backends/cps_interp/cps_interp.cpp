@@ -9389,6 +9389,16 @@ private:
                     && n.children.size() == 1 && n.children[0]) {
                     push(evp(n.children[0].get())); return;
                 }
+                // #2500 — a prefix `++` / `--` is the updated operand, an
+                // lvalue ([expr.pre.incr]/1-2): step the object at the
+                // operand's place; `KIncDec` leaves that place in
+                // `reg_place_`, which is the result. The operand is
+                // evaluated once (`++a[i++]`).
+                if ((n.un_op == UnOp::PreInc || n.un_op == UnOp::PreDec)
+                    && n.children.size() == 1 && n.children[0]) {
+                    Ctrl k = mk(Ctrl::KIncDec); k.unop = n.un_op; k.type = n.type;
+                    push(std::move(k)); push(evp(n.children[0].get())); return;
+                }
                 boom("lvalue unary op not supported in cps");
             case IrKind::Call:
             case IrKind::VirtualCall:
@@ -9423,6 +9433,18 @@ private:
                 push(ev(n.children[0].get()));
                 return;
             }
+            case IrKind::Assign:
+                // #2500 — an assignment is its left operand, an lvalue
+                // ([expr.ass]/1): `(x = 1) = 2`, `int& r = (x += 1)` (the
+                // compound form's block ends in the store through `*__ca`).
+                // Every route of the `Assign` evaluation ends in
+                // `KAssignStore`, which evaluates the destination place
+                // LAST (or is handed it, `KAssignLend` / `KPlaceInit`) and
+                // leaves it in `reg_place_` — that place is the result.
+                if (n.children.size() != 2 || !n.children[0] || !n.children[1])
+                    boom("assignment lvalue: missing operand");
+                push(ev(&n));
+                return;
             case IrKind::ExprBlock: {
                 if (n.children.empty()) boom("ExprBlock empty (lvalue)");
                 push(evp(n.children.back().get()));

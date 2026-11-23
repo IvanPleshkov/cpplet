@@ -58,6 +58,16 @@ bool is_lvalue_kind(IrKind k) {
 // which UNDOES that wrap when the consumer turns out to need the
 // object's address rather than its value (#900), can never drift away
 // from the wrap it is supposed to be the inverse of.
+bool yields_operand_lvalue(const IrNode& n) {
+    if (n.kind == IrKind::UnaryOp)
+        return (n.un_op == UnOp::PreInc || n.un_op == UnOp::PreDec)
+            && n.children.size() == 1 && n.children[0];
+    if (n.kind == IrKind::Assign)
+        return n.children.size() == 2 && n.children[0]
+            && !result_lend::is_placement_store(n);
+    return false;
+}
+
 bool to_rvalue_wraps(const IrNode& n) {
     if (is_lvalue_kind(n.kind)) return true;
     if (n.kind == IrKind::UnaryOp && n.un_op == UnOp::Deref) return true;
@@ -72,6 +82,7 @@ TernaryArmCategory ternary_arm_category(const IrNode& arm) {
     if (is_lvalue_kind(arm.kind)) return TernaryArmCategory::LValue;
     if (arm.kind == IrKind::UnaryOp && arm.un_op == UnOp::Deref)
         return TernaryArmCategory::LValue;
+    if (yields_operand_lvalue(arm)) return TernaryArmCategory::LValue;   // #2500
     if (arm.type && arm.type->kind == TypeKind::Reference)
         return arm.type->ref_is_rvalue ? TernaryArmCategory::XValue
                                        : TernaryArmCategory::LValue;

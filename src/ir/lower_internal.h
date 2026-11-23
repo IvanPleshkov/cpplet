@@ -64,6 +64,20 @@ bool class_holds_vptr(const Class* c, int depth = 0);
 
 bool is_lvalue_kind(IrKind k);
 
+// #2500 — a BUILT-IN operator whose result is its (left) operand as an
+// LVALUE: prefix `++` / `--` ([expr.pre.incr]/1-2) and an assignment
+// ([expr.ass]/1 — a compound assignment's lowered `ExprBlock` ends in
+// the store through its once-evaluated `*__ca`, and the callers'
+// [expr.comma] tail recursion asks this of that tail). In a
+// value context these nodes still evaluate to the stored value (nothing
+// wraps them in `LValueToRValue`); as a PLACE the interpreter performs
+// the operation and yields the operand's place (cps_interp `eval_place`).
+// A placement new's store (`trivial_bitwise` 3) is no expression.
+// `bind_ref`, the conditional-arm category and
+// `materialize_if_class_prvalue` ask it, so `int& r = ++x;` binds `x`
+// instead of a materialised copy of its new value.
+bool yields_operand_lvalue(const IrNode& n);
+
 // docs/design/on-use-units.md — "is this body DEFINED only when
 // odr-used": an implicitly-declared special member, or one defaulted on
 // its first declaration ([class.copy.ctor]/12, [class.dtor]/7,
@@ -4457,6 +4471,9 @@ private:
     // as its type has no narrower IR type to give it away, so the
     // member itself is asked.
     static bool designates_bit_field(const IrNode& e) {
+        // #2500 — `++s.bf` / `s.bf = v` is the bit-field itself
+        // ([expr.pre.incr]/1, [expr.ass]/1).
+        if (yields_operand_lvalue(e)) return designates_bit_field(*e.children[0]);
         if (e.kind != IrKind::FieldAccess || !e.class_ref) return false;
         return e.field_index < e.class_ref->fields.size()
                && e.class_ref->fields[e.field_index].bit_width >= 0;
@@ -4631,9 +4648,16 @@ private:
         }
         // (`this` is a prvalue: it lowers to a READ of the hidden
         // parameter, `lower_expr`'s ThisExpr arm — #2300 T7d-4 review r1 B3.)
+        // #2500 — and so is a built-in prefix `++`/`--` or assignment:
+        // its result IS its operand ([expr.pre.incr]/1, [expr.ass]/1),
+        // so `int& r = ++x;` binds `x`, never a materialised copy of its
+        // new value. Asked before the reference-typed arms below: `r = 5`
+        // through an `int& r` carries `r`'s REFERENCE type, yet its value
+        // is the stored int, not an address.
         const bool is_lv = is_lvalue_kind(expr->kind)
                            || (expr->kind == IrKind::UnaryOp
-                               && expr->un_op == UnOp::Deref);
+                               && expr->un_op == UnOp::Deref)
+                           || yields_operand_lvalue(*expr);
         // #2300 T7c — a REFERENCE-returning call is an lvalue too
         // ([expr.call]/14): `const long& = conv()` with `conv` returning
         // `const int&` binds a converted temporary ([dcl.init.ref]/5.4),
@@ -4876,6 +4900,7 @@ private:
             if (tail && (is_lvalue_kind(tail->kind)
                          || (tail->kind == IrKind::UnaryOp
                              && tail->un_op == UnOp::Deref)
+                         || yields_operand_lvalue(*tail)   // #2500: `x += 1`
                          || tail->kind == IrKind::Ternary
                          || tail->kind == IrKind::ExprBlock)) {
                 IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how,
@@ -4927,6 +4952,7 @@ private:
         if (is_lvalue_kind(expr->kind)) return expr;
         if (expr->kind == IrKind::UnaryOp
             && expr->un_op == UnOp::Deref) return expr;
+        if (yields_operand_lvalue(*expr)) return expr;   // #2500: `(a = b).m`
         if (is_glvalue_ternary(*expr)) return expr;
         // #2093: a sequencing block has its tail's value category.
         // Materialize a prvalue tail in place; an lvalue tail keeps
