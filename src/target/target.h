@@ -43,11 +43,15 @@ constexpr std::size_t kIntKindCount = 18;
 static_assert(kIntKindCount == static_cast<std::size_t>(IntKind::UInt128) + 1,
               "the IntKind tables are sized by kIntKindCount");
 
+// `Float128` is ISO `_Float128`, `GnuFloat128` GNU `__float128`: two types
+// (g++ overloads on them) of one format where a target has both (x86),
+// and a target may have either without the other (aarch64: `_Float128`
+// only). Whether a target HAS a kind is its fact (`float_present`).
 enum class FloatKind : std::uint8_t {
-    Float, Double, LongDouble, Float16, BFloat16, Float128,
+    Float, Double, LongDouble, Float16, BFloat16, Float128, GnuFloat128,
 };
-constexpr std::size_t kFloatKindCount = 6;
-static_assert(kFloatKindCount == static_cast<std::size_t>(FloatKind::Float128) + 1,
+constexpr std::size_t kFloatKindCount = 7;
+static_assert(kFloatKindCount == static_cast<std::size_t>(FloatKind::GnuFloat128) + 1,
               "the FloatKind tables are sized by kFloatKindCount");
 
 enum class FloatFormat : std::uint8_t {
@@ -333,7 +337,17 @@ struct TargetInfo {
     // the language but answered here too, so a consumer never special-
     // cases a kind.
     bool is_signed(IntKind k) const { return int_signed[index(k)]; }
-    FloatFormat float_format(FloatKind k) const { return float_formats[index(k)]; }
+    // A kind the target does not HAVE has no format: asking is an internal
+    // error (#2300 T6 S4), never a default (the zero format is binary16).
+    // The front end diagnoses a use of such a type first
+    // (validate_target_float_kinds), so a reader that reaches this throw
+    // skipped the presence question.
+    FloatFormat float_format(FloatKind k) const {
+        if (float_presence[index(k)] != Presence::Present) absent_float_kind(k);
+        return float_formats[index(k)];
+    }
+    bool has_float(FloatKind k) const { return float_presence[index(k)] == Presence::Present; }
+    [[noreturn]] static void absent_float_kind(FloatKind k);
     // x87: width 80, size 16 (LP64) / 12 (i386).
     ScalarRep float_rep(FloatKind k) const { return float_reps[index(k)]; }
     ScalarRep pointer_rep(AddressSpace s) const { return pointer_reps[index(s)]; }
@@ -441,6 +455,12 @@ struct TargetInfo {
     bool int_signed[kIntKindCount] = {};
     std::uint16_t int_field_align[kIntKindCount] = {};
     FloatFormat float_formats[kFloatKindCount] = {};
+    // Whether the target has each floating kind, stated per description
+    // (`set_float` / `set_float_absent`; `Target::Target` refuses one left
+    // unset): GCC i686 has no `_Float16` / `__bf16`, aarch64 no
+    // `__float128` — measured with each triple's g++.
+    enum class Presence : std::uint8_t { Unset, Present, Absent };
+    Presence float_presence[kFloatKindCount] = {};
     ScalarRep float_reps[kFloatKindCount] = {};
     std::uint16_t float_field_align[kFloatKindCount] = {};
     ScalarRep pointer_reps[kAddressSpaceCount] = {};

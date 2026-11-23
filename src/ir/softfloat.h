@@ -75,15 +75,28 @@ inline SoftFloat soft_of_reg(const SoftReg& r) {
     return x;
 }
 inline SoftReg soft_reg(const SoftFloat& x) {
-    if (x.sig.hi != 0)
-        throw std::logic_error("soft float: a value of more than 64 significand bits"
-                               " has no 16-byte register form (#2300 T6 S4)");
+    // By the FORMAT, never by the value: a binary128 zero has a zero high
+    // word too, and must not become a SoftReg (#2300 T6 S4).
+    if (::target::format_params(x.fmt).mant_dig > 64 || x.sig.hi != 0)
+        throw std::logic_error("soft float: a format of more than 64 significand digits"
+                               " has no SoftReg register form (#2300 T6 S4)");
     SoftReg r;
     r.sig = x.sig.lo;
     r.se = x.se;
     r.fmt = x.fmt;
     return r;
 }
+
+// #2300 T6 S4 — the register form of an IEEE binary128 value: its 16-byte
+// interchange encoding. The FORMAT is this alternative's identity — the
+// payload's discriminant says "binary128" — never inferred from the
+// encoding's width: another 128-bit format (IBM double-double, an x87
+// value stored in 16 bytes) gets an alternative of its own. Every reader
+// goes through soft_of_binary128, every writer through soft_binary128,
+// which refuses any other format loudly.
+struct SoftBinary128 {
+    Wide bits;
+};
 
 inline bool operator==(const SoftFloat& a, const SoftFloat& b) {
     return a.sig.lo == b.sig.lo && a.sig.hi == b.sig.hi && a.se == b.se && a.fmt == b.fmt;
@@ -435,6 +448,21 @@ inline std::uint64_t soft_ieee_bits(const SoftFloat& x, const SoftParams& P) {
 inline SoftFloat soft_from_ieee_bits(::target::FloatFormat f,
                                      const SoftParams& P, std::uint64_t b) {
     return soft_from_ieee_wide(f, P, Wide::from_u64(b));
+}
+// The binary128 register form (SoftBinary128, above) <-> the engine's
+// value. A value of any other format refuses: the alternative names
+// binary128, and nothing else may be stored in it.
+inline SoftBinary128 soft_binary128(const SoftFloat& x) {
+    if (x.fmt != ::target::FloatFormat::IEEEQuad)
+        throw std::logic_error("soft float: only an IEEE binary128 value has the"
+                               " SoftBinary128 register form (#2300 T6 S4)");
+    SoftBinary128 r;
+    r.bits = soft_ieee_wide(x, soft_params(x.fmt));
+    return r;
+}
+inline SoftFloat soft_of_binary128(const SoftBinary128& r) {
+    return soft_from_ieee_wide(::target::FloatFormat::IEEEQuad,
+                               soft_params(::target::FloatFormat::IEEEQuad), r.bits);
 }
 // The x87 80-bit encoding IS the storage: sig, then se.
 inline Wide soft_x87_bits(const SoftFloat& x) {

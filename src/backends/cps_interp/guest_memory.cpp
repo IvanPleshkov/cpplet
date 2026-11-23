@@ -462,6 +462,14 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
                     v.payload = soft_from_ieee_bits(f, soft_params(f), lo);
                     return v;
                 }
+                case ::target::FloatFormat::IEEEQuad: {
+                    // #2300 T6 S4 — the 16-byte encoding IS the register form
+                    read_uint(b, off, vbytes, lo, hi);
+                    SoftBinary128 x;
+                    x.bits = Wide::from_words(lo, hi);
+                    v.payload = x;
+                    return v;
+                }
                 default:
                     refuse_float_format(ti, t, fail);
             }
@@ -580,6 +588,11 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
                 case ::target::FloatFormat::BFloat16: {
                     const SoftFloat x = soft_of_reg(ir::get<SoftReg>(cv.payload));
                     write_uint(b, off, vb, soft_ieee_bits(x, soft_params(f)), 0);
+                    break;
+                }
+                case ::target::FloatFormat::IEEEQuad: {
+                    const SoftBinary128 x = ir::get<SoftBinary128>(cv.payload);
+                    write_uint(b, off, vb, x.bits.lo, x.bits.hi);
                     break;
                 }
                 default:

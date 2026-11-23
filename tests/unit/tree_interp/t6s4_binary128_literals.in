@@ -1,0 +1,42 @@
+// #2300 T6 S4 — binary128 literals and types on x86 (both triples have
+// `_Float128` and GNU `__float128`, measured with g++ and i686 g++):
+//   - every suffix names its type ([lex.fcon]/1; GNU `q`): `1.0f128` was
+//     read as a `double` (and `f16`, `f32`, `f64`, `bf16` too);
+//   - a value below binary64's precision survives the literal (the
+//     executor parses the spelling in the format);
+//   - two literals that differ below bit 64 are two template arguments
+//     (the literal's identity carries the significand's high word);
+//   - `__float128` and `_Float128` are two types g++ overloads on, and
+//     the usual arithmetic conversions follow g++: `__float128 +
+//     _Float128` is a `_Float128` either way, `__float128 + long double`
+//     a `__float128` (x87's values are binary128's).
+// `_Float32` / `_Float64`'s own identity is #2571. g++ / i686 g++: 42.
+template <class A, class B> struct is_same_t { static constexpr bool value = false; };
+template <class A> struct is_same_t<A, A> { static constexpr bool value = true; };
+template <auto V> struct X { static constexpr int id = 0; };
+template <> struct X<1.0f128> { static constexpr int id = 1; };
+int f(__float128) { return 1; }
+int f(_Float128) { return 2; }
+int f(long double) { return 3; }
+int main() {
+    static_assert(is_same_t<decltype(1.0f128), _Float128>::value, "f128");
+    static_assert(is_same_t<decltype(1.0q), __float128>::value, "q");
+    static_assert(!is_same_t<__float128, _Float128>::value, "two types");
+    static_assert(sizeof(1.0f128) == 16 && sizeof(1.0q) == 16, "sizes");
+    _Float128 a = 1.0000000000000000000000000000000001f128;   // 1 + 2^-112, nearest
+    if (a == 1) return 50;
+    if (a - 1 != 0x1p-112f128) return 51;
+    __float128 b = 0.1q;
+    if (b == (__float128)0.1) return 52;   // binary128's 0.1 is not binary64's
+    if (X<1.0f128>::id != 1) return 53;
+    if (X<1.0000000000000000000000000000000001f128>::id != 0) return 54;
+    if (f(1.0q) != 1 || f(1.0f128) != 2 || f(1.0L) != 3) return 55;
+    static_assert(is_same_t<decltype(1.0q + 1.0f128), _Float128>::value, "q + f128");
+    static_assert(is_same_t<decltype(1.0f128 + 1.0q), _Float128>::value, "f128 + q");
+    static_assert(is_same_t<decltype(1.0q + 1.0L), __float128>::value, "q + L");
+    __float128 x = 1;
+    _Float128 y = 2;
+    long double z = 3;
+    if (f(x + y) != 2 || f(y + x) != 2 || f(x + z) != 1) return 56;
+    return 42;
+}

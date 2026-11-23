@@ -308,6 +308,9 @@ std::optional<FloatingValue> parse_floating_literal(std::string_view lexeme) {
         {"F",    FloatingValue::Width::Float},
         {"l",    FloatingValue::Width::LongDouble},
         {"L",    FloatingValue::Width::LongDouble},
+        // GNU: `1.0q` is a `__float128` (g++ accepts it in every mode)
+        {"q",    FloatingValue::Width::GnuFloat128},
+        {"Q",    FloatingValue::Width::GnuFloat128},
     };
 
     FloatingValue::Width width = FloatingValue::Width::Double;
@@ -398,6 +401,7 @@ const std::unordered_map<std::string_view, KeywordId>& keyword_table() {
         {"_Float64",    KeywordId::Float64},
         {"_Float128",   KeywordId::Float128},
         {"__bf16",      KeywordId::BFloat16},
+        {"__float128",  KeywordId::GnuFloat128},
 
         // Type modifiers
         {"const",        KeywordId::Const},

@@ -3,6 +3,7 @@
 #include <cstring>
 #include <vector>
 
+#include "diagnostics/diagnostics.h"
 #include "ir/softfloat.h"
 
 #include "parser/literal_value.h"
@@ -65,6 +66,7 @@ std::optional<FloatKind> float_kind_of(const Node& t, const TargetInfo& ti) {
         case KeywordId::Float16:  return FloatKind::Float16;
         case KeywordId::BFloat16: return FloatKind::BFloat16;
         case KeywordId::Float128: return FloatKind::Float128;
+        case KeywordId::GnuFloat128: return FloatKind::GnuFloat128;
         case KeywordId::Float32:
             if (ti.float_format(FloatKind::Float)
                 == target::FloatFormat::IEEESingle) {
@@ -134,6 +136,7 @@ NodePtr float_kind_type_node(FloatKind k, const Node& loc) {
         case FloatKind::Float16:  t->keyword_id = KeywordId::Float16; break;
         case FloatKind::BFloat16: t->keyword_id = KeywordId::BFloat16; break;
         case FloatKind::Float128: t->keyword_id = KeywordId::Float128; break;
+        case FloatKind::GnuFloat128: t->keyword_id = KeywordId::GnuFloat128; break;
     }
     return t;
 }
@@ -412,14 +415,20 @@ IntKind character_literal_kind_of(const Node& lit) {
     return ast_literals::character_kind(lit);
 }
 
-std::optional<FloatKind> floating_literal_kind_of(const Node& lit) {
+std::optional<FloatKind> floating_literal_kind_of(const Node& lit, const TargetInfo& ti) {
     if (lit.kind != NodeKind::FloatLit || !lit.ud_suffix.empty()) {
         return std::nullopt;
     }
-    // ast.cpp: `f` is keyword Float, `l` is Double + Long, none Double.
-    if (lit.keyword_id == KeywordId::Float) return FloatKind::Float;
-    if (lit.type_modifiers & kTypeModLong) return FloatKind::LongDouble;
-    return FloatKind::Double;
+    // ast.cpp stamps the suffix as the type's keyword (`f` Float, `l`
+    // Double + Long, none Double, `f16` / `f32` / `f64` / `f128` / `bf16`
+    // their own, GNU `q` GnuFloat128): the literal's kind is the type
+    // keyword's, the ONE mapping (`float_kind_of`; `f32` is `float` only
+    // where `float` is binary32).
+    Node as_type;
+    as_type.kind = NodeKind::BuiltinType;
+    as_type.keyword_id = lit.keyword_id;
+    as_type.type_modifiers = lit.type_modifiers & kTypeModLong;
+    return float_kind_of(as_type, ti);
 }
 
 void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
@@ -428,17 +437,18 @@ void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
         Node* n = work.back();
         work.pop_back();
         if (n->kind == NodeKind::FloatLit && !n->float_spelling.empty()) {
-            if (const std::optional<FloatKind> k = floating_literal_kind_of(*n)) {
+            // (a kind the target lacks is validate_target_float_kinds'
+            // diagnostic; it has no format to stamp)
+            const std::optional<FloatKind> k = floating_literal_kind_of(*n, ti);
+            if (k && ti.has_float(*k)) {
                 const target::FloatFormat f = ti.float_format(*k);
                 if (f != target::FloatFormat::IEEESingle
                     && f != target::FloatFormat::IEEEDouble
-                    && ir::soft_supports(f)
-                    // the node's payload holds a significand of at most 64
-                    // bits; binary128's literal identity is #2300 T6 S4's
-                    && ir::soft_params(f).p <= 64) {
+                    && ir::soft_supports(f)) {
                     ir::SoftFloat v;
                     if (ir::soft_parse(n->float_spelling, f, v)) {
                         n->float_ext_sig = v.sig.lo;
+                        n->float_ext_sig_hi = v.sig.hi;
                         n->float_ext_se = v.se;
                         n->float_ext = true;
                     }
@@ -450,10 +460,38 @@ void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
     }
 }
 
+// #2300 T6 S4 — a floating type the target does not have (GCC i686 has
+// no `_Float16` / `__bf16`, aarch64 no `__float128`): its g++ refuses the
+// type, and so does cpplet, in g++'s words, at every spelling — a
+// declaration's type, a cast, `sizeof`, a literal's suffix (`1.0q` on
+// aarch64). Every node, template bodies included: a non-dependent type
+// in a template is diagnosed at its definition. Without this pass the
+// type would reach `TargetInfo::float_format`, which throws.
+void validate_target_float_kinds(const Node& root, Diagnostics& diag, const TargetInfo& ti) {
+    std::vector<const Node*> work{&root};
+    while (!work.empty()) {
+        const Node* n = work.back();
+        work.pop_back();
+        std::optional<FloatKind> k;
+        if (n->kind == NodeKind::BuiltinType) k = float_kind_of(*n, ti);
+        else if (n->kind == NodeKind::FloatLit) k = floating_literal_kind_of(*n, ti);
+        if (k && !ti.has_float(*k)) {
+            DiagnosticLocation loc;
+            loc.line = static_cast<std::uint32_t>(n->start_loc.line);
+            loc.column = static_cast<std::uint32_t>(n->start_loc.column);
+            diag.error(loc, std::string("'") + target::float_spelling(*k)
+                                + "' is not supported on this target (" + ti.triple + ")");
+        }
+        for (const auto& c : n->children)
+            if (c) work.push_back(c.get());
+    }
+}
+
 bool same_float_literal_value(const Node& a, const Node& b) {
     if (a.float_ext != b.float_ext) return false;
     if (a.float_ext)
-        return a.float_ext_sig == b.float_ext_sig && a.float_ext_se == b.float_ext_se;
+        return a.float_ext_sig == b.float_ext_sig && a.float_ext_sig_hi == b.float_ext_sig_hi
+               && a.float_ext_se == b.float_ext_se;
     // binary64 identity: the bits (so -0.0 and 0.0 are two values, as
     // [temp.type] requires, and a NaN is not "unequal to itself").
     return std::memcmp(&a.float_value, &b.float_value, sizeof(double)) == 0;
@@ -553,7 +591,13 @@ std::optional<FloatKind> usual_arithmetic_float_kind(FloatKind a, FloatKind b,
     if (c > 0) return a;
     if (a == b) return a;
     // Equal rank: the greater subrank, which is the extended kind's
-    // ([conv.rank]/2.5).
+    // ([conv.rank]/2.5). Of two EXTENDED kinds of equal rank, GNU
+    // `__float128` has the lesser subrank: g++ makes `__float128 +
+    // _Float128` a `_Float128`, either order (#2300 T6 S4, measured).
+    if (!is_standard_floating(a) && !is_standard_floating(b)) {
+        if (a == FloatKind::GnuFloat128) return b;
+        if (b == FloatKind::GnuFloat128) return a;
+    }
     return is_standard_floating(a) ? b : a;
 }
 

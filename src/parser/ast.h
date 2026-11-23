@@ -962,6 +962,10 @@ struct NodePayload {
     // Zero / false when the format is binary32 / binary64 (then
     // `float_value` is the exact value).
     std::uint64_t float_ext_sig = 0;
+    // The stored significand's high word: binary128's 113 bits (#2300 T6
+    // S4) — two binary128 literals that differ below bit 64 are two
+    // values. Zero for a format of at most 64 digits.
+    std::uint64_t float_ext_sig_hi = 0;
     std::uint16_t float_ext_se = 0;
     bool float_ext = false;
     // C++ user-defined-literal suffix (e.g. `_kg` on `42_kg`). Set

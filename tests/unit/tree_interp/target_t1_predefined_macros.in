@@ -65,10 +65,17 @@ static_assert(__SIZEOF_SIZE_T__ == T_PTR && sizeof(sizeof 0) == __SIZEOF_SIZE_T_
 static_assert(__SIZEOF_PTRDIFF_T__ == T_PTR, "ptrdiff_t");
 static_assert(__SIZEOF_WCHAR_T__ == 4 && sizeof(wchar_t) == __SIZEOF_WCHAR_T__, "wchar_t");
 static_assert(__SIZEOF_WINT_T__ == 4, "wint_t");
-// cpplet withholds __SIZEOF_INT128__ / __SIZEOF_FLOAT128__ until its front
-// end supports the types (#2304); the oracles define them.
-#if defined(__cpplet__) && (defined(__SIZEOF_INT128__) || defined(__SIZEOF_FLOAT128__))
+// cpplet withholds __SIZEOF_INT128__ until its front end supports the type
+// (#2304); the oracles define it.
+#if defined(__cpplet__) && defined(__SIZEOF_INT128__)
 #error "withheld until #2304"
+#endif
+// GNU `__float128` (#2300 T6 S4): where the target has it — both x86
+// triples, measured with each g++ — its size macro and the type agree.
+#if defined(__SIZEOF_FLOAT128__)
+static_assert(__SIZEOF_FLOAT128__ == 16 && sizeof(__float128) == __SIZEOF_FLOAT128__, "__float128");
+#elif defined(__x86_64__) || defined(__i386__)
+#error "__float128 on x86"
 #endif
 #if !defined(__cpplet__) && defined(__x86_64__) && __SIZEOF_INT128__ != 16
 #error "__int128 on x86_64"

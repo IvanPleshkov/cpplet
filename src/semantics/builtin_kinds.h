@@ -27,6 +27,8 @@
 //
 // No overload sets on argument type: an overload set meets #2302 under
 // self-interpretation (the sweep compiles this TU with cpplet).
+class Diagnostics;
+
 namespace semantics {
 
 // ---- the mapping ---------------------------------------------------------
@@ -170,7 +172,12 @@ target::IntKind character_literal_kind_of(const Node& lit);
 // [lex.fcon]/1: a floating literal's type from its suffix (`f` float,
 // `l` long double, none double). Nullopt for a non-FloatLit and a
 // user-defined literal.
-std::optional<target::FloatKind> floating_literal_kind_of(const Node& lit);
+// #2300 T6 S4 — refuse every use of a floating type the target does not
+// have, in its g++'s words (builtin_kinds.cpp).
+void validate_target_float_kinds(const Node& root, ::Diagnostics& diag,
+                                 const target::TargetInfo& ti);
+std::optional<target::FloatKind> floating_literal_kind_of(const Node& lit,
+                                                          const target::TargetInfo& ti);
 
 // #2300 T5 — stamp every floating literal under `root` whose type's format
 // on `ti` is a soft (wider than binary64) format with its exact value in

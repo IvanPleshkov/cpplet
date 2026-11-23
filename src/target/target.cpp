@@ -34,6 +34,12 @@ void set_float(TargetInfo& t, FloatKind k, FloatFormat f, std::uint16_t size,
     t.float_formats[i] = f;
     t.float_reps[i] = ScalarRep{format_width_bits(f), size, align};
     t.float_field_align[i] = align;
+    t.float_presence[i] = TargetInfo::Presence::Present;
+}
+
+// A floating kind the target does not have (its g++ refuses the type).
+void set_float_absent(TargetInfo& t, FloatKind k) {
+    t.float_presence[TargetInfo::index(k)] = TargetInfo::Presence::Absent;
 }
 
 void set_pointers(TargetInfo& t, std::uint16_t width, std::uint16_t size,
@@ -94,7 +100,10 @@ void set_x86_psabi(TargetInfo& t) {
     t.endian = Endian::Little;
     set_int(t, IntKind::Char, 8, 1, 1, true);  // `char` is signed on x86 SysV
     set_int(t, IntKind::WChar, 32, 4, 4, true);  // glibc: 32-bit signed
-    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);  // __float128
+    // binary128 twice (#2300 T6 S4): ISO `_Float128` and GNU `__float128`,
+    // two types g++ overloads on, both on x86_64 and i386 (measured)
+    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
+    set_float(t, FloatKind::GnuFloat128, FloatFormat::IEEEQuad, 16, 16);
     t.max_align = 16;
     t.max_align_size = 32;
     t.default_new_align = 16;
@@ -256,6 +265,10 @@ TargetInfo make_i386_linux_gnu() {
     set_int(t, IntKind::ULongLong, 64, 8, 4, false);
     set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 4);
     set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 12, 4);
+    // GCC i686 (no SSE2 by default) has neither `_Float16` nor `__bf16`
+    // ("not supported on this target", measured)
+    set_float_absent(t, FloatKind::Float16);
+    set_float_absent(t, FloatKind::BFloat16);
     set_pointers(t, 32, 4, 4);
     t.size_type = IntKind::UInt;
     t.ptrdiff_type = IntKind::Int;
@@ -438,7 +451,8 @@ const char* float_spelling(FloatKind k) {
     case FloatKind::LongDouble: return "long double";
     case FloatKind::Float16: return "_Float16";
     case FloatKind::BFloat16: return "__bf16";
-    case FloatKind::Float128: return "__float128";
+    case FloatKind::Float128: return "_Float128";
+    case FloatKind::GnuFloat128: return "__float128";
     }
     return "?";
 }
@@ -463,11 +477,23 @@ const char* NanRules::first_unset() const {
     return nullptr;
 }
 
+void TargetInfo::absent_float_kind(FloatKind k) {
+    throw std::logic_error(std::string("target: the format of `") + float_spelling(k)
+                           + "`, a type this target does not have (internal: the"
+                           " presence question was skipped)");
+}
+
 Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
+    for (std::size_t k = 0; k < kFloatKindCount; ++k)
+        if (info.float_presence[k] == TargetInfo::Presence::Unset)
+            throw std::logic_error(std::string("target description: whether it has `")
+                                   + float_spelling(static_cast<FloatKind>(k))
+                                   + "` is unset");
     // Every floating format the description uses has COMPLETE NaN rules
     // (#2300 T6 S2 review F4): a missing fact is a description bug, found
     // here when the registry is built, never a silent x86 default later.
     for (std::size_t k = 0; k < kFloatKindCount; ++k) {
+        if (info.float_presence[k] != TargetInfo::Presence::Present) continue;
         const FloatFormat f = info.float_formats[k];
         const char* unset = info.nan_rules(f).first_unset();
         if (unset)

@@ -98,7 +98,7 @@ const IntKind kAllInts[] = {
 };
 const FloatKind kAllFloats[] = {
     FloatKind::Float, FloatKind::Double, FloatKind::LongDouble,
-    FloatKind::Float16, FloatKind::BFloat16, FloatKind::Float128,
+    FloatKind::Float16, FloatKind::BFloat16, FloatKind::Float128, FloatKind::GnuFloat128,
 };
 
 }  // namespace

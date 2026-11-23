@@ -325,7 +325,7 @@ private:
                  + decimal_len(ival) + 1 + decimal_len(pin)
                  + (n.is_dependent ? 1u : 0u) + (n.is_pack ? 1u : 0u)
                  + (n.is_noexcept ? 1u : 0u) + (n.is_volatile_method ? 1u : 0u)
-                 + 16 + 1 + (n.float_ext ? 21u : 0u);
+                 + 16 + 1 + (n.float_ext ? 38u : 0u);
         k.put(static_cast<std::uint64_t>(kind));
         k.put_text(n.text);
         k.put(static_cast<std::uint64_t>(kw));
@@ -344,6 +344,7 @@ private:
             if (n.float_ext) {
                 k.put(n.float_ext_se);
                 k.put(n.float_ext_sig);
+                k.put(n.float_ext_sig_hi);
             }
         }
         k.put(0x28);   // '('
@@ -13421,7 +13422,7 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         agrees = kw == KeywordId::Float || kw == KeywordId::Double
             || kw == KeywordId::Float16 || kw == KeywordId::Float32
             || kw == KeywordId::Float64 || kw == KeywordId::Float128
-            || kw == KeywordId::BFloat16;
+            || kw == KeywordId::BFloat16 || kw == KeywordId::GnuFloat128;
         break;
     case IrOperandShape::Kind::Integer:
         switch (kw) {

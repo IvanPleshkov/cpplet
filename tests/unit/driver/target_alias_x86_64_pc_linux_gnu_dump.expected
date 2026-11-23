@@ -176,6 +176,13 @@ static_assert(__builtin_offsetof(tgt_field<__bf16>, m) == 2); // fact:field:__bf
 static_assert(tgt_mant_dig<__bf16>() == 8); // fact:format:__bf16
 static_assert(tgt_halvings_to_zero<__bf16>() == 134); // fact:format:__bf16
 static_assert(16 == 16); // fact:width:__bf16
+// _Float128: IEEEQuad, 128 value bits
+static_assert(sizeof(_Float128) == 16); // fact:size:_Float128
+static_assert(alignof(_Float128) == 16); // fact:align:_Float128
+static_assert(__builtin_offsetof(tgt_field<_Float128>, m) == 16); // fact:field:_Float128
+static_assert(tgt_mant_dig<_Float128>() == 113); // fact:format:_Float128
+static_assert(tgt_halvings_to_zero<_Float128>() == 16495); // fact:format:_Float128
+static_assert(128 == 128); // fact:width:_Float128
 // __float128: IEEEQuad, 128 value bits
 static_assert(sizeof(__float128) == 16); // fact:size:__float128
 static_assert(alignof(__float128) == 16); // fact:align:__float128

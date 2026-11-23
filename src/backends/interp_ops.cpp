@@ -60,7 +60,7 @@ std::string ub_in_constant(EvalMode mode) {
 bool holds_float(const Value& v) {
     return ir::holds_alternative<float>(v.payload)
            || ir::holds_alternative<double>(v.payload)
-           || ir::holds_alternative<SoftReg>(v.payload);
+           || ir::holds_soft(v.payload);
 }
 
 bool holds_int_or_bool(const Value& v) {
@@ -105,23 +105,26 @@ float float_of_bits(std::uint32_t b) {
 double float_as_double(const Value& v) {
     if (auto* d = ir::get_if<double>(&v.payload)) return *d;
     if (auto* f = ir::get_if<float>(&v.payload)) return *f;
-    if (auto* x = ir::get_if<SoftReg>(&v.payload))
-        return double_of_bits(soft_to_ieee(soft_of_reg(*x), ::target::FloatFormat::IEEEDouble));
+    SoftFloat x;
+    if (payload_soft(v.payload, x))
+        return double_of_bits(soft_to_ieee(x, ::target::FloatFormat::IEEEDouble));
     return 0.0;
 }
 // The same as a host binary32, rounded once.
 float float_as_float(const Value& v) {
     if (auto* f = ir::get_if<float>(&v.payload)) return *f;
     if (auto* d = ir::get_if<double>(&v.payload)) return static_cast<float>(*d);
-    if (auto* x = ir::get_if<SoftReg>(&v.payload))
+    SoftFloat x;
+    if (payload_soft(v.payload, x))
         return float_of_bits(static_cast<std::uint32_t>(
-            soft_to_ieee(soft_of_reg(*x), ::target::FloatFormat::IEEESingle)));
+            soft_to_ieee(x, ::target::FloatFormat::IEEESingle)));
     return 0.0f;
 }
 // A floating payload in soft format `f`: exact when `f` is wider,
 // correctly rounded otherwise.
 SoftFloat float_as_soft(const Value& v, ::target::FloatFormat f) {
-    if (auto* x = ir::get_if<SoftReg>(&v.payload)) return soft_convert(soft_of_reg(*x), f);
+    SoftFloat x;
+    if (payload_soft(v.payload, x)) return soft_convert(x, f);
     if (auto* d = ir::get_if<double>(&v.payload))
         return soft_from_ieee(f, double_bits(*d), soft_binary64_params(),
                               ::target::FloatFormat::IEEEDouble);
@@ -133,8 +136,8 @@ SoftFloat float_as_soft(const Value& v, ::target::FloatFormat f) {
 // [conv.fpint]/1 of a floating payload: truncated toward zero; false for
 // NaN / infinity / a truncation outside 128 bits of that signedness.
 bool float_trunc(const Value& v, bool sgn, Wide& out) {
-    if (auto* x = ir::get_if<SoftReg>(&v.payload))
-        return soft_to_wide(soft_of_reg(*x), sgn, out);
+    SoftFloat x;
+    if (payload_soft(v.payload, x)) return soft_to_wide(x, sgn, out);
     return wide_from_double(float_as_double(v), sgn, out);
 }
 
@@ -247,6 +250,10 @@ bool float_payload_format(const Value& v, ::target::FloatFormat& fmt) {
         fmt = x->fmt;
         return true;
     }
+    if (ir::holds_alternative<SoftBinary128>(v.payload)) {
+        fmt = ::target::FloatFormat::IEEEQuad;   // the alternative's format
+        return true;
+    }
     return false;
 }
 
@@ -260,9 +267,12 @@ FloatCarrier float_carrier(::target::FloatFormat f) {
         case ::target::FloatFormat::IEEEHalf:
         case ::target::FloatFormat::BFloat16:
             return soft_supports(f) ? FloatCarrier::Soft : FloatCarrier::None;
-        // binary128 needs a 113-bit significand (#2294); double-double is
-        // not binary-exponent-regular. Refused, never substituted.
+        // binary128 (#2300 T6 S4): the same engine, its 113-bit
+        // significand in the Wide form, its register form SoftBinary128.
         case ::target::FloatFormat::IEEEQuad:
+            return soft_supports(f) ? FloatCarrier::Soft : FloatCarrier::None;
+        // double-double is not binary-exponent-regular. Refused, never
+        // substituted.
         case ::target::FloatFormat::PPCDoubleDouble:
             return FloatCarrier::None;
     }
@@ -1077,8 +1087,9 @@ Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
             // A soft payload is negated in its own format — exact, and
             // it keeps any excess precision an evaluation method left
             // in a `double` (#2300 T5).
-            if (auto* x = ir::get_if<SoftReg>(&operand.payload)) {
-                v.payload = soft_neg(soft_of_reg(*x));
+            SoftFloat sx;
+            if (payload_soft(operand.payload, sx)) {
+                v.payload = soft_neg(sx);
                 return v;
             }
             if (holds_float(operand) || (rt && rt->kind == TypeKind::Float)) {
@@ -1105,8 +1116,8 @@ Value apply_unary_op(const ::target::TargetInfo& ti, UnOp op,
                 if (auto* f = ir::get_if<float>(&operand.payload)) {
                     v.payload = -*f; return v;
                 }
-                if (auto* x = ir::get_if<SoftReg>(&operand.payload)) {
-                    v.payload = soft_neg(soft_of_reg(*x)); return v;
+                if (payload_soft(operand.payload, sx)) {
+                    v.payload = soft_neg(sx); return v;
                 }
                 v.payload = -float_as_double(operand);
                 return v;

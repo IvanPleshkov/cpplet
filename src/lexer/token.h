@@ -35,6 +35,9 @@ enum class KeywordId {
     // a `BuiltinType` with one of these keyword_ids so lowering can
     // map them to the appropriate IR `Float` width.
     Float16, Float32, Float64, Float128, BFloat16,
+    // GNU `__float128` (#2300 T6 S4): a type of its own, distinct from
+    // `_Float128` (g++ overloads on the two), where the target has it.
+    GnuFloat128,
 
     // Type modifiers
     Const, Volatile, Constexpr, Consteval, Constinit, Mutable,
@@ -162,6 +165,7 @@ struct FloatingValue {
         Float64,
         Float128,
         BFloat16,
+        GnuFloat128,   // the GNU `q` / `Q` suffix: a `__float128`
     };
 
     double value = 0.0;

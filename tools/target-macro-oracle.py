@@ -123,7 +123,6 @@ gcc|i386-unknown-linux-gnu|absent:__*INT_FAST16_FMT?__|g++ has no FMT macros and
 gcc|x86_64-unknown-linux-gnu|absent:__*INT_FAST16_FMT?__|g++ has no FMT macros and clang's diverge (short fast16); the format check verifies them against __INT_FAST16_TYPE__
 gcc|x86_64-unknown-linux-gnu|absent:__*INT_FAST32_FMT?__|g++ has no FMT macros and clang's diverge (int fast32); the format check verifies them against __INT_FAST32_TYPE__
 *|x86_64-unknown-linux-gnu|missing:__SIZEOF_INT128__|withheld until the front end supports __int128 (#2304)
-*|*|missing:__SIZEOF_FLOAT128__|withheld until the front end supports __float128 (#2304)
 *|*|absent:__CPPLET_*|cpplet-namespaced C-library typedef facts (design §3.2); checked against glibc by the target corpus
 *|*|absent:__cpplet__|cpplet's self-identification (like __clang__)
 *|*|absent:__STDC_EMBED_NOT_FOUND__|[cpp.embed] result constants; neither oracle implements #embed yet

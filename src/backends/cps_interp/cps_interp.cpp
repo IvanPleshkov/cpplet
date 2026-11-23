@@ -2529,8 +2529,8 @@ private:
                 // A soft format's object representation: x87's 80-bit
                 // encoding is the storage itself; an IEEE interchange
                 // format drops the explicit leading bit.
-                if (auto* r = ir::get_if<SoftReg>(&v.payload)) {
-                    const SoftFloat x = soft_of_reg(*r);
+                SoftFloat x;
+                if (payload_soft(v.payload, x)) {
                     const Wide b =
                         x.fmt == ::target::FloatFormat::X87DoubleExtended
                             ? soft_x87_bits(x)
@@ -2565,8 +2565,9 @@ private:
                                 x.se = static_cast<std::uint16_t>(i->hi & 0xffff);
                                 out.payload = x;
                             } else {
-                                out.payload = soft_from_ieee_bits(
-                                    f, soft_params(f), i->lo);
+                                // an IEEE interchange format: its encoding,
+                                // every bit of the integer (binary128's 128)
+                                out.payload = soft_from_ieee_wide(f, soft_params(f), *i);
                             }
                             return out;
                         }
@@ -2697,7 +2698,7 @@ private:
             && !ir::holds_alternative<bool>(v.payload)
             && !ir::holds_alternative<float>(v.payload)
             && !ir::holds_alternative<double>(v.payload)
-            && !ir::holds_alternative<SoftReg>(v.payload))
+            && !ir::holds_soft(v.payload))
             return v;
         // #2300 T7c-2b — the binding point of an indeterminate register
         // (an initialisation, a return, an argument): only a type that may
@@ -8083,7 +8084,7 @@ private:
             (st && st->kind == TypeKind::Float)
             || ir::holds_alternative<double>(slot.payload)
             || ir::holds_alternative<float>(slot.payload)
-            || ir::holds_alternative<SoftReg>(slot.payload);
+            || ir::holds_soft(slot.payload);
         if (is_float_slot && st && st->kind == TypeKind::Float) {
             const Value prev = narrow_arith(slot, st);
             // `x + 1` through THE binary operation (T5 review N10): the

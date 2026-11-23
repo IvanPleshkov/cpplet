@@ -1,0 +1,15 @@
+// #2300 T6 S4 — whether a target HAS a floating type is its fact, stated
+// per description and measured with its g++: x86_64 has `_Float16`; GCC
+// i686 (no SSE2 by default) has not, and refuses the type — "'_Float16'
+// is not supported on this target" — as cpplet does (the i386 override).
+// Before, i386's absent `_Float16` read as a zero-sized binary16.
+// g++: 42; i686 g++: the error. The i386 override was written by hand
+// and read: `--bless` refuses a target-only rejection on purpose (a run
+// that executes nothing for one target is usually a regression); here
+// the rejection IS that target's measured fact.
+_Float16 h = 1.5f16;
+int main() {
+    if (sizeof(h) != 2) return 50;
+    if (h + h != 3) return 51;
+    return 42;
+}

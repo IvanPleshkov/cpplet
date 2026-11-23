@@ -1,0 +1,2 @@
+<unknown>:7:14: error: '_Float16' is not supported on this target (i386-unknown-linux-gnu)
+<unknown>:7:1: error: '_Float16' is not supported on this target (i386-unknown-linux-gnu)

@@ -1252,6 +1252,9 @@ NodePtr make_int_lit(std::int64_t value, const Node& src) {
 NodePtr make_float_lit(double value, const Node& src) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::FloatLit;
+    // a `double` literal, said so: a literal's type is its keyword's
+    // (`floating_literal_kind_of`, #2300 T6 S4), never a default
+    n->keyword_id = KeywordId::Double;
     n->float_value = value;
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
@@ -4086,6 +4089,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     case KeywordId::Float32:
                     case KeywordId::Float64:
                     case KeywordId::Float128:
+                    case KeywordId::GnuFloat128:
                     case KeywordId::BFloat16:
                         return true;
                     default:

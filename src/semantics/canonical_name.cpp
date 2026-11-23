@@ -3111,6 +3111,9 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 out += "x";
                 text_format::append_hex(out, n.float_ext_se, 4);
                 text_format::append_hex(out, n.float_ext_sig, 16);
+                // binary128's high word (#2300 T6 S4); a format of at
+                // most 64 digits keeps its key as it was
+                if (n.float_ext_sig_hi) text_format::append_hex(out, n.float_ext_sig_hi, 16);
             }
             return true;
         }

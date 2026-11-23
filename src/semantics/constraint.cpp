@@ -1383,6 +1383,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                             case KeywordId::Float16: case KeywordId::BFloat16:
                             case KeywordId::Float32: case KeywordId::Float64:
                             case KeywordId::Float128:
+                            case KeywordId::GnuFloat128:
                                 return kFloating;
                             default:
                                 break;

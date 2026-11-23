@@ -377,7 +377,30 @@ NodePtr wrap_token_as_node(const Token& token) {
                     node->keyword_id = KeywordId::Double;
                     node->type_modifiers = kTypeModLong;
                     break;
-                default:
+                // #2300 T6 S4 — every suffix names its type ([lex.fcon]/1
+                // table 7; the GNU `q`): they were all read as `double`.
+                // An `f32`'s value is the binary32 reading (its type is
+                // `float` on every description, builtin_kinds).
+                case FloatingValue::Width::Float16:
+                    node->keyword_id = KeywordId::Float16;
+                    break;
+                case FloatingValue::Width::Float32:
+                    node->keyword_id = KeywordId::Float32;
+                    node->float_value = fv.single_value;
+                    break;
+                case FloatingValue::Width::Float64:
+                    node->keyword_id = KeywordId::Float64;
+                    break;
+                case FloatingValue::Width::Float128:
+                    node->keyword_id = KeywordId::Float128;
+                    break;
+                case FloatingValue::Width::BFloat16:
+                    node->keyword_id = KeywordId::BFloat16;
+                    break;
+                case FloatingValue::Width::GnuFloat128:
+                    node->keyword_id = KeywordId::GnuFloat128;
+                    break;
+                case FloatingValue::Width::Double:
                     node->keyword_id = KeywordId::Double;
                     break;
             }

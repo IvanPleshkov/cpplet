@@ -627,17 +627,16 @@ struct ArithOperandKind {
 };
 
 // The arithmetic kind of a (peeled) operand type, or nullopt when the
-// ladder does not apply: not a BuiltinType, `void`, or a C++23 extended
-// floating type, whose ranks ([conv.rank]/2) this ladder does not model.
+// ladder does not apply: not an arithmetic BuiltinType (`void`, a class).
 std::optional<ArithOperandKind> arith_operand_kind(const Node& t, const target::TargetInfo& ti) {
     if (const std::optional<target::IntKind> k = semantics::int_kind_of(t)) {
         ArithOperandKind a;
         a.ik = *k;
         return a;
     }
-    if (t.kind == NodeKind::BuiltinType
-        && (t.keyword_id == KeywordId::Float
-            || t.keyword_id == KeywordId::Double)) {
+    if (t.kind == NodeKind::BuiltinType) {
+        // every floating kind, the extended ones included (#2300 T6 S4):
+        // the ranks are `usual_arithmetic_float_kind`'s
         if (const std::optional<target::FloatKind> f = semantics::float_kind_of(
                 t, ti)) {
             ArithOperandKind a;
@@ -647,16 +646,6 @@ std::optional<ArithOperandKind> arith_operand_kind(const Node& t, const target::
         }
     }
     return std::nullopt;
-}
-
-// [conv.rank]/2 for the three standard floating types.
-int floating_rank(target::FloatKind f) {
-    switch (f) {
-        case target::FloatKind::Float:      return 0;
-        case target::FloatKind::Double:     return 1;
-        case target::FloatKind::LongDouble: return 2;
-        default:                            return -1;
-    }
 }
 
 // The PROMOTED type of one arithmetic operand ([conv.prom] for an
@@ -681,10 +670,15 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
     if (a->is_float || b->is_float) {
         // [expr.arith.conv]/1.2-1.4: the floating operand of greater
         // rank; an integer operand converts to the floating one.
+        // Two floating operands: THE floating ladder
+        // (`usual_arithmetic_float_kind`: [conv.rank]/2 with the extended
+        // kinds — the one the IR and the executor use); null where the
+        // ranks are unordered, as the IR refuses them.
         if (a->is_float && b->is_float) {
-            return semantics::float_kind_type_node(
-                floating_rank(a->fk) >= floating_rank(b->fk) ? a->fk : b->fk,
-                loc_src);
+            const std::optional<target::FloatKind> k =
+                semantics::usual_arithmetic_float_kind(a->fk, b->fk, ti);
+            if (!k) return nullptr;
+            return semantics::float_kind_type_node(*k, loc_src);
         }
         return semantics::float_kind_type_node(a->is_float ? a->fk : b->fk,
                                                loc_src);
@@ -4049,7 +4043,7 @@ NodePtr infer_type(const Node& expr,
             // (`floating_literal_kind_of`): `3.14` double, `3.14f`
             // float, `3.14L` long double.
             const std::optional<target::FloatKind> k =
-                semantics::floating_literal_kind_of(expr);
+                semantics::floating_literal_kind_of(expr, st.target_info());
             if (!k) return nullptr;
             return semantics::float_kind_type_node(*k, expr);
         }

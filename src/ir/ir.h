@@ -384,7 +384,9 @@ template <> struct payload_index<SoftReg> { static constexpr unsigned value = 6;
 template <> struct payload_index<GuestAddr> { static constexpr unsigned value = 7; };
 template <> struct payload_index<ImageBox> { static constexpr unsigned value = 8; };
 template <> struct payload_index<MemberPtr> { static constexpr unsigned value = 9; };
-inline constexpr unsigned kPayloadAlternatives = 10;
+template <> struct payload_index<SoftBinary128> { static constexpr unsigned value = 10; };
+inline constexpr unsigned kPayloadAlternatives = 11;
+static_assert(kPayloadAlternatives <= 16, "the discriminant is 4 bits of the type word");
 
 class Payload {
 public:
@@ -407,8 +409,14 @@ public:
     Payload& operator=(Function* x) { return put(x); }
     Payload& operator=(float x) { return put(x); }
     Payload& operator=(const SoftReg& x) { return put(x); }
-    // A soft value enters a register as its 16-byte form (ir/softfloat.h).
-    Payload& operator=(const SoftFloat& x) { return put(soft_reg(x)); }
+    Payload& operator=(const SoftBinary128& x) { return put(x); }
+    // A soft value enters a register as its format's 16-byte form
+    // (ir/softfloat.h): binary128 its encoding, a format of at most 64
+    // digits a SoftReg; any other format has none and refuses (soft_reg).
+    Payload& operator=(const SoftFloat& x) {
+        if (x.fmt == ::target::FloatFormat::IEEEQuad) return put(soft_binary128(x));
+        return put(soft_reg(x));
+    }
     Payload& operator=(const GuestAddr& x) { return put(x); }
     Payload& operator=(const ImageBox& x) { return put(x); }
     Payload& operator=(ImageBox&& x) { return put(std::move(x)); }
@@ -470,6 +478,20 @@ template <class T> T& get(Payload& p) {
 template <class T> const T& get(const Payload& p) {
     if (const T* x = p.template get_if_<T>()) return *x;
     bad_payload_access(p.index(), payload_index<T>::value);
+}
+
+// #2300 T6 S4 — the soft value a register holds, whichever soft
+// alternative (SoftReg: a format of at most 64 digits, its format stored;
+// SoftBinary128: binary128 by its discriminant). THE reader: an executor
+// site that wants "a soft float" asks here, so a new soft alternative is
+// one more arm in this function, not a hunt through the executor.
+inline bool holds_soft(const Payload& p) {
+    return holds_alternative<SoftReg>(p) || holds_alternative<SoftBinary128>(p);
+}
+inline bool payload_soft(const Payload& p, SoftFloat& out) {
+    if (const SoftReg* r = get_if<SoftReg>(&p)) { out = soft_of_reg(*r); return true; }
+    if (const SoftBinary128* q = get_if<SoftBinary128>(&p)) { out = soft_of_binary128(*q); return true; }
+    return false;
 }
 
 // #2300 T7c-2a review r2 — THE truth value of a register value

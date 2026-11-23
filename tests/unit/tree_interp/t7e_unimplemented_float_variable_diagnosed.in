@@ -1,9 +1,0 @@
-// #2300 T7e review r1 — a variable of a floating format the executor does
-// not implement (binary128: #2294) has no byte form; refusing it names the
-// reason and the issue that implements the format, not only "no object
-// representation" (a function-local static: its own static block).
-// g++ / clang: 42.
-int main() {
-    static _Float128 s = 2.0;
-    return s > 1 ? 42 : 50;
-}
