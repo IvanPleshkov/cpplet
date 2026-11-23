@@ -9,7 +9,11 @@
 //   * fmaximum_num / fminimum_num: a signalling NaN loses to a number,
 //     like a quiet one (C23; glibc 2.39 on both, x87 long double too);
 //   * floor of a signalling NaN is quiet (SSE4.1 roundsd, x87 frndint);
-//   * log of a negative double: the default NaN, negative on x86.
+//   * log of a negative double: the default NaN, negative on x86,
+//     positive on aarch64.
+// aarch64 (#2300 T6 S6; aarch64-linux-gnu-g++ under qemu): copysign /
+// fabs are bit operations as on x86_64, and its `long double` is
+// binary128 (the signalling NaN below is built in that format).
 // (fmax / fmin of +0 and -0 is the C library's choice — glibc's second
 // operand on x86_64, first on i386 — but g++ and clang may expand them
 // as builtins with their own: tools/nan-oracle.sh pins the library's,
@@ -40,7 +44,7 @@ static unsigned long long lbits(long double v) {
 int main() {
     volatile double snan = dbl(0x7ff0000000000003ull);
     volatile double one = 1.0, m15 = -1.5;
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
     if (bits(std::copysign(snan, -1.0)) != 0xfff0000000000003ull) return 50;
     if (bits(std::fabs(snan)) != 0x7ff0000000000003ull) return 51;
 #elif defined(__i386__)
@@ -52,14 +56,28 @@ int main() {
     if (bits(C23(fmaximum_num)(snan, one)) != bits(1.0)) return 52;
     if (bits(C23(fminimum_num)(one, snan)) != bits(1.0)) return 53;
     if (bits(std::floor(snan)) != 0x7ff8000000000003ull) return 54;
+#if defined(__aarch64__)
+    if (bits(std::log(m15)) != 0x7ff8000000000000ull) return 55;       // aarch64's default NaN
+#else
     if (bits(std::log(m15)) != 0xfff8000000000000ull) return 55;       // x86's default NaN
-    // the x87 long double: fmaximum_numl with a signalling NaN, too
+#endif
+    // `long double`: fmaximum_numl with a signalling NaN, too (the low
+    // eight bytes of 2.0L: x87's explicit integer bit, binary128's zero)
     unsigned char b[sizeof(long double)] = {0};
+#if __LDBL_MANT_DIG__ == 64
     const unsigned long long sig = 0x8000000000000003ull;
     const unsigned short se = 0x7fff;
     std::memcpy(b, &sig, 8); std::memcpy(b + 8, &se, 2);
+    const unsigned long long two_lo = 0x8000000000000000ull;
+#elif __LDBL_MANT_DIG__ == 113
+    const unsigned long long lo = 3, hi = 0x7fff000000000000ull;
+    std::memcpy(b, &lo, 8); std::memcpy(b + 8, &hi, 8);
+    const unsigned long long two_lo = 0;
+#else
+#error "no expectation for this target's long double"
+#endif
     long double ls; std::memcpy(&ls, b, sizeof ls);
     volatile long double vls = ls;
-    if (lbits(C23L(fmaximum_num)(vls, 2.0L)) != 0x8000000000000000ull) return 56;
+    if (lbits(C23L(fmaximum_num)(vls, 2.0L)) != two_lo) return 56;
     return 42;
 }
