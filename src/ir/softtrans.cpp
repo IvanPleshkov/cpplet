@@ -487,7 +487,10 @@ namespace {
 // width covers the largest finite exponent of every soft format (x87:
 // lsb exponent 16320) plus the 464 bits a reduction keeps.
 constexpr int kTwoOverPiBits = 16832;
-constexpr int kReduceFrac = 464;   // fractional bits of x * 2/pi kept (64 + 400)
+// fractional bits of x * 2/pi kept: the dropped bits of 2/pi move y by
+// less than m * 2^-464 < 2^(128 - 464) = 2^-336, m the 128-bit stored
+// significand (#2300 T6 S3; it was 64 bits and 2^-400)
+constexpr int kReduceFrac = 464;
 
 using Big = std::vector<std::uint32_t>;
 
@@ -601,9 +604,10 @@ int xf_reduce_pi2(const SoftUnpacked& u, XF& r) {
         r = xf_from_unpacked(u);
         return 0;
     }
-    // x = m * 2^e; y = x * 2/pi = m * TP * 2^(e - Nb). Bits of TP worth a
-    // multiple of 4 drop out (i >= Nb - e + 2); bits below Nb - e - s
-    // move y by less than 2^(64 - s) * 2^... — under 2^-400.
+    // x = m * 2^e (m < 2^128, the significand normalised at bit 127);
+    // y = x * 2/pi = m * TP * 2^(e - Nb). Bits of TP worth a multiple of 4
+    // drop out (i >= Nb - e + 2); bits below Nb - e - s move y by less
+    // than m * 2^-s < 2^(128 - s) — under 2^-336.
     const Big& TP = two_over_pi();
     const std::int64_t Nb = kTwoOverPiBits;
     const std::int64_t e = u.exp - 127;
@@ -705,17 +709,10 @@ void split_nearest(const SoftUnpacked& u, bool& odd, XF& frac, bool& integral) {
     frac = f;
 }
 
-// Stirling's series of log Gamma(z), z >= 400: (z - 1/2) log z - z +
-// log(2 pi)/2 + sum_{k=1}^{15} B_2k / (2k (2k-1) z^(2k-1)); the first
-// omitted term is below 2^-244. Near a zero of lgamma the result is as
-// small as binary128's spacing there — 2^-113 one ulp from 1 or 2,
-// 2^-111 at x = -2.457… — so its absolute error must be below about
-// 2^-226: z >= 200 left 2^-213 (6551 ulp at 1 - 2^-113, 1781 at
-// -2.457…; #2300 T6 S3). With z >= 400 what is left is the evaluator's
-// own error, about 2^-240 by estimate once `stirling(x + n) - log prod`
-// cancels two values near 2400; the softmath oracle's hard arguments (a
-// few ulps around every zero, every format) hold it to its 0.501-ulp
-// bound against mpmath.
+// Stirling's series of log Gamma(z), z >= the format's `gamma_shift_limit`:
+// (z - 1/2) log z - z + log(2 pi)/2 + sum_{k=1}^{15} B_2k / (2k (2k-1)
+// z^(2k-1)); the first omitted term is below 2^-213 at z >= 200 and
+// 2^-244 at z >= 400.
 XF stirling(const XF& z) {
     static const std::int64_t num[15] = {
         1, -1, 1, -1, 5, -691, 7, -3617, 43867, -174611, 854513,
@@ -738,10 +735,26 @@ XF stirling(const XF& z) {
     return r;
 }
 
-// z >= 400 by the recurrence: log Gamma(x) = stirling(x + n) - log prod,
+// Where the Stirling series starts, per format. Near a zero of lgamma
+// the result is as small as the format's spacing there (about 2^-p one
+// ulp from 1 or 2), so its absolute error must be below about 2^(-2p):
+// 2^-226 for binary128, where z >= 200's truncation at 2^-213 was 6551
+// ulps at 1 - 2^-113 (1781 at -2.457…; #2300 T6 S3). At z >= 400
+// (2^-244) what is left is the evaluator's own error, about 2^-240 by
+// estimate once `stirling(x + n) - log prod` cancels two values near
+// 2400. For p <= 64 the bound is about 2^-128 and z >= 200 meets it with
+// some 85 bits to spare, so those formats keep it: their results are
+// unchanged (an A/B of every x87 / binary64 / binary32 lgamma and tgamma
+// in the softmath dump), and the doubled shift loop would cost them ~20%
+// on small arguments (review of S3). The softmath
+// oracle's hard arguments (a few ulps around every zero, every format)
+// hold both to the 0.501-ulp bound against mpmath.
+std::int64_t gamma_shift_limit(const SoftParams& P) { return P.p > 64 ? 400 : 200; }
+
+// z >= lim by the recurrence: log Gamma(x) = stirling(x + n) - log prod,
 // or Gamma(x) = exp(stirling(x + n)) / prod. x > 0.
-void gamma_shift(const XF& x, XF& z, XF& prod) {
-    const XF lim = xf_from_i64(400);
+void gamma_shift(const XF& x, std::int64_t lim_n, XF& z, XF& prod) {
+    const XF lim = xf_from_i64(lim_n);
     z = x;
     prod = xf_one();
     while (xf_cmp(z, lim) < 0) {
@@ -750,18 +763,18 @@ void gamma_shift(const XF& x, XF& z, XF& prod) {
     }
 }
 
-XF lgamma_pos(const XF& x) {
+XF lgamma_pos(const XF& x, std::int64_t lim) {
     XF z, prod;
-    gamma_shift(x, z, prod);
+    gamma_shift(x, lim, z, prod);
     XF r = stirling(z);
     if (!(prod.exp == 1 && !prod.inexact && xf_cmp(prod, xf_one()) == 0))
         r = xf_sub(r, xf_log(prod));
     return r;
 }
 
-XF tgamma_pos(const XF& x) {
+XF tgamma_pos(const XF& x, std::int64_t lim) {
     XF z, prod;
-    gamma_shift(x, z, prod);
+    gamma_shift(x, lim, z, prod);
     return xf_div(xf_exp(stirling(z)), prod);
 }
 
@@ -906,7 +919,13 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         return R(l);
     }
     case SoftMathOp::Log1p: {
-        if (nan_in) return qnan(u);
+        if (nan_in) {
+            SoftFloat r = qnan(u);
+            if (u.cls == SoftClass::NaN
+                && ::target::nan_fact(soft_nan_rules(P).libm_log1p_nan_unsigned, "libm_log1p_nan_unsigned"))
+                r.se = static_cast<std::uint16_t>(r.se & 0x7fff);
+            return r;
+        }
         if (isz) return a;
         const int cm1 = xf_cmp(xa, xf_from_i64(-1));
         if (isinf) return u.neg ? dnan(true) : a;
@@ -1051,7 +1070,9 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
             return r;
         }
         const int c1 = xf_cmp(ax, xf_one());
-        if (isinf || c1 > 0) return dnan(false);
+        if (isinf || c1 > 0)
+            return dnan(::target::nan_fact(soft_nan_rules(P).libm_asin_acos_nan_generated,
+                                           "libm_asin_acos_nan_generated"));
         if (op == SoftMathOp::Asin) {
             if (isz) return a;
             if (c1 == 0) return R(u.neg ? xf_neg(half_pi) : half_pi);
@@ -1167,15 +1188,17 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
     case SoftMathOp::Tgamma: {
         if (nan_in) return qnan(u);
         if (isz) return inf(u.neg);
-        if (isinf) return u.neg ? dnan(false) : a;
+        const bool tg_gen = ::target::nan_fact(soft_nan_rules(P).libm_tgamma_nan_generated,
+                                               "libm_tgamma_nan_generated");
+        if (isinf) return u.neg ? dnan(tg_gen) : a;
         bool odd = false, integral = false;
         XF fr;
         split_nearest(u, odd, fr, integral);
         if (!u.neg) {
             if (big(u, 11)) return inf(false);   // > 2048 overflows every format
-            return R(tgamma_pos(xa));
+            return R(tgamma_pos(xa, gamma_shift_limit(P)));
         }
-        if (integral) return dnan(false);
+        if (integral) return dnan(tg_gen);
         // x < 0: floor(x) odd <=> Gamma(x) < 0. floor(x) = n - 1 when
         // x - n < 0 (n the nearest integer), n otherwise.
         const bool floor_odd = fr.neg ? !odd : odd;
@@ -1187,7 +1210,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         // Gamma(x) = pi / (sin(pi x) Gamma(1 - x)), sin(pi x) = (-1)^n sin(pi f).
         XF sn = xf_sin_small(xf_mul(pi, fr));
         if (odd) sn = xf_neg(sn);
-        const XF g1 = tgamma_pos(xf_sub(xf_one(), xa));
+        const XF g1 = tgamma_pos(xf_sub(xf_one(), xa), gamma_shift_limit(P));
         return R(xf_div(pi, xf_mul(sn, g1)));
     }
     case SoftMathOp::Lgamma: {
@@ -1200,12 +1223,12 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         if (!u.neg) {
             if (integral && (u.exp == 0 || (u.exp == 1 && u.sig == soft_bit(127))))
                 return zero(false);   // lgamma(1) = lgamma(2) = +0
-            return R(lgamma_pos(xa));
+            return R(lgamma_pos(xa, gamma_shift_limit(P)));
         }
         if (integral) return inf(false);
         // log|Gamma(x)| = log(pi / |sin(pi f)|) - log Gamma(1 - x)
         const XF sn = xf_abs(xf_sin_small(xf_mul(pi, fr)));
-        return R(xf_sub(xf_log(xf_div(pi, sn)), lgamma_pos(xf_sub(xf_one(), xa))));
+        return R(xf_sub(xf_log(xf_div(pi, sn)), lgamma_pos(xf_sub(xf_one(), xa), gamma_shift_limit(P))));
     }
     default:
         break;

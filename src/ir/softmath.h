@@ -135,9 +135,12 @@ inline SoftFloat soft_lib_nan2(::target::LibmFn fn, ::target::FloatFormat f,
                                const SoftUnpacked& b) {
     if (!soft_nan_or_invalid(a) || !soft_nan_or_invalid(b))
         return soft_propagate_nan(f, P, a, b);
+    // glibc's `x op y`: fdim's is `x - y`; every other function's NaN
+    // path is `x + y` or `(x * y) / (x * y)`, which choose alike
+    const char op = fn == ::target::LibmFn::Fdim ? '-' : '+';
     switch (soft_nan_rules(P).fn(fn).two_nan) {
-    case ::target::LibmTwoNan::Arithmetic: return soft_propagate_nan(f, P, a, b);
-    case ::target::LibmTwoNan::Swapped: return soft_propagate_nan(f, P, b, a);
+    case ::target::LibmTwoNan::Arithmetic: return soft_propagate_nan(f, P, a, b, op);
+    case ::target::LibmTwoNan::Swapped: return soft_propagate_nan(f, P, b, a, op);
     case ::target::LibmTwoNan::First: return soft_propagate_nan(f, P, a, a);
     case ::target::LibmTwoNan::X87LoadedFirst:
         if (a.cls == SoftClass::Invalid) return soft_propagate_nan(f, P, a, b);

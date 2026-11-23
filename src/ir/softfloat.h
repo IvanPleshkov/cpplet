@@ -483,11 +483,15 @@ inline bool soft_is_quiet(const SoftUnpacked& u) {   // a NaN's quiet bit
 //   QNaN; two of the same kind -> the larger significand, quieted, and of
 //   two equal significands the positive one.
 //   FirstNaN (SSE): the first operand if it is a NaN, else the second.
-//   SignalingFirst (AArch64, libgcc soft-fp): the first signalling NaN,
-//   else the first quiet one.
+//   SignalingFirst (AArch64): the first signalling NaN, else the first
+//   quiet one.
+//   SoftFp (x86's libgcc soft-fp, binary128 — `_FP_CHOOSENAN`): as X87,
+//   but of two equal significands the operation decides: `+` and `*` the
+//   first, `-` and `/` the second (measured, tools/quad-oracle.sh).
+// `op` is the operation ('+', '-', '*', '/'); only SoftFp reads it.
 inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P,
                                     const SoftUnpacked& a,
-                                    const SoftUnpacked& b) {
+                                    const SoftUnpacked& b, char op = '+') {
     if (a.cls == SoftClass::Invalid || b.cls == SoftClass::Invalid)
         return soft_default_nan(f, P);
     switch (soft_nan_rules(P).propagation) {
@@ -501,6 +505,7 @@ inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P
         return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
     }
     case ::target::NanPropagation::X87:
+    case ::target::NanPropagation::SoftFp:
         break;
     case ::target::NanPropagation::Unset:
         throw std::logic_error("soft float: unset NaN propagation rule");
@@ -511,6 +516,8 @@ inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P
         const Wide ma = wide_and(a.sig, wide_not(soft_bit(126)));
         const Wide mb = wide_and(b.sig, wide_not(soft_bit(126)));
         if (ma != mb) return soft_pack_nan(f, P, wide_ult(mb, ma) ? a : b);
+        if (soft_nan_rules(P).propagation == ::target::NanPropagation::SoftFp)
+            return soft_pack_nan(f, P, (op == '+' || op == '*') ? a : b);
         return soft_pack_nan(f, P, a.neg ? b : a);
     }
     return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
@@ -522,7 +529,7 @@ inline SoftFloat soft_add(::target::FloatFormat f, const ::target::NanRules& nan
     const SoftParams P = soft_params(f, nan);
     SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
-        return soft_propagate_nan(f, P, a, b);
+        return soft_propagate_nan(f, P, a, b, sub ? '-' : '+');
     if (sub) b.neg = !b.neg;
     if (a.cls == SoftClass::Inf || b.cls == SoftClass::Inf) {
         if (a.cls == SoftClass::Inf && b.cls == SoftClass::Inf && a.neg != b.neg)
@@ -572,7 +579,7 @@ inline SoftFloat soft_mul(::target::FloatFormat f, const ::target::NanRules& nan
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     const bool neg = a.neg != b.neg;
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
-        return soft_propagate_nan(f, P, a, b);
+        return soft_propagate_nan(f, P, a, b, '*');
     if (a.cls == SoftClass::Inf || b.cls == SoftClass::Inf) {
         if (a.cls == SoftClass::Zero || b.cls == SoftClass::Zero)
             return soft_default_nan(f, P);
@@ -592,7 +599,7 @@ inline SoftFloat soft_div(::target::FloatFormat f, const ::target::NanRules& nan
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     const bool neg = a.neg != b.neg;
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
-        return soft_propagate_nan(f, P, a, b);
+        return soft_propagate_nan(f, P, a, b, '/');
     if (a.cls == SoftClass::Inf) {
         if (b.cls == SoftClass::Inf) return soft_default_nan(f, P);
         return soft_inf(f, P, neg);

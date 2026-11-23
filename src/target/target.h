@@ -77,6 +77,11 @@ enum class NanPropagation : std::uint8_t {
     // QNaN; two of a kind the larger significand, of two equal ones the
     // positive; an invalid encoding is an invalid operand.
     X87,
+    // x86's libgcc soft-fp (`_FP_CHOOSENAN`, binary128): as X87, except
+    // that of two equal significands the OPERATION decides — `+` and `*`
+    // the first operand, `-` and `/` the second (measured: the x87 unit
+    // takes the positive one; tools/quad-oracle.sh).
+    SoftFp,
 };
 // The NaN operand a fused multiply-add's result carries — `fma(a, b, c)`
 // with a NaN among its operands (a C-library fact: which code runs is
@@ -90,6 +95,12 @@ enum class FmaNanOrder : std::uint8_t {
     // i386; measured): the first NaN of b, a, c, quieted — signalling or
     // not (the FMA3 instruction's operand order).
     FirstOfBAC,
+    // libgcc soft-fp's FP_FMA (glibc's fmaf128, binary128 on x86): the
+    // product's NaN — two NaN factors chosen by `propagation` over '*',
+    // one quieted, an invalid `inf * 0` the DEFAULT NaN — then that and a
+    // NaN addend by `propagation` over '+' (measured, all 729 combinations
+    // of {2, ±qNaN, ±sNaN} x 3; tools/quad-oracle.sh).
+    SoftFp,
     // AArch64 FMADD (FPProcessNaNs3 over addend, op1, op2): the first
     // signalling NaN of addend, op1, op2, else the first quiet one; and a
     // quiet NaN addend of an `inf * 0` product gives the DEFAULT NaN.
@@ -191,6 +202,16 @@ struct NanRules {
     // (measured).
     std::optional<bool> libm_log_nan_generated;
     std::optional<bool> libm_log10_nan_generated;
+    // Likewise for asin / acos of |x| > 1 (and acos(±inf)), and for
+    // tgamma of a negative integer or -inf: generated (the default NaN)
+    // or the positive constant. glibc's binary32 / binary64 / x87 code
+    // returns the constant; its ldbl-128 code (binary128) generates it —
+    // so on x86 binary128's is NEGATIVE (#2300 T6 S3 review, measured).
+    std::optional<bool> libm_asin_acos_nan_generated;
+    std::optional<bool> libm_tgamma_nan_generated;
+    // log1p of a NaN returns it WITHOUT its sign (glibc's ldbl-128 log1p;
+    // its other formats' keep the sign — measured).
+    std::optional<bool> libm_log1p_nan_unsigned;
 
     // The format has rules at all (a format the target never names has
     // none, and an operation that needs them is refused).

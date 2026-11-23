@@ -108,11 +108,8 @@ void set_x86_psabi(TargetInfo& t) {
     // field set, `NanRules`). binary32 / binary64 on x86_64 are SSE's and
     // glibc's SSE code; binary16 / bfloat16 are computed in SSE `float`
     // and narrowed, so they answer as binary32. The x87 format is the x87
-    // unit's and glibc's x87 code. `__float128` is libgcc soft-fp's,
-    // measured against libgcc through tools/quad-oracle.sh (T6 S3): x86's
-    // `_FP_CHOOSENAN` follows the x87 unit — a quiet NaN beats a
-    // signalling one, of two of a kind the larger significand — so
-    // `softfp` is X87. i386 overrides binary32 / binary64
+    // unit's and glibc's x87 code. `__float128` is libgcc soft-fp's and
+    // glibc's *f128 code (below). i386 overrides binary32 / binary64
     // (make_i386_linux_gnu).
     NanRules sse;
     sse.propagation = NanPropagation::FirstNaN;
@@ -131,6 +128,9 @@ void set_x86_psabi(TargetInfo& t) {
     sse.libm_quiets_args = false;
     sse.libm_log_nan_generated = true;
     sse.libm_log10_nan_generated = false;
+    sse.libm_asin_acos_nan_generated = false;
+    sse.libm_tgamma_nan_generated = false;
+    sse.libm_log1p_nan_unsigned = false;
     NanRules sse64 = sse;
     sse64.fn(LibmFn::Remainder).two_nan = LibmTwoNan::Swapped;   // binary32's: the first
     // nexttoward's `x + y` in long double: a binary64 x is widened through
@@ -144,26 +144,44 @@ void set_x86_psabi(TargetInfo& t) {
     x87.libm_x87 = true;
     x87.libm_log_nan_generated = false;
     x87.libm_log10_nan_generated = false;
-    // `__float128` (T6 S3, tools/quad-oracle.sh). `propagation` is libgcc
-    // soft-fp's, measured bit for bit: x86's `_FP_CHOOSENAN` follows the
-    // x87 unit (a quiet NaN beats a signalling one, of two of a kind the
-    // larger significand). The <cmath> fields are glibc's *f128 functions
-    // (the C library's <cmath> for the format; libquadmath differs in two
-    // documented ways the oracle checks): MEASURED bit for bit — fma,
-    // fmod, remainder, remquo, nextafter, fdim, fmin / fmax, the eight
-    // C23 fmaximum / fminimum, and atan2 / pow / hypot / sqrt of a NaN or
-    // an infinity. UNMEASURED, binary32's copies: nexttoward's entry, the
-    // `quiets_args` flags (no x87 path reaches this format) and the log
-    // domain-error facts — the softmath oracle's glibc mode compares those
-    // results as "a NaN", not bit for bit.
+    x87.libm_asin_acos_nan_generated = false;
+    x87.libm_tgamma_nan_generated = false;
+    x87.libm_log1p_nan_unsigned = false;
+    // `__float128` (T6 S3; tools/quad-oracle.sh against libgcc and glibc's
+    // *f128, tools/softmath-oracle.sh's binary128 leg bit for bit).
+    // `propagation` is libgcc soft-fp's x86 `_FP_CHOOSENAN` (`SoftFp`): a
+    // quiet NaN beats a signalling one, of two of a kind the larger
+    // significand, of two EQUAL ones the operation decides — unlike the
+    // x87 unit, which takes the positive. The <cmath> fields are glibc's
+    // *f128 functions (the C library's <cmath> for the format; libquadmath
+    // differs in two documented ways the oracle checks), all MEASURED bit
+    // for bit, NaN sign and quietness included: fma, fmod, remainder,
+    // remquo, nextafter, fdim, fmin / fmax, the eight C23 fmaximum /
+    // fminimum, atan2 / pow / hypot, every domain error's NaN (the
+    // generated default NaN, negative on x86) and log1p's unsigned NaN.
+    // UNMEASURED: nexttoward's entry (a binary32 / binary64 x, not this
+    // format) and the `quiets_args` flags (no x87 path reaches this
+    // format), binary32's copies.
     NanRules softfp = sse;
-    softfp.propagation = NanPropagation::X87;
-    // glibc's fmaf128: `x * y + z` in soft-fp (the product first);
+    softfp.propagation = NanPropagation::SoftFp;
+    // glibc's fmaf128: soft-fp's FP_FMA (FmaNanOrder::SoftFp);
     // fminf128 / fmaxf128: glibc's generic template (a signalling NaN:
     // `x + y`; two quiet ones: the first), and the first of equal operands
-    softfp.fma = FmaNanOrder::ProductFirst;
+    softfp.fma = FmaNanOrder::SoftFp;
     softfp.fn(LibmFn::FminFmax).two_nan = LibmTwoNan::SignalingArithmeticElseFirst;
+    // nextafterf128's `x + y` (binary32's is `y + x`: the same choice but
+    // for two NaNs of equal payload)
+    softfp.fn(LibmFn::NextAfter).two_nan = LibmTwoNan::Arithmetic;
     softfp.libm_minmax_equal = MinMaxEqual::First;
+    // glibc's ldbl-128 code GENERATES every domain error's NaN (`(x - x)
+    // / (x - x)`): the default NaN, negative on x86 — log, log2, log10,
+    // asin / acos, tgamma alike (measured against glibc's *f128,
+    // tools/quad-oracle.sh math mode)
+    softfp.libm_log_nan_generated = true;
+    softfp.libm_log10_nan_generated = true;
+    softfp.libm_asin_acos_nan_generated = true;
+    softfp.libm_tgamma_nan_generated = true;
+    softfp.libm_log1p_nan_unsigned = true;   // log1pf128(-NaN) is +NaN
     // UNMEASURED (review): `_Float16` / `__bf16` copy binary32's rules,
     // because the operators are computed in SSE `float` and narrowed (g++
     // and cpplet alike) and glibc has no binary16 <cmath>: a call
@@ -441,6 +459,9 @@ const char* NanRules::first_unset() const {
     if (!libm_quiets_args) return "libm_quiets_args";
     if (!libm_log_nan_generated) return "libm_log_nan_generated";
     if (!libm_log10_nan_generated) return "libm_log10_nan_generated";
+    if (!libm_asin_acos_nan_generated) return "libm_asin_acos_nan_generated";
+    if (!libm_tgamma_nan_generated) return "libm_tgamma_nan_generated";
+    if (!libm_log1p_nan_unsigned) return "libm_log1p_nan_unsigned";
     return nullptr;
 }
 

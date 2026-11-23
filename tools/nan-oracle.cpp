@@ -44,6 +44,9 @@ inline NanRules aarch64_candidate() {
     r.libm_quiets_args = false;
     r.libm_log_nan_generated = true;     // the default NaN: positive here
     r.libm_log10_nan_generated = false;
+    r.libm_asin_acos_nan_generated = false;   // positive either way here
+    r.libm_tgamma_nan_generated = false;
+    r.libm_log1p_nan_unsigned = false;
     return r;
 }
 

@@ -445,13 +445,28 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
                 if (soft_nan_or_invalid(*o)) { out.f = quiet(f, P, *o); return true; }
             break;
         }
+        case ::target::FmaNanOrder::SoftFp: {
+            // libgcc soft-fp's FP_FMA (glibc's fmaf128): the product's NaN
+            // (two NaN factors by `_FP_CHOOSENAN` '*', one quieted, an
+            // invalid `inf * 0` the default NaN) meets a NaN addend by '+'
+            const bool un = soft_nan_or_invalid(u), vn = soft_nan_or_invalid(v);
+            const bool wn = soft_nan_or_invalid(w);
+            if (!un && !vn && !(inf0 && wn)) break;
+            SoftFloat t;
+            if (un && vn) t = soft_propagate_nan(f, P, u, v, '*');
+            else if (un) t = quiet(f, P, u);
+            else if (vn) t = quiet(f, P, v);
+            else t = dnan(f, P);
+            out.f = wn ? soft_propagate_nan(f, P, soft_unpack(t, P), w, '+') : t;
+            return true;
+        }
         case ::target::FmaNanOrder::ProductFirst:
             break;
         case ::target::FmaNanOrder::Unset:
             throw std::logic_error("soft fma: unset FmaNanOrder rule");
         }
         if (soft_nan_or_invalid(u) || soft_nan_or_invalid(v)) {
-            SoftFloat r = soft_propagate_nan(f, P, u, v);
+            SoftFloat r = soft_propagate_nan(f, P, u, v, '*');
             if (soft_nan_or_invalid(w))
                 r = soft_propagate_nan(f, P, soft_unpack(r, P), w);
             out.f = r;
@@ -460,9 +475,8 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
         if (inf0) {
             // invalid (`inf * 0`), the product-first order's last case: a
             // QUIET NaN addend survives, a signalling one gives the default
-            // NaN — glibc's x87 fmal and its soft-fp fmaf128 alike
-            // (measured: tools/nan-oracle.sh, tools/quad-oracle.sh); the
-            // other orders returned the addend above
+            // NaN — glibc's x87 fmal (measured: tools/nan-oracle.sh); the
+            // other orders returned above
             out.f = (w.cls == SoftClass::NaN && !is_snan(w)) ? quiet(f, P, w) : dnan(f, P);
             return true;
         }
