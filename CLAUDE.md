@@ -128,7 +128,9 @@ that target only (first line names the issue; counted as a skip). A stale
 override (identical to the default) or a per-target skip beside a `.skip`,
 one named by an empty suffix, an alias or the default triple, an `.exit`
 override on a dump kind, or one on a kind that takes no target FAILs on
-every run — and test names may not contain a `.` (a file `<a>.<b>.<ext>`
+every run, as does a test of a kind that takes the target whose `.args`
+names `--target` before its `--` line (#2559: it would pick its own
+target and be counted for the suite's) — and test names may not contain a `.` (a file `<a>.<b>.<ext>`
 beside a test `<a>.<b>.in` is that test's, however many dots). An `.exit`
 file holds decimal digits alone (`042` is 42; 0..255): empty, `4 2`, `+42`
 or `42 # why` FAILs the test in every runner. Protocol: tests/lib/target.sh;
@@ -267,7 +269,8 @@ now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `-std=c++23|c++26` · `-fcontracts=ignore|observe|enforce|quick_enforce` ·
 `--target=<triple>` (#2300, src/target/: `x86_64-unknown-linux-gnu` default,
 `i386-unknown-linux-gnu` the ILP32 leak detector; aliases at
-`target::lookup`; unknown → exit 2. Every mode runs for every known
+`target::lookup`; unknown → exit 2, and so is a SECOND `--target`, even
+the same triple — no last-one-wins, #2559. Every mode runs for every known
 target, `--execute` / `--program` / `cpplet build` included, since T7e
 stage 4 (docs/design/target-abi.md §7-§8; the T0-T7d driver gate
 `compilation_supports` is gone). Still open for i386: #2548 (an

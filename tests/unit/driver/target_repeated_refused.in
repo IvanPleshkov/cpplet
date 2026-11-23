@@ -1,0 +1,6 @@
+// #2559 — a second `--target` is a command-line rejection (exit 2, one
+// `cpplet: ` line naming both spellings), not "the last one wins": a
+// per-target run prepends the suite's `--target=` and a later one would
+// silently decide the target. Were it accepted, this program would exit 4
+// (i386, the first flag) or 8 (x86_64, the last).
+int main() { return sizeof(long); }

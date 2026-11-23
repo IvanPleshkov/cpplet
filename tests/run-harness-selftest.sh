@@ -221,15 +221,28 @@ check_common_invariants() {
         echo "ok   [${who}] a default run prints no per-target count"
     fi
 
+    # #2559: a kind that takes the suite's target may not name its own in
+    # `.args` (the program would pass: the FAIL is the rule). The guest
+    # tail and a driver test's whole-invocation `.args` are not options of
+    # such a run, so they may.
+    check "a test whose .args names --target FAILs" \
+          "FAIL ${prefix}tree_interp/args_target.in"
+    check "the .args-target failure explains itself" \
+          "args_target.args names a target ('--target=i386-unknown-linux-gnu'): the runner gives the test the suite's target"
+    check "a --target= in the guest tail of .args is not a cpplet option" \
+          "PASS ${prefix}tree_interp/args_target_guest.in"
+    check "a driver test may name --target in its .args" \
+          "PASS ${prefix}driver/target_in_args.in"
+
     # The accounting itself: the skip counted on its own line, NOT folded
     # into `passed`.
     check "skips are counted apart from passes" \
-          "passed: 17, failed: 28, skipped: 1"
+          "passed: 19, failed: 29, skipped: 1"
 
     # A suite with failures must exit non-zero, or CI reads it as green.
     if [[ ${suite_exit} -eq 0 ]]; then
         echo "FAIL [${who}] a suite with failures exits non-zero"
-        echo "     ${who} exited 0 on a tree with 28 failing tests"
+        echo "     ${who} exited 0 on a tree with 29 failing tests"
         failures=$((failures + 1))
     else
         echo "ok   [${who}] a suite with failures exits non-zero"
@@ -263,6 +276,10 @@ check_target_invariants() {
            "FAIL ${prefix}preprocessor/stale_override.in"
     tcheck "an .exit + .expected override decide a behavioural test" \
            "PASS ${prefix}tree_interp/target_rejected.in  [i386-unknown-linux-gnu override]"
+    tcheck "a test whose .args names --target FAILs under a target too" \
+           "FAIL ${prefix}tree_interp/args_target.in"
+    tcheck "a driver test's own --target is left alone under a target run" \
+           "PASS ${prefix}driver/target_in_args.in"
     tcheck "a build test does not get the target flag" \
            "PASS ${prefix}build/no_target.in"
     tcheck "a per-target skip skips the test for its target" \
@@ -346,7 +363,7 @@ else
     dcheck "the liveness failure explains itself" \
            "executed NOTHING"
     dcheck "the liveness failure is counted, not swallowed" \
-           "passed: 16, failed: 29, skipped: 1"
+           "passed: 18, failed: 30, skipped: 1"
 
     if [[ ${dead_exit} -eq 0 ]]; then
         echo "FAIL [liveness] a dead run makes the suite exit non-zero"

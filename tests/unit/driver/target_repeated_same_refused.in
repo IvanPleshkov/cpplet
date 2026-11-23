@@ -1,0 +1,5 @@
+// #2559 — even a repeat of the SAME triple (here once as an alias) is
+// refused: a compilation has exactly one target, so a second spelling is a
+// contradiction, never a refinement. Were it accepted, this program would
+// exit 4 (i386).
+int main() { return sizeof(long); }

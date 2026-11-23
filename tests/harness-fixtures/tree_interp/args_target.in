@@ -1,0 +1,7 @@
+// #2559: a test of a kind that takes the suite's target names its own
+// `--target=` in `.args`. Under a per-target run the runner prepends the
+// suite's `--target=` and appends this one, so the test would pick its own
+// target while being counted for the suite's (cpplet now refuses the
+// second `--target`, exit 2). FAILs on EVERY run, with the reason — the
+// program itself would pass, so the FAIL is the rule and not the program.
+int main() { return 42; }

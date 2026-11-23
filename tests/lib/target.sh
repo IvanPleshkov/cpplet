@@ -31,6 +31,9 @@
 #     alias or no triple, the default triple, a kind that takes no target,
 #     and an `.exit` override on a dump kind (which grades no exit code) are
 #     all broken.
+#   * A test of a kind that takes the target may not name `--target` in its
+#     `.args` (before a bare `--` line): the test would pick its own target
+#     while being counted for the suite's (#2559). It FAILs on every run.
 #   * A test name may not contain '.': it would read as `<name>.<triple>`.
 #     A file `<a>.<b>.<ext>` beside a test `<a>.<b>.in` belongs to that test.
 #   * An `.exit` file (default or override) holds an exit status as
@@ -211,6 +214,23 @@ test_file_problems() {
     stem="$(basename "${base}")"
     if [[ "${stem}" == *.* ]]; then
         echo "  test name '${stem}' contains a '.': it would collide with the per-target files \`<name>.<triple>.expected/.exit/.skip\`"
+    fi
+    # #2559 — a test of a kind that takes the target may not name one in
+    # its `.args`: the runner prepends the suite's `--target=` and appends
+    # the `.args`, so a test's own `--target=` would decide the target (or,
+    # since cpplet refuses a second `--target`, reject the run) while the
+    # verdict is counted for the suite's. The cpplet options end at the
+    # first bare `--` line (the rest is the guest's argv).
+    if kind_takes_target "${kind}" && [[ -f "${base}.args" ]]; then
+        local aline
+        while IFS= read -r aline || [[ -n "${aline}" ]]; do
+            aline="${aline%$'\r'}"
+            [[ -z "${aline}" || "${aline}" == \#* ]] && continue
+            [[ "${aline}" == "--" ]] && break
+            if [[ "${aline}" == "--target" || "${aline}" == --target=* ]]; then
+                echo "  ${base}.args names a target ('${aline}'): the runner gives the test the suite's target, so it may not pick its own (a per-target result is a \`<name>.<triple>.expected\`/\`.exit\` override)"
+            fi
+        done < "${base}.args"
     fi
     local saved_nullglob
     saved_nullglob="$(shopt -p nullglob)"

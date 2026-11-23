@@ -1,7 +1,7 @@
 Fixtures for `tests/run-harness-selftest.sh` — NOT a test suite.
 
-This tree is deliberately a *failing* unit suite: twenty-eight of its
-forty-six cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
+This tree is deliberately a *failing* unit suite: twenty-nine of its
+forty-nine cases must FAIL and one must SKIP (a default-target run). It lives outside `tests/unit/` so neither
 `run-unit.sh` (globs `tests/unit/*/*.in`) nor `run-std.sh` nor
 `run-one.sh`'s bare-name search can pick it up.
 
@@ -110,6 +110,13 @@ The per-target protocol (#2300 T7e stage 4, tests/lib/target.sh and
   tree_interp/stale_target_skip.in FAIL  — a per-target skip beside a
                                      `.skip` is stale (reported even though
                                      the test is skipped)
+  tree_interp/args_target.in       FAIL  — its `.args` names `--target=`: a
+                                     kind that takes the suite's target may
+                                     not pick its own (#2559), on every run
+  tree_interp/args_target_guest.in PASS  — a `--target=` past the `.args`
+                                     `--` line is the guest's argv[1]
+  driver/target_in_args.in         PASS  — a driver test's `.args` is its
+                                     whole invocation and may name one (4)
   std/hdr/                         — run-std.sh's fixtures (STD_DIR), not
                                      part of the unit tree:
     target_rejected.in PASS  — the rejected-for-i386 override shape for std

@@ -1,0 +1,11 @@
+// #2559 control: a `--target=` AFTER the `--` line of `.args` is the guest
+// program's argv[1], not a cpplet option — the rule must not read it.
+int main(int argc, char** argv) {
+    if (argc != 2) return 50;                       // 50: the guest tail is lost
+    const char* want = "--target=i386-unknown-linux-gnu";
+    for (int i = 0; ; ++i) {
+        if (argv[1][i] != want[i]) return 51;       // 51: argv[1] differs
+        if (want[i] == 0) break;
+    }
+    return 42;
+}

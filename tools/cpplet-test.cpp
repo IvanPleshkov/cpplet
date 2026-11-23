@@ -373,11 +373,32 @@ void malformed_exit_problems(const TestSpec& spec, std::vector<std::string>& out
     }
 }
 
+// #2559 — a test of a kind that takes the target may not name one in its
+// `.args`: the suite's `--target=` is prepended and the `.args` appended, so
+// the test's own would decide the target (or, since cpplet refuses a second
+// `--target`, reject the run) while the verdict is counted for the suite's.
+// Only the cpplet options count (the tokens `read_args` puts before the
+// input); tests/lib/target.sh `test_file_problems` applies the same rule.
+void args_target_problems(const TestSpec& spec, std::vector<std::string>& out) {
+    if (!spec.takes_target) return;
+    const fs::path args_file = fs::path(spec.input).replace_extension(".args");
+    std::vector<std::string> extra, tail;
+    read_args(args_file, extra, tail);
+    for (const std::string& a : extra) {
+        if (a == "--target" || a.rfind("--target=", 0) == 0)
+            out.push_back(args_file.string() + " names a target ('" + a
+                          + "'): the runner gives the test the suite's target,"
+                            " so it may not pick its own (a per-target result is a"
+                            " `<name>.<triple>.expected`/`.exit` override)");
+    }
+}
+
 // Every problem with the test's per-target files, checked on every run
 // whatever the target (the protocol in the header comment). Empty = clean.
 std::vector<std::string> override_problems(const TestSpec& spec) {
     std::vector<std::string> out;
     if (std::string d = dotted_name_problem(spec); !d.empty()) out.push_back(d);
+    args_target_problems(spec, out);
     malformed_exit_problems(spec, out);
     const std::string stem = fs::path(spec.input).stem().string();
     const fs::path dir = spec.input.parent_path();

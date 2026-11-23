@@ -83,6 +83,9 @@ bool parse_command_line(int argc, char** argv_in,
     // project directory instead of an input file.
     out.build_mode = argc >= 2 && std::string_view(argv(1)) == "build";
 
+    // #2559 — the spelling of the first `--target=`, to refuse a second.
+    std::string first_target_flag;
+
     for (int i = out.build_mode ? 2 : 1; i < argc; ++i) {
         std::string_view arg = argv(i);
         if (arg == "--") {
@@ -137,6 +140,24 @@ bool parse_command_line(int argc, char** argv_in,
             // #2300 — the target description of this compilation
             // (docs/design/target-abi.md). Looked up HERE so an unknown
             // triple is a command-line rejection like a bad `-std=`.
+            //
+            // #2559 — at most ONE `--target`, even a repeat of the same
+            // triple. A last-one-wins flag let a later `--target=` (a
+            // test's `.args`, appended after the `--target=` a per-target
+            // run prepends) silently decide which target the compilation
+            // was for while the caller graded it as the other one. A
+            // compilation's target is never a default to be overridden,
+            // so a second spelling is a contradiction, not a refinement.
+            if (!first_target_flag.empty()) {
+                Diagnostics::emit_tool_error(
+                    std::cerr,
+                    "--target given more than once ('" + first_target_flag
+                        + "', then '" + std::string(arg)
+                        + "'); a compilation has exactly one target");
+                exit_code = 2;
+                return false;
+            }
+            first_target_flag = std::string(arg);
             const std::string_view triple = arg.substr(9);
             const target::Target* t = target::lookup(triple);
             if (!t) {

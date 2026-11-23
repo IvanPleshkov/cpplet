@@ -1,0 +1,4 @@
+--target=i386-unknown-linux-gnu
+--target=x86_64-unknown-linux-gnu
+--execute
+tests/unit/driver/target_repeated_refused.in

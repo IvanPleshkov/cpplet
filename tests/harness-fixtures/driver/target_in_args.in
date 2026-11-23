@@ -1,0 +1,4 @@
+// #2559 control: a driver test's `.args` is its whole invocation and takes
+// no suite target, so naming `--target=` there is how it pins a target —
+// the rule must not read it. Exit 4 = i386's sizeof(long).
+int main() { return sizeof(long); }
