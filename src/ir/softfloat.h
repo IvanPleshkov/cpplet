@@ -46,14 +46,47 @@
 
 namespace ir {
 
+// The engine's value of a soft format: `sig` the p-bit significand with
+// its leading bit STORED (as x87 stores it; an IEEE format's leading bit
+// is implied in its encoding — soft_ieee_wide / soft_from_ieee_wide),
+// up to 126 bits (#2300 T6 S3: binary128's 113); `se` sign << 15 |
+// biased exponent. 24 bytes: the executor's registers keep the 16-byte
+// `SoftReg` of a format of at most 64 significand bits (soft_reg /
+// soft_of_reg below).
 struct SoftFloat {
-    std::uint64_t sig = 0;
+    Wide sig;
     std::uint16_t se = 0;
     ::target::FloatFormat fmt = ::target::FloatFormat::X87DoubleExtended;
 };
 
+// The executor's REGISTER form of a soft value (ir::Payload's 16 bytes):
+// a format of at most 64 significand digits (x87, binary16, bfloat16),
+// the significand in one word. binary128's register form is #2300 T6 S4's.
+struct SoftReg {
+    std::uint64_t sig = 0;
+    std::uint16_t se = 0;
+    ::target::FloatFormat fmt = ::target::FloatFormat::X87DoubleExtended;
+};
+inline SoftFloat soft_of_reg(const SoftReg& r) {
+    SoftFloat x;
+    x.sig = Wide::from_u64(r.sig);
+    x.se = r.se;
+    x.fmt = r.fmt;
+    return x;
+}
+inline SoftReg soft_reg(const SoftFloat& x) {
+    if (x.sig.hi != 0)
+        throw std::logic_error("soft float: a value of more than 64 significand bits"
+                               " has no 16-byte register form (#2300 T6 S4)");
+    SoftReg r;
+    r.sig = x.sig.lo;
+    r.se = x.se;
+    r.fmt = x.fmt;
+    return r;
+}
+
 inline bool operator==(const SoftFloat& a, const SoftFloat& b) {
-    return a.sig == b.sig && a.se == b.se && a.fmt == b.fmt;
+    return a.sig.lo == b.sig.lo && a.sig.hi == b.sig.hi && a.se == b.se && a.fmt == b.fmt;
 }
 
 // The binary parameters of a format: p significand digits (leading bit
@@ -118,11 +151,23 @@ inline const ::target::NanRules& soft_nan_rules(const SoftParams& P) {
     return *P.nan;
 }
 
-// A format the engine implements: binary, at most 64 significand digits,
-// an exponent field of at most 15 bits.
+// A format the engine implements: binary, at most 126 significand digits
+// (the 128-bit significand keeps a guard and a round bit), an exponent
+// field of at most 15 bits. The formats of at most 64 digits run the
+// 64-bit kernels; wider ones (binary128) compute through XF (T6 S3).
 inline bool soft_supports(::target::FloatFormat f) {
     const SoftParams s = soft_params(f);
-    return s.p > 1 && s.p <= 64 && s.emax > 0 && 2 * s.emax + 1 <= 0x7fff;
+    return s.p > 1 && s.p <= 126 && s.emax > 0 && 2 * s.emax + 1 <= 0x7fff;
+}
+
+// ---- 128-bit significand helpers
+inline Wide soft_bit(int k) { return wide_shl(Wide::from_u64(1), static_cast<unsigned>(k)); }
+inline Wide soft_mask(int k) {    // the low k bits
+    return k >= 128 ? Wide::from_words(~std::uint64_t{0}, ~std::uint64_t{0})
+                    : wide_sub(soft_bit(k), Wide::from_u64(1));
+}
+inline bool soft_test(const Wide& w, int k) {
+    return k < 64 ? ((w.lo >> k) & 1) != 0 : ((w.hi >> (k - 64)) & 1) != 0;
 }
 
 // ---- unpacked values -------------------------------------------------------
@@ -134,14 +179,16 @@ inline bool soft_supports(::target::FloatFormat f) {
 // the real indefinite, a comparison is unordered.
 enum class SoftClass : std::uint8_t { Zero, Finite, Inf, NaN, Invalid };
 
-// Finite: value = (-1)^neg * sig * 2^(exp - 63), bit 63 of sig set.
-// NaN: `sig` = the NaN's significand left-aligned to bit 63 (leading bit
-// set; bit 62 = quiet), the payload a conversion carries.
+// Finite: value = (-1)^neg * sig * 2^(exp - 127), bit 127 of sig set
+// (so `exp` is the exponent of the leading bit, and a format of at most
+// 64 digits has its whole significand in `sig.hi`, `sig.lo` zero).
+// NaN: `sig` = the NaN's significand left-aligned to bit 127 (leading bit
+// set; bit 126 = quiet), the payload a conversion carries.
 struct SoftUnpacked {
     bool neg = false;
     SoftClass cls = SoftClass::Zero;
     std::int64_t exp = 0;
-    std::uint64_t sig = 0;
+    Wide sig;
 };
 
 inline int soft_msb64(std::uint64_t v) {   // index of the top set bit, -1 for 0
@@ -150,30 +197,28 @@ inline int soft_msb64(std::uint64_t v) {   // index of the top set bit, -1 for 0
     return n;
 }
 
-inline SoftUnpacked soft_unpack(const SoftFloat& x, const SoftParams& P) {
+// The binary128 half of soft_unpack: the significand in both words.
+inline SoftUnpacked soft_unpack_wide(const SoftFloat& x, const SoftParams& P) {
     SoftUnpacked u;
     u.neg = (x.se >> 15) != 0;
     const int E = x.se & 0x7fff;
     const int emask = 2 * P.emax + 1;
-    const std::uint64_t frac_mask =
-        P.p >= 64 ? ~std::uint64_t{0} >> 1
-                  : ((std::uint64_t{1} << (P.p - 1)) - 1);
-    const bool lead_bit = ((x.sig >> (P.p - 1)) & 1) != 0;
+    const Wide frac = wide_and(x.sig, soft_mask(P.p - 1));
+    const bool lead_bit = soft_test(x.sig, P.p - 1);
     if (P.explicit_lead && E != 0 && !lead_bit) {
         u.cls = SoftClass::Invalid;
         return u;
     }
     if (E == emask) {
-        if ((x.sig & frac_mask) == 0) {
+        if (frac.is_zero()) {
             u.cls = SoftClass::Inf;
         } else {
             u.cls = SoftClass::NaN;
-            u.sig = x.sig << (64 - P.p);
-            u.sig |= std::uint64_t{1} << 63;
+            u.sig = wide_or(wide_shl(x.sig, static_cast<unsigned>(128 - P.p)), soft_bit(127));
         }
         return u;
     }
-    if (x.sig == 0) {
+    if (x.sig.is_zero()) {
         u.cls = SoftClass::Zero;
         return u;
     }
@@ -181,11 +226,48 @@ inline SoftUnpacked soft_unpack(const SoftFloat& x, const SoftParams& P) {
     // for a normal (E >= 1) and 2^emin for a subnormal (E == 0).
     const std::int64_t lead = E == 0 ? P.emin : (E - P.emax);
     const std::int64_t base = lead - (P.p - 1);
-    const int msb = soft_msb64(x.sig);
+    const int msb = static_cast<int>(wide_bit_length(x.sig)) - 1;
     u.cls = SoftClass::Finite;
-    u.sig = x.sig << (63 - msb);
+    u.sig = wide_shl(x.sig, static_cast<unsigned>(127 - msb));
     u.exp = base + msb;
     return u;
+}
+
+inline SoftUnpacked soft_unpack(const SoftFloat& x, const SoftParams& P) {
+    SoftUnpacked u;
+    u.neg = (x.se >> 15) != 0;
+    const int E = x.se & 0x7fff;
+    const int emask = 2 * P.emax + 1;
+    if (P.p <= 64) {
+        // Every format but binary128: the significand is sig.lo, and the
+        // same steps in 64-bit words keep x87's cost what it was before
+        // the significand widened (#2300 T6 S3, callgrind).
+        const std::uint64_t s = x.sig.lo;
+        const std::uint64_t fmask = (std::uint64_t{1} << (P.p - 1)) - 1;
+        if (P.explicit_lead && E != 0 && !((s >> (P.p - 1)) & 1)) {
+            u.cls = SoftClass::Invalid;
+            return u;
+        }
+        if (E == emask) {
+            if ((s & fmask) == 0) {
+                u.cls = SoftClass::Inf;
+            } else {
+                u.cls = SoftClass::NaN;
+                u.sig = Wide::from_words(0, (s << (64 - P.p)) | (std::uint64_t{1} << 63));
+            }
+            return u;
+        }
+        if (s == 0) {
+            u.cls = SoftClass::Zero;
+            return u;
+        }
+        const int msb = soft_msb64(s);
+        u.cls = SoftClass::Finite;
+        u.sig = Wide::from_words(0, s << (63 - msb));
+        u.exp = (E == 0 ? P.emin : (E - P.emax)) - (P.p - 1) + msb;
+        return u;
+    }
+    return soft_unpack_wide(x, P);
 }
 
 // The infinity / zero / default NaN of a format.
@@ -194,14 +276,13 @@ inline SoftFloat soft_inf(::target::FloatFormat f, const SoftParams& P,
     SoftFloat r;
     r.fmt = f;
     r.se = static_cast<std::uint16_t>((neg ? 0x8000 : 0) | (2 * P.emax + 1));
-    r.sig = std::uint64_t{1} << (P.p - 1);
+    r.sig = soft_bit(P.p - 1);
     return r;
 }
 inline SoftFloat soft_zero(::target::FloatFormat f, bool neg) {
     SoftFloat r;
     r.fmt = f;
     r.se = neg ? 0x8000 : 0;
-    r.sig = 0;
     return r;
 }
 // The NaN an invalid operation produces (`inf - inf`, `0 * inf`,
@@ -211,7 +292,7 @@ inline SoftFloat soft_default_nan(::target::FloatFormat f,
                                   const SoftParams& P) {
     SoftFloat r = soft_inf(f, P, ::target::nan_fact(soft_nan_rules(P).default_negative,
                                                     "default_negative"));
-    r.sig |= std::uint64_t{1} << (P.p - 2);
+    r.sig = wide_or(r.sig, soft_bit(P.p - 2));
     return r;
 }
 // The value an INVALID encoding of an explicit-leading-bit format reads
@@ -220,16 +301,15 @@ inline SoftFloat soft_default_nan(::target::FloatFormat f,
 // format (only x87 has such encodings), so conversions need no rules.
 inline SoftFloat soft_indefinite(::target::FloatFormat f, const SoftParams& P) {
     SoftFloat r = soft_inf(f, P, true);
-    r.sig |= std::uint64_t{1} << (P.p - 2);
+    r.sig = wide_or(r.sig, soft_bit(P.p - 2));
     return r;
 }
 // A NaN of format f carrying `u`'s payload, made quiet.
 inline SoftFloat soft_pack_nan(::target::FloatFormat f, const SoftParams& P,
                                const SoftUnpacked& u) {
     SoftFloat r = soft_inf(f, P, u.neg);
-    const std::uint64_t frac = (u.sig << 1) >> (64 - (P.p - 1));
-    r.sig |= frac;
-    r.sig |= std::uint64_t{1} << (P.p - 2);    // quiet
+    const Wide frac = wide_lshr(wide_shl(u.sig, 1), static_cast<unsigned>(128 - (P.p - 1)));
+    r.sig = wide_or(wide_or(r.sig, frac), soft_bit(P.p - 2));    // quiet
     return r;
 }
 
@@ -288,11 +368,11 @@ inline SoftFloat soft_round_pack(::target::FloatFormat f, const SoftParams& P,
     }
     SoftFloat r;
     r.fmt = f;
-    const bool normal = ((q.lo >> (P.p - 1)) & 1) != 0;
+    const bool normal = soft_test(q, P.p - 1);
     if (!normal) {
         fl.tiny = true;
         r.se = static_cast<std::uint16_t>(neg ? 0x8000 : 0);
-        r.sig = q.lo;
+        r.sig = q;
         if (flags) *flags = fl;
         return r;
     }
@@ -303,7 +383,7 @@ inline SoftFloat soft_round_pack(::target::FloatFormat f, const SoftParams& P,
         return soft_inf(f, P, neg);
     }
     r.se = static_cast<std::uint16_t>((neg ? 0x8000 : 0) | (E + P.emax));
-    r.sig = q.lo;
+    r.sig = q;
     if (flags) *flags = fl;
     return r;
 }
@@ -320,36 +400,45 @@ inline SoftFloat soft_from_unpacked(::target::FloatFormat f,
         case SoftClass::NaN:  return soft_pack_nan(f, P, u);
         case SoftClass::Finite: break;
     }
-    return soft_round_pack(f, P, u.neg, Wide::from_u64(u.sig), u.exp - 63,
-                           false, flags);
+    return soft_round_pack(f, P, u.neg, u.sig, u.exp - 127, false, flags);
 }
 
 // ---- the IEEE interchange formats as bits ----------------------------------
 
 // Bits of an IEEE format value given as p / emax (the leading bit
-// hidden): binary16 / bfloat16 / binary32 / binary64 storage.
-inline std::uint64_t soft_ieee_bits(const SoftFloat& x, const SoftParams& P) {
-    const std::uint64_t frac_mask = (std::uint64_t{1} << (P.p - 1)) - 1;
+// hidden): binary16 / bfloat16 / binary32 / binary64 / binary128 storage.
+inline Wide soft_ieee_wide(const SoftFloat& x, const SoftParams& P) {
     const std::uint64_t E = x.se & 0x7fff;
     const int ebits = soft_msb64(static_cast<std::uint64_t>(2 * P.emax + 1)) + 1;
     const std::uint64_t sign = (x.se >> 15) & 1;
-    return (sign << (ebits + P.p - 1)) | (E << (P.p - 1)) | (x.sig & frac_mask);
+    Wide r = wide_and(x.sig, soft_mask(P.p - 1));
+    r = wide_or(r, wide_shl(Wide::from_u64(E), static_cast<unsigned>(P.p - 1)));
+    return wide_or(r, wide_shl(Wide::from_u64(sign), static_cast<unsigned>(ebits + P.p - 1)));
+}
+inline SoftFloat soft_from_ieee_wide(::target::FloatFormat f,
+                                     const SoftParams& P, const Wide& b) {
+    const int ebits = soft_msb64(static_cast<std::uint64_t>(2 * P.emax + 1)) + 1;
+    SoftFloat r;
+    r.fmt = f;
+    const std::uint64_t E = wide_lshr(b, static_cast<unsigned>(P.p - 1)).lo
+                            & ((std::uint64_t{1} << ebits) - 1);
+    const std::uint64_t sign = wide_lshr(b, static_cast<unsigned>(ebits + P.p - 1)).lo & 1;
+    r.se = static_cast<std::uint16_t>((sign << 15) | E);
+    r.sig = wide_and(b, soft_mask(P.p - 1));
+    if (E != 0) r.sig = wide_or(r.sig, soft_bit(P.p - 1));
+    return r;
+}
+// The same for a format of at most 64 bits (binary16 … binary64).
+inline std::uint64_t soft_ieee_bits(const SoftFloat& x, const SoftParams& P) {
+    return soft_ieee_wide(x, P).lo;
 }
 inline SoftFloat soft_from_ieee_bits(::target::FloatFormat f,
                                      const SoftParams& P, std::uint64_t b) {
-    const int ebits = soft_msb64(static_cast<std::uint64_t>(2 * P.emax + 1)) + 1;
-    const std::uint64_t frac_mask = (std::uint64_t{1} << (P.p - 1)) - 1;
-    SoftFloat r;
-    r.fmt = f;
-    const std::uint64_t E = (b >> (P.p - 1)) & ((std::uint64_t{1} << ebits) - 1);
-    const std::uint64_t sign = (b >> (ebits + P.p - 1)) & 1;
-    r.se = static_cast<std::uint16_t>((sign << 15) | E);
-    r.sig = (b & frac_mask) | (E != 0 ? (std::uint64_t{1} << (P.p - 1)) : 0);
-    return r;
+    return soft_from_ieee_wide(f, P, Wide::from_u64(b));
 }
 // The x87 80-bit encoding IS the storage: sig, then se.
 inline Wide soft_x87_bits(const SoftFloat& x) {
-    return Wide::from_words(x.sig, x.se);
+    return Wide::from_words(x.sig.lo, x.se);
 }
 
 // Host binary64 / binary32 <-> soft, exactly (the host value's bits).
@@ -366,12 +455,23 @@ inline SoftUnpacked soft_unpack_ieee(std::uint64_t bits, const SoftParams& P) {
 
 // ---- arithmetic -------------------------------------------------------------
 
+// #2300 T6 S3 — the finite core of `+ - * /` for a format of more than 64
+// significand digits (binary128): through XF (ir/softtrans.h), whose
+// sums and products are exact within 256 bits and whose quotient keeps
+// its sticky bit, rounded once by soft_round_pack. The special values
+// (NaN, infinity, zero) are the callers' — the same code for every
+// format. `op` is '+' (b already carries a subtraction's sign), '*', '/';
+// a and b are finite. Defined in softtrans.cpp.
+struct SoftUnpacked;
+SoftFloat soft_wide_arith(char op, ::target::FloatFormat f, const SoftParams& P,
+                          const SoftUnpacked& a, const SoftUnpacked& b);
+
 inline bool soft_is_nan(const SoftUnpacked& u) { return u.cls == SoftClass::NaN; }
 inline bool soft_nan_or_invalid(const SoftUnpacked& u) {
     return u.cls == SoftClass::NaN || u.cls == SoftClass::Invalid;
 }
 inline bool soft_is_quiet(const SoftUnpacked& u) {   // a NaN's quiet bit
-    return ((u.sig >> 62) & 1) != 0;
+    return soft_test(u.sig, 126);
 }
 
 // The result of an operation with a NaN or invalid operand (`a` the
@@ -408,9 +508,9 @@ inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P
     if (soft_is_nan(a) && soft_is_nan(b)) {
         if (soft_is_quiet(a) != soft_is_quiet(b))
             return soft_pack_nan(f, P, soft_is_quiet(a) ? a : b);
-        const std::uint64_t ma = a.sig & ~(std::uint64_t{1} << 62);
-        const std::uint64_t mb = b.sig & ~(std::uint64_t{1} << 62);
-        if (ma != mb) return soft_pack_nan(f, P, ma > mb ? a : b);
+        const Wide ma = wide_and(a.sig, wide_not(soft_bit(126)));
+        const Wide mb = wide_and(b.sig, wide_not(soft_bit(126)));
+        if (ma != mb) return soft_pack_nan(f, P, wide_ult(mb, ma) ? a : b);
         return soft_pack_nan(f, P, a.neg ? b : a);
     }
     return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
@@ -433,15 +533,17 @@ inline SoftFloat soft_add(::target::FloatFormat f, const ::target::NanRules& nan
         return soft_zero(f, a.neg && b.neg);   // -0 only for -0 + -0
     if (a.cls == SoftClass::Zero) return soft_from_unpacked(f, P, b);
     if (b.cls == SoftClass::Zero) return soft_from_unpacked(f, P, a);
-    if (a.exp < b.exp || (a.exp == b.exp && a.sig < b.sig)) {
+    if (P.p > 64) return soft_wide_arith('+', f, P, a, b);
+    if (a.exp < b.exp || (a.exp == b.exp && wide_ult(a.sig, b.sig))) {
         const SoftUnpacked t = a; a = b; b = t;
     }
-    // |a| >= |b|. Each significand at bits 126..63 (63 guard bits below,
-    // a carry bit above); b shifted by the exponent difference, whatever
-    // falls off jammed into bit 0 — below every rounding position of a
-    // 64-bit significand, so the jam rounds exactly as the lost bits.
-    const Wide A = wide_shl(Wide::from_u64(a.sig), 63);
-    Wide B = wide_shl(Wide::from_u64(b.sig), 63);
+    // |a| >= |b|. Each significand (64 digits at most: `sig.hi`) at bits
+    // 126..63 (63 guard bits below, a carry bit above); b shifted by the
+    // exponent difference, whatever falls off jammed into bit 0 — below
+    // every rounding position of a 64-bit significand, so the jam rounds
+    // exactly as the lost bits.
+    const Wide A = wide_shl(Wide::from_u64(a.sig.hi), 63);
+    Wide B = wide_shl(Wide::from_u64(b.sig.hi), 63);
     const std::int64_t d = a.exp - b.exp;
     if (d > 0) {
         if (d >= 127) {
@@ -478,7 +580,8 @@ inline SoftFloat soft_mul(::target::FloatFormat f, const ::target::NanRules& nan
     }
     if (a.cls == SoftClass::Zero || b.cls == SoftClass::Zero)
         return soft_zero(f, neg);
-    const Wide m = wide_mul_u64(a.sig, b.sig);
+    if (P.p > 64) return soft_wide_arith('*', f, P, a, b);
+    const Wide m = wide_mul_u64(a.sig.hi, b.sig.hi);
     return soft_round_pack(f, P, neg, m, (a.exp - 63) + (b.exp - 63), false);
 }
 
@@ -500,10 +603,11 @@ inline SoftFloat soft_div(::target::FloatFormat f, const ::target::NanRules& nan
         return soft_inf(f, P, neg);
     }
     if (a.cls == SoftClass::Zero) return soft_zero(f, neg);
+    if (P.p > 64) return soft_wide_arith('/', f, P, a, b);
     // q = floor(a.sig * 2^66 / b.sig): 66 or 67 bits, enough for a 64-bit
     // significand plus its guard bit; the remainder is the sticky bit.
-    Wide r = Wide::from_u64(a.sig);
-    const Wide d = Wide::from_u64(b.sig);
+    Wide r = Wide::from_u64(a.sig.hi);
+    const Wide d = Wide::from_u64(b.sig.hi);
     Wide q = Wide::from_u64(0);
     if (!wide_ult(r, d)) { r = wide_sub(r, d); q.lo = 1; }
     for (int i = 0; i < 66; ++i) {
@@ -529,7 +633,7 @@ inline int soft_compare(const SoftFloat& x, const SoftFloat& y) {
         if (rank(p) != rank(q)) return rank(p) < rank(q) ? -1 : 1;
         if (p.cls != SoftClass::Finite) return 0;
         if (p.exp != q.exp) return p.exp < q.exp ? -1 : 1;
-        if (p.sig != q.sig) return p.sig < q.sig ? -1 : 1;
+        if (p.sig != q.sig) return wide_ult(p.sig, q.sig) ? -1 : 1;
         return 0;
     };
     const bool an = a.neg && !az, bn = b.neg && !bz;
@@ -544,7 +648,7 @@ inline SoftFloat soft_neg(SoftFloat x) {
 }
 
 inline bool soft_is_zero(const SoftFloat& x) {
-    return (x.se & 0x7fff) == 0 && x.sig == 0;
+    return (x.se & 0x7fff) == 0 && x.sig.is_zero();
 }
 
 // ---- conversions ------------------------------------------------------------
@@ -565,9 +669,7 @@ inline bool soft_to_wide(const SoftFloat& x, bool sgn, Wide& out) {
         || u.cls == SoftClass::Invalid) return false;
     if (u.cls == SoftClass::Zero || u.exp < 0) { out = Wide{}; return true; }
     if (u.exp > 127) return false;
-    Wide m = Wide::from_u64(u.sig);
-    if (u.exp <= 63) m = wide_lshr(m, static_cast<unsigned>(63 - u.exp));
-    else             m = wide_shl(m, static_cast<unsigned>(u.exp - 63));
+    const Wide m = wide_lshr(u.sig, static_cast<unsigned>(127 - u.exp));
     if (u.neg) {
         if (!sgn) {
             if (!m.is_zero()) return false;
@@ -767,11 +869,8 @@ inline bool soft_parse(std::string_view s, ::target::FloatFormat f,
             if (all) payload = sat ? ~std::uint64_t{0} : v;
         }
         SoftFloat q = soft_inf(f, P, neg);
-        q.sig |= std::uint64_t{1} << (P.p - 2);
-        const std::uint64_t frac_mask =
-            P.p - 1 >= 64 ? ~std::uint64_t{0}
-                          : ((std::uint64_t{1} << (P.p - 1)) - 1);
-        q.sig |= (payload & frac_mask);
+        q.sig = wide_or(q.sig, soft_bit(P.p - 2));
+        q.sig = wide_or(q.sig, wide_and(Wide::from_u64(payload), soft_mask(P.p - 1)));
         out = q;
         if (flags) *flags = SoftFlags{};
         return true;
@@ -874,14 +973,16 @@ inline bool soft_parse(std::string_view s, ::target::FloatFormat f,
         SoftBig Q;
         Q.w.push_back(1);
         for (std::int64_t k = 0; k < -e10; ++k) Q.mul_add(10, 0);
-        // D * 2^k / Q with k such that the quotient has 68 or 69 bits
-        // (k < 0 for a digit string far longer than the exponent: then
-        // the divisor is scaled instead).
-        const std::int64_t k = 68 + Q.bit_length() - D.bit_length();
+        // D * 2^k / Q with k such that the quotient has nb or nb + 1
+        // bits — p plus guard digits, 68 at least (k < 0 for a digit
+        // string far longer than the exponent: then the divisor is
+        // scaled instead).
+        const std::int64_t nb = P.p + 4 > 68 ? P.p + 4 : 68;
+        const std::int64_t k = nb + Q.bit_length() - D.bit_length();
         if (k > 0) D.shl(k);
         else if (k < 0) Q.shl(-k);
         Wide q;
-        for (std::int64_t b = 70; b >= 0; --b) {
+        for (std::int64_t b = nb + 2; b >= 0; --b) {
             q = wide_shl(q, 1);
             if (D.cmp_shifted(Q, b) >= 0) {
                 D.sub_shifted(Q, b);
@@ -941,12 +1042,14 @@ inline std::string soft_big_to_decimal(SoftBig b) {
 inline SoftDecimal soft_exact_decimal(const SoftUnpacked& u) {
     SoftDecimal d;
     if (u.cls != SoftClass::Finite) return d;
-    std::uint64_t sig = u.sig;
-    std::int64_t e = u.exp - 63;         // value = sig * 2^e
-    while ((sig & 1) == 0) { sig >>= 1; ++e; }
+    Wide sig = u.sig;
+    std::int64_t e = u.exp - 127;        // value = sig * 2^e
+    while ((sig.lo & 1) == 0) { sig = wide_lshr(sig, 1); ++e; }
     SoftBig n;
-    n.w.push_back(static_cast<std::uint32_t>(sig));
-    n.w.push_back(static_cast<std::uint32_t>(sig >> 32));
+    n.w.push_back(static_cast<std::uint32_t>(sig.lo));
+    n.w.push_back(static_cast<std::uint32_t>(sig.lo >> 32));
+    n.w.push_back(static_cast<std::uint32_t>(sig.hi));
+    n.w.push_back(static_cast<std::uint32_t>(sig.hi >> 32));
     n.trim();
     std::int64_t x10 = 0;
     if (e >= 0) {
@@ -1091,60 +1194,66 @@ inline std::string soft_hex_text(const SoftFloat& x, const SoftParams& P,
         return s + (upper ? "P+0" : "p+0");
     }
     // The significand as `lead` + `nfrac` nibbles below it, and the
-    // exponent of the lead nibble's unit.
-    std::uint64_t lead = 0, frac = 0;
+    // exponent of the lead nibble's unit. The fraction is a Wide: binary128
+    // has 112 fraction bits, 28 nibbles.
+    std::uint64_t lead = 0;
+    Wide frac;
     int nfrac = 0;
     std::int64_t ex = 0;
     const bool subnormal = (x.se & 0x7fff) == 0;
     if (P.explicit_lead) {
-        std::uint64_t sig = (subnormal && (flags & kSoftFmtHexRaw)) ? x.sig : u.sig;
+        // x87: the 64-bit significand (`x.sig.lo` as stored, `u.sig.hi`
+        // normalised)
+        std::uint64_t sig = (subnormal && (flags & kSoftFmtHexRaw)) ? x.sig.lo : u.sig.hi;
         ex = (subnormal && (flags & kSoftFmtHexRaw)) ? (P.emin - 3) : (u.exp - 3);
         lead = sig >> 60;
-        frac = sig & ((std::uint64_t{1} << 60) - 1);
+        frac = Wide::from_u64(sig & ((std::uint64_t{1} << 60) - 1));
         nfrac = 15;
     } else {
         const int fbits = P.p - 1;
         nfrac = (fbits + 3) / 4;
-        const std::uint64_t f = x.sig & ((std::uint64_t{1} << fbits) - 1);
-        frac = f << (nfrac * 4 - fbits);
+        const Wide f = wide_and(x.sig, soft_mask(fbits));
+        frac = wide_shl(f, static_cast<unsigned>(nfrac * 4 - fbits));
         lead = subnormal ? 0 : 1;
         ex = subnormal ? P.emin : ((x.se & 0x7fff) - P.emax);
         if (subnormal && !(flags & kSoftFmtHexRaw)) {
             // to_chars' shortest hex form normalises a subnormal
             // (libstdc++: 1.2e148674fb3ep-1023); printf's %a keeps it raw.
-            const std::uint64_t below = (u.sig << 1) >> (64 - fbits);
-            frac = below << (nfrac * 4 - fbits);
+            const Wide below = wide_lshr(wide_shl(u.sig, 1), static_cast<unsigned>(128 - fbits));
+            frac = wide_shl(below, static_cast<unsigned>(nfrac * 4 - fbits));
             lead = 1;
             ex = u.exp;
         }
     }
     if (prec >= 0 && prec < nfrac) {
         const int drop = (nfrac - prec) * 4;
-        const std::uint64_t keep = frac >> drop;
-        const std::uint64_t rest = frac & ((std::uint64_t{1} << drop) - 1);
-        const std::uint64_t half = std::uint64_t{1} << (drop - 1);
-        std::uint64_t k = keep;
-        if (rest > half || (rest == half && (((prec == 0 ? lead : keep)) & 1))) {
-            if (prec == 0) ++lead; else ++k;
+        const Wide keep = wide_lshr(frac, static_cast<unsigned>(drop));
+        const Wide rest = wide_and(frac, soft_mask(drop));
+        const Wide half = soft_bit(drop - 1);
+        Wide k = keep;
+        const bool odd = ((prec == 0 ? lead : keep.lo) & 1) != 0;
+        if (wide_ult(half, rest) || (rest == half && odd)) {
+            if (prec == 0) ++lead; else k = wide_add(k, Wide::from_u64(1));
         }
-        if (prec > 0 && (k >> (prec * 4)) != 0) {      // carry into the lead
-            k = 0;
+        if (prec > 0 && !wide_lshr(k, static_cast<unsigned>(prec * 4)).is_zero()) {
+            k = Wide{};                                // carry into the lead
             ++lead;
         }
         if (lead >= 16) {                              // 0xf.8 -> 0x1p+4
             lead = 1;
-            k = 0;
+            k = Wide{};
             ex += 4;
         }
         frac = k;
         nfrac = prec;
     } else if (prec < 0) {
-        while (nfrac > 0 && (frac & 0xf) == 0) { frac >>= 4; --nfrac; }
+        while (nfrac > 0 && (frac.lo & 0xf) == 0) { frac = wide_lshr(frac, 4); --nfrac; }
     }
     s += hexd[lead];
     const int shown = prec > nfrac ? prec : nfrac;
     if (shown > 0 || (flags & kSoftFmtAlt)) s += '.';
-    for (int i = nfrac - 1; i >= 0; --i) s += hexd[(frac >> (4 * i)) & 0xf];
+    for (int i = nfrac - 1; i >= 0; --i)
+        s += hexd[wide_lshr(frac, static_cast<unsigned>(4 * i)).lo & 0xf];
     for (int i = nfrac; i < shown; ++i) s += '0';
     s += upper ? 'P' : 'p';
     s += ex < 0 ? '-' : '+';

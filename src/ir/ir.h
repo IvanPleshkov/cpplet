@@ -380,7 +380,7 @@ template <> struct payload_index<double> { static constexpr unsigned value = 2; 
 template <> struct payload_index<bool> { static constexpr unsigned value = 3; };
 template <> struct payload_index<Function*> { static constexpr unsigned value = 4; };
 template <> struct payload_index<float> { static constexpr unsigned value = 5; };
-template <> struct payload_index<SoftFloat> { static constexpr unsigned value = 6; };
+template <> struct payload_index<SoftReg> { static constexpr unsigned value = 6; };
 template <> struct payload_index<GuestAddr> { static constexpr unsigned value = 7; };
 template <> struct payload_index<ImageBox> { static constexpr unsigned value = 8; };
 template <> struct payload_index<MemberPtr> { static constexpr unsigned value = 9; };
@@ -406,7 +406,9 @@ public:
     Payload& operator=(bool x) { return put(x); }
     Payload& operator=(Function* x) { return put(x); }
     Payload& operator=(float x) { return put(x); }
-    Payload& operator=(const SoftFloat& x) { return put(x); }
+    Payload& operator=(const SoftReg& x) { return put(x); }
+    // A soft value enters a register as its 16-byte form (ir/softfloat.h).
+    Payload& operator=(const SoftFloat& x) { return put(soft_reg(x)); }
     Payload& operator=(const GuestAddr& x) { return put(x); }
     Payload& operator=(const ImageBox& x) { return put(x); }
     Payload& operator=(ImageBox&& x) { return put(std::move(x)); }

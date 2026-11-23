@@ -103,9 +103,36 @@ XF xf_from_i64(std::int64_t v) {
     return xf_from_u64(a, 0, neg);
 }
 
+// m * 2^e exactly, m up to 128 bits (#2300 T6 S3).
+XF xf_from_wide(const Wide& m, std::int64_t e, bool neg) {
+    if (m.hi == 0) return m.lo ? xf_from_u64(m.lo, e, neg) : xf_zero(neg);
+    const XF h = xf_from_u64(m.hi, e + 64, neg);
+    return m.lo ? xf_add(h, xf_from_u64(m.lo, e, neg)) : h;   // exact: 128 bits
+}
+
 XF xf_from_unpacked(const SoftUnpacked& u) {
     if (u.cls != SoftClass::Finite) return xf_zero(u.neg);
-    return xf_from_u64(u.sig, u.exp - 63, u.neg);
+    return xf_from_wide(u.sig, u.exp - 127, u.neg);
+}
+
+SoftFloat soft_wide_arith(char op, ::target::FloatFormat f, const SoftParams& P,
+                          const SoftUnpacked& a, const SoftUnpacked& b) {
+    const XF x = xf_from_unpacked(a), y = xf_from_unpacked(b);
+    XF r;
+    if (op == '+') r = xf_add(x, y);
+    else if (op == '*') r = xf_mul(x, y);
+    else r = xf_div(x, y);
+    // x - x is +0 in round-to-nearest (IEEE 754 6.3); a zero product or
+    // quotient of finite non-zero operands cannot occur.
+    if (r.zero && !r.inexact) return soft_zero(f, op == '+' ? false : a.neg != b.neg);
+    const Wide m = Wide::from_words(
+        static_cast<std::uint64_t>(r.m[4]) | (static_cast<std::uint64_t>(r.m[5]) << 32),
+        static_cast<std::uint64_t>(r.m[6]) | (static_cast<std::uint64_t>(r.m[7]) << 32));
+    const bool sticky = r.inexact || r.m[0] || r.m[1] || r.m[2] || r.m[3];
+    std::int64_t e = r.exp - 128;
+    if (e > 100000) e = 100000;
+    if (e < -100000) e = -100000;
+    return soft_round_pack(f, P, r.neg, m, e, sticky);
 }
 
 XF xf_neg(XF a) {
@@ -579,7 +606,7 @@ int xf_reduce_pi2(const SoftUnpacked& u, XF& r) {
     // move y by less than 2^(64 - s) * 2^... — under 2^-400.
     const Big& TP = two_over_pi();
     const std::int64_t Nb = kTwoOverPiBits;
-    const std::int64_t e = u.exp - 63;
+    const std::int64_t e = u.exp - 127;
     const std::int64_t s = kReduceFrac;
     std::int64_t i_hi = Nb - e + 2;
     if (i_hi > Nb) i_hi = Nb;
@@ -591,10 +618,12 @@ int xf_reduce_pi2(const SoftUnpacked& u, XF& r) {
         if (big_bit(TP, i_lo + i))
             W[static_cast<std::size_t>(i / 32)] |= std::uint32_t{1} << (i % 32);
     // Pm = W * m
-    Big Pm(nw + 3, 0);
-    const std::uint32_t ml[2] = {static_cast<std::uint32_t>(u.sig),
-                                 static_cast<std::uint32_t>(u.sig >> 32)};
-    for (int j = 0; j < 2; ++j) {
+    Big Pm(nw + 5, 0);
+    const std::uint32_t ml[4] = {static_cast<std::uint32_t>(u.sig.lo),
+                                 static_cast<std::uint32_t>(u.sig.lo >> 32),
+                                 static_cast<std::uint32_t>(u.sig.hi),
+                                 static_cast<std::uint32_t>(u.sig.hi >> 32)};
+    for (int j = 0; j < 4; ++j) {
         std::uint64_t carry = 0;
         for (std::size_t k = 0; k < nw; ++k) {
             const std::uint64_t t = static_cast<std::uint64_t>(W[k]) * ml[j]
@@ -649,31 +678,29 @@ void split_nearest(const SoftUnpacked& u, bool& odd, XF& frac, bool& integral) {
         integral = true;
         return;
     }
-    if (u.exp >= 63) {
+    if (u.exp >= 127) {
         integral = true;
-        odd = u.exp == 63 && (u.sig & 1);
+        odd = u.exp == 127 && (u.sig.lo & 1);
         frac = xf_zero(false);
         return;
     }
-    std::uint64_t ip = 0, fb = u.sig;
-    int fbits = 64;
+    bool ip_odd = false;
+    Wide fb = u.sig;
     if (u.exp >= 0) {
-        const int sh = static_cast<int>(63 - u.exp);
-        ip = u.sig >> sh;
-        fb = u.sig & ((std::uint64_t{1} << sh) - 1);
-        fbits = sh;
+        const int sh = static_cast<int>(127 - u.exp);
+        ip_odd = soft_test(u.sig, sh);
+        fb = wide_and(u.sig, soft_mask(sh));
     }
-    // frac = fb * 2^(u.exp - 63) (exponent of fb's unit)
-    XF f = fb ? xf_from_u64(fb, u.exp - 63, false) : xf_zero(false);
-    integral = fb == 0;
+    // frac = fb * 2^(u.exp - 127) (exponent of fb's unit)
+    XF f = fb.is_zero() ? xf_zero(false) : xf_from_wide(fb, u.exp - 127, false);
+    integral = fb.is_zero();
     // round to nearest: f >= 1/2 -> ip + 1, f - 1
-    const bool half_up = fb != 0 && fbits <= 64
-                         && xf_cmp(f, xf_ldexp(xf_one(), -1)) >= 0;
+    const bool half_up = !fb.is_zero() && xf_cmp(f, xf_ldexp(xf_one(), -1)) >= 0;
     if (half_up) {
-        ++ip;
+        ip_odd = !ip_odd;
         f = xf_sub(f, xf_one());
     }
-    odd = (ip & 1) != 0;
+    odd = ip_odd;
     if (u.neg) f = xf_neg(f);
     frac = f;
 }
@@ -873,7 +900,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         XF l = xf_log(xa);
         if (op == SoftMathOp::Log10) l = xf_div(l, xf_ln10());
         if (op == SoftMathOp::Log2) {
-            if (u.sig == (std::uint64_t{1} << 63)) return R(xf_from_i64(u.exp));
+            if (u.sig == soft_bit(127)) return R(xf_from_i64(u.exp));
             l = xf_div(l, xf_ln2());
         }
         return R(l);
@@ -895,7 +922,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         // NaN operand propagates (glibc).
         if (snan(u) || snan(v)) return soft_lib_nan2(::target::LibmFn::Pow, f, P, u, v);
         if (v.cls == SoftClass::Zero) return one(false);
-        if (fin && !u.neg && u.exp == 0 && u.sig == (std::uint64_t{1} << 63))
+        if (fin && !u.neg && u.exp == 0 && u.sig == soft_bit(127))
             return one(false);
         if (nan_in || soft_nan_or_invalid(v)) return soft_lib_nan2(::target::LibmFn::Pow, f, P, u, v);
         bool yodd = false, yint = false;
@@ -940,7 +967,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
                 if (n) base = xf_mul(base, base);
             }
             if (inv) r = xf_div(xf_one(), r);
-        } else if (yint && u.sig == (std::uint64_t{1} << 63) && v.exp < 30) {
+        } else if (yint && u.sig == soft_bit(127) && v.exp < 30) {
             r = xf_ldexp(xf_one(), u.exp * xf_round_i64(y));   // 2^(k y), exact
         } else {
             const XF t = xf_mul(y, xf_log(ax));
@@ -1171,7 +1198,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         XF fr;
         split_nearest(u, odd, fr, integral);
         if (!u.neg) {
-            if (integral && (u.exp == 0 || (u.exp == 1 && u.sig == (std::uint64_t{1} << 63))))
+            if (integral && (u.exp == 0 || (u.exp == 1 && u.sig == soft_bit(127))))
                 return zero(false);   // lgamma(1) = lgamma(2) = +0
             return R(lgamma_pos(xa));
         }

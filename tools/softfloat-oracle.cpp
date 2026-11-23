@@ -129,8 +129,8 @@ int main(int argc, char** argv) {
         // to_chars disagree with each other on a pseudo-denormal, and an
         // invalid encoding has no value to print.
         {
-            const bool lead = (sv.sig >> 63) != 0, e0 = (sv.se & 0x7fff) == 0;
-            if (e0 == lead && sv.sig != 0) continue;
+            const bool lead = (sv.sig.lo >> 63) != 0, e0 = (sv.se & 0x7fff) == 0;
+            if (e0 == lead && !sv.sig.is_zero()) continue;
         }
         char buf[6000];
         const int p = (int)(rng() % 25);

@@ -50,6 +50,8 @@ XF xf_from_i64(std::int64_t v);
 XF xf_from_u64(std::uint64_t m, std::int64_t e, bool neg = false);
 // A finite soft value, exactly.
 XF xf_from_unpacked(const SoftUnpacked& u);
+// m * 2^e exactly, m up to 128 bits.
+XF xf_from_wide(const Wide& m, std::int64_t e, bool neg = false);
 XF xf_add(const XF& a, const XF& b);
 XF xf_sub(const XF& a, const XF& b);
 XF xf_mul(const XF& a, const XF& b);

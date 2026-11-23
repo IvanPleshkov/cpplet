@@ -432,10 +432,13 @@ void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
                 const target::FloatFormat f = ti.float_format(*k);
                 if (f != target::FloatFormat::IEEESingle
                     && f != target::FloatFormat::IEEEDouble
-                    && ir::soft_supports(f)) {
+                    && ir::soft_supports(f)
+                    // the node's payload holds a significand of at most 64
+                    // bits; binary128's literal identity is #2300 T6 S4's
+                    && ir::soft_params(f).p <= 64) {
                     ir::SoftFloat v;
                     if (ir::soft_parse(n->float_spelling, f, v)) {
-                        n->float_ext_sig = v.sig;
+                        n->float_ext_sig = v.sig.lo;
                         n->float_ext_se = v.se;
                         n->float_ext = true;
                     }

@@ -349,7 +349,7 @@ bool value_truth(const Value& v) {
     if (auto* i = ir::get_if<Wide>(&v.payload))         return !i->is_zero();
     if (auto* d = ir::get_if<double>(&v.payload))       return *d != 0.0;
     if (auto* f = ir::get_if<float>(&v.payload))        return *f != 0.0f;
-    if (auto* x = ir::get_if<SoftFloat>(&v.payload))    return !soft_is_zero(*x);
+    if (auto* x = ir::get_if<SoftReg>(&v.payload))      return !soft_is_zero(soft_of_reg(*x));
     if (auto* fp = ir::get_if<Function*>(&v.payload))   return *fp != nullptr;
     // #2300 T7e — a byte address is null at address 0 only.
     if (auto* g = ir::get_if<GuestAddr>(&v.payload))    return !g->is_null();

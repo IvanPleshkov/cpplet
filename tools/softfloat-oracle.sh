@@ -24,7 +24,7 @@ if ! "$cxx" -std=c++17 -fsyntax-only "$tmp/probe.cpp" 2>/dev/null; then
     exit 0
 fi
 ls build/target/*.o >/dev/null 2>&1 || { echo "softfloat oracle: build/target/*.o missing — run make"; exit 1; }
-if ! "$cxx" -std=c++17 -O2 -I src tools/softfloat-oracle.cpp build/target/*.o \
+if ! "$cxx" -std=c++17 -O2 -I src tools/softfloat-oracle.cpp src/ir/softtrans.cpp src/ir/softmath.cpp build/target/*.o \
         -o "$tmp/oracle" 2> "$tmp/build.log"; then
     echo "softfloat oracle: FAIL — the oracle does not build"
     head -20 "$tmp/build.log"

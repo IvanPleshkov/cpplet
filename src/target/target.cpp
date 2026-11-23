@@ -148,6 +148,9 @@ void set_x86_psabi(TargetInfo& t) {
     // engine computes binary128 (T6 S3, tools/quad-oracle.sh).
     NanRules softfp = sse;
     softfp.propagation = NanPropagation::SignalingFirst;
+    // glibc's fminf128 / fmaxf128 of equal operands: the first (the
+    // softmath oracle's binary128 leg, T6 S3)
+    softfp.libm_minmax_equal = MinMaxEqual::First;
     // UNMEASURED (review): `_Float16` / `__bf16` copy binary32's rules,
     // because the operators are computed in SSE `float` and narrowed (g++
     // and cpplet alike) and glibc has no binary16 <cmath>: a call

@@ -14,6 +14,8 @@
 #   3. mpmath   — every transcendental's error in ulps against mpmath at
 #                 320 bits over random and hard arguments
 #                 (tools/softmath-oracle.py), held to the documented bound.
+# Formats: x87, binary64, binary32 and (the host's std::float128_t, T6 S3)
+# binary128, plus lgamma's hardest arguments (a few ulps around its zeros).
 # Defaults: 20000 glibc cases per op, 400 mpmath cases per function.
 # A host without x87 long double skips 2. Without mpmath, 3 is a FAILURE
 # when $CI is set (CI installs it, pinned) and a loud SKIPPED otherwise.
@@ -29,7 +31,7 @@ jobs=4
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ls build/target/*.o >/dev/null 2>&1 || { echo "softmath oracle: build/target/*.o missing — run make"; exit 1; }
-if ! "$cxx" -std=c++17 -O2 -I src tools/softmath-oracle.cpp src/ir/softmath.cpp \
+if ! "$cxx" -std=gnu++23 -O2 -I src tools/softmath-oracle.cpp src/ir/softmath.cpp \
         src/ir/softtrans.cpp build/target/*.o -o "$tmp/oracle" 2> "$tmp/build.log"; then
     echo "softmath oracle: FAIL — the oracle does not build"
     head -20 "$tmp/build.log"
@@ -47,6 +49,16 @@ fi
 if "$py" -c 'import mpmath' 2>/dev/null; then
     "$tmp/oracle" dump "$mcases" > "$tmp/dump.txt"
     "$py" tools/softmath-oracle.py -j "$jobs" < "$tmp/dump.txt" || rc=1
+    # binary128 (#2300 T6 S3): the host's std::float128_t (glibc's *f128,
+    # aarch64's long double code). A host compiler without it is loud.
+    if ! grep -q ' q128 ' "$tmp/dump.txt"; then
+        if [ -n "${CI:-}" ]; then
+            echo "softmath oracle: FAIL — no binary128 leg: $cxx has no std::float128_t (<stdfloat>, GCC 13+)"
+            rc=1
+        else
+            echo "softmath oracle: binary128 leg NOT CHECKED — $cxx has no std::float128_t (<stdfloat>, GCC 13+)"
+        fi
+    fi
 elif [ -n "${CI:-}" ]; then
     echo "softmath oracle: FAIL — mpmath is not installed, and under \$CI the 0.501-ulp bound must be checked (pip install mpmath==1.4.1)"
     rc=1

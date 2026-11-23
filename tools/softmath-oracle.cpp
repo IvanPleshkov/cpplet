@@ -37,6 +37,9 @@
 #include <functional>
 #include <limits>
 #include <random>
+#if __has_include(<stdfloat>)
+#include <stdfloat>
+#endif
 #include <string>
 #include <vector>
 using namespace ir;
@@ -61,14 +64,14 @@ template <> struct Fmt<long double> {
     static std::string hex(long double v) {
         const SoftFloat s = S(v);
         char buf[64];
-        std::snprintf(buf, sizeof buf, "%04x:%016" PRIx64, s.se, s.sig);
+        std::snprintf(buf, sizeof buf, "%04x:%016" PRIx64, s.se, s.sig.lo);
         return buf;
     }
     static long double qnan(uint64_t payload, bool neg) {
-        SoftFloat s; s.fmt = f; s.se = (uint16_t)(0x7fff | (neg ? 0x8000 : 0)); s.sig = (3ull << 62) | payload; return L(s);
+        SoftFloat s; s.fmt = f; s.se = (uint16_t)(0x7fff | (neg ? 0x8000 : 0)); s.sig = Wide::from_u64((3ull << 62) | payload); return L(s);
     }
     static long double snan(uint64_t payload, bool neg) {
-        SoftFloat s; s.fmt = f; s.se = (uint16_t)(0x7fff | (neg ? 0x8000 : 0)); s.sig = (1ull << 63) | (payload ? payload : 1); return L(s);
+        SoftFloat s; s.fmt = f; s.se = (uint16_t)(0x7fff | (neg ? 0x8000 : 0)); s.sig = Wide::from_u64((1ull << 63) | (payload ? payload : 1)); return L(s);
     }
 };
 template <class T, class U, FloatFormat F, int EB, int MB>
@@ -96,6 +99,33 @@ template <> struct Fmt<double> : IeeeFmt<double, uint64_t, FloatFormat::IEEEDoub
 template <> struct Fmt<float> : IeeeFmt<float, uint32_t, FloatFormat::IEEESingle, 8, 23> {
     static constexpr const char* tag = "f32";
 };
+#if defined(__STDCPP_FLOAT128_T__)
+// #2300 T6 S3 — IEEE binary128 (aarch64's `long double`): the host's
+// std::float128_t, whose <cmath> is glibc's *f128 functions — the same
+// ldbl-128 code as aarch64's `long double` library.
+#define SOFTMATH_Q128 1
+template <> struct Fmt<std::float128_t> {
+    using T = std::float128_t;
+    static constexpr FloatFormat f = FloatFormat::IEEEQuad;
+    static constexpr const char* tag = "q128";
+    static Wide bits(T v) { Wide w; std::memcpy(&w.lo, &v, 8); std::memcpy(&w.hi, reinterpret_cast<const char*>(&v) + 8, 8); return w; }
+    static T of(const Wide& w) { T v; std::memcpy(&v, &w.lo, 8); std::memcpy(reinterpret_cast<char*>(&v) + 8, &w.hi, 8); return v; }
+    static SoftFloat S(T v) { return soft_from_ieee_wide(f, soft_params(f), bits(v)); }
+    static T L(SoftFloat s) { return of(soft_ieee_wide(s, soft_params(f))); }
+    static std::string hex(T v) {
+        const Wide w = bits(v);
+        char buf[40];
+        std::snprintf(buf, sizeof buf, "%016" PRIx64 "%016" PRIx64, w.hi, w.lo);
+        return buf;
+    }
+    static T qnan(uint64_t payload, bool neg) {
+        return of(Wide::from_words(payload, (neg ? 1ull << 63 : 0) | (0x7fffull << 48) | (1ull << 47)));
+    }
+    static T snan(uint64_t payload, bool neg) {
+        return of(Wide::from_words(payload ? payload : 1, (neg ? 1ull << 63 : 0) | (0x7fffull << 48)));
+    }
+};
+#endif
 
 template <class T> static bool same(T a, T b) {
     const SoftFloat x = Fmt<T>::S(a), y = Fmt<T>::S(b);
@@ -105,7 +135,7 @@ template <class T> static bool same(T a, T b) {
 template <class T> static uint64_t payload(T v) {
     const SoftFloat x = Fmt<T>::S(v);
     const int p = std::numeric_limits<T>::digits;
-    return x.sig & ((1ull << (p - 2)) - 1);
+    return x.sig.lo & ((1ull << (p - 2)) - 1);
 }
 // A result agrees with glibc's. x87: bit for bit. binary32 / binary64: bit
 // for bit unless glibc's result is a NaN — glibc's SSE code picks a NaN's
@@ -116,7 +146,7 @@ template <class T> static uint64_t payload(T v) {
 // carrying the payload of one NaN operand (0 when none was a NaN).
 template <class T> static bool agrees(T h, T s, T a, T b, T c) {
     if (same(h, s)) return true;
-    if (sizeof(T) > 8 || !std::isnan(h) || !std::isnan(s)) return false;
+    if (Fmt<T>::f == FloatFormat::X87DoubleExtended || !std::isnan(h) || !std::isnan(s)) return false;
     const uint64_t ps = payload(s);
     bool any = false;
     for (T in : {a, b, c})
@@ -139,13 +169,17 @@ template <class T> struct Gen {
         if (k == 2) return (rng() & 1) ? -lim::infinity() : lim::infinity();
         if (k == 3) return (rng() & 1) ? -T(0) : T(0);
         const int e = lo + (int)(rng() % (uint64_t)(hi - lo + 1));
-        const T m = (T)((long double)(rng() | (1ull << 63)) / 0x1p63L);   // [1, 2), rounded to T
+        T m = (T)((long double)(rng() | (1ull << 63)) / 0x1p63L);   // [1, 2), rounded to T
+        if (P > 64) m = m + std::ldexp((T)(long double)(rng() >> 1), -126);   // binary128: every bit
         T v = std::ldexp(m, e);
         return (rng() & 1) ? -v : v;
     }
     static T range(long double a, long double b) {
         const long double t = (long double)(rng() >> 11) / 0x1p53L;
-        return (T)(a + (b - a) * t);
+        T v = (T)(a + (b - a) * t);
+        // binary128: random bits below the long double's 64
+        if (P > 64 && v != 0) v = v + std::ldexp((T)(long double)(rng() >> 1), std::ilogb(v) - 126);
+        return v;
     }
     static T near(T v, int ulps = 8) {
         T r = v;
@@ -254,6 +288,9 @@ template <class T> static std::vector<Op<T>> trans_ops() {
 }
 
 static bool special_ld(long double v) { return !std::isfinite(v) || v == 0; }
+// A special value of T itself (binary128's largest finites are past
+// long double's: they would read as infinities through it).
+template <class T> static bool special(T v) { return !std::isfinite(v) || v == 0; }
 
 static int selftest() {
     int bad = 0;
@@ -361,7 +398,17 @@ template <class T> static long exact_ops(long cases) {
             const T h = e.host(a, b, c, &hi);
             const T s = soft<T>(e.op, a, b, c, 64, &si);
             bool ok;
-            if (e.int_result) ok = hi == si;
+            // llrint / llround of a NaN, an infinity or a value past
+            // long long: an unspecified value (C 7.12.9.5). x87's
+            // conversion gives the "integer indefinite", which the x87 /
+            // SSE comparisons pin; binary128's is a software conversion
+            // whose value is each target's (#2300 T6 S5, nan-oracle).
+            const bool unspecified_int =
+                Fmt<T>::f == FloatFormat::IEEEQuad
+                && (e.op == SoftMathOp::Lrint || e.op == SoftMathOp::Lround)
+                && (!std::isfinite(a) || std::fabs(a) >= std::ldexp(T(1), 63) - 1);
+            if (unspecified_int) ok = true;
+            else if (e.int_result) ok = hi == si;
             else ok = agrees(h, s, a, b, c) && (e.op != SoftMathOp::Frexp || std::isnan(a) || std::isinf(a) || a == 0 || hi == si)
                       && (e.op != SoftMathOp::Remquo || std::isnan(h) || hi == si);
             if (!ok) {
@@ -386,7 +433,7 @@ template <class T> static long trans_glibc(long cases) {
             const T a = o.gen1(), b = o.gen2 ? o.gen2() : T(0);
             const T h = o.host(a, b);
             const T s = soft<T>(o.op, a, b);
-            if (special_ld(h) || special_ld(s) || std::isnan(a) || std::isnan(b)) {
+            if (special(h) || special(s) || std::isnan(a) || std::isnan(b)) {
                 if (!agrees(h, s, a, b, T(0)) && !(std::isfinite(h) && std::isfinite(s)
                                      && std::fabs(h - s) <= 64 * std::numeric_limits<T>::denorm_min())) {
                     if (nb < 6) std::printf("%s %s(%La, %La): soft %s host %s\n", Fmt<T>::tag, o.name, (long double)a,
@@ -395,7 +442,7 @@ template <class T> static long trans_glibc(long cases) {
                 }
                 continue;
             }
-            const long double d = std::fabs((long double)h - (long double)s) / (long double)G::ulp_of(h);
+            const long double d = (long double)(std::fabs(h - s) / G::ulp_of(h));
             if (d > maxd) { maxd = d; arg_max = a; }
         }
         std::printf("  %s %-8s specials %ld bad; finite results within %.3Lg ulp of glibc (at %La)\n", Fmt<T>::tag,
@@ -468,6 +515,9 @@ int main(int argc, char** argv) {
     if (mode == "glibc") {
         long bad = exact_ops<long double>(cases) + exact_ops<double>(cases) + exact_ops<float>(cases);
         bad += trans_glibc<long double>(cases) + trans_glibc<double>(cases) + trans_glibc<float>(cases);
+#ifdef SOFTMATH_Q128
+        bad += exact_ops<std::float128_t>(cases) + trans_glibc<std::float128_t>(cases);
+#endif
         std::printf("glibc: %s (%ld)\n", bad ? "FAIL" : "ok", bad);
         return bad ? 1 : 0;
     }
@@ -475,6 +525,9 @@ int main(int argc, char** argv) {
         dump<long double>(cases);
         dump<double>(cases);
         dump<float>(cases);
+#ifdef SOFTMATH_Q128
+        dump<std::float128_t>(cases);
+#endif
         return 0;
     }
     std::printf("usage: softmath-oracle selftest | glibc N | dump N\n");

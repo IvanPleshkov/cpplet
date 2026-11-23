@@ -449,7 +449,7 @@ Value GuestMemory::decode(const mem::Block& b, std::uint64_t off, TypePtr t,
                 }
                 case ::target::FloatFormat::X87DoubleExtended: {
                     read_uint(b, off, vbytes, lo, hi);
-                    SoftFloat x;
+                    SoftReg x;
                     x.fmt = f;
                     x.sig = lo;
                     x.se = static_cast<std::uint16_t>(hi & 0xffff);
@@ -572,13 +572,13 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
                     break;
                 }
                 case ::target::FloatFormat::X87DoubleExtended: {
-                    const SoftFloat x = ir::get<SoftFloat>(cv.payload);
+                    const SoftReg x = ir::get<SoftReg>(cv.payload);
                     write_uint(b, off, vb, x.sig, x.se);
                     break;
                 }
                 case ::target::FloatFormat::IEEEHalf:
                 case ::target::FloatFormat::BFloat16: {
-                    const SoftFloat x = ir::get<SoftFloat>(cv.payload);
+                    const SoftFloat x = soft_of_reg(ir::get<SoftReg>(cv.payload));
                     write_uint(b, off, vb, soft_ieee_bits(x, soft_params(f)), 0);
                     break;
                 }
