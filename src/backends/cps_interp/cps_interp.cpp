@@ -1482,10 +1482,10 @@ private:
             if (g->is_constinit) sub.set_constant_evaluation(true);
             const GuestAddr at = out.gaddr();
             const bool ref = global_is_reference(g);
-            Value v = narrow_arith(sub.eval_standalone(*g->init, nullptr,
-                                                       nullptr, ref ? nullptr : &at,
-                                                       g->type),
-                                   g->type);
+            Value v = sub.eval_standalone(*g->init, nullptr, nullptr,
+                                          ref ? nullptr : &at, g->type);
+            terminate_if_init_threw(sub);
+            v = narrow_arith(std::move(v), g->type);
             if (ref) {
                 store_binding(out, v, nullptr);
             } else {
@@ -1539,6 +1539,21 @@ private:
     // the top of the chain, so this never walks.
     Machine& tls_host() { return tls_host_ ? *tls_host_ : *this; }
 
+    // [basic.start.dynamic]/8, [except.terminate]/(1.6) (#2538) — the
+    // initialization of a variable with static or thread storage duration
+    // that exits via an exception calls `std::terminate`, exactly as an
+    // exception leaving `main` does (`Scheduler::run`). The nested Machine
+    // that evaluated the initialiser is left unwinding; its `reg_` holds
+    // the thrown object, which must never become the variable's value.
+    // (A block-scope `static`'s initialiser is not evaluated here: it runs
+    // in its function's frame and propagates to the caller, [stmt.dcl].)
+    static void terminate_if_init_threw(const Machine& sub) {
+        if (sub.terminated_by_throw())
+            throw std::runtime_error(
+                "terminate called after throwing an instance of '"
+                + render_type_or_unknown(sub.uncaught_throw_type()) + "'");
+    }
+
     // The initialiser of a namespace-scope global, stored into its
     // (already zero-initialised) storage.
     void run_global_init(const GlobalVar* g) {
@@ -1580,9 +1595,10 @@ private:
             // like any other: the global holds a value of ITS type.
             Value v;
             try {
-                v = narrow_arith(sub.eval_standalone(*g->init, nullptr,
-                                                     nullptr, res_at, g->type),
-                                 g->type);
+                v = sub.eval_standalone(*g->init, nullptr, nullptr, res_at,
+                                        g->type);
+                terminate_if_init_threw(sub);
+                v = narrow_arith(std::move(v), g->type);
             } catch (const std::runtime_error& e) {
                 // #2319 — `const_evaluable_init` only APPROXIMATES "is a
                 // constant expression": an initialiser it accepted whose
@@ -1598,9 +1614,10 @@ private:
                     throw;
                 Machine dyn(*this, Nested{});
                 dyn.set_constant_evaluation(false);
-                v = narrow_arith(dyn.eval_standalone(*g->init, nullptr,
-                                                     nullptr, res_at, g->type),
-                                 g->type);
+                v = dyn.eval_standalone(*g->init, nullptr, nullptr, res_at,
+                                        g->type);
+                terminate_if_init_threw(dyn);
+                v = narrow_arith(std::move(v), g->type);
             }
             // #2300 T7b — a global in the module's static block.
             Place pl;

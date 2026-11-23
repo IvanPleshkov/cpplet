@@ -1,0 +1,7 @@
+// #2538 — a thread_local's initializer that exits via an exception
+// calls std::terminate too ([basic.start.dynamic]/8 covers static AND
+// thread storage duration). The diagnostic names the thrown class.
+struct E { int code; };
+int f() { throw E{9}; }
+thread_local int t = f();
+int main() { return t == 0 ? 42 : 50; }

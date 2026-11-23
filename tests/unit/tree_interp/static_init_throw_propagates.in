@@ -1,0 +1,23 @@
+// #2538 — what must NOT terminate. A block-scope static's initializer
+// that throws propagates to the caller and the initialization is
+// retried on the next pass ([stmt.dcl]); a namespace-scope initializer
+// that catches its own exception completes normally.
+// Returns 42; a failing check returns 50+.
+int f() { try { throw 7; } catch (int e) { return e * 6; } }
+int g = f();                       // caught inside: g == 42
+int calls = 0;
+int once() { if (calls++ == 0) throw 7; return 5; }
+int& h() { static int x = once(); return x; }
+struct S { int v; S() : v(once()) {} };
+S& s() { static S obj; return obj; }
+int main() {
+    if (g != 42) return 50;                          // 50: caught in init
+    try { h(); return 51; }                          // 51: throw escaped
+    catch (int e) { if (e != 7) return 52; }         // 52: wrong object
+    if (h() != 5 || calls != 2) return 53;           // 53: retried once
+    calls = 0;
+    try { s(); return 54; }                          // 54: class static
+    catch (int e) { if (e != 7) return 55; }         // 55: wrong object
+    if (s().v != 5 || calls != 2) return 56;         // 56: retried once
+    return 42;
+}

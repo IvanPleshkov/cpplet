@@ -1,0 +1,8 @@
+// #2538 — the class-type shape: a constructor that throws while it
+// initialises a namespace-scope object terminates the program. It
+// used to store the thrown int into the object's bytes and trip an
+// internal "a int value (not an object) stored into an object of
+// type P" check.
+struct P { int v = 1; P() { throw 7; } };
+P p;
+int main() { return p.v == 1 ? 42 : 50; }

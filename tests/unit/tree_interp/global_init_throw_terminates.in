@@ -1,0 +1,8 @@
+// #2538 — an exception escaping the dynamic initializer of a namespace-
+// scope variable calls std::terminate ([basic.start.dynamic]/8,
+// [except.terminate]/(1.6)) — the same diagnostic as an exception
+// leaving main (uncaught_throw_int). It used to be stored as the
+// variable's VALUE: g == 7, and main ran and returned it.
+int f() { throw 7; return 5; }
+int g = f();
+int main() { return g == 5 ? 42 : 50; }
