@@ -405,7 +405,51 @@ template <class T> static long trans_glibc(long cases) {
     return bad;
 }
 
+// lgamma's hardest arguments: within a few ulps of its zeros, where the
+// result is as small as the format's spacing there and any absolute error
+// in the evaluator is many ulps (#2300 T6 S3: q128 lgamma near 1, 2 and
+// -2.457… was 6551 ulp off). The zeros below 1 to 45 digits (mpmath).
+static const char* const kLgammaZeros[] = {
+    "1", "2",
+    "-2.45702473822080062303945414765117954323659791",
+    "-2.7476826467274126013914884826914996958616394",
+    "-3.1435808883499800586943587818202278995666696",
+    "-3.95529428485859792853279728324720842355947559",
+    "-4.03936183974053687423457709637535461968952725",
+    "-4.99154464056004772234526012280646572166742781",
+    "-5.00821816832259352155236813739136970956390268",
+    "-5.9986074800808756294424079113719197389388672",
+    "-6.00138529445315509726198165374177207978896914",
+    "-6.99980150789063769789209741186807985054104262",
+    "-7.000198333407324751606981046444172378330484",
+    "-7.99997519709582066415433614716680737246305805",
+    "-8.00002480027068195969771010379478867737069723",
+    "-8.99999724425097746819435742391477975598565889"};
+static float parse_as(const char* s, float*) { return std::strtof(s, nullptr); }
+static double parse_as(const char* s, double*) { return std::strtod(s, nullptr); }
+static long double parse_as(const char* s, long double*) { return std::strtold(s, nullptr); }
+#ifdef SOFTMATH_Q128
+static std::float128_t parse_as(const char* s, std::float128_t*) { return strtof128(s, nullptr); }
+#endif
+
+template <class T> static void dump_lgamma_hard() {
+    for (const char* z : kLgammaZeros) {
+        const T x0 = parse_as(z, static_cast<T*>(nullptr));
+        T lo = x0, hi = x0;
+        for (int k = 0; k < 4; ++k) {
+            lo = std::nextafter(lo, T(-1e9));
+            hi = std::nextafter(hi, T(1e9));
+        }
+        for (T x = lo; x <= hi; x = std::nextafter(x, T(1e9))) {
+            const T s = soft<T>(SoftMathOp::Lgamma, x, T(0));
+            std::printf("lgamma %s %s %s %s\n", Fmt<T>::tag, Fmt<T>::hex(x).c_str(), Fmt<T>::hex(T(0)).c_str(),
+                        Fmt<T>::hex(s).c_str());
+        }
+    }
+}
+
 template <class T> static void dump(long cases) {
+    dump_lgamma_hard<T>();
     for (const Op<T>& o : trans_ops<T>()) {
         for (long i = 0; i < cases; ++i) {
             T a = o.gen1(), b = o.gen2 ? o.gen2() : T(0);

@@ -678,9 +678,17 @@ void split_nearest(const SoftUnpacked& u, bool& odd, XF& frac, bool& integral) {
     frac = f;
 }
 
-// Stirling's series of log Gamma(z), z >= 200: (z - 1/2) log z - z +
+// Stirling's series of log Gamma(z), z >= 400: (z - 1/2) log z - z +
 // log(2 pi)/2 + sum_{k=1}^{15} B_2k / (2k (2k-1) z^(2k-1)); the first
-// omitted term is below 2^-213.
+// omitted term is below 2^-244. Near a zero of lgamma the result is as
+// small as binary128's spacing there — 2^-113 one ulp from 1 or 2,
+// 2^-111 at x = -2.457… — so its absolute error must be below about
+// 2^-226: z >= 200 left 2^-213 (6551 ulp at 1 - 2^-113, 1781 at
+// -2.457…; #2300 T6 S3). With z >= 400 what is left is the evaluator's
+// own error, about 2^-240 by estimate once `stirling(x + n) - log prod`
+// cancels two values near 2400; the softmath oracle's hard arguments (a
+// few ulps around every zero, every format) hold it to its 0.501-ulp
+// bound against mpmath.
 XF stirling(const XF& z) {
     static const std::int64_t num[15] = {
         1, -1, 1, -1, 5, -691, 7, -3617, 43867, -174611, 854513,
@@ -703,10 +711,10 @@ XF stirling(const XF& z) {
     return r;
 }
 
-// z >= 200 by the recurrence: log Gamma(x) = stirling(x + n) - log prod,
+// z >= 400 by the recurrence: log Gamma(x) = stirling(x + n) - log prod,
 // or Gamma(x) = exp(stirling(x + n)) / prod. x > 0.
 void gamma_shift(const XF& x, XF& z, XF& prod) {
-    const XF lim = xf_from_i64(200);
+    const XF lim = xf_from_i64(400);
     z = x;
     prod = xf_one();
     while (xf_cmp(z, lim) < 0) {
