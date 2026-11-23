@@ -28,8 +28,10 @@ int main() {
     if (reinterpret_cast<uptr>(&g_d) != base + 0x24) return 51;
     if (reinterpret_cast<uptr>(&g_arr[1]) != base + 0x30) return 52;
     if (reinterpret_cast<uptr>(&g_zero) != base + 0x38) return 53;
-#elif defined(__x86_64__)
-    using uptr = unsigned long;   // x86_64 LP64
+#elif defined(__x86_64__) || defined(__aarch64__)
+    // x86_64 LP64; aarch64 (#2300 T6 S6) has the same data base, 2^44,
+    // and the same LP64 alignments, so the same layout
+    using uptr = unsigned long;
     const uptr base = uptr(1) << 44;
     if (reinterpret_cast<uptr>(&g_c) != base + 0x20) return 50;
     if (reinterpret_cast<uptr>(&g_d) != base + 0x28) return 51;
