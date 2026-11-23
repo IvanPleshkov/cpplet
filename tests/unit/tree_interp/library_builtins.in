@@ -1,0 +1,34 @@
+// #2562 — the GCC / Clang library builtins (`__builtin_memcpy` is the C
+// library's `memcpy`, …) are callable with no header and no declaration.
+// They used to be a run-time Placeholder "call target unresolved".
+// One check per builtin; returns 42, a failing check returns 50+.
+int main() {
+    int a = 42, b = 0;
+    if (__builtin_memcpy(&b, &a, sizeof a) != &b || b != 42) return 50;   // 50: memcpy
+    char buf[8] = {'a', 'b', 'c', 'd', 'e', 0, 0, 0};
+    __builtin_memmove(buf + 1, buf, 4);                                    // overlapping
+    if (buf[0] != 'a' || buf[1] != 'a' || buf[4] != 'd' || buf[5] != 0) return 51;   // 51: memmove
+    if (__builtin_memset(buf, 'x', 3) != buf || buf[2] != 'x' || buf[3] != 'c') return 52;   // 52: memset
+    const char p[] = "abc", q[] = "abd";
+    if (__builtin_memcmp(p, q, 2) != 0 || __builtin_memcmp(p, q, 3) >= 0
+        || __builtin_memcmp(q, p, 3) <= 0) return 53;                      // 53: memcmp
+    if (__builtin_memchr(p, 'c', 3) != p + 2 || __builtin_memchr(p, 'z', 3) != nullptr) return 54;   // 54: memchr
+    if (__builtin_strlen("hello") != 5 || __builtin_strlen("") != 0) return 55;   // 55: strlen
+    if (__builtin_strcmp("abc", "abc") != 0 || __builtin_strcmp("ab", "abc") >= 0
+        || __builtin_strcmp("b", "abc") <= 0) return 56;                   // 56: strcmp
+    if (__builtin_strncmp("abcx", "abcy", 3) != 0 || __builtin_strncmp("abcx", "abcy", 4) >= 0) return 57;   // 57: strncmp
+    const char* s = "hello";
+    if (__builtin_strchr(s, 'l') != s + 2 || __builtin_strchr(s, 'z') != nullptr
+        || __builtin_strchr(s, '\0') != s + 5) return 58;                 // 58: strchr
+    if (__builtin_strrchr(s, 'l') != s + 3 || __builtin_strrchr(s, 'z') != nullptr) return 59;   // 59: strrchr
+    char d[16];
+    if (__builtin_strcpy(d, "ab") != d || __builtin_strcmp(d, "ab") != 0) return 60;   // 60: strcpy
+    if (__builtin_strcat(d, "cd") != d || __builtin_strcmp(d, "abcd") != 0) return 61;   // 61: strcat
+    if (__builtin_strncat(d, "efgh", 2) != d || __builtin_strcmp(d, "abcdef") != 0) return 62;   // 62: strncat
+    char e[6] = {'z', 'z', 'z', 'z', 'z', 'z'};
+    __builtin_strncpy(e, "ab", 5);
+    if (e[0] != 'a' || e[1] != 'b' || e[2] != 0 || e[4] != 0 || e[5] != 'z') return 63;   // 63: strncpy pads
+    decltype(__builtin_strlen("")) n = 0;
+    if (sizeof n != sizeof(decltype(sizeof 0))) return 64;                // 64: strlen is size_t
+    return 42;
+}

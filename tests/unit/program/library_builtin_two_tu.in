@@ -1,0 +1,5 @@
+// #2562 — a library builtin named by TWO translation units: each TU gets
+// its own inline definition, merged as any inline function is.
+// Returns 42.
+int get(const int* p);
+int main() { int a = 40, b = 0; __builtin_memcpy(&b, &a, sizeof a); int two = 2; return b + get(&two); }

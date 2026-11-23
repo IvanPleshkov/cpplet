@@ -198,7 +198,10 @@ If you ever implement actual function bodies (rather than the `throw 0`
 stubs):
 
 ### Memory
-- ❌ `__builtin_memcpy`, `__builtin_memmove`, `__builtin_memset` — or external `memcpy`/etc
+- ✅ `__builtin_memcpy`, `__builtin_memmove`, `__builtin_memset` and the rest of the
+  library-builtin family (`memcmp`, `memchr`, `strlen`, `strcmp`, `strncmp`, `strchr`,
+  `strrchr`, `strcpy`, `strncpy`, `strcat`, `strncat`) — one table in src/compiler.cpp
+  defines the ones a TU names (#2562)
 - ❌ `__builtin_alloca` — for VLA
 - ❌ `operator new` / `operator delete` — usually library functions
 

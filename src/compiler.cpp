@@ -288,6 +288,117 @@ ParserOptions parser_options(std::FILE* step_trace,
     return opts;
 }
 
+// #2562 — the GCC / Clang LIBRARY builtins: `__builtin_X` is the C
+// library function `X`, callable with no header and no declaration
+// (gcc "Other Builtins"; clang "Library Builtins"). ONE table, one row
+// per builtin: its name and its definition, written in C++ over what
+// cpplet already implements — the copying / filling ones over the
+// interpreter's `__cpplet_memmove` / `__cpplet_memset` (the intrinsics
+// std/cstring's `memcpy` / `memmove` / `memset` are), the rest the same
+// byte loops as std/cstring's, with the C signatures (`strchr` takes
+// `const char*` and returns `char*`). `run_pipeline` parses the rows a
+// TU NAMES (`library_builtin_prelude`) and puts them in front of the TU's
+// own declarations, so a TU that never spells one is unchanged.
+struct LibraryBuiltin {
+    const char* name;
+    const char* definition;
+};
+constexpr const char* kLibraryBuiltinSupport =
+    "extern \"C\" void __cpplet_memmove(void*, const void*, decltype(sizeof 0));\n"
+    "extern \"C\" void __cpplet_memset(void*, int, decltype(sizeof 0));\n";
+constexpr LibraryBuiltin kLibraryBuiltins[] = {
+    {"__builtin_memcpy",
+     "inline void* __builtin_memcpy(void* __d, const void* __s, decltype(sizeof 0) __n)"
+     " { __cpplet_memmove(__d, __s, __n); return __d; }\n"},
+    {"__builtin_memmove",
+     "inline void* __builtin_memmove(void* __d, const void* __s, decltype(sizeof 0) __n)"
+     " { __cpplet_memmove(__d, __s, __n); return __d; }\n"},
+    {"__builtin_memset",
+     "inline void* __builtin_memset(void* __d, int __c, decltype(sizeof 0) __n)"
+     " { __cpplet_memset(__d, __c, __n); return __d; }\n"},
+    {"__builtin_memcmp",
+     "inline int __builtin_memcmp(const void* __a, const void* __b, decltype(sizeof 0) __n) {"
+     " const unsigned char* __p = (const unsigned char*)__a;"
+     " const unsigned char* __q = (const unsigned char*)__b;"
+     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
+     " { if (__p[__i] != __q[__i]) return __p[__i] < __q[__i] ? -1 : 1; }"
+     " return 0; }\n"},
+    {"__builtin_memchr",
+     "inline void* __builtin_memchr(const void* __s, int __c, decltype(sizeof 0) __n) {"
+     " const unsigned char* __p = (const unsigned char*)__s;"
+     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
+     " { if (__p[__i] == (unsigned char)__c) return (void*)(__p + __i); }"
+     " return nullptr; }\n"},
+    {"__builtin_strlen",
+     "inline decltype(sizeof 0) __builtin_strlen(const char* __s)"
+     " { decltype(sizeof 0) __n = 0; while (__s[__n] != '\\0') ++__n; return __n; }\n"},
+    {"__builtin_strcmp",
+     "inline int __builtin_strcmp(const char* __a, const char* __b) {"
+     " decltype(sizeof 0) __i = 0;"
+     " while (__a[__i] != '\\0' && __a[__i] == __b[__i]) ++__i;"
+     " if ((unsigned char)__a[__i] == (unsigned char)__b[__i]) return 0;"
+     " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1; }\n"},
+    {"__builtin_strncmp",
+     "inline int __builtin_strncmp(const char* __a, const char* __b, decltype(sizeof 0) __n) {"
+     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i) {"
+     " if ((unsigned char)__a[__i] != (unsigned char)__b[__i])"
+     " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1;"
+     " if (__a[__i] == '\\0') return 0; }"
+     " return 0; }\n"},
+    {"__builtin_strchr",
+     "inline char* __builtin_strchr(const char* __s, int __c) {"
+     " for (;; ++__s) { if (*__s == (char)__c) return (char*)__s;"
+     " if (*__s == '\\0') return nullptr; } }\n"},
+    {"__builtin_strrchr",
+     "inline char* __builtin_strrchr(const char* __s, int __c) {"
+     " const char* __r = nullptr;"
+     " for (;; ++__s) { if (*__s == (char)__c) __r = __s;"
+     " if (*__s == '\\0') return (char*)__r; } }\n"},
+    {"__builtin_strcpy",
+     "inline char* __builtin_strcpy(char* __d, const char* __s) {"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
+     " __d[__i] = '\\0'; return __d; }\n"},
+    {"__builtin_strncpy",
+     "inline char* __builtin_strncpy(char* __d, const char* __s, decltype(sizeof 0) __n) {"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
+     " for (; __i < __n; ++__i) __d[__i] = '\\0';"
+     " return __d; }\n"},
+    {"__builtin_strcat",
+     "inline char* __builtin_strcat(char* __d, const char* __s) {"
+     " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
+     " __d[__e + __i] = '\\0'; return __d; }\n"},
+    {"__builtin_strncat",
+     "inline char* __builtin_strncat(char* __d, const char* __s, decltype(sizeof 0) __n) {"
+     " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
+     " __d[__e + __i] = '\\0'; return __d; }\n"},
+};
+
+// The definitions of every library builtin `tokens` names, or "" when
+// it names none.
+std::string library_builtin_prelude(const std::vector<Token>& tokens) {
+    std::vector<bool> named(std::size(kLibraryBuiltins), false);
+    bool any = false;
+    for (const Token& t : tokens) {
+        if (t.kind != TokenKind::Identifier) continue;
+        const auto* id = std::get_if<std::string_view>(&t.payload);
+        if (!id || id->size() < 10 || id->substr(0, 10) != "__builtin_") continue;
+        for (std::size_t i = 0; i < std::size(kLibraryBuiltins); ++i) {
+            if (*id == kLibraryBuiltins[i].name) { named[i] = true; any = true; }
+        }
+    }
+    if (!any) return {};
+    std::string src = kLibraryBuiltinSupport;
+    for (std::size_t i = 0; i < std::size(kLibraryBuiltins); ++i)
+        if (named[i]) src += kLibraryBuiltins[i].definition;
+    return src;
+}
+
 }  // namespace
 
 Compiler::Compiler(std::string input_path,
@@ -1061,6 +1172,11 @@ int Compiler::run_pipeline(Stage stop) {
         std::unique_ptr<Preprocessor> preprocessor;
         std::unique_ptr<LiteralEscapeResolver> resolver;
         std::unique_ptr<StringLiteralConcatenator> concatenator;
+        // #2562 — the front end of the library-builtin definitions this
+        // TU names (`library_builtin_prelude`); null when it names none.
+        std::unique_ptr<Preprocessor> builtin_preprocessor;
+        std::unique_ptr<LiteralEscapeResolver> builtin_resolver;
+        std::unique_ptr<StringLiteralConcatenator> builtin_concatenator;
         NodePtr root;
     };
     std::vector<std::string> tu_paths;
@@ -1162,6 +1278,42 @@ int Compiler::run_pipeline(Stage stop) {
             if (linking) popts.anon_tag_identity = &anon_ids;
             tu->root = parse_tokens_spike(tokens, popts);
         });
+        // #2562 — the library builtins this TU names, defined in front of
+        // its first declaration. Parsed on their own (the TU's token
+        // indices key `anon_ids`), at line 0: before every line of the TU.
+        if (std::string prelude = library_builtin_prelude(tokens);
+            !prelude.empty() && tu->root) {
+            const std::string bpath = "<cpplet-library-builtins>";
+            tu->builtin_preprocessor = std::make_unique<Preprocessor>(
+                file_system_, diagnostics_, *target_, bpath,
+                std::move(prelude), cpp_standard_, nullptr);
+            std::vector<Token> btokens;
+            {
+                std::vector<PreprocessedToken> pp =
+                    tu->builtin_preprocessor->run();
+                tu->builtin_resolver = std::make_unique<LiteralEscapeResolver>(
+                    diagnostics_, bpath, target_->info);
+                std::vector<PreprocessedToken> res =
+                    tu->builtin_resolver->run(pp);
+                tu->builtin_concatenator =
+                    std::make_unique<StringLiteralConcatenator>(
+                        diagnostics_, bpath, target_->info);
+                std::vector<PreprocessedToken> cat =
+                    tu->builtin_concatenator->run(res);
+                TokenLexer blexer(diagnostics_, bpath);
+                btokens = blexer.run(cat);
+            }
+            for (Token& t : btokens) t.location = SourceLocation{0, 0, 0};
+            NodePtr broot = parse_tokens_spike(
+                btokens, parser_options(nullptr, diagnostics_, bpath,
+                                        max_parse_passes_));
+            if (broot) {
+                auto& kids = tu->root->children;
+                kids.insert(kids.begin(),
+                            std::make_move_iterator(broot->children.begin()),
+                            std::make_move_iterator(broot->children.end()));
+            }
+        }
         // Every Token is now a leaf Node's copy; the vector is dead.
         std::vector<Token>().swap(tokens);
         if (want_stop("parse_tokens_spike")) {
