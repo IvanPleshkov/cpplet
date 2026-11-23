@@ -9,7 +9,9 @@
 // values are g++ -m32 / clang++ -m32's.
 #if defined(__i386__)
 #define ABI(lp64, ilp32) ilp32
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) || defined(__aarch64__)
+// AAPCS64 (#2300 T6 S6): LP64 with `double` / `long long` 8-aligned in a
+// class, as x86_64 — measured with aarch64-linux-gnu-g++ under qemu
 #define ABI(lp64, ilp32) lp64
 #else
 #error "no expectation for this target's psABI layout: SysV i386 aligns double and long long to 4 in a class, x86_64 to 8 (#2300 T6)"
@@ -61,7 +63,11 @@ int main() {
     if ((char*)&au.z - (char*)&au != ABI(16, 8)) return 65;
     if (sizeof(BF) != 4 || alignof(BF) != 4) return 66;
     if (sizeof(BF2) != 8) return 67;
-    if (sizeof(BF3) != 5) return 68;
+#if defined(__aarch64__)
+    if (sizeof(BF3) != 8) return 68;   // AAPCS64: the unnamed `: 0` aligns the record to 4
+#else
+    if (sizeof(BF3) != 5) return 68;   // SysV: an unnamed bit-field does not align
+#endif
     if (sizeof(MI) != ABI(16, 12)) return 69;
     if (sizeof(Arr) != 8 || alignof(Arr) != 2) return 70;
     Arr ar[2];
