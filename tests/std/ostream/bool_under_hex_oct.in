@@ -1,0 +1,36 @@
+// #2569 — a `bool` without `boolalpha` is inserted as `(int)val`
+// ([facet.num.put.virtuals]/6), which `hex` / `oct` print through
+// `unsigned int` ([ostream.inserters.arithmetic]/2): `true` is 1 in
+// every base. The inserter used to pass a constant 0 as the unsigned
+// image, so `std::hex << true` printed 0.
+// Returns 42; a failing check returns 50+.
+#include <sstream>
+#include <string>
+#include <ostream>
+#include <iostream>
+static std::string put(std::ios_base& (*base)(std::ios_base&), bool b) {
+    std::ostringstream o;
+    o << base << b;
+    return o.str();
+}
+int main() {
+    if (put(std::hex, true) != "1") return 50;     // 50: hex true
+    if (put(std::hex, false) != "0") return 51;    // 51: hex false
+    if (put(std::oct, true) != "1") return 52;     // 52: oct true
+    if (put(std::oct, false) != "0") return 53;    // 53: oct false
+    if (put(std::dec, true) != "1") return 54;     // 54: dec true
+    if (put(std::dec, false) != "0") return 55;    // 55: dec false
+    std::ostringstream o;
+    o << std::hex << std::showbase << true << ' ' << false << ' ' << 255;
+    if (o.str() != "0x1 0 0xff") return 56;        // 56: showbase hex
+    std::ostringstream p;
+    p << std::oct << std::showbase << true << ' ' << false;
+    if (p.str() != "01 0") return 57;              // 57: showbase oct
+    std::ostringstream q;
+    q << std::hex << std::boolalpha << true << std::noboolalpha << ' ' << true;
+    if (q.str() != "true 1") return 58;            // 58: boolalpha wins
+    std::cout << std::hex << true << ' ' << false << ' ' << 255 << '\n';
+    std::cout << std::oct << true << '\n';
+    std::cout << std::dec << true << '\n';
+    return 42;
+}

@@ -79,7 +79,9 @@ public:
             if (b) return __put_chars("true", 4, 0);
             return __put_chars("false", 5, 0);
         }
-        return __put_integer(b ? 1LL : 0LL, 0ULL, false);
+        // [facet.num.put.virtuals]/6: inserted as `(int)val`, so under
+        // `oct` / `hex` its image is the `unsigned int` one — 1 or 0 (#2569).
+        return __put_integer(b ? 1LL : 0LL, b ? 1ULL : 0ULL, false);
     }
     // [ostream.inserters.arithmetic]/2 — a `short` under `oct` / `hex`
     // is converted through `unsigned short`, an `int` through
