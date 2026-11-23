@@ -1848,3 +1848,91 @@ under aarch64 · S7 CI matrix and docs.
       cpplet-test and run-one.sh.
     - The F1 re-keying was proved the same way: the 8 files' token
       streams and verdicts are identical on both targets.
+
+**S2 as landed: NaN rules are a target fact.** IEEE 754 fixes when an
+operation returns a NaN but leaves its sign and which operand's payload
+survives to the implementation (6.2.3), and the implementations differ.
+The executor now answers as the TARGET does, never as the host it runs
+on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
+
+- *The fact.* `target::NanRules`, per floating FORMAT
+  (`TargetInfo::nan_rules`):
+  - the propagation rule: `FirstNaN` (SSE), `SignalingFirst` (AArch64,
+    libgcc soft-fp) or `X87` (Intel SDM table 4-7);
+  - the default NaN's sign;
+  - the NaN operand an fma carries (`ProductFirst`, glibc's x86;
+    `AddendFirst`, AArch64 FMADD);
+  - the C library's choices: two NaN operands of a <cmath> function, fmin
+    / fmax of equal operands (`Second` x86_64, `First` i386, `X87Fcmov`
+    the x87 format, `OrderedZeros` AArch64), "glibc computes this format
+    in x87 code" (`libm_x87`), and "arguments pass the x87 stack, an SNaN
+    arrives quiet" (`libm_quiets_args`, i386's binary32 / binary64).
+  - Every value is read off the target, not written from memory.
+- *Where it applies.*
+  - Host binary32 / binary64 `+ - * /` rebuild a NaN result from the
+    operands by the rules (ir/nan_result.h, one header the executor and
+    the oracle share).
+  - The soft engine takes the rules at every NaN-producing entry
+    (`soft_params(f, rules)`); an operation reached without them throws
+    instead of guessing.
+  - An x87 INVALID encoding reads as the format's own indefinite, so
+    conversions need no rules.
+  - <cmath> (`soft_math`) takes the rules of its format.
+- *Defects found and fixed by the oracle* (on x86_64, where cpplet had
+  agreed with its own host only by accident):
+  - `copysign` / `fabs` of a signalling NaN came back quiet: the soft
+    engine re-packed a same-format result. `soft_to_ieee` of the same
+    format is now the encoding itself.
+  - `fmaximum_num` and its family let a signalling NaN beat a number.
+    glibc 2.39's SSE, x87 and aarch64 code, and C23, return the number.
+  - `floor` / `ceil` / `trunc` / `rint` of an SNaN "unchanged" was a
+    measurement of another glibc. Every unit measured quiets it.
+- *i386* (binary32 / binary64 live in x87): the x87 propagation rule,
+  glibc's i386 `fmax` / `fmin` (the first of equal operands), x87-code
+  library choices and quieted arguments. It was previously answered with
+  x86_64's library rules: `fmax(sNaN, inf)`, `pow(sNaN, 0)` and
+  `hypot(sNaN, inf)` returned a NaN where i386 returns the number.
+  i386's `log` / `log2` of a negative are the generic code's `-NaN`, as
+  on x86_64: a fact of the format, not of x87.
+- *The oracle* (tools/nan-oracle.sh, run by tools/target-oracle.sh and
+  so by CI).
+  - One probe (tools/nan-oracle-probe.cpp) covers:
+    - the operators, fma and the conversions;
+    - the 54 <cmath> functions (fma included);
+    - binary32 / binary64 and, on x86, the x87 format;
+    - quiet and signalling NaNs of both signs, infinities, zeros and two
+      finite values — 10630 results.
+  - The probe is built by each triple's g++ (tools/target-oracles.txt)
+    and run on the target. i386 runs natively through its sysroot's
+    loader, not qemu-i386, whose x87 answered 22 results differently.
+    aarch64 runs under qemu-aarch64.
+  - It is compared bit for bit with:
+    - `cpplet --target=<t> --execute` of the same source;
+    - for the FLT_EVAL_METHOD-0 triples, the engine model
+      (tools/nan-oracle.cpp: the probe with every operation routed to
+      the executor's code). The model's x86_64 output must also equal
+      cpplet's, line for line.
+  - aarch64, not a registered target yet, runs the model under its
+    candidate rules, which move into the description in S5.
+  - Two documented allowances:
+    - a transcendental's finite VALUE (accuracy is softmath-oracle's
+      business);
+    - which of two NaN operands a <cmath> function returns. glibc picks
+      it per function, per build and per CPU: x86_64's fma is an ifunc,
+      the FMA3 instruction's order on a CPU that has it.
+  - A missing toolchain FAILS under CI.
+  - Results: x86_64 and i386 agree on all 10630 results (15 / 12
+    accuracy and 276 / 320 two-NaN allowances); aarch64's 7080 under
+    its candidate rules (8 / 8).
+  - Eight rule mutants each fail it, among them: x86's default NaN
+    positive, SSE propagation signalling-first, i386's fmax rule and
+    argument quieting, aarch64 first-NaN, fma product-first, unordered
+    zeros, and a host NaN not rebuilt.
+- *Self-interpretation.* A one-line lambda in `target_nan_bits` (a
+  function template) made the execute rung more than 6x slower: every
+  late constructor-template instantiation re-stamps closure decoys over
+  the whole tree (#2568). The NaN test is spelled out instead; the rung
+  passes in 1064 s (277b074e: 1159 s).
+- *Out of reach.* The two allowances above, filed with the oracle's
+  counts (#2567). And the binary128 `long double` of aarch64, whose rules join
+  the probe when the engine computes it (S3 / S4).
