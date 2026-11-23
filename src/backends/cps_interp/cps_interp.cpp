@@ -3451,9 +3451,9 @@ private:
             const ::target::FloatFormat ff = tinfo().float_format(fk);
             if (float_carrier(ff) == FloatCarrier::None)
                 refuse_float_kind(tinfo(), fk, boom_fail());
-            const SoftFloat a = float_value_as_soft(args[1], ff);
-            const SoftFloat b = float_value_as_soft(args[2], ff);
-            const SoftFloat c = ires ? a : float_value_as_soft(args[3], ff);
+            const SoftFloat a = float_value_as_soft(tinfo(), args[1], ff);
+            const SoftFloat b = float_value_as_soft(tinfo(), args[2], ff);
+            const SoftFloat c = ires ? a : float_value_as_soft(tinfo(), args[3], ff);
             const std::int64_t n = to_int(args[ires ? 3 : 4]);
             SoftMathResult r;
             if (!soft_math(static_cast<int>(to_int(args[0])), a, b, c, n,
@@ -3487,7 +3487,7 @@ private:
             const ::target::FloatFormat ff = tinfo().float_format(fk);
             if (float_carrier(ff) == FloatCarrier::None)
                 refuse_float_kind(tinfo(), fk, boom_fail());
-            const SoftFloat v = float_value_as_soft(args[0], ff);
+            const SoftFloat v = float_value_as_soft(tinfo(), args[0], ff);
             const std::string text = soft_format(
                 v, static_cast<char>(to_int(args[1])),
                 static_cast<int>(to_int(args[2])),

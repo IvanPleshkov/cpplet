@@ -87,6 +87,13 @@ enum class NanPropagation : std::uint8_t {
     // takes the positive one; tools/quad-oracle.sh).
     SoftFp,
 };
+// #2300 T6 S4 — how a conversion from x87's format READS its source (the
+// J bit): the operation the target emits for it decides — the x87 unit
+// (FLD / FSTP) or libgcc soft-fp's routines. Stated per destination
+// format (`TargetInfo::x87_conversion_reading`); ir/softfloat.h
+// (`X87Reading`) documents each reading.
+enum class X87Reading : std::uint8_t { Unset, Unit, IgnoreJ };
+
 // The NaN operand a fused multiply-add's result carries — `fma(a, b, c)`
 // with a NaN among its operands (a C-library fact: which code runs is
 // glibc's choice, per CPU on x86_64).
@@ -461,6 +468,13 @@ struct TargetInfo {
     // `__float128` — measured with each triple's g++.
     enum class Presence : std::uint8_t { Unset, Present, Absent };
     Presence float_presence[kFloatKindCount] = {};
+    // How a conversion from the x87 format to each format reads its J bit
+    // (X87Reading): stated for every present format other than x87's own
+    // on a target that has x87 (`Target::Target` checks); unread elsewhere.
+    X87Reading x87_reading_by_format[kFloatFormatCount] = {};
+    X87Reading x87_conversion_reading(FloatFormat to) const {
+        return x87_reading_by_format[static_cast<std::size_t>(to)];
+    }
     ScalarRep float_reps[kFloatKindCount] = {};
     std::uint16_t float_field_align[kFloatKindCount] = {};
     ScalarRep pointer_reps[kAddressSpaceCount] = {};

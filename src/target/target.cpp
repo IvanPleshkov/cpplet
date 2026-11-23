@@ -104,6 +104,15 @@ void set_x86_psabi(TargetInfo& t) {
     // two types g++ overloads on, both on x86_64 and i386 (measured)
     set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
     set_float(t, FloatKind::GnuFloat128, FloatFormat::IEEEQuad, 16, 16);
+    // A conversion from x87's format (X87Reading, measured against g++ on
+    // every x87 encoding class): to binary32 / binary64 it is the unit's
+    // FSTP; to binary16, bfloat16 and binary128 libgcc soft-fp's
+    // __truncxfhf2 / __truncxfbf2 / __extendxftf2, which ignore J.
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = X87Reading::Unit;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = X87Reading::Unit;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = X87Reading::IgnoreJ;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = X87Reading::IgnoreJ;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEEQuad)] = X87Reading::IgnoreJ;
     t.max_align = 16;
     t.max_align_size = 32;
     t.default_new_align = 16;
@@ -484,6 +493,21 @@ void TargetInfo::absent_float_kind(FloatKind k) {
 }
 
 Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
+    // A target with x87's format states how a conversion from it to each
+    // of its other formats reads J (#2300 T6 S4).
+    bool has_x87 = false;
+    for (std::size_t k = 0; k < kFloatKindCount; ++k)
+        if (info.float_presence[k] == TargetInfo::Presence::Present
+            && info.float_formats[k] == FloatFormat::X87DoubleExtended)
+            has_x87 = true;
+    for (std::size_t k = 0; has_x87 && k < kFloatKindCount; ++k) {
+        if (info.float_presence[k] != TargetInfo::Presence::Present) continue;
+        const FloatFormat f = info.float_formats[k];
+        if (f != FloatFormat::X87DoubleExtended && info.x87_conversion_reading(f) == X87Reading::Unset)
+            throw std::logic_error(std::string("target description: how a conversion from x87 to ")
+                                   + float_spelling(static_cast<FloatKind>(k))
+                                   + " reads its source (X87Reading) is unset");
+    }
     for (std::size_t k = 0; k < kFloatKindCount; ++k)
         if (info.float_presence[k] == TargetInfo::Presence::Unset)
             throw std::logic_error(std::string("target description: whether it has `")

@@ -30,6 +30,11 @@ static const target::NanRules& host_nan(target::FloatFormat f) {
     r[static_cast<int>(f)] = ti.nan_rules(f);
     return r[static_cast<int>(f)];
 }
+// How a conversion from the host's x87 format reads its source (#2300
+// T6 S4): the host description's fact, which this oracle measures.
+static target::X87Reading host_reading(target::FloatFormat to) {
+    return target::default_target().info.x87_conversion_reading(to);
+}
 using namespace ir;
 using target::FloatFormat;
 static const FloatFormat X = FloatFormat::X87DoubleExtended;
@@ -99,9 +104,19 @@ int main(int argc, char** argv) {
         if (c != h) ++bad;
         // to double / float, correctly rounded
         double d = (double)a; uint64_t db; std::memcpy(&db, &d, 8);
-        if (soft_to_ieee(sa, FloatFormat::IEEEDouble) != db) { if (bad < 5) std::printf("todouble %La\n", a); ++bad; }
+        if (soft_to_ieee(sa, FloatFormat::IEEEDouble, host_reading(FloatFormat::IEEEDouble)) != db) { if (bad < 5) std::printf("todouble %La\n", a); ++bad; }
         float f = (float)a; uint32_t fb; std::memcpy(&fb, &f, 4);
-        if (soft_to_ieee(sa, FloatFormat::IEEESingle) != fb) { if (bad < 5) std::printf("tofloat %La\n", a); ++bad; }
+        if (soft_to_ieee(sa, FloatFormat::IEEESingle, host_reading(FloatFormat::IEEESingle)) != fb) { if (bad < 5) std::printf("tofloat %La\n", a); ++bad; }
+        // to binary16 / bfloat16: libgcc's __truncxfhf2 / __truncxfbf2,
+        // which read J differently from the unit — every encoding class,
+        // the invalid ones included, through the host description's
+        // reading (#2300 T6 S4).
+        {
+            const _Float16 h = (_Float16)a; std::uint16_t hb; std::memcpy(&hb, &h, 2);
+            if (soft_to_ieee(sa, FloatFormat::IEEEHalf, host_reading(FloatFormat::IEEEHalf)) != hb) { if (bad < 5) std::printf("tohalf %La\n", a); ++bad; }
+            const __bf16 g = (__bf16)a; std::uint16_t gb; std::memcpy(&gb, &g, 2);
+            if (soft_to_ieee(sa, FloatFormat::BFloat16, host_reading(FloatFormat::BFloat16)) != gb) { if (bad < 5) std::printf("tobf16 %La\n", a); ++bad; }
+        }
         // from double exactly
         double dd; uint64_t rb = rng(); std::memcpy(&dd, &rb, 8);
         {

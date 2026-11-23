@@ -99,12 +99,18 @@ inline ir::SoftFloat S(long double v) {
     std::memcpy(&s.sig, b, 8); std::memcpy(&s.se, b + 8, 2);
     return s;
 }
+// A conversion of the host's x87 `long double` reads it as the host's
+// description says (#2300 T6 S4): the source IS the host's x87 value,
+// whatever rules the model's arithmetic follows.
+inline target::X87Reading host_reading(FloatFormat to) {
+    return target::default_target().info.x87_conversion_reading(to);
+}
 inline double D(const ir::SoftFloat& s) {
-    const std::uint64_t b = ir::soft_to_ieee(s, FloatFormat::IEEEDouble);
+    const std::uint64_t b = ir::soft_to_ieee(s, FloatFormat::IEEEDouble, host_reading(FloatFormat::IEEEDouble));
     double d; std::memcpy(&d, &b, 8); return d;
 }
 inline float F(const ir::SoftFloat& s) {
-    const std::uint32_t b = static_cast<std::uint32_t>(ir::soft_to_ieee(s, FloatFormat::IEEESingle));
+    const std::uint32_t b = static_cast<std::uint32_t>(ir::soft_to_ieee(s, FloatFormat::IEEESingle, host_reading(FloatFormat::IEEESingle)));
     float f; std::memcpy(&f, &b, 4); return f;
 }
 inline long double L(const ir::SoftFloat& s) {
