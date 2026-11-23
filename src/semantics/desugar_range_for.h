@@ -1,5 +1,7 @@
 #pragma once
 
+#include "parser/ast.h"
+
 struct Node;
 class SymbolTable;
 
@@ -47,7 +49,11 @@ void desugar_range_for_loops(SymbolTable& st, Node& root);
 //
 // (`&__range_K[0]` rather than a bare decayed `__range_K` because
 // array-to-pointer decay through a reference-to-array is not
-// modelled yet.)
+// modelled yet.) `N` is the bound when it is a literal; any other
+// bound (`E a[kCount]`, a class-scope constant, a template
+// parameter) is NOT copied to the loop, whose scope may not see its
+// names — `N` is then `sizeof(__range_K) / sizeof(__range_K[0])`,
+// read off the range's own type in every instance (#2570).
 //
 // Must run AFTER `build_scopes`: deciding "is this an array" needs
 // the range expression's declared type, which is only reachable
@@ -61,3 +67,14 @@ void desugar_range_for_loops(SymbolTable& st, Node& root);
 // and otherwise rewrites them to the ADL-only `begin(__range_K)` /
 // `end(__range_K)` ([stmt.ranged]/1.3, `NodePayload::is_adl_only`).
 void rewrite_array_range_fors(SymbolTable& st, Node& root);
+
+// The resolver half of the array case (#2570): a range whose type is
+// only known once instances exist — a member array of a class-template
+// instance, or one reached through a dependent receiver inside a
+// template — keeps the member-call form above, and overload.cpp
+// `rewrite_range_for_to_array` turns `__range_K.begin()` /
+// `__range_K.end()` into this initialiser once the range's TYPE is
+// proven a bounded array: `&__range_K[0]`, or (`end`) `&__range_K[0] +
+// sizeof(__range_K) / sizeof(__range_K[0])`, carrying `range_ref`'s
+// binding on every receiver.
+NodePtr array_range_for_init(const Node& range_ref, bool end);

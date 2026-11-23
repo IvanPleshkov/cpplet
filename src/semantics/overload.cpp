@@ -1,4 +1,5 @@
 #include <cstring>
+#include "semantics/desugar_range_for.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/overload.h"
@@ -18013,6 +18014,34 @@ bool rewrite_range_for_to_adl(SymbolTable& st, InstanceRegistry& registry,
     return true;
 }
 
+// #2570 — [stmt.ranged]/1.3's array case, decided from the range's TYPE.
+// `rewrite_array_range_fors` (PRE segment) rewrites every range whose
+// type it can already see; a member array of a class-template instance,
+// or one reached through a dependent receiver, only gets a type here, so
+// the member call `__range_K.begin()` / `.end()` is rewritten IN PLACE
+// into `array_range_for_init` once the receiver's type, references and
+// cv peeled, is a bounded array. `g_range_for_rewritten_call` re-opens an
+// `auto` slot already deduced from the member form, as #1931 does.
+bool rewrite_range_for_to_array(SymbolTable& st, InstanceRegistry& registry,
+                                Node& call, Scope* scope,
+                                std::string_view name) {
+    const Node* recv = call.children[0]->children[0].get();
+    if (!recv || !recv->resolved_decl) return false;
+    NodePtr t = infer_operand_type(*recv, st, scope, &registry);
+    if (!t) return false;
+    const Node& base = strip_cv_ref(*t);
+    if (base.kind != NodeKind::ArrayType || base.children.size() < 2
+        || !base.children[1]) {
+        return false;
+    }
+    NodePtr rep = array_range_for_init(*recv, name == "end");
+    copy_node_payload(call, *rep);
+    call.children = std::move(rep->children);
+    call.resolved_decl = nullptr;
+    g_range_for_rewritten_call = &call;
+    return true;
+}
+
 void walk(SymbolTable& st,
           InstanceRegistry& registry,
           Diagnostics& diagnostics,
@@ -18097,6 +18126,16 @@ void walk(SymbolTable& st,
                 pin_single_specialization(st, registry, diagnostics, *a,
                                           here, /*allow_empty_pack=*/false);
             }
+        }
+    }
+    if (node.kind == NodeKind::CallExpr && node.children.size() == 2
+        && node.children[0]
+        && node.children[0]->kind == NodeKind::MemberAccess) {
+        std::string_view array_fn;
+        if (range_for_member_call(node, array_fn)
+            && rewrite_range_for_to_array(st, registry, node, here,
+                                          array_fn)) {
+            ++resolve_overloads_change_count;
         }
     }
     if (node.kind == NodeKind::CallExpr && node.children.size() >= 2) {

@@ -1,0 +1,68 @@
+// #2570 — a range-for over an array is the array form of
+// [stmt.ranged]/1.3 (`__range`, `__range + N`) whatever spells its
+// bound and however the array is reached: a member through a reference
+// / pointer / const reference, a local, a reference parameter, a
+// template's `U (&)[K]`, a bound naming a static data member, nested
+// arrays, a member of a class-template instance (directly, and through
+// a dependent receiver inside a function template). The bound used to
+// be copied out of the declarator, so anything but an integer literal
+// fell back to the member call `__range.begin()` — a Placeholder
+// "member-call on non-class type" at run time; a class-template member
+// took that path with ANY bound, its type being unknown where the loop
+// was desugared.
+// Returns 42; a failing check returns 50+.
+constexpr unsigned long kCount = 3;
+constexpr int M = 2, N = 3;
+struct E { int v = 0; };
+struct R { E a[kCount]; };
+struct S { static constexpr int K = 5; int a[K]; int b[K * 2]; };
+struct G { int g[M][N]; };
+template <int B> struct T { E a[B]; E lit[3]; };
+
+void set(R& r, int x) { for (E& e : r.a) e.v = x; }                  // the issue
+int sum(const R& r) { int s = 0; for (const E& e : r.a) s += e.v; return s; }
+int sum_ptr(R* p) { int s = 0; for (E e : p->a) s += e.v; return s; }
+int param(const int (&a)[N]) { int s = 0; for (int x : a) s += x; return s; }
+template <class U, int K> int tparam(const U (&a)[K]) { int s = 0; for (const U& x : a) s += x; return s; }
+template <int B> int tmember(const T<B>& t) {
+    int s = 0;
+    for (const E& e : t.a) s += e.v;
+    for (const E& e : t.lit) s += e.v;
+    return s;
+}
+int grid(const G& gr) { int s = 0; for (const auto& row : gr.g) for (int x : row) s += x; return s; }
+
+int main() {
+    R r;
+    set(r, 7);
+    if (r.a[0].v != 7 || r.a[2].v != 7) return 50;   // 50: through R&
+    if (sum(r) != 21) return 51;                      // 51: through const R&
+    if (sum_ptr(&r) != 21) return 52;                 // 52: through R*
+    int loc[N] = {1, 2, 3};
+    int s = 0;
+    for (int x : loc) s += x;
+    if (s != 6) return 53;                            // 53: local, named bound
+    if (param(loc) != 6) return 54;                   // 54: int (&)[N] parameter
+    int lit[3] = {1, 2, 3};
+    if (tparam(lit) != 6) return 55;                  // 55: template U (&)[K]
+    T<4> t;
+    int k = 0;
+    for (E& e : t.a) e.v = ++k;                       // class-template instance
+    for (E& e : t.lit) e.v = 1;
+    if (t.a[3].v != 4) return 56;                     // 56: instance member, local
+    if (tmember(t) != 13) return 57;                  // 57: dependent receiver
+    S st{};
+    S& sr = st;
+    k = 0;
+    for (int& x : sr.a) x = ++k;
+    for (int& y : sr.b) y = 1;
+    s = 0;
+    for (int x : sr.a) s += x;
+    for (int y : sr.b) s += y;
+    if (s != 25) return 58;                           // 58: static-member bound
+    G gr{};
+    k = 0;
+    for (auto& row : gr.g) for (int& x : row) x = ++k;
+    if (grid(gr) != 21) return 59;                    // 59: nested arrays
+    return 42;
+}

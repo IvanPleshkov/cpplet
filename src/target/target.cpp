@@ -55,9 +55,7 @@ void set_pointers(TargetInfo& t, std::uint16_t width, std::uint16_t size,
 // Every two-NaN <cmath> entry of `r` at once (a description then states
 // the functions that differ).
 void set_libm(NanRules& r, LibmTwoNan pick, bool quiets_args) {
-    // An index loop: a range-for over this member array (its bound a
-    // named constant) does not lower under cpplet yet (#2570).
-    for (std::size_t i = 0; i < kLibmFnCount; ++i) r.libm[i] = LibmNanFn{pick, quiets_args};
+    for (LibmNanFn& f : r.libm) f = LibmNanFn{pick, quiets_args};
 }
 
 void set_linux_glibc(TargetInfo& t) {

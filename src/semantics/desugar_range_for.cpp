@@ -330,6 +330,30 @@ void retarget_locs(Node& n, const Node& src) {
     }
 }
 
+// `sizeof(<range_name>) / sizeof(<range_name>[0])` — the element count
+// of the array the range variable binds, with `donor`'s binding carried
+// on both receivers (see `make_first_elem_addr`).
+NodePtr make_sizeof_extent(const Node& donor, const Node& src) {
+    auto whole = make_node(NodeKind::SizeofExpr, src);
+    whole->keyword_id = KeywordId::Sizeof;
+    auto r1 = make_name_ref(donor.text, src);
+    r1->resolved_decl = donor.resolved_decl;
+    whole->children.push_back(std::move(r1));
+    auto elem = make_node(NodeKind::SubscriptExpr, src);
+    auto r2 = make_name_ref(donor.text, src);
+    r2->resolved_decl = donor.resolved_decl;
+    elem->children.push_back(std::move(r2));
+    elem->children.push_back(make_int_lit(0, src));
+    auto one = make_node(NodeKind::SizeofExpr, src);
+    one->keyword_id = KeywordId::Sizeof;
+    one->children.push_back(std::move(elem));
+    auto div = make_node(NodeKind::BinaryOp, src);
+    div->punct_id = PunctuatorId::Slash;
+    div->children.push_back(std::move(whole));
+    div->children.push_back(std::move(one));
+    return div;
+}
+
 // First NameRef inside `n` that a lookup pins to a pack declaration.
 std::string_view find_pack_ref(const Node& n, const SymbolTable& st,
                                const Scope* scope) {
@@ -398,11 +422,24 @@ NodePtr init_list_extent_expr(const Node& init, const SymbolTable& st,
 // at all. So complete the declaration's own ArrayType from the
 // braced initialiser ([dcl.array]/7 — the bound IS the element
 // count) and use that.
+//
+// A bound that is not a literal (`E a[kCount]`, `int a[N]`, a member's
+// `int b[N * 2]` with `N` a static member, a template's `T (&a)[K]`) is
+// NOT copied: the copy would be re-looked-up where the loop is written,
+// where the bound's names may not be visible at all (a class-scope
+// constant, another template's parameter). The type IS an array, so
+// the extent is read off the range itself — `sizeof(__range_K) /
+// sizeof(__range_K[0])`, [expr.sizeof]/2 — which every instance folds
+// from its own type (#2570).
 NodePtr array_extent(Node& array_ty, const Node& range_expr,
-                     const SymbolTable& st, const Scope* scope) {
+                     const Node& range_donor, const SymbolTable& st,
+                     const Scope* scope) {
     if (array_ty.children.size() >= 2 && array_ty.children[1]
         && array_ty.children[1]->kind == NodeKind::IntegerLit) {
         return deep_copy(*array_ty.children[1]);
+    }
+    if (array_ty.children.size() >= 2 && array_ty.children[1]) {
+        return make_sizeof_extent(range_donor, *array_ty.children[1]);
     }
     if (array_ty.children.size() != 1) return nullptr;
     Node* decl = named_decl(range_expr, st, scope);
@@ -470,7 +507,7 @@ bool rewrite_triple(SymbolTable& st, const Scope* scope, Node& range_vd,
     if (!inferred) return false;
     Node* array_ty = as_array_type(*inferred);
     if (!array_ty) return false;
-    NodePtr n = array_extent(*array_ty, range_expr, st, scope);
+    NodePtr n = array_extent(*array_ty, range_expr, *end_recv, st, scope);
     if (!n) return false;
     retarget_locs(*n, end_vd);
 
@@ -512,4 +549,14 @@ void desugar_range_for_loops(SymbolTable& st, Node& root) {
 
 void rewrite_array_range_fors(SymbolTable& st, Node& root) {
     array_walk(st, root, nullptr);
+}
+
+NodePtr array_range_for_init(const Node& range_ref, bool end) {
+    NodePtr first = make_first_elem_addr(range_ref, range_ref);
+    if (!end) return first;
+    auto plus = make_node(NodeKind::BinaryOp, range_ref);
+    plus->punct_id = PunctuatorId::Plus;
+    plus->children.push_back(std::move(first));
+    plus->children.push_back(make_sizeof_extent(range_ref, range_ref));
+    return plus;
 }
