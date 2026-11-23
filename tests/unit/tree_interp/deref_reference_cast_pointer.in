@@ -1,0 +1,46 @@
+// #1895 — the operand of a built-in `*`, `->` and `[]` is a POINTER
+// prvalue ([expr.unary.op]/1, [expr.ref]/2, [expr.sub]/2): a glvalue of
+// pointer type reached through a reference cast (`static_cast<int*&&>(p)`,
+// `static_cast<int*&>(p)`, the C-style, const_ / reinterpret_ forms) is
+// read first. Dereferencing the reference's bound address instead named
+// the POINTER object `p`, not `*p`.
+struct S { int m = 5; int get() const { return m; } };
+template <class P> int& fw(P&& p) { return *static_cast<P&&>(p); }
+int main() {
+    int x = 42;
+    int* p = &x;
+    int& r1 = *static_cast<int*&&>(p);
+    if (&r1 != &x) return 50;                                   // 50: `*` of an xvalue
+    int& r2 = *static_cast<int*&>(p);
+    if (&r2 != &x) return 51;                                   // 51: `*` of an lvalue cast
+    int& r3 = *(int*&&)p;
+    if (&r3 != &x) return 52;                                   // 52: C-style cast
+    if (static_cast<int*&&>(p)[0] != 42) return 53;             // 53: subscript base
+    int v = *static_cast<int*&&>(p);
+    if (v != 42) return 54;                                     // 54: value read
+    S s;
+    S* ps = &s;
+    if (static_cast<S*&&>(ps)->m != 5) return 55;               // 55: `->` member
+    if (static_cast<S*&&>(ps)->get() != 5) return 56;           // 56: `->` call
+    int& r4 = *static_cast<int* const&>(p);
+    if (&r4 != &x) return 57;                                   // 57: `const&` cast
+    int** pp = &p;
+    int& r5 = **static_cast<int**&&>(pp);
+    if (&r5 != &x) return 58;                                   // 58: two levels
+    int& r6 = *const_cast<int*&&>(p);
+    if (&r6 != &x) return 59;                                   // 59: const_cast
+    int& r7 = *reinterpret_cast<int*&&>(p);
+    if (&r7 != &x) return 60;                                   // 60: reinterpret_cast
+    *static_cast<int*&&>(p) = 7;
+    if (x != 7) return 61;                                      // 61: store through
+    bool c = true;
+    int y = 3;
+    int* q = &y;
+    int& r8 = *(c ? static_cast<int*&>(p) : static_cast<int*&>(q));
+    if (&r8 != &x) return 62;                                   // 62: lvalue `?:`
+    if (&fw(p) != &x) return 63;                                // 63: forwarded lvalue
+    if (&fw(static_cast<int*&&>(q)) != &y) return 64;           // 64: forwarded xvalue
+    int& r9 = *(c ? static_cast<int*&&>(p) : static_cast<int*&&>(q));
+    if (&r9 != &x) return 65;                                   // 65: xvalue `?:`
+    return 42;
+}

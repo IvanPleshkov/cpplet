@@ -3241,6 +3241,7 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         }
     }
     if (!needs_lvalue) operand = to_rvalue(std::move(operand));
+    if (op == UnOp::Deref) operand = pointer_operand_value(std::move(operand));   // #1895
     // `!q` where `q` is a class with `operator bool() const`: the
     // outer `contextual_to_bool` in `lower_if` runs on the whole
     // `!q` expression (already Bool-typed) and so never reaches the
@@ -4386,7 +4387,8 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
             deref->type = dt;
         }
         // #1050 B8 — the `->` object is a pointer, never an owner.
-        obj_ir = decay(std::move(obj_ir), "`->` object", n);
+        obj_ir = pointer_operand_value(   // #1895
+            decay(std::move(obj_ir), "`->` object", n));
         deref->children.push_back(std::move(obj_ir));
         obj_ir = std::move(deref);
     }
@@ -4822,7 +4824,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         // Pointer indexing needs the pointer's rvalue (the
         // address) — the FieldAccess-like array form keeps the
         // base as an lvalue. #1050 B8: a pointer, never an owner.
-        base = decay(std::move(base), "subscript pointer base", n);
+        base = pointer_operand_value(   // #1895
+            decay(std::move(base), "subscript pointer base", n));
     } else if (probe->kind == TypeKind::Struct && probe->class_def) {
         // Class-typed receiver: `try_member_operator` in the
         // resolver bails on TemplateId-typed receivers (e.g.

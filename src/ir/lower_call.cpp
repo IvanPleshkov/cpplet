@@ -129,6 +129,20 @@ IrNodePtr referent_value(IrNodePtr inner) {
     return inner;
 }
 
+// #1895 — see lower_internal.h.
+IrNodePtr pointer_operand_value(IrNodePtr e) {
+    if (!e || !e->type || e->type->kind != TypeKind::Reference
+        || !e->type->pointee || e->type->pointee->kind != TypeKind::Pointer)
+        return e;
+    if (reads_through_reference(*e)) return e;   // already the pointer's value
+    const IrNode* core = e.get();
+    while (core->kind == IrKind::LValueToRValue
+           && !core->children.empty() && core->children[0])
+        core = core->children[0].get();
+    if (!carries_bound_address(*core)) return e;
+    return referent_value(std::move(e));
+}
+
 namespace {
 
 // True when evaluating `n` cannot have an observable effect, so the
@@ -4200,7 +4214,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             if (TypePtr dt = deref_result_type(obj_ir->type)) {
                 deref->type = dt;
             }
-            obj_ir = to_rvalue(std::move(obj_ir));
+            obj_ir = pointer_operand_value(   // #1895
+                to_rvalue(std::move(obj_ir)));
             deref->children.push_back(std::move(obj_ir));
             obj_ir = std::move(deref);
         }

@@ -205,6 +205,19 @@ bool carries_bound_address(const IrNode& n);
 // conversion applies to it). Non-reference input is returned as is.
 IrNodePtr referent_value(IrNodePtr inner);
 
+// #1895 — the POINTER operand of a built-in `*`, `->` or `[]`
+// ([expr.unary.op]/1, [expr.ref]/2, [expr.sub]/2) is a prvalue: a
+// glvalue of pointer type is read first ([conv.lval]). `to_rvalue`
+// reads a variable / field / `*p` / reference-returning call, but a
+// REFERENCE CAST of a pointer (`static_cast<int*&&>(p)`,
+// `static_cast<int*&>(p)`, the C-style / const_ / reinterpret_ forms —
+// `bind_ref`'s Reference-typed `AddrOf`) or a reference conditional
+// over them carries the bound ADDRESS, so a `Deref` of it named the
+// pointer object `p` instead of `*p`. Call it on the operand AFTER
+// `to_rvalue`; anything that is not such a bound pointer address
+// passes through unchanged (`referent_value` is the one reader).
+IrNodePtr pointer_operand_value(IrNodePtr e);
+
 // Did `lower_expr` build this Ternary in its glvalue form
 // ([expr.cond]/4)? Mirrors the predicate used there: both arms
 // glvalue and of the same lowered type. Such a node names one of
