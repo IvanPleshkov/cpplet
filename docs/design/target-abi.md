@@ -1972,6 +1972,17 @@ on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
     op b` over locals at g++ -O0, g++ and cpplet both give the unit `a`
     first; "no allowance for the operators" pins the target's rule over
     (a, b), not every compiler's operand order.
+  - That caveat extends to MIXED formats, which the executor does not
+    model exactly (the S4+S5 re-review, measured): when one operand is
+    converted — a `_Float16` in a `float` or `double` operation on
+    x86_64 and aarch64, a `float` in a `double` operation on aarch64 at
+    -O0 — g++ hands the CONVERTED operand's NaN to the unit first for `+`
+    and `*`, whichever side it is on; cpplet takes the first operand's.
+    A volatile and a non-volatile operand are reordered too (g++ puts the
+    volatile first, every format, both targets), and x86 g++ -O0 and -O2
+    differ for `double r = dq + fq`. Operand order is the compiler's
+    choice at each of these sites; the probe pins only the pure-format
+    `r = a op b` pattern.
   - It is compared bit for bit with:
     - `cpplet --target=<t> --execute` of the same source;
     - for the FLT_EVAL_METHOD-0 triples, the engine model
@@ -2383,3 +2394,120 @@ push (branch wip/t6-s45).
     call.
   - callgrind against 4818aea1: the x87 bench 901.2 M → 905.3 M Ir
     (+0.46%), a binary64 / binary32 bench 982.1 M → 983.1 M (+0.10%).
+
+**S4 + S5 review fixes.**
+- *B1 — distinct template keys and literal types for the extended
+  floating types (not yet full type identity).* `keyword_spelling` had no
+  arm for the six extended keywords: each spelled `<kw>`, so
+  `count<__float128>()` then `count<_Float128>()` shared a static and
+  `half<_Float32>` ran its binary32 body on a later `half<_Float128>`'s
+  value — a silent wrong answer S4 had made reachable. Every keyword now
+  spells itself and the switch is exhaustive (no `default`, a value
+  outside the enumeration throws). The audit, by `-Wswitch-enum` over
+  every TU filtered to the floating enumerators, then by hand over the
+  `== Float || == Double` chains:
+  - one predicate, `semantics::is_floating_type_keyword`, now answers
+    "is this a floating type" for `__is_floating_point`,
+    `__is_arithmetic`, `__is_signed`,
+    `__has_unique_object_representations`, overload ranking's
+    `is_numeric_builtin` and compound-assignment arm, deduce's
+    `denotes_arithmetic` and `<=>` category, and the defaulted `<=>`'s
+    floating-member test;
+  - the conversion-function name speller, the out-of-line head
+    recogniser, `builtin_scalar_identity` (an identity per extended
+    type) and the token dump name the six;
+  - `standard_floating_rank` and validate_narrowing's rank are
+    exhaustive over `FloatKind`;
+  - a floating literal's type is its suffix's keyword (`1.0f32` is a
+    `_Float32`), so overloads on the extended types resolve (#2571's
+    repro passes; its `float + _Float32` subrank stays open there);
+  - not changed, and why: the IR type arena keys a representation (a
+    `_Float32` value IS binary32 — type identity is the front end's,
+    above); [over.built]'s synthesised candidates list the standard
+    three, so a class operand converting only to an extended type finds
+    no built-in candidate (loud, not wrong).
+  - target_t6s4_float_type_identity pins every pair: one static per
+    type, `is_same`, each type's own overload, a body per type.
+  - What this does NOT give: `target::FloatKind` has no `_Float32` /
+    `_Float64` (#2571), so every place that maps a type through its KIND
+    still identifies `_Float32` with `float` and `_Float64` with
+    `double` — the arithmetic ladder (deduce.cpp
+    `usual_arith_result_type` / `promoted_arith_type`: `-a`, `a + c`,
+    `a * 2`, `cond ? a : c` are `float`, #2571), the IR type arena,
+    handler matching (`catch (float)` catches a `_Float32`, #2600),
+    overriding (`D::f(_Float32)` overrides `B::f(float)`, #2601) and
+    `typeid` (#2602). Pre-existing on main, silent; the fix is a kind
+    per extended type. Related gaps the re-review found:
+    `numeric_limits` of the extended types is the primary template's
+    zeros (#2603); a floating NON-TYPE template argument is keyed by
+    value and format, not type, so `nt<1.0f>` and `nt<1.0>` share an
+    instance and on aarch64 `nt<1.0L>` and `nt<1.0f128>` do (#2604,
+    silent); a floating NTTP that is an expression is an unresolved call
+    (#2605, loud).
+- *B2 — binary16 / bfloat16 NaN rules measured.* nan-oracle.sh's probe
+  gains an `h` / `b` leg (the four operators and the conversions to and
+  from binary32) on every target that has the types. Measured:
+  - aarch64: g++ widens each operand with FCVT, which quiets a
+    signalling NaN, so of two NaNs the FIRST wins (`FirstNaN`, not the
+    FPU's SignalingFirst the S5 copy guessed);
+  - x86_64: SSE's first-NaN rule, but g++ hands `+` and `*` their
+    operands swapped — the new fact
+    `NanRules::commutative_operands_swapped` (false for every other
+    format; a hardware-computed format must state false);
+  - their <cmath> entries stay binary32's copies, marked UNREACHABLE:
+    std/cmath has no binary16 / bfloat16 overloads (#2572 must measure
+    them when it adds them).
+- *B3 — the member-function pointer's form is explicit.* (A store of a
+  pointer whose bytes name a code address at or above 2^63 traps at the
+  STORE — "cannot be stored" — where g++ fails only at a call through it:
+  undefined either way, and loud; kept.) The executor's `MemberPtr` read "low bit set = virtual", the GENERIC form's
+  convention, so an ARM-form non-virtual pointer with an odd code
+  address (`{ptr 1, adj 0}`) called vtable slot 0 (cpplet 7, g++
+  SIGSEGV). The form is now the word's top bit (`MemberPtr::kVirtual`;
+  `virtual_slot` / `function` build it), never inferred; an address no
+  code space reaches is `kNoCode`, and a call through either traps
+  "no function has the address". Five `*_diagnosed` member-pointer
+  tests carry aarch64 overrides: there the same bytes are non-virtual
+  pointers to no function (one of them, the destructor-slot test, had
+  passed on aarch64 only because its bytes read as slot 0 — this bug).
+  The aarch64 unit fallout is 18 now: the 22 above less the four
+  member-pointer goldens.
+- *S1 — lrint out of range gated.* The probe prints lrint / llrint /
+  lround / llround of every operand and of six values past 2^63 in every
+  format (`i` lines), and one that only rounds there in `long double`;
+  t6s5_lrint_out_of_range and t6s5_numbers_long_double move into the
+  target corpus (its cpplet leg runs every non-default triple).
+- *S2 — nan payloads.* Measured with `-fno-builtin`, glibc's nan / nanf /
+  nanl read the sequence as strtoull does, SATURATING at 64 bits for
+  every format, binary128 included; a wider value seen in the review
+  was g++ folding `nanl("literal")` itself at 128 bits — a compiler
+  choice, not the library's. std/cmath's reader missed the saturation of
+  a decimal that wraps to exactly 0 ("18446744073709551616" read 0); it
+  now tests before the step. target_t6s5_nan_payload pins it (strings
+  built at run time).
+- *Filed, found by the review:* #2574 (`__builtin_{inf,nan,nans}{f,l}`
+  are `double` literals; `signaling_NaN()` of `long double` and `float`
+  is quiet), #2575 (`__builtin_bit_cast` from a class reference reads 0;
+  `bit_cast<W>(long double)` refused), #2576 (`is_lock_free`), #2577
+  (`hash<long double>`), #2578 (a cast floating array bound folds to 0),
+  #2579 (`float f{1e39L}` undiagnosed).
+- *S6, three more:* the std tests long_double_exact,
+  long_double_transcendental and numbers/all_types_exact expect x87
+  values under aarch64.
+- *The re-review's nits.* target_t6s5_member_function_pointer_arm_odd_code
+  follows the 42 / 50+ convention; the trap text for a Virtual-form
+  offset outside the target's `ptrdiff_t` range names a negative one too
+  (`{-8, 1}` on aarch64 said "above the target's largest `ptrdiff_t`").
+- *Gates of the fixes.* Unit, STRICT, both runners: x86_64 4357/0/11,
+  i386 4356/0/12; the full std suite, STRICT: 1060/0/4 on both;
+  tools/target-oracle.sh over the three triples: rc 0 (the corpus 807
+  compilations of 104 files and 2352 cpplet runs; nan-oracle 15226
+  results on x86_64 and aarch64, 14426 on i386); seven new mutants,
+  each killed (a colliding spelling, the literal identity, x86 binary16
+  unswapped, aarch64 binary16 SignalingFirst, the low-bit virtual test,
+  aarch64 lrint Indefinite, the old payload overflow test). The ladder
+  against 4818aea1: `concrete` 1 = 1, ladder-judge finds no function
+  gaining a Placeholder, no new site, no new body-less call; the execute
+  rung passes in 1092 s. aarch64's
+  unit suite (S6): 4338 passed, 18 failed after the destructor-slot
+  override.
