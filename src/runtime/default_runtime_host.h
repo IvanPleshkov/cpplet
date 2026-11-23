@@ -22,6 +22,16 @@ public:
     std::int64_t env_get(std::string_view name,
                          char* buf, std::int64_t cap) override;
 
+    // #2560 — `CPPLET_LIVENESS_FD=<n>`: an inherited descriptor (a test
+    // runner's pipe) that receives ONE line, `[enter-main]`, when the
+    // program entered main, and is closed after it. The guest can neither
+    // read the variable (`env_get`) nor open the object behind the
+    // descriptor through any path (`file_open` / `fs_copy_file` refuse
+    // it by identity, so `/dev/fd/<n>`, `/proc/self/fd/<n>`,
+    // `/proc/<pid>/fd/<m>` all fail). A host without POSIX descriptors
+    // (cpplet compiling itself) has no channel.
+    void report_entered_main() override;
+
     bool         fs_exists(std::string_view path) override;
     int          fs_file_type(std::string_view path) override;
     std::int64_t fs_file_size(std::string_view path) override;

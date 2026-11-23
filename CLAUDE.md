@@ -353,10 +353,20 @@ overload picks the wrong arm or resolves to nothing, overload.cpp
 input; off by default) ·
 `CPPLET_TRACE_CALLS=1` (print every entered function to stderr — the
 call sequence leading to a trap — plus one `[enter-main]` line when the
-program body ran, after global initialisation: the liveness fact
-run-one.sh's bless refusal reads, the same latch cpplet-test reads; a guest use-after-free, out-of-bounds
+program body ran, after global initialisation: a trace for a HUMAN, since a
+guest can print the same line; a guest use-after-free, out-of-bounds
 or uninitialised read traps on its own, every object being bytes since
 #2300 T7e: the old `CPPLET_HEAP_POISON` knob for host cells is gone) ·
+`CPPLET_LIVENESS_FD=<n>` (#2560: the runtime host writes ONE
+`[enter-main]` line to inherited descriptor n, n > 2, when the program
+body ran, and closes it — the liveness fact run-one.sh's bless refusal
+reads through `run_entered_main`, the same latch cpplet-test reads in
+memory. The guest cannot forge it when n is a PIPE (what
+`run_entered_main` uses): the variable is hidden from its `getenv`, and
+its file API refuses the descriptor's object by identity under any
+path, `/dev/fd/n` or `/proc/*/fd/*`. A regular file read back by PATH is
+not sound — the guest can rename another file onto that path. A POSIX-host facility:
+cpplet compiling itself has none) ·
 `CPPLET_HEADER_CACHE=1` (L0 header token cache — splice a header's
 phase-4 tokens on re-inclusion instead of re-reading it; off by
 default; `_STATS=1` prints hit counters, `_DEBUG=1` attributes misses

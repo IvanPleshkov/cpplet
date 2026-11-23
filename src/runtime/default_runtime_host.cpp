@@ -9,6 +9,19 @@
 #include <string>
 #include <system_error>
 
+// #2560 — the liveness channel needs POSIX descriptors (an inherited fd,
+// `fstat` identity). cpplet's own std/ has no POSIX headers, so when cpplet
+// compiles this file (self-interpretation) the channel is simply absent.
+#if defined(__has_include)
+#if __has_include(<sys/stat.h>) && __has_include(<unistd.h>) && __has_include(<fcntl.h>)
+#include <climits>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define CPPLET_LIVENESS_POSIX 1
+#endif
+#endif
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -46,6 +59,81 @@ std::int64_t copy_out(const std::string& s, char* buf, std::int64_t cap) {
     }
     return n;
 }
+
+#ifdef CPPLET_LIVENESS_POSIX
+// #2560 — the test runner's liveness channel (default_runtime_host.h):
+// `CPPLET_LIVENESS_FD=<n>` names an inherited descriptor that receives
+// `[enter-main]` once main was entered. Read once per process. `dev`/`ino`
+// stay set after the line is written and the descriptor closed, so the
+// object behind it stays out of the guest's reach for the whole run.
+struct LivenessChannel {
+    int fd = -1;
+    bool known = false;
+    dev_t dev = 0;
+    ino_t ino = 0;
+};
+
+LivenessChannel open_liveness_channel() {
+    LivenessChannel c;
+    const char* v = std::getenv("CPPLET_LIVENESS_FD");
+    if (!v || !*v) return c;
+    auto refuse = [v](const char* why) {
+        std::fprintf(stderr,
+                     "cpplet: CPPLET_LIVENESS_FD=%s %s; no liveness line will be written\n",
+                     v, why);
+        return LivenessChannel{};
+    };
+    char* end = nullptr;
+    errno = 0;
+    const long n = std::strtol(v, &end, 10);
+    if (*end != '\0' || errno != 0 || n < 3 || n > INT_MAX)
+        return refuse("is not a descriptor number above 2 (0..2 are the program's own streams)");
+    const int fd = static_cast<int>(n);
+    struct stat st;
+    if (::fstat(fd, &st) != 0) return refuse("is not an open descriptor");
+    // The guest writes its standard streams freely: a channel that IS one
+    // of them could be forged through `std::cout` / `std::cerr`.
+    for (int s = 0; s <= 2; ++s) {
+        struct stat ss;
+        if (::fstat(s, &ss) == 0 && ss.st_dev == st.st_dev && ss.st_ino == st.st_ino)
+            return refuse("is the same file as one of the program's standard streams");
+    }
+    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    c.fd = fd;
+    c.known = true;
+    c.dev = st.st_dev;
+    c.ino = st.st_ino;
+    return c;
+}
+
+LivenessChannel& liveness_channel() {
+    static LivenessChannel ch = open_liveness_channel();
+    return ch;
+}
+
+bool is_liveness_object(const struct stat& st) {
+    const LivenessChannel& c = liveness_channel();
+    return c.known && st.st_dev == c.dev && st.st_ino == c.ino;
+}
+
+// By IDENTITY, not by spelling: `/dev/fd/<n>`, `/proc/self/fd/<n>`,
+// `/proc/thread-self/fd/<n>`, a parent's `/proc/<pid>/fd/<m>` and any
+// symlink to them all resolve to the same object.
+bool path_is_liveness_object(const std::string& path) {
+    if (!liveness_channel().known) return false;
+    struct stat st;
+    return ::stat(path.c_str(), &st) == 0 && is_liveness_object(st);
+}
+
+bool file_is_liveness_object(std::FILE* fp) {
+    if (!liveness_channel().known) return false;
+    struct stat st;
+    return ::fstat(::fileno(fp), &st) == 0 && is_liveness_object(st);
+}
+#else
+bool path_is_liveness_object(const std::string&) { return false; }
+bool file_is_liveness_object(std::FILE*) { return false; }
+#endif
 
 // Wrap a directory iterator on the heap so it survives the
 // open/next/close intrinsic boundary.
@@ -116,14 +204,29 @@ std::int64_t DefaultRuntimeHost::time_now() {
 std::int64_t DefaultRuntimeHost::env_get(std::string_view name,
                                          char* buf, std::int64_t cap) {
     if (name.empty() || name.find('\0') != std::string_view::npos) return -1;
-    // The interpreter's liveness nonce (cps_interp.cpp, the `[enter-main
-    // <nonce>]` trace line) is the HOST's: a guest that could read it
-    // could forge the line a test runner reads as "main ran".
-    if (name == "CPPLET_TRACE_NONCE") return -1;
+    // The liveness channel (#2560, `report_entered_main`) is the HOST's:
+    // the guest has no use for its descriptor number. Knowing it would not
+    // let the guest write the channel (`file_open` refuses the object by
+    // identity), but the variable is not the program's to see.
+    if (name == "CPPLET_LIVENESS_FD") return -1;
     const std::string key(name);
     const char* value = std::getenv(key.c_str());
     if (!value) return -1;
     return copy_out(std::string(value), buf, cap);
+}
+
+void DefaultRuntimeHost::report_entered_main() {
+#ifdef CPPLET_LIVENESS_POSIX
+    LivenessChannel& c = liveness_channel();
+    if (c.fd < 0) return;
+    static const char line[] = "[enter-main]\n";
+    ssize_t r;
+    do {
+        r = ::write(c.fd, line, sizeof line - 1);
+    } while (r < 0 && errno == EINTR);
+    ::close(c.fd);
+    c.fd = -1;   // once: the identity stays refused to the guest
+#endif
 }
 
 bool DefaultRuntimeHost::fs_exists(std::string_view path) {
@@ -211,6 +314,8 @@ bool DefaultRuntimeHost::fs_copy_file(std::string_view from,
     if (opts & 1) copts |= fs::copy_options::skip_existing;
     if (opts & 2) copts |= fs::copy_options::overwrite_existing;
     if (opts & 4) copts |= fs::copy_options::update_existing;
+    // #2560 — never onto the liveness channel, by whatever path.
+    if (path_is_liveness_object(std::string(to))) return false;
     std::error_code ec;
     return fs::copy_file(to_path(from), to_path(to), copts, ec);
 }
@@ -311,8 +416,16 @@ void* DefaultRuntimeHost::file_open(std::string_view path, int mode) {
     const char* m = fopen_mode(mode);
     if (!m) return nullptr;
     std::string p(path);
+    // #2560 — the liveness channel is the runner's, never the guest's:
+    // refused before the open (a `w` open would truncate a regular file)
+    // and, authoritatively, after it (whatever the path resolved through).
+    if (path_is_liveness_object(p)) return nullptr;
     std::FILE* fp = std::fopen(p.c_str(), m);
     if (!fp) return nullptr;
+    if (file_is_liveness_object(fp)) {
+        std::fclose(fp);
+        return nullptr;
+    }
     if (mode & kModeAte) {
         if (std::fseek(fp, 0, SEEK_END) != 0) {
             std::fclose(fp);

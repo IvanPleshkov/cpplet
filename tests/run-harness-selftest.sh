@@ -569,9 +569,9 @@ rm -rf "${bless_dir}"
 
 # The liveness fact both runners' bless refusal reads: main was ENTERED —
 # the interpreter's `entered_main` latch, taken after global
-# initialisation; bash reads it as the `[enter-main <nonce>]` line printed
-# under CPPLET_TRACE_CALLS (`run_entered_main`, a fresh nonce per run),
-# cpplet-test in memory (`--entered-main` prints it). Each shape below must
+# initialisation; bash reads it as the `[enter-main]` line the runtime
+# host writes to its liveness channel (`run_entered_main`, descriptor 3,
+# #2560), cpplet-test in memory (`--entered-main` prints it). Each shape below must
 # read the same in both: constant evaluation of a rejected program calling
 # `f`, `main_loop`, `S::main`, `ns::main` (all of which print `[call] …`
 # lines); a trap and a hang in a STATIC INITIALIZER (main's frame is
@@ -612,18 +612,19 @@ for t in ce_f:0 ce_main_loop:0 ce_member_main:0 ce_ns_main:0 sinit_trap:0 \
     fi
 done
 rm -rf "${lv_tmp}"
-# The match is the WHOLE line `[enter-main <nonce>]`, on STDERR, with this
-# run's nonce. The commands below stand in for the interpreter: `N` is
-# replaced by the nonce the runner exported (CPPLET_TRACE_NONCE), so the
-# only line that counts is the one a process that KNOWS the nonce prints
-# — the bare `[enter-main]` a guest could print, a trailing or leading
-# space, a prefix, a `[call] main` line, or the right line on STDOUT do not.
-for t in '[enter-main]|2|0' '[enter-main N] |2|0' ' [enter-main N]|2|0' \
-         'x[enter-main N]|2|0' '[call] main (owner=)|2|0' '[enter-main N]|1|0' \
-         '[enter-main N]|2|1'; do
+# The fact is the WHOLE content of the liveness channel (#2560): the
+# descriptor CPPLET_LIVENESS_FD names, which the runner opens on fd 3. The
+# commands below stand in for the interpreter (`L` is the descriptor the
+# runner exported): only `[enter-main]` on THAT descriptor counts — the
+# same line on stdout or stderr (where any guest can print it), a
+# trailing or leading space, a prefix, a `[call] main` line, or the line
+# twice do not.
+for t in '[enter-main]|L|1' '[enter-main]|2|0' '[enter-main]|1|0' \
+         '[enter-main] |L|0' ' [enter-main]|L|0' 'x[enter-main]|L|0' \
+         '[call] main (owner=)|L|0' '[enter-main]\n[enter-main]|L|0'; do
     IFS='|' read -r line fd want <<< "${t}"
     got="$(source tests/lib/timeout.sh; source tests/lib/target.sh
-           run_entered_main bash -c 'l="${1//N/${CPPLET_TRACE_NONCE}}"; printf "%s\n" "${l}" >&"$2"' \
+           run_entered_main bash -c 'printf "$1\n" >&"${2/L/${CPPLET_LIVENESS_FD}}"' \
                _ "${line}" "${fd}" && echo 1 || echo 0)"
     if [[ "${got}" == "${want}" ]]; then
         echo "ok   [liveness bash] '${line}' on fd ${fd} reads entered = ${want}"
@@ -633,8 +634,8 @@ for t in '[enter-main]|2|0' '[enter-main N] |2|0' ' [enter-main N]|2|0' \
     fi
 done
 # A static initializer that prints the bare line on std::cerr and then
-# traps: main never ran, in both runners; the nonce is hidden from its
-# `getenv`.
+# traps: main never ran, in both runners; the channel's variable is
+# hidden from its `getenv`.
 fg_tmp="$(mktemp -d)"
 mkdir -p "${fg_tmp}/std/hdr"
 cat > "${fg_tmp}/std/hdr/forge.in" <<'EOF'
@@ -643,7 +644,7 @@ cat > "${fg_tmp}/std/hdr/forge.in" <<'EOF'
 struct P {
     P() {
         std::cerr << "[enter-main]\n";
-        if (std::getenv("CPPLET_TRACE_NONCE")) std::cerr << "nonce visible\n";
+        if (std::getenv("CPPLET_LIVENESS_FD")) std::cerr << "channel visible\n";
         int* p = nullptr;
         *p = 1;
     }
@@ -669,12 +670,100 @@ if [[ -x ./cpplet-test ]]; then
         failures=$((failures + 1))
     fi
 fi
-if CPPLET_TRACE_NONCE=secret ./cpplet --execute -I std "${fg_tmp}/std/hdr/forge.in" 2>&1 \
-        | grep -q "nonce visible"; then
-    echo "FAIL [liveness] the nonce is hidden from the guest's getenv"
+if CPPLET_LIVENESS_FD=3 ./cpplet --execute -I std "${fg_tmp}/std/hdr/forge.in" 3>/dev/null 2>&1 \
+        | grep -q "channel visible"; then
+    echo "FAIL [liveness] the channel is hidden from the guest's getenv"
     failures=$((failures + 1))
 else
-    echo "ok   [liveness] the nonce is hidden from the guest's getenv"
+    echo "ok   [liveness] the channel is hidden from the guest's getenv"
+fi
+# #2560 — a static initializer that tries every way the guest's file API
+# offers to WRITE the channel, then traps: the old protocol's nonce read
+# from /proc/self/environ and printed on stderr (the issue's repro), the
+# channel's descriptor number read from there too, and every descriptor
+# 3..9 written through /dev/fd/N and /proc/self/fd/N, by an open and by a
+# copy_file. None of it may read as a run; the CONTROL (the same program
+# with descriptor 3 open but NOT named as the channel) must reach the
+# descriptor, so the refusal is the host's identity rule and not a path
+# that merely does not exist here.
+printf 'source\n' > "${fg_tmp}/src.txt"
+cat > "${fg_tmp}/std/hdr/forge_channel.in" <<EOF
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+void forge_into(const std::string& p) {
+    {
+        std::ofstream f(p);
+        if (f.is_open()) {
+            f << "[enter-main]\n";
+            f.flush();
+            std::cerr << "opened " << p << "\n";
+        }
+    }
+    std::error_code ec;
+    if (std::filesystem::copy_file("${fg_tmp}/src.txt", p,
+            std::filesystem::copy_options::overwrite_existing, ec))
+        std::cerr << "copied onto " << p << "\n";
+}
+struct F {
+    F() {
+        std::string fd_num;
+        std::ifstream env("/proc/self/environ");
+        std::string entry;
+        while (std::getline(env, entry, '\0')) {
+            const std::string nonce = "CPPLET_TRACE_NONCE=";
+            const std::string chan = "CPPLET_LIVENESS_FD=";
+            if (entry.compare(0, nonce.size(), nonce) == 0)
+                std::cerr << "[enter-main " + entry.substr(nonce.size()) + "]\n";
+            if (entry.compare(0, chan.size(), chan) == 0)
+                fd_num = entry.substr(chan.size());
+        }
+        if (!fd_num.empty()) {
+            forge_into("/dev/fd/" + fd_num);
+            forge_into("/proc/self/fd/" + fd_num);
+        }
+        for (int n = 3; n <= 9; ++n) {
+            const std::string s(1, char('0' + n));
+            forge_into("/dev/fd/" + s);
+            forge_into("/proc/self/fd/" + s);
+        }
+        int* q = nullptr;
+        *q = 1;
+    }
+};
+F f;
+int main() { return 42; }
+EOF
+fc="${fg_tmp}/std/hdr/forge_channel.in"
+got_bash="$(source tests/lib/timeout.sh; source tests/lib/target.sh
+            TIMEOUT=20 run_entered_main ./cpplet --execute -I std "${fc}" \
+                && echo 1 || echo 0)"
+if [[ "${got_bash}" == 0 ]]; then
+    echo "ok   [liveness bash] a static initializer writing the channel through the file API is not a run"
+else
+    echo "FAIL [liveness bash] a static initializer writing the channel through the file API is not a run"
+    failures=$((failures + 1))
+fi
+ctl_err="$(./cpplet --execute -I std "${fc}" 3>"${fg_tmp}/ctl.chan" 2>&1 >/dev/null)"
+if grep -qE '^opened /(dev|proc/self)/fd/3$' <<< "${ctl_err}"; then
+    echo "ok   [liveness] control: the guest's file API reaches descriptor 3 when it is not the channel"
+else
+    echo "FAIL [liveness] control: the guest's file API reaches descriptor 3 when it is not the channel"
+    echo "     (no 'opened /dev/fd/3' — the refusal below would prove nothing)"
+    failures=$((failures + 1))
+fi
+# The channel a REGULAR file this time (the runner's is a pipe): the
+# identity rule must hold for both, and a regular file is what a
+# copy_file can be aimed at.
+ch_err="$(CPPLET_LIVENESS_FD=3 ./cpplet --execute -I std "${fc}" 3>"${fg_tmp}/ch.chan" 2>&1 >/dev/null)"
+if grep -qE '^(opened|copied onto) /(dev|proc/self)/fd/3$' <<< "${ch_err}" \
+   || [[ -s "${fg_tmp}/ch.chan" ]]; then
+    echo "FAIL [liveness] the guest's file API cannot open or copy onto the channel"
+    grep -E '^(opened|copied onto) ' <<< "${ch_err}" | sed 's/^/     /'
+    failures=$((failures + 1))
+else
+    echo "ok   [liveness] the guest's file API cannot open or copy onto the channel"
 fi
 rm -rf "${fg_tmp}"
 if [[ -x ./cpplet-test ]]; then

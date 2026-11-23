@@ -122,26 +122,26 @@ exit_value_of() {
     echo "$((10#${v}))"
 }
 
-# Did a run ENTER main? $@ = the command. The interpreter prints ONE line,
-# `[enter-main <nonce>]`, under CPPLET_TRACE_CALLS at the exact point
+# Did a run ENTER main? $@ = the command. The fact comes through the
+# runtime host's LIVENESS CHANNEL (#2560): `CPPLET_LIVENESS_FD=3` names
+# descriptor 3, the write end of this function's capture pipe, and the
+# host writes ONE line, `[enter-main]`, to it at the exact point
 # cpplet-test reads its `entered_main` latch (after global
-# initialisation), so both runners ask one fact. The nonce is fresh per
-# run (CPPLET_TRACE_NONCE, which the runtime host hides from the guest's
-# `getenv`), so guest output cannot forge the line — a static
-# initializer printing `[enter-main]` to std::cerr and then trapping read
-# as a run before. The WHOLE line must match, on stderr only: `[call]
-# main` lines are not it (constant evaluation of `S::main()` prints one
-# for a program that is then rejected, and main's frame is pushed before
-# a static initializer runs). Known limit: a guest that deliberately
-# reads its own process environment through the file API
-# (/proc/self/environ) could still learn the nonce; tests are not
-# adversaries.
+# initialisation), so both runners ask one fact. The guest cannot write
+# that descriptor: its streams are 1 and 2 (sent to /dev/null here, so
+# nothing it prints is read), the host hides the variable from its
+# `getenv`, and its file API refuses the pipe by IDENTITY whatever path
+# it spells (`/dev/fd/3`, `/proc/self/fd/3`, a parent's
+# `/proc/<pid>/fd/<m>`) — there is no secret to learn. The stderr line
+# `[enter-main]` under CPPLET_TRACE_CALLS is a trace for humans and is
+# NOT read: a guest prints it as easily (the #2560 forgery read
+# /proc/self/environ for the nonce the old protocol put on stderr). The
+# channel's WHOLE content must be that one line.
 run_entered_main() {
-    local nonce
-    nonce="$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n')"
-    CPPLET_TRACE_CALLS=1 CPPLET_TRACE_NONCE="${nonce}" \
-        run_with_timeout "${TIMEOUT:-20}" "$@" 2>&1 >/dev/null \
-        | grep -qxF "[enter-main ${nonce}]"
+    local got
+    got="$(CPPLET_LIVENESS_FD=3 \
+           run_with_timeout "${TIMEOUT:-20}" "$@" 3>&1 >/dev/null 2>&1)"
+    [[ "${got}" == "[enter-main]" ]]
 }
 
 # Every problem with the SHAPE of a test tree, one indented line each

@@ -100,6 +100,17 @@ public:
                                  char* buf, std::int64_t cap) = 0;
 
     // -----------------------------------------------------------------
+    // Liveness channel (#2560).
+    // -----------------------------------------------------------------
+    // Called by the interpreter, never by the guest, once the program
+    // has ENTERED main (the `entered_main` latch, taken after global
+    // initialisation). A host that offers an out-of-band channel to a
+    // test runner records the fact there; the default is to have none.
+    // The channel must be one the guest cannot write: that is the whole
+    // point (a line on stderr can be forged by the guest, #2560).
+    virtual void report_entered_main() {}
+
+    // -----------------------------------------------------------------
     // Filesystem — status / inspection.
     // -----------------------------------------------------------------
     virtual bool fs_exists(std::string_view path) = 0;

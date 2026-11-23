@@ -891,8 +891,9 @@ enum class Grade { Pass, Fail, Skip };
 // Did the run ENTER main? The interpreter's `entered_main` latch, read
 // after global initialisation (a trap or a hang in a static initializer,
 // or constant evaluation of a rejected program, is not a run). The bash
-// runners read the SAME latch as the `[enter-main]` line the interpreter
-// prints under CPPLET_TRACE_CALLS (tests/lib/target.sh `run_entered_main`).
+// runners read the SAME latch as the `[enter-main]` line the runtime host
+// writes to its liveness channel, CPPLET_LIVENESS_FD (#2560;
+// tests/lib/target.sh `run_entered_main`).
 bool program_entered_main(const RunResult& r) {
     return (r.outcome == Outcome::GuestReturned || r.outcome == Outcome::Trapped)
         && r.entered_main;
