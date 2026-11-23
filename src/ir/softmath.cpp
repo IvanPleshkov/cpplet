@@ -457,10 +457,13 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
             out.f = r;
             return true;
         }
-        if (inf0) {   // invalid; a NaN addend survives (glibc: x87 only a quiet one)
-            out.f = (w.cls == SoftClass::NaN
-                     && (!is_snan(w) || !::target::nan_fact(soft_nan_rules(P).libm_x87, "libm_x87")))
-                        ? quiet(f, P, w) : dnan(f, P);
+        if (inf0) {
+            // invalid (`inf * 0`), the product-first order's last case: a
+            // QUIET NaN addend survives, a signalling one gives the default
+            // NaN — glibc's x87 fmal and its soft-fp fmaf128 alike
+            // (measured: tools/nan-oracle.sh, tools/quad-oracle.sh); the
+            // other orders returned the addend above
+            out.f = (w.cls == SoftClass::NaN && !is_snan(w)) ? quiet(f, P, w) : dnan(f, P);
             return true;
         }
         if (soft_nan_or_invalid(w)) { out.f = quiet(f, P, w); return true; }

@@ -142,6 +142,9 @@ inline SoftFloat soft_lib_nan2(::target::LibmFn fn, ::target::FloatFormat f,
     case ::target::LibmTwoNan::X87LoadedFirst:
         if (a.cls == SoftClass::Invalid) return soft_propagate_nan(f, P, a, b);
         return soft_propagate_nan(f, P, soft_unpack(soft_pack_nan(f, P, a), P), b);
+    case ::target::LibmTwoNan::SignalingArithmeticElseFirst:
+        if (!soft_is_quiet(a) || !soft_is_quiet(b)) return soft_propagate_nan(f, P, a, b);
+        return soft_propagate_nan(f, P, a, a);
     case ::target::LibmTwoNan::Unset:
         break;
     }

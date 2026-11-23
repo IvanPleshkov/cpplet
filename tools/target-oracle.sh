@@ -211,6 +211,12 @@ echo "soft <cmath> (tools/softmath-oracle.sh):"
 tools/softmath-oracle.sh | sed 's/^/  /'
 [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
 
+# T6 S3: the soft binary128 against the host's `__float128` (libgcc
+# soft-fp), glibc's *f128 <cmath> and libquadmath, bit for bit.
+echo "soft binary128 (tools/quad-oracle.sh):"
+tools/quad-oracle.sh | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+
 # T6 S2: every target's NaN rules (target::NanRules) against its own
 # hardware and C library — natively, as i686, under qemu-aarch64 — through
 # cpplet itself and through the engine model, bit for bit.

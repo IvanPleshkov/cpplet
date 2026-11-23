@@ -144,6 +144,11 @@ enum class LibmTwoNan : std::uint8_t {
     // which load x into x87 (quieting it) and add y from memory — a
     // signalling y loses to the quiet x.
     X87LoadedFirst,
+    // a signalling NaN among them: `x op y` (`propagation` over (x, y));
+    // two quiet NaNs: the first — glibc's generic fmin / fmax template
+    // (`issignaling (x) || issignaling (y)` → `x + y`, else the non-NaN
+    // or x), binary128's fminf128 / fmaxf128 (measured).
+    SignalingArithmeticElseFirst,
 };
 struct LibmNanFn {
     LibmTwoNan two_nan = LibmTwoNan::Unset;
