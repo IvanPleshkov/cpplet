@@ -533,9 +533,10 @@ inline bool soft_is_quiet(const SoftUnpacked& u) {   // a NaN's quiet bit
 //   but of two equal significands the operation decides: `+` and `*` the
 //   first, `-` and `/` the second (measured, tools/quad-oracle.sh).
 // `op` is the operation ('+', '-', '*', '/'); only SoftFp reads it.
-inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P,
-                                    const SoftUnpacked& a,
-                                    const SoftUnpacked& b, char op = '+') {
+// (the rule over the operands in the order the unit sees them)
+inline SoftFloat soft_propagate_nan_in_order(::target::FloatFormat f, const SoftParams& P,
+                                             const SoftUnpacked& a,
+                                             const SoftUnpacked& b, char op) {
     if (a.cls == SoftClass::Invalid || b.cls == SoftClass::Invalid)
         return soft_default_nan(f, P);
     switch (soft_nan_rules(P).propagation) {
@@ -565,6 +566,17 @@ inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P
         return soft_pack_nan(f, P, a.neg ? b : a);
     }
     return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
+}
+inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P,
+                                    const SoftUnpacked& a,
+                                    const SoftUnpacked& b, char op = '+') {
+    // the target's operand order for a commutative operator
+    // (`NanRules::commutative_operands_swapped`: x86_64 g++'s `_Float16`)
+    if ((op == '+' || op == '*')
+        && ::target::nan_fact(soft_nan_rules(P).commutative_operands_swapped,
+                              "commutative_operands_swapped"))
+        return soft_propagate_nan_in_order(f, P, b, a, op);
+    return soft_propagate_nan_in_order(f, P, a, b, op);
 }
 
 // a + b (sub flips b's sign).

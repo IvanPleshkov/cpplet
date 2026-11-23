@@ -65,7 +65,7 @@ done
 # cpplet leg alone, and the model compares the other lines.
 ls build/target/*.o >/dev/null 2>&1 || { echo "  FAIL: build/target/*.o missing — run make"; exit 1; }
 build_model() {   # build_model <PROBE_LDBL> <out>
-    "$cxx" -std=c++17 -O1 -frounding-math -fsignaling-nans -I src -I tools -DPROBE_LDBL="$1" \
+    "$cxx" -std=c++17 -O1 -frounding-math -fsignaling-nans -I src -I tools -DPROBE_LDBL="$1" -DPROBE_H16=0 \
         tools/nan-oracle.cpp src/ir/softmath.cpp src/ir/softtrans.cpp build/target/*.o \
         -o "$2" 2>"$tmp/model.log" || { echo "  FAIL: the model does not build"; head -20 "$tmp/model.log"; exit 1; }
 }
@@ -104,9 +104,18 @@ for t in $(table_triples); do
     # The model's view: without the lines whose operand or result is a
     # binary128 `long double` (`q`, `d cvtl`, the nexttoward lines), which
     # it cannot compute.
-    model_view() { sed -E '/^q |^d cvtl\(|^[df] nexttoward\(/d' "$1"; }
-    if [ "$shape" = q128 ]; then model_view "$tmp/hw-$t.txt"; else cat "$tmp/hw-$t.txt"; fi >"$tmp/hwm-$t.txt"
+    # binary16 / bfloat16 lines (`h`, `b`, `f cvth` / `f cvtb`) where the
+    # target compiler has `_Float16` — the cpplet leg's alone, too.
+    h16=0
+    echo | "${gxx_argv[@]}" -dM -E -x c++ - 2>/dev/null | grep -q '^#define __FLT16_MANT_DIG__ ' && h16=1
+    model_view() {
+        if [ "$ldshape" = q128 ]; then sed -E '/^q |^d cvtl\(|^[df] nexttoward\(|^i [a-z]+\.l\(/d' "$1"; else cat "$1"; fi \
+            | sed -E '/^[hb] |^f cvt[hb]\(/d'
+    }
+    ldshape=$shape
+    model_view "$tmp/hw-$t.txt" >"$tmp/hwm-$t.txt"
     mshape=$shape; [ "$shape" = q128 ] && mshape=nox87
+    [ $h16 -eq 1 ] && shape="$shape,h16"
     case "$registry" in
     *" $t "*)
         # cpplet itself
@@ -126,7 +135,7 @@ for t in $(table_triples); do
                 echo "  FAIL model ($t's rules): exit status $rc"; status=1; continue
             fi
             python3 tools/nan-oracle.py "$tmp/hwm-$t.txt" "$tmp/mo-$t.txt" "model ($t's rules)" "$probe" $mshape || status=1
-            if [ "$shape" = q128 ]; then model_view "$tmp/cp-$t.txt"; else cat "$tmp/cp-$t.txt"; fi >"$tmp/cpm-$t.txt"
+            model_view "$tmp/cp-$t.txt" >"$tmp/cpm-$t.txt"
             if cmp -s "$tmp/mo-$t.txt" "$tmp/cpm-$t.txt"; then
                 echo "  ok — the model's $t output IS cpplet's, line for line"
             else

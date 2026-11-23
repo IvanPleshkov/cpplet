@@ -207,6 +207,20 @@ template <typename T> T hypot3(T x, T y, T z) {
     }
     return T(0);
 }
+// lrint / llrint / lround / llround: the engine's integer result (the
+// destination's width in bits, as std/cmath passes it).
+template <typename T> long long mi(ir::SoftMathOp o, T a, int bits) {
+    const ir::SoftFloat x = S(a);
+    ir::SoftMathResult r;
+    if (!ir::soft_math(static_cast<int>(o), x, x, x, bits, rules(x.fmt), r)) std::abort();
+    return r.i;
+}
+#define MI(name, OP, BITS) \
+    inline long long name(double a) { return mi(ir::SoftMathOp::OP, a, BITS); } \
+    inline long long name(float a) { return mi(ir::SoftMathOp::OP, a, BITS); } \
+    inline long long name(long double a) { return mi(ir::SoftMathOp::OP, a, BITS); }
+MI(llrint, Lrint, 64) MI(llround, Lround, 64)
+MI(lrint, Lrint, 8 * (int)sizeof(long)) MI(lround, Lround, 8 * (int)sizeof(long))
 inline double fma(double a, double b, double c) { return m(ir::SoftMathOp::Fma, a, b, c); }
 inline float fma(float a, float b, float c) { return m(ir::SoftMathOp::Fma, a, b, c); }
 inline long double fma(long double a, long double b, long double c) { return m(ir::SoftMathOp::Fma, a, b, c); }

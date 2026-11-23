@@ -66,12 +66,23 @@ TRANSCENDENTAL = {'exp', 'exp2', 'expm1', 'log', 'log10', 'log2', 'log1p', 'cbrt
                   'hypot3'}
 TWO_NAN_VARIES = {'fma', 'fmod'}
 MAX_ULPS = 4
-PRECISION = {'f': 24, 'd': 53, 'l': 64, 'q': 113}
+PRECISION = {'f': 24, 'd': 53, 'l': 64, 'q': 113, 'h': 11, 'b': 8}
 
 
 def decode(fmt, text):
     """(cls, sign, payload-without-quiet-bit, quiet) of a value; cls in
     nan / inf / zero / finite."""
+    if fmt == 'i':                       # an integer result
+        return 'int', 0, 0, False
+    if fmt in ('h', 'b'):
+        v = int(text, 16)
+        eb, fb = (5, 10) if fmt == 'h' else (8, 7)
+        sign, e, frac = v >> 15, (v >> fb) & ((1 << eb) - 1), v & ((1 << fb) - 1)
+        if e == (1 << eb) - 1 and frac:
+            return 'nan', sign, frac & ((1 << (fb - 1)) - 1), bool(frac >> (fb - 1))
+        if e == (1 << eb) - 1:
+            return 'inf', sign, 0, False
+        return ('zero' if e == 0 and frac == 0 else 'finite'), sign, 0, False
     if fmt == 'q':
         hi, lo = text.split(':')
         v = int(hi, 16) << 64 | int(lo, 16)
@@ -139,7 +150,7 @@ def ulps_apart(fmt, x, y):
     return abs(vx - vy) / Fraction(2) ** (lead - PRECISION[fmt] + 1)
 
 
-def expected_lines(probe, has_l):
+def expected_lines(probe, has_l, has_h=False):
     """How many lines the probe prints, from its source: N operands (Z of
     them zeros, which the division skips); per format the four operators,
     the conversions, every ONE function N times, every TWO / TWOQ one N^2
@@ -159,21 +170,29 @@ def expected_lines(probe, has_l):
     per = 3 * n * n + n * (n - z) + ones * n + twos * n * n + (1 + threes) * n ** 3
     cvt = n * fmts + (n if has_l else 0)   # `cvt` per format, plus `cvtl`
     toward = towards * 3 * n * n if has_l else 0
-    return fmts * per + cvt + toward + 1
+    # lrint / llrint / lround / llround: the operands and the NX extra
+    # values per format, and one more for `long double` (rounds to 2^63)
+    nx = len(re.findall(r'"([^"]*)"', re.search(r'xnm\[NX\] = \{([^}]*)\}', src).group(1)))
+    lr = 4 * (n + nx) * fmts + (4 if has_l else 0)
+    # binary16 / bfloat16: four operators each, a cvt each way
+    h16 = 2 * (3 * n * n + n * (n - z) + 2 * n) if has_h else 0
+    return fmts * per + cvt + toward + lr + h16 + 1
 
 
 NAN_IN = {'qn+5': (0, 5), '-qn+7': (1, 7), 'sn+3': (0, 3), '-sn+9': (1, 9)}
 
 
 def main(argv):
-    if len(argv) != 6 or argv[5] not in ('x87', 'q128', 'nox87'):
-        print('usage: nan-oracle.py ORACLE SUBJECT LABEL PROBE x87|q128|nox87')
+    shape = argv[5].split(',') if len(argv) == 6 else []
+    if len(argv) != 6 or shape[0] not in ('x87', 'q128', 'nox87') \
+            or any(f != 'h16' for f in shape[1:]):
+        print('usage: nan-oracle.py ORACLE SUBJECT LABEL PROBE x87|q128|nox87[,h16]')
         return 2
     oracle, subject, label, probe = argv[1:5]
     a = [l for l in open(oracle).read().split('\n') if l]
     b = [l for l in open(subject).read().split('\n') if l]
-    has_l = argv[5] in ('x87', 'q128')
-    want = expected_lines(probe, has_l)
+    has_l = shape[0] in ('x87', 'q128')
+    want = expected_lines(probe, has_l, 'h16' in shape[1:])
     for name, lines in (('the oracle', a), (label, b)):
         if len(lines) != want or lines[-1] != 'end':
             print('  FAIL %s: %s printed %d lines%s; the probe prints %d, the last `end`'

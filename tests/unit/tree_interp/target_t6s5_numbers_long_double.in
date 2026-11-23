@@ -30,7 +30,7 @@ int main() {
         0x1.bb67ae8584caa73cp+0L, 0x1.279a74590331c4d2p-1L, 0x1.2788cfc6fb618f4ap-1L,
         0x1.9e3779b97f4a7c16p+0L};
 #else
-#error "t6s5_numbers_long_double: unknown long double format"
+#error "target corpus: unknown long double format"
 #endif
     for (int i = 0; i < 13; ++i)
         if (got[i] != want[i]) return 50 + i;

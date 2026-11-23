@@ -210,6 +210,14 @@ struct NanRules {
     // aarch64's binary128 `inf - inf` is 7fff ffff … ffff, measured under
     // qemu-aarch64; #2300 T6 S5).
     std::optional<bool> default_payload_all_ones;
+    // Of two NaN operands of a COMMUTATIVE operator (`+`, `*`), the rule
+    // above is applied to (b, a): what g++ makes of `a + b` for
+    // `_Float16` / `__bf16` on x86_64 — it widens both to binary32 and
+    // hands SSE the second operand first (`-` and `/` keep their order;
+    // measured, tools/nan-oracle.sh's binary16 / bfloat16 leg). False
+    // for every other format of every target (measured). Read by the soft
+    // engine's operators; a hardware-computed format must state false.
+    std::optional<bool> commutative_operands_swapped;
     FmaNanOrder fma = FmaNanOrder::Unset;
     // ---- the C library's <cmath> in this format (glibc's code for the
     // target; tools/nan-oracle.sh)

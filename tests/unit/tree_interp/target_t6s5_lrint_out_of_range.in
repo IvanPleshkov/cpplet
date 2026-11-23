@@ -49,7 +49,7 @@ int main() {
     volatile long double nn = -std::numeric_limits<long double>::quiet_NaN();
     if (std::llrint(nn) != MIN) return 81;   // a NaN by its sign
 #else
-#error "t6s5_lrint_out_of_range: unknown triple"
+#error "target corpus: unknown triple"
 #endif
     return 42;
 }

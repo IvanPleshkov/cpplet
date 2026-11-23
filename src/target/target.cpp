@@ -131,6 +131,7 @@ void set_x86_psabi(TargetInfo& t) {
     sse.propagation = NanPropagation::FirstNaN;
     sse.default_negative = true;
     sse.default_payload_all_ones = false;
+    sse.commutative_operands_swapped = false;
     // glibc's ifunc picks the FMA3 code on a CPU that has it (measured);
     // the soft path's order differs — nan-oracle.py's two-NaN allowance.
     sse.fma = FmaNanOrder::FirstOfBAC;
@@ -211,15 +212,18 @@ void set_x86_psabi(TargetInfo& t) {
     softfp.libm_asin_acos_nan_generated = true;
     softfp.libm_tgamma_nan_generated = true;
     softfp.libm_log1p_nan_unsigned = true;   // log1pf128(-NaN) is +NaN
-    // UNMEASURED (review): `_Float16` / `__bf16` copy binary32's rules,
-    // because the operators are computed in SSE `float` and narrowed (g++
-    // and cpplet alike) and glibc has no binary16 <cmath>: a call
-    // promotes to float. The oracle's probe has no binary16 leg yet, so
-    // nothing holds the copy to hardware — and the operand order of a
-    // commutative operator is the compiler's choice there too (#2300 T6
-    // S2 review: g++ swaps `+` / `*` operands for `_Float16`).
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = sse;
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = sse;
+    // `_Float16` / `__bf16` (#2300 T6 S4 review B2, measured by
+    // tools/nan-oracle.sh's binary16 / bfloat16 leg on x86_64): g++
+    // computes them in SSE `float` — the widening quiets a signalling NaN,
+    // SSE takes the first NaN — but hands `+` and `*` their operands
+    // swapped, so of two NaNs those return the SECOND operand's; `-` and
+    // `/` the first's. Their <cmath> entries are binary32's copies and
+    // UNREACHABLE: std/cmath has no binary16 / bfloat16 overloads, a call
+    // is refused (#2572, which must measure them when it adds them).
+    NanRules half = sse;
+    half.commutative_operands_swapped = true;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = half;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = half;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = sse;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = sse64;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::X87DoubleExtended)] = x87;
@@ -423,6 +427,7 @@ TargetInfo make_aarch64_linux_gnu() {
     hw.propagation = NanPropagation::SignalingFirst;
     hw.default_negative = false;
     hw.default_payload_all_ones = false;
+    hw.commutative_operands_swapped = false;
     hw.fma = FmaNanOrder::AddendFirst;
     set_libm(hw, LibmTwoNan::Arithmetic, false);
     hw.fn(LibmFn::Atan2).two_nan = LibmTwoNan::Swapped;
@@ -477,11 +482,18 @@ TargetInfo make_aarch64_linux_gnu() {
     quad.libm_fmod_remainder_nan_generated = false;
     quad.libm_pow_nan_generated = false;
     quad.libm_log1p_nan_unsigned = true;
-    // UNMEASURED: `_Float16` / `__bf16` (no binary16 leg in the probe):
-    // armv8-a without +fp16 computes them in `float` and narrows, so
-    // binary32's rules — the copy x86 states too.
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = hw;
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = hw;
+    // `_Float16` / `__bf16` (#2300 T6 S4 review B2, measured under qemu
+    // by tools/nan-oracle.sh's binary16 / bfloat16 leg): armv8-a g++
+    // widens each operand to binary32 with FCVT, which QUIETS a
+    // signalling NaN, before the FPU's operation — so of two NaNs the
+    // first operand's wins whatever their kinds (`FirstNaN`), not the
+    // FPU's SignalingFirst. The default NaN is the FPU's (positive, quiet
+    // bit alone). <cmath> entries: binary32's copies, UNREACHABLE (no
+    // binary16 / bfloat16 overloads in std/cmath, #2572).
+    NanRules half = hw;
+    half.propagation = NanPropagation::FirstNaN;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = half;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = half;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = hw32;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = hw64;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEQuad)] = quad;
@@ -623,6 +635,7 @@ const char* NanRules::first_unset() const {
     if (propagation == NanPropagation::Unset) return "propagation";
     if (!default_negative) return "default_negative";
     if (!default_payload_all_ones) return "default_payload_all_ones";
+    if (!commutative_operands_swapped) return "commutative_operands_swapped";
     if (fma == FmaNanOrder::Unset) return "fma";
     static const char* const fn_names[kLibmFnCount] = {
         "libm[NextAfter]", "libm[NextToward]", "libm[Fmod]", "libm[Remainder]", "libm[Remquo]", "libm[Atan2]",
