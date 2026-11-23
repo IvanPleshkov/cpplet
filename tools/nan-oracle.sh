@@ -24,8 +24,8 @@
 # probe's own line count, its `end` mark; every leg's exit status 0), then
 # bit for bit with two documented, bounded allowances — a transcendental's
 # last bits (same sign, at most 4 ulps), and which of two NaN operands
-# fma / fmod / remainder / nextafter / atan2 return (glibc varies it by
-# build and CPU). A missing toolchain or emulator FAILS under CI
+# fma and fmod return (glibc varies it by CPU and by release). A missing
+# toolchain or emulator FAILS under CI
 # ($CI / $GITHUB_ACTIONS: the workflow installs the packages the table
 # names) and is a loud NOT-CHECKED elsewhere.
 # Env: CPPLET (./cpplet), GXX (g++), CXX (the host compiler for the model,

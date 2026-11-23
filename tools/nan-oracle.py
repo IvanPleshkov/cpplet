@@ -23,24 +23,31 @@ Then bit for bit, with exactly two documented allowances, each bounded:
              NaN-rule question, and glibc is not correctly rounded where
              the engine is (the worst difference measured is 2 ulps);
              tools/softmath-oracle.sh holds the engine to its 0.501-ulp
-             bound against mpmath. A special result (NaN, infinity, zero),
-             a wrong sign and a wrong magnitude are failures.
-  two-NaN    one of TWO_NAN_VARIES (fma, fmod, remainder, nextafter,
-             atan2) with TWO OR MORE NaN operands: both results must be
-             one of those NaNs, sign and payload, quiet. Which one is not
-             a fact of the target for these five: glibc picks it per
-             build, version and CPU (x86_64's fma is an ifunc — the FMA3
-             instruction's operand order on a CPU that has it, the soft
-             path's on one that does not; fmod returned the second NaN on
-             the build the softmath oracle first measured and returns the
-             first on glibc 2.39). Every other function — fmin, fmax,
-             fdim, pow, hypot, the eight fmaximum / fminimum ones — is
-             pinned bit for bit like the operators: each description
-             models its choice per format (`target::NanRules::libm`). The
-             model and cpplet still compute ONE choice for the five, the
-             one measured where the descriptions were written, so the
-             count of two-NaN allowances used, printed on success, reads
-             0 on such a machine.
+             bound against mpmath. The three-operand hypot (`hypot3`) is
+             in the list as a VALUE: it is the C++ library's arithmetic,
+             and on i386 glibc's sqrtf returns its x87 result unrounded to
+             float, one ulp from cpplet's (one line). A special result
+             (NaN, infinity, zero), a wrong sign and a wrong magnitude are
+             failures.
+  two-NaN    fma or fmod (TWO_NAN_VARIES) with TWO OR MORE NaN operands:
+             both results must be one of those NaNs, sign and payload,
+             quiet. Only these two, each because the code that runs is not
+             a fact of the target (docs/design/target-abi.md §8.1 gives
+             the evidence): x86_64's fma is an ifunc — the FMA3 code on a
+             CPU that has it (the first NaN of b, a, c, measured), glibc's
+             generic soft fma on one that does not (`x * y + z`: the
+             product first); and fmod's choice moved with a glibc release
+             (the second NaN on the build the softmath oracle first
+             measured, the first on 2.39). Every other function — atan2,
+             nextafter, nexttoward, remainder, remquo, fmin, fmax, fdim,
+             pow, hypot, the eight fmaximum / fminimum ones, the
+             three-operand hypot — is pinned bit for bit like the
+             operators: each description models its choice per format
+             (`target::NanRules::libm`). The model and cpplet still
+             compute ONE choice for fma and fmod, the one measured where
+             the descriptions were written, so the count of two-NaN
+             allowances used, printed on success, reads 0 on such a
+             machine.
 
 The OPERATORS have no allowance: two NaN operands of `+ - * /` follow the
 target's rule exactly — for the probe's code pattern (see its header: the
@@ -55,8 +62,9 @@ from fractions import Fraction
 NANS = {'qn+5', '-qn+7', 'sn+3', '-sn+9'}
 TRANSCENDENTAL = {'exp', 'exp2', 'expm1', 'log', 'log10', 'log2', 'log1p', 'cbrt', 'sin',
                   'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'asinh',
-                  'acosh', 'atanh', 'erf', 'erfc', 'tgamma', 'lgamma', 'pow', 'hypot', 'atan2'}
-TWO_NAN_VARIES = {'fma', 'fmod', 'remainder', 'nextafter', 'atan2'}
+                  'acosh', 'atanh', 'erf', 'erfc', 'tgamma', 'lgamma', 'pow', 'hypot', 'atan2',
+                  'hypot3'}
+TWO_NAN_VARIES = {'fma', 'fmod'}
 MAX_ULPS = 4
 PRECISION = {'f': 24, 'd': 53, 'l': 64}
 
@@ -119,19 +127,23 @@ def ulps_apart(fmt, x, y):
 def expected_lines(probe, has_l):
     """How many lines the probe prints, from its source: N operands (Z of
     them zeros, which the division skips); per format the four operators,
-    the conversions, every ONE function N times, every TWO one N^2 times,
-    fma N^3 times; then the `end` mark."""
+    the conversions, every ONE function N times, every TWO / TWOQ one N^2
+    times, fma and every THREE one N^3 times; on an x87 target every
+    TOWARD one N^2 times in each format; then the `end` mark."""
     src = open(probe).read()
     names = re.findall(r'"([^"]*)"', re.search(r'nm\[N\] = \{([^}]*)\}', src).group(1))
     n = len(names)
     z = sum(1 for x in names if x in ('0', '-0'))
     body = src[src.index('int main()'):]
     ones = len(re.findall(r'\bONE\(\w+\)', body))
-    twos = len(re.findall(r'\bTWO\(\w+\)', body))
+    twos = len(re.findall(r'\bTWOQ?\(\w+\)', body))       # TWO and remquo's TWOQ
+    threes = len(re.findall(r'\bTHREE\(\w+\)', body))     # hypot3
+    towards = len(re.findall(r'\bTOWARD\(\w+\)', body))   # x87 targets only
     fmts = 3 if has_l else 2
-    per = 3 * n * n + n * (n - z) + ones * n + twos * n * n + n ** 3
+    per = 3 * n * n + n * (n - z) + ones * n + twos * n * n + (1 + threes) * n ** 3
     cvt = n * fmts + (n if has_l else 0)   # `cvt` per format, plus `cvtl`
-    return fmts * per + cvt + 1
+    toward = towards * 3 * n * n if has_l else 0
+    return fmts * per + cvt + toward + 1
 
 
 NAN_IN = {'qn+5': (0, 5), '-qn+7': (1, 7), 'sn+3': (0, 3), '-sn+9': (1, 9)}

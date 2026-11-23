@@ -131,6 +131,9 @@ void set_x86_psabi(TargetInfo& t) {
     sse.libm_log10_nan_generated = false;
     NanRules sse64 = sse;
     sse64.fn(LibmFn::Remainder).two_nan = LibmTwoNan::Swapped;   // binary32's: the first
+    // nexttoward's `x + y` in long double: a binary64 x is widened through
+    // x87's `fld` (quieted), a binary32 one added from memory (it signals)
+    sse64.fn(LibmFn::NextToward).quiets_args = true;
     NanRules x87 = sse;
     x87.propagation = NanPropagation::X87;
     x87.fma = FmaNanOrder::ProductFirst;
@@ -139,8 +142,19 @@ void set_x86_psabi(TargetInfo& t) {
     x87.libm_x87 = true;
     x87.libm_log_nan_generated = false;
     x87.libm_log10_nan_generated = false;
+    // UNMEASURED (review): `__float128`'s rules. Only `propagation` is
+    // libgcc's documented `_FP_CHOOSENAN` reading; the other fields copy
+    // binary32's and are measured against libgcc / libquadmath once the
+    // engine computes binary128 (T6 S3, tools/quad-oracle.sh).
     NanRules softfp = sse;
     softfp.propagation = NanPropagation::SignalingFirst;
+    // UNMEASURED (review): `_Float16` / `__bf16` copy binary32's rules,
+    // because the operators are computed in SSE `float` and narrowed (g++
+    // and cpplet alike) and glibc has no binary16 <cmath>: a call
+    // promotes to float. The oracle's probe has no binary16 leg yet, so
+    // nothing holds the copy to hardware — and the operand order of a
+    // commutative operator is the compiler's choice there too (#2300 T6
+    // S2 review: g++ swaps `+` / `*` operands for `_Float16`).
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = sse;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = sse;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = sse;
@@ -260,6 +274,7 @@ TargetInfo make_i386_linux_gnu() {
     x87f.libm_log_nan_generated = true;   // the generic code (measured)
     NanRules x87s = x87f;
     x87s.fn(LibmFn::Pow).quiets_args = false;
+    x87s.fn(LibmFn::NextToward).quiets_args = false;   // as on x86_64
     x87s.fn(LibmFn::Hypot) = LibmNanFn{LibmTwoNan::X87LoadedFirst, false};
     x87s.fn(LibmFn::NextAfter) = LibmNanFn{LibmTwoNan::X87LoadedFirst, false};
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = x87s;
@@ -401,8 +416,8 @@ const char* NanRules::first_unset() const {
     if (!default_negative) return "default_negative";
     if (fma == FmaNanOrder::Unset) return "fma";
     static const char* const fn_names[kLibmFnCount] = {
-        "libm[NextAfter]", "libm[Fmod]", "libm[Remainder]", "libm[Atan2]", "libm[Pow]",
-        "libm[Hypot]", "libm[FminFmax]", "libm[Fdim]", "libm[MinMax23]"};
+        "libm[NextAfter]", "libm[NextToward]", "libm[Fmod]", "libm[Remainder]", "libm[Remquo]", "libm[Atan2]",
+        "libm[Pow]", "libm[Hypot]", "libm[FminFmax]", "libm[Fdim]", "libm[MinMax23]"};
     for (std::size_t i = 0; i < kLibmFnCount; ++i)
         if (libm[i].two_nan == LibmTwoNan::Unset || !libm[i].quiets_args) return fn_names[i];
     if (libm_minmax_equal == MinMaxEqual::Unset) return "libm_minmax_equal";

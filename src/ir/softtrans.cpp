@@ -965,8 +965,12 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
                              || (three && soft_nan_or_invalid(w));
         if (any_inf && !any_snan) return inf(false);
         if (any_nan) {
-            // hypot(x, y) is the C library's (its two-NaN choice); C++17's
-            // hypot(x, y, z) is libstdc++'s arithmetic in the format
+            // hypot(x, y) is the C library's (its two-NaN choice). The
+            // three-operand form is not what std::hypot(x, y, z) runs:
+            // std/cmath spells libstdc++'s `__hypot3` (fabs first, so a
+            // NaN loses its sign); this op stays the engine's
+            // correctly-rounded one, the format's propagation over the
+            // operands as given
             SoftFloat r = three ? soft_propagate_nan(f, P, u, v)
                                 : soft_lib_nan2(::target::LibmFn::Hypot, f, P, u, v);
             if (three) {

@@ -71,6 +71,12 @@ enum class SoftMathOp : int {
     FminimumMagNum = 35,
     Nan = 36,              // a quiet NaN, payload n (nanl: glibc's strtold("NAN(s)"))
     GammaSign = 37,        // i: sign reported by lgamma_r
+    // nexttoward(x, y) of a NaN operand (std/cmath): glibc's `x + y` in
+    // long double, whose NaN the target picks (`LibmFn::NextToward`).
+    TowardSignaling = 38,  // i, in x's format: x is a signalling NaN AS THE
+                           // LIBRARY SEES IT (the entry's quiets_args)
+    TowardNan = 39,        // in long double: a = x widened, b = y, n = 1 when
+                           // x still signals; the NaN result
     // transcendental
     Exp = 50,
     Exp2 = 51,

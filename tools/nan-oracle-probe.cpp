@@ -2,8 +2,9 @@
 // tools/nan-oracle.sh. Every binary32 / binary64 operation whose NaN
 // result (sign, payload, which operand survives) or signed-zero choice is
 // a TARGET fact: the arithmetic operators, fma, the float <-> double
-// conversions and the <cmath> functions cpplet's soft engine implements,
-// over special operands (quiet and signalling NaNs of both signs with
+// conversions, the <cmath> functions cpplet's soft engine implements,
+// remquo, nexttoward (where the probe has a `long double` operand) and
+// C++17's three-operand hypot, over special operands (quiet and signalling NaNs of both signs with
 // distinct payloads, the infinities, the zeros, two finite values). One
 // line per result: `<fmt> <op>(<operands>) <bits in hex>`.
 //
@@ -185,6 +186,18 @@ static volatile long double vl[N];
 #define CALL_F3(name, i, j, k) \
     (reinterpret_cast<float (*)(u32, u32, u32)>( \
         static_cast<float (*)(float, float, float)>(&CF(name)))(fv[i], fv[j], fv[k]))
+#define CALL_DQ(name, i, j, q) \
+    (reinterpret_cast<double (*)(u64, u64, int*)>( \
+        static_cast<double (*)(double, double, int*)>(&CD(name)))(dv[i], dv[j], q))
+#define CALL_FQ(name, i, j, q) \
+    (reinterpret_cast<float (*)(u32, u32, int*)>( \
+        static_cast<float (*)(float, float, int*)>(&CF(name)))(fv[i], fv[j], q))
+#define CALL_DT(name, i, j) \
+    (reinterpret_cast<double (*)(u64, long double)>( \
+        static_cast<double (*)(double, long double)>(&CD(name)))(dv[i], vl[j]))
+#define CALL_FT(name, i, j) \
+    (reinterpret_cast<float (*)(u32, long double)>( \
+        static_cast<float (*)(float, long double)>(&CF(name)))(fv[i], vl[j]))
 #else
 #define CALL_D1(name, i) CD(name)(vd[i])
 #define CALL_F1(name, i) CF(name)(vf[i])
@@ -192,6 +205,15 @@ static volatile long double vl[N];
 #define CALL_F2(name, i, j) CF(name)(vf[i], vf[j])
 #define CALL_D3(name, i, j, k) CD(name)(vd[i], vd[j], vd[k])
 #define CALL_F3(name, i, j, k) CF(name)(vf[i], vf[j], vf[k])
+#define CALL_DQ(name, i, j, q) CD(name)(vd[i], vd[j], q)
+#define CALL_FQ(name, i, j, q) CF(name)(vf[i], vf[j], q)
+#define CALL_DT(name, i, j) CD(name)(vd[i], vl[j])
+#define CALL_FT(name, i, j) CF(name)(vf[i], vl[j])
+#endif
+// C++17's three-operand hypot: the C++ library's own code (libstdc++'s
+// `__hypot3`, cpplet's std/cmath), not a C library function.
+#ifndef NAN_ORACLE_MODEL
+#define HYPOT3(x, y, z) std::hypot((x), (y), (z))
 #endif
 
 #define ONE(name)                                                               \
@@ -207,6 +229,43 @@ static volatile long double vl[N];
             line_f(#name, i, j, -1, CALL_F2(name, i, j));                        \
             LTWO(name)                                                           \
         }
+// remquo: the remainder line (its quotient is unspecified with a NaN).
+#if PROBE_X87
+#define LTWOQ(name) line_l(#name, i, j, -1, CL(name)(vl[i], vl[j], &q));
+#else
+#define LTWOQ(name)
+#endif
+#define TWOQ(name)                                                              \
+    for (int i = 0; i < N; ++i)                                                  \
+        for (int j = 0; j < N; ++j) {                                            \
+            int q = 0;                                                           \
+            line_d(#name, i, j, -1, CALL_DQ(name, i, j, &q));                    \
+            line_f(#name, i, j, -1, CALL_FQ(name, i, j, &q));                    \
+            LTWOQ(name)                                                          \
+        }
+// nexttoward(x, long double y): only where the probe has `long double`
+// operands (the x87 format; binary128's join with T6 S4).
+#define TOWARD(name)                                                            \
+    for (int i = 0; i < N; ++i)                                                  \
+        for (int j = 0; j < N; ++j) {                                            \
+            line_d(#name, i, j, -1, CALL_DT(name, i, j));                        \
+            line_f(#name, i, j, -1, CALL_FT(name, i, j));                        \
+            line_l(#name, i, j, -1, CL(name)(vl[i], vl[j]));                     \
+        }
+// hypot(x, y, z) over every triple.
+#if PROBE_X87
+#define LTHREE line_l("hypot3", i, j, k, HYPOT3(vl[i], vl[j], vl[k]));
+#else
+#define LTHREE
+#endif
+#define THREE(name)                                                             \
+    for (int i = 0; i < N; ++i)                                                  \
+        for (int j = 0; j < N; ++j)                                              \
+            for (int k = 0; k < N; ++k) {                                        \
+                line_d(#name, i, j, k, HYPOT3(vd[i], vd[j], vd[k]));             \
+                line_f(#name, i, j, k, HYPOT3(vf[i], vf[j], vf[k]));             \
+                LTHREE                                                           \
+            }
 
 int main() {
     // The bits, by memcpy (header: never through a returned float).
@@ -264,7 +323,11 @@ int main() {
     TWO(nextafter) TWO(fmod) TWO(remainder) TWO(copysign) TWO(fmin) TWO(fmax) TWO(fdim)
     TWO(fmaximum) TWO(fminimum) TWO(fmaximum_num) TWO(fminimum_num) TWO(fmaximum_mag)
     TWO(fminimum_mag) TWO(fmaximum_mag_num) TWO(fminimum_mag_num) TWO(pow) TWO(hypot)
-    TWO(atan2)
+    TWO(atan2) TWOQ(remquo)
+#if PROBE_X87
+    TOWARD(nexttoward)
+#endif
+    THREE(hypot3)
     for (int i = 0; i < N; ++i)
         for (int j = 0; j < N; ++j)
             for (int k = 0; k < N; ++k) {

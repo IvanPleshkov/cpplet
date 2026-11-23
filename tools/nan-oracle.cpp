@@ -167,6 +167,66 @@ M2(fminimum_mag_num, FminimumMagNum) M2(pow, Pow) M2(hypot, Hypot)
 inline double atan2(double y, double x) { return m(ir::SoftMathOp::Atan2, y, x); }
 inline float atan2(float y, float x) { return m(ir::SoftMathOp::Atan2, y, x); }
 inline long double atan2(long double y, long double x) { return m(ir::SoftMathOp::Atan2, y, x); }
+template <typename T> T mq(T a, T b, int* q) {
+    const ir::SoftFloat x = S(a);
+    ir::SoftMathResult r;
+    if (!ir::soft_math(static_cast<int>(ir::SoftMathOp::Remquo), x, S(b), x, 0, rules(x.fmt), r))
+        std::abort();
+    *q = static_cast<int>(r.i);
+    return conv<T>(r.f);
+}
+inline double remquo(double a, double b, int* q) { return mq(a, b, q); }
+inline float remquo(float a, float b, int* q) { return mq(a, b, q); }
+inline long double remquo(long double a, long double b, int* q) { return mq(a, b, q); }
+// std/cmath's nexttoward: a NaN is `x + y` in long double, narrowed (the
+// x87 format's soft add; the conversions as interp_ops does them).
+inline long double widen(double x) {
+    std::uint64_t b; std::memcpy(&b, &x, 8);
+    return L(ir::soft_from_ieee(FloatFormat::X87DoubleExtended, b, ir::soft_binary64_params(),
+                                FloatFormat::IEEEDouble));
+}
+inline long double widen(float x) {
+    std::uint32_t b; std::memcpy(&b, &x, 4);
+    return L(ir::soft_from_ieee(FloatFormat::X87DoubleExtended, b, ir::soft_binary32_params(),
+                                FloatFormat::IEEESingle));
+}
+template <typename T> long double toward_nan(T x, long double y) {
+    const ir::SoftFloat sx = S(x);
+    ir::SoftMathResult sig, r;
+    if (!ir::soft_math(static_cast<int>(ir::SoftMathOp::TowardSignaling), sx, sx, sx, 0,
+                       rules(sx.fmt), sig))
+        std::abort();
+    const ir::SoftFloat wx = S(widen(x)), wy = S(y);
+    if (!ir::soft_math(static_cast<int>(ir::SoftMathOp::TowardNan), wx, wy, wy, sig.i,
+                       rules(FloatFormat::X87DoubleExtended), r))
+        std::abort();
+    return L(r.f);
+}
+inline double nexttoward(double x, long double y) {
+    if (x != x || y != y) return D(S(toward_nan(x, y)));
+    if (widen(x) == y) return D(S(y));
+    return nextafter(x, widen(x) < y ? __builtin_huge_val() : -__builtin_huge_val());
+}
+inline float nexttoward(float x, long double y) {
+    if (x != x || y != y) return F(S(toward_nan(x, y)));
+    if (widen(x) == y) return F(S(y));
+    return nextafter(x, widen(x) < y ? (float)__builtin_huge_val() : -(float)__builtin_huge_val());
+}
+inline long double nexttoward(long double x, long double y) { return nextafter(x, y); }
+// std/cmath's three-operand hypot (libstdc++'s `__hypot3`), its
+// arithmetic routed as the executor routes it.
+template <typename T> T hypot3(T x, T y, T z) {
+    x = fabs(x);
+    y = fabs(y);
+    z = fabs(z);
+    const T a = x < y ? (y < z ? z : y) : (x < z ? z : x);
+    if (a != T(0)) {
+        const T px = op('/', x, a), py = op('/', y, a), pz = op('/', z, a);
+        const T s = op('+', op('+', op('*', px, px), op('*', py, py)), op('*', pz, pz));
+        return op('*', a, sqrt(s));
+    }
+    return T(0);
+}
 inline double fma(double a, double b, double c) { return m(ir::SoftMathOp::Fma, a, b, c); }
 inline float fma(float a, float b, float c) { return m(ir::SoftMathOp::Fma, a, b, c); }
 inline long double fma(long double a, long double b, long double c) { return m(ir::SoftMathOp::Fma, a, b, c); }
@@ -174,6 +234,7 @@ inline long double fma(long double a, long double b, long double c) { return m(i
 }  // namespace model
 
 #define NAN_ORACLE_MODEL 1
+#define HYPOT3(x, y, z) model::hypot3((x), (y), (z))
 #define OP_ADD(a, b) model::op('+', (a), (b))
 #define OP_SUB(a, b) model::op('-', (a), (b))
 #define OP_MUL(a, b) model::op('*', (a), (b))

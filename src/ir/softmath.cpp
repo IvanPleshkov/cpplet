@@ -158,12 +158,12 @@ void mod_core(const SoftUnpacked& a, const SoftUnpacked& b, std::uint64_t& r,
 
 SoftFloat fmod_rem(::target::FloatFormat f, const SoftParams& P,
                    const SoftFloat& x, const SoftFloat& y, bool nearest,
-                   std::int64_t* quo) {
+                   std::int64_t* quo,
+                   ::target::LibmFn fn = ::target::LibmFn::Remainder) {
     const SoftUnpacked a = soft_unpack(x, P), b = soft_unpack(y, P);
     if (quo) *quo = 0;
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
-        return soft_lib_nan2(nearest ? ::target::LibmFn::Remainder : ::target::LibmFn::Fmod,
-                             f, P, a, b);
+        return soft_lib_nan2(nearest ? fn : ::target::LibmFn::Fmod, f, P, a, b);
     if (a.cls == SoftClass::Inf || b.cls == SoftClass::Zero) return dnan(f, P);
     if (a.cls == SoftClass::Zero || b.cls == SoftClass::Inf)
         return soft_from_unpacked(f, P, a);
@@ -279,9 +279,11 @@ bool libm_fn_of(SoftMathOp op, ::target::LibmFn& fn) {
     using ::target::LibmFn;
     switch (op) {
     case SoftMathOp::NextAfter: fn = LibmFn::NextAfter; return true;
+    case SoftMathOp::TowardSignaling:
+    case SoftMathOp::TowardNan: fn = LibmFn::NextToward; return true;
     case SoftMathOp::Fmod: fn = LibmFn::Fmod; return true;
-    case SoftMathOp::Remainder:
-    case SoftMathOp::Remquo: fn = LibmFn::Remainder; return true;
+    case SoftMathOp::Remainder: fn = LibmFn::Remainder; return true;
+    case SoftMathOp::Remquo: fn = LibmFn::Remquo; return true;
     case SoftMathOp::Atan2: fn = LibmFn::Atan2; return true;
     case SoftMathOp::Pow: fn = LibmFn::Pow; return true;
     case SoftMathOp::Hypot: fn = LibmFn::Hypot; return true;
@@ -480,7 +482,9 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
     }
     case SoftMathOp::Fmod: out.f = fmod_rem(f, P, a, b, false, nullptr); return true;
     case SoftMathOp::Remainder: out.f = fmod_rem(f, P, a, b, true, nullptr); return true;
-    case SoftMathOp::Remquo: out.f = fmod_rem(f, P, a, b, true, &out.i); return true;
+    case SoftMathOp::Remquo:
+        out.f = fmod_rem(f, P, a, b, true, &out.i, ::target::LibmFn::Remquo);
+        return true;
     case SoftMathOp::Copysign:
         out.f = a;
         out.f.se = static_cast<std::uint16_t>((a.se & 0x7fff) | (b.se & 0x8000));
@@ -554,6 +558,19 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
     case SoftMathOp::Fpclassify: out.i = classify(a, P); return true;
     case SoftMathOp::Signbit: out.i = (a.se & 0x8000) ? 1 : 0; return true;
     case SoftMathOp::GammaSign: out.i = soft_gamma_sign(a); return true;
+    case SoftMathOp::TowardSignaling:
+        // (soft_math quieted x first when the entry says it arrives quiet)
+        out.i = (u.cls == SoftClass::NaN && is_snan(u)) ? 1 : 0;
+        return true;
+    case SoftMathOp::TowardNan: {
+        SoftUnpacked x = u;
+        const SoftUnpacked y = soft_unpack(b, P);
+        // the widening quieted x; put back the signalling bit it kept
+        if ((n & 1) && x.cls == SoftClass::NaN)
+            x.sig &= ~(std::uint64_t{1} << 62);
+        out.f = soft_lib_nan2(::target::LibmFn::NextToward, f, P, x, y);
+        return true;
+    }
     case SoftMathOp::Fmaximum: out.f = minmax23(f, P, a, b, true, false, false); return true;
     case SoftMathOp::Fminimum: out.f = minmax23(f, P, a, b, false, false, false); return true;
     case SoftMathOp::FmaximumNum: out.f = minmax23(f, P, a, b, true, true, false); return true;

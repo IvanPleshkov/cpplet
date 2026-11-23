@@ -68,6 +68,8 @@ enum : int {
     k_fminimum_mag_num = 35,
     k_nan = 36,
     k_gamma_sign = 37,
+    k_toward_signaling = 38,
+    k_toward_nan = 39,
     k_exp = 50,
     k_exp2 = 51,
     k_expm1 = 52,
@@ -234,9 +236,26 @@ inline float cbrt(float x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cbrt, x); }
 inline long double hypot(long double x, long double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }
 inline double hypot(double x, double y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }
 inline float hypot(float x, float y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }
-inline long double hypot(long double x, long double y, long double z) { return __cpplet_ldm::m3(__cpplet_ldm::k_hypot3, x, y, z); }
-inline double hypot(double x, double y, double z) { return __cpplet_ldm::m3(__cpplet_ldm::k_hypot3, x, y, z); }
-inline float hypot(float x, float y, float z) { return __cpplet_ldm::m3(__cpplet_ldm::k_hypot3, x, y, z); }
+// C++17's three-operand hypot is the C++ LIBRARY's code, not a C library
+// function, and its NaN and rounding behaviour is that code's: this is
+// libstdc++'s `__hypot3` (GCC 13 <cmath>), the C++ library of every
+// target cpplet describes. The magnitudes go through fabs first, so a NaN
+// operand comes out WITHOUT its sign; the result is `a * sqrt(...)`
+// scaled by the largest magnitude, not correctly rounded. Measured by
+// tools/nan-oracle.sh on every target (#2300 T6 S2 review).
+template <class _Tp>
+inline _Tp __hypot3(_Tp x, _Tp y, _Tp z) {
+    x = fabs(x);
+    y = fabs(y);
+    z = fabs(z);
+    const _Tp a = x < y ? (y < z ? z : y) : (x < z ? z : x);
+    if (a != _Tp(0))   // a NaN is not zero
+        return a * sqrt((x / a) * (x / a) + (y / a) * (y / a) + (z / a) * (z / a));
+    return _Tp(0);
+}
+inline long double hypot(long double x, long double y, long double z) { return __hypot3<long double>(x, y, z); }
+inline double hypot(double x, double y, double z) { return __hypot3<double>(x, y, z); }
+inline float hypot(float x, float y, float z) { return __hypot3<float>(x, y, z); }
 
 // https://en.cppreference.com/w/cpp/numeric/math/sin
 inline long double sin(long double x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); }
@@ -394,12 +413,28 @@ inline float nextafter(float x, float y) {
 // C 7.12.11.4: the direction is decided by comparing x with y IN `long
 // double` — converting y to double first can round it onto x and stop
 // the step (#2300 T5: `long double` is its own format now).
+// A NaN operand: glibc's `x + y` in `long double` (s_nexttoward.c), whose
+// NaN the TARGET picks — including whether a signalling x reaches the add
+// signalling (`target::LibmFn::NextToward`: on x86 binary32's does,
+// binary64's is quieted by its widening) — narrowed to x's type. Without
+// this the comparisons below are false and x stepped toward -inf
+// (`nexttoward(2.5, NaN)` was 2.4999…, #2300 T6 S2 review).
+inline long double __toward_nan(double x, long double y) {
+    return __cpplet_ldmath(__cpplet_ldm::k_toward_nan, (long double)x, y, 0.0L,
+                           __cpplet_ldm::mi(__cpplet_ldm::k_toward_signaling, x, 0));
+}
+inline long double __toward_nan(float x, long double y) {
+    return __cpplet_ldmath(__cpplet_ldm::k_toward_nan, (long double)x, y, 0.0L,
+                           __cpplet_ldm::mi(__cpplet_ldm::k_toward_signaling, x, 0));
+}
 inline double nexttoward(double x, long double y) {
+    if (x != x || y != y) return (double)__toward_nan(x, y);
     if ((long double)x == y) return (double)y;
     return nextafter(x, (long double)x < y ? __builtin_huge_val()
                                            : -__builtin_huge_val());
 }
 inline float nexttoward(float x, long double y) {
+    if (x != x || y != y) return (float)__toward_nan(x, y);
     if ((long double)x == y) return (float)y;
     return nextafter(x, (long double)x < y ? (float)__builtin_huge_val()
                                            : -(float)__builtin_huge_val());

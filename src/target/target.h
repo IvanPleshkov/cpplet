@@ -108,18 +108,26 @@ enum class MinMaxEqual : std::uint8_t {
 // `NanRules::libm` (#2300 T6 S2 review F1: glibc chooses PER FUNCTION;
 // i386's fmax returns the first NaN where its fmod follows x87).
 enum class LibmFn : std::uint8_t {
-    NextAfter,   // nextafter, nexttoward
+    NextAfter,   // nextafter, and nexttowardl (glibc's is nextafterl)
+    NextToward,  // nexttoward / nexttowardf of a NaN: glibc's `x + y` in
+                 // long double. `quiets_args`, per x's format: x reaches
+                 // the add quiet (widened through x87's `fld`: binary64 on
+                 // x86) or signalling (added from memory: binary32 on
+                 // x86, measured); `two_nan`, in the long double format:
+                 // the add's choice
     Fmod,
-    Remainder,   // remainder, remquo
+    Remainder,
+    Remquo,      // its own entry: glibc's remquo is not its remainder
+                 // (x86_64 binary64: the first NaN against the second)
     Atan2,
     Pow,
     Hypot,       // the two-operand hypot (C++17's three-operand one is
-                 // libstdc++'s arithmetic: `propagation`)
+                 // the C++ library's code, std/cmath `__hypot3`)
     FminFmax,
     Fdim,
     MinMax23,    // the eight C23 fmaximum / fminimum functions
 };
-constexpr std::size_t kLibmFnCount = 9;
+constexpr std::size_t kLibmFnCount = 11;
 // Which NaN such a function returns when BOTH operands are NaNs (one NaN
 // operand is always that NaN, quieted).
 enum class LibmTwoNan : std::uint8_t {

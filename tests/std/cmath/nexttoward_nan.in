@@ -1,0 +1,45 @@
+// nexttoward(double|float, long double) with a NaN operand returns a NaN
+// (C 7.12.11.4 / glibc's `x + y` in long double). std/cmath compared
+// x == y and x < y, both false against a NaN, and stepped x toward -inf:
+// nexttoward(2.5, NaN) was 2.4999999999999996 (#2300 T6 S2 review).
+// Also C++17's three-operand hypot as the C++ library computes it
+// (libstdc++'s __hypot3: fabs first, so a NaN loses its sign).
+// 42 = every check passed; 50+ = the failing check.
+#include <cmath>
+#include <limits>
+
+int main() {
+    const long double lnan = std::numeric_limits<long double>::quiet_NaN();
+    const double dnan = std::numeric_limits<double>::quiet_NaN();
+    const float fnan = std::numeric_limits<float>::quiet_NaN();
+    volatile double d = 2.5;
+    volatile float f = 2.5f;
+
+    // 50-53: a NaN y
+    if (!std::isnan(std::nexttoward(d, lnan))) return 50;
+    if (!std::isnan(std::nexttoward(f, lnan))) return 51;
+    if (!std::isnan(std::nexttoward(-d, -lnan))) return 52;
+    if (!std::isnan(std::nexttoward(0.0, lnan))) return 53;
+    // 54-55: a NaN x
+    if (!std::isnan(std::nexttoward(dnan, 1.0L))) return 54;
+    if (!std::isnan(std::nexttoward(fnan, 1.0L))) return 55;
+    // 56: both
+    if (!std::isnan(std::nexttoward(dnan, lnan))) return 56;
+    // 57-60: the ordinary cases still step, and stop on equality
+    if (!(std::nexttoward(d, 3.0L) > 2.5)) return 57;
+    if (!(std::nexttoward(d, 2.0L) < 2.5)) return 58;
+    if (std::nexttoward(d, 2.5L) != 2.5) return 59;
+    if (!(std::nexttoward(f, 3.0L) > 2.5f)) return 60;
+    // 61: a long double y BETWEEN x and its neighbour: the direction is
+    // decided in long double (y > x), never by y rounded to double (== x)
+    if (!(std::nexttoward(1.0, 1.0L + 0x1p-60L) > 1.0)) return 61;
+
+    // 62-64: hypot(x, y, z): a NaN comes out without its sign; values
+    if (!std::isnan(std::hypot(-dnan, 1.0, 2.0))) return 62;
+    if (std::signbit(std::hypot(std::copysign(dnan, -1.0), 1.0, 2.0))) return 63;
+    if (std::hypot(0.0, 0.0, 0.0) != 0.0) return 64;
+    volatile double three = 3.0, four = 4.0, twelve = 12.0;
+    const double h = std::hypot(three, four, twelve);
+    if (!(h > 12.999999 && h < 13.000001)) return 65;
+    return 42;
+}
