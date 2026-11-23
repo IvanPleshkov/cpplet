@@ -15042,6 +15042,23 @@ void resolve_operator(SymbolTable& st,
         // rewritten candidates ([over.match.oper]/3.4.4): decided below,
         // once the rewrite machinery exists.
         if (!eq_reversible) {
+            // #1905 — the implicit copy / move assignment is a candidate
+            // `try_member_operator` cannot see (it has no Declaration).
+            // When it is the best one, the site is the class's own
+            // assignment, which is what an UNPINNED `=` on a class means
+            // to every later phase (the synthesized operator, or the
+            // trivial / deleted verdict the lowering asks for).
+            if (!freer && name == "operator="
+                && op_node.punct_id == PunctuatorId::Assign) {
+                const ImplicitAssignmentPick implicit =
+                    pick_implicit_assignment(op_node, m, st, scope);
+                operand_type_memo_invalidate();
+                if (implicit.kind != ImplicitAssignmentPick::None) {
+                    op_node.resolved_decl = nullptr;
+                    op_node.is_reversed_operands = false;
+                    return;
+                }
+            }
             op_node.resolved_decl = freer ? freer : m;
             op_node.is_reversed_operands = false;
             return;
@@ -20258,7 +20275,14 @@ ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     const Declaration* competing = selected;
     if (competing->specialization_of && competing->specialization_of->is_template)
         competing = competing->specialization_of;
-    if (!competing->is_template) return {};
+    // #1905 — a NON-template `operator=` competes too: the implicitly
+    // declared copy / move assignment is a candidate beside every
+    // declared `operator=` that is not itself a copy assignment
+    // ([class.copy.assign]/2-4, `implicit_assignment_signatures` says
+    // whether it is declared), so `Bit& operator=(bool)` reached through
+    // `operator bool` must lose to the implicit `operator=(const Bit&)`
+    // for a `Bit` right operand (exact match beats a user-defined
+    // conversion). This used to ask the comparison of templates only.
     const InstanceRegistry* registry = st.instance_registry();
     NodePtr lhs = infer_operand_type(*expr.children[0], st, scope, registry);
     NodePtr rhs = infer_operand_type(*expr.children[1], st, scope, registry);

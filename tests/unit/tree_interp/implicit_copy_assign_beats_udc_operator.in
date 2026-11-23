@@ -1,0 +1,36 @@
+// #1905 — [class.copy.assign]/2-4: the implicitly-declared copy and move
+// assignment operators are candidates beside every declared
+// `operator=` that is not itself a copy / move assignment. `x = y` with
+// two `Bit`s binds the implicit `operator=(const Bit&)` exactly, which
+// beats `operator=(bool)` reached through `operator bool`. cpplet used
+// to see only the declared operator and ran it (silent 50).
+struct Bit {
+    bool b;
+    Bit& operator=(bool x) { b = !x; return *this; }
+    operator bool() const { return b; }
+};
+struct Num {
+    int v;
+    int* p;
+    Num& operator=(int x) { v = -x; return *this; }
+    operator int() const { return v; }
+};
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+int main() {
+    Bit x{true}, y{true};
+    x = y;
+    if (!x.b) return 50;                   // implicit copy, not operator=(bool)
+    x = false;
+    if (!x.b) return 51;                   // a bool still takes operator=(bool)
+    Bit z{false};
+    x = mv(z);
+    if (x.b) return 52;                    // implicit move
+    int k = 7;
+    Num a{1, nullptr}, c{2, &k};
+    a = c;
+    if (a.v != 2 || a.p != &k) return 53;  // whole object copied
+    a = 5;
+    if (a.v != -5) return 54;
+    return 42;
+}
