@@ -181,13 +181,17 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
         // H5 r1 — asked with the full question (the source's value
         // category for a ref-qualified function, a conversion
         // template deduced for `bool`), the one every scalar
-        // destination asks.
+        // destination asks. #2534 — with the declared destination
+        // `bool`: `operator E()` of an `enum E : bool` lowers onto the
+        // same IR `Bool` but is a promotion, not the identity, so
+        // `operator bool()` beats it ([over.match.best]/2.2) instead
+        // of tying "unproven" and taking the first declared.
         const bool bsrc_const = ast_receiver_is_const(src);
         callable_select::ScalarConversionPick p =
             pick_class_scalar_conversion(
                 cls, module_->types.bool_t(), /*allow_explicit=*/true,
                 bsrc_const, conversion_source_category(expr.get(), src),
-                nullptr, src);
+                bool_type_decl(), src);
         if (p.unproven) p.fn = p.first;
         if (p.ambiguous && !p.fn) {
             std::string msg = "ambiguous conversion of class `";

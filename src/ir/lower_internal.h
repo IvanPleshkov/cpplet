@@ -5297,6 +5297,23 @@ private:
         return out;
     }
 
+    // #2534 — the declared destination of a contextual conversion to
+    // bool ([conv.general]/4: `bool t(e);`) is the fundamental `bool`
+    // itself, an identity the IR `Bool` type cannot tell from an
+    // `enum E : bool` that lowers onto it. One synthetic node per
+    // module, kept alive with it.
+    const Node* bool_type_decl() {
+        if (!bool_type_decl_) {
+            Node loc;
+            NodePtr t = semantics::int_kind_type_node(
+                ::target::IntKind::Bool, loc);
+            bool_type_decl_ = t.get();
+            module_->synth_ast_nodes.push_back(std::move(t));
+        }
+        return bool_type_decl_;
+    }
+    const Node* bool_type_decl_ = nullptr;
+
     // H5 r1 — THE answer to "which conversion function converts this
     // `cls` object to scalar `dst`" at every lowering site (#1052): the
     // one pick (`callable_select::pick_scalar_conversion`) asked with
@@ -5330,6 +5347,20 @@ private:
                         == callable_select::kScalarConvExact
                     && !conversion_yields_exactly(m, dst, dst_bt)) {
                     q.not_exact.push_back(m);
+                    // #2534 — an unscoped enumeration lowered onto
+                    // `dst` promotes to it ([conv.prom]/3-4: a fixed
+                    // underlying type, or an unfixed one whose range
+                    // promotes to its storage kind — the IR stamps
+                    // `has_enum_promotion` when it does not).
+                    const Node* rbt =
+                        declared_scalar_builtin(m->ret_type_ast,
+                                                m->return_type);
+                    const Node* en = rbt ? enum_named_by(*rbt) : nullptr;
+                    if (en && en->keyword_id != KeywordId::Class
+                        && !(m->return_type->kind == TypeKind::Int
+                             && m->return_type->int_.has_enum_promotion)) {
+                        q.not_exact_promotion.push_back(m);
+                    }
                 }
             }
         }

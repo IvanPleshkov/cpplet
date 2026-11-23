@@ -13,6 +13,7 @@
 #include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -1797,6 +1798,25 @@ NodePtr wrap_per_binding_type(const Node& base, bool has_const,
 // the run, so `infer_type` answered null for the NAME and any later
 // `auto`/`auto&` deduced from it (`for (T x : v)` over a binding, i.e.
 // the inner loop) collapsed to the half type `(Reference ?)`.
+// #2534 — is the `index`-th non-static data member of class `cls`
+// declared `mutable`? 1 yes, 0 no, -1 its Declaration was not found.
+static int member_is_mutable(const Declaration& cls, std::size_t index) {
+    if (!cls.ast_node || !cls.introduced_scope) return -1;
+    const Node* m = ast_helpers::field_decl_node_at(*cls.ast_node, index);
+    if (!m || m->children.size() < 2 || !m->children[1]
+        || m->children[1]->kind != NodeKind::NameRef) {
+        return -1;
+    }
+    const auto* hit = cls.introduced_scope->find_direct(m->children[1]->text);
+    if (!hit) return -1;
+    for (const Declaration* d : *hit) {
+        if (d && d->kind == DeclKind::Variable && d->ast_node == m) {
+            return d->is_mutable_member ? 1 : 0;
+        }
+    }
+    return -1;
+}
+
 int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
                                         const Scope* scope,
                                         const InstanceRegistry* registry) {
@@ -1843,11 +1863,33 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
     // type may carry (`auto& [a, b] = arr;` infers `int (&)[2]`) before
     // asking whether it is an array at all.
     const Node* array_elem_type = nullptr;
+    // #2534 — [dcl.struct.bind]/1: a REFERENCE binding declaration
+    // (`auto&` / `auto&&`) deduces E from the initializer, so a const
+    // source makes E `const P` and each binding names a subobject of a
+    // const object — `const S` for a non-mutable, non-reference data
+    // member ([basic.type.qualifier]/1, [dcl.struct.bind]/5), an element
+    // of a const array alike. The written `const` (`has_const`) was the
+    // only one the per-binding type carried, so `const P p; auto& [x] =
+    // p;` typed `x` as a plain `S&` and every const-sensitive reader
+    // (the receiver of a member call, the implicit object of a
+    // conversion function, `decltype(x)`) saw a non-const object. A
+    // by-value `auto [x] = p` copies into a non-const E: no const.
+    bool source_const = false;
     {
         const Node* base = source_type.get();
         while (base && (base->kind == NodeKind::ReferenceType
                         || base->kind == NodeKind::QualifiedType)) {
+            if (base->kind == NodeKind::QualifiedType
+                && base->keyword_id == KeywordId::Const) {
+                source_const = true;
+            }
             base = ast_helpers::child_at(*base, 0);
+        }
+        // The const may sit behind a type alias (`using CP = const P;`):
+        // the one cv predicate peels the pinned alias chain.
+        if (!source_const) {
+            source_const = value_category::is_const_qualified_type(
+                source_type.get());
         }
         if (base && base->kind == NodeKind::ArrayType
             && !base->children.empty()) {
@@ -1893,8 +1935,30 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
                        ? ast_helpers::field_decl_type_at(*class_decl->ast_node, i)
                        : nullptr);
         if (!per_type) continue;
-        d->synthesized_type = wrap_per_binding_type(*per_type, has_const,
-                                                     has_ref, ref_punct);
+        // #2534 — [dcl.stc]/9: a `mutable` member of a const object is
+        // not const, whether the const is WRITTEN on the binding
+        // (`const auto& [a, b] = p;`) or INHERITED from a const source
+        // (`auto& [a, b] = cp;`). Read from the member's Declaration
+        // (`is_mutable_member`, the one datum every mutable reader
+        // uses); -1 = the Declaration was not found, which keeps the
+        // pre-#2534 answer: the written const applies, nothing is
+        // inherited.
+        int member_mutable = 0;
+        if (!array_elem_type) {
+            member_mutable = member_is_mutable(*class_decl, i);
+        }
+        // The source object's const reaches a reference binding's
+        // subobject, except a mutable member and a reference member
+        // (the const would apply to the reference itself and is
+        // ignored, [dcl.ref]/1). A type already const (`const S m;`, an
+        // element of `const S[2]`) gets no second wrapper.
+        const bool inherit_const =
+            has_ref && source_const && member_mutable == 0
+            && per_type->kind != NodeKind::ReferenceType
+            && !value_category::is_const_qualified_type(per_type);
+        const bool written_const = has_const && member_mutable != 1;
+        d->synthesized_type = wrap_per_binding_type(
+            *per_type, written_const || inherit_const, has_ref, ref_punct);
         ++typed;
     }
     return typed;

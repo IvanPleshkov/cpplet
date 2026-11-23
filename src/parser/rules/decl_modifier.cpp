@@ -30,6 +30,13 @@ bool is_decl_kind(NodeKind k) {
         case NodeKind::FuncDef:
         case NodeKind::VarDecl:
         case NodeKind::FieldDecl:
+        // #2534 — `mutable int d : 4;` (and an attribute on a
+        // bit-field): the modifier wraps the BitFieldDecl like any data
+        // member, so `Declaration::is_mutable_member` and every reader
+        // of the DeclModifierList shape see it. It used to stay a raw
+        // `TokenKw mutable` sibling: a mutable bit-field was const in a
+        // const member function and through a const object.
+        case NodeKind::BitFieldDecl:
         case NodeKind::ClassDecl:
         case NodeKind::CtorDecl:
         case NodeKind::CtorDef:

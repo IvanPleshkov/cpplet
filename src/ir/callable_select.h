@@ -491,6 +491,11 @@ struct ScalarConversionQuery {
     int src_category = 0;
     std::vector<Function*> template_specs;
     std::vector<const Function*> not_exact;
+    // #2534 — the members of `not_exact` that are an UNSCOPED
+    // enumeration whose promoted type is `dst` itself ([conv.prom]/3-4:
+    // `operator E()` of an `enum E : bool` at `bool`): ranked as a
+    // PROMOTION — below the identity, above a conversion.
+    std::vector<const Function*> not_exact_promotion;
 };
 int second_standard_conversion_rank(const ::target::TargetInfo& ti,
                                     const TypePtr& from, const TypePtr& to);

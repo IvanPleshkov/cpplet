@@ -1,0 +1,118 @@
+// #2534 — the conversion function a contextual conversion to bool runs
+// is chosen with the object's REAL cv and the destination's real
+// identity:
+//   * a const object reached through a structured binding of a const
+//     source, or declared through a type alias of a const class, can
+//     only use const conversion functions ([over.match.funcs]/4-5);
+//   * `operator bool()` (identity) beats `operator E()` of an
+//     `enum E : bool` (a promotion, [conv.prom]) — and a derived
+//     class's `operator E()` does not hide a base's `operator bool()`
+//     (two conversion-function names, [class.member.lookup]).
+// Since round 2 also [dcl.stc]/9 for a mutable bit-field (68-70) and a
+// written-const binding (71-72).
+// Before the fix: rejected at check 66 ("ambiguous conversion from I9");
+// without 66, the first failing check was 50 (silent).
+// Returns 42 on success.
+enum E : bool { F, T_ };
+
+struct S1 { operator int() { return 0; } operator bool() const { return true; } };
+struct P1 { S1 a; };
+
+template <class T> concept Not = requires(T t) { !t; };
+struct S2 { operator E() const { return F; } operator bool() const { return true; } };
+
+struct S3 { operator int() = delete; operator bool() const { return true; } };
+using CS3 = const S3;
+
+struct S4 { operator int(); operator long(); operator bool() const { return true; } };
+using CS4 = const S4;
+
+struct Base5 { operator bool() const { return true; } };
+struct Der5 : Base5 { operator E() const { return F; } };
+
+struct S6 {
+    int f() { return 1; }
+    int f() const { return 2; }
+    operator int() { return 0; }
+    operator bool() const { return true; }
+};
+struct P6 { S6 a; mutable S6 m; };
+typedef const S6 TCS6;
+
+struct G7 { operator E() const { return T_; } };
+
+// An unscoped enumeration converts to its underlying (promoted) type by
+// a PROMOTION: it beats an integral conversion, loses to the identity.
+struct H8 { operator E() const { return T_; } operator int() const { return 0; } };
+enum EI : int { Z, O };
+struct I9 { operator EI() const { return O; } operator long() const { return 0; } };
+struct Bs10 { operator int() const { return 0; } };
+struct Dv10 : Bs10 { operator E() const { return T_; } };
+
+// [dcl.stc]/9: a `mutable` member — a BIT-FIELD too — of a const object
+// is not const, through a binding (inherited or written const) and in a
+// const member function.
+struct MB11 { mutable int d : 4; int k : 3; void set() const { d = 5; } };
+
+int main() {
+    // 50: const structured binding — only `operator bool() const` applies.
+    const P1 p1{};
+    auto& [x1] = p1;
+    if (!x1) return 50;
+    // 51: identity `bool` beats the `enum E : bool` promotion.
+    if (!Not<S2>) return 51;
+    S2 s2;
+    if (!s2) return 52;
+    if (!(s2 && true)) return 53;
+    if (!(s2 ? 1 : 0)) return 54;
+    // 55: const through an alias — the deleted non-const one is no candidate.
+    CS3 s3{};
+    if (!s3) return 55;
+    // 56: const through an alias — the non-const pair is no candidate.
+    CS4 s4{};
+    if (!s4) return 56;
+    // 57: a derived `operator E` does not hide the base `operator bool`.
+    Der5 d5;
+    if (!d5) return 57;
+    // 58-62: the member-call receiver reads the same cv.
+    const P6 p6{};
+    auto& [a6, m6] = p6;
+    if (a6.f() != 2) return 58;     // const member of a const source
+    if (m6.f() != 1) return 59;     // mutable member stays non-const
+    if (!a6) return 60;
+    TCS6 t6{};
+    if (t6.f() != 2) return 61;
+    auto [c6, n6] = p6;             // a by-value binding copies: non-const
+    if (c6.f() != 1) return 62;
+    (void)n6;
+    // 63: `operator E` alone still converts (promotion).
+    G7 g7;
+    if (!g7) return 63;
+    // 64: E -> bool (promotion) beats int -> bool (conversion).
+    H8 h8;
+    if (!h8) return 64;
+    int ih = h8;                    // int (identity) beats E -> int
+    if (ih != 0) return 65;
+    // 66: EI -> int (promotion) beats long -> int (conversion).
+    I9 i9;
+    int ii = i9;
+    if (ii != 1) return 66;
+    // 67: a derived E (promotion) beats a base int (conversion) at bool.
+    Dv10 d10;
+    if (!d10) return 67;
+    // 68-70: a mutable bit-field of a const object stays assignable.
+    const MB11 mb{2, 1};
+    auto& [mbd, mbk] = mb;
+    mbd = 6;
+    if (mb.d != 6) return 68;
+    mb.set();
+    if (mb.d != 5 || mbk != 1) return 69;
+    mb.d = 4;
+    if (mb.d != 4) return 70;
+    // 71-72: a WRITTEN const binding leaves a mutable member non-const.
+    P6 np6{};
+    const auto& [wa6, wm6] = np6;
+    if (wa6.f() != 2) return 71;
+    if (wm6.f() != 1) return 72;
+    return 42;
+}

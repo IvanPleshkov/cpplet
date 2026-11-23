@@ -222,6 +222,29 @@ inline const Node* field_decl_type_at(const Node& class_decl_ast,
     return nullptr;
 }
 
+// #2534 — the `index`-th field-like data member `field_decl_type_at`
+// counts (its `VarDecl` / `BitFieldDecl` / `FieldDecl`, a
+// `DeclModifierList` wrapper peeled), or null — the node a member's
+// `Declaration::ast_node` points at.
+inline const Node* field_decl_node_at(const Node& class_decl_ast,
+                                       std::size_t index) {
+    if (class_decl_ast.kind != NodeKind::ClassDecl) return nullptr;
+    const Node* body = nullptr;
+    for (const auto& c : class_decl_ast.children) {
+        if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    }
+    if (!body) return nullptr;
+    std::size_t cur = 0;
+    for (const auto& m : body->children) {
+        const Node* c = nonstatic_data_member(m.get());
+        if (!c) continue;
+        if (c->children.empty()) continue;
+        if (cur == index) return c;
+        ++cur;
+    }
+    return nullptr;
+}
+
 // ---- Template parameters (#1476 review note 1 / #1052) -------------
 //
 // "Which child of a template parameter is its NAME, which its DEFAULT"

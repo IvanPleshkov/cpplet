@@ -689,14 +689,61 @@ int second_standard_conversion_rank(const ::target::TargetInfo& ti,
     return 0;
 }
 
+// #2534 — the ENUMERATION a conversion function's declared return type
+// names (through cv, a reference and pinned type aliases), or null. The
+// IR lowers an enumeration onto its underlying integer / `bool` type, so
+// `operator E()` of an `enum E : bool` and `operator bool()` share ONE
+// IR return type while naming two different conversion functions
+// ([class.conv.fct]/1: the conversion-function-id is `operator` +
+// the type): a nearer class's `operator E` must not hide a base's
+// `operator bool` ([class.member.lookup] hides by NAME).
+static const Node* conversion_declared_enum(const Function* m) {
+    const Node* t = m ? m->ret_type_ast : nullptr;
+    for (int hop = 0; t && hop < 16; ++hop) {
+        if (t->kind == NodeKind::QualifiedType
+            || t->kind == NodeKind::ReferenceType) {
+            t = t->children.empty() ? nullptr : t->children.back().get();
+            continue;
+        }
+        if (t->kind != NodeKind::NameRef
+            && t->kind != NodeKind::QualifiedName) {
+            return nullptr;
+        }
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+            return d->ast_node;
+        }
+        const Node* next = value_category::alias_hop_through_pin(t);
+        if (!next) return nullptr;
+        t = next;
+    }
+    return nullptr;
+}
+
+// One hiding key of a conversion function: its IR return type plus the
+// enumeration it names (see `conversion_declared_enum`).
+struct ConvDestKey {
+    TypePtr type;
+    const Node* enum_decl = nullptr;
+};
+static bool same_conversion_name(const ConvDestKey& k, const Function* m) {
+    return (k.type == m->return_type
+            || same_scalar_destination(k.type, m->return_type))
+           && k.enum_decl == conversion_declared_enum(m);
+}
+
 std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls) {
     std::vector<Function*> out;
     std::vector<const Class*> tier{cls};
     std::vector<const Class*> visited{cls};
-    std::vector<TypePtr> seen;
+    std::vector<ConvDestKey> seen;
     for (int guard = 0; cls && !tier.empty() && guard < 32; ++guard) {
         std::vector<const Class*> next;
-        std::vector<TypePtr> tier_dests;
+        std::vector<ConvDestKey> tier_dests;
         for (const Class* c : tier) {
             for (Function* m : c->methods) {
                 if (!m || m->owning_class != c || !m->return_type
@@ -704,15 +751,15 @@ std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls) {
                     continue;
                 }
                 bool hidden = false;
-                for (const TypePtr& d : seen) {
-                    if (d == m->return_type
-                        || same_scalar_destination(d, m->return_type)) {
+                for (const ConvDestKey& d : seen) {
+                    if (same_conversion_name(d, m)) {
                         hidden = true;
                         break;
                     }
                 }
                 if (hidden) continue;
-                tier_dests.push_back(m->return_type);
+                tier_dests.push_back({m->return_type,
+                                      conversion_declared_enum(m)});
                 out.push_back(m);
             }
             for (const Class* b : c->bases) {
@@ -725,7 +772,7 @@ std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls) {
                 next.push_back(b);
             }
         }
-        for (const TypePtr& d : tier_dests) seen.push_back(d);
+        for (const ConvDestKey& d : tier_dests) seen.push_back(d);
         tier = std::move(next);
     }
     return out;
@@ -832,7 +879,11 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
         if (r == kScalarConvExact
             && std::find(q.not_exact.begin(), q.not_exact.end(), m)
                    != q.not_exact.end()) {
-            r = kScalarConvConversion;
+            r = std::find(q.not_exact_promotion.begin(),
+                          q.not_exact_promotion.end(), m)
+                        != q.not_exact_promotion.end()
+                ? kScalarConvPromotion
+                : kScalarConvConversion;
         }
         if (m->is_explicit && !(q.allow_explicit && r == kScalarConvExact)) {
             return;
@@ -846,9 +897,9 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
     };
     std::vector<const Class*> tier{cls};
     std::vector<const Class*> visited{cls};
-    std::vector<TypePtr> seen;
+    std::vector<ConvDestKey> seen;
     for (int guard = 0; !tier.empty() && guard < 32; ++guard) {
-        std::vector<TypePtr> tier_dests;
+        std::vector<ConvDestKey> tier_dests;
         for (const Class* c : tier) {
             for (Function* m : c->methods) {
                 if (!m || m->owning_class != c || !m->return_type) continue;
@@ -859,18 +910,19 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
                 // one deduced for `dst`: `q.template_specs`).
                 if (m->is_template_instance) continue;
                 bool hidden = false;
-                for (const TypePtr& d : seen) {
-                    if (same_scalar_destination(d, m->return_type)) {
+                for (const ConvDestKey& d : seen) {
+                    if (same_conversion_name(d, m)) {
                         hidden = true;
                         break;
                     }
                 }
                 if (hidden) continue;
-                tier_dests.push_back(m->return_type);
+                tier_dests.push_back({m->return_type,
+                                      conversion_declared_enum(m)});
                 consider(m, /*is_template=*/false);
             }
         }
-        for (const TypePtr& d : tier_dests) seen.push_back(d);
+        for (const ConvDestKey& d : tier_dests) seen.push_back(d);
         std::vector<const Class*> next;
         for (const Class* c : tier) {
             for (const Class* b : c->bases) {

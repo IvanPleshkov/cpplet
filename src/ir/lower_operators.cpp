@@ -3595,9 +3595,12 @@ bool Lowerer::decl_ast_type_is_const(const Node& decl_ast) {
         if (ty->children.empty() || !ty->children[0]) return false;
         ty = ty->children[0].get();
     }
-    return ty
-        && ty->kind == NodeKind::QualifiedType
-        && ty->keyword_id == KeywordId::Const;
+    // #2534 — the const may sit behind a pinned type alias (`using CS =
+    // const S; CS s;`, `typedef const S CS;`) or under another cv
+    // (`volatile const S`): the one cv predicate walks both. Read
+    // syntactically, `CS s` was a NON-const object and a non-const
+    // conversion function / member overload ran on a const one.
+    return value_category::is_const_qualified_type(ty);
 }
 
 // #1887 / #1542 — the DECLARED type node of an expression that names an
@@ -4079,6 +4082,15 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                 && current_fn_ && current_fn_->is_const_method
                 && !member_decl_is_ref_or_pointer(*expr.resolved_decl)) {
                 return true;
+            }
+            // #2534 — a declaration whose type is not its ast_node's
+            // first child (a structured binding — the SBD's `auto&`
+            // slot says nothing of the SOURCE's const — or a requires-
+            // expression parameter) owns it as `synthesized_type`, the
+            // one `type_slot_of` / `infer_type` read.
+            if (expr.resolved_decl && expr.resolved_decl->synthesized_type) {
+                return value_category::is_const_qualified_type(
+                    expr.resolved_decl->synthesized_type.get());
             }
             if (expr.resolved_decl && expr.resolved_decl->ast_node) {
                 return decl_ast_type_is_const(

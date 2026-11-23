@@ -2755,6 +2755,14 @@ bool Lowerer::decl_usable_in_constant_expr(const Declaration& d) {
             return false;
         }
     }
+    // #2534 — `decl_ast_type_is_const` now sees a const behind a type
+    // alias; its volatile must be seen the same way (`using CV = const
+    // volatile int; CV n = 4;`).
+    if (!vd.children.empty()
+        && value_category::is_cv_qualified_type(vd.children[0].get(),
+                                                KeywordId::Volatile, {})) {
+        return false;
+    }
     return true;
 }
 
