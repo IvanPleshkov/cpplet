@@ -268,15 +268,19 @@ fixpoint, default 100 — real input converges in 2–4 — and non-convergence 
 now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `-std=c++23|c++26` · `-fcontracts=ignore|observe|enforce|quick_enforce` ·
 `--target=<triple>` (#2300, src/target/: `x86_64-unknown-linux-gnu` default,
-`i386-unknown-linux-gnu` the ILP32 leak detector; aliases at
+`i386-unknown-linux-gnu` the ILP32 leak detector,
+`aarch64-unknown-linux-gnu` the third (T6 S5: unsigned `char` and
+`wchar_t`, AAPCS64 bit-fields, ARM member-function pointers, and
+`long double` = IEEE binary128, run by the soft engine); aliases at
 `target::lookup`; unknown → exit 2, and so is a SECOND `--target`, even
 the same triple — no last-one-wins, #2559. Every mode runs for every known
 target, `--execute` / `--program` / `cpplet build` included, since T7e
 stage 4 (docs/design/target-abi.md §7-§8; the T0-T7d driver gate
 `compilation_supports` is gone). Still open for i386: #2548 (an
 enumeration and its underlying type share one IR type), #2539 (its one
-per-target skip); T6 soft binary128 (#2294) concerns no registered
-target) · `--dump-target` (the selected description as a
+per-target skip). Still open for aarch64 (T6 S6, not gated yet): the
+unit and std failures §8.1 lists by cause. `__float128` / `_Float128`
+execute as binary128 on every target that has them) · `--dump-target` (the selected description as a
 file of tagged static_asserts, no input) · `--dump-predefined-macros`
 (T1: every predefined macro, `-dM -E` style, no input — the target's come
 from `TargetInfo::predefine_macros`, and std/'s numeric headers derive
