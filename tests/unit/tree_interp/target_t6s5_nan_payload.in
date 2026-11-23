@@ -1,0 +1,41 @@
+// #2300 T6 S5 review S2 — nan / nanf / nanl(s) is glibc's strtod("NAN(s)"):
+// the sequence read as strtoull reads it, SATURATING at 64 bits for every
+// format and every target (binary128 included: aarch64's nanl of
+// "0x123456789abcdef0123" is ULLONG_MAX's payload, measured under qemu),
+// then masked to the fraction below the quiet bit. The strings are built
+// at run time: g++ folds `nanl("literal")` itself, at the format's width —
+// the compiler's choice, not the library's. std/cmath's reader missed the
+// saturation of a decimal that wraps to exactly 0 ("18446744073709551616"
+// read 0). g++ (x86_64), i686 g++, aarch64 g++ + qemu: 42.
+#include <cmath>
+#include <cstring>
+static const char* rt(const char* s) {
+    static char buf[64];
+    volatile int n = (int)std::strlen(s);
+    for (int i = 0; i <= n; ++i) buf[i] = s[i];
+    return buf;
+}
+static unsigned long long dbits(double x) { unsigned long long u; std::memcpy(&u, &x, 8); return u; }
+static unsigned fbits(float x) { unsigned u; std::memcpy(&u, &x, 4); return u; }
+// the low 64 fraction bits of a long double (x87: its significand)
+static unsigned long long llo(long double x) { unsigned long long u; std::memcpy(&u, &x, 8); return u; }
+int main() {
+    const char* cases[] = {"5", "0x123456789", "0x123456789abcdef0123", "18446744073709551616",
+                           "18446744073709551615", "0x1ffffffffffffffff", "12z"};
+    const unsigned long long want64[] = {5, 0x123456789ull, ~0ull, ~0ull, ~0ull, ~0ull, 0};
+    for (int i = 0; i < 7; ++i) {
+        const char* s = rt(cases[i]);
+        const unsigned long long w = want64[i];
+        if (dbits(std::nan(s)) != (0x7ff8000000000000ull | (w & 0x7ffffffffffffull))) return 50 + 3 * i;
+        if (fbits(std::nanf(s)) != (0x7fc00000u | (unsigned)(w & 0x3fffffu))) return 51 + 3 * i;
+#if __LDBL_MANT_DIG__ == 64
+        const unsigned long long lw = 0xc000000000000000ull | (w & 0x3fffffffffffffffull);
+#elif __LDBL_MANT_DIG__ == 113
+        const unsigned long long lw = w;   // the low word of a 112-bit fraction
+#else
+#error "target corpus: unknown long double format"
+#endif
+        if (llo(std::nanl(s)) != lw) return 52 + 3 * i;
+    }
+    return 42;
+}

@@ -119,6 +119,10 @@ inline long long mi(int op, float a, long long n) { return __cpplet_fmath_i(op, 
 inline long long mi2(int op, float a, float b) { return __cpplet_fmath_i(op, a, b, 0); }
 // nan(const char* s) = strtold("NAN(s)"): glibc's payload — the sequence
 // as strtoull(s, 0) when ALL of it is that number, else 0 (saturating).
+// 64 bits for EVERY format, binary128 included: glibc's nanl on aarch64
+// saturates `0x123456789abcdef0123` to ULLONG_MAX (measured under qemu
+// with -fno-builtin; g++ folds a LITERAL argument itself, at 128 bits —
+// a compile-time choice of the compiler, not the library's answer).
 inline unsigned long long nan_payload(const char* s) {
     if (s == nullptr || *s == 0) return 0;
     unsigned base = 10;
@@ -135,9 +139,12 @@ inline unsigned long long nan_payload(const char* s) {
         else if (c >= 'a' && c <= 'z') d = (unsigned)(c - 'a' + 10);
         else if (c >= 'A' && c <= 'Z') d = (unsigned)(c - 'A' + 10);
         if (d >= base) return 0;
-        const unsigned long long nv = v * base + d;
-        if ((nv - d) / base != v) sat = true;
-        v = nv;
+        // strtoull saturates: test BEFORE the step (the old after-the-fact
+        // test `(nv - d) / base != v` missed a wrap to exactly 0 —
+        // "18446744073709551616" read 0, glibc ULLONG_MAX; #2300 T6 S5
+        // review S2)
+        if (v > (~0ULL - d) / base) sat = true;
+        else v = v * base + d;
     }
     return sat ? ~0ULL : v;
 }
