@@ -2378,7 +2378,7 @@ private:
             && pm_class->layout.record.vptr_offset < 0)
             boom("call through an invalid pointer to member function: its bytes "
                  "name a virtual function's vtable slot (offset "
-                 + std::to_string(pm.word >> 1) + "), and `"
+                 + std::to_string(pm.vtable_offset()) + "), and `"
                  + std::string(pm_class->name)
                  + "` has no vtable (it is not polymorphic)");
         // #2300 T7d-2b — a byte object: the dynamic class from the vptr of
@@ -2407,7 +2407,7 @@ private:
                     rec = gmem().vtable_at(aps[i]);
                     table = &vt.vtables[i];
                 }
-            const std::uint64_t off = pm.word >> 1;
+            const std::uint64_t off = pm.vtable_offset();
             const std::uint64_t es = static_cast<std::uint64_t>(vt.entry_size);
             if (!rec)
                 boom("call through an invalid pointer to member function: the `"
@@ -2450,7 +2450,7 @@ private:
             if (Function* const* f = ir::get_if<Function*>(&v.payload))
                 return member_fn_value(*f);
             if (const GuestAddr* g = ir::get_if<GuestAddr>(&v.payload))
-                return MemberPtr{0, g->addr};
+                return MemberPtr::function(0, g->addr);
         }
         boom("internal: a value of pointer-to-member type `" + render_type_or_unknown(t)
              + "` holds no member pointer (#2300 T7c-2a)");
@@ -7368,7 +7368,7 @@ private:
                         pm = member_ptr_value(reg_, c.node->children[0]->type);
                         if (pm.is_null())
                             boom("call through a null pointer to member function");
-                        if (pm.word & 1) {
+                        if (pm.is_virtual()) {
                             // #2300 T7d-1 — the Virtual form: the function is
                             // the entry at its vtable offset in the vtable of
                             // the object's subobject at `this + adj`, decided
@@ -7377,11 +7377,14 @@ private:
                             start_call(*c.node, nullptr, std::move(seed), &pm);
                             break;
                         }
-                        callee = gmem().function_at(pm.word);
+                        callee = pm.code() == MemberPtr::kNoCode
+                                     ? nullptr : gmem().function_at(pm.code());
                         if (!callee)
                             boom("call through an invalid pointer to member "
                                  "function: no function has the address "
-                                 + hex_u64(pm.word));
+                                 + (pm.code() == MemberPtr::kNoCode
+                                        ? std::string("its bytes name (outside every code space)")
+                                        : hex_u64(pm.code())));
                         std::vector<Value> seed;
                         start_call(*c.node, callee, std::move(seed), &pm);
                         break;
@@ -8347,7 +8350,7 @@ private:
     void kont_call_arg(Ctrl c) {
         if (c.idx == 0) {
             if (const MemberPtr* pm = ir::get_if<MemberPtr>(&c.held.payload)) {
-                if (pm->word & 1)   // #2300 T7d-1 — the Virtual form
+                if (pm->is_virtual())   // #2300 T7d-1 — the Virtual form
                     c.callee = virtual_member_callee(
                         *pm, c.node->children[0]->type->member_of, reg_, c.node->type);
                 // #2300 T7c-2a — `this` of a call through a pointer to

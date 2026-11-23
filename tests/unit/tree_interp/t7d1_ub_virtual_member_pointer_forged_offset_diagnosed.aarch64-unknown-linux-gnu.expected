@@ -1,0 +1,2 @@
+cpplet: cps-interp: call through an invalid pointer to member function: no function has the address 0x321 (near 16:12)
+  #0 main called from <entry>

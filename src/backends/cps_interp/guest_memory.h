@@ -213,7 +213,7 @@ public:
     // forged or mangled function pointer).
     const Function* function_at(std::uint64_t a) const;
     // #2300 T7d-1 — the value of `&C::f` (`f` non-null): the Virtual form
-    // `(vtable offset << 1) | 1` for a virtual `f` (the slot offset of its
+    // (`MemberPtr::virtual_slot`) for a virtual `f` (the slot offset of its
     // class's primary vtable, `virtual_member_offset`), else its code
     // address; no `this` adjustment. False: a virtual `f` whose class has
     // no vtable layout (an internal error the caller reports).

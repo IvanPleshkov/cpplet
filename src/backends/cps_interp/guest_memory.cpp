@@ -114,7 +114,7 @@ void GuestMemory::encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
                  + "` has no slot in its class's vtable layout (#2300 T7d-1)");
     } else if (const GuestAddr* g = ir::get_if<GuestAddr>(&v.payload);
                g && kind == ::target::MemberKind::Function) {
-        m = MemberPtr{0, g->addr};
+        m = MemberPtr::function(0, g->addr);
     } else if (ir::holds_alternative<std::monostate>(v.payload)
                || (ir::holds_alternative<GuestAddr>(v.payload)
                    && ir::get<GuestAddr>(v.payload).is_null())) {
@@ -130,13 +130,15 @@ void GuestMemory::encode_member_ptr(mem::Block& b, std::uint64_t off, TypePtr t,
     } else if (kind == ::target::MemberKind::Data) {
         mp.form = F::Data;
         mp.offset = m.delta;
-    } else if (m.word & 1) {
+    } else if (m.is_virtual()) {
         mp.form = F::Virtual;
-        mp.vtable_offset = static_cast<std::int64_t>(m.word >> 1);
+        mp.vtable_offset = static_cast<std::int64_t>(m.vtable_offset());
         mp.adjustment = m.delta;
     } else {
+        if (m.code() == MemberPtr::kNoCode)
+            fail("a pointer to member function naming no code address cannot be stored");
         mp.form = F::Function;
-        mp.code = m.word;
+        mp.code = m.code();
         mp.adjustment = m.delta;
     }
     const std::uint64_t size = desc(t).size;
@@ -161,18 +163,19 @@ Value GuestMemory::decode_member_ptr(const mem::Block& b, std::uint64_t off,
              + " of " + mem::sized(b.size) + " " + mem::block_kind_name(b.kind)
              + " allocation"
              + (kind == ::target::MemberKind::Function
-                    ? std::string(" (the Virtual form of a vtable offset above the "
-                                  "target's largest `ptrdiff_t`: no vtable has that slot)")
+                    ? std::string(" (the Virtual form of a vtable offset outside 0 .. "
+                                  "the target's largest `ptrdiff_t` — negative, or past it: "
+                                  "no vtable has that slot)")
                     : std::string()));
     using F = ::target::MemberPointer::Form;
     MemberPtr m;
     switch (mp.form) {
         case F::Null: break;
         case F::Data: m = MemberPtr{mp.offset, MemberPtr::kData}; break;
-        case F::Function: m = MemberPtr{mp.adjustment, mp.code}; break;
+        case F::Function: m = MemberPtr::function(mp.adjustment, mp.code); break;
         case F::Virtual:
-            m = MemberPtr{mp.adjustment,
-                          (static_cast<std::uint64_t>(mp.vtable_offset) << 1) | 1};
+            m = MemberPtr::virtual_slot(mp.adjustment,
+                                        static_cast<std::uint64_t>(mp.vtable_offset));
             break;
     }
     Value v;
@@ -1173,10 +1176,10 @@ bool GuestMemory::member_function_ptr(const Function* f, MemberPtr& out) {
     if (f->is_virtual) {
         const std::int64_t off = virtual_member_offset(f);
         if (off < 0) return false;
-        out = MemberPtr{0, (static_cast<std::uint64_t>(off) << 1) | 1};
+        out = MemberPtr::virtual_slot(0, static_cast<std::uint64_t>(off));
         return true;
     }
-    out = MemberPtr{0, code_address(f)};
+    out = MemberPtr::function(0, code_address(f));
     return true;
 }
 

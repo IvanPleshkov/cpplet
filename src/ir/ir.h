@@ -344,19 +344,37 @@ inline bool operator==(const GuestAddr& a, const GuestAddr& b) {
 //   - `word == 0`: the null member pointer of either kind;
 //   - data: `word == kData`, `delta` the member's byte offset in the class
 //     the type names ([conv.mem]/2 moves it by a base's offset);
-//   - member function: `word` the function's address in the code space
-//     (even, never 0 — what `GuestMemory::code_address` answers, so the
-//     value of bytes naming no function survives until a call traps on
-//     it), `delta` the `this` adjustment in bytes. An ODD word is the
-//     Virtual form, `(vtable offset << 1) | 1` — the executor's own
-//     packing of `target::MemberPointer::Virtual`, not any ABI's bytes —
-//     `&C::f` of a virtual `f` since #2300 T7d-1 (`virtual_member_offset`).
+//   - member function: `delta` the `this` adjustment in bytes, and the
+//     FORM explicit in `word`'s top bit (`kVirtual`) — never inferred
+//     from a bit any ABI also uses (#2300 T6 S5 review B3: the ARM form's
+//     code address may be odd, and `{ptr 1, adj 0}` read as "virtual"
+//     called slot 0):
+//       non-virtual: `word` the function's address in the code space
+//         (never 0 — what `GuestMemory::code_address` answers, so the
+//         value of bytes naming no function survives until a call traps
+//         on it; an address no code space reaches, >= 2^63, is
+//         `kNoCode`);
+//       virtual: `kVirtual | vtable offset` (`virtual_member_offset`,
+//         #2300 T7d-1; an offset is a non-negative `ptrdiff_t`).
 // 16 bytes: `sizeof(Value)` does not grow.
 struct MemberPtr {
     static constexpr std::uint64_t kData = 1;
+    static constexpr std::uint64_t kVirtual = std::uint64_t{1} << 63;
+    // a non-virtual pointer whose bytes name an address outside every
+    // code space (above 2^62; no layout reaches it): a call traps
+    static constexpr std::uint64_t kNoCode = std::uint64_t{1} << 62;
     std::int64_t delta = 0;
     std::uint64_t word = 0;
     bool is_null() const { return word == 0; }
+    bool is_virtual() const { return (word & kVirtual) != 0; }
+    std::uint64_t vtable_offset() const { return word & ~kVirtual; }
+    std::uint64_t code() const { return word; }
+    static MemberPtr virtual_slot(std::int64_t delta, std::uint64_t offset) {
+        return MemberPtr{delta, kVirtual | (offset & ~kVirtual)};
+    }
+    static MemberPtr function(std::int64_t delta, std::uint64_t code) {
+        return MemberPtr{delta, (code & kVirtual) ? kNoCode : code};
+    }
 };
 inline bool operator==(const MemberPtr& a, const MemberPtr& b) {
     return a.delta == b.delta && a.word == b.word;
