@@ -1860,13 +1860,30 @@ on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
   - the propagation rule: `FirstNaN` (SSE), `SignalingFirst` (AArch64,
     libgcc soft-fp) or `X87` (Intel SDM table 4-7);
   - the default NaN's sign;
-  - the NaN operand an fma carries (`ProductFirst`, glibc's x86;
-    `AddendFirst`, AArch64 FMADD);
-  - the C library's choices: two NaN operands of a <cmath> function, fmin
-    / fmax of equal operands (`Second` x86_64, `First` i386, `X87Fcmov`
-    the x87 format, `OrderedZeros` AArch64), "glibc computes this format
-    in x87 code" (`libm_x87`), and "arguments pass the x87 stack, an SNaN
-    arrives quiet" (`libm_quiets_args`, i386's binary32 / binary64).
+  - the NaN operand an fma carries (`ProductFirst`, glibc's x87 fmal;
+    `FirstOfBAC`, glibc's binary32 / binary64 fma on x86 — FMA3's
+    operand order; `AddendFirst`, AArch64 FMADD);
+  - the C library's choices:
+    - PER FUNCTION (`NanRules::libm`, one entry per `target::LibmFn`:
+      nextafter, fmod, remainder, atan2, pow, hypot, fmin / fmax, fdim,
+      the eight fmaximum / fminimum): which of two NaN operands it
+      returns (`Arithmetic` = the format's rule over (x, y), `Swapped`
+      over (y, x), `First`, `X87LoadedFirst`), and whether a signalling
+      NaN argument reaches it quiet;
+    - fmin / fmax of equal operands (`Second` x86_64, `First` i386,
+      `X87Fcmov` the x87 format, `OrderedZeros` AArch64);
+    - "glibc computes this format in x87 code" (`libm_x87`);
+    - "an SNaN argument arrives quiet" for every function without its
+      own entry (`libm_quiets_args`, i386's binary32 / binary64);
+    - whether log / log2 and log10 of a negative GENERATE their NaN (the
+      default NaN, its sign the target's) or return glibc's positive
+      `NAN` (`libm_log_nan_generated`, `libm_log10_nan_generated` — once
+      decided from the format's encoding, softtrans.cpp).
+  - Every field is a stated fact: the booleans are `std::optional`, the
+    enums have an `Unset` that throws where it is read, and
+    `Target::Target` refuses a description whose rules for a format it
+    uses leave any field unset (review F4 — no field silently means
+    "what x86 does").
   - Every value is read off the target, not written from memory.
 - *Where it applies.*
   - Host binary32 / binary64 `+ - * /` rebuild a NaN result from the
@@ -1893,7 +1910,14 @@ on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
   x86_64's library rules: `fmax(sNaN, inf)`, `pow(sNaN, 0)` and
   `hypot(sNaN, inf)` returned a NaN where i386 returns the number.
   i386's `log` / `log2` of a negative are the generic code's `-NaN`, as
-  on x86_64: a fact of the format, not of x87.
+  on x86_64. Per function (measured with real signalling operands,
+  review F1 / F5): `fmax` / `fmin` / `pow` return the FIRST of two NaNs,
+  where every other two-NaN function follows x87 over the quieted pair;
+  binary32's `powf` / `hypotf` / `nextafterf` read their operands' bits,
+  so a signalling NaN stays signalling there (`powf(sNaN, 0)` is a NaN,
+  `pow(sNaN, 0)` is 1), and `hypotf` / `nextafterf` add y from memory to
+  x loaded into x87 (`X87LoadedFirst`); `fma` takes the first NaN of b,
+  a, c, as x86_64's FMA3 code does.
 - *The oracle* (tools/nan-oracle.sh, run by tools/target-oracle.sh and
   so by CI).
   - One probe (tools/nan-oracle-probe.cpp) covers:
@@ -1906,6 +1930,22 @@ on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
     and run on the target. i386 runs natively through its sysroot's
     loader, not qemu-i386, whose x87 answered 22 results differently.
     aarch64 runs under qemu-aarch64.
+  - Every operand reaches the operation as its exact bits (review F5).
+    The volatiles are written with memcpy, never through a function
+    returning a float — on i386 that return passes x87's st(0), and
+    loading a binary32 / binary64 signalling NaN into x87 quiets it, so
+    the first version had NO i386 sNaN coverage at all. i386 calls the C
+    library through a pointer typed with the operands' bits (its
+    convention passes a float on the stack, where an integer of that
+    width lies bit for bit), since `f(vd[i])` would `fld` / `fstp` the
+    operand on the way.
+  - What the OPERATOR lines measure is the probe's code pattern (review
+    F6): which of two NaN operands of `+` or `*` survives depends on the
+    order the compiler hands them to the unit — its choice for a
+    commutative operator (g++ -O2 and clang may swap them). For `r = a
+    op b` over locals at g++ -O0, g++ and cpplet both give the unit `a`
+    first; "no allowance for the operators" pins the target's rule over
+    (a, b), not every compiler's operand order.
   - It is compared bit for bit with:
     - `cpplet --target=<t> --execute` of the same source;
     - for the FLT_EVAL_METHOD-0 triples, the engine model
@@ -1914,20 +1954,44 @@ on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
       cpplet's, line for line.
   - aarch64, not a registered target yet, runs the model under its
     candidate rules, which move into the description in S5.
-  - Two documented allowances:
-    - a transcendental's finite VALUE (accuracy is softmath-oracle's
-      business);
-    - which of two NaN operands a <cmath> function returns. glibc picks
-      it per function, per build and per CPU: x86_64's fma is an ifunc,
-      the FMA3 instruction's order on a CPU that has it.
+  - Every leg must be COMPLETE before anything is compared (review F3):
+    each exits 0, and each output has exactly the number of lines the
+    probe's SOURCE says it prints, the last one its `end` mark. The line
+    count is computed by nan-oracle.py from the probe's tables and ONE /
+    TWO lists and from the target compiler's `long double`, never from
+    an output under test. An empty, truncated or crashed leg fails.
+  - Two documented allowances, each bounded:
+    - a transcendental's finite value: the same sign and at most 4 ulps
+      apart (the worst real difference is 2; accuracy is
+      softmath-oracle's business). Review F2: the first version had no
+      bound, and `exp(2.5)` → 1.0 or a flipped `sin` sign passed;
+    - which of two NaN operands fma, fmod, remainder, nextafter and
+      atan2 return. Only these five: glibc's choice for them varies by
+      build or CPU (x86_64's fma is an ifunc; fmod returned the second
+      NaN on another build and returns the first on 2.39). fmin, fmax,
+      fdim, pow, hypot and the eight fmaximum / fminimum functions are
+      pinned bit for bit. Review F1b: the allowance used to cover every
+      <cmath> function, and it hid the i386 per-function regression
+      (F1) — 12 fmax / fmin, 12 pow and 156 fma lines right on the base
+      and wrong on the first S2 head.
   - A missing toolchain FAILS under CI.
   - Results: x86_64 and i386 agree on all 10630 results (15 / 12
-    accuracy and 276 / 320 two-NaN allowances); aarch64's 7080 under
-    its candidate rules (8 / 8).
+    accuracy, worst 2 / 1 ulp); aarch64's 7080 under its candidate
+    rules (8, worst 2 ulp). The two-NaN allowance is used 0 times on
+    every leg: the descriptions model this machine's choice for the five
+    varying functions too.
   - Eight rule mutants each fail it, among them: x86's default NaN
     positive, SSE propagation signalling-first, i386's fmax rule and
     argument quieting, aarch64 first-NaN, fma product-first, unordered
-    zeros, and a host NaN not rebuilt.
+    zeros, and a host NaN not rebuilt. Four more fail for the review's
+    strictness:
+    - i386's fmax / fmin back to the x87 rule fails 24 results (F1);
+    - `exp(2.5)` → 1.0, a flipped `sin(2.5)` and a 5-ulp `sin(2.5)`
+      each fail (F2), where a 4-ulp one passes;
+    - a runner that prints nothing, one that exits 1, a cpplet that
+      prints nothing and a cpplet that dies each fail (F3);
+    - a description that leaves `libm_log10_nan_generated` unset makes
+      every cpplet invocation fail loudly at registry construction (F4).
 - *Self-interpretation.* A one-line lambda in `target_nan_bits` (a
   function template) made the execute rung more than 6x slower: every
   late constructor-template instantiation re-stamps closure decoys over
@@ -1935,4 +1999,8 @@ on: cpplet on an aarch64 host gives x86_64's `-NaN` for `inf - inf`.
   passes in 1064 s (277b074e: 1159 s).
 - *Out of reach.* The two allowances above, filed with the oracle's
   counts (#2567). And the binary128 `long double` of aarch64, whose rules join
-  the probe when the engine computes it (S3 / S4).
+  the probe when the engine computes it (S3 / S4). Found on the way:
+  `std::cout << std::hex << true` prints 0 (#2569, std/ostream); and a
+  range-for over a member array with a named bound, reached through a
+  reference, does not lower (#2570 — the execute rung caught it in
+  `set_libm`, which spells the loop with an index until it is fixed).
