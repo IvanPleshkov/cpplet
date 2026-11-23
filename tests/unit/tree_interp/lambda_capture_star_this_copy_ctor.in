@@ -1,0 +1,50 @@
+// #2496 — a `[*this]` capture direct-initialises the closure member from
+// `*this` ([expr.prim.lambda.capture]/15): the class's copy constructor
+// runs once, so its side effects happen and a self-pointer it re-points
+// names the COPY. A bitwise image of `*this` ran no constructor at all.
+// Nested: inside a `[this]` closure an inner `[*this]` copies the object
+// the outer pointer names; inside a `[*this]` closure an inner `[this]`
+// names the outer COPY and an inner `[*this]` copies that copy.
+int live = 0, copies = 0, moves = 0;
+struct W {
+    int v = 42;
+    W() { ++live; }
+    W(const W& o) : v(o.v) { ++live; ++copies; }
+    W(W&& o) : v(o.v) { ++live; ++moves; }
+    ~W() { --live; }
+    int run() { auto l = [*this] { return v; }; return l() + (live == 2 ? 0 : 100); }
+    int run_c() const { auto l = [*this] { return v; }; return l(); }
+    int inner_this() { return [this] { return [*this] { return v; }(); }(); }
+    int inner_star() { return [*this] { return [*this] { return v; }(); }(); }
+    int inner_star_this() { return [*this]() { return [this] { return v; }(); }(); }
+    int mixed() { int k = 1; return [=, *this] { return v + k; }(); }
+    int copied() { auto l = [*this] { return v; }; auto l2 = l; return l2(); }
+};
+struct SP {
+    int buf[2] = {40, 2};
+    int* p = buf;
+    SP() = default;
+    SP(const SP& o) : buf{o.buf[0], o.buf[1]}, p(buf) {}
+    int run() { return [*this] { return p == buf ? buf[0] + buf[1] : 0; }(); }
+};
+int main() {
+    W w;
+    if (w.run() != 42) return 50;                                   // 50: value, live copy
+    if (live != 1 || copies != 1 || moves != 0) return 51;          // 51: one copy, destroyed
+    const W cw;
+    if (cw.run_c() != 42 || copies != 2 || moves != 0) return 52;   // 52: const member fn
+    copies = 0;
+    if (w.inner_this() != 42 || copies != 1) return 53;             // 53: nested in `[this]`
+    copies = 0;
+    if (w.inner_star() != 42 || copies != 2) return 54;             // 54: nested in `[*this]`
+    copies = 0;
+    if (w.inner_star_this() != 42 || copies != 1) return 55;        // 55: `[this]` in `[*this]`
+    copies = 0;
+    if (w.mixed() != 43 || copies != 1) return 56;                  // 56: `[=, *this]`
+    copies = 0;
+    if (w.copied() != 42 || copies != 2) return 57;                 // 57: closure copy
+    if (live != 2) return 58;                                       // 58: all destroyed
+    SP s;
+    if (s.run() != 42) return 59;                                   // 59: re-pointed self-pointer
+    return 42;
+}

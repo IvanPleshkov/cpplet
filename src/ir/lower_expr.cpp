@@ -1616,8 +1616,49 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 fa->type =
                                     cur_cls->fields[this_field_idx].type;
                                 fa->children.push_back(std::move(deref));
-                                out->children.push_back(
-                                    to_rvalue(std::move(fa)));
+                                // #2496 — the outer closure's `__this`
+                                // is the enclosing object's ADDRESS
+                                // (it captured `[this]`) or its COPY
+                                // (`[*this]`); `this` inside it names
+                                // that copy. An inner `[this]` takes
+                                // the pointer (the copy's address); an
+                                // inner `[*this]` copy-constructs the
+                                // object it designates, like the
+                                // non-nested arm below.
+                                const TypePtr outer_t = fa->type;
+                                const bool outer_holds_object =
+                                    outer_t && outer_t->kind == TypeKind::Struct;
+                                if (cap.is_pack) {
+                                    IrNodePtr obj = std::move(fa);
+                                    if (!outer_holds_object && outer_t
+                                        && outer_t->kind == TypeKind::Pointer
+                                        && outer_t->pointee) {
+                                        auto d = make_node(IrKind::UnaryOp, n);
+                                        d->un_op = UnOp::Deref;
+                                        d->type = outer_t->pointee;
+                                        d->children.push_back(
+                                            to_rvalue(std::move(obj)));
+                                        obj = std::move(d);
+                                    }
+                                    out->children.push_back(
+                                        own_into(std::move(obj),
+                                                 own_field_type_at(
+                                                     out->children.size()),
+                                                 cap,
+                                                 ConsumerKind::AggregateElement,
+                                                 SlotPolicy::ConsumerOwns,
+                                                 InitCategory::Lvalue)
+                                            .as_value(*this, cap));
+                                } else if (outer_holds_object) {
+                                    auto addr = make_node(IrKind::UnaryOp, n);
+                                    addr->un_op = UnOp::AddrOf;
+                                    addr->type = module_->types.pointer_to(outer_t);
+                                    addr->children.push_back(std::move(fa));
+                                    out->children.push_back(std::move(addr));
+                                } else {
+                                    out->children.push_back(
+                                        to_rvalue(std::move(fa)));
+                                }
                                 ++filled;
                                 continue;
                             }
@@ -1634,16 +1675,33 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 // `[*this]` — store the object
                                 // by value. Deref the outer-this
                                 // pointer so the construct arg is
-                                // the lvalue object, which
-                                // `to_rvalue` then copies into the
-                                // closure's field.
+                                // the lvalue object `*this`.
+                                // #2496 — the member is DIRECT-
+                                // initialised from it
+                                // ([expr.prim.lambda.capture]/15):
+                                // the class's copy constructor runs
+                                // once, through the element funnel,
+                                // as for a by-copy local capture.
+                                // `to_rvalue` stored a bitwise image
+                                // (no copy ctor, a self-pointer left
+                                // naming the original). The category
+                                // is stated: `*this` is an lvalue,
+                                // and the capture node classifies as
+                                // nothing.
                                 auto deref = make_node(IrKind::UnaryOp, n);
                                 deref->un_op = UnOp::Deref;
                                 deref->type = this_var_->type->pointee;
                                 deref->children.push_back(
                                     to_rvalue(std::move(vr)));
                                 out->children.push_back(
-                                    to_rvalue(std::move(deref)));
+                                    own_into(std::move(deref),
+                                             own_field_type_at(
+                                                 out->children.size()),
+                                             cap,
+                                             ConsumerKind::AggregateElement,
+                                             SlotPolicy::ConsumerOwns,
+                                             InitCategory::Lvalue)
+                                        .as_value(*this, cap));
                             } else {
                                 out->children.push_back(
                                     to_rvalue(std::move(vr)));
